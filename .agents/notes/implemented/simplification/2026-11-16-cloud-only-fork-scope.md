@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-当前上游同步点是 `try2love/codex-mobile-bridge` 的标签 `v2.2.2-preview.3`（`d79a89c0`），由本次用户明确指定。普通双亲合并保留原 `main`（`bda81a5c`）与上游的完整历史，不以其他分支的顶端替代指定标签。本分支只保留云账号、设备授权、Noise 加密中继、EasyTier P2P、账号 Web、云通知及其必要的桌面接入、资源、构建、测试和文档。根目录 `AGENTS.md` 持有此范围约束。清理前的 `d90d939a` 保存在 `backup/main-before-cloud-scope-20261116-d90d939a`，已有提交历史不重写。
+当前上游同步点是用户指定的 `try2love/codex-mobile-bridge` 分支 `codex/release-v2.2.2-preview.4` 的 `173bac1f583b29aaf4a3d80921218b6e3371b6bb`。普通双亲合并保留原 `main`（`724bba4c`）与上游的完整历史；对应的产品热修和验收改动以指定分支为准，不换成同名标签。本分支只保留云账号、设备授权、Noise 加密中继、EasyTier P2P、账号 Web、云通知及其必要的桌面接入、资源、构建、测试和文档。根目录 `AGENTS.md` 持有此范围约束。清理前的 `d90d939a` 保存在 `backup/main-before-cloud-scope-20261116-d90d939a`，已有提交历史不重写。
 
 通用 WebSocket、通知 JSON 存储、直连推送、旧共享中继、模型选择与非云测试直接恢复上游。删除开发热刷新命令、主进程和 preload 扩展、源码监听器、页面钩子、样式及测试。混合文件从上游实现重新叠加最小云接入，不保留顺手修复或通用重构。云专用 Range 校验移至 `relay/http_framing.py`，`relay/protocol.py`、`relay/server.py` 和 `shared_relay.py` 整文件跟随上游。
 
@@ -18,7 +18,7 @@ Status: implemented
 
 [云面板语言边界](../bug-fix/2026-11-01-cloud-relay-localization.md)把离线状态留在云显示层，不以共享词条改变上游模型目录的 `Offline` 错误。云设备浏览器夹具采用[二维码配对](../feature/2026-11-19-desktop-qr-pairing.md)的现有信任与扫码字段，不把首次批准当作已信任设备的可逆开关。
 
-退出云网页时，`web/shell/app.js` 的 `showLogin` 先触发上游的聊天历史缓存清理，再根据 `BridgeCloudWeb` 返回可选择电脑的云账号首页。聊天时间线尚未加载时，`BridgeChatHistoryCache.forget()` 负责清理。
+退出云网页时，`web/shell/app.js` 的 `showLogin` 先使用上游的离线待发暂停、额度与聊天历史缓存清理，再根据 `BridgeCloudWeb` 返回可选择电脑的云账号首页。聊天时间线尚未加载时，`BridgeChatHistoryCache.forget()` 负责清理。Bootstrap 保留上游离线阅读脚本顺序，桌面加载额度和外观逻辑时继续接入云 IPC 和云面板。
 
 上游 HTTP 处理器可能在未消费请求体时返回错误。云 Web 和 Noise/P2P 转发仅对带正文的本地 HTTP 请求发送 `Connection: close`，避免残留正文污染后续请求；空正文请求保留上游连接复用。关闭的是内部回环 HTTP 连接，云登录、Noise/中继会话及响应确认不重建，不增加未知写入重放。通用 HTTP 的错误处理继续采用上游。
 
@@ -39,6 +39,12 @@ Status: implemented
 - 在通用 HTTP 输出中恢复关闭连接可避免旧云回归失败，但会再次偏离非云主线。改为云内部请求声明关闭连接，代价仅是带正文的回环请求不复用该 TCP 连接。
 
 ## Testing
+
+### v2.2.2-preview.4 合并
+
+以 Preview 3 标签 `d79a89c0` 为共同祖先，指定分支新增 100 个提交，改动 442 个文件；416 个上游独有路径在合并树与上游内容逐项一致。26 个双方改动路径中解决六处文本冲突，保留新版会话同步、额度、离线读取、外观和翻译，以及依赖这些共用入口的云资源、云 IPC、电脑前缀和返回云账号首页。手机壳、客户端适配和平台代码直接使用上游文件。
+
+Node 全量共 2,062 项，2,061 项通过、1 项跳过。使用已具备锁定依赖的隔离 Python 环境，后端源码回归共 4,861 项，4,810 项通过、51 项跳过。合成云面板在 Chromium/WebKit 宽窄视口共 188 项通过。日志位于 `.tmp/upstream-preview4-20261126/`。本轮是本地源码合并，未打包、安装、发布、推送或使用真实云账号。
 
 ### v2.2.2-preview.3 合并
 
