@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import subprocess
+import time
 
 
 def node_runtime(application):
@@ -44,8 +45,46 @@ class NativeChild:
         return self.process.terminate()
 
 
+def _cli_image(application, cli):
+    entry = Path(cli).resolve()
+    bundle = next((path for path in Path(application).resolve().parents if path.suffix == '.app'), None)
+    if bundle is not None and entry == (bundle/'Contents/Resources/codex-cli/bin/codex').resolve():
+        native = (bundle/'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex').resolve()
+        if not native.is_relative_to(bundle) or not native.is_file():
+            raise ValueError('无法核验 Codex App 的原生 CLI 入口')
+        return str(native)
+    return str(entry)
+
+
+def _wait_for_exec(process, pid, expected):
+    from .force_exit import Native
+    native = Native()
+    deadline = time.monotonic() + 10
+    generation = None
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            current = native.identity(pid)
+        except ProcessLookupError:
+            time.sleep(.005)
+            continue
+        if (current['parent'] != process.pid or current['uid'] != os.getuid() or
+                current['ruid'] != os.getuid() or current['zombie']):
+            raise ValueError('Codex 原生 CLI 启动归属已变化')
+        fork = (current['pid'], current['parent'], current['birth'][0], current['started'])
+        if generation is not None and fork != generation:
+            raise ValueError('Codex 原生 CLI 启动代次已变化')
+        generation = fork
+        # Node's spawn event precedes the official shell entry's exec. Freeze
+        # the final image and exec version before the host publishes its record.
+        if current['image'] == expected and native.identity(pid) == current:
+            return
+        time.sleep(.005)
+    raise ValueError('Codex 原生 CLI 未完成启动')
+
+
 def spawn(application, cli, arguments, script, **options):
     node = node_runtime(application)
+    expected = _cli_image(application, cli)
     read, write = os.pipe()
     process = None
     try:
@@ -58,6 +97,7 @@ def spawn(application, cli, arguments, script, **options):
         pid = packet.get('pid')
         if type(pid) is not int or pid <= 1:
             raise ValueError('Codex 原生启动回执无效')
+        _wait_for_exec(process, pid, expected)
         return NativeChild(process, pid)
     except BaseException:
         if process is not None:

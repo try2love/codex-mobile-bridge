@@ -18,6 +18,32 @@ SCRIPT = ROOT/'bridge/platforms/macos/codex-supervisor.cjs'
 
 @unittest.skipIf(os.name == 'nt', 'macOS supervisor uses inherited POSIX descriptors')
 class NativeSupervisorTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires the real macOS exec generation')
+    def test_shell_cli_exec_finishes_before_runtime_identity_is_published(self):
+        from bridge.platforms.macos.force_exit import Native
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node runtime unavailable')
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            entry = Path(folder)/'codex'
+            entry.write_text('#!/bin/sh\nsleep .15\nexec /bin/cat "$@"\n')
+            entry.chmod(0o700)
+            expected = str(Path('/bin/cat').resolve())
+            with patch.object(supervisor, 'node_runtime', return_value=node), \
+                 patch.object(supervisor, '_cli_image', return_value=expected, create=True):
+                child = supervisor.spawn('/fixture/App', str(entry), [], SCRIPT,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            try:
+                published = Native().identity(child.pid)
+                self.assertEqual(published['image'], expected)
+                child.stdin.write(b'native-ready\n'); child.stdin.flush()
+                self.assertEqual(child.stdout.readline(), b'native-ready\n')
+                self.assertEqual(Native().identity(child.pid), published)
+            finally:
+                child.stdin.close()
+                child.wait(timeout=5)
+                child.stdout.close()
+
     def test_native_byte_streams_environment_and_eof_keep_the_same_owner(self):
         node = shutil.which('node')
         if not node:
@@ -25,7 +51,8 @@ class NativeSupervisorTests(unittest.TestCase):
         code = ('import os,sys,json; print(json.dumps({"pid":os.getpid(),"parent":os.getppid(),'
                 '"cli":os.environ["CODEX_CLI_PATH"],"cmb":os.environ.get("CMB_CODEX_DESKTOP_CONFIGURATION")}),'
                 'flush=True); data=sys.stdin.buffer.read();sys.stdout.buffer.write(data);sys.stdout.buffer.flush()')
-        with patch.object(supervisor, 'node_runtime', return_value=node):
+        with patch.object(supervisor, 'node_runtime', return_value=node), \
+             patch.object(supervisor, '_wait_for_exec'):
             child = supervisor.spawn('/fixture/App', sys.executable, ['-c',code], SCRIPT,
                 env={**os.environ,'CODEX_CLI_PATH':'/bridge/gateway','CMB_CODEX_DESKTOP_CONFIGURATION':'private'},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
