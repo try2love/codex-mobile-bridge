@@ -1256,6 +1256,8 @@ class Accounts:
                 current, current_identities = observed()
                 if identities != current_identities or set(state['pids']) != set(current['pids']):
                     raise ValueError('Codex 桌面进程已变化，请重新初始化连接')
+                from bridge.clients.codex.desktop_runtime import legacy_cli_paths
+                prior_cli_paths = legacy_cli_paths(self.home, app.executable) if not automatic else ()
                 if automatic:
                     if self.bridge.closed.is_set() or cancelled():
                         return False
@@ -1278,6 +1280,8 @@ class Accounts:
                 if not preparation_error:
                     self.phase('applying')
                     configure(self.home, app.executable, self.runtime)
+                    if not automatic:
+                        self.repair_native_cli_environment(prior_cli_paths)
                 if automatic and (self.bridge.closed.is_set() or cancelled()):
                     raise ValueError('网关已停止准备，尚未启动 Codex；请在账号管理中重新准备')
                 self.phase('starting')
@@ -1299,6 +1303,22 @@ class Accounts:
                 self.phase('failed', error=str(exc))
             self.desktop_preparation = {'state': 'failed', 'reason': str(exc)}
             return False
+
+    def repair_native_cli_environment(self, prior_paths):
+        from bridge.clients.codex.desktop_runtime import remove_owned_cli_overrides, owned_cli_override
+        path = self.home/'config.toml'
+        if not path.exists():
+            return
+        if path.is_symlink():
+            raise ValueError('原生工具配置不能是符号链接，已保留原文件')
+        identity = path.stat()
+        original = path.read_bytes()
+        updated = remove_owned_cli_overrides(original.decode('utf-8'),
+            lambda value: owned_cli_override(self.home, value, prior_paths)).encode('utf-8')
+        if updated != original:
+            if path.stat() != identity or path.read_bytes() != original:
+                raise ValueError('原生工具配置正在变化，已保留外部修改')
+            private_bytes(path, updated)
 
     def snapshot_files(self):
         result = {}

@@ -172,6 +172,102 @@ def settings(home):
     return value
 
 
+def legacy_cli_paths(home, application):
+    """Snapshot exact gateway paths from this App/home's private launch records."""
+    paths = set()
+    for name in ('settings.json', 'ordinary-launch.json'):
+        path = directory(home)/name
+        if not path.exists() and not path.is_symlink():
+            continue
+        value = _read(path)
+        if (value.get('version') != VERSION or value.get('home') != str(Path(home).resolve()) or
+                value.get('application') != os.path.normcase(str(Path(application).resolve()))):
+            continue
+        command = value.get('command') or []
+        for candidate in (value.get('launcher'), command[0] if command else None):
+            if isinstance(candidate, str) and Path(candidate).name in ('codex-mobile-gateway','codex-mobile-gateway.exe'):
+                paths.add(os.path.normcase(os.path.normpath(candidate)))
+    return paths
+
+
+def owned_cli_override(home, value, prior_paths):
+    if os.path.normcase(os.path.normpath(value)) in prior_paths:
+        return True
+    path = Path(value)
+    root = directory(home)
+    if sys.platform != 'win32' and path == root/'codex-cli':
+        try:
+            info = path.lstat()
+            configured = settings(home)
+            return bool(configured and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                        and not info.st_mode & 0o077
+                        and path.read_text() == _shell_launcher_script(home, configured['cli']))
+        except (OSError, ValueError):
+            return False
+    if path.parent.parent != root/'gui' or path.name not in ('codex-launcher','codex-launcher.exe'):
+        return False
+    digest = path.parent.name
+    if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+        return False
+    try:
+        if sys.platform == 'win32':
+            from bridge.platforms.windows import local_service
+            local_service.directory(path.parent)
+            handle = local_service._open(path)
+            try:
+                local_service._check(handle, directory=False)
+            finally:
+                local_service._native().close(handle)
+        else:
+            for item in (path, path.parent):
+                info = item.lstat()
+                if stat.S_ISLNK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    return False
+        return hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    except (OSError, ValueError):
+        return False
+
+
+def remove_owned_cli_overrides(text, owned):
+    """Clear owned native-tool overrides before the App rebuilds its config."""
+    import copy
+    import re
+    try:
+        import tomllib
+    except ImportError:
+        from bridge.vendor import wsl_tomli as tomllib
+    before = tomllib.loads(text)
+    wanted = {name for name in ('node_repl','cua_repl')
+              if isinstance((before.get('mcp_servers',{}).get(name) or {}).get('env'), dict)
+              and isinstance(before['mcp_servers'][name]['env'].get('CODEX_CLI_PATH'), str)
+              and owned(before['mcp_servers'][name]['env']['CODEX_CLI_PATH'])}
+    if not wanted:
+        return text
+    section = None
+    changed = set()
+    result = []
+    value_line = re.compile(r'''^(\s*CODEX_CLI_PATH\s*=\s*)("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')(\s*(?:#[^\r\n]*)?)(\r?\n?)$''')
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith('['):
+            match = re.fullmatch(r'\s*\[\s*mcp_servers\.(node_repl|cua_repl)\.env\s*\]\s*(?:#.*)?', line.rstrip('\r\n'))
+            section = match.group(1) if match else None
+        if section in wanted:
+            match = value_line.fullmatch(line)
+            if match and tomllib.loads('value='+match.group(2))['value'] == before['mcp_servers'][section]['env']['CODEX_CLI_PATH']:
+                line = re.match(r'\s*', match.group(1)).group()+match.group(3)+match.group(4)
+                changed.add(section)
+        result.append(line)
+    if changed != wanted:
+        raise ValueError('无法精确迁移原生工具的旧 CLI 配置，已保留原文件')
+    updated = ''.join(result)
+    expected = copy.deepcopy(before)
+    for name in wanted:
+        del expected['mcp_servers'][name]['env']['CODEX_CLI_PATH']
+    if tomllib.loads(updated) != expected:
+        raise ValueError('原生工具 CLI 配置迁移校验失败，已保留原文件')
+    return updated
+
+
 def takeover_state(home):
     path = directory(home)/'takeover.json'
     if not path.exists() and not path.is_symlink():
@@ -282,14 +378,18 @@ def _configure(home, application, cli):
         _write(root / 'settings.json', json.dumps(value))
         return
     launcher = root / 'codex-cli'
+    _write(launcher, _shell_launcher_script(home, value['cli']), 0o700)
+    _write(root / 'settings.json', json.dumps(value))
+
+
+def _shell_launcher_script(home, cli):
     command = ([sys.executable] if getattr(sys, 'frozen', False) else
                [sys.executable, str(project_root() / 'desktop.py')])
-    command += ['codex-desktop-runtime', '--configuration', str(root / 'settings.json'), '--']
+    command += ['codex-desktop-runtime', '--configuration', str(directory(home) / 'settings.json'), '--']
     script = '#!/bin/sh\n'
     if sys.platform == 'linux':
-        script += 'if [ ! -x '+shlex.quote(command[0])+' ]; then exec '+shlex.quote(value['cli'])+' "$@"; fi\n'
-    _write(launcher, script+'exec ' + shlex.join(command) + ' "$@"\n', 0o700)
-    _write(root / 'settings.json', json.dumps(value))
+        script += 'if [ ! -x '+shlex.quote(command[0])+' ]; then exec '+shlex.quote(cli)+' "$@"; fi\n'
+    return script+'exec ' + shlex.join(command) + ' "$@"\n'
 
 
 def launcher_settings(application):

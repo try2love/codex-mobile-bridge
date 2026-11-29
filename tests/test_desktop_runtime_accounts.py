@@ -61,6 +61,36 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.manager.control(self.value)
         test_accounts.wait_for_account_worker(self)
 
+    def test_manual_prepare_repairs_owned_cli_environment_only_after_exit(self):
+        events=[]
+        self.mocks['stop'].side_effect=lambda *a,**k:events.append('stop')
+        self.mocks['configure'].side_effect=lambda *a,**k:events.append('configure')
+        self.app.start.side_effect=lambda:events.append('start')
+        with patch.object(self.manager,'repair_native_cli_environment',side_effect=lambda paths:events.append('repair'),create=True) as repair:
+            self.run_initialization()
+        repair.assert_called_once()
+        self.assertEqual(events,['stop','configure','repair','start'])
+
+    def test_automatic_preparation_never_repairs_persisted_cli_environment(self):
+        self.mocks['connect'].side_effect=[None,Mock()]
+        with patch.object(self.manager,'repair_native_cli_environment',create=True) as repair:
+            self.manager.prepare_desktop_runtime(self.app)
+        repair.assert_not_called()
+
+    def test_environment_file_drift_is_not_overwritten(self):
+        config=self.home/'config.toml'
+        config.write_text('[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/owned/gateway"\n')
+        external=b'# external editor changed this file\n'
+        def changed(*args):
+            config.write_bytes(external)
+            return '[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/official/codex"\n'
+        with patch('bridge.clients.codex.desktop_runtime.remove_owned_cli_overrides',side_effect=changed), \
+             patch.object(accounts_module,'private_bytes') as write:
+            with self.assertRaisesRegex(ValueError,'正在变化'):
+                self.manager.repair_native_cli_environment(())
+        write.assert_not_called()
+        self.assertEqual(config.read_bytes(),external)
+
     def test_released_takeover_never_prepares_or_restarts_at_startup(self):
         with patch.object(desktop_runtime,'takeover_disabled',return_value=True):
             self.assertFalse(self.manager.prepare_desktop_runtime(self.app))
