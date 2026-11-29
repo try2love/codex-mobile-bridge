@@ -61,6 +61,21 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.manager.control(self.value)
         test_accounts.wait_for_account_worker(self)
 
+    def test_released_takeover_never_prepares_or_restarts_at_startup(self):
+        with patch.object(desktop_runtime,'takeover_disabled',return_value=True):
+            self.assertFalse(self.manager.prepare_desktop_runtime(self.app))
+        self.assertEqual(self.manager.desktop_preparation,{'state':'disabled'})
+        self.mocks['connect'].assert_not_called();self.mocks['configure'].assert_not_called()
+        self.mocks['inspect'].assert_not_called();self.app.start.assert_not_called()
+
+    def test_release_uses_same_account_action_without_stopping_running_tasks(self):
+        with patch.object(desktop_runtime,'release_takeover',return_value={'environmentRestored':True}) as release:
+            self.manager.control({'action':'releaseDesktopRuntime','confirmed':True})
+        release.assert_called_once_with(self.home)
+        self.assertEqual(self.manager.desktop_preparation['state'],'disabled')
+        self.bridge.assert_desktop_idle.assert_not_called();self.mocks['stop'].assert_not_called()
+        self.app.start.assert_not_called()
+
     def test_external_management_allows_transport_preparation_without_config_writes(self):
         self.manager.index['accessManagement'] = 'external'
         before = self.manager.snapshot_files()

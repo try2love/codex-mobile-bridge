@@ -39,7 +39,8 @@ class WindowsAuxiliaryCommandTests(unittest.TestCase):
                 with self.subTest(arguments=args):
                     self.assertEqual(windows_runtime.run(str(configuration), args), 23)
                     call.assert_called_with(['native.exe', *args],
-                        env={'CODEX_HOME': str(home), 'CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY': 'OpenAI.Codex_fixture'},
+                        env={'CODEX_HOME': str(home), 'CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY': 'OpenAI.Codex_fixture',
+                             'CODEX_CLI_PATH':'native.exe'},
                         stdin=windows_runtime.sys.stdin, stdout=windows_runtime.sys.stdout,
                         stderr=windows_runtime.sys.stderr,
                         creationflags=0x08000000)

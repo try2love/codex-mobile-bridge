@@ -1045,6 +1045,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.auth.config.get('mode') == 'none':
                     raise PermissionError('免密访问不能初始化桌面连接，请在桌面端操作')
                 body = self.read_json()
+                if isinstance(body, dict) and body.get('action') == 'release':
+                    if set(body) != {'action','confirmed'} or body.get('confirmed') is not True:
+                        raise ValueError('解除接管请求包含不支持的字段')
+                    return self.output(200,account_bridge.accounts.control({'action':'releaseDesktopRuntime','confirmed':True}))
                 if (not isinstance(body, dict)
                         or set(body) - {'acknowledgeUnavailable'} != {'requestId', 'confirmed', 'tasksConfirmed'}
                         or 'acknowledgeUnavailable' in body and body['acknowledgeUnavailable'] is not True):

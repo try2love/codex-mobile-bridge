@@ -655,6 +655,8 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
 
     def verify():
         try:
+            if runtime.takeover_disabled(home):
+                raise ValueError('Codex 桌面 App 接管已解除')
             if runtime._read(active) != record or not router.ready:
                 raise ValueError('原生桌面接入记录已变化')
             runtime.verify_record(record)
@@ -726,10 +728,11 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
 
     try:
         options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
-        child = subprocess.Popen([config['cli'], *arguments], env=env,
+        child = runtime.spawn_native(config, arguments, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, **options)
         record['runtime'] = runtime.process_identity(child.pid)
-        if record['runtime']['parent'] != os.getpid():
+        runtime.bind_supervisor(record, child)
+        if record['runtime']['parent'] != record.get('supervisor', record['adapter'])['pid']:
             raise ValueError('原生运行时不属于当前桌面适配器')
         for key in ('app', 'host', 'adapter'):
             if key in record and runtime.process_identity(record[key]['pid']) != record[key]:

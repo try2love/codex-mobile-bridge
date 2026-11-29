@@ -213,6 +213,19 @@ def main():
         command=[sys.executable,str(ROOT/'desktop.py'),'codex-desktop-launch','--configuration',
                  str(runtime.directory(home)/'settings.json'),'--']
         dispatcher=codex_launch.install(runtime.directory(home),value,helper,command)
+        # Computer Use and native auth helpers inherit the override without
+        # being the App/utility host or exporting Bridge's private variable.
+        packet=json.dumps({'id':1,'method':'initialize','params':{'clientInfo':{'name':'computer-use-probe','version':'1'}}})+'\n'
+        for name,argv,override in (
+                ('auxiliaryDispatcher',[dispatcher,'app-server'],dispatcher),
+                ('legacyGatewayOverride',[sys.executable,str(ROOT/'desktop.py'),'app-server'],sys.executable)):
+            auxiliary=subprocess.run(argv,input=packet,capture_output=True,text=True,timeout=15,
+                env={**{k:v for k,v in os.environ.items() if k!='CMB_CODEX_DESKTOP_CONFIGURATION'},
+                     'CODEX_HOME':str(home),'CODEX_CLI_PATH':override},creationflags=subprocess.CREATE_NO_WINDOW)
+            assert auxiliary.returncode==0,auxiliary.stderr
+            assert json.loads(auxiliary.stdout)['id']==1
+            assert not (runtime.directory(home)/'active.json').exists()
+            result['checks'].append({'name':name,'initializeReturned':True,'desktopWriterStarted':False})
         # No CLI override is supplied to the shell call; it must come from the
         # environment reload in Explorer, the same source as a normal icon.
         os.environ.pop('CODEX_CLI_PATH',None)
@@ -243,6 +256,17 @@ def main():
             while not (home/'normal-exit').exists() and time.monotonic()<end:time.sleep(.2)
             assert (home/'normal-exit').read_text()=='0'
             runtime.wait_stopped(home)
+        # A persisted CLI reference still works after opt-out even if its
+        # parent has no App resources; new App sharing remains disabled.
+        released=runtime.release_takeover(home)
+        auxiliary=subprocess.run([dispatcher,'app-server'],input=packet,capture_output=True,text=True,timeout=15,
+            env={**os.environ,'CODEX_HOME':str(home),'CODEX_CLI_PATH':dispatcher},creationflags=subprocess.CREATE_NO_WINDOW)
+        assert auxiliary.returncode==0,auxiliary.stderr
+        assert json.loads(auxiliary.stdout)['id']==1
+        assert runtime.takeover_disabled(home)
+        assert runtime.launch_environment(home,app)=={}
+        result['checks'].append({'name':'releasedDispatcher','initializeReturned':True,
+                                 'automaticPreparationDisabled':True,**released})
         if args.application or args.cli:
             if not (args.application and args.cli):raise ValueError('Both application and CLI are required')
             codex_launch.set_environment(previous)

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+后续[原生工具启动兼容与持久解除接管](../bug-fix/2026-11-29-codex-native-tool-launch-compatibility.md)补充 macOS 签名监督进程、辅助 CLI 透传及用户可撤销的普通启动环境；本篇保留首次普通启动设计与当时验收范围。
+
 后续[双端初始化与接口增量兼容](2026-11-22-codex-shared-initialization.md)补充应用管理、断线提示和 Linux 菜单入口；本篇保留 macOS 普通启动登记机制及实机边界。[Windows/Linux 后续实现](2026-11-22-codex-windows-linux-ordinary-launch.md)另行记录普通图标和菜单验收。
 
 ## 问题

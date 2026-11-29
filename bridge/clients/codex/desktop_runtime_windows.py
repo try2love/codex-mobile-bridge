@@ -24,7 +24,32 @@ from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
 NAME = 'codex-desktop'
 
 
+def inherited_cli(arguments):
+    """Legacy native tool configs can still point at the gateway executable."""
+    if ('app-server' not in arguments or os.environ.get('CMB_CODEX_DESKTOP_CONFIGURATION')
+            or not os.environ.get('CODEX_CLI_PATH')
+            or os.path.normcase(str(Path(os.environ['CODEX_CLI_PATH']).resolve())) !=
+               os.path.normcase(str(Path(sys.executable).resolve()))):
+        return None
+    from bridge.platforms.windows import codex_launch
+    home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
+    config = _read(directory(home)/'settings.json')
+    if config.get('version') != VERSION or config.get('home') != str(home):
+        raise ValueError('原生辅助调用配置不匹配')
+    cli = codex_launch.registered_cli(config)
+    if (Path(cli).resolve() == Path(sys.executable).resolve() or
+            codex_launch.owned_launcher(cli,directory(home))):
+        raise ValueError('原生辅助调用不能重新进入网关')
+    env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
+    env['CODEX_CLI_PATH'] = cli
+    return subprocess.call([cli,*arguments],env=env,stdin=sys.stdin,stdout=sys.stdout,
+                           stderr=sys.stderr,creationflags=subprocess.CREATE_NO_WINDOW)
+
+
 def _verify(record):
+    from .desktop_runtime import takeover_disabled
+    if takeover_disabled(record['home']):
+        raise ValueError('Codex 桌面 App 接管已解除')
     if _read(directory(record['home']) / 'active.json') != record:
         raise ValueError('Codex 原生连接记录已变化')
     verify_record(record)
@@ -84,16 +109,22 @@ def ordinary_run(configuration, arguments):
     if hashlib.sha256(helper.read_bytes()).hexdigest() != helper.parent.name:
         raise ValueError('普通启动分派器身份已变化')
     parent = process_identity(dispatcher['parent'])
-    cli = codex_launch.bundled_cli(parent['image'], record.get('cliRelative'))
     selected_app = codex_launch.selected_application(parent['image'], record)
-    if selected_app and record.get('cliRelative') is None:
-        from bridge.platforms.windows.discovery import cached_runtime_candidates
-        candidates=cached_runtime_candidates(record['cli'])
-        cli=str(candidates[0].resolve()) if candidates else record['cli']
+    from .desktop_runtime import takeover_disabled
+    disabled = takeover_disabled(home)
+    if selected_app and record.get('cliRelative') is not None:
+        cli = codex_launch.bundled_cli(parent['image'], record['cliRelative'])
+    else:
+        try:
+            cli = (codex_launch.registered_cli(record) if selected_app else
+                   codex_launch.bundled_cli(parent['image']))
+        except ValueError:
+            cli = codex_launch.registered_cli(record)
     current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
     sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
-    if current_home != home or sqlite_home != home or not selected_app:
+    if current_home != home or sqlite_home != home or not selected_app or disabled:
         env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
+        env['CODEX_CLI_PATH'] = cli
         return subprocess.call([cli, *arguments], env=env, stdin=sys.stdin, stdout=sys.stdout,
                                stderr=sys.stderr, creationflags=subprocess.CREATE_NO_WINDOW)
     from .desktop_runtime import desktop_owner
@@ -133,6 +164,9 @@ def run(configuration, arguments, *, dispatcher=None):
     if config.get('sandboxFamily'):
         env['CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY'] = config['sandboxFamily']
     cli = config['cli']
+    # Built-in tools may persist this value without Bridge's private dispatch
+    # variable. Their native auth/CLI subprocess must not enter the gateway.
+    env['CODEX_CLI_PATH'] = cli
     if server_arguments(arguments, Path('unused.sock')) is None:
         # Windows CRT process overlay can crash before forwarding startup output.
         return subprocess.call([cli, *arguments], env=env, stdin=sys.stdin, stdout=sys.stdout,

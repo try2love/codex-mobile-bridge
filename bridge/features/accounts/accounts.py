@@ -344,9 +344,11 @@ class Accounts:
             supported = bool(application and supported_layout(application))
         result = {'supported': supported, 'configured': False, 'preparation': dict(self.desktop_preparation)}
         if supported:
-            from bridge.clients.codex.desktop_runtime import settings
+            from bridge.clients.codex.desktop_runtime import settings, takeover_disabled
             try:
                 result['configured'] = settings(self.home) is not None
+                result['disabled'] = takeover_disabled(self.home)
+                result['releaseSupported'] = sys.platform in ('darwin','win32')
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
         return result
@@ -827,10 +829,12 @@ class Accounts:
 
     def control(self, value):
         action = value.get('action', 'list')
-        if self.independent and action in ('retrySsh', 'checkDesktopUpdate', 'requestDesktopUpdate', 'scanDesktop', 'configure', 'recover', 'initializeDesktopRuntime'):
+        if self.independent and action in ('retrySsh', 'checkDesktopUpdate', 'requestDesktopUpdate', 'scanDesktop', 'configure', 'recover', 'initializeDesktopRuntime', 'releaseDesktopRuntime'):
             raise ValueError('独立配置不管理默认 Codex Desktop')
         if action == 'initializeDesktopRuntime':
             return self.initialize_desktop_runtime(value)
+        if action == 'releaseDesktopRuntime':
+            return self.release_desktop_runtime(value)
         if action == 'retrySsh':
             if set(value) != {'action', 'host'}:
                 raise ValueError('SSH 重试请求包含不支持的字段')
@@ -1044,6 +1048,19 @@ class Accounts:
             self.thread.start()
             return self.public()
 
+    def release_desktop_runtime(self, value):
+        if (sys.platform not in ('darwin','win32') or getattr(self.bridge,'host','local') != 'local'
+                or set(value) != {'action','confirmed'} or value.get('confirmed') is not True):
+            raise ValueError('请确认解除本机 Codex 桌面 App 接管')
+        from bridge.clients.codex.desktop_runtime import release_takeover
+        with self.gate, self.bridge.account.lock, self.lock:
+            self.assert_editable()
+            result = release_takeover(self.home)
+            self.desktop_preparation = {'state':'disabled', **result}
+            self.state = {'operation':'desktopRuntimeRelease','phase':'complete','error':None}
+            self.invalidate()
+            return self.public()
+
     def initialize_desktop_runtime(self, value):
         if sys.platform not in ('darwin', 'win32', 'linux') or getattr(self.bridge, 'host', 'local') != 'local':
             raise ValueError('此入口不支持 Codex 原生连接初始化')
@@ -1093,6 +1110,10 @@ class Accounts:
         Once a lifecycle write starts, a failure requires explicit recovery.
         """
         if sys.platform not in ('darwin', 'win32', 'linux') or getattr(self.bridge, 'host', 'local') != 'local':
+            return False
+        from bridge.clients.codex.desktop_runtime import takeover_disabled
+        if takeover_disabled(self.home):
+            self.desktop_preparation = {'state':'disabled'}
             return False
         if not self.gate.acquire(timeout=0):
             self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前操作结束后自动准备原生侧聊'}
@@ -1166,6 +1187,10 @@ class Accounts:
             with self.gate, self.bridge.account.lock, initialization_lock(self.home):
                 preparation_error = None
                 if automatic:
+                    from bridge.clients.codex.desktop_runtime import takeover_disabled
+                    if takeover_disabled(self.home):
+                        self.desktop_preparation = {'state':'disabled'}
+                        return False
                     self.desktop_preparation = {'state': 'checking'}
                     # Recheck under the shared initialization lock: another
                     # gateway may have prepared this same App in the meantime.

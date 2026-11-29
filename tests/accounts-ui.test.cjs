@@ -98,6 +98,15 @@ test('native initialization remains unavailable for passwordless remote access',
  const ui=fixture();ui.panel.accept({...ui.value(),canSwitch:false,canManageDesktop:false,desktopRuntime:{supported:true,configured:false}});assert.equal(ui.panel.initializeRuntime.disabled,true);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:false}});assert.equal(ui.panel.desktopRuntime.hidden,true);
 });
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} releases takeover with confirmation and exposes explicit re-enable`,async()=>{
+ const ui=fixture(desktop);ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,releaseSupported:true}});
+ assert.equal(ui.panel.releaseRuntime.hidden,false);
+ ui.confirm(false);await ui.panel.releaseRuntime.onclick();assert.equal(ui.requests.length,0);
+ ui.confirm(true);await ui.panel.releaseRuntime.onclick();assert.deepEqual({...ui.requests[0]},{action:'releaseDesktopRuntime',confirmed:true});
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,releaseSupported:true,disabled:true}});
+ assert.equal(ui.panel.releaseRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.textContent,'重新启用原生连接');
+ assert.match(ui.panel.runtimeStatus.textContent,/不会自动重新准备/);
+});
 test('automatic native preparation stays passive and offers unknown-task recovery',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'checking'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/自动检查/);assert.equal(ui.requests.length,0);
