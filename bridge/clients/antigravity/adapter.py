@@ -852,14 +852,20 @@ class Antigravity:
             new_key = gateway_id(surface, new_cid)
             with self._lock:
                 src_settings = dict(self._settings.get(key) or {})
+            result = {'id': new_key}
             if src_settings:
-                self._update_session_settings(
-                    new_key,
-                    model=src_settings.get('model', _UNSET),
-                    effort=src_settings.get('effort', _UNSET),
-                    work_mode=src_settings.get('workMode', _UNSET),
-                )
-            return {'status': 'ready', 'result': {'id': new_key}}
+                try:
+                    self._update_session_settings(
+                        new_key,
+                        model=src_settings.get('model', _UNSET),
+                        effort=src_settings.get('effort', _UNSET),
+                        work_mode=src_settings.get('workMode', _UNSET),
+                    )
+                except OSError:
+                    # The native fork already succeeded. Retain its receipt so
+                    # a local settings write failure cannot create another chat.
+                    result['warning'] = '分支已创建，但继承的设置未保存；请在新会话中核对模型与模式。'
+            return {'status': 'ready', 'result': result}
         if action == 'queue-action':
             if not self.hooks:
                 raise ValueError('排队连接不可用')

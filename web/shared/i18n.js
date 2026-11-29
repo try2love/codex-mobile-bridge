@@ -2,6 +2,7 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"分支已创建，但继承的设置未保存；请在新会话中核对模型与模式。":"Branch created, but inherited settings could not be saved. Check the model and mode in the new chat.",
 "关闭提示":"Dismiss notice",
 "正在读取中间过程…":"Loading intermediate steps…",
 "本地数据传输":"Local data transfer",

@@ -1179,6 +1179,13 @@ test('native branch actions require capability and canonical message identity an
  const branch=ui.calls.find(c=>c.url.endsWith('/fork'));assert.equal(branch.body.sessionId,'a');assert.equal(branch.body.messageId,'native-uuid');assert.equal(Object.hasOwn(branch.body,'text'),false);assert.equal(openedChild,'child');assert.ok(saved>0);assert.equal(ui.view.input.value,'source draft');
 });
 
+test('successful native fork opens the child and reports settings persistence warning',async()=>{
+ const ui=await opened(),notices=[];ui.view.applyDetail({session:{id:'a',title:'A'},capabilities:{fork:true},messages:[]});
+ ui.view.notify=message=>notices.push(message);ui.view.refresh=async()=>{};let selected;ui.view.open=async id=>{selected=id;};
+ ui.setHandler(async(url,body)=>body?{status:'ready',result:{id:'child',warning:'分支已创建，但继承的设置未保存；请在新会话中核对模型与模式。'}}:{sessions:[]});
+ await ui.view.fork('native-uuid');assert.equal(selected,'child');assert.equal(notices.length,1);assert.match(notices[0],/设置未保存/);
+});
+
 test('uncertain branch retries keep the same receipt and a late result cannot switch chats',async()=>{
  const ui=await opened();ui.view.applyDetail({session:{id:'a',title:'A'},capabilities:{fork:true},messages:[]});ui.view.refresh=async()=>{};let finish;const ids=[];
  ui.setHandler(async(url,body)=>{if(body){ids.push(body.id);return {status:'unknown',message:'Check Desktop'};}return {sessions:[]};});

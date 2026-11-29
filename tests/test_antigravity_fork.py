@@ -152,6 +152,29 @@ class AntigravityForkTests(unittest.TestCase):
             self.assertEqual(replayed['result']['id'], gateway_id('app', CHILD_CID))
             self.assertEqual(sum(1 for m, _, _ in calls if m == 'ForkConversation'), 1)
 
+    def test_successful_native_fork_retains_receipt_when_settings_cannot_be_saved(self):
+        settings = self.directory / 'desktop-sessions' / 'settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(self.home), 'enabled': {'antigravity': True}}))
+        manager = DesktopSessions(self.directory)
+        self.addCleanup(manager.close)
+        adapter = manager.adapters['antigravity']
+        sid = gateway_id('app', CID)
+        adapter._update_session_settings(sid, model='MODEL_TEST', effort='high', work_mode='plan')
+        request = {'id': str(uuid.uuid4()), 'messageId': '4'}
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='source'), \
+                mock.patch.object(adapter, '_ensure_native_idle'), \
+                mock.patch.object(adapter.cli, 'fork_conversation', return_value=CHILD_CID) as fork, \
+                mock.patch.object(adapter, '_update_session_settings', side_effect=OSError('disk full')):
+            first = manager.call('antigravity', 'fork', sid, request)
+            replay = manager.call('antigravity', 'fork', sid, request)
+        self.assertEqual(first['status'], 'ready')
+        self.assertEqual(first['result']['id'], gateway_id('app', CHILD_CID))
+        self.assertIn('设置未保存', first['result']['warning'])
+        self.assertEqual(replay['result'], first['result'])
+        fork.assert_called_once()
+
     def test_fork_requires_workspace_and_confirms_returned_project(self):
         adapter = Antigravity(self.directory, home=self.home)
         self.addCleanup(adapter.close)
