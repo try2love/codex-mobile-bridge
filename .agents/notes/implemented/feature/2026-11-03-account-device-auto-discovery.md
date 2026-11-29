@@ -10,6 +10,8 @@ Status: implemented
 
 首次申请改为[桌面二维码配对](2026-11-19-desktop-qr-pairing.md)；本篇保留发现不授权与已受信任绑定的可逆开关约束。
 
+有效扫码后的授权由[扫码直接授权](2026-11-29-scan-authorizes-cloud-connection.md)执行；目录读取仍不产生任何授权写入。
+
 桌面可[永久删除指定手机在本电脑的授权](2026-11-20-desktop-cloud-device-delete.md)；手机侧界面和可逆开关的行为不变。
 
 后续 [云账号 Web](2026-11-07-cloud-web-proxy.md) 新增无需逐浏览器批准的可信云代理入口；本篇的手机本地密钥批准规则保持独立。

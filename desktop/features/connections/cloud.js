@@ -149,7 +149,6 @@
   const codeRetries=new Map();
   let state={},busy=false,authView='login',registrationProof=null,originEdited=false,draftOrigin=officialOrigin,devices=[],directoryPolling=false,entitlement=null,resultMessage='',resultIsError=false,directoryError='';
   let directoryRevision=0;
-  const replacementSelection=new Map();
   let sponsorQrBusy=false,sponsorQrImage='',sponsorQrError=false;
   let webAddress={scope:'',origin:'',status:'loading'},webAddressRequest=0;
   function accountScope(value=state){return value.configured?value.origin+'\0'+value.account_id+'\0'+value.gateway_id:'';}
@@ -169,7 +168,7 @@
   }
   function renderResult(){const text=resultIsError?errorText(resultMessage):t(resultMessage);$('result').textContent=text;$('login-result').textContent=text;$('login-result').classList.toggle('is-error',resultIsError);}
   function setResult(message,error=false){resultMessage=message;resultIsError=error;renderResult();}
-  function resetDirectory(){directoryRevision++;devices=[];replacementSelection.clear();directoryError='';$('devices').replaceChildren();}
+  function resetDirectory(){directoryRevision++;devices=[];directoryError='';$('devices').replaceChildren();}
   function completeLogout(value){
     resetDirectory();clearRegistration();authView='login';$('code').value='';update(value);
     const uncleared=!!value.credential_clear_error,unconfirmed=value.remote_logout_confirmed!==true;
@@ -254,7 +253,6 @@
     $('directory-error').textContent=directoryError?errorText(directoryError):'';
     const visible=devices.filter(item=>item.remote_status!=='revoked'&&!item.device_revoked&&
       (item.remote_status!=='pending'||item.proof_verified));
-    for(const id of replacementSelection.keys())if(!visible.some(item=>item.binding_id===id&&item.remote_status==='pending'))replacementSelection.delete(id);
     renderDevices($('devices'),visible.sort((first,second)=>Number(second.remote_status==='pending')-Number(first.remote_status==='pending')));
   }
   function deviceLabel(item){
@@ -263,7 +261,14 @@
   }
   function renderPairing(row,item,devices){
     const status=document.createElement('p');status.className='hint';
-    status.textContent=t(item.scan_verified?'Phone verified':'Waiting for phone to scan');row.append(status);
+    status.textContent=item.scan_verified
+      ?item.pairing_in_progress?t('Phone verified. Connecting…'):t('Connection could not be confirmed. Refresh the status or pair again.')
+      :t('Scan to allow this phone to connect.');row.append(status);
+    if(item.replaces_binding_id){
+      const old=devices.find(entry=>entry.binding_id===item.replaces_binding_id);
+      const summary=document.createElement('p');summary.className='hint';
+      summary.textContent=format('Replaces {name}',{name:old?deviceLabel(old):item.replaces_binding_id.slice(-8)});row.append(summary);
+    }
     if(!item.scan_verified){
       if(!item.pairing_image)return;
       const image=document.createElement('img');image.src=item.pairing_image;image.alt=t('Cloud pairing QR');image.width=176;image.height=176;
@@ -271,30 +276,6 @@
       copy.onclick=async()=>{try{await navigator.clipboard.writeText(item.pairing_code);copy.textContent=t('Copied');}catch{setResult('Could not copy pairing code.',true);}};
       row.append(image,copy);return;
     }
-    const previous=devices.filter(entry=>entry.binding_id!==item.binding_id&&entry.trusted&&['active','disabled'].includes(entry.remote_status));
-    const required=item.replaces_binding_id;
-    let replacement=required||replacementSelection.get(item.binding_id)||'';
-    const selectionMissing=!required&&!!replacement&&!previous.some(entry=>entry.binding_id===replacement);
-    if(required){
-      const old=previous.find(entry=>entry.binding_id===required);
-      const summary=document.createElement('p');summary.className='hint';
-      summary.textContent=format('Replaces {name}',{name:old?deviceLabel(old):required.slice(-8)});row.append(summary);
-    }else if(previous.length||selectionMissing){
-      const select=document.createElement('select');select.setAttribute('aria-label',t('Replace an old authorization'));
-      for(const entry of [{binding_id:'',device_name:t('Keep old authorizations')},...previous]){
-        const option=document.createElement('option');option.value=entry.binding_id;
-        option.textContent=entry.binding_id?deviceLabel(entry):entry.device_name;select.append(option);
-      }
-      select.value=selectionMissing?'':replacement;
-      select.onchange=()=>{replacementSelection.set(item.binding_id,select.value);renderDirectory();};
-      row.append(select);
-    }
-    const confirm=document.createElement('button');confirm.type='button';confirm.className='primary';
-    confirm.textContent=t(replacement?'Allow and replace':'Allow Connection');
-    confirm.disabled=busy||!state.enabled||!!directoryError||selectionMissing;
-    confirm.onclick=()=>call('access',{binding_id:item.binding_id,allowed:true,expected_revision:item.remote_revision,
-      confirm_pairing:true,...(replacement?{replace_binding_id:replacement}:{})});
-    row.append(confirm);
   }
   function renderDevices(container,devices){
     container.replaceChildren();

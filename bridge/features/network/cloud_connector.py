@@ -111,6 +111,7 @@ class Connector:
         self.blocked_bindings = set()
         self.blocked_web_scopes = set()
         self.access_generations = {}
+        self.pairing_confirmations = {}
         self.thread = self.http_thread = None
         self.loop = self.ws = None
         self.config = self.secret = None
@@ -206,7 +207,7 @@ class Connector:
                     await self.disconnect()
             await asyncio.sleep(1)
 
-    def control(self, value):
+    def control(self, value, *, pairing_context=None):
         if not isinstance(value, dict):
             raise ValueError('invalid cloud operation')
         action = value.get('action', 'status')
@@ -239,12 +240,15 @@ class Connector:
             result = self.accounts.device_directory()
             identity = self.account_identity(self.accounts.config())
             for device in result['devices']:
+                device['pairing_in_progress'] = (identity, device['binding_id']) in self.pairing_confirmations
                 if (identity, device['binding_id']) in self.blocked_bindings:
                     device['allowed'] = False
                     if device['sync_state'] == 'confirmed':
                         device['sync_state'] = 'unconfirmed'
             return result
         if action in ('access', 'delete-device'):
+            if pairing_context is not None and not self.authority_matches(pairing_context):
+                raise CloudError('credential_scope_mismatch')
             if action == 'delete-device':
                 config, binding = self.accounts.binding_delete_target(value)
             else:
@@ -261,7 +265,8 @@ class Connector:
             # The in-memory fence also holds if writing the durable fence fails.
             block(binding)
             try:
-                result = self.accounts.control(value)
+                result = (self.accounts.set_binding_access(value, expected_authority=pairing_context[:2])
+                          if pairing_context is not None else self.accounts.control(value))
             except OSError:
                 raise CloudError('device_access_storage_error') from None
             if action == 'delete-device':
@@ -297,8 +302,24 @@ class Connector:
         if set(value) - {'scan_token'} != {'kind', 'device_name', 'preview_public_key'}:
             raise ValueError('invalid pairing record')
         result = await asyncio.to_thread(self.record_proof, channel.binding, channel.mobile, value)
-        await channel.send({'kind': 'pair_pending', 'desktop_preview_public_key': self.preview_public_key(),
-                            'safety_code': result['safety_code'], 'scan_verified': result['scan_verified']})
+        try:
+            await channel.send({'kind': 'pair_pending', 'desktop_preview_public_key': self.preview_public_key(),
+                                'safety_code': result['safety_code'], 'scan_verified': result['scan_verified']})
+        finally:
+            confirmation = result.get('_confirmation')
+            if confirmation:
+                context, access = confirmation
+                identity = (self.account_identity(context[0]), channel.binding)
+                # The grant outlives the short proof channel, including a lost scan receipt.
+                task = asyncio.create_task(self.confirm_scanned_pairing(context, access))
+                self.pairing_confirmations[identity] = task
+                task.add_done_callback(lambda done: self.pairing_confirmations.pop(identity, None))
+
+    async def confirm_scanned_pairing(self, context, access):
+        try:
+            return await asyncio.to_thread(self.control, access, pairing_context=context)
+        except (CloudError, OSError, KeyError, TypeError, ValueError):
+            LOG.warning('Scanned phone connection could not be confirmed; no automatic retry')
 
     def saved_proofs(self):
         key = scope(self.config['origin'], self.config['account_id']) + ':' + self.config['gateway_id']
@@ -317,8 +338,9 @@ class Connector:
         if not isinstance(name, str) or not 1 <= len(name.encode('utf-8')) <= 100 or any(ord(c) < 32 for c in name):
             raise ValueError('invalid device name')
         with self.lock, session_file_lock(self.accounts.lock_path):
-            if not self.relay_current():
+            if not self.credentials_current():
                 raise CloudError('gateway_not_connected')
+            context = self.authority_context()
             record = self.accounts.device_request('/v1/gateway/bindings/' + binding)
             if (record.get('gateway_id') != self.config['gateway_id'] or record.get('id') != binding
                     or record.get('mobile_public_key') != base64.b64encode(mobile).decode('ascii')
@@ -333,26 +355,41 @@ class Connector:
                 raise PermissionError('device proof identity changed')
             now = time.time()
             saved = {key: proof for key, proof in self.saved_proofs().items() if proof.get('expires_at', 0) > now}
+            replacement = record.get('replaces_binding_id') or ''
+            if replacement and (str(uuid.UUID(replacement)) != replacement or replacement == binding):
+                raise PermissionError('invalid replacement binding')
             candidate = {'binding_id': binding, 'installation_id': record['installation_id'], 'device_name': name,
                          'mobile_public_key': record['mobile_public_key'], 'preview_public_key': value['preview_public_key'],
-                         'safety_code': code}
+                         'safety_code': code, 'replaces_binding_id': replacement}
             old = saved.get(binding)
             if old and any(old.get(k) != candidate[k] for k in ('installation_id', 'mobile_public_key', 'preview_public_key', 'safety_code')):
                 raise PermissionError('device proof identity changed')
+            if old and old.get('replaces_binding_id', '') != replacement:
+                raise PermissionError('pairing replacement changed')
             if len(saved) >= 200 and binding not in saved:
                 raise CloudError('device_proof_capacity_reached')
             if old:
                 candidate = old
             else:
                 candidate.update(scan_token=secrets.token_hex(16), scan_verified=False, expires_at=now + 600)
+            confirmation = None
             if 'scan_token' in value:
                 token = value['scan_token']
                 if not old or not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(candidate['scan_token'], token):
                     raise PermissionError('invalid pairing scan')
                 candidate['scan_verified'] = True
+                if not candidate.get('auto_confirm_started'):
+                    if not self.authority_matches(context):
+                        raise CloudError('credential_scope_mismatch')
+                    confirmation = {'action': 'access', 'binding_id': binding, 'allowed': True,
+                                    'expected_revision': record['access_revision'], 'confirm_pairing': True}
+                    if replacement:
+                        confirmation['replace_binding_id'] = replacement
+                    # Consume before cloud I/O: repeat scans/restarts never replay an uncertain write.
+                    candidate['auto_confirm_started'] = True
             saved[binding] = candidate
             self.save_proofs(saved)
-            return candidate
+            return {**candidate, **({'_confirmation': (context, confirmation)} if confirmation else {})}
 
     async def send_frame(self, kind, binding, channel, payload=b''):
         async with self.send_lock:

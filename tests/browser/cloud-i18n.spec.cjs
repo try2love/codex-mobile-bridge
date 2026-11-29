@@ -377,7 +377,7 @@ test('trusted account phones appear without a popup and their access switch is r
   expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
 });
 
-test('unverified requests stay hidden and pairing approval requires a verified scan',async({page})=>{
+test('unverified requests stay hidden and scanned phones need no extra approval button',async({page})=>{
   await page.evaluate(()=>{window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'unverified',device_name:'Unverified phone',mobile_public_key:'unverified-control',preview_public_key:'unverified-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',proof_verified:false,scan_verified:false,allowed:false,remote_status:'pending',remote_revision:0,generation:0}]};return window.cloudTick();});
   await expect(page.locator('[data-cloud-device="unverified"]')).toHaveCount(0);
   await expect(page.locator('[data-cloud-devices] [data-cloud-allow]')).toHaveCount(0);
@@ -386,18 +386,23 @@ test('unverified requests stay hidden and pairing approval requires a verified s
   await language(page,'en');
   await page.evaluate(()=>{window.cloudResponses.devices.devices[0].proof_verified=true;return window.cloudTick();});
   const row=page.locator('[data-cloud-device="unverified"]');
-  await expect(row).toContainText('Waiting for phone to scan');
+  await expect(row).toContainText('Scan to allow this phone to connect.');
   await expect(row.locator('[data-cloud-allow]')).toHaveCount(0);
   await expect(row.getByRole('button',{name:'Allow Connection',exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>['approve','reject','access','delete-device'].includes(call.action)))).toEqual([]);
-  await page.evaluate(()=>{window.cloudResponses.devices.devices[0].scan_verified=true;return window.cloudTick();});
-  const approve=row.getByRole('button',{name:'Allow Connection',exact:true});
-  await expect(approve).toBeEnabled();await approve.click();
+  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{scan_verified:true,pairing_in_progress:true});return window.cloudTick();});
+  await expect(row).toContainText('Phone verified. Connecting…');
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await language(page,'zh');await expect(row).toContainText('手机已验证，正在连接…');
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});return window.cloudTick();});
   await expect(row.locator('[data-cloud-allow]')).toBeChecked();
-  const approval=[{action:'access',binding_id:'unverified',allowed:true,expected_revision:0,confirm_pairing:true}];
-  expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual(approval);
-  await language(page,'zh');
-  expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual(approval);
+  expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
+  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:false,allowed:false,remote_status:'pending'});return window.cloudTick();});
+  await expect(row).toContainText('无法确认连接结果，请刷新状态或重新配对。');
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await language(page,'en');await expect(row).toContainText('Connection could not be confirmed. Refresh the status or pair again.');
+  expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
 });
 
 test('cloud device deletion confirms the selected offline phone and preserves the online phone',async({page},testInfo)=>{

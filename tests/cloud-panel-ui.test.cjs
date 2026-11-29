@@ -456,8 +456,8 @@ test('timers after logout cannot restore entitlement or retry cloud work',async(
   await ui.tick(60000);assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout']);
 });
 
-test('pairing shows a QR before scan and confirms only the selected replacement after scan',async()=>{
-  const ui=fixture();await signedIn(ui);
+test('pairing explains scan consent and shows gateway progress without another approval button',async()=>{
+  const ui=fixture();await signedIn(ui);ui.language('en');
   const candidate={binding_id:'request-one',device_name:'Test phone',proof_verified:true,allowed:false,remote_status:'pending',remote_revision:0,generation:0,pairing_image:'data:image/png;base64,AAAA'};
   const old={binding_id:'old-phone',device_name:'Old phone',trusted:true,allowed:true,remote_status:'active',remote_revision:1};
   const other={...old,binding_id:'other-phone',device_name:'Other phone'};
@@ -466,19 +466,39 @@ test('pairing shows a QR before scan and confirms only the selected replacement 
   assert.equal(ui.context.document.querySelector('#cloud-pairing-dialog'),null);
   const row=()=>ui.node('devices').querySelector('[data-cloud-device="request-one"]');
   assert.ok(row().querySelector('img'));
+  assert.match(row().textContent,/Scan to allow this phone to connect/);
   assert.equal(row().querySelector('[data-cloud-allow]'),null);
   assert.equal(ui.calls.some(call=>call.action==='access'),false);
-  candidate.scan_verified=true;
+  candidate.scan_verified=true;candidate.pairing_in_progress=true;
   await ui.tick(2000);
   assert.equal(row().querySelector('img'),null);
-  const select=row().querySelector('select');select.value=old.binding_id;select.onchange();
+  assert.equal(row().querySelector('button'),null);
+  assert.equal(row().querySelector('select'),null);
+  assert.match(row().textContent,/Phone verified\. Connecting/);
+  ui.language('zh');assert.match(row().textContent,/手机已验证，正在连接/);
+  Object.assign(candidate,{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});
   await ui.tick(2000);
-  assert.equal(row().querySelector('select').value,old.binding_id);
-  await row().querySelector('button').onclick();await ui.flush();
-  assert.deepEqual(ui.calls.filter(call=>call.action==='access'),[{action:'access',binding_id:'request-one',allowed:true,expected_revision:0,confirm_pairing:true,replace_binding_id:'old-phone'}]);
+  assert.deepEqual(ui.calls.filter(call=>call.action==='access'),[]);
   assert.equal(row().querySelector('[data-cloud-allow]').checked,true);
-  assert.equal(ui.node('devices').querySelector('[data-cloud-device="old-phone"]'),null);
+  assert.ok(ui.node('devices').querySelector('[data-cloud-device="old-phone"]'));
   assert.ok(ui.node('devices').querySelector('[data-cloud-device="other-phone"]'));
+});
+
+test('pairing shows the required replacement before scan and never retries an uncertain grant',async()=>{
+  const ui=fixture();await signedIn(ui);ui.language('en');
+  const candidate={binding_id:'request-one',device_name:'Phone',proof_verified:true,remote_status:'pending',
+    pairing_image:'data:image/png;base64,AAAA',replaces_binding_id:'old-phone'};
+  ui.responses.devices={devices:[candidate,{binding_id:'old-phone',device_name:'Old phone',trusted:true,remote_status:'disabled'}]};
+  await ui.tick(2000);
+  const row=()=>ui.node('devices').querySelector('[data-cloud-device="request-one"]');
+  assert.match(row().textContent,/Replaces Old phone/);
+  candidate.scan_verified=true;
+  await ui.tick(2000);
+  assert.match(row().textContent,/Connection could not be confirmed/);
+  assert.equal(row().querySelector('button'),null);
+  await ui.tick(60000);ui.language('zh');
+  assert.match(row().textContent,/无法确认连接结果/);
+  assert.equal(ui.calls.some(call=>call.action==='access'),false);
 });
 
 test('deleting a paired phone confirms its identity and never removes another row or accepts a late directory',async()=>{
@@ -552,11 +572,11 @@ test('a discovered phone without encrypted proof cannot be enabled or deleted',a
 
 test('a late directory response cannot undo a confirmed permission change',async()=>{
   const ui=fixture();await signedIn(ui);
-  const candidate={binding_id:'late-request',device_name:'Test phone',proof_verified:true,scan_verified:true,allowed:false,remote_status:'pending',remote_revision:0,generation:0};
+  const candidate={binding_id:'late-request',device_name:'Test phone',trusted:true,allowed:false,remote_status:'disabled',remote_revision:0,generation:0};
   ui.responses.devices={devices:[copy(candidate)]};await ui.tick(2000);let finish,first=true;
   ui.setRequest(payload=>payload.action==='devices'&&first?(first=false,new Promise(resolve=>finish=resolve)):ui.respond(payload));
   const pending=ui.tick(2000);
-  await ui.node('devices').querySelector('button').onclick();await ui.flush();
+  const toggle=ui.node('devices').querySelector('[data-cloud-allow]');toggle.checked=true;await toggle.onchange();await ui.flush();
   finish({devices:[candidate]});await pending;
   assert.equal(ui.node('devices').querySelector('[data-cloud-allow]').checked,true);
 });

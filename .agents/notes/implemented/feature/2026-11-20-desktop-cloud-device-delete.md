@@ -14,6 +14,8 @@ Status: implemented
 
 ## 记录归属
 
+[扫码直接授权](2026-11-29-scan-authorizes-cloud-connection.md)取消扫码后的重复批准与任意旧设备选择，新手机的旧授权清理继续使用本篇独立删除入口；请求明确指定的修复替换仍为原子操作。
+
 [桌面二维码配对](2026-11-19-desktop-qr-pairing.md)继续持有配对证明和批准时原子替换的约束；[同账号目录](2026-11-03-account-device-auto-discovery.md)继续持有可逆开关和本地栅栏。[旧流程收敛](../simplification/2026-11-04-prerelease-cloud-contract-cleanup.md)与[已否的兼容提案](../../rejected/simplification/2026-11-04-retire-manual-cloud-pairing.md)仍适用，未恢复旧 `revoke` IPC。网页访问、直连和通知通道各自独立。未发现同义活跃提案。
 
 ## Alternatives considered
