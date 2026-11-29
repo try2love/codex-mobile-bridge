@@ -2054,6 +2054,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         # Subagent rows are excluded from top-level indexed resolution, and deleted rows invalidate the cache.
         child_cid = str(uuid.uuid4())
         child_sid = gateway_id('app', child_cid)
+        _write_transcript(self.root, child_cid, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'child history'}])
         adapter.store._remember_sids({child_sid: ('app', self.root, child_cid)})
         (self.root / 'conversation_summaries.db').unlink(missing_ok=True)
         _create_surface_db(self.root, [
@@ -2064,3 +2065,33 @@ class AntigravitySafetyTests(unittest.TestCase):
         self.assertIsNone(adapter.store.resolve_session(child_sid))
         self.assertIsNone(adapter.store.resolve_session(sid))
         self.assertNotIn(sid, adapter.store._sid_index)
+
+    def test_residual_brain_history_does_not_resurrect_deleted_native_session(self):
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        _write_transcript(self.root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'native history'}])
+        self.assertTrue(adapter.store.resolve_session(sid)['runtimeKnown'])
+        with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+            db.execute('DELETE FROM conversation_summaries WHERE conversation_id = ?', (CID,))
+        for _ in range(2):
+            self.assertIsNone(adapter.store.resolve_session(sid))
+        self.assertNotIn(sid, adapter.store._sid_index)
+
+        # A newly created, never-flushed conversation remains readable.
+        cold_cid = str(uuid.uuid4())
+        _write_transcript(self.root, cold_cid, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'new history'}])
+        cold_sid = gateway_id('app', cold_cid)
+        self.assertFalse(adapter.store.resolve_session(cold_sid)['runtimeKnown'])
+
+        # Native recreation of the same top-level ID clears the missing state.
+        with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+            db.execute('INSERT INTO conversation_summaries VALUES (' + ','.join('?' for _ in self.row) + ')', self.row)
+        self.assertTrue(adapter.store.resolve_session(sid)['runtimeKnown'])
+
+    def test_cold_brain_fallback_rejects_nested_row_without_prior_index(self):
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        _write_transcript(self.root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'child history'}])
+        with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+            db.execute('UPDATE conversation_summaries SET nesting_depth = 1, parent_conversation_id = ?', ('parent',))
+        self.assertIsNone(adapter.store.resolve_session(sid))

@@ -170,16 +170,22 @@ class AntigravityStore:
         self._transcript_cache = OrderedDict()
         self._cache_lock = threading.Lock()
         self._sid_index = OrderedDict()
+        self._native_sids = OrderedDict()
 
-    def _remember_sids(self, mapping):
+    def _remember_sids(self, mapping, *, native=False):
         if not mapping:
             return
         with self._cache_lock:
             for sid, target in mapping.items():
                 self._sid_index[sid] = target
                 self._sid_index.move_to_end(sid)
+                if native:
+                    self._native_sids[sid] = None
+                    self._native_sids.move_to_end(sid)
             while len(self._sid_index) > self._MAX_SID_INDEX:
                 self._sid_index.popitem(last=False)
+            while len(self._native_sids) > self._MAX_SID_INDEX:
+                self._native_sids.popitem(last=False)
 
     def surfaces(self):
         """Return existing surface directories in priority order (2.0 -> IDE -> CLI)."""
@@ -293,6 +299,14 @@ class AntigravityStore:
         }
 
     def _cold_brain_summary(self, surface, cid):
+        sid = gateway_id(surface['key'], cid)
+        with self._cache_lock:
+            if sid in self._native_sids:
+                return None  # A previously flushed row cannot become a new cold conversation.
+        if self._query_db(surface['root'] / 'conversation_summaries.db',
+                          'SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ? LIMIT 1',
+                          (cid,)):
+            return None  # In particular, a child row must not reappear as top-level brain history.
         candidate_dir = surface['root'] / 'brain' / cid
         if candidate_dir.is_symlink() or not candidate_dir.is_dir():
             return None
@@ -300,7 +314,7 @@ class AntigravityStore:
         mtime = transcript.stat().st_mtime if transcript.is_file() else 0.0
         annotation = read_annotation_pbtxt(surface['root'], cid)
         return {
-            'id': gateway_id(surface['key'], cid),
+            'id': sid,
             'nativeId': cid,
             'surfaceDirKey': surface['key'],
             'surfaceRoot': str(surface['root']),
@@ -343,7 +357,7 @@ class AntigravityStore:
                     sessions.append(summary)
                     index_updates[summary['id']] = (surface['key'], surface['root'], cid)
         sessions.sort(key=lambda item: item.get('updatedAt', 0), reverse=True)
-        self._remember_sids(index_updates)
+        self._remember_sids(index_updates, native=True)
         return sessions
 
     def _resolve_indexed_session(self, sid):
@@ -365,6 +379,7 @@ class AntigravityStore:
             if rows:
                 summary = self._row_to_summary(dir_key, root, rows[0], fts_archived=fts_archived)
                 if summary is not None:
+                    self._remember_sids({sid: cached}, native=True)
                     return summary
             cold = self._cold_brain_summary(surface, cid)
             if cold is not None:
@@ -410,7 +425,7 @@ class AntigravityStore:
                 if rows:
                     summary = self._row_to_summary(surface['key'], surface['root'], rows[0], fts_archived=archived)
                     if summary is not None:
-                        self._remember_sids({sid: (surface['key'], surface['root'], cid)})
+                        self._remember_sids({sid: (surface['key'], surface['root'], cid)}, native=True)
                         return summary
         # Also check brain/<cid> directory if session was just created before summary flush
         for surface in self.surfaces():
