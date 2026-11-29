@@ -27,6 +27,7 @@
     "shell/app.js"
   ],
   "/bootstrap.js": ["features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js"],
+  "/cloud-web.js": "hosts/cloud-web.js",
   "/style.css": [
     "shell/style.css",
     "layouts/wide/shell.css",
