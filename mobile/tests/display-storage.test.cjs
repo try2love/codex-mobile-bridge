@@ -10,10 +10,11 @@ function page(store,local={}){
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 test('separate LAN and public documents reuse preferences under one native binding',async()=>{
  const store=new Map(),lan=page(store,{'bridge-appearance':JSON.stringify({fontSize:18})});await tick();
- lan.document.dispatchEvent({type:'bridge-appearance-change',detail:{fontSize:23,density:'compact'}});await tick();
+ lan.document.dispatchEvent({type:'bridge-appearance-change',detail:{fontSize:23,density:'compact',listFontSize:18,listDensity:'relaxed',listSessionGap:7,listHeaderGap:9}});await tick();
  const remote=page(store,{'bridge-appearance':JSON.stringify({fontSize:12})});await tick();
  assert.equal(JSON.parse(remote.storage.get('bridge-appearance')).fontSize,23);
  assert.equal(remote.events.find(e=>e.type==='bridge-appearance-restored').detail.density,'compact');
+ assert.deepEqual(JSON.parse(remote.storage.get('bridge-appearance')),{fontSize:23,density:'compact',listFontSize:18,listDensity:'relaxed',listSessionGap:7,listHeaderGap:9});
  const other=page(new Map());await tick();assert.equal(other.events.some(e=>e.type==='bridge-appearance-restored'),false);
 });
 test('a delayed restore cannot overwrite a user edit',async()=>{

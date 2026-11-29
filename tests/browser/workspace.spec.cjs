@@ -109,7 +109,7 @@ test('both session lists display last user input as HH:mm MM/dd even today',asyn
     listRows=[{id:'clock-fixture',host:'local',title:'Clock fixture',projectName:'Project',projectKey:'local|test',recency:Date.now(),lastUserInputAt:input.toISOString()}];
     renderList();const codex=document.querySelector('#sessions .session time').textContent;
     listRows[0].recency+=3600000;renderList();const afterOutput=document.querySelector('#sessions .session time').textContent;
-    listRows[0].lastUserInputAt=null;renderList();const missing=document.querySelector('#sessions .session time').textContent;
+    listRows[0].lastUserInputAt=null;renderList();const missing=document.querySelector('#sessions .session time')?.textContent||'';
     desktopSessions.provider='deepseek';desktopSessions.rows=[{id:'native-clock',title:'Clock fixture',cwd:'/project',updatedAt:Date.now()+3600000,lastUserInputAt:input.getTime()}];
     desktopSessions.renderList();const native=desktopSessions.rowsRoot.querySelector('time').textContent;
     return {codex,afterOutput,missing,native,expected};

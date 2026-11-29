@@ -6,10 +6,10 @@
 .chat-list-toolbar .list-mode{flex:none;padding:0;min-width:0}
 .chat-list-toolbar .list-mode>span{display:none}
 .chat-list-toolbar select{height:36px;padding:6px 3px;font:inherit;font-size:12px;color:var(--text);border:1px solid var(--line);border-radius:8px;background:var(--raised)}
-.chat-list-toolbar select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chat-list-toolbar select:focus-visible{background-color:var(--soft)}
 #source-filter-label[hidden]{display:none}
 .session:has(>.session-source){display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:10px;align-items:center}
-.session>.session-source{font-size:10px;line-height:1.6;color:var(--muted);white-space:nowrap}
+.session>.session-source{font-size:var(--session-source-size,10px);line-height:1.6;color:var(--muted);white-space:nowrap}
 .session:has(>.session-source)>small{grid-column:1/-1}
 .chat-list-toolbar .archive{display:flex;align-items:center;gap:3px;flex:none;font-size:11px;min-height:36px}
 .chat-list-toolbar .archive input{width:14px;height:14px;flex:none;margin:0}

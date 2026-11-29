@@ -47,6 +47,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
  const context=vm.createContext({ComposerToolbar:class{addChoices(){return [];}requestSync(){}resizeInput(){}actionMode(){return this.sendState?.().running?this.controls.sendMode.value:'send';}constructor({input,controls,sendState}){this.input=input;this.controls=controls;this.sendState=sendState;}sync(){}setCollapsed(value){this.input.closest('.ds-composer-body').hidden=value;}anchor(id){return this.controls[id];}},document,window:{addEventListener:(type,fn)=>listeners['window:'+type]=fn,removeEventListener:(type,fn)=>{if(listeners['window:'+type]===fn)delete listeners['window:'+type];},dispatchEvent:event=>listeners['window:'+event.type]?.(event)},navigator:{},location:{pathname:'/'},history:{replaceState(){}},localStorage:{get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},sessionStorage:{get length(){return sessionStore.size;},key:i=>[...sessionStore.keys()][i],getItem:k=>sessionStore.get(k),setItem:(k,v)=>sessionStore.set(k,v),removeItem:k=>sessionStore.delete(k)},crypto:{getRandomValues:array=>webcrypto.getRandomValues(array)},Uint8Array,TextEncoder,Option:class extends Node{constructor(text,value){super('option');this.textContent=text;this.value=value;this.setAttribute('value',value);}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},AbortController,URLSearchParams,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},getComputedStyle:()=>({getPropertyValue:()=>8}),setTimeout(){return 1;},clearTimeout(){},fetch:async(url,options)=>{calls.push({url,upload:options});return uploadHandler(url,options);},renderMarkdown:(node,text)=>node.textContent=text,CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8').match(/^function uuid\(\).*$/m)[0],context);
  for(const file of ['web/layouts/viewport.js','web/features/chat/activity.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ require('./fixtures/codex-entry-predicates.cjs')(context);
  const View=vm.runInContext('DesktopSessionsView',context),view=new View({root,select,request:(url,body,signal)=>{calls.push({url,body});return handler(url,body,signal);},notify:text=>notices.push(text),onSelect(){},csrf:()=>'csrf-test',onUnauthorized(){}});
  return {view,root,document,calls,notices,storage,sessionStore,setHandler:fn=>handler=fn,setUploadHandler:fn=>uploadHandler=fn,run:s=>vm.runInContext(s,context),text:n=>n.textContent};
 }
@@ -481,7 +482,7 @@ test('single-source Claude and DSH rows retain their type label above the date',
   assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));
  }
 });
-test('project headers remove only repeated desktop locations and retain the source and remaining context',()=>{
+test('project rows contain only the title while recent rows retain source and location',()=>{
  const ui=fixture(),view=ui.view;view.provider='claude';view.listMode.value='project';view.rows=[
   {id:'path',title:'Path group',backend:'code',cwd:'/path',updatedAt:5,lastUserInputAt:1795800000000},
   {id:'empty',title:'No metadata',backend:'code',cwd:'/path',updatedAt:4},
@@ -490,13 +491,11 @@ test('project headers remove only repeated desktop locations and retain the sour
   {id:'different-label',title:'Unmatched host label',backend:'cli',runtime:'wsl',host:'wsl:fixture',hostLabel:'Other distribution',cwd:'/wsl',sectionId:'s',sectionName:'Section',updatedAt:1}
  ];view.renderList();
  const rows=new Map(view.rowsRoot.querySelectorAll('.session').map(node=>[node.dataset.id,node]));
- assert.equal(rows.get('path').querySelector('small').children.length,1);assert.ok(rows.get('path').querySelector('time'));
- for(const id of ['empty','wsl'])assert.equal(rows.get(id).querySelector('small'),null);
- assert.equal(rows.get('named').querySelector('small').textContent,'/named');
- assert.equal(rows.get('different-label').querySelector('small').textContent,'Other distribution');
- assert.equal(rows.get('wsl').querySelector('.session-source'),null);assert.equal(rows.get('wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
+ for(const row of rows.values()){assert.equal(row.querySelector('small'),null);assert.equal(row.querySelector('.ds-session-type'),null);assert.equal(row.children.length,1);}
+ assert.match(rows.get('named').title,/\/named/);assert.match(rows.get('different-label').title,/Other distribution/);
  view.listMode.value='recent';view.renderList();
  assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('small').textContent,'Ubuntu · /wsl');
+ assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
 });
 test('Claude type choice survives provider switches but not loss of that type',async()=>{
  const ui=fixture();ui.setHandler(async url=>({sessions:url.includes('/claude/')?[{id:'code',title:'Code',backend:'code'},{id:'cowork',title:'Cowork',backend:'cowork'}]:[]}));await ui.view.choose('claude');ui.view.surface.value='cowork';ui.view.surface.onchange();await ui.view.choose('deepseek');assert.equal(ui.view.surface.hidden,true);await ui.view.choose('claude');assert.equal(ui.view.surface.value,'cowork');assert.deepEqual(ui.view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['cowork']);

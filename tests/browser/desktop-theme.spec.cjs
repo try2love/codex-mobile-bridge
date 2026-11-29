@@ -75,3 +75,24 @@ test('credential migration notice stays readable and the action remains reachabl
     await page.screenshot({path:info.outputPath('migration-'+language+'-'+theme+'.png')});
   }
 });
+
+test('desktop selection controls keep focus and keyboard operation without an outer frame',async({page,baseURL},info)=>{
+  await page.goto('/__fixture_health');await page.setContent(shell());
+  for(const [i,file] of files.entries()){
+    const url=baseURL+'/__fixture_choice_style_'+i+'.css';await page.route(url,route=>route.fulfill({path:path.join(root,file),contentType:'text/css'}));await page.addStyleTag({url});
+  }
+  await page.evaluate(()=>{
+    const area=document.createElement('section');area.className='network-page';area.id='choice-probe';
+    area.innerHTML='<select aria-label="Choice"><option value="a">Option A</option><option value="b">Option B</option></select><button type="button" aria-haspopup="dialog">Choose connection</button><dialog><button type="button">Confirm choice</button></dialog>';
+    document.querySelector('main').prepend(area);const trigger=area.querySelector('button'),dialog=area.querySelector('dialog');
+    trigger.onclick=()=>dialog.showModal();dialog.querySelector('button').onclick=()=>dialog.close();
+  });
+  for(const theme of ['light','dark']){
+    await page.emulateMedia({colorScheme:theme});const select=page.locator('#choice-probe select'),trigger=page.locator('#choice-probe>button');
+    await select.focus();await page.keyboard.press('ArrowDown');await expect(select).toBeFocused();
+    expect(await select.evaluate(node=>getComputedStyle(node).outlineStyle)).toBe('none');expect(await select.evaluate(node=>getComputedStyle(node).boxShadow)).toBe('none');
+    await page.keyboard.press(process.platform==='darwin'&&info.project.name.startsWith('webkit')?'Alt+Tab':'Tab');await expect(trigger).toBeFocused();await page.keyboard.press('Enter');await expect(page.locator('#choice-probe dialog')).toBeVisible();
+    await page.keyboard.press('Enter');await expect(trigger).toBeFocused();expect(await trigger.evaluate(node=>getComputedStyle(node).outlineStyle)).toBe('none');
+    await page.keyboard.press('Enter');await page.keyboard.press('Escape');await expect(trigger).toBeFocused();
+  }
+});

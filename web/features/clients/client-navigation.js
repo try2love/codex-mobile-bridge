@@ -21,6 +21,14 @@ function bindChatListToolbar(toolbar){
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(update).observe(toolbar);
   later();
 }
+function chatProjectSummary(node,project,row){
+  const summary=node('summary'),icon=node('span','project-group-icon'),name=node('span','project-group-name',project);
+  icon.setAttribute('aria-hidden','true');name.title=project;summary.append(icon,name);
+  const host=row.host||'local',remote=host!=='local'&&!host.startsWith('codex:')&&!host.startsWith('wsl:')&&row.runtime!=='wsl'&&row.access?.runtime!=='wsl';
+  const wsl=row.runtime==='wsl'||row.access?.runtime==='wsl'||host.startsWith('wsl:');
+  if(remote||wsl){if(remote)icon.classList.add('remote');const label=node('span','project-group-host',row.hostLabel||host);label.title=(remote?'SSH':'WSL')+' · '+(row.hostLabel||host);summary.append(label);}
+  return summary;
+}
 function isCodexEntry(id){return typeof id==='string'&&/^(?:wsl|codex):[0-9a-f]{32}$/.test(id);}
 function isCodexClient(id){return id==='codex'||isCodexEntry(id);}
 

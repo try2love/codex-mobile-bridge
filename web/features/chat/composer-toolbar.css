@@ -371,7 +371,7 @@
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
-.custom-composer .composer-submit > button:focus-visible {
+.custom-composer .composer-submit > button:not([aria-haspopup]):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -7px;
 }
@@ -739,4 +739,8 @@
   height: 16px;
   flex: none;
   color: var(--muted);
+}
+
+.custom-composer .composer-submit-caret:focus-visible::after {
+  background: color-mix(in srgb, currentColor 16%, transparent);
 }

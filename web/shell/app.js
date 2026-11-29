@@ -492,19 +492,20 @@ function renderList(){
       if(!groups.has(chat.projectKey)){
         const details=el('details','project-group');
         details.open=localStorage.getItem('group:'+chat.projectKey)!=='closed';
-        details.append(el('summary','',location));
+        details.append(chatProjectSummary(el,chat.projectName,chat));
         details.ontoggle=()=>localStorage.setItem('group:'+chat.projectKey,details.open?'open':'closed');
-        groups.set(chat.projectKey,{details,location});$('sessions').append(details);
+        groups.set(chat.projectKey,details);$('sessions').append(details);
       }
-      parent=groups.get(chat.projectKey).details;
+      parent=groups.get(chat.projectKey);
     }
-    const button=el('button','session'+(chat.id===currentId&&chat.host===currentHost?' selected':''));
+    const button=el('button','session'+(grouped?' project-session':'')+(chat.id===currentId&&chat.host===currentHost?' selected':''));
     button.dataset.id=chat.id;button.dataset.host=chat.host;
     button.append(el('strong','',chat.title));
-    button.append(el('span','session-source',sourceLabel(sessionAccess(chat.access))||t('其他来源')));
-    const context=[chat.orphanedSideChat?t('侧边聊天（主聊天不可用）'):'',!grouped||groups.get(chat.projectKey).location!==location?location:''].filter(Boolean).join(' · '),time=chatListTime(chat.lastUserInputAt);
-    if(chat.pinPending)button.append(el('span','session-source',t('置顶设置待同步')));
-    if(context||time){const meta=el('small');if(context)meta.append(el('span','',context));if(time)meta.append(el('time','',time));button.append(meta);}
+    if(!grouped)button.append(el('span','session-source',sourceLabel(sessionAccess(chat.access))||t('其他来源')));
+    const context=[chat.orphanedSideChat?t('侧边聊天（主聊天不可用）'):'',location].filter(Boolean).join(' · '),time=chatListTime(chat.lastUserInputAt);
+    if(!grouped&&chat.pinPending)button.append(el('span','session-source',t('置顶设置待同步')));
+    if(!grouped&&(context||time)){const meta=el('small');if(context)meta.append(el('span','',context));if(time)meta.append(el('time','',time));button.append(meta);}
+    if(grouped){button.title=[chat.title,sourceLabel(sessionAccess(chat.access)),chat.orphanedSideChat?t('侧边聊天（主聊天不可用）'):'',chat.pinPending?t('置顶设置待同步'):''].filter(Boolean).join(' · ');button.setAttribute('aria-label',button.title);}
     button.onclick=()=>openChat(chat.id,chat.host).catch(e=>toast(e.message));bindSessionMenu(button,chat);parent.append(button);
   }
   if(listHasMore){const more=el('button','plain',t('加载更多聊天'));more.id='sessions-more';more.type='button';more.onclick=()=>loadList().catch(error=>toast(error.message));$('sessions').append(more);}

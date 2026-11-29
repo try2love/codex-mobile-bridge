@@ -13,6 +13,7 @@ function fixture(){
    setTimeout:fn=>{timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id),uuid:()=> 'request-id',
    api:async(url,body)=>{requests.push({url,body});return {status:'confirmed'};},sessionUrl:(id,action,host)=>`/${host}/${id}/${action}`,loadList:async()=>{}});
  context.ClientIdentity=require('../web/features/clients/client-lifecycle.js').ClientIdentity;context.URLSearchParams=URLSearchParams;
+ require('./fixtures/codex-entry-predicates.cjs')(context);
  vm.runInContext(code,context);
  const row=(id,recency,pinned=false)=>({id,host:'local',title:id,projectKey:'p',projectName:'Project',hostLabel:'Local',recency,bridgePinned:pinned,access:{}});
  return {context,$,node,row,requests,dialogs,copies,fireTimers(){const work=[...timers.values()];timers.clear();work.forEach(fn=>fn());}};
@@ -61,7 +62,7 @@ test('recent chat order continues to use activity when a chat is unassigned',()=
  ui.context.renderList();
  assert.deepEqual(ui.$('sessions').children.map(row=>row.dataset.id),['unassigned','assigned']);
 });
-test('Codex project metadata retains status and unmatched locations without empty placeholders',()=>{
+test('Codex project rows omit source and time while preserving status in their accessible title',()=>{
  const ui=fixture();ui.context.chatListTime=value=>value?'10:00 11/28':'';ui.context.listRows=[
   {...ui.row('timed',4),lastUserInputAt:1795800000000},ui.row('empty',3),
   {...ui.row('orphaned',2),orphanedSideChat:true},
@@ -70,10 +71,7 @@ test('Codex project metadata retains status and unmatched locations without empt
  const meta=row=>row.children.find(node=>node.tag==='small');
  ui.context.renderList();assert.equal(meta(ui.$('sessions').children[0]).children[0].textContent,'Project · 此电脑');
  ui.$('list-mode').value='project';ui.context.renderList();const rows=ui.$('sessions').children[0].children.slice(1);
- assert.deepEqual(meta(rows[0]).children.map(node=>node.tag),['time']);assert.equal(meta(rows[1]),undefined);
- assert.equal(meta(rows[2]).children[0].textContent,'侧边聊天（主聊天不可用）');
- assert.equal(meta(rows[3]).children[0].textContent,'Project · Server');
- assert.ok(rows.every(row=>row.children.some(node=>node.cls==='session-source'&&node.textContent==='APP')));
+ assert.ok(rows.every(row=>!meta(row)&&row.children.length===1));assert.match(rows[2].title,/侧边聊天（主聊天不可用）/);
 });
 test('opaque provider IDs and archive capability stay isolated',async()=>{
  const ui=fixture(),chat={...ui.row('opaque/native-id',1),capabilities:{archive:true}};

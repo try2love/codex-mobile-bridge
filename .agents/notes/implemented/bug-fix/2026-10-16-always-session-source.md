@@ -2,6 +2,8 @@
 
 Status: implemented
 
+项目模式采用[独立列表阅读设置与项目文件夹呈现](../feature/2026-11-29-independent-list-reading-and-project-folders.md)的明确例外；本篇来源规则在最近模式继续有效。
+
 ## 问题
 
 仅包含 CLI 聊天的列表看起来像 Desktop 聊天，因为只有一种来源可用时来源标签会消失。用户无法判断将由哪个运行时继续聊天。

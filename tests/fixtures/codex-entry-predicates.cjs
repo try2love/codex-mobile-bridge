@@ -4,5 +4,7 @@ module.exports=function loadCodexEntryPredicates(context){
   const source=fs.readFileSync(path.join(__dirname,'../../web/features/clients/client-navigation.js'),'utf8');
   const predicates=source.match(/^function isCodex(?:Entry|Client)\([^\n]+$/gm);
   if(predicates?.length!==2)throw Error('Expected both Codex entry predicates');
-  vm.runInContext(predicates.join('\n'),context);
+  // The app's list renderer shares its project header with the desktop list.
+  const summary=source.slice(source.indexOf('function chatProjectSummary('),source.indexOf('function isCodexEntry('));
+  vm.runInContext(summary+'\n'+predicates.join('\n'),context);
 };

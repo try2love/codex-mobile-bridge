@@ -18,6 +18,52 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+test('select choices retain focus without a residual outline in every host',async({browser,baseURL})=>{
+  const results=[];
+  for(const [host,userAgent] of [['browser',undefined],['ios','BridgeMobile/1.0-iOS'],['android','BridgeMobile/1.0-Android'],['harmony','BridgeMobile/1.0-HarmonyOS']]){
+    const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,...(userAgent?{userAgent}:{})});
+    await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+    const page=await context.newPage();
+    try{
+      await ready(page,'session-menu');await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+      await page.evaluate(native=>document.documentElement.classList.toggle('bridge-mobile',native),host!=='browser');
+      expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host);
+      const select=page.locator('#list-mode');await select.focus();await page.keyboard.press('ArrowDown');
+      await select.selectOption('project');await expect(select).toBeFocused();
+      const keyboard=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
+      expect(keyboard.outline,host+' keyboard outline').toBe('none');expect(keyboard.shadow).toBe('none');
+      await select.tap();await page.keyboard.press('Escape');await select.selectOption('recent');await expect(select).toBeFocused();
+      const touch=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
+      expect(touch.outline,host+' touch outline').toBe('none');expect(touch.shadow).toBe('none');
+      await page.keyboard.press('Tab');expect(await select.evaluate(node=>document.activeElement===node)).toBe(false);
+      await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
+      for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
+        const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');
+        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('none');await expect(control).toBeFocused();
+      }
+      await page.keyboard.press('Escape');
+      const picker=page.locator('.client-picker');await picker.focus();await page.keyboard.press('Enter');
+      await expect(page.locator('.client-picker-dialog')).toBeVisible();await page.locator('.client-picker-options [data-client-id="codex"]').press('Enter');
+      await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('none');
+      await page.keyboard.press('Enter');await page.keyboard.press('Escape');await expect(picker).toBeFocused();
+      await page.evaluate(()=>{
+        document.getElementById('chat').hidden=false;document.getElementById('welcome').hidden=true;document.getElementById('app').classList.add('chat-open');
+        state={status:'active',connected:true};document.getElementById('message').value='Synthetic unsent draft';composerToolbar.setCollapsed(false);
+        const submit=composerToolbar.submitControl;submit.send.disabled=false;submit.stop.hidden=false;submit.mode.disabled=false;
+        for(const option of submit.mode.options)option.disabled=false;submit.sync();
+      });
+      const caret=page.locator('#chat .composer-submit-caret');await expect(caret).toBeVisible();await caret.focus();await page.keyboard.press('Enter');
+      await expect(page.locator('.composer-submit-menu[open]')).toBeVisible();await page.keyboard.press('Escape');await expect(caret).toBeFocused();
+      await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');await expect(caret).toBeFocused();
+      const custom=await caret.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow}));
+      expect(custom.outline,host+' custom follow-up picker').toBe('none');expect(custom.shadow).toBe('none');
+      expect(await page.locator('#message').inputValue()).toBe('Synthetic unsent draft');
+      results.push({host,keyboard,touch,custom});
+    }finally{await context.close();}
+  }
+  await test.info().attach('select-focus',{body:JSON.stringify(results,null,2),contentType:'application/json'});
+});
+
 test('reading density controls both chat-list modes and preserves their visible conversation',async({page})=>{
   await ready(page,'session-menu');
   await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
@@ -29,11 +75,18 @@ test('reading density controls both chat-list modes and preserves their visible 
     expect(result.passed).toBeGreaterThan(150);measurements.push(...result.measurements);
     if(width===390||width===1440)for(const density of width===390?['standard','compact']:['standard']){
       await page.evaluate(async density=>{
-        clientNavigation.provider='codex';document.getElementById('app').classList.remove('desktop-mode');desktopSessions.container.hidden=true;
-        const select=document.getElementById('appearance-density');select.value=density;select.onchange();
+        showProjectListPreview();
+        const select=document.getElementById('appearance-list-density');select.value=density;select.onchange();
         await new Promise(requestAnimationFrame);document.getElementById('sessions').scrollTop=0;await new Promise(requestAnimationFrame);
       },density);
       await page.screenshot({path:test.info().outputPath('density-'+width+'-'+density+'.png')});
+      if(width===390&&density==='compact'){
+        const appearance=await page.evaluate(()=>JSON.parse(localStorage.getItem('bridge-appearance')));
+        await page.evaluate(async()=>{const font=document.getElementById('appearance-list-font');font.value=28;font.oninput();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);});
+        await page.screenshot({path:test.info().outputPath('list-font-28-390.png')});
+        await page.evaluate(async appearance=>{localStorage.setItem('bridge-appearance',JSON.stringify(appearance));document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:appearance}));await new Promise(requestAnimationFrame);},appearance);
+      }
+      if(width===390&&density==='standard'){await page.evaluate(()=>{document.getElementById('appearance-dialog').showModal();document.getElementById('appearance-list-font').scrollIntoView({block:'center'});});await page.screenshot({path:test.info().outputPath('reading-settings-390.png')});await page.evaluate(()=>document.getElementById('appearance-dialog').close());}
     }
   }
   const geometry=test.info().outputPath('chat-list-density-geometry.json');writeFileSync(geometry,JSON.stringify(measurements,null,2));
