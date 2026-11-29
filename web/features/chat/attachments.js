@@ -67,6 +67,28 @@ function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offli
   if(attachments.children.length)node.append(attachments);
 }
 class ChatAttachments {
+  static async uploadBinary(url,data,type,csrf,onUnauthorized){
+    const controller=new AbortController();let expired=false,timer;
+    const interrupted=()=>Object.assign(Error(BridgeI18n.t('附件上传中断，请重试')),{name:'AbortError',retryable:false});
+    const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;controller.abort();reject(interrupted());},45000);});
+    const upload=async()=>{
+      // ArkWeb cannot reliably stream picker-backed Blobs. Other hosts retain
+      // their streaming body so large attachments do not need an extra copy.
+      const materialize=typeof BridgeHost!=='undefined'&&BridgeHost.kind()==='harmony'&&typeof Blob!=='undefined'&&data instanceof Blob;
+      const payload=materialize?await data.arrayBuffer():data;
+      if(expired)throw interrupted();
+      const response=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':type||'application/octet-stream','X-CSRF-Token':csrf},body:payload,signal:controller.signal});
+      const result=await response.json();
+      if(!response.ok){
+        if(response.status===401)onUnauthorized?.();
+        throw Object.assign(Error(result.error||BridgeI18n.t('附件上传失败，请重试')),{retryable:response.status>=500||response.status===429});
+      }
+      return result;
+    };
+    try{return await Promise.race([upload(),deadline]);}
+    catch(error){if(error?.name==='AbortError')throw interrupted();throw error;}
+    finally{clearTimeout(timer);}
+  }
   constructor({root,button,input,upload,onChange,onDraftChange,preview,paste,drop,thumbnail,chooseReference,canReference=()=>true,menuChoices=()=>[],canUpload=()=>true,anchor=()=>button}){
     Object.assign(this,{root,button,input,upload,onChange,onDraftChange,preview,thumbnail,canUpload});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
     button.onclick=()=>{

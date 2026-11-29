@@ -106,31 +106,39 @@ struct Index {
     const targets = paths ?? this.stagedUploads;
     for (let i = 0; i < targets.length; i++) {
       try { fileIo.unlinkSync(targets[i]); } catch {}
+      try { fileIo.rmdirSync(targets[i].slice(0, targets[i].lastIndexOf('/'))); } catch {}
     }
     if (!paths) { this.stagedUploads = []; }
   }
 
-  private stageSelectedUploads(context: common.UIAbilityContext, uris: string[]): StagedUploads {
+  private async stageSelectedUploads(context: common.UIAbilityContext, uris: string[]): Promise<StagedUploads> {
     const chosen: string[] = [];
     const copied: string[] = [];
-    for (let i = 0; i < uris.length; i++) {
-      const uri = uris[i];
-      const dotIdx = uri.lastIndexOf('.');
-      const rawExt = dotIdx >= 0 ? uri.slice(dotIdx).replace(/[^a-zA-Z0-9.]/g, '') : '';
-      const ext = rawExt.length > 0 && rawExt.length <= 8 ? rawExt : '';
-      const destPath = context.cacheDir + '/bridge-upload-' + util.generateRandomUUID() + ext;
-      try {
-        const src = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+    let total = 0;
+    try {
+      for (const uri of uris.slice(0, 10)) {
+        let name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1));
+        if (!name || name === '.' || name === '..' || /[\\/\u0000-\u001f]/.test(name)) { name = 'attachment'; }
+        const directory = context.cacheDir + '/bridge-upload-' + util.generateRandomUUID();
+        const destPath = directory + '/' + name;
+        const src = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
         try {
-          fileIo.copyFileSync(src.fd, destPath);
-          chosen.push(destPath);
+          const stat = await fileIo.stat(src.fd);
+          total += stat.size;
+          if (!stat.isFile() || stat.size < 1 || stat.size > 20 * 1024 * 1024 || total > 100 * 1024 * 1024) {
+            throw new Error('附件大小超出限制');
+          }
+          await fileIo.mkdir(directory);
           copied.push(destPath);
-        } finally { fileIo.closeSync(src); }
-      } catch {
-        chosen.push(uri);
+          await fileIo.copyFile(src.fd, destPath);
+          chosen.push(destPath);
+        } finally { await fileIo.close(src); }
       }
+      return { chosen, copied };
+    } catch {
+      this.cleanupStagedUploads(copied);
+      throw new Error('无法读取附件，请检查文件大小和访问权限');
     }
-    return { chosen, copied };
   }
 
   private toast(message: string): void {
@@ -142,17 +150,25 @@ struct Index {
     if (!this.guard.accepts(url, this.controller.getUrl())) { cancel(); return true; }
     const generation = this.guard.generation;
     const text = (message || '').slice(0, 500);
-    const prompt = cancellable
+    let settled = false;
+    const finish = (accepted: boolean): void => {
+      if (settled) { return; }
+      settled = true;
+      if (accepted) { confirm(); } else { cancel(); }
+    };
+    try {
+      const prompt = cancellable
       ? this.getUIContext().getPromptAction().showDialog({
           title, message: text, buttons: [{ text: '取消', color: '#64748B' }, { text: '确定', color: '#2563EB' }]
         })
       : this.getUIContext().getPromptAction().showDialog({
           title, message: text, buttons: [{ text: '确定', color: '#2563EB' }]
         });
-    prompt.then(result => {
-      if (!this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation)) { cancel(); return; }
-      if (!cancellable || result.index === 1) { confirm(); } else { cancel(); }
-    }).catch(() => { cancel(); });
+      prompt.then(result => {
+        const current = this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation);
+        finish(current && (!cancellable || result.index === 1));
+      }).catch(() => { finish(false); });
+    } catch { finish(false); }
     return true;
   }
 
@@ -186,6 +202,7 @@ struct Index {
       this.scripts = [{ script, scriptRules: ['*'] }];
       this.activeOrigin = origin;
       this.guard.navigate(origin);
+      this.cleanupStagedUploads();
       try {
         if (!target.includes('#pair=')) { await DeviceBinding.restore(origin, () => this.appForeground && this.activeOrigin === origin); }
         if (this.controllerAttached) { this.controller.loadUrl(target); }
@@ -312,7 +329,7 @@ struct Index {
               this.controller.setCustomUserAgent(this.controller.getUserAgent() + ' ' + MobileIdentity.userAgent());
             })
             .onTouch((event) => { if (event.type === TouchType.Up) { this.guard.touch(); } })
-            .onPageBegin(() => { this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false; this.guard.navigate(this.activeOrigin); })
+            .onPageBegin(() => { this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false; this.guard.navigate(this.activeOrigin); this.cleanupStagedUploads(); })
             .onPrompt((event) => {
               if (!event) { return false; }
               try {
@@ -363,19 +380,18 @@ struct Index {
               const options = new picker.DocumentSelectOptions();
               options.maxSelectNumber = event.fileSelector.getMode() === FileSelectorMode.FileOpenMultipleMode ? 10 : 1;
               const context = getContext(this) as common.UIAbilityContext;
-              new picker.DocumentViewPicker(context).select(options).then(files => {
+              new picker.DocumentViewPicker(context).select(options).then(async files => {
                 if (!files || !files.length || !this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation)) {
                   event.result.handleFileList([]); return;
                 }
-                this.cleanupStagedUploads();
-                const staged = this.stageSelectedUploads(context, files);
+                const staged = await this.stageSelectedUploads(context, files);
                 if (!this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation)) {
                   this.cleanupStagedUploads(staged.copied);
                   event.result.handleFileList([]); return;
                 }
-                this.stagedUploads = staged.copied;
+                this.stagedUploads.push(...staged.copied);
                 event.result.handleFileList(staged.chosen);
-              }).catch(() => { event.result.handleFileList([]); });
+              }).catch(() => { event.result.handleFileList([]); this.toast('无法读取附件，请检查文件大小和访问权限'); });
               return true;
             })
             .onDownloadStart((event) => {

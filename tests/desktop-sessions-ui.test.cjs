@@ -2305,7 +2305,7 @@ test('desktop account change saves the previous draft before invalidating the ma
 test('uploadBinary converts Blob payloads to ArrayBuffer and maps AbortError to retry message',async()=>{
  const ui=await opened(),view=ui.view;
  const buffer=new Uint8Array([1,2,3,4]).buffer;
- ui.run('globalThis.Blob=class { constructor(buf){ this._buf=buf; } arrayBuffer(){ return Promise.resolve(this._buf); } };');
+ ui.run('globalThis.BridgeHost={kind:()=> "harmony"};globalThis.Blob=class { constructor(buf){ this._buf=buf; } arrayBuffer(){ return Promise.resolve(this._buf); } };');
  const blob=ui.run('new Blob(new Uint8Array([1,2,3,4]).buffer)');
  const ok=await view.uploadBinary('/api/uploads',blob,'image/png');
  assert.equal(ok.image,true);
@@ -2315,4 +2315,19 @@ test('uploadBinary converts Blob payloads to ArrayBuffer and maps AbortError to 
  assert.ok(upload.signal);
  ui.setUploadHandler(async()=>{throw Object.assign(Error('aborted'),{name:'AbortError'});});
  await assert.rejects(()=>view.uploadBinary('/api/uploads',blob,'image/png'),/附件上传中断，请重试/);
+});
+
+test('upload deadline includes a stalled Blob read and prevents a late request',async()=>{
+ const ui=await opened(),view=ui.view;
+ ui.run(`globalThis.Blob=class { arrayBuffer(){return new Promise(resolve=>{window.finishUploadRead=resolve;});} };
+  globalThis.BridgeHost={kind:()=> 'harmony'};
+  const originalTimeout=setTimeout;globalThis.setTimeout=(fn,ms)=>{if(ms===45000){window.expireUpload=fn;return 987;}return originalTimeout(fn,ms);};`);
+ const blob=ui.run('new Blob()');let outcome='pending';
+ const request=view.uploadBinary('/api/uploads',blob,'image/png').then(()=>{outcome='resolved';},error=>{outcome=error.message;});
+ ui.run('window.expireUpload()');
+ for(let i=0;i<10;i++)await Promise.resolve();
+ assert.match(outcome,/附件上传中断，请重试/);
+ ui.run('window.finishUploadRead(new Uint8Array([1]).buffer)');
+ await request;for(let i=0;i<10;i++)await Promise.resolve();
+ assert.equal(ui.calls.filter(c=>c.upload).length,0);
 });

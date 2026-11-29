@@ -12,6 +12,10 @@ Status: implemented
 
 原生 prompt 验证选定 origin/设备前缀、token、当前页面及导航代际；复制、上传和文件导出沿真实点击或系统选择器。异步回复、网络结果和选择器返回重新核验身份与前台状态。网关请求使用 API21 支持的 RCP，明确关闭重定向，不通过不支持的 http.maxRedirects 假装实现凭据边界。
 
+系统选择器选中的附件通过异步文件 API 暂存到独立缓存子目录，保留原文件名，沿共享工作台的单文件 20 MiB、单批 100 MiB 限制。后续选择不删除仍可能被 ArkWeb 读取的先前文件；导航、页面销毁及复制失败清理各自持有的临时文件。网页 confirm/alert 由原生对话框处理，返回前重新核验文档代际，同步异常和异步失败均取消且只结算一次。
+
+Codex 与其他客户端的附件和缩略图上传共用 `ChatAttachments.uploadBinary`。仅 Harmony 将 Blob 物化为 ArrayBuffer；其他宿主保留流式请求体。45 秒总截止时间覆盖读取、网络和响应解析，超时后的迟到读取不会再发出请求，认证、CSRF 与原会话 URL 仍由调用入口提供。已挂起的底层 Blob 读取不能由 JavaScript 强制终止，但调用方不再无限等待。
+
 API 21 的 `fetchCookieSync` 只接收 URL 和 incognito；恢复时使用 `configCookieSync` 的 includeHttpOnly 参数写入 HttpOnly Cookie。`NetConnection.register/unregister` 使用 callback，注册成功后刷新网络，停止后的迟到注册完成只注销旧监听器。缺少 `networkCap` 时禁止自动传输。存储空间使用 CoreFileKit 导出的 `statfs`。
 
 动态 JSON 延续 `ArchiveObject`，Record 字面量使用字符串键，嵌套对象补充明确类型以通过 ArkTS 检查。序列化字段与数据库格式保持兼容。离线资源拦截始终返回 `WebResourceResponse`，资源壳不可用时返回 403，阻止网络回退。
@@ -29,6 +33,8 @@ RDB 使用 S3 和加密配置，按账号、会话、记录、正文偏移及附
 直接采用贡献版省去大量平台适配，但现有服务端没有 Huawei 推送提供方，不能靠改一个 kind 字符串获得后台推送。复制 Android 的跨路线切换也缺原生证明验证，继续保留缺口比放宽认证更合适。
 
 整会话 JSON 的存取接口更简单，但会随长会话增长拖慢首屏和导入；在原生桥中用 base64 反复传整块则增加字符串和数据库写入负担。因此完整传输走原生二进制，阅读走有界记录页；仅离线图片查看按需通过现有页面协议返回块。
+
+PR #273 的单纯 AbortController 只能取消网络，不能结束此前悬挂的 Blob 读取；对所有平台物化又增加内存副本。共享总截止时间与 Harmony 专属物化覆盖两类聊天入口，并保留其他宿主原有上传方式。PR #274 的弹窗处理沿用原生 DocumentGuard，不将网页弹窗与异步问题卡的状态混为一谈。
 
 ## 影响
 
