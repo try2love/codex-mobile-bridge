@@ -642,14 +642,14 @@ def _csrf_token(pid, args):
 _MAX_HUB_DISCOVERY_BYTES = 16384
 
 
-def _daemon_hub_info(home, data_name, pid):
-    """Read bounded csrfToken and httpPort for a verified PID from daemon/hub_*.json."""
+def _daemon_hub_token(home, data_name, pid):
+    """Read a bounded csrfToken for a verified PID; httpPort serves the hub UI."""
     if type(pid) is not int or pid <= 0:
-        return None, set()
+        return None
     surface_dir = Path(home)/'.gemini'/data_name
     daemon_dir = surface_dir/'daemon'
     if surface_dir.is_symlink() or daemon_dir.is_symlink() or not daemon_dir.is_dir():
-        return None, set()
+        return None
     candidates = []
     try:
         for entry in daemon_dir.glob('hub_*.json'):
@@ -665,7 +665,7 @@ def _daemon_hub_info(home, data_name, pid):
             except OSError:
                 continue
     except OSError:
-        return None, set()
+        return None
     candidates.sort(key=lambda item: item[0], reverse=True)
     for _, path in candidates[:16]:
         try:
@@ -680,12 +680,8 @@ def _daemon_hub_info(home, data_name, pid):
             continue
         token = data.get('csrfToken')
         valid_token = token if (isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{16,256}', token)) else None
-        ports = set()
-        http_port = data.get('httpPort')
-        if type(http_port) is int and 1024 <= http_port <= 65535:
-            ports.add(http_port)
-        return valid_token, ports
-    return None, set()
+        return valid_token
+    return None
 
 
 def endpoint(surface, home):
@@ -706,9 +702,8 @@ def endpoint(surface, home):
         if not _trusted_image(before['image'], pid=before['pid']):
             continue
         token = _csrf_token(before['pid'], args)
-        hub_token, hub_ports = _daemon_hub_info(home, data_name, before['pid'])
         if not token:
-            token = hub_token
+            token = _daemon_hub_token(home, data_name, before['pid'])
         if not token or not re.fullmatch(r'[A-Za-z0-9_-]{16,256}', token):
             continue
         # Read only the matching product's log. A log port alone is never
@@ -725,7 +720,7 @@ def endpoint(surface, home):
             logs = [Path(os.environ.get('APPDATA', ''))/('Antigravity' if surface == 'app' else 'Antigravity IDE')/'logs/language_server.log']
         else:
             logs = [Path(home)/'.config'/('Antigravity' if surface == 'app' else 'Antigravity IDE')/'logs/language_server.log']
-        ports = set(hub_ports)
+        ports = set()
         for log in logs:
             if log.is_file():
                 ports.update(_log_ports(log))

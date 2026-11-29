@@ -626,7 +626,7 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             self.assertEqual(discovered['antigravity']['installations']['app']['executable'], str(appimage_file))
             self.assertEqual(discovered['antigravity']['version'], '2.33.0')
 
-    def test_daemon_hub_discovery_falls_back_for_token_and_port_with_safety_checks(self):
+    def test_daemon_hub_token_fallback_keeps_logged_ls_port_and_safety_checks(self):
         _, mac_image = self.bundle()
         win_image = self.home/'Programs/Antigravity/resources/bin/language_server.exe'
         win_image.parent.mkdir(parents=True)
@@ -650,30 +650,38 @@ class AntigravityDiscoveryTests(unittest.TestCase):
         (daemon_dir/'hub_55555.json').symlink_to(target)
 
         args = ['--standalone', '--app_data_dir', 'antigravity']
+        roaming = self.home/'AppData/Roaming'
+        win_log = roaming/'Antigravity/logs/language_server.log'
+        mac_log = self.home/'Library/Logs/Antigravity/language_server.log'
+        for log in (win_log, mac_log):
+            log.parent.mkdir(parents=True)
+            log.write_text('Language server listening on random port at 44445 for HTTP\n')
         win_identity = {'pid': 123, 'uid': 1, 'image': str(win_image), 'birth': [1, 2]}
-        with mock.patch.object(native.sys, 'platform', 'win32'), \
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
                 mock.patch.object(Path, 'home', return_value=self.home), \
                 mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
                 mock.patch.object(native, '_identity', return_value=win_identity), \
-                mock.patch.object(native, '_listener', side_effect=lambda _p, port, _img: port == 44444):
+                mock.patch.object(native, '_listener', return_value=True):
             value = native.endpoint('app', self.home)
-            self.assertEqual(value['address'], 'http://127.0.0.1:44444')
+            self.assertEqual(value['address'], 'http://127.0.0.1:44445')
             self.assertEqual(value['token'], 'h'*36)
 
-        # macOS also falls back to hub_*.json for both token and port when env & logs lack them.
+        # Same-PID UI and LS listeners still resolve only the logged LS endpoint.
         mac_identity = {'pid': 123, 'uid': 1, 'image': str(mac_image), 'birth': [1, 2]}
         with mock.patch.object(native.sys, 'platform', 'darwin'), \
                 mock.patch.object(Path, 'home', return_value=self.home), \
                 mock.patch('bridge.platforms.macos.codex_daemon_env._environment', return_value={}), \
                 mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
                 mock.patch.object(native, '_identity', return_value=mac_identity), \
-                mock.patch.object(native, '_listener', side_effect=lambda _p, port, _img: port == 44444):
+                mock.patch.object(native, '_listener', return_value=True):
             value = native.endpoint('app', self.home)
-            self.assertEqual(value['address'], 'http://127.0.0.1:44444')
+            self.assertEqual(value['address'], 'http://127.0.0.1:44445')
             self.assertEqual(value['token'], 'h'*36)
 
         # Listener ownership and process generation checks still block mismatched or changed processes.
-        with mock.patch.object(native.sys, 'platform', 'win32'), \
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
                 mock.patch.object(Path, 'home', return_value=self.home), \
                 mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
                 mock.patch.object(native, '_identity', side_effect=[win_identity, {**win_identity, 'birth': [2, 3]}]), \
@@ -681,7 +689,8 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.endpoint('app', self.home)
 
-        with mock.patch.object(native.sys, 'platform', 'win32'), \
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
                 mock.patch.object(Path, 'home', return_value=self.home), \
                 mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
                 mock.patch.object(native, '_identity', return_value=win_identity), \
@@ -690,13 +699,26 @@ class AntigravityDiscoveryTests(unittest.TestCase):
                 native.endpoint('app', self.home)
 
         # Boolean PID 1 must never match integer pid=1.
-        self.assertEqual(native._daemon_hub_info(self.home, 'antigravity', 1), (None, set()))
+        self.assertIsNone(native._daemon_hub_token(self.home, 'antigravity', 1))
+
+        # Hub httpPort alone is a UI listener and cannot authorize LS RPC.
+        win_log.unlink()
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                mock.patch.object(native, '_identity', return_value=win_identity), \
+                mock.patch.object(native, '_listener', return_value=True):
+            with self.assertRaises(ValueError):
+                native.endpoint('app', self.home)
+        win_log.write_text('Language server listening on random port at 44445 for HTTP\n')
 
         # Invalid token format in hub JSON cannot bypass token validation.
         (daemon_dir/'hub_44444.json').write_text(json.dumps({
             'pid': 123, 'httpPort': 44444, 'csrfToken': 'short!',
         }))
-        with mock.patch.object(native.sys, 'platform', 'win32'), \
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
                 mock.patch.object(Path, 'home', return_value=self.home), \
                 mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
                 mock.patch.object(native, '_identity', return_value=win_identity), \
