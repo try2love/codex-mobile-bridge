@@ -103,14 +103,16 @@ point, not a claim that the gateway is connected or the account is entitled.
    records removal of the former cloud-specific inbox initialization.
 4. Sign in on the phone and select the computer. Login lists same-account desktops
    without creating requests. Saved, verified phones reconnect directly.
-5. For a new connection, scan the QR in the desktop's **Cloud Devices** list and
-   click **Allow Connection** there. The app verifies the full encrypted fingerprint
-   and sends the QR challenge over Noise. A copied pairing code uses the same check.
-   Unapproved requests expire after ten minutes and are not permissions.
+5. For a new connection, scan the QR in the desktop's **Cloud Devices** list.
+   Scanning grants permission: after the app verifies the full encrypted fingerprint
+   and sends the QR challenge over Noise, the gateway automatically confirms access.
+   No extra **Allow Connection** click is needed. A copied pairing code uses the same
+   check. Unscanned requests expire after ten minutes and are not permissions.
+   Repeated scans and status refreshes never retry an uncertain access write.
 6. **Pair again** replaces the damaged binding for this computer, not the whole
-   phone. A different installation can select one exact old authorization on the
-   desktop before confirming. The selected old binding is revoked only when the
-   new approval commits; other phones and desktops are unchanged.
+   phone. The request identifies that exact old binding, which is shown beside the
+   QR and revoked only when the new approval commits. A new phone keeps existing
+   authorizations; remove an old phone separately using **Delete**.
 7. To remove an old phone without pairing a replacement, click **Delete** in its
    **Cloud Devices** row and confirm the name and short code. This disconnects
    the phone from this computer and revokes only this pairing, even if the
@@ -129,7 +131,7 @@ If the desktop is still signed in to the retired Official Cloud origin, use
 with **Official Cloud** selected. Local sign-out works even when the retired
 server is offline. Use the same account at `https://bridge.apijr.xyz`; if already
 signed in there, no action is needed. On the updated phone app, sign in to
-**Official Cloud**, scan the new desktop QR and approve it. Credentials, phone
+**Official Cloud** and scan the new desktop QR. Credentials, phone
 permissions, and web access grants do not cross origins. Account days and local
 files stay in place. Unchanged self-hosted origins do not require re-pairing.
 

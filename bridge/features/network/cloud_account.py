@@ -463,6 +463,7 @@ class Controller:
                 matches = not pin or pin.get('mobile_public_key') == record['mobile_public_key']
                 verified = bool(proof.get('mobile_public_key') == record['mobile_public_key']
                                 and (not pending or proof.get('installation_id') == installation and proof.get('expires_at', 0) > time.time())
+                                and (not pending or proof.get('replaces_binding_id', '') == (record.get('replaces_binding_id') or ''))
                                 and proof.get('safety_code') and proof.get('preview_public_key'))
                 if pending and not verified:
                     continue
@@ -481,7 +482,7 @@ class Controller:
                                 'device_revoked': record.get('device_revoked') is True, **access})
             return {'devices': devices}
 
-    def set_binding_access(self, value, block=None):
+    def set_binding_access(self, value, block=None, *, expected_authority=None):
         binding = str(uuid.UUID(value['binding_id']))
         allowed, expected = value.get('allowed'), value.get('expected_revision')
         confirm = value.get('confirm_pairing', False)
@@ -493,6 +494,9 @@ class Controller:
             config = self.config()
             if not config:
                 raise CloudError('login_required', 401)
+            if expected_authority is not None and (config != expected_authority[0]
+                    or self.secret(config).get('device_token') != expected_authority[1]):
+                raise CloudError('credential_scope_mismatch')
             key = scope(config['origin'], config['account_id'])
             pin = self.trusted_pin(config, binding)
             generation = self.access.begin(key, config['gateway_id'], binding, allowed, expected)
@@ -518,6 +522,7 @@ class Controller:
                          if confirm else pin)
                 if (not proof or proof.get('mobile_public_key') != mobile
                         or confirm and (proof.get('installation_id') != record.get('installation_id')
+                                       or proof.get('replaces_binding_id', '') != replace
                                        or proof.get('scan_verified') is not True or proof.get('expires_at', 0) <= time.time()
                                        or not proof.get('safety_code') or not proof.get('preview_public_key'))):
                     raise CloudError('device_proof_unavailable')
