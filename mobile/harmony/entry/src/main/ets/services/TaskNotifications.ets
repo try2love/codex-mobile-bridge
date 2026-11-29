@@ -49,7 +49,7 @@ export class TaskNotifications {
       if (saved['binding'] === binding && typeof saved['streamId'] === 'string' && (saved['streamId'] as string).length <= 128 &&
         Number.isSafeInteger(saved['cursor']) && (saved['cursor'] as number) >= 0) { return saved; }
     } catch {}
-    return { binding, streamId: '', cursor: 0 };
+    return { 'binding': binding, 'streamId': '', 'cursor': 0 };
   }
   private async save(checkpoint: ArchiveObject, generation: number): Promise<void> {
     if (!this.current(generation) || !this.prefs) { throw new Error('通知连接已变化'); }
@@ -94,12 +94,12 @@ export class TaskNotifications {
           const sequence = event['sequence'] as number;
           if (!Number.isSafeInteger(sequence) || sequence <= previous || sequence > (data['cursor'] as number)) { throw new Error('无效通知顺序'); }
           if (event['unread'] !== false) { await this.post(stream, event, generation); }
-          previous = sequence; await this.save({ binding, streamId: stream, cursor: sequence }, generation);
+          previous = sequence; await this.save({ 'binding': binding, 'streamId': stream, 'cursor': sequence }, generation);
         }
       }
       // First use and stream replacement establish a baseline, never replay old alerts.
-      await this.save({ binding, streamId: data['streamId'], cursor: data['cursor'],
-        revision: data['enabled'] === true && data['longPoll'] === 60 ? data['revision'] || '' : '' }, generation);
+      await this.save({ 'binding': binding, 'streamId': data['streamId'], 'cursor': data['cursor'],
+        'revision': data['enabled'] === true && data['longPoll'] === 60 ? data['revision'] || '' : '' }, generation);
       delay = waiting ? Math.max(250, 1000 - (Date.now() - started)) : 3000;
     } catch {}
     if (this.current(generation)) { this.timer = setTimeout(() => { this.receive(generation, false).catch(() => {}); }, delay); }

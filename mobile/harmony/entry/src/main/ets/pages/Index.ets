@@ -1,7 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
-import { picker, statvfs } from '@kit.CoreFileKit';
+import { picker, statfs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { ComputerStore } from '../services/ComputerStore';
 import { GatewayUrl } from '../services/GatewayUrl';
@@ -55,7 +55,7 @@ struct Index {
   private offline: OfflineBridge = new OfflineBridge(this.archive, this.guard, this.controller, this.token);
   private network: NetworkPolicy = new NetworkPolicy(() => { if (this.controllerAttached) { this.offline.publish(); } });
   private transfer: HistoryTransfer = new HistoryTransfer(this.archive, this.network,
-    () => statvfs.getFreeSizeSync((getContext(this) as common.UIAbilityContext).filesDir), () => { this.toast('无法保存附件，请重试'); });
+    () => statfs.getFreeSizeSync((getContext(this) as common.UIAbilityContext).filesDir), () => { this.toast('无法保存附件，请重试'); });
   private downloads: AttachmentDownload = new AttachmentDownload(state => {
     const copy = new DownloadState();
     copy.phase = state.phase; copy.name = state.name; copy.bytes = state.bytes;
@@ -67,9 +67,9 @@ struct Index {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
     if (foreground) { this.network.start().catch(() => {}); } else { this.network.stop(); }
-    this.visibility();
+    this.updateForeground();
   };
-  private visibility(): void {
+  private updateForeground(): void {
     this.guard.foreground = this.appForeground && this.inWeb && !this.offlineAccount && !this.recordsOpen;
     if (this.controllerAttached) { this.offline.publish(); }
   }
@@ -120,7 +120,7 @@ struct Index {
       this.addresses = next;
       this.input = '';
       if (this.webUrl && origin === this.activeOrigin && !target.includes('#pair=')) {
-        this.inWeb = true; this.visibility();
+        this.inWeb = true; this.updateForeground();
         return;
       }
       const previousOrigin = this.activeOrigin;
@@ -136,10 +136,10 @@ struct Index {
       } catch (error) {
         this.activeOrigin = previousOrigin;
         if (previousOrigin) { this.guard.navigate(previousOrigin); }
-        throw error;
+        throw error as Error;
       }
       this.errorText = '';
-      this.inWeb = true; this.visibility();
+      this.inWeb = true; this.updateForeground();
     } catch { this.toast('无法打开地址，请检查网关地址和本机存储'); }
     finally { this.opening = false; }
   }
@@ -168,25 +168,25 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.offlineAccount) { this.offlineAccount = null; this.visibility(); return true; }
-    if (this.recordsOpen) { this.recordsOpen = false; this.visibility(); return true; }
+    if (this.offlineAccount) { this.offlineAccount = null; this.updateForeground(); return true; }
+    if (this.recordsOpen) { this.recordsOpen = false; this.updateForeground(); return true; }
     if (this.settingsOpen) { this.settingsOpen = false; return true; }
     if (this.renaming) { this.renaming = ''; return true; }
     if (this.opening || this.scanning) { return true; }
-    if (this.inWeb) { this.inWeb = false; this.visibility(); return true; }
+    if (this.inWeb) { this.inWeb = false; this.updateForeground(); return true; }
     return false;
   }
 
   private async records(): Promise<void> {
     if (!this.ready) { return; }
     this.offlineAccounts = await this.archive.serial(() => this.archive.available()) as ArchiveAccount[];
-    this.settingsOpen = false; this.recordsOpen = true; this.visibility();
+    this.settingsOpen = false; this.recordsOpen = true; this.updateForeground();
   }
   private async browse(account: ArchiveAccount): Promise<void> {
     if (['revoked', 'unknownRejected'].includes(account.status)) { this.toast('登录状态需要验证，请使用原账号重新连接'); return; }
     if (account.status !== 'valid' && !await DeviceAuthentication.verify()) { this.toast('身份验证未完成，请使用设备屏幕锁验证'); return; }
     const current = await this.archive.serial(() => this.archive.current(account, false)) as ArchiveAccount;
-    this.offlineAccount = current; this.visibility();
+    this.offlineAccount = current; this.updateForeground();
   }
   private async clearRecords(account: ArchiveAccount): Promise<void> {
     const result = await this.getUIContext().getPromptAction().showDialog({ title: '清除离线缓存？',
@@ -203,7 +203,7 @@ struct Index {
     const address = addresses.includes(this.activeOrigin) ? this.activeOrigin : addresses[0];
     if (!address) { this.toast('请先扫码或输入原电脑地址'); return; }
     await this.connect(address);
-    if (this.activeOrigin === address && this.inWeb) { this.offlineAccount = null; this.recordsOpen = false; this.visibility(); }
+    if (this.activeOrigin === address && this.inWeb) { this.offlineAccount = null; this.recordsOpen = false; this.updateForeground(); }
   }
 
   build() {
@@ -240,7 +240,7 @@ struct Index {
       if (this.webUrl) {
         Column() {
           Row() {
-            Button('电脑列表').onClick(() => { this.inWeb = false; this.visibility(); })
+            Button('电脑列表').onClick(() => { this.inWeb = false; this.updateForeground(); })
             Text(this.activeOrigin).fontSize(12).maxLines(1).layoutWeight(1)
             Button('更多').onClick(() => { this.settingsOpen = true; })
           }.width('100%').padding(8)
@@ -336,7 +336,7 @@ struct Index {
             this.notifications.enable(!this.alertsEnabled).then(() => { this.alertsEnabled = this.notifications.enabled(); })
               .catch(() => { this.toast('请先登录电脑，并允许系统通知'); });
           })
-          Button('返回电脑列表').onClick(() => { this.settingsOpen = false; this.inWeb = false; this.visibility(); })
+          Button('返回电脑列表').onClick(() => { this.settingsOpen = false; this.inWeb = false; this.updateForeground(); })
           Text('HarmonyOS 实验版 · 0.1.0').fontSize(13)
           Button('关闭').onClick(() => { this.settingsOpen = false; })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
@@ -351,12 +351,12 @@ struct Index {
               Button('清除').onClick(() => { this.clearRecords(account).catch(() => { this.toast('无法清除离线缓存'); }); })
             }
           }, (account: ArchiveAccount) => String(account.id))
-          Button('关闭').onClick(() => { this.recordsOpen = false; this.visibility(); })
+          Button('关闭').onClick(() => { this.recordsOpen = false; this.updateForeground(); })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
       }
       if (this.offlineAccount) {
         OfflinePage({ archive: this.archive, account: this.offlineAccount, transfers: this.transfer, prefs: this.prefs,
-          onClose: () => { this.offlineAccount = null; this.visibility(); },
+          onClose: () => { this.offlineAccount = null; this.updateForeground(); },
           onReconnect: () => { this.reconnectOffline().catch(() => { this.toast('无法重新连接电脑'); }); }
         })
       }

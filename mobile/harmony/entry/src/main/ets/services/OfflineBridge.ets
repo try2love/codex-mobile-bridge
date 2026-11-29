@@ -111,7 +111,7 @@ export class OfflineBridge {
       if (OfflineArchive.composerAction(type)) { return this.archive.composer(current, type, event); }
       if (type === 'merge') {
         if (!['manual', 'live'].includes(event['source'] as string) && !(event['source'] === 'prefetch' && this.network?.unmetered)) { throw new Error('不允许后台预取'); }
-        await this.archive.merge(current, event); return { saved: true };
+        await this.archive.merge(current, event); return { 'saved': true } as ArchiveObject;
       }
       if (type === 'appearance' || type === 'auth') {
         if (event['appearance']) { await this.archive.db.run('INSERT OR REPLACE INTO appearance VALUES(?,?)', [current.id, JSON.stringify(event['appearance'])]); }
@@ -119,9 +119,9 @@ export class OfflineBridge {
       }
       if (type === 'read') {
         const session = event['sessionId'] as string;
-        if (event['page']) { return { page: await this.archive.page(current, session, event) }; }
-        if (event['body']) { return { body: await this.archive.body(current, session, event['body'] as ArchiveObject) }; }
-        return { turns: [] };
+        if (event['page']) { return { 'page': await this.archive.page(current, session, event) } as ArchiveObject; }
+        if (event['body']) { return { 'body': await this.archive.body(current, session, event['body'] as ArchiveObject) } as ArchiveObject; }
+        return { 'turns': [] } as ArchiveObject;
       }
       if (type === 'list') { return this.archive.list(current); }
       if (type === 'session') { return this.archive.page(current, event['sessionId'] as string, event); }
@@ -131,10 +131,10 @@ export class OfflineBridge {
     });
   }
   private facts(): ArchiveObject {
-    return { recordPages: 1, foreground: this.guard.foreground,
-      allowPrefetch: this.guard.foreground && this.network?.unmetered === true,
-      allowTransfer: !!this.transfers && this.guard.foreground && this.network?.unmetered === true,
-      networkAvailable: this.network?.available === true, networkEpoch: this.network?.epoch || '' };
+    return { 'recordPages': 1, 'foreground': this.guard.foreground,
+      'allowPrefetch': this.guard.foreground && this.network?.unmetered === true,
+      'allowTransfer': !!this.transfers && this.guard.foreground && this.network?.unmetered === true,
+      'networkAvailable': this.network?.available === true, 'networkEpoch': this.network?.epoch || '' };
   }
   private async state(account: ArchiveAccount, session: string): Promise<ArchiveObject> {
     const state = await this.archive.state(account, session);

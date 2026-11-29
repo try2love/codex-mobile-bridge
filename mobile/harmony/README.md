@@ -25,7 +25,20 @@ python3 -B scripts/prepare-harmony.py
 
 该命令从 `mobile/shared/web/` 生成原生注入资源，并通过既有构建器生成离线资源白名单。生成目录已忽略，不提交；网页或共享脚本变动后需重新生成。不要加入 Android 专用 `mobile-session.js`。
 
-再使用支持项目配置 `6.0.1(21)` SDK 的 DevEco Studio 打开本目录，等待工程同步，选择 `entry/default`，在 IDE 中配置自己的设备签名后构建。仓库不含签名证书、密码或本机路径。当前环境没有 DevEco/SDK，本轮没有安装工具、不提供已构建 HAP。
+再使用支持项目配置 `6.0.1(21)` SDK 的 DevEco Studio 打开本目录，等待工程同步，选择 `entry/default`，在 IDE 中配置自己的设备签名后构建。仓库不含签名证书、密码或本机路径。
+
+也可使用官方 Command Line Tools 构建。macOS arm64 已使用 Command Line Tools `6.0.1.268`、SDK `6.0.1.112`（API 21）、Hvigor `6.21.3`、OHPM `6.0.1`、随包 Node `18.20.1` 和已有 JDK 17 完成未签名 Debug HAP 编译。
+
+按官方工具说明配置 `JAVA_HOME`、`DEVECO_NODE_HOME`、`DEVECO_SDK_HOME` 和命令路径后，在工程根目录执行以下命令。
+
+```sh
+ohpm install
+hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+```
+
+Hvigor 拒绝含中文的工程路径。需要先将生成资源后的 `mobile/harmony/` 复制到英文路径，排除 `.hvigor/`、`build/` 和 `oh_modules/`，再安装依赖并构建。工具目录可保留在原路径。产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。
+
+该版本的工具链约占 5.8 GiB。即使工程没有原生 C++ 或预览任务，Hvigor 仍要求 SDK 中存在 `ets`、`js`、`native`、`previewer` 和 `toolchains` 组件。下载压缩包和临时工程在产物保存后可以清理。签名和真机安装需另外配置设备证书与 Profile。
 
 实验 bundle 为 `io.github.try2love.codexbridge.harmony.experimental`，版本为 `0.1.0-experimental`，不会覆盖其他平台或旧贡献版应用。安装与真实设备扫码、Cookie 持久化、系统返回、键盘、TLS、页面重载行为均待真机验收。
 
@@ -33,7 +46,9 @@ python3 -B scripts/prepare-harmony.py
 
 `npm run test:desktop` 自动发现 `tests/harmony-*.test.cjs`。测试执行生产服务逻辑，使用真实 SQLite 验证分页、长 Unicode 正文、全部过程读取、导入和清理；平台接口用替身覆盖绑定核验、原生网络、通知、令牌/点击/导航代际与资源白名单。
 
-这些检查不等于 ArkTS/ArkUI 编译、HAP 签名或 ArkWeb 设备运行。Cookie/Asset Store 生命周期、RDB 加密与物理回收、屏幕锁、通知权限、系统选择器、键盘和布局均需在具备 SDK 与设备时验收。本目录仍保持实验身份，不能据此宣布与 iOS/Android 全面对齐。
+2026-11-29 已通过 API 21 的 ArkTS/ArkUI 编译并生成未签名 HAP，37 项鸿蒙专项测试通过。网络测试按 SDK 的 callback 注册/注销接口覆盖注册失败、停止后的迟到回调和缺少网络能力字段，Cookie 测试约束 API 21 的实际参数数量。
+
+HAP 签名与 ArkWeb 真机运行仍待验证。Cookie/Asset Store 生命周期、RDB 加密与物理回收、屏幕锁、通知权限、系统选择器、键盘和布局仍需设备验收。本目录保持实验身份。
 
 ## 来源
 
