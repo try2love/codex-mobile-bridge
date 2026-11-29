@@ -1,11 +1,12 @@
 'use strict';
 const qrEntries=new Map();
+let networkPairing=null;
 let qrPolling=false,qrTick=null,qrPoll=null;
 function pairingLabel(tag,text,cls=''){
   const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;return node;
 }
-function appendPairing(card,url,running,transfer=false){
-  const key=transfer?'transfer:'+url:url;
+function appendPairing(card,url,running,{transfer=false,dialog=false}={}){
+  const key=dialog?'dialog:'+url:transfer?'transfer:'+url:url;
   let entry=qrEntries.get(key);
   if(!entry){
     const node=document.createElement('details');node.className='qr-entry';
@@ -16,13 +17,36 @@ function appendPairing(card,url,running,transfer=false){
     body.className='qr-body';body.append(image,status,error,hint,privacy,refresh);node.append(summary,body);
     entry={url,transfer,node,summary,image,status,error,hint,privacy,refresh,grant:null,generation:0,busy:false,running};qrEntries.set(key,entry);
     summary.onclick=event=>{if(!entry.running)event.preventDefault();};
-    node.ontoggle=()=>{if(node.open&&entry.running)refreshPairing(entry);else clearPairing(entry);};
+    if(!dialog)node.ontoggle=()=>{if(node.open&&entry.running)refreshPairing(entry);else clearPairing(entry);};
     refresh.onclick=()=>refreshPairing(entry);
   }
   entry.running=running;
   if(!running&&entry.node.open)entry.node.open=false;
   entry.summary.setAttribute('aria-disabled',String(!running));card.append(entry.node);renderPairingEntry(entry);
+  return entry;
 }
+function openNetworkPairing(url){
+  const dialog=$('network-pairing');
+  if(dialog.open)return;
+  closeNetworkPairing();
+  $('network-pairing-address').textContent=url.replace(/\/$/,'');
+  networkPairing=appendPairing($('network-pairing-content'),url,true,{dialog:true});
+  dialog.onclose=()=>{if(!dialog.open)closeNetworkPairing();};
+  dialog.showModal();
+  networkPairing.node.open=true;
+  return refreshPairing(networkPairing);
+}
+function closeNetworkPairing(){
+  if(!networkPairing)return;
+  const entry=networkPairing;
+  networkPairing=null;
+  entry.node.open=false;
+  clearPairing(entry);
+  const dialog=$('network-pairing');
+  if(dialog.open)dialog.close();
+  $('network-pairing-content').replaceChildren();
+}
+
 function renderPairingEntry(entry){
   const {grant}=entry;
   const remaining=grant?Math.max(0,Math.ceil(grant.expires-Date.now()/1000)):0;
@@ -64,9 +88,10 @@ function clearPairing(entry){
   if(grant)api.pairing({action:'revoke',id:grant.id}).catch(()=>{});
   syncPairingClocks();
 }
-function resetPairing(){for(const entry of qrEntries.values()){clearPairing(entry);entry.node.open=false;}qrEntries.clear();}
+function resetPairing(){closeNetworkPairing();for(const entry of qrEntries.values()){clearPairing(entry);entry.node.open=false;}qrEntries.clear();}
 function prunePairing(urls){
   const available=new Set(urls);
+  if(networkPairing&&!available.has(networkPairing.url))closeNetworkPairing();
   for(const [key,entry] of qrEntries)if(!available.has(entry.url)){qrEntries.delete(key);clearPairing(entry);entry.node.open=false;}
 }
 function openPairings(){

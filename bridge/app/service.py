@@ -6344,6 +6344,36 @@ class Bridge:
             if any(not chat.closed for chat in self.side_chats.chats.values()):
                 raise ValueError('请先结束此客户端的旧侧边聊天，再移除配置')
 
+    def restart_impact(self, harness=None):
+        impact = {}
+        active = self.terminals.active_ids()
+        if active:
+            impact['手机终端'] = active
+        with self.side_chats.lock:
+            if self.side_chats.chats:
+                impact['临时侧聊'] = sorted(chat.id for chat in self.side_chats.chats.values())
+        with self.lock:
+            sessions = list(self.live.values())
+            sources = list(self.remote_bridges.values())
+        for session in sessions:
+            with session.condition:
+                state = session.state or {}
+                if session.runtime == 'cli' and (session.pending_requests() or
+                        state.get('threadRuntimeStatus', {}).get('type') == 'active' or
+                        any(turn.get('status') == 'inProgress' for turn in ordered_turns(state))):
+                    impact.setdefault('CLI 对话', []).append(session.id)
+        if self.entries is not None:
+            with self.entries.lock:
+                sources.extend(self.entries.bridges.values())
+        for source in sources:
+            for task, identifiers in source.restart_impact().items():
+                impact.setdefault(task, []).append([source.host, identifiers])
+        if harness is not None:
+            self.accounts.assert_editable()
+            if harness.status()['state'] in ('starting', 'running'):
+                impact['Harness'] = True
+        return impact
+
     def close(self):
         with self.entry_gate if self.entry_gate is not None else nullcontext():
             self._close()
