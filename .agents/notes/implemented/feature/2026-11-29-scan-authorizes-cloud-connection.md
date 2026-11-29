@@ -51,7 +51,7 @@ Status: implemented
 
 `/Applications/Codex Mobile Bridge Local.app` 已由 `2.2.2-preview.3` 替换为 `2.2.2`。切换前核对网关子进程仅为隧道与 P2P 助手，使用协作停止，不退出原生 Codex。12 个账号、配对及配置文件摘要一致，原有 1 台已配对手机和自启动设置保留。验收脚本首次把启动阶段的空隧道状态当成错误；修正状态读取后重新打开新版，网关和临时 HTTPS 入口已启动。
 
-云连接仍停留在 `connecting`，系统启动了钥匙串安全授权进程；需要用户在本机完成系统提示后再确认云链路恢复，不能将本次安装记为已通过真实云或手机验收。应用备份位于 `.local/client-backups/20261129-before-scan-auto-authorization/`，构建、包检查和安装证据位于 `.tmp/scan-pairing-install-20261129/`。旧包和资料备份保留，构建快照与私钥不上传。
+首次启动的云连接曾等待系统钥匙串授权；后续只读状态和安装复核已确认云中继为 `connected`、HTTPS 隧道就绪，原有 1 台配对手机、自启动和 12 个配置文件摘要均保留。真实手机扫码仍未验收。应用备份位于 `.local/client-backups/20261129-before-scan-auto-authorization/`，构建、包检查和安装证据位于 `.tmp/scan-pairing-install-20261129/`。旧包和资料备份保留，构建快照与私钥不上传。
 
 ## Consequences
 
