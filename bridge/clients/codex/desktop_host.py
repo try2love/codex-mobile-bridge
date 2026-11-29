@@ -20,6 +20,8 @@ import threading
 import uuid
 from pathlib import Path
 
+from bridge.features.sessions.model import retain_async_question_answers
+
 from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable,
                          AppServerUnknownResult, response_result)
 from .cli_session import CliSessions
@@ -215,6 +217,7 @@ class HostedSessions(CliSessions):
             state['turnsPagination']['hasLoadedOldest'] &= (
                 len(state['turns']) == len(thread['_historyHeaders']) and
                 all(turn.get('_itemsComplete') is not False for turn in state['turns']))
+        retain_async_question_answers(state, self.states.get(thread['id']) or {}, replace_complete=True)
         return state
 
     def _check_joined_identity(self, thread_id):
@@ -323,6 +326,12 @@ class HostedSessions(CliSessions):
                 self._event(message, publish=False)
             state = self.states.get(thread_id)
             if state is not None:
+                params = message.get('params') or {}
+                if (message.get('method') in ('turn/started', 'turn/completed') or
+                        (params.get('item') or {}).get('type') in ('userMessage', 'steeringUserMessage')):
+                    # Capture accepted input before bounded item bodies are removed.
+                    # Tool acknowledgements are never evidence of a user's choice.
+                    retain_async_question_answers(state)
                 turns = state['turns']
                 if len(turns) > HISTORY_TURN_LIMIT:
                     del turns[:-HISTORY_TURN_LIMIT]

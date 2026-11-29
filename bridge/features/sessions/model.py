@@ -611,18 +611,49 @@ def question_replies(text):
         return []
 
 
+def _async_question_id(item_id, index):
+    return json.dumps(["request_user_input_async", item_id, index], ensure_ascii=False, separators=(",", ":"))
+
+
+def async_question_answers(turn):
+    answered = set()
+    text = text_content((turn.get("params") or {}).get("input", []))
+    answered.update(r.get("questionItemId") for r in question_replies(text))
+    for item in items_array(turn.get("items")):
+        if item.get("type") == "userMessage" or (item.get("type") == "steeringUserMessage" and item.get("status") == "accepted"):
+            text = text_content(item.get("content", item.get("input", [])))
+            answered.update(r.get("questionItemId") for r in question_replies(text))
+    return answered
+
+
+def retain_async_question_answers(state, previous=None, *, replace_complete=False):
+    """Keep compact reply evidence while hosted item bodies leave the window."""
+    turns = ordered_turns(state)
+    previous = {turn.get('turnId'): turn.get('_asyncQuestionAnswers', [])
+                for turn in ordered_turns(state if previous is None else previous)}
+    questions = {_async_question_id(item['id'], index) for turn in turns
+                 for item in items_array(turn.get('items'))
+                 if item.get('type') == 'agentMessage' and item.get('questions')
+                 for index in range(len(item['questions']))}
+    for turn in turns:
+        answered = async_question_answers(turn)
+        if not replace_complete or turn.get('_itemsComplete') is False:
+            answered.update(previous.get(turn.get('turnId'), []))
+        answered &= questions
+        if answered:
+            turn['_asyncQuestionAnswers'] = sorted(answered)
+        else:
+            turn.pop('_asyncQuestionAnswers', None)
+
+
 def async_requests(state):
     result = []
     turns = ordered_turns(state)
-    # An answer can start a new turn while other cards remain pending.
-    answered = set()
+    # An answer can start a new turn while other cards remain pending, and its
+    # body can later leave the hosted window while the question stays visible.
+    answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
     for turn in turns:
-        text = text_content((turn.get("params") or {}).get("input", []))
-        answered.update(r.get("questionItemId") for r in question_replies(text))
-        for item in items_array(turn.get("items")):
-            if item.get("type") == "userMessage" or (item.get("type") == "steeringUserMessage" and item.get("status") == "accepted"):
-                text = text_content(item.get("content", item.get("input", [])))
-                answered.update(r.get("questionItemId") for r in question_replies(text))
+        answered.update(async_question_answers(turn))
     for turn in turns:
         if turn.get("status") not in ("inProgress", "completed"):
             continue
@@ -631,7 +662,7 @@ def async_requests(state):
                 continue
             questions = []
             for index, question in enumerate(item["questions"]):
-                key = json.dumps(["request_user_input_async", item["id"], index], ensure_ascii=False, separators=(",", ":"))
+                key = _async_question_id(item["id"], index)
                 if key not in answered:
                     questions.append({"id": key, "question": question["title"], "options": [{"label": o} for o in (question.get("options") or [])]})
             if questions:
