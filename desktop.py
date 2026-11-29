@@ -4,6 +4,10 @@ import argparse
 import json
 import os
 import sys
+
+DESKTOP_ACTIONS = ['management-stream', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'snapshot-stream', 'snapshot', 'network-settings', 'save', 'start', 'stop', 'logs', 'test-notification', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'cloud', 'harness', 'desktop-sessions', 'notification-watches', 'transfer-settings', 'network-adaptation', 'serve', 'update-preflight', 'update-prepare', 'update-backup', 'update-apply']
+PRIVATE_ACTIONS = ['codex-desktop-launch', 'codex-desktop-runtime', '--terminal-child',
+                   'zcode-pipe-host', 'local-service-host', 'antigravity-hook']
 if sys.argv[1:2] == ['codex-desktop-launch']:
     parser = argparse.ArgumentParser()
     parser.add_argument('--configuration', required=True)
@@ -15,7 +19,13 @@ if sys.argv[1:2] == ['codex-desktop-launch']:
 if sys.platform == 'win32' and os.environ.get('CMB_CODEX_DESKTOP_CONFIGURATION'):
     from bridge.clients.codex.desktop_runtime_windows import run as windows_runtime_main
     raise SystemExit(windows_runtime_main(os.environ['CMB_CODEX_DESKTOP_CONFIGURATION'], sys.argv[1:]))
-if sys.platform == 'win32' and 'app-server' in sys.argv[1:]:
+gateway_arguments = sys.argv[1:]
+if '--' in gateway_arguments:
+    gateway_arguments = gateway_arguments[:gateway_arguments.index('--')]
+gateway_action = (bool(gateway_arguments) and gateway_arguments[0] in DESKTOP_ACTIONS
+                  and any(value == '--data-dir' or value.startswith('--data-dir=') for value in gateway_arguments[1:]))
+private_action = bool(sys.argv[1:]) and sys.argv[1] in PRIVATE_ACTIONS
+if sys.platform == 'win32' and not gateway_action and not private_action:
     from bridge.clients.codex.desktop_runtime_windows import inherited_cli
     inherited_result = inherited_cli(sys.argv[1:])
     if inherited_result is not None:
@@ -71,7 +81,7 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stdin.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['management-stream', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'snapshot-stream', 'snapshot', 'network-settings', 'save', 'start', 'stop', 'logs', 'test-notification', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'harness', 'desktop-sessions', 'notification-watches', 'transfer-settings', 'network-adaptation', 'serve', 'update-preflight', 'update-prepare', 'update-backup', 'update-apply'])
+    parser.add_argument('action', choices=DESKTOP_ACTIONS)
     parser.add_argument('--data-dir', required=True)
     parser.add_argument('--plan')
     parser.add_argument('--connection-secrets-stdin', action='store_true')

@@ -71,6 +71,22 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
         self.assertEqual(call.call_args.kwargs['env']['CODEX_CLI_PATH'],str(self.cli))
         share.assert_not_called()
 
+    def test_legacy_owned_gateway_forwards_auxiliary_cli_arguments_verbatim(self):
+        arguments = ['--profile', 'my profile', '--version']
+        with patch.dict(os.environ, {'USERPROFILE':str(self.home),'CODEX_HOME':str(self.home),
+                'CODEX_CLI_PATH':windows.sys.executable}, clear=True), \
+             patch.object(windows, '_read', return_value=self.config), \
+             patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(windows.subprocess, 'call', return_value=23) as call:
+            self.assertEqual(windows.inherited_cli(arguments), 23)
+        self.assertEqual(call.call_args.args[0], [str(self.cli), *arguments])
+
+    def test_unknown_cli_override_does_not_turn_gateway_into_a_cli(self):
+        with patch.dict(os.environ, {'CODEX_CLI_PATH':'C:/another/custom-codex.exe'}, clear=True), \
+             patch.object(windows, '_read') as read, patch.object(windows.subprocess, 'call') as call:
+            self.assertIsNone(windows.inherited_cli(['--version']))
+        read.assert_not_called();call.assert_not_called()
+
     def test_selected_installation_follows_registered_identity_without_a_version_path(self):
         with patch.object(codex_launch, 'application_user_model_id', return_value=self.record['applicationUserModelId']):
             self.assertTrue(codex_launch.selected_application(self.home/'Future/ChatGPT.exe', self.record))

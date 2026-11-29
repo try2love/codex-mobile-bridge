@@ -26,7 +26,7 @@ NAME = 'codex-desktop'
 
 def inherited_cli(arguments):
     """Legacy native tool configs can still point at the gateway executable."""
-    if ('app-server' not in arguments or os.environ.get('CMB_CODEX_DESKTOP_CONFIGURATION')
+    if (os.environ.get('CMB_CODEX_DESKTOP_CONFIGURATION')
             or not os.environ.get('CODEX_CLI_PATH')
             or os.path.normcase(str(Path(os.environ['CODEX_CLI_PATH']).resolve())) !=
                os.path.normcase(str(Path(sys.executable).resolve()))):
