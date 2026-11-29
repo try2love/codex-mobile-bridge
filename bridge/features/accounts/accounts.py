@@ -1316,7 +1316,10 @@ class Accounts:
         updated = remove_owned_cli_overrides(original.decode('utf-8'),
             lambda value: owned_cli_override(self.home, value, prior_paths)).encode('utf-8')
         if updated != original:
-            if path.stat() != identity or path.read_bytes() != original:
+            current = path.stat()
+            # Reading this file can update NTFS access time without an edit.
+            fields = ('st_dev','st_ino','st_mode','st_nlink','st_uid','st_gid','st_size','st_mtime_ns','st_ctime_ns')
+            if any(getattr(current,key) != getattr(identity,key) for key in fields) or path.read_bytes() != original:
                 raise ValueError('原生工具配置正在变化，已保留外部修改')
             private_bytes(path, updated)
 

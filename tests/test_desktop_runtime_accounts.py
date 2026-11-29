@@ -91,6 +91,57 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         write.assert_not_called()
         self.assertEqual(config.read_bytes(),external)
 
+    def test_environment_read_access_time_does_not_block_owned_migration(self):
+        config=self.home/'config.toml'
+        original=b'[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/owned/gateway"\nOTHER="keep"\n'
+        config.write_bytes(original)
+        read_bytes=Path.read_bytes
+        file_stat=Path.stat
+        accessed=False
+        def read_with_access(path):
+            nonlocal accessed
+            value=read_bytes(path)
+            if path==config:
+                accessed=True
+            return value
+        def stat_with_access(path,*args,**kwargs):
+            current=file_stat(path,*args,**kwargs)
+            if path!=config or not accessed:
+                return current
+            # Model NTFS's read-only access-time update even on noatime hosts.
+            # os.utime after reading would also change POSIX ctime, unlike NTFS.
+            values=list(current)
+            values[7]+=1
+            return os.stat_result(values,{'st_atime_ns':current.st_atime_ns+1_000_000_000,
+                'st_mtime_ns':current.st_mtime_ns,'st_ctime_ns':current.st_ctime_ns})
+        with patch.object(Path,'read_bytes',read_with_access), patch.object(Path,'stat',stat_with_access):
+            self.manager.repair_native_cli_environment({os.path.normcase(os.path.normpath('/owned/gateway'))})
+        self.assertEqual(config.read_bytes(),original.replace(b'CODEX_CLI_PATH="/owned/gateway"',b''))
+
+    def test_environment_same_bytes_atomic_replacement_is_not_overwritten(self):
+        config=self.home/'config.toml'
+        original=b'[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/owned/gateway"\n'
+        config.write_bytes(original)
+        original_inode=config.stat().st_ino
+        remove_owned=desktop_runtime.remove_owned_cli_overrides
+        replaced=[]
+        def replace_during_parse(text,owned):
+            current=config.stat()
+            replacement=config.with_name('replacement.toml')
+            replacement.write_bytes(original)
+            os.utime(replacement,ns=(current.st_atime_ns,current.st_mtime_ns))
+            os.replace(replacement,config)
+            replaced.append(config.stat().st_ino)
+            return remove_owned(text,owned)
+        with patch.object(desktop_runtime,'remove_owned_cli_overrides',side_effect=replace_during_parse), \
+             patch.object(accounts_module,'private_bytes') as write:
+            with self.assertRaisesRegex(ValueError,'正在变化'):
+                self.manager.repair_native_cli_environment({os.path.normcase(os.path.normpath('/owned/gateway'))})
+        self.assertEqual(len(replaced),1)
+        self.assertNotEqual(replaced[0],original_inode)
+        write.assert_not_called()
+        self.assertEqual(config.read_bytes(),original)
+
     def test_released_takeover_never_prepares_or_restarts_at_startup(self):
         with patch.object(desktop_runtime,'takeover_disabled',return_value=True):
             self.assertFalse(self.manager.prepare_desktop_runtime(self.app))

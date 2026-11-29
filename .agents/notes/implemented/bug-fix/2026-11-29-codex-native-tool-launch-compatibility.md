@@ -22,6 +22,8 @@ Windows 普通与显式 App 启动统一暴露不可变分派器。明确的非 
 
 只有用户明确重新准备接入，并经过任务空闲检查、原 App 正常停止和配置事务后，才移除内置 `node_repl`、`cua_repl` 中确定属于本接入的旧 `CODEX_CLI_PATH` assignment。归属来自匹配 App/home 的私有旧记录、不可变目录的实际内容哈希，或精确生成的私有脚本，不能仅凭文件名或路径前缀认领。其余 TOML 字节、未知定制和其他 MCP 服务保持。编辑后验证解析结果仅少了目标键，写入前再次比较文件身份与字节；这能检测编辑期间的漂移，不承诺与任意不协作外部编辑器之间具备内核级原子 CAS。被动读取和自动准备不执行迁移。
 
+文件比较保留原 `stat_result` 的设备、inode、模式、链接数、uid、gid、大小以及修改和变更时间，后两项使用纳秒值；只排除访问时间。NTFS 可以在本次 `read_bytes` 后更新访问时间，不能把自己的读取误报为外部编辑。实际内容变化、同字节原子替换、权限或身份漂移仍拒绝写入，符号链接边界不变。
+
 删除旧值是官方配置重建的前置步骤。正常启动后，官方运行时选择器重新选择平台 CLI，内置 MCP builder 显式填充 `CODEX_CLI_PATH` 并通过 `config/batchWrite` 重建配置。它可能再次写入当前不可变 launcher，因此新 launcher 的辅助透传也必须正确。不能只凭删除键声称工具已恢复，也不能假定通用 MCP 环境白名单会继承该变量；当前 Mac 的 `env_vars` 没有列出它。本轮不迁移当前正在运行的 Mac 配置。
 
 本地 TOML 编辑器位于已有 `desktop_runtime.py`，不进入可整体注入 SSH 主机的 `configuration.py`。后者继续只提供无需本地包的配置识别；远端没有 Python 3.11 `tomllib` 或已安装 `bridge` 包时，也不能因本地初始化功能新增导入而中断目录读取。
@@ -42,12 +44,16 @@ Windows 普通与显式 App 启动统一暴露不可变分派器。明确的非 
 - Windows 实机使用现有 .NET Framework 编译当前 C# 入口。修复前 Session 0 中的不可变分派器没有返回 initialize；修复后同平台的官方 CLI `initialize`、`--version` 均成功。注册表、原配置和现有 App/daemon 未被探针修改或重启。完整 Computer Use 交互、普通 App 新启动后的官方配置重建，以及安装包部署验收仍需分别验证。
 - 安装 App 的纯 MCP builder 隔离求值确认它显式填充当前平台 `CODEX_CLI_PATH`；这是配置生成证据，不等同于真实 App 重启和工具操作验收。
 - 本轮 156 项定向 Python 回归通过，包括原生 `cloud` 与网关管理分流、手动迁移时序、私有归属、TOML 字节保留，以及真实 `RemoteCatalog._source()`、`RemoteCliModels._source()` 在禁止 `tomllib` 和 `bridge` 导入的隔离解释器中加载。后一项先复现顶层依赖破坏 SSH 的红测，再将本地编辑器移出可注入源码后转绿，原资源 AST 契约保持。
+- 2026-11-30 Windows 新 Test 实际准备首次被原有任务状态审计拒绝；复用用户已明确授权的正常关闭范围，经现成 `acknowledgeUnavailable` 恢复入口再次执行完整审计后，原 App 正常退出。随后旧文件比较在 MCP 迁移处失败，App 尚未重开。只读 `stat → read_bytes → stat` 实证仅访问时间改变，设备、inode、模式、大小、修改和变更时间及配置字节均相同；私有旧访问时间夹具也复现同一条件。此结果定位的是迁移自身的访问时间误报，不是第三方内容修改。
+- 真实 `repair_native_cli_environment` 回归先在仅模拟 NTFS 读访问时间变化时失败，排除访问时间后转绿；相同字节、保留修改时间但 inode 已更换的原子替换仍拒绝，既有外部内容漂移回归继续通过。账号初始化、原生环境迁移、SSH 资源注入和 CLI 分流共 75 项定向测试通过。这里只验证源码修复；Windows 当前 `preparation=pending`、没有活动 owner，等待修复包通过生产入口恢复，不能计为新 App/MCP/WSL 链已通过。原独立 Windows daemon、WSL daemon 及 stable/Test 网关代次和绑定语义保持，Mac 链未操作。
 
 ## WSL 边界
 
 Windows 官方 App 的 `K.connect → Z` 先处理 `hostConfig.codex_cli_command`，随后检查 bare CLI override，再依次检查带路径的 `CODEX_CLI_PATH`、`resources/codex`、`resources/app.asar.unpacked/codex`、`resources/codex-linux` 和开发树 `repoRoot/cli/codex`。`el` 实际使用 `executableName="codex"`，同时处理 `codex-code-mode-host`；它调用的资源 resolver 只负责哈希、复制和缓存，不在这条选择链中下载 Linux CLI。显式 Linux 命令继续由官方 WSL 启动流程执行，不经过本接入的 Windows 分派器。
 
-本机 Windows App 26.1120.6357 的上述资源候选和默认 `CODEX_HOME/bin/wsl` 缓存缺失；尚未取得实际开发树根，不能据此断言整台机器没有 Linux CLI。已有 WSL daemon 使用独立的 0.164.0 分发，不属于已核验的 App 默认选择，不能借它冒充原 App 后端。
+上述 local 选择链不覆盖新版官方 App 独立的显式 WSL 路径。安装包中的 `eD1/eDX → ensureWslCodexVersion → WslTransport.connect` 使用 Linux 命令；已有受支持的 Linux CLI 时直接保留它，缺失时先通过 Windows CLI 的 `--version` 发现版本，再从官方 release metadata 验证并准备相应 musl 组件。本地 resources 缺少 Linux 文件不能证明这条现代路径不可用。真实旧/新 helper 的版本发现结果与未改写的官方编排函数组成的 10 项隔离重放通过，验证到资产选择、URL 和 digest 检查后主动停在下载之前；没有下载或安装二进制，也没有连接真实 App WSL。该证据不替代原 distro/cwd/auth、审批与工具的实际验收。
+
+本机 Windows App 26.1120.6357 的上述资源候选和默认 `CODEX_HOME/bin/wsl` 缓存缺失；实际 bootstrap 的 `repoRoot` 已核实为 `resources`，其中 `cli/codex` 也不存在。这仍不能推断整台机器没有 Linux CLI，或新版显式 WSL 不可用。已有 WSL daemon 使用独立的 0.164.0 分发；隔离重放证明该版本满足新版准备流程的版本门槛，但尚未验证真实 App 选中它，不能借它冒充原 App 后端。
 
 真实隔离探针证明：从 WSL 执行旧 Windows launcher 会返回 `platformOs=windows`，构成错误后端回退。当前 launcher 对实测父进程为 `wsl.exe`、没有原 Linux 绑定的调用明确拒绝，返回 127，不再默默执行 Windows CLI。这也拒绝在 WSL 中显式执行该 owned launcher 的 `--version`；它不是通用 Windows CLI 入口。直接执行原生 Windows `codex.exe`、直接执行已有 Linux CLI，以及官方显式 Linux `codex_cli_command` 不受该 guard 分派。
 
