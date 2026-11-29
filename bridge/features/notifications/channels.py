@@ -606,6 +606,8 @@ class Notifications:
         self.desktop_sessions = desktop_sessions
         self.desktop_poll_at = 0
         self.desktop_details = {}
+        self.desktop_read_order = {}
+        self.desktop_read_sequence = 0
         self.lock = threading.RLock()
         self.delivery_lock = threading.Lock()
         self.delivery_wakeup = threading.Event()
@@ -1294,6 +1296,8 @@ class Notifications:
         listed = time.monotonic()
         rows = manager.notification_rows()
         logging.debug('notification stage=desktop-list work_ms=%.1f count=%d', (time.monotonic() - listed) * 1000, len(rows))
+        visible = {(row['host'], row['id']) for row in rows}
+        self.desktop_read_order = {key: order for key, order in self.desktop_read_order.items() if key in visible}
         if not rows:
             return False
         # Prioritize active or recently changed sessions so cold-cache backfill
@@ -1342,14 +1346,21 @@ class Notifications:
             else:
                 dispatch_turns(row, current, title, cached[1])
 
-        cold_candidates.sort(key=lambda item: float(item[0].get('updatedAt') or 0), reverse=True)
-        for is_cold, batch in ((False, active_or_changed), (True, cold_candidates)):
+        active_or_changed.sort(key=lambda item: self.desktop_read_order.get(item[4], 0))
+        cold_candidates.sort(key=lambda item: (self.desktop_read_order.get(item[4], 0),
+                                               -float(item[0].get('updatedAt') or 0)))
+        # Active/changed rows lead, but reserve one slot for cold history when
+        # both queues remain busy. Failed reads advance the same fair rotation.
+        active_budget = 7 if cold_candidates else 8
+        for limit, batch in ((active_budget, active_or_changed), (8, cold_candidates)):
             for row, selected, current, title, key, signature in batch:
                 if self.closed.is_set():
                     break
-                if is_cold and reads >= 8:
+                if reads >= limit:
                     break
                 reads += 1
+                self.desktop_read_sequence += 1
+                self.desktop_read_order[key] = self.desktop_read_sequence
                 try:
                     read_started = time.monotonic()
                     detail = selected.call(row['provider'], 'detail', row['id'])

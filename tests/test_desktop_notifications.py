@@ -96,6 +96,44 @@ class DesktopNotificationTests(unittest.TestCase):
         self.scan()
         self.assertEqual(len(self.manager.desktop_details), 16)
 
+    def test_active_detail_reads_stay_bounded_and_rotate_under_load(self):
+        self.rows[:] = [{**self.rows[0], 'id': str(i), 'status': 'active'} for i in range(20)]
+        seen = set()
+        for _ in range(3):
+            self.desktop.call.reset_mock()
+            self.scan()
+            self.assertLessEqual(self.desktop.call.call_count, 8)
+            seen.update(call.args[2] for call in self.desktop.call.call_args_list)
+        self.assertEqual(seen, {str(i) for i in range(20)})
+
+    def test_failing_newest_cold_chats_do_not_starve_healthy_older_chats(self):
+        self.rows[:] = [{**self.rows[0], 'id': str(i), 'updatedAt': 100 - i} for i in range(12)]
+        def detail(provider, action, sid):
+            if int(sid) < 8:
+                raise OSError('fixture history unavailable')
+            return {'connected': True, 'turns': []}
+        self.desktop.call.side_effect = detail
+        seen = set()
+        for _ in range(2):
+            self.desktop.call.reset_mock()
+            self.scan()
+            self.assertLessEqual(self.desktop.call.call_count, 8)
+            seen.update(call.args[2] for call in self.desktop.call.call_args_list)
+        self.assertEqual(seen, {str(i) for i in range(12)})
+        self.assertEqual(len(self.manager.desktop_details), 4)
+
+    def test_sustained_active_load_keeps_a_cold_history_slot(self):
+        active = [{**self.rows[0], 'id': f'active-{i}', 'status': 'active'} for i in range(12)]
+        cold = [{**self.rows[0], 'id': f'cold-{i}', 'updatedAt': 10 - i} for i in range(2)]
+        self.rows[:] = [*cold, *active]
+        for expected in ('cold-0', 'cold-1'):
+            self.desktop.call.reset_mock()
+            self.scan()
+            called_ids = [call.args[2] for call in self.desktop.call.call_args_list]
+            self.assertEqual(len(called_ids), 8)
+            self.assertTrue(all(sid.startswith('active-') for sid in called_ids[:7]))
+            self.assertEqual(called_ids[-1], expected)
+
     def test_completion_survives_retry_and_gateway_reopen(self):
         save_settings(self.root, {'enabled': True, 'topic': 'fixture'})
         with patch('bridge.features.notifications.channels.publish'):
