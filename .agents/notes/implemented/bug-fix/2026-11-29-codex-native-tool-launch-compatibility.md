@@ -2,6 +2,8 @@
 
 Status: implemented
 
+后续[保持原生启动链的旁路接入提案](../../proposed/architecture/2026-11-29-codex-unmodified-native-attachment.md)调查更严格的 App/CLI/WSL 全功能保留目标。本篇是已知启动兼容问题的局部修复记录，不能作为全部原生功能无影响的证明；该轮调查未新增生产接入修改。
+
 ## 问题
 
 Issue #280 的 macOS 日志包含 `dynamic_app_tools_peer_rejected reason=missing-code-signing-identity`。官方 App 的原生授权模块先检查连接者属于 App 的后代，再分别核验连接者、父进程和祖父进程的签名。原链路在官方 CLI 与 App helper 之间加入 Bridge gateway，使工具 Node 的祖父进程不再具有受信任的 OpenAI 身份。
