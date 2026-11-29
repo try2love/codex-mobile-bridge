@@ -2,7 +2,7 @@
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'../..');
-const files=['desktop/shell/style.css','desktop/shared/language.css','desktop/shell/layout.css','web/features/accounts/account.css','web/features/accounts/quota-display.css','web/features/clients/client-lifecycle.css'];
+const files=['desktop/shell/style.css','desktop/shared/language.css','desktop/shell/layout.css','desktop/shared/controls.css','desktop/features/connections/network.css','web/features/accounts/account.css','web/features/accounts/quota-display.css','web/features/clients/client-lifecycle.css'];
 function shell(){
   return fs.readFileSync(path.join(root,'desktop/index.html'),'utf8')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,'').replace(/<link\b[^>]*>/g,'')

@@ -19,6 +19,19 @@ class WslFeatures:
         self.notification_cursor = 0
         self.notification_boundary = set()
 
+    def restart_impact(self):
+        impact = {}
+        terminals = self.wsl_terminals.manager.active_ids()
+        if terminals:
+            impact['手机终端'] = terminals
+        with self.lock:
+            sessions = list(self.live.values())
+        for session in sessions:
+            with session.condition:
+                if session.state.get('threadRuntimeStatus', {}).get('type') == 'active':
+                    impact.setdefault('CLI 对话', []).append(session.id)
+        return impact
+
     def _close_features(self):
         self.wsl_terminals.close()
 

@@ -406,7 +406,7 @@ class CloudflareSetupTests(unittest.TestCase):
             write_json(data/'desktop.json', {'cloudflared': '', 'codexHome': directory, 'tunnel': True})
             with patch('bridge.app.desktop.shutil.which', return_value=''), patch('bridge.app.desktop.sys.platform', 'fixture'), patch('bridge.app.desktop.sys._MEIPASS', str(data/'absent-bundle'), create=True):
                 with patch('bridge.app.desktop.subprocess.Popen') as spawn:
-                    with self.assertRaisesRegex(ValueError, '一键安装'): desktop.start()
+                    with self.assertRaisesRegex(ValueError, '请在「其他网络设置」中检查 Cloudflare 组件'): desktop.start()
                     spawn.assert_not_called()
                 (data/'bin').mkdir()
                 executable = data/'bin'/('cloudflared.exe' if os.name == 'nt' else 'cloudflared')
