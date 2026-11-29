@@ -306,6 +306,29 @@ def permission_mode(state, *, legacy_reviewer=False):
     return 'custom'
 
 
+def resumable_turn(state):
+    """Match the native composer's interrupted/transient-error continuation."""
+    turns = ordered_turns(state)
+    if (not turns or (state.get('threadRuntimeStatus') or {}).get('type') not in ('idle', 'systemError') or
+            state.get('threadGoal') or state.get('completedThreadGoal') or pending_requests(state) or
+            any(turn.get('status') == 'inProgress' for turn in turns)):
+        return None
+    turn = turns[-1]
+    if turn.get('status') == 'interrupted':
+        return turn.get('turnId')
+    error = turn.get('error') or {}
+    if turn.get('status') != 'failed' or not isinstance(error, dict):
+        return None
+    info, message = error.get('codexErrorInfo'), error.get('message', '')
+    transient = (isinstance(info, str) and info in ('serverOverloaded', 'policyCapacityUnavailable', 'internalServerError') or
+                 isinstance(info, dict) and bool(set(info) & {'httpConnectionFailed', 'responseStreamConnectionFailed',
+                    'responseStreamDisconnected', 'responseTooManyFailedAttempts'}))
+    if info == 'other' and isinstance(message, str):
+        transient = not re.search(r'\b(?:usage|quota|rate[\s_-]+limit(?:s|ed|ing)?|billing|credits?)\b', message, re.I) and bool(
+            re.search(r"\bmodel\s+is\s+temporarily\s+unavailable\b|^stream\s+disconnected\s+before\s+completion:\s*we['’]re\s+currently\s+processing\s+too\s+many\s+requests\b", message, re.I))
+    return turn.get('turnId') if transient else None
+
+
 def context_usage(state):
     """Last request occupancy, never the cumulative thread billing counter."""
     info = state.get('latestTokenUsageInfo')

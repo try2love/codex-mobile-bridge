@@ -1511,6 +1511,24 @@ function renderQueue(rows){
   }
 }
 function uuid(){const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const h=[...bytes].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);}
+async function resumeCodexTask(){
+  if(sending||!currentId||composerToolbar.localCompose||!currentAccess().canSend||!state?.connected||
+     !['idle','systemError'].includes(state.status)||state.capabilities?.resumeTask!==true||
+     $('message').value.trim()||attachments.rows.length||codexQuotes?.quotes.length)return;
+  const target=currentId,targetHost=currentHost,turnId=state.turns?.at(-1)?.id;
+  if(!turnId)return;
+  const key='resume-task:'+JSON.stringify([draftGateway,targetHost,target,state.provider,state.draftAccountIdentity,turnId]);
+  let id;try{id=sessionStorage.getItem(key);}catch{}
+  if(!id){id=uuid();try{sessionStorage.setItem(key,id);}catch{}}
+  sending=true;composerToolbar.requestSync?.();$('send-error').textContent='';
+  try{
+    const result=await api(sessionUrl(target,'continue-task',targetHost),{id,turnId});
+    if(result.status!=='accepted')throw Error(t('继续任务的结果尚未确认，请核对原会话；再次点击不会重复执行。'));
+    bumpRecency(target,targetHost);toast('已请求继续原生任务');
+  }catch(error){
+    if(currentId===target&&currentHost===targetHost){$('send-error').textContent=t(error.message);window.BridgePresentation?.showError();}
+  }finally{sending=false;composerToolbar.requestSync?.();}
+}
 $('composer').onsubmit=async event=>{
   event.preventDefault();
   if(composerToolbar.localCompose){
@@ -1541,6 +1559,7 @@ $('composer').onsubmit=async event=>{
     });
   }
   if(sending||!currentId||!currentAccess().canSend)return;
+  if(composerToolbar.actionMode()==='resume')return resumeCodexTask();
   const rawText=$('message').value,submittedQuotes=JSON.stringify(codexQuotes?.quotes||[]),text=codexQuotes?codexQuotes.serialize(rawText):rawText;
   if(text.length>100000){$('send-error').textContent=t('消息含引用超过 100000 字符，请缩短后发送');return;}
   if(!attachments.ready()){toast('请等待附件上传完成');return;}
@@ -1602,7 +1621,7 @@ function chatCommandActions(chat,provider,button){
   const context=sessionMenuContext(chat,provider);
   return ComposerCommands.session(context,view=>getSessionMenu().show(context,{element:button},view));
 }
-composerToolbar=new ComposerToolbar({form:$('composer'),tools:$('composer').querySelector('.composer-tools'),bottom:$('composer').querySelector('.compose-bottom'),actions:$('composer').querySelector('.compose-actions'),input:$('message'),body:$('composer-body'),hint:$('mode-hint'),onPreferenceChange:()=>renderCodexWorkModes(),sendState:()=>({running:state?.status==='active',hasDraft:!!$('message').value.trim()||attachments.rows.length>0||!!codexQuotes?.quotes.length,pending:sending,sending}),workMode:$('work-mode'),controls:{model:$('model-button'),quota:codexQuota.root,skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl.button,attachments:$('attach-button'),sendMode:$('send-mode')}});
+composerToolbar=new ComposerToolbar({form:$('composer'),tools:$('composer').querySelector('.composer-tools'),bottom:$('composer').querySelector('.compose-bottom'),actions:$('composer').querySelector('.compose-actions'),input:$('message'),body:$('composer-body'),hint:$('mode-hint'),onPreferenceChange:()=>renderCodexWorkModes(),sendState:()=>({running:state?.status==='active',hasDraft:!!$('message').value.trim()||attachments.rows.length>0||!!codexQuotes?.quotes.length,resumeAvailable:state?.connected&&state?.capabilities?.resumeTask===true,pending:sending,sending}),workMode:$('work-mode'),controls:{model:$('model-button'),quota:codexQuota.root,skills:$('skills-button'),permissions:$('permissions-button'),context:contextUsageControl.button,attachments:$('attach-button'),sendMode:$('send-mode')}});
 document.addEventListener('bridge-hot-offline',()=>{
   if(isCodexClient(clientNavigation.provider)&&currentId){
     syncCodexOfflineComposer();

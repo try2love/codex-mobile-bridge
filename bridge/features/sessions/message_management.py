@@ -20,7 +20,7 @@ def snapshot(rows, receipt_ids=(), hidden=(), scope=None):
         return result
     version = hashlib.sha256(json.dumps([scope, rows], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     def display(identifier, entry):
-        return {'id': identifier, 'text': entry.get('text', ''), 'mode': entry.get('mode', 'queue'),
+        return {'id': identifier, 'text': '继续任务' if entry.get('resumeTurnId') else entry.get('text', ''), 'mode': entry.get('mode', 'queue'),
                 'status': entry['status'], 'at': entry.get('at'),
                 'attachments': entry.get('attachmentNames', []),
                 **({'editId': entry['_editId']} if entry.get('_editId') else {})}

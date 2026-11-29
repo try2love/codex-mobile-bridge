@@ -35,7 +35,7 @@ from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
-from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, request_id, user_display_text, merge_saved_message_times, prepend_saved_process
+from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
@@ -308,6 +308,9 @@ class LiveSession:
                 result['cliRecovery'] = dict(self.cli_recovery)
                 if self.cli_recovery.get('reason') == 'modelProviderMismatch' and 'access' in result:
                     result['access'].update(readOnly=True, canSend=False)
+            result['capabilities']['resumeTask'] = bool(self.connected and not self.activating and not self.connecting and
+                not result['loadingHistory'] and self.runtime in ('desktop', 'cli') and resumable_turn(source) and
+                (self.access is None or result.get('access', {}).get('canSend')))
             self.tool_images = {
                 attachment['desktopId']: dict(attachment)
                 for turn in result['turns'] for message in turn['messages']
@@ -4598,9 +4601,13 @@ class Bridge:
                 if not old or command_entry['at'] >= old.get('at', 0):
                     merged[command_id] = command_entry
         activation_ids = self._goal_activation_ids(session.id)
-        view["submissions"] = [{"id": k, "text": v["text"], "status": v["status"], **({'attachments': v['attachmentNames']} if v.get('attachmentNames') else {})}
+        view["submissions"] = [{"id": k, "text": '继续任务' if v.get('resumeTurnId') else v["text"], "status": v["status"], **({'attachments': v['attachmentNames']} if v.get('attachmentNames') else {})}
                                for k, v in entries if v["status"] in ("queued", "unknown")
                                and k not in activation_ids]
+        resume_turn = resumable_turn(session.state or {})
+        if any(v['status'] in ('queued', 'unknown') or resume_turn is not None and v.get('resumeTurnId') == resume_turn
+               for _, v in entries):
+            view['capabilities']['resumeTask'] = False
         view["goalSubmission"] = None
         goal = view.get('goal')
         goal_commands = [(k.split(':',2)[-1], copy.deepcopy(v)) for k, v in self.goal_commands.items()
@@ -5888,10 +5895,15 @@ class Bridge:
                 self._save_ledger()
             return self._dispatch(session, key, entry)
 
+    def resume_task(self, thread_id, submission_id, turn_id):
+        if not isinstance(turn_id, str) or not turn_id:
+            raise ValueError('原生任务标识无效')
+        return self.send(thread_id, '', submission_id, _resume_turn=turn_id)
+
     @operation
     def send(self, thread_id, text, submission_id, mode="send", skills=None, *, work_mode=None,
              plan_response=None, attachments=None, references=None, ui_locale=None, activation=None,
-             _async_response=None, _delivery_account=None, _delivery_intent=None):
+             _async_response=None, _delivery_account=None, _delivery_intent=None, _resume_turn=None):
         uuid.UUID(submission_id)
         identifiers = [] if attachments is None else attachments
         references = [] if references is None else references
@@ -5903,7 +5915,7 @@ class Bridge:
                 raise ValueError('项目文件引用无效，请重新选择')
             if len(files) > 10:
                 raise ValueError('每条消息最多添加 10 个不同附件')
-            if not isinstance(text, str) or (not text.strip() and not files) or len(text) > 100000:
+            if not isinstance(text, str) or (not text.strip() and not files and _resume_turn is None) or len(text) > 100000:
                 raise ValueError("请输入 1–100000 字的消息")
         except (ValueError, FileNotFoundError) as exc:
             if _delivery_account is not None:
@@ -5949,6 +5961,8 @@ class Bridge:
                 return result
         if _delivery_account is not None:
             session = self.session(thread_id, attach=False, background=True)
+        elif _resume_turn is not None:
+            session = self.session(thread_id, attach=False, background=True)
         else:
             session = self._target(thread_id, **target_options)
         access = self._access(session.origin, session)
@@ -5977,10 +5991,23 @@ class Bridge:
                     if (prior["text"] != text or prior["mode"] != mode or prior.get("skills", []) != selected or
                             prior.get("workMode") != work_mode or prior.get("planResponse") != plan_response or prior.get('attachments', []) != identifiers or
                             prior.get('references', []) != references or
-                            prior.get("goalActivation") != activation):
+                            prior.get("goalActivation") != activation or prior.get('resumeTurnId') != _resume_turn):
                         raise ValueError("同一消息标识不能用于不同内容")
                     return {"status": prior["status"], "duplicate": True, "id": submission_id}
+                if _resume_turn is not None:
+                    previous = next(((k, v) for k, v in self.submissions.items()
+                        if k.startswith(thread_id + ':') and v.get('resumeTurnId') == _resume_turn), None)
+                    if previous:
+                        return {'status': previous[1]['status'], 'duplicate': True, 'id': previous[0].split(':')[1]}
+                    if any(k.startswith(thread_id + ':') and v['status'] in ('queued', 'unknown')
+                           for k, v in self.submissions.items()):
+                        raise ValueError('仍有待发送或结果未确认的操作，请先核对')
             with session.condition:
+                if _resume_turn is not None and (not session.connected or session.activating or session.connecting or
+                        session.state is None or session.runtime not in ('desktop', 'cli') or
+                        not session.owner or not access['canSend'] or
+                        resumable_turn(session.state or {}) != _resume_turn):
+                    raise ValueError('原生任务已变化或正在等待确认，请刷新后再继续')
                 if _async_response is not None:
                     request_id, response = _async_response
                     pending = next((r for r in session.pending_requests()
@@ -6032,6 +6059,8 @@ class Bridge:
                             record.get('phase') == 'released' and token in record.get('connections', ()))):
                         raise IPCError('目标 CLI 释放意图或连接已变化，请明确重新连接后发送；消息未入队。')
                 entry = {"text": text, "mode": mode, "skills": selected, "status": "queued" if mode == "queue" else "unknown", "at": time.time()}
+                if _resume_turn is not None:
+                    entry['resumeTurnId'] = _resume_turn
                 if _delivery_account is not None:
                     entry['deliveryAccount'] = _delivery_account
                     entry['deliveryFingerprint'] = _delivery_intent
@@ -6127,6 +6156,13 @@ class Bridge:
             request["collaborationMode"] = {"mode": "plan" if entry["workMode"] == "plan" else "default",
                                             "settings": {"model": model, "reasoning_effort": effort, "developer_instructions": None}}
         request["input"].extend({"type": "skill", "name": s["name"], "path": s["path"]} for s in entry.get("skills", []))
+        if entry.get('resumeTurnId'):
+            request['input'] = []
+            request['turnTrigger'] = 'resume_interrupted_task'
+            with session.condition:
+                collaboration = (session.state or {}).get('latestCollaborationMode')
+                if collaboration is not None:
+                    request['collaborationMode'] = copy.deepcopy(collaboration)
         if entry["mode"] != "steer":
             response = self._call(session, "thread-follower-start-turn", {
                 "turnStart": {"request": request, "context": {"inheritThreadSettings": True, **context}}}, timeout=90)

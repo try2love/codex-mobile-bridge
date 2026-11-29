@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
-from bridge.features.sessions.model import context_usage
+from bridge.features.sessions.model import context_usage, resumable_turn
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
@@ -690,6 +690,14 @@ class CliSessions:
             native = {
                 'threadId': thread_id, 'input': inputs,
                 'clientUserMessageId': request.get('clientUserMessageId')}
+            if request.get('turnTrigger') == 'resume_interrupted_task':
+                current = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False},
+                                              replay_safe=True)['thread']
+                with self.lock:
+                    eligible = resumable_turn(self.states[thread_id])
+                if inputs or not eligible or (current.get('status') or {}).get('type') not in ('idle', 'systemError'):
+                    raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
+                native['turnTrigger'] = 'resume_interrupted_task'
             if request.get('collaborationMode') is not None:
                 mode = request['collaborationMode']
                 if not isinstance(mode, dict) or mode.get('mode') not in ('plan', 'default') or not isinstance(mode.get('settings'), dict):
