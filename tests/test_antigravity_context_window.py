@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from bridge.clients.antigravity.adapter import Antigravity
+from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import gateway_id, normalize_steps
 from bridge.clients.errors import BridgeUnavailable
 
@@ -54,6 +55,31 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
             CID, 'Context Chat', 'hi', 3, '2026-11-19T10:00:00Z', '[]',
             'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0, '',
         )])
+
+    def test_context_window_negative_cache_is_bounded_and_retries_after_ttl(self):
+        cli = AntigravityCli(self.directory)
+        clock = [100.0]
+        with mock.patch('bridge.clients.antigravity.cli_session.time.monotonic', side_effect=lambda: clock[0]), \
+             mock.patch.object(cli, 'call_ls_rpc', side_effect=BridgeUnavailable('fixture down')) as rpc:
+            for index in range(200):
+                with self.assertRaises(BridgeUnavailable):
+                    cli.context_window_metadata(str(index), step_count=1)
+                self.assertLessEqual(len(cli._context_window_cache), 128)
+            clock[0] = 114.9
+            self.assertIsNone(cli.context_window_metadata('199', step_count=1))
+            self.assertEqual(rpc.call_count, 200)
+            clock[0] = 115.0
+            with self.assertRaises(BridgeUnavailable):
+                cli.context_window_metadata('199', step_count=1)
+            self.assertEqual(rpc.call_count, 201)
+            with self.assertRaises(BridgeUnavailable):
+                cli.context_window_metadata('199', step_count=2)
+            self.assertEqual(rpc.call_count, 202)
+            cli._invalidate_trajectories_cache('app')
+            self.assertFalse(cli._context_window_cache)
+            with self.assertRaises(BridgeUnavailable):
+                cli.context_window_metadata('199', step_count=2)
+            self.assertEqual(rpc.call_count, 203)
 
     def test_detail_enriches_context_window_when_live_and_falls_back_gracefully(self):
         _write_transcript(self.root, CID, [
