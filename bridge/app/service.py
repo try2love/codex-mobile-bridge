@@ -5461,7 +5461,9 @@ class Bridge:
         with session.condition:
             confirmed = session.condition.wait_for(lambda: (linux_permissions.current_mode(session.state)
                 if linux_permissions.enabled(self.native_host) else session.view().get('permissionMode')) == preset, timeout=5)
-        return {'applied': True, 'confirmed': confirmed, 'permissionMode': preset}
+        return {'applied': True, 'confirmed': confirmed, 'permissionMode':
+                linux_permissions.current_mode(session.state) if linux_permissions.enabled(self.native_host)
+                else session.view().get('permissionMode')}
 
     @operation
     def settings(self, thread_id, model, effort, *, fast_mode=None):

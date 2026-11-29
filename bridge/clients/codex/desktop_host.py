@@ -22,7 +22,7 @@ from pathlib import Path
 
 from bridge.features.sessions.model import retain_async_question_answers
 
-from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable,
+from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable, AppServerUnsupported,
                          AppServerUnknownResult, response_result)
 from .cli_session import CliSessions
 from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
@@ -229,6 +229,15 @@ class HostedSessions(CliSessions):
                 raise AppServerRequestNotSent('原生聊天控制格式已变化，操作未发送，请更新 Bridge') from exc
 
     def call(self, thread_id, desktop_method, params, timeout=30):
+        if desktop_method == 'thread-follower-update-thread-settings':
+            settings = params.get('threadSettings')
+            if isinstance(settings, dict) and 'activePermissionProfile' in settings:
+                # Legacy Desktop IPC carries its display profile too. The
+                # native settings RPC accepts only the selected profile ID.
+                if settings['activePermissionProfile'] != {'id': settings.get('permissions'), 'extends': None}:
+                    raise AppServerUnsupported('Invalid Desktop permission profile')
+                params = {**params, 'threadSettings': {key: value for key, value in settings.items()
+                                                      if key != 'activePermissionProfile'}}
         if desktop_method != 'thread-follower-edit-last-user-turn':
             return super().call(thread_id, desktop_method, params, timeout)
         self._check_joined_identity(thread_id)
