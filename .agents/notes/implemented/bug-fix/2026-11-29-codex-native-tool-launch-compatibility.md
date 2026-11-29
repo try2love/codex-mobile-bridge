@@ -10,13 +10,21 @@ Issue #280 的 macOS 日志包含 `dynamic_app_tools_peer_rejected reason=missin
 
 Issue #284 的 Windows Computer Use 继承 `CODEX_CLI_PATH` 后以辅助调用方启动 `app-server`。普通启动分派器先从辅助进程的目录找内置 CLI，尚未进入透传分支便失败。显式启动还曾把 gateway 本身暴露为 CLI；原生工具保存该路径但没有私有分派变量时进入 gateway 参数解析器。停止网关并不会撤销用户环境或登录项，自动准备也可能重新安装覆盖。
 
+后续真实官方 CLI 与工具复现还发现两个缺口。macOS 官方 `codex-cli/bin/codex` 是 shell 入口，Node 的 `spawn` 回执可能早于它的 `exec`；立刻发布的运行记录会绑定 `/bin/sh` 和旧 exec 代次，随后将正常启动误判为进程变化。Windows 辅助调用进入 Python 网关后还可能先查询图形会话身份，导致 SSH Session 0 中的原生 `initialize` 和 `--version` 失败。持久的内置 MCP 环境也可能继续引用旧 gateway 或不可变旧分派器。
+
 ## 决策
 
 macOS 使用当前选中 App 随附、未修改且通过 OpenAI Team ID 与 `node` 标识核验的 Node 监督原生 CLI。App 继续持有 gateway 的 stdin 和生命周期，gateway 继续处理原有 JSONL 路由；监督进程把原生 stdin/stdout/stderr 文件描述符直接传给 CLI，不解析或缓存消息。原生工具看到的最近三级进程为官方 Node、官方 CLI、官方 Node。缺少或无法核验该 Node 时明确失败，不降级到原来会破坏工具的启动链。
 
-运行记录单独绑定监督进程与原生 CLI 的真实 PID、镜像、父子边和代次。原 CLI 的 shell exec 仍只允许原有的进程身份过渡。每次控制操作重新核验全部进程，Bridge follower 退出不关闭 App 的原生 stdin；App EOF 或原生退出结束监督进程。没有修改官方二进制、授权模块、账号、provider、cwd 或端点权限。
+运行记录单独绑定监督进程与原生 CLI 的真实 PID、镜像、父子边和代次。监督器等待已知官方 shell 入口进入同一 App 内的真实 CLI 镜像，再发布身份；等待期间固定 fork 身份、同用户和父子边，只允许 exec 版本过渡，最终双读完整身份。每次控制操作仍重新核验全部进程，稳定运行时的代次检查不放宽。Bridge follower 退出不关闭 App 的原生 stdin；App EOF 或原生退出结束监督进程。没有修改官方二进制、授权模块、账号、provider、cwd 或端点权限。
 
-Windows 普通与显式 App 启动统一暴露不可变分派器。只有核验过的选中 App 和默认配置进入共享 writer；其他调用者使用真实 CLI，并保留原参数及标准流。外部下载 CLI 继续使用已有原生缓存选择规则。遗留的 gateway CLI 路径只在明确的继承环境和 `app-server` 调用中透传到私有记录中的真实 CLI，不建立共享 writer。辅助执行子环境把 `CODEX_CLI_PATH` 改回真实 CLI，避免工具再次继承 gateway 路径。
+Windows 普通与显式 App 启动统一暴露不可变分派器。明确的非 App 调用方在 C# 入口直接使用已登记的真实 CLI，不要求存在活动图形会话；App 镜像候选仍进入原有完整归属核验，只有核验过的选中 App 和默认配置进入共享 writer。外部下载 CLI 继续使用已有原生缓存选择规则。遗留的 gateway CLI 路径仅在继承值精确等于网关自身、私有 home 配置匹配且目标不是网关或分派器时透传全部原参数，不建立共享 writer。网关管理动作由其必需的 `--data-dir` 区分，保留 `cloud` 管理入口，也保留原生 `codex cloud list`。辅助执行子环境把 `CODEX_CLI_PATH` 改回真实 CLI，避免工具再次继承 gateway 路径。
+
+只有用户明确重新准备接入，并经过任务空闲检查、原 App 正常停止和配置事务后，才移除内置 `node_repl`、`cua_repl` 中确定属于本接入的旧 `CODEX_CLI_PATH` assignment。归属来自匹配 App/home 的私有旧记录、不可变目录的实际内容哈希，或精确生成的私有脚本，不能仅凭文件名或路径前缀认领。其余 TOML 字节、未知定制和其他 MCP 服务保持。编辑后验证解析结果仅少了目标键，写入前再次比较文件身份与字节；这能检测编辑期间的漂移，不承诺与任意不协作外部编辑器之间具备内核级原子 CAS。被动读取和自动准备不执行迁移。
+
+删除旧值是官方配置重建的前置步骤。正常启动后，官方运行时选择器重新选择平台 CLI，内置 MCP builder 显式填充 `CODEX_CLI_PATH` 并通过 `config/batchWrite` 重建配置。它可能再次写入当前不可变 launcher，因此新 launcher 的辅助透传也必须正确。不能只凭删除键声称工具已恢复，也不能假定通用 MCP 环境白名单会继承该变量；当前 Mac 的 `env_vars` 没有列出它。本轮不迁移当前正在运行的 Mac 配置。
+
+本地 TOML 编辑器位于已有 `desktop_runtime.py`，不进入可整体注入 SSH 主机的 `configuration.py`。后者继续只提供无需本地包的配置识别；远端没有 Python 3.11 `tomllib` 或已安装 `bridge` 包时，也不能因本地初始化功能新增导入而中断目录读取。
 
 共享账号面板提供“解除桌面 App 接管”。同一初始化锁下先持久保存 `enabled=false`，再停用普通分派配置，并只在当前环境仍等于本次安装值时恢复已记录的原值；Windows 保留原 registry 类型及未展开文本。macOS 只删除仍归本接入所有且内容未变化的登录 plist。其他工具的新环境或登录配置保持不变。旧版本没有原值记录时，只清除能核验归本接入所有的覆盖，无法重建未知历史值。
 
@@ -25,12 +33,25 @@ Windows 普通与显式 App 启动统一暴露不可变分派器。只有核验�
 ## 验证
 
 - Windows 的两个生产入口回归先复现 `bundled_cli` 的同一异常，修复后验证辅助进程、下载缓存、透传环境和零 writer；另覆盖显式 dispatcher 与遗留 gateway 入口。
+- macOS 延迟 shell 的红测先观察到 `/bin/sh` 被提前发布。修复后，真实官方 CLI、原生 `codex-app-tools` 插件和安装包 `authorizeSocketPeer(false)` 在隔离后代链中通过；CLI 初始化前后完整代次一致，`tools/list` 无错误、原生签名授权为真，模型请求为零。夹具使用自有 socket 和合成临时线程，没有连接真实 App 工具端点或恢复真实任务。
 - 隔离签名夹具调用安装 App 的原生 `authorizeSocketPeer(false)`：未受信任祖先返回拒绝，使用生产监督实现返回 `authorized=true`。所有进程与 socket 均由夹具创建，不连接正在运行的 App。
 - 监督进程回归验证二进制字节透传、真实 PID、原生 EOF、签名失败前置、进程代次与父子边。解除回归验证原环境恢复、第三方变化保留、并发变化不覆盖、登录项归属、自动准备停用和显式重新启用。
 - 新 Swift 分派器编译成功；独立辅助调用方在停用配置下仍收到原始 initialize 字节，子环境使用原生 CLI。没有更改真实 GUI 会话环境或用户登录项。
 - 196 项定向 Python 回归、164 项账号与客户端 Node 回归、模块边界和笔记格式检查通过。笔记链接全树检查仍报告已有的 `2026-11-12-chat-media-playback.md` 示例链接“本机路径”，本次新笔记链接均可解析。
 - 安装包内真实 CLI 的 4 MiB loopback smoke 通过历史、发送、重连、编辑、中断与审批取消，配置文件字节不变。夹具明确使用合成 Python App 父进程和已核验的官方 Node，不把它当作真实 GUI 或手机验收。中断前按当前原生 `turn/started` ID 等待 Bridge 同步，避免把上一轮的短暂 `inProgress` 当作本轮就绪。
-- Windows 原生 smoke 增加辅助 initialize、遗留 gateway 透传与解除后的分派器验证；本轮主机为 macOS，C# 编译及 Windows Computer Use 成品验收仍未执行。
+- Windows 实机使用现有 .NET Framework 编译当前 C# 入口。修复前 Session 0 中的不可变分派器没有返回 initialize；修复后同平台的官方 CLI `initialize`、`--version` 均成功。注册表、原配置和现有 App/daemon 未被探针修改或重启。完整 Computer Use 交互、普通 App 新启动后的官方配置重建，以及安装包部署验收仍需分别验证。
+- 安装 App 的纯 MCP builder 隔离求值确认它显式填充当前平台 `CODEX_CLI_PATH`；这是配置生成证据，不等同于真实 App 重启和工具操作验收。
+- 本轮 156 项定向 Python 回归通过，包括原生 `cloud` 与网关管理分流、手动迁移时序、私有归属、TOML 字节保留，以及真实 `RemoteCatalog._source()`、`RemoteCliModels._source()` 在禁止 `tomllib` 和 `bridge` 导入的隔离解释器中加载。后一项先复现顶层依赖破坏 SSH 的红测，再将本地编辑器移出可注入源码后转绿，原资源 AST 契约保持。
+
+## WSL 边界
+
+Windows 官方 App 的 `K.connect → Z` 先处理 `hostConfig.codex_cli_command`，随后检查 bare CLI override，再依次检查带路径的 `CODEX_CLI_PATH`、`resources/codex`、`resources/app.asar.unpacked/codex`、`resources/codex-linux` 和开发树 `repoRoot/cli/codex`。`el` 实际使用 `executableName="codex"`，同时处理 `codex-code-mode-host`；它调用的资源 resolver 只负责哈希、复制和缓存，不在这条选择链中下载 Linux CLI。显式 Linux 命令继续由官方 WSL 启动流程执行，不经过本接入的 Windows 分派器。
+
+本机 Windows App 26.1120.6357 的上述资源候选和默认 `CODEX_HOME/bin/wsl` 缓存缺失；尚未取得实际开发树根，不能据此断言整台机器没有 Linux CLI。已有 WSL daemon 使用独立的 0.164.0 分发，不属于已核验的 App 默认选择，不能借它冒充原 App 后端。
+
+真实隔离探针证明：从 WSL 执行旧 Windows launcher 会返回 `platformOs=windows`，构成错误后端回退。当前 launcher 对实测父进程为 `wsl.exe`、没有原 Linux 绑定的调用明确拒绝，返回 127，不再默默执行 Windows CLI。这也拒绝在 WSL 中显式执行该 owned launcher 的 `--version`；它不是通用 Windows CLI 入口。直接执行原生 Windows `codex.exe`、直接执行已有 Linux CLI，以及官方显式 Linux `codex_cli_command` 不受该 guard 分派。
+
+修复后的 WSL guard 探针没有 initialize 响应；独立 Linux CLI 对照返回 `linux/unix`，原 daemon 674 的映像与启动代次前后相同。前者是拒绝错误回退，后者是独立 CLI 对照，均不能作为 App WSL 共享接入成功。普通 App 的 WSL 默认选择、原 distro/cwd/auth 双 home 保留以及其他 WSL 启动器仍未完成验收；本篇不宣称 WSL App 已完整修复。
 
 ## 备选方案
 
@@ -38,7 +59,7 @@ Windows 普通与显式 App 启动统一暴露不可变分派器。只有核验�
 
 ## 影响
 
-同一 App 拥有的原生运行时继续服务桌面和 Bridge，并保留原生工具的签名约束。macOS 增加一个监督进程及其身份回执；要求安装包保留可核验的原生 Node。Windows 辅助调用不再被错误地当作桌面 App，但实际 Computer Use 和安装器仍需在 Windows 验证。停用状态独立于网关实例持久保存，更新或自动启动不会覆盖用户的解除选择。
+同一 App 拥有的原生运行时继续服务桌面和 Bridge，并保留原生工具的签名约束。macOS 增加一个监督进程及其身份回执；要求安装包保留可核验的原生 Node。已运行的旧链不会被修复代码热替换，其现有工具错误必须与新链的隔离验证区分。Windows 辅助调用不再被错误地当作桌面 App，但实际 Computer Use、官方重建链和安装器仍需在最终包部署后验证；WSL App 默认启动仍有明确缺口。停用状态独立于网关实例持久保存，更新或自动启动不会覆盖用户的解除选择。
 
 ## 历史笔记核对
 
