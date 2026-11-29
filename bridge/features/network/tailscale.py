@@ -155,6 +155,11 @@ def inspect(entry):
     match = re.match(r'(\d+)\.(\d+)', version)
     if not match or tuple(map(int, match.groups())) < (1, 52):
         raise ValueError('请更新 Tailscale 至 1.52 或更高版本。')
+    if status.get('BackendState') == 'Stopped':
+        return {'state': 'offline', 'available': True, 'message': '在电脑的 Tailscale 客户端开启连接，然后重新检测。'}
+    if status.get('BackendState') == 'NeedsMachineAuth':
+        return {'state': 'auth', 'available': True, 'authUrl': authorization_url(status.get('AuthURL', '')),
+                'message': '请完成设备授权，再回到这里重新检测。'}
     if status.get('BackendState') != 'Running':
         return {'state': 'login', 'available': True, 'version': version,
                 'authUrl': authorization_url(status.get('AuthURL', '')),

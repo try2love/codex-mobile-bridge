@@ -359,6 +359,18 @@ class TailscaleTests(unittest.TestCase):
             desktop.save(value)
             self.assertNotIn(ENTRY['publicUrl'], desktop.config()['origins'])
 
+    def test_read_draft_address_before_creating_connection(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            desktop = Desktop(folder)
+            before = desktop.preferences()
+            with patch.object(tailscale, 'inspect', return_value={'state': 'ready'}) as inspect:
+                desktop.tailscale_setup({'draftPort': 8443})
+                self.assertEqual(inspect.call_args.args[0]['tailscalePort'], 8443)
+                with self.assertRaisesRegex(ValueError, 'HTTPS 端口'):
+                    desktop.tailscale_setup({'draftPort': 80})
+                self.assertEqual(inspect.call_count, 1)
+            self.assertEqual(desktop.preferences(), before)
+
     def test_address_notifications_only_offer_connected_tailscale_entry(self):
         preferences = {'connections': [ENTRY]}
         self.assertEqual(entry_urls(preferences, [], '', {'ts': {'state': 'connecting'}}), [])

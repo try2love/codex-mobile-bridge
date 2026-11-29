@@ -222,6 +222,11 @@ class TerminalManager:
             if session is None: raise TerminalSessionMissing('终端已关闭或不属于当前登录，请重新打开')
             return session
 
+    def active_ids(self):
+        with self.lock:
+            tasks = list(self.jobs.items()) + list(self.sessions.items())
+            return [list(key) for key, job in tasks if not job.done.is_set()]
+
     def close(self):
         with self.lock: jobs = list(self.jobs.values()) + list(self.sessions.values())
         for job in jobs: job.stop('网关已停止')
