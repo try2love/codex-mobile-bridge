@@ -45,8 +45,24 @@ if(typeof document!=='undefined')(()=>{
   function preserveReading(change){
     const timeline=typeof chatTimeline==='undefined'?null:chatTimeline;
     const anchor=timeline?.capture(),bottom=timeline?.following;
+    const lists=[...document.querySelectorAll('.sessions')].filter(list=>list.clientHeight>0).map(list=>{
+      const top=list.getBoundingClientRect().top,scroll=list.scrollTop;
+      const rows=scroll>0?[...list.querySelectorAll('.session')].filter(node=>node.getBoundingClientRect().height>0):[],index=rows.findIndex(node=>node.getBoundingClientRect().bottom>top),row=rows[index];
+      return {list,scroll,row,previous:rows[index-1],offset:row?row.getBoundingClientRect().top-top:0};
+    });
     change();
-    requestAnimationFrame(()=>{if(timeline&&timeline===chatTimeline)timeline.restore(anchor,bottom);});
+    requestAnimationFrame(()=>{
+      if(timeline&&timeline===chatTimeline)timeline.restore(anchor,bottom);
+      for(const {list,scroll,row,previous,offset} of lists){
+        if(!list.isConnected||!list.clientHeight)continue;
+        if(row?.isConnected&&list.contains(row)){
+          const bounds=row.getBoundingClientRect(),gap=previous?.isConnected?bounds.top-previous.getBoundingClientRect().bottom:Infinity;
+          const visibleOffset=Math.min(Math.max(offset,1-bounds.height),gap);
+          list.scrollTop+=bounds.top-list.getBoundingClientRect().top-visibleOffset;
+        }
+        else list.scrollTop=scroll;
+      }
+    });
   }
   function save(notify=true){try{localStorage.setItem(key,JSON.stringify(settings));}catch{}if(notify)document.dispatchEvent(new CustomEvent('bridge-appearance-change',{detail:{...settings}}));}
   function apply(){

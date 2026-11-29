@@ -1,6 +1,6 @@
 'use strict';
 const {test, expect} = require('@playwright/test');
-const {readFileSync} = require('node:fs');
+const {readFileSync,writeFileSync} = require('node:fs');
 const path = require('node:path');
 
 test.beforeEach(async ({context, request, baseURL}) => {
@@ -17,6 +17,28 @@ async function ready(page, scenario = 'success') {
     return status && (status.hidden || status.dataset.state === 'failed');
   });
 }
+
+test('reading density controls both chat-list modes and preserves their visible conversation',async({page})=>{
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.evaluate(readFileSync(path.join(__dirname,'chat-list-density.browser.js'),'utf8'));
+  const measurements=[];
+  for(const width of [390,844,1440]){
+    await page.setViewportSize({width,height:844});
+    const result=await page.evaluate(()=>runChatListDensityChecks());
+    expect(result.passed).toBeGreaterThan(150);measurements.push(...result.measurements);
+    if(width===390||width===1440)for(const density of width===390?['standard','compact']:['standard']){
+      await page.evaluate(async density=>{
+        clientNavigation.provider='codex';document.getElementById('app').classList.remove('desktop-mode');desktopSessions.container.hidden=true;
+        const select=document.getElementById('appearance-density');select.value=density;select.onchange();
+        await new Promise(requestAnimationFrame);document.getElementById('sessions').scrollTop=0;await new Promise(requestAnimationFrame);
+      },density);
+      await page.screenshot({path:test.info().outputPath('density-'+width+'-'+density+'.png')});
+    }
+  }
+  const geometry=test.info().outputPath('chat-list-density-geometry.json');writeFileSync(geometry,JSON.stringify(measurements,null,2));
+  await test.info().attach('chat-list-density-geometry',{path:geometry,contentType:'application/json'});
+});
 
 test('Git diff reading controls change rendered text and persist in historical diffs',async({page})=>{
   await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));

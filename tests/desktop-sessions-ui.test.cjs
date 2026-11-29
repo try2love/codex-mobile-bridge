@@ -474,12 +474,29 @@ test('Claude type filter uses full inventory and returns to all when a type disa
 test('single-source Claude and DSH rows retain their type label above the date',()=>{
  const ui=fixture();
  for(const [provider,backend,label] of [['claude','code','Code'],['claude','cowork','Cowork'],['claude','cli','CLI'],['deepseek','chat','APP']]){
-  ui.view.provider=provider;ui.view.rows=[{id:'single',backend,title:'Only source',updatedAt:1}];ui.view.renderList();
+  ui.view.provider=provider;ui.view.rows=[{id:'single',backend,title:'Only source',updatedAt:1,lastUserInputAt:1795800000000}];ui.view.renderList();
   const row=ui.view.rowsRoot.querySelector('.session');
   assert.equal(ui.view.surface.hidden,true);assert.ok(row.classList.contains('ds-session-row'));
   assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[1].textContent,label);
   assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));
  }
+});
+test('project headers remove only repeated desktop locations and retain the source and remaining context',()=>{
+ const ui=fixture(),view=ui.view;view.provider='claude';view.listMode.value='project';view.rows=[
+  {id:'path',title:'Path group',backend:'code',cwd:'/path',updatedAt:5,lastUserInputAt:1795800000000},
+  {id:'empty',title:'No metadata',backend:'code',cwd:'/path',updatedAt:4},
+  {id:'named',title:'Named project',backend:'code',projectId:'p',projectName:'Project',cwd:'/named',updatedAt:3},
+  {id:'wsl',title:'WSL group',backend:'cli',runtime:'wsl',host:'wsl:fixture',hostLabel:'Ubuntu',cwd:'/wsl',sectionId:'s',sectionName:'Section',updatedAt:2},
+  {id:'different-label',title:'Unmatched host label',backend:'cli',runtime:'wsl',host:'wsl:fixture',hostLabel:'Other distribution',cwd:'/wsl',sectionId:'s',sectionName:'Section',updatedAt:1}
+ ];view.renderList();
+ const rows=new Map(view.rowsRoot.querySelectorAll('.session').map(node=>[node.dataset.id,node]));
+ assert.equal(rows.get('path').querySelector('small').children.length,1);assert.ok(rows.get('path').querySelector('time'));
+ for(const id of ['empty','wsl'])assert.equal(rows.get(id).querySelector('small'),null);
+ assert.equal(rows.get('named').querySelector('small').textContent,'/named');
+ assert.equal(rows.get('different-label').querySelector('small').textContent,'Other distribution');
+ assert.equal(rows.get('wsl').querySelector('.session-source'),null);assert.equal(rows.get('wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
+ view.listMode.value='recent';view.renderList();
+ assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('small').textContent,'Ubuntu · /wsl');
 });
 test('Claude type choice survives provider switches but not loss of that type',async()=>{
  const ui=fixture();ui.setHandler(async url=>({sessions:url.includes('/claude/')?[{id:'code',title:'Code',backend:'code'},{id:'cowork',title:'Cowork',backend:'cowork'}]:[]}));await ui.view.choose('claude');ui.view.surface.value='cowork';ui.view.surface.onchange();await ui.view.choose('deepseek');assert.equal(ui.view.surface.hidden,true);await ui.view.choose('claude');assert.equal(ui.view.surface.value,'cowork');assert.deepEqual(ui.view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['cowork']);
@@ -1026,7 +1043,7 @@ test('Desktop disconnect does not disable a separately connected Claude CLI chat
 });
 
 test('Claude list identifies Code, Cowork and CLI beside each title with metadata below',async()=>{
- const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}];
+ const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}].map(row=>({...row,lastUserInputAt:1795800000000}));
  ui.view.renderList();const rows=ui.view.rowsRoot.querySelectorAll('.session');assert.deepEqual(rows.map(n=>n.dataset.id),['b','c','a']);assert.deepEqual(rows.map(n=>n.querySelector('.ds-session-type').textContent),['Cowork','CLI','Code']);for(const row of rows){assert.equal(row.children[0].tagName,'STRONG');assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));}
  ui.run("BridgeI18n.setLanguage('en')");ui.view.sid='c';ui.view.applyDetail(cliDetail());assert.match(ui.view.notice.textContent,/Read the saved history/);assert.equal(ui.view.resumeButton.textContent,'Continue chat');
 });
