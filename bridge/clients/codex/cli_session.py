@@ -691,12 +691,25 @@ class CliSessions:
                 'threadId': thread_id, 'input': inputs,
                 'clientUserMessageId': request.get('clientUserMessageId')}
             if request.get('turnTrigger') == 'resume_interrupted_task':
+                expected = params.get('resumeTurnId')
+                if inputs or not isinstance(expected, str) or not expected:
+                    raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
                 current = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False},
                                               replay_safe=True)['thread']
-                with self.lock:
-                    eligible = resumable_turn(self.states[thread_id])
-                if inputs or not eligible or (current.get('status') or {}).get('type') not in ('idle', 'systemError'):
+                page = self.client.request('thread/turns/list', {'threadId': thread_id,
+                    'cursor': None, 'limit': 1, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}, replay_safe=True)
+                latest = page.get('data')
+                if not isinstance(latest, list) or len(latest) != 1 or not isinstance(latest[0], dict):
                     raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
+                with self.lock:
+                    cached = self.states.get(thread_id) or {}
+                    fresh = {**cached, 'threadRuntimeStatus': current.get('status'),
+                        'turns': [{'turnId': latest[0].get('id'), 'status': latest[0].get('status'),
+                                   'error': latest[0].get('error'), 'items': []}],
+                        'requests': list(self.requests.get(thread_id, {}).values())}
+                    if (current.get('id') != thread_id or resumable_turn(cached) != expected or
+                            resumable_turn(fresh) != expected):
+                        raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
                 native['turnTrigger'] = 'resume_interrupted_task'
             if request.get('collaborationMode') is not None:
                 mode = request['collaborationMode']

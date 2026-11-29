@@ -4421,6 +4421,11 @@ class Bridge:
                 return self.cli_sessions.call(session.id, method, params, timeout=timeout)
             except AppServerError as exc:
                 raise IPCError(str(exc)) from exc
+        if 'resumeTurnId' in params and not (self.ipc.hosted and self.native_host == 'local' and
+                                             session.owner not in self.ipc.legacy_owners):
+            # This preflight target belongs to Bridge's native adapter only.
+            # Official Desktop IPC retains its original start-turn shape.
+            params = {key: value for key, value in params.items() if key != 'resumeTurnId'}
         try:
             return self.ipc.request(method, {"conversationId": session.id, **params}, target=session.owner, host=self.native_host, timeout=timeout)["result"]
         except IPCError as exc:
@@ -6160,12 +6165,17 @@ class Bridge:
             request['input'] = []
             request['turnTrigger'] = 'resume_interrupted_task'
             with session.condition:
+                if (not session.connected or session.activating or session.connecting or
+                        session.runtime not in ('desktop', 'cli') or not session.owner or
+                        resumable_turn(session.state or {}) != entry['resumeTurnId']):
+                    raise ValueError('原生任务已变化或正在等待确认，请刷新后再继续')
                 collaboration = (session.state or {}).get('latestCollaborationMode')
                 if collaboration is not None:
                     request['collaborationMode'] = copy.deepcopy(collaboration)
         if entry["mode"] != "steer":
             response = self._call(session, "thread-follower-start-turn", {
-                "turnStart": {"request": request, "context": {"inheritThreadSettings": True, **context}}}, timeout=90)
+                "turnStart": {"request": request, "context": {"inheritThreadSettings": True, **context}},
+                **({'resumeTurnId': entry['resumeTurnId']} if entry.get('resumeTurnId') else {})}, timeout=90)
         else:
             response = self._call(session, "thread-follower-steer-turn", {
                 "input": request["input"], "clientUserMessageId": submission_id,

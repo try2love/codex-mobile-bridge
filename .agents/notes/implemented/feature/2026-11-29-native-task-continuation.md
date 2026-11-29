@@ -12,6 +12,10 @@ Codex 原 App 可以在没有输入内容时把主动作变为继续任务。Bri
 
 服务用 `continue-task` 专用 POST 校验操作形状，再复用 `send()` 的原连接、action lock、CLI 账号与释放准入、持久提交账本和 `_dispatch()`。继续项以可选 `resumeTurnId` 绑定原生轮次；派发前再次核对同一轮次仍可继续。请求使用 `input: []`、`turnTrigger: resume_interrupted_task`，沿用当前原生 collaborationMode 与继承线程设置，保持 owner/provider/auth/cwd。没有新建 writer、发送替代提示词、自动重连、定时继续或写入重放。
 
+提交账本之后、实际分派之前再次核对当前连接和原轮次，拒绝入账期间已观察到的变化。CLI／Hosted 原生适配器必须收到原 `resumeTurnId`，再使用不带历史消息的 `thread/read` 和 `thread/turns/list(limit=1, itemsView=notLoaded)` 取得当前运行状态与最新轮次 header；目标 ID、终态资格及此时的审批／缓存状态同时通过才派发。内部目标字段只到达 CLI 或本机 Hosted 私有适配器，不进入原生 `turn/start` 参数；旧 Desktop IPC 原有请求形状不变。不支持这类有界读取的运行时拒绝继续，不回退到全量历史或另一 writer。
+
+这是写前的实时证据核验，不是原生原子 compare-and-swap。原生读取完成之后到写入之间仍可能发生外部状态变化；该最后窗口由原生运行时的忙碌／状态校验与既有未知回执语义处理，不能宣称完全消除所有并发变化。
+
 操作先以 unknown 入既有账本，再请求原生运行时。相同 ID 返回原回执；另一 ID 仍指向已尝试的同一轮次时也返回既有回执，不重复执行。客户端在同一网关、主机、会话、provider、账号和原轮次下保留操作 ID。原生拒绝或连接断开不把 unknown 推断为未执行；在途普通消息或排队消息也阻止新继续。后续新轮次独立判断。
 
 ## 原生证据与范围
@@ -43,5 +47,7 @@ Codex 原 App 可以在没有输入内容时把主动作变为继续任务。Bri
 ## 验证
 
 `test_native_continue.py` 先复现缺少服务入口与适配器丢弃原生 trigger，修正后覆盖生产 IPC 分派、Hosted 原生 RPC、CLI active 门禁、空输入与原模式、同 ID／同轮次去重、持久 unknown、普通在途提交、错误分类、原生状态变化、登录与 CSRF。`native-continue.test.cjs` 的10项检查实际执行共享动作推导和生产提交函数，覆盖双击、未知回执重开、草稿、附件、引用、离线及不支持状态。
+
+独立审阅进一步复现了缓存仍是旧 interrupted，而原生已完成或中断新轮次时的误继续，以及 `_save_ledger()` 期间原轮次变化后仍然分派的问题。新增回归先红，再验证旧／新 completed、interrupted、active、header 读取期间的审批、缺少原目标元数据及正确同轮次；CLI 与 Hosted 均不再向错误目标写入。另行检查旧 Desktop IPC 不携带内部字段、Hosted 私有传输保留目标字段，而且原生 RPC 不出现该字段。
 
 Chrome 与 WebKit 宽窄视口的4项浏览器检查实际点击生产 composer 主按钮，验证只发 ID／turnId，以及请求在途期间新输入的草稿在 unknown 返回后保留。首次运行因未安装默认 Chromium 与沙箱内 WebKit 启动失败未执行页面，改用已有 Chrome channel 并在隔离配置下运行后四项通过；未下载浏览器或使用用户 profile。真实原 App、手机设备及付费模型继续行为需单独验收。

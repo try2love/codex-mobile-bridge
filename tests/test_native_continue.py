@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bridge.clients.codex.ipc import IPCError
+from bridge.clients.codex.app_server import AppServerUnavailable
 from bridge.features.sessions import model
 import test_bridge as support
 import test_codex_cli_session as cli_support
@@ -52,6 +53,43 @@ class NativeContinueTests(unittest.TestCase):
         self.assertEqual(request['collaborationMode'], session.state['latestCollaborationMode'])
         self.assertEqual({key: session.state[key] for key in before}, before)
         self.assertEqual(calls[0]['targetClientId'], 'owner')
+        self.assertNotIn('resumeTurnId', calls[0]['params'], 'Official Desktop IPC keeps its original protocol shape')
+
+    def test_adapter_receives_original_resume_target_without_putting_it_in_native_request(self):
+        self.terminal()
+        with patch.object(self.bridge, '_call', return_value={}) as call:
+            self.resume()
+        params = call.call_args.args[2]
+        self.assertEqual(params.get('resumeTurnId'), 'interrupted-turn')
+        self.assertNotIn('resumeTurnId', params['turnStart']['request'])
+
+    def test_resume_metadata_reaches_only_the_hosted_desktop_transport(self):
+        session = self.terminal()
+        params = {'resumeTurnId': 'interrupted-turn', 'turnStart': {'request': {
+            'input': [], 'turnTrigger': 'resume_interrupted_task'}}}
+        for hosted, legacy_owner, expected in ((False, False, False), (True, False, True), (True, True, False)):
+            with self.subTest(hosted=hosted, legacy_owner=legacy_owner), \
+                    patch.object(self.bridge.ipc, 'hosted', hosted), \
+                    patch.object(self.bridge.ipc, 'legacy_owners', {'owner'} if legacy_owner else set()), \
+                    patch.object(self.bridge.ipc, 'request', return_value={'result': {}}) as call:
+                self.bridge._call(session, 'thread-follower-start-turn', params)
+                wire = call.call_args.args[1]
+                self.assertEqual('resumeTurnId' in wire, expected)
+                self.assertNotIn('resumeTurnId', wire['turnStart']['request'])
+
+    def test_observed_target_change_while_persisting_intent_blocks_dispatch(self):
+        session = self.terminal()
+        save = self.bridge._save_ledger
+        def save_then_change():
+            save()
+            with session.condition:
+                session.state['turns'] = [{'turnId': 'newer-completed', 'status': 'completed', 'items': []}]
+                session.changed()
+        with patch.object(self.bridge, '_save_ledger', side_effect=save_then_change), patch.object(self.bridge, '_call') as call:
+            with self.assertRaises(ValueError):
+                self.resume()
+            call.assert_not_called()
+        self.assertEqual(next(iter(self.bridge.submissions.values()))['status'], 'unknown')
 
     def test_unknown_result_is_durable_and_cannot_be_replayed_with_new_id(self):
         self.terminal()
@@ -120,24 +158,69 @@ class NativeContinueTests(unittest.TestCase):
 
 
 class CliContinueTests(unittest.TestCase):
-    setUp = cli_support.CliSessionTests.setUp
+    def setUp(self):
+        cli_support.CliSessionTests.setUp(self)
+        original = self.fake.request
+        self.before_latest_read = None
+        def request(method, params, **kwargs):
+            value = original(method, params, **kwargs)
+            if method == 'thread/turns/list':
+                self.assertEqual(params, {'threadId': 'thread-a', 'cursor': None, 'limit': 1,
+                    'sortDirection': 'desc', 'itemsView': 'notLoaded'})
+                rows = copy.deepcopy(self.fake.thread['turns'][-1:])
+                if self.before_latest_read:
+                    self.before_latest_read()
+                return {'data': rows, 'nextCursor': None}
+            return value
+        self.fake.request = request
+
     tearDown = cli_support.CliSessionTests.tearDown
 
-    def test_native_empty_trigger_is_preserved_and_active_runtime_blocks_it(self):
+    def interrupted(self):
         self.fake.thread['turns'] = [{'id': 'stopped', 'status': 'interrupted', 'items': []}]
         self.sessions.attach('thread-a', explicit=True)
         self.sessions._queue_refresh = Mock()
-        params = {'resumeTurnId': 'stopped', 'turnStart': {'request': {
+        return {'resumeTurnId': 'stopped', 'turnStart': {'request': {
             'input': [], 'turnTrigger': 'resume_interrupted_task', 'clientUserMessageId': str(uuid.uuid4())}}}
+
+    def test_native_empty_trigger_is_preserved_and_active_runtime_blocks_it(self):
+        params = self.interrupted()
         self.sessions.call('thread-a', 'thread-follower-start-turn', params)
         native = next(body for method, body in self.fake.sent if method == 'turn/start')
         self.assertEqual(native['input'], [])
         self.assertEqual(native.get('turnTrigger'), 'resume_interrupted_task')
+        self.assertNotIn('resumeTurnId', native)
         self.fake.thread['status'] = {'type': 'active'}
         before = len(self.fake.sent)
         with self.assertRaises(Exception):
             self.sessions.call('thread-a', 'thread-follower-start-turn', params)
         self.assertNotIn('turn/start', [method for method, _ in self.fake.sent[before:]])
+
+    def test_fresh_native_latest_turn_must_match_original_target_and_still_be_eligible(self):
+        params = self.interrupted()
+        for identifier, status in (('new-completed', 'completed'), ('new-interrupted', 'interrupted'),
+                                   ('new-active', 'inProgress'), ('stopped', 'completed')):
+            with self.subTest(identifier=identifier, status=status):
+                self.fake.thread['turns'] = [{'id': identifier, 'status': status, 'items': []}]
+                before = len(self.fake.sent)
+                with self.assertRaises(AppServerUnavailable):
+                    self.sessions.call('thread-a', 'thread-follower-start-turn', params)
+                self.assertNotIn('turn/start', [method for method, _ in self.fake.sent[before:]])
+
+    def test_approval_arriving_during_latest_turn_read_prevents_native_write(self):
+        params = self.interrupted()
+        self.before_latest_read = lambda: self.sessions._server_request({'id': 'approval',
+            'method': 'item/commandExecution/requestApproval', 'params': {'threadId': 'thread-a', 'turnId': 'stopped'}})
+        with self.assertRaises(AppServerUnavailable):
+            self.sessions.call('thread-a', 'thread-follower-start-turn', params)
+        self.assertNotIn('turn/start', [method for method, _ in self.fake.sent])
+
+    def test_resume_without_original_target_metadata_is_never_dispatched(self):
+        params = self.interrupted()
+        params.pop('resumeTurnId')
+        with self.assertRaises(AppServerUnavailable):
+            self.sessions.call('thread-a', 'thread-follower-start-turn', params)
+        self.assertNotIn('turn/start', [method for method, _ in self.fake.sent])
 
 
 class HostedContinueTests(unittest.TestCase):
@@ -152,15 +235,45 @@ class HostedContinueTests(unittest.TestCase):
         self.turns[0]['status'] = 'interrupted'
         self.sessions.attach('t')
         self.sessions._queue_refresh = Mock()
-        result = self.sessions.call('t', 'thread-follower-start-turn', {'turnStart': {'request': {
+        result = self.sessions.call('t', 'thread-follower-start-turn', {'resumeTurnId': 'turn', 'turnStart': {'request': {
             'input': [], 'turnTrigger': 'resume_interrupted_task', 'clientUserMessageId': str(uuid.uuid4())}}})
         self.assertIn('turn', result)
         native = next(row['params'] for row in self.writes if row.get('method') == 'turn/start')
         self.assertEqual(native['input'], [])
         self.assertEqual(native['turnTrigger'], 'resume_interrupted_task')
+        self.assertNotIn('resumeTurnId', native)
         self.assertNotIn('cwd', native)
         self.assertNotIn('modelProvider', native)
         self.assertNotIn('thread/resume', [row.get('method') for row in self.writes])
+
+    def test_hosted_fresh_latest_turn_change_never_starts_another_task(self):
+        self.turns[0]['status'] = 'interrupted'
+        self.sessions.attach('t')
+        self.sessions._queue_refresh = Mock()
+        params = {'resumeTurnId': 'turn', 'turnStart': {'request': {
+            'input': [], 'turnTrigger': 'resume_interrupted_task'}}}
+        for status in ('completed', 'interrupted', 'inProgress'):
+            with self.subTest(status=status):
+                self.turns[:] = [{'id': 'newer-turn', 'status': status, 'items': []}]
+                with self.assertRaises(AppServerUnavailable):
+                    self.sessions.call('t', 'thread-follower-start-turn', params)
+        self.assertNotIn('turn/start', [row.get('method') for row in self.writes])
+
+    def test_hosted_pending_request_during_header_read_never_starts_a_turn(self):
+        self.turns[0]['status'] = 'interrupted'
+        self.sessions.attach('t')
+        original = self.sessions.client.request
+        def request(method, *args, **kwargs):
+            result = original(method, *args, **kwargs)
+            if method == 'thread/turns/list':
+                self.sessions.native_event({'id': 'approval', 'method': 'item/commandExecution/requestApproval',
+                    'params': {'threadId': 't', 'turnId': 'turn'}})
+            return result
+        with patch.object(self.sessions.client, 'request', side_effect=request):
+            with self.assertRaises(AppServerUnavailable):
+                self.sessions.call('t', 'thread-follower-start-turn', {'resumeTurnId': 'turn',
+                    'turnStart': {'request': {'input': [], 'turnTrigger': 'resume_interrupted_task'}}})
+        self.assertNotIn('turn/start', [row.get('method') for row in self.writes])
 
 
 class ContinueHttpTests(unittest.TestCase):
