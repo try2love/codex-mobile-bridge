@@ -708,11 +708,21 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
                 if os.name == 'nt':
                     from bridge.platforms.windows import local_service
                     connection = stream
+                    stream = None
                     try:
-                        local_service.require_peer(connection, server=True)
-                        stream = local_service.byte_stream(connection, duplicate=True)
-                    finally:
-                        connection.close()
+                        try:
+                            local_service.require_peer(connection, server=True)
+                            stream = local_service.byte_stream(connection, duplicate=True)
+                        finally:
+                            connection.close()
+                    except (OSError, EOFError, ValueError):
+                        # Reject only this peer; keep accepting valid followers.
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except (OSError, EOFError, ValueError):
+                                pass
+                        continue
                 else:
                     stream, _ = stream
                 follower = _Follower(stream, 'desktop-runtime:' + generation, token, generation, sessions, verify)
