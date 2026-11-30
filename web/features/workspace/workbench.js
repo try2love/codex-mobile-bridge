@@ -1,5 +1,33 @@
 'use strict';
 
+// Hash one bounded upload block even on ordinary HTTP origins without SubtleCrypto.
+function uploadSha256(input) {
+  const constants=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const bytes=new Uint8Array(Math.ceil((input.length+9)/64)*64),view=new DataView(bytes.buffer);
+  bytes.set(input);bytes[input.length]=128;view.setUint32(bytes.length-4,input.length*8);
+  const state=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19],words=new Uint32Array(64);
+  const rotate=(x,n)=>(x>>>n)|(x<<(32-n));
+  for(let offset=0;offset<bytes.length;offset+=64){
+    for(let i=0;i<16;i++)words[i]=view.getUint32(offset+i*4);
+    for(let i=16;i<64;i++){const x=words[i-15],y=words[i-2];words[i]=(words[i-16]+(rotate(x,7)^rotate(x,18)^(x>>>3))+words[i-7]+(rotate(y,17)^rotate(y,19)^(y>>>10)))>>>0;}
+    let [a,b,c,d,e,f,g,h]=state;
+    for(let i=0;i<64;i++){
+      const first=(h+(rotate(e,6)^rotate(e,11)^rotate(e,25))+((e&f)^(~e&g))+constants[i]+words[i])>>>0;
+      const second=((rotate(a,2)^rotate(a,13)^rotate(a,22))+((a&b)^(a&c)^(b&c)))>>>0;
+      h=g;g=f;f=e;e=(d+first)>>>0;d=c;c=b;b=a;a=(first+second)>>>0;
+    }
+    [a,b,c,d,e,f,g,h].forEach((value,i)=>state[i]=(state[i]+value)>>>0);
+  }
+  return state.map(value=>value.toString(16).padStart(8,'0')).join('');
+}
+
 const FileFont=(()=>{
   const key='bridge-file-font-size',controls=new Set();
   const allowed=value=>Number.isInteger(Number(value))&&Number(value)>=6&&Number(value)<=24;
@@ -678,12 +706,18 @@ class Workbench {
     const status = this.node('p', 'wb-status'); status.setAttribute('role', 'status');
     const submit = this.node('button', 'primary', BridgeI18n.t('上传到此目录')); submit.type = 'submit';
     const cancel = this.button(BridgeI18n.t('取消'), () => dialog.close()); cancel.className = 'wb-upload-cancel'; const actions = this.node('div', 'wb-upload-actions'); actions.append(cancel, submit);
-    form.append(this.node('h2', '', BridgeI18n.t('上传文件')), this.node('p', 'wb-upload-target', BridgeI18n.t('保存到：') + directory), file, name, this.node('p', 'muted', BridgeI18n.t('单个文件最多 20 MB。同名文件不会被覆盖。')), progress, status, error, actions);
+    const policyHint=this.node('p','muted',BridgeI18n.t('正在读取文件大小设置…'));
+    submit.disabled=true;
+    this.request(window.BridgeRelayURL?.('/api/file-transfer')||'/api/file-transfer').then(policy=>{
+      if(!Number.isInteger(policy.clickDownloadMiB)||policy.clickDownloadMiB<1)throw Error(BridgeI18n.t('无法读取文件大小设置，请重新打开上传。'));
+      policyHint.textContent=BridgeI18n.t('单个文件最多 {limit} MiB。同名文件不会被覆盖。').replace('{limit}',policy.clickDownloadMiB);submit.disabled=false;
+    }).catch(failure=>{error.textContent=BridgeI18n.t(failure.message);});
+    form.append(this.node('h2', '', BridgeI18n.t('上传文件')), this.node('p', 'wb-upload-target', BridgeI18n.t('保存到：') + directory), file, name, policyHint, progress, status, error, actions);
     dialog.append(form); document.body.append(dialog);
     dialog.onclose = () => { this.uploadController?.abort(); this.uploadController = null; dialog.remove(); };
     form.onsubmit = async event => {
       event.preventDefault(); const selected = file.files[0]; if (!selected || submit.disabled) return;
-      if (selected.size > 20 * 1024 * 1024 || !name.value || /[\\/:\x00-\x1f]/.test(name.value) || ['.', '..'].includes(name.value)) { error.textContent = BridgeI18n.t('请选择不超过 20 MB 的文件，并填写不含路径的文件名'); return; }
+      if (!name.value || /[\\/:\x00-\x1f]/.test(name.value) || ['.', '..'].includes(name.value)) { error.textContent = BridgeI18n.t('请填写不含路径的文件名'); return; }
       error.textContent = ''; progress.hidden = false; progress.value = 0; submit.disabled = true; file.disabled = name.disabled = true;
       const path = directory.replace(/\/+$/,'') + '/' + name.value;
       try {
@@ -696,23 +730,48 @@ class Workbench {
     dialog.showModal();
   }
   upload(url, file, progress) {
-    if(window.BridgeChannelLink?.alternate){
-      const controller=this.uploadController=new AbortController();
-      const timer=setTimeout(()=>controller.abort(),120000);
-      return fetch(url,{method:'POST',headers:{'X-CSRF-Token':this.csrf(),'Content-Type':'application/octet-stream'},body:file,signal:controller.signal})
-        .catch(()=>{throw Error(BridgeI18n.t('上传结果未确认，请刷新目录核对，或重试同一文件；不会覆盖已有文件。'));})
-        .then(async response=>{const result=await response.json();if(response.status===401)this.onUnauthorized();
-          if(!response.ok)throw Error(result.error||BridgeI18n.t('上传失败'));progress(100);return result;
-        }).finally(()=>clearTimeout(timer));
-    }
-    return new Promise((resolve, reject) => {
-      const xhr = this.uploadController = new XMLHttpRequest(); xhr.open('POST', url); xhr.timeout = 120000;
-      xhr.setRequestHeader('X-CSRF-Token', this.csrf()); xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.upload.onprogress = e => { if (e.lengthComputable) progress(Math.round(e.loaded / e.total * 100)); };
-      const uncertain = () => reject(Error(BridgeI18n.t('上传结果未确认，请刷新目录核对，或重试同一文件；不会覆盖已有文件。')));
-      xhr.onerror = xhr.ontimeout = xhr.onabort = uncertain;
-      xhr.onload = () => { try { const result = JSON.parse(xhr.responseText); if (xhr.status === 401) this.onUnauthorized(); if (xhr.status < 200 || xhr.status >= 300) throw Error(result.error || BridgeI18n.t('上传失败')); resolve(result); } catch (e) { reject(e); } };
-      xhr.send(file);
-    });
+    const controller=this.uploadController=new AbortController(),random=crypto.getRandomValues(new Uint8Array(16));
+    random[6]=(random[6]&15)|64;random[8]=(random[8]&63)|128;
+    const hex=Array.from(random,value=>value.toString(16).padStart(2,'0')).join('');
+    const id=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+    const uncertain=()=>Error(BridgeI18n.t('上传结果未确认，请刷新目录核对，或重试同一文件；不会覆盖已有文件。'));
+    let started=false,finished=false;
+    const send=async(action,offset=0,body=new Uint8Array(),digest='0'.repeat(64),signal=controller.signal)=>{
+      const target=url+'&'+new URLSearchParams({uploadId:id,uploadAction:action,total:String(file.size),offset:String(offset),digest});
+      const timeout=setTimeout(()=>controller.abort(),120000);
+      try{
+        const response=await fetch(target,{method:'POST',credentials:'same-origin',redirect:'error',headers:{'X-CSRF-Token':this.csrf(),'Content-Type':'application/octet-stream'},body,signal});
+        const result=await response.json();if(response.status===401)this.onUnauthorized();
+        if(!response.ok)throw Error(BridgeI18n.t(result.error||'上传失败'));
+        return result;
+      }finally{clearTimeout(timeout);}
+    };
+    return (async()=>{
+      try{
+        const policy=await this.request(window.BridgeRelayURL?.('/api/file-transfer')||'/api/file-transfer',undefined,controller.signal);
+        if(!Number.isInteger(policy.clickDownloadMiB)||policy.clickDownloadMiB<1)throw Error(BridgeI18n.t('无法读取文件大小设置，请重新打开上传。'));
+        if(file.size>policy.clickDownloadMiB*1024*1024)throw Error(BridgeI18n.t('文件超过上传大小设置'));
+        started=true;const initial=await send('start');if(initial.offset!==0)throw uncertain();
+        let chain='0'.repeat(64);
+        for(let offset=0;offset<file.size;offset+=1024*1024){
+          if(controller.signal.aborted)throw uncertain();
+          const block=new Uint8Array(await file.slice(offset,offset+1024*1024).arrayBuffer()),digest=uploadSha256(block);
+          const response=await send('append',offset,block,digest);
+          if(response.offset!==offset+block.length)throw uncertain();
+          const hashes=new Uint8Array(64);for(let index=0;index<32;index++){hashes[index]=parseInt(chain.slice(index*2,index*2+2),16);hashes[index+32]=parseInt(digest.slice(index*2,index*2+2),16);}
+          chain=uploadSha256(hashes);progress(Math.floor(response.offset/file.size*100));
+        }
+        if(controller.signal.aborted)throw uncertain();
+        const result=await send('finish',file.size,new Uint8Array(),chain);finished=true;progress(100);return result;
+      }catch(error){
+        if(error?.name==='TypeError'||error?.name==='AbortError'||controller.signal.aborted)throw uncertain();
+        throw error;
+      }finally{
+        if(started&&!finished){
+          const cancel=new AbortController(),timer=setTimeout(()=>cancel.abort(),3000);
+          send('cancel',0,new Uint8Array(),'0'.repeat(64),cancel.signal).catch(()=>{}).finally(()=>clearTimeout(timer));
+        }
+      }
+    })();
   }
 }

@@ -24,6 +24,51 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_directory_upload_30_mib_uses_bounded_requests_and_live_gateway_policy(self):
+        import hashlib
+        from urllib.parse import urlencode
+        from bridge.features.network.cloud_connector import validate_request
+        from bridge.features.workspace.workspace import operate, UPLOAD_CHUNK
+        from relay.protocol import MAX_BODY
+        self.assertEqual(MAX_BODY, 20 * 1024 * 1024)
+        target = self.directory / 'upload-target'; target.mkdir()
+        self.server.transfer_directory = self.directory
+        bridge = SimpleNamespace(workspace=lambda thread, action, params: operate(str(target), action, params))
+        bridge.for_host = lambda host: bridge
+        self.server.bridge = bridge
+        start, _ = await self.forward_raw('POST', '/api/file-transfer', b'{"clickDownloadMiB":60}')
+        self.assertEqual(start['status'], 200)
+        thread, identifier = str(uuid.uuid4()), str(uuid.uuid4())
+        total = 30 * UPLOAD_CHUNK
+        async def send(action, body=b'', offset=0, digest='0' * 64):
+            path = '/api/sessions/' + thread + '/workspace/upload?' + urlencode(dict(path='large.bin',
+                uploadId=identifier, uploadAction=action, total=total, offset=offset, digest=digest))
+            validate_request({'kind': 'request', 'id': str(uuid.uuid4()), 'method': 'POST', 'path': path,
+                              'content_type': 'application/octet-stream', 'headers': {}, 'length': len(body)})
+            self.assertLessEqual(len(body), UPLOAD_CHUNK)
+            head, raw = await self.forward_raw('POST', path, body)
+            return head['status'], json.loads(raw)
+        status, result = await send('start'); self.assertEqual(status, 200, result)
+        block, chain, complete = b'x' * UPLOAD_CHUNK, bytes(32), hashlib.sha256()
+        digest = hashlib.sha256(block).digest()
+        for index in range(30):
+            status, result = await send('append', block, index * UPLOAD_CHUNK, digest.hex())
+            self.assertEqual(status, 200, result)
+            complete.update(block); chain = hashlib.sha256(chain + digest).digest()
+        self.assertFalse((target / 'large.bin').exists())
+        status, result = await send('finish', offset=total, digest=chain.hex())
+        self.assertEqual(status, 200, result); self.assertEqual(result['sha256'], complete.hexdigest())
+        actual = hashlib.sha256()
+        with (target / 'large.bin').open('rb') as stream:
+            for part in iter(lambda: stream.read(UPLOAD_CHUNK), b''): actual.update(part)
+        self.assertEqual(actual.hexdigest(), complete.hexdigest())
+        identifier = str(uuid.uuid4())
+        self.assertEqual((await send('start'))[0], 200)
+        self.assertEqual((await self.forward_raw('POST', '/api/file-transfer', b'{"clickDownloadMiB":10}'))[0]['status'], 200)
+        self.assertEqual((await send('append', block, digest=digest.hex()))[0], 400)
+        self.assertEqual((await send('cancel'))[0], 200)
+        self.assertEqual(list(target.glob('.bridge-upload-*')), [])
+
     async def asyncSetUp(self):
         (ROOT / '.tmp').mkdir(exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')

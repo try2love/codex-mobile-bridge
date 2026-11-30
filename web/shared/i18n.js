@@ -2,6 +2,23 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"保存文件大小阈值":"Save file size limit",
+"上传与点击下载阈值（MiB）":"Upload and click-to-download limit (MiB)",
+"目录上传和普通点击下载使用此阈值；文件标签页中长按或右键下载不限此大小。聊天附件限制保持独立。":"Directory uploads and ordinary click downloads use this limit. Long-press or right-click downloads in Files are exempt. Chat attachment limits are separate.",
+"正在读取文件大小设置…":"Reading file size settings…",
+"无法读取文件大小设置，请重新打开上传。":"Unable to read the file size limit. Reopen Upload to try again.",
+"单个文件最多 {limit} MiB。同名文件不会被覆盖。":"Each file can be up to {limit} MiB. Existing files are never overwritten.",
+"请填写不含路径的文件名":"Enter a filename without a path",
+"文件超过上传大小设置":"The file exceeds the configured upload limit",
+"上传分块或文件超过大小限制":"The upload block or file exceeds the size limit",
+"上传分块不完整或校验失败":"The upload block is incomplete or failed verification",
+"上传尚未完整，未保存目标文件":"The upload is incomplete; the destination file has not been saved",
+"上传完整性校验失败，未保存目标文件":"Upload verification failed; the destination file has not been saved",
+"上传目标、账号或目录已变化，请重新选择文件":"The upload target, account or directory has changed. Select the file again.",
+"上传暂存不存在，请重新选择文件":"The temporary upload is unavailable. Select the file again.",
+"此文件的上传操作尚未结束，请稍后重试":"An upload operation for this file is still running. Try again shortly.",
+"上传分块与已保存内容不一致":"The upload block does not match the saved content",
+"上传分块顺序无效":"The upload blocks are out of order",
 "分支已创建，但继承的设置未保存；请在新会话中核对模型与模式。":"Branch created, but inherited settings could not be saved. Check the model and mode in the new chat.",
 "公网访问需要授权":"Public access requires authorization",
 "完成 Tailscale Funnel 授权后，手机才能从公网访问。":"Authorize Tailscale Funnel to allow public access from your phone.",

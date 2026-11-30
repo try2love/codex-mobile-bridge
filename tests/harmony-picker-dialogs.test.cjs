@@ -9,13 +9,14 @@ function fixture(){
   async stat(fd){return {size:sources.get(fd),isFile:()=>true};},
   async mkdir(){},async copyFile(fd,path){files.set(path,sources.get(fd));},async close(file){closed.push(file.fd);},
   unlinkSync(path){removed.push(path);files.delete(path);},rmdirSync(){}};
- const context=vm.createContext({fileIo,util:{generateRandomUUID:()=>String(++serial)}});
+ const statfs={getFreeSizeSync:()=>100*1024*1024};
+ const context=vm.createContext({fileIo,statfs,util:{generateRandomUUID:()=>String(++serial)}});
  const methods=source.slice(source.indexOf('  private cleanupStagedUploads'),source.indexOf('  private toast'))+
   source.slice(source.indexOf('  private showWebDialog'),source.indexOf('  private async connect'));
  vm.runInContext(stripTypeScriptTypes('class Picker { '+methods+' };globalThis.Picker=Picker;'),context);
  const picker=new context.Picker();picker.stagedUploads=[];
  picker.guard={generation:1,accepts:()=>valid};picker.controller={getUrl:()=> 'https://gateway.example'};
- return {picker,fileIo,files,sources,closed,removed,invalidate:()=>{valid=false;}};
+ return {picker,fileIo,statfs,files,sources,closed,removed,invalidate:()=>{valid=false;}};
 }
 test('Harmony picker preserves names, closes source handles and leaves earlier selections readable',async()=>{
  const f=fixture();f.sources.set('file://docs/report%20%E4%B8%AD%E6%96%87.txt',12);
@@ -26,13 +27,15 @@ test('Harmony picker preserves names, closes source handles and leaves earlier s
  f.picker.cleanupStagedUploads(second.copied);assert.equal(f.files.has(first.chosen[0]),true);
  f.picker.cleanupStagedUploads();assert.equal(f.files.size,0);
 });
-test('Harmony picker rejects oversize files before copy and cleans partial copies on failure',async()=>{
+test('Harmony generic picker accepts files above the old chat cap, bounds disk space and cleans failed copies',async()=>{
  const f=fixture();f.sources.set('file://docs/large.txt',21*1024*1024);
+ const result=await f.picker.stageSelectedUploads({cacheDir:'/cache'},[...f.sources.keys()]);assert.equal(result.chosen.length,1);
+ f.picker.cleanupStagedUploads(result.copied);f.statfs.getFreeSizeSync=()=>20*1024*1024;
  await assert.rejects(f.picker.stageSelectedUploads({cacheDir:'/cache'},[...f.sources.keys()]),/文件大小/);
- assert.equal(f.files.size,0);assert.equal(f.closed.length,1);
+ assert.equal(f.files.size,0);assert.equal(f.closed.length,2);
  f.sources.set('file://docs/small.txt',10);f.fileIo.copyFile=async(fd,path)=>{f.files.set(path,4);throw Error('disk full');};
  await assert.rejects(f.picker.stageSelectedUploads({cacheDir:'/cache'},['file://docs/small.txt']),/无法读取附件/);
- assert.equal(f.files.size,0);assert.equal(f.closed.length,2);
+ assert.equal(f.files.size,0);assert.equal(f.closed.length,3);
 });
 test('Harmony dialogs settle cancellation after synchronous failure and after navigation',async()=>{
  const f=fixture();let confirmed=0,cancelled=0,finish;

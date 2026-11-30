@@ -21,7 +21,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from bridge.features.workspace.uploads import MAX_FILE
-from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace
+from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
 from bridge.features.workspace.preferences import transfer_settings
 from bridge.features.workspace.files import workspace_relative_path, media_type
 from bridge.features.notifications.channels import settings as notification_settings, save_settings as save_notification_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
@@ -1411,12 +1411,34 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError('Git 操作请求无效')
                         return self.output(200, bridge.workspace(thread_id, operation, body))
                     if operation != 'upload': return self.output(405, {'error': '不支持此文件操作'})
+                    policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
+                    chunked = 'uploadId' in query
+                    upload = {}
+                    if chunked:
+                        for field in ('uploadId', 'uploadAction', 'offset', 'total', 'digest'):
+                            if len(query.get(field, [])) != 1: raise ValueError('分块上传参数无效')
+                        if any(not query[field][0].isdigit() or len(query[field][0]) > 16 for field in ('offset', 'total')):
+                            raise ValueError('分块上传大小无效')
+                        upload = {'upload_id': query['uploadId'][0], 'action': query['uploadAction'][0],
+                                  'offset': int(query['offset'][0]), 'total': int(query['total'][0]), 'digest': query['digest'][0]}
+                        identity = [self.server.auth.key(self.token()), thread_id,
+                                    query.get('host', ['local']), query.get('entry', []),
+                                    query.get('sessionId', []), desktop_workspace[1] if desktop_workspace else 'codex', scope,
+                                    getattr(bridge, 'epoch', None), getattr(bridge, 'row', {}).get('origin')]
+                        upload['owner'] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
                     sizes = self.headers.get_all('Content-Length', [])
-                    if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 <= int(sizes[0]) <= MAX_TRANSFER:
-                        raise ValueError('每个文件不能超过 20 MB')
+                    body_limit = UPLOAD_CHUNK if chunked else min(MAX_TRANSFER, policy_limit)
+                    if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 <= int(sizes[0]) <= body_limit:
+                        raise ValueError('上传分块或文件超过大小限制')
                     content = self.rfile.read(int(sizes[0]))
                     if len(content) != int(sizes[0]): raise ValueError('上传中断，请重试')
-                    return self.output(200, bridge.workspace(thread_id, 'upload', {**scope, 'path': relative, 'encoded': base64.b64encode(content).decode()}))
+                    if not self.session_transfer_allowed(): return
+                    # Consume at most one bounded block before rejecting a changed
+                    # total policy, so cloud forwarders can receive the real error.
+                    # Re-read before the original provider/entry gate and target payload.
+                    policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
+                    return self.output(200, bridge.workspace(thread_id, 'upload', {**scope, **upload, 'path': relative,
+                        'encoded': base64.b64encode(content).decode(), 'limit': policy_limit}))
                 if operation == 'upload': return self.output(405, {'error': '请使用上传操作'})
                 if operation == 'git-action': return self.output(405, {'error': 'Git 操作需要 POST 请求'})
                 if operation == 'git-history':

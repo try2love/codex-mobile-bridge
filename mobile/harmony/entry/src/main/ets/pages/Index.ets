@@ -114,7 +114,6 @@ struct Index {
   private async stageSelectedUploads(context: common.UIAbilityContext, uris: string[]): Promise<StagedUploads> {
     const chosen: string[] = [];
     const copied: string[] = [];
-    let total = 0;
     try {
       for (const uri of uris.slice(0, 10)) {
         let name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1));
@@ -124,9 +123,11 @@ struct Index {
         const src = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
         try {
           const stat = await fileIo.stat(src.fd);
-          total += stat.size;
-          if (!stat.isFile() || stat.size < 1 || stat.size > 20 * 1024 * 1024 || total > 100 * 1024 * 1024) {
-            throw new Error('附件大小超出限制');
+          // This chooser also serves directory uploads. Business size limits
+          // belong to the shared upload UI and its authenticated HTTP handler.
+          if (!stat.isFile() || !Number.isSafeInteger(stat.size) || stat.size < 0 ||
+            stat.size > statfs.getFreeSizeSync(context.cacheDir)) {
+            throw new Error('无法暂存所选文件');
           }
           await fileIo.mkdir(directory);
           copied.push(destPath);
