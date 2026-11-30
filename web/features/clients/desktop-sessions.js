@@ -331,7 +331,7 @@ class DesktopSessionsView {
     const family=ClientIdentity.family(provider),entry=provider===family?'':provider;
     this.unlistenList=window.BridgeUpdates?.listen({kind:'list',provider:family,entry},async()=>{
       while(this.listRead?.promise)await this.listRead.promise.catch(()=>{});
-      if(provider===this.provider)await this.listSync.invalidate();
+      if(provider===this.provider)return this.listSync.invalidate();
     },{active:()=>!this.previewOnly&&provider===this.provider&&!this.root.hidden,
       failed:error=>{if(provider===this.provider)this.listSync.reportFailure(error);}});
   }

@@ -3,30 +3,42 @@
 // One subscription for the page. Consumers keep only one pending read.
 window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
-  let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false;
+  let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
   const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
   function stop(){
     clearTimeout(timer);timer=null;
+    for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
     const previous=connection;connection=null;
     previous?.abort.abort();previous?.socket?.close();
   }
   function dispatch(listener){
     listener.dirty=true;
-    if(listener.busy)return;
+    if(listener.busy||listener.retry)return;
+    const current=context;
     listener.busy=true;
     void (async()=>{
       try{
-        while(listener.dirty&&listeners.has(listener)&&visible()&&listener.active()){
+        while(listener.dirty&&context===current&&listeners.has(listener)&&visible()&&listener.active()){
           listener.dirty=false;
-          try{await listener.changed();}catch(error){listener.failed?.(error);}
+          let error,retry=false;
+          try{retry=await listener.changed()===false;}catch(value){error=value;retry=![400,401,403,404,405,410,422].includes(value?.status);}
+          if(context!==current||!listeners.has(listener))return;
+          if(!visible()||!listener.active()){listener.dirty=true;return;}
+          if(error)listener.failed?.(error);
+          if(retry){
+            listener.dirty=true;
+            listener.retry=setTimeout(()=>{listener.retry=null;if(context===current&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);},Math.min(30000,1000*2**Math.min(listener.failures||0,5)));
+            listener.failures=(listener.failures||0)+1;break;
+          }
+          listener.failures=0;
         }
-      }finally{listener.busy=false;}
+      }finally{listener.busy=false;if(context!==current&&listener.dirty&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);}
     })();
   }
   function listen(spec,changed,{active=()=>true,failed}={}){
     const listener={key:JSON.stringify(spec),changed,active,failed};
     listeners.add(listener);sync();
-    return ()=>{listeners.delete(listener);sync();};
+    return ()=>{clearTimeout(listener.retry);listeners.delete(listener);sync();};
   }
   function sync(){
     const keys=visible()?[...new Set([...listeners].filter(item=>item.active()).map(item=>item.key))].sort():[];
@@ -41,7 +53,14 @@ window.BridgeUpdates=(()=>{
     const current=context,stream=connection={key,abort:new AbortController()};
     const body=JSON.stringify({specs:keys.map(value=>JSON.parse(value))});
     const matches=()=>connection===stream&&context===current&&!stream.abort.signal.aborted;
+    const poll=()=>{
+      if(!matches()||!visible())return;
+      for(const listener of listeners)if(keys.includes(listener.key)&&listener.active())dispatch(listener);
+      timer=setTimeout(()=>{timer=null;poll();},3000);
+    };
+    if(unsupported){poll();return;}
     let watchdog,reader,terminal=false;
+    stream.abort.signal.addEventListener('abort',()=>clearTimeout(watchdog),{once:true});
     const watch=()=>{clearTimeout(watchdog);watchdog=setTimeout(()=>{
       stream.abort.abort('timeout');stream.socket?.close();
     },40000);};
@@ -96,6 +115,9 @@ window.BridgeUpdates=(()=>{
         headers:{'Content-Type':'application/json','X-CSRF-Token':current.csrf},body,
       });
       if(!matches())return;
+      if([404,405,501].includes(response.status)){
+        unsupported=true;terminal=true;clearTimeout(watchdog);poll();return;
+      }
       if(response.status===401||response.status===403){
         terminal=true;
         const value=await response.json().catch(()=>null);
@@ -143,6 +165,6 @@ window.BridgeUpdates=(()=>{
   }
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
-  return {listen,sync,bind(csrf,rejected){stop();context={csrf,rejected};failures=0;preferStream=false;sync();},
+  return {listen,sync,bind(csrf,rejected){stop();context={csrf,rejected};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
     suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
 })();

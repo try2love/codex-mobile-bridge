@@ -103,6 +103,7 @@ class CommandTerminalPanel {
       if(this.disposed||controller.signal.aborted||this.id!==id)return;
       this.status.textContent=e.message;
       if(e.status===404){this.running=false;this.run.disabled=false;this.stop.disabled=true;this.id=null;this.remember();this.watchOutput();}
+      else if(![401,403].includes(e.status))return false;
     } finally {
       this.readController=null;
     }

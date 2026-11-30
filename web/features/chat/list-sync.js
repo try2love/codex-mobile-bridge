@@ -53,14 +53,15 @@ class ListSync {
   invalidate(){this.dirty=true;return this.flushChange();}
   flushChange(){if(this.dirty)return this.update();}
   async update(explicit=false){
-    if(this.start||this.busy)return;
+    if(this.start)return;
+    if(this.busy)return false;
     if(document.hidden||!this.visible()||!this.ready()||(!explicit&&this.root.scrollTop>24)){
       if(explicit){this.setPull(0);this.hide();}return;
     }
     this.busy=true;this.dirty=false;this.recoveredWhileBusy=false;const revision=this.revision;
     if(explicit){this.setPull(32);this.show('正在刷新聊天列表…',32);}
-    try{const updated=await this.refresh();if(revision!==this.revision)return;if(updated===false){this.setPull(0);this.hide();return;}const hadFailure=this.failureVisible;this.acknowledgeSuccess();if(explicit){this.setPull(0);this.show('聊天列表已更新');this.hideTimer=setTimeout(()=>this.hide(),500);}else if(hadFailure||this.recoveredWhileBusy)this.hide();}
-    catch(e){if(revision===this.revision){this.setPull(0);this.reportFailure(e,explicit);}}
+    try{const updated=await this.refresh();if(revision!==this.revision)return;if(updated===false){this.setPull(0);this.hide();return false;}const hadFailure=this.failureVisible;this.acknowledgeSuccess();if(explicit){this.setPull(0);this.show('聊天列表已更新');this.hideTimer=setTimeout(()=>this.hide(),500);}else if(hadFailure||this.recoveredWhileBusy)this.hide();}
+    catch(e){if(revision===this.revision){this.setPull(0);this.reportFailure(e,explicit);return false;}}
     finally{if(revision===this.revision){this.busy=false;this.recoveredWhileBusy=false;this.flushChange();}}
   }
 }

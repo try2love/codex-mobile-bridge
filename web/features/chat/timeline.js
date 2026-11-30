@@ -432,7 +432,7 @@ class ChatTimeline {
           through=page.next||'';
           if(!through){this.updateAfter=snapshot;return;}
         }while(!this.abort.signal.aborted);
-      }catch(e){if(!this.abort.signal.aborted)this.status(timelineText('重新连接中'));}
+      }catch(e){if(!this.abort.signal.aborted){this.status(timelineText('重新连接中'));return false;}}
     },{active:()=>this.active()&&!this.abort.signal.aborted});
   }
 }

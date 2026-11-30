@@ -17,6 +17,21 @@ function fixture(){
 }
 const settled=()=>new Promise(setImmediate);
 
+test('incomplete list reads reach the subscription retry without claiming refresh success',async()=>{
+  const ui=fixture();ui.setRefresh(async()=>false);
+  assert.equal(await ui.sync.invalidate(),false);assert.doesNotMatch(ui.status.textContent,/已更新/);
+  ui.setRefresh(async()=>{throw Error('temporary failure');});assert.equal(await ui.sync.invalidate(),false);
+  ui.setRefresh(async()=>true);assert.notEqual(await ui.sync.invalidate(),false);
+});
+
+test('an update arriving during a pending list read remains retryable after both reads fail',async()=>{
+  const ui=fixture();let reject;ui.setRefresh(()=>new Promise((_,fail)=>reject=fail));
+  const pending=ui.sync.update();assert.equal(await ui.sync.invalidate(),false);
+  ui.setRefresh(async()=>{throw Error('second temporary failure');});reject(Error('first temporary failure'));
+  await pending;await settled();assert.equal(ui.calls,2);assert.equal(ui.sync.busy,false);
+  ui.setRefresh(async()=>true);assert.notEqual(await ui.sync.invalidate(),false);assert.equal(ui.calls,3);
+});
+
 test('pull feedback is coalesced per frame and only changes text at the release threshold',()=>{
   const ui=fixture();ui.touch('touchstart',20);
   for(let y=32;y<=70;y++)ui.touch('touchmove',y);

@@ -5,13 +5,15 @@ const {readFileSync}=require('node:fs');
 const {runInNewContext}=require('node:vm');
 const source=readFileSync('web/shared/updates.js','utf8');
 const tick=()=>new Promise(setImmediate);
+async function runTimer(f,ms){const entry=[...f.timers].find(([,value])=>value.ms===ms);assert.ok(entry,`missing ${ms}ms timer`);f.timers.delete(entry[0]);entry[1].fn();await tick();}
 
 function fixture(extra={}){
   const window=new EventTarget(),document=new EventTarget(),timers=new Map();let serial=0;
   document.hidden=false;
-  runInNewContext(source,{window,document,location:new URL('https://gateway.test/'),URL,navigator:{onLine:true},AbortController,TextDecoder,
-    setTimeout(fn,ms){timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id),...extra});
-  return {window,document,updates:window.BridgeUpdates,timers,async open(){
+  const context={window,document,location:new URL('https://gateway.test/'),URL,navigator:{onLine:true},AbortController,TextDecoder,
+    setTimeout(fn,ms){timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id),...extra};
+  runInNewContext(source,context);
+  return {window,document,context,updates:window.BridgeUpdates,timers,async open(){
     const next=[...timers].find(([,entry])=>entry.ms===80);assert.ok(next);timers.delete(next[0]);next[1].fn();await tick();
   }};
 }
@@ -60,4 +62,54 @@ test('relayed event stream stays idle on heartbeats and coalesces changes during
   for(let i=0;i<100;i++)calls[0].push('data: {"changed":[0],"unavailable":[]}\n\n');
   await tick();assert.equal(reads,1);release();await tick();assert.equal(reads,2);
   f.updates.suspend();await tick();assert(calls[0].options.signal.aborted);
+});
+
+test('a failed consumer retries its read while a healthy subscription only sends heartbeats',async()=>{
+  let push,reads=0,errors=0;
+  const f=fixture({async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  f.updates.listen({kind:'session'},async()=>{if(++reads===1)throw Object.assign(Error('temporary failure'),{status:503});},{failed(){errors++;}});
+  f.updates.bind('fixture',()=>{});await f.open();push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  for(let i=0;i<10;i++){push(': heartbeat\n\n');await tick();}
+  assert.equal(reads,1);assert.equal(errors,1);await runTimer(f,1000);assert.equal(reads,2);
+  assert.deepEqual([...f.timers.values()].map(x=>x.ms),[40000]);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('consumer retries and late failures cannot escape an authentication scope or unlisten',async()=>{
+  let push,finish,reads=0;
+  const f=fixture({async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const off=f.updates.listen({kind:'clients'},()=>{reads++;return new Promise((_,reject)=>finish=reject);});
+  f.updates.bind('first',()=>{});await f.open();push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  f.updates.bind('second',()=>{});finish(Error('old result'));await tick();
+  assert.equal([...f.timers.values()].some(x=>x.ms===1000),false);off();f.updates.suspend();await tick();assert.equal(f.timers.size,0);assert.equal(reads,1);
+});
+
+for(const status of [404,405,501])test(`unsupported update endpoint ${status} falls back to scoped visible reads`,async()=>{
+  let reads=0,calls=0;
+  const f=fixture({async fetch(){calls++;return new Response('{}',{status,headers:{'Content-Type':'application/json'}});}});
+  f.window.BridgeSharedRelay=true;f.updates.listen({kind:'clients'},()=>{reads++;});f.updates.bind('fixture',()=>{});await f.open();
+  assert.equal(reads,1);await runTimer(f,3000);assert.equal(reads,2);assert.equal(calls,1);
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));assert.equal(f.timers.size,0);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();assert.equal(reads,3);assert.equal(calls,1);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('authentication rejection never enables compatibility polling',async()=>{
+  let reads=0,rejected=0;
+  const f=fixture({async fetch(){return new Response('{"authStatus":"revoked"}',{status:401,headers:{'Content-Type':'application/json'}});}});
+  f.window.BridgeSharedRelay=true;f.updates.listen({kind:'clients'},()=>{reads++;});f.updates.bind('fixture',()=>{rejected++;});await f.open();
+  assert.equal(reads,0);assert.equal(rejected,1);assert.equal(f.timers.size,0);f.updates.suspend();
+});
+
+test('production chat timeline recovers the final update after a transient recent-page failure',async()=>{
+  let push,reads=0,merged=0;const notices=[];
+  const f=fixture({timelineText:value=>value,async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const Type=runInNewContext(readFileSync('web/features/chat/timeline-sync.js','utf8')+';ChatTimelineSync',f.context);
+  const sync=Object.assign(Object.create(Type.prototype),{active:()=>true,target:{updates:{kind:'session'}},abort:new AbortController(),enabled:true,version:'old',host:{status:value=>notices.push(value)},refreshRunning(){},unavailable:()=>false,
+    read:async()=>{if(++reads===1)throw Object.assign(Error('busy'),{status:503});return {sourceVersion:'new'};},mergeRecent:async()=>{merged++;},reconcile:async()=>{}});
+  sync.updates();f.updates.bind('fixture',()=>{});await f.open();push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  assert.equal(reads,1);assert.equal(notices.at(-1),'重新连接中');push(': heartbeat\n\n');await tick();await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(merged,1);f.updates.suspend();await tick();
 });

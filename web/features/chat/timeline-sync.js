@@ -362,6 +362,7 @@ class ChatTimelineSync {
           if(!this.watching())return;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}
           this.host.status(timelineText('重新连接中'));
+          return false;
         }
       }
     }finally{this.reading=false;}

@@ -287,7 +287,7 @@ function syncListWatch(){
   listWatch=window.BridgeUpdates?.listen({kind:'list',provider:'codex',entry},async()=>{
     const identity=listIdentity;
     if(listLoading)await listReadDone;
-    if(identity===listIdentity&&listWatchEntry===entry)await listSync.invalidate();
+    if(identity===listIdentity&&listWatchEntry===entry)return listSync.invalidate();
   },{active:codexListVisible,failed:error=>listSync.reportFailure(error)});
 }
 new MutationObserver(()=>window.BridgeUpdates?.sync()).observe($('app'),{attributes:true,attributeFilter:['class','hidden']});

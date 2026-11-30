@@ -31,8 +31,8 @@ class AgentsPanel {
         }};draw(this.session.id,0);
         if(!result.agents.length)this.list.append(this.node('p','wb-empty',BridgeI18n.t('此聊天还没有已保存的子智能体任务。')));this.list.scrollTop=scroll;
       }
-      if(this.selected)await this.readDetail();
-    }catch(e){if(!controller.signal.aborted)this.status.textContent=BridgeI18n.t(e.message);}
+      if(this.selected)return await this.readDetail();
+    }catch(e){if(!controller.signal.aborted){this.status.textContent=BridgeI18n.t(e.message);return false;}}
   }
   renderTasks(tasks){
     this.status.textContent=BridgeI18n.t('当前会话的后台任务');const stamp=JSON.stringify(tasks);if(stamp===this.stamp)return;this.stamp=stamp;
@@ -76,7 +76,7 @@ class AgentsPanel {
       }
       if(!result.turns.length)this.detail.append(this.node('p','wb-empty',BridgeI18n.t('任务尚未写入聊天记录。')));
       this.detail.scrollTop=follow?this.detail.scrollHeight:scroll;
-    }catch(e){if(!controller.signal.aborted)this.detail.textContent=BridgeI18n.t(e.message);}
+    }catch(e){if(!controller.signal.aborted){this.detail.textContent=BridgeI18n.t(e.message);return false;}}
   }
   dispose(){this.disposed=true;this.unlisten?.();this.controller?.abort();this.detailController?.abort();this.window?.destroy();}
 }

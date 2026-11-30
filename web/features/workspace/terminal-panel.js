@@ -396,7 +396,7 @@ class TerminalPanel {
     if(this.disposed||document.hidden||this.readController||!this.running||this.restarting||this.duplexReady||this.duplexConnecting)return;
     const id=this.id,controller=this.readController=new AbortController();
     try{const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor),undefined,controller.signal);if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.apply(result);if(this.running&&!this.duplex&&!this.duplexUnsupported)this.startDuplex();}}
-    catch(e){if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.status.textContent=BridgeI18n.t(e.message);if([401,403,404].includes(e.status)){this.running=false;this.send.disabled=true;this.reopen.hidden=false;}}}
+    catch(e){if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.status.textContent=BridgeI18n.t(e.message);if([401,403,404].includes(e.status)){this.running=false;this.send.disabled=true;this.reopen.hidden=false;}else return false;}}
     finally{this.readController=null;this.watchOutput();}
   }
   async restart(){

@@ -62,7 +62,7 @@ class MessageManagement {
         if(blockedReason!==this.editor.blockedReason||baseVersion!==this.editor.baseVersion){const updated={...this.editor,blockedReason,baseVersion};await this.persistEditor(updated);this.editor=updated;}
       }
       this.render();
-    }catch(error){if(valid())this.status.textContent=error.message||String(error);}
+    }catch(error){if(valid()){this.status.textContent=error.message||String(error);return false;}}
     finally{if(this.refreshing===request){this.refreshing=null;queueMicrotask(()=>this.flushNativeRefresh());}}
   }
   // Background state must not replace an actively edited list or its scroll position.
