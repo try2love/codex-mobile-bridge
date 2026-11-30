@@ -26,8 +26,9 @@ not exposed as new unauthenticated gateway HTTP administration endpoints.
 When **Allow web access to this computer** is enabled, the desktop reads the
 selected server's `capabilities.web_client.origin` and shows **Web cloud
 address** below the switch. Click the read-only address to select it for copying,
-then sign in in a browser using the same cloud account. Only an exact HTTPS
-origin is displayed. Turning the switch off hides the address; failures or an
+or use the QR button beside it to open the same address with a phone camera.
+Sign in in the browser using the same cloud account. The QR code contains only
+the HTTPS address. Turning the switch off hides the address; failures or an
 unavailable server entry offer **Refresh address**. The address is an entry
 point, not a claim that the gateway is connected or the account is entitled.
 
@@ -35,7 +36,8 @@ point, not a claim that the gateway is connected or the account is entitled.
    the first server option and the default for a new account, using
    `https://bridge.apijr.xyz`. Select **Custom Server** to enter a
    self-hosted exact canonical HTTPS origin, without a path, query, fragment,
-   credentials, or explicit default `:443` port. Existing custom origins remain
+   credentials, or explicit default `:443` port. **Server source on GitHub** opens
+   the self-hosting repository in your browser. Existing custom origins remain
    selected for an already configured account. Opening the dialog or changing
    servers does not sign in, connect or move any account/device authorization;
    changing the selected origin clears the unsent password and verification code.

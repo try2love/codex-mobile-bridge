@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {validateCloud}=require('../desktop/features/connections/cloud.cjs');
+const {validateCloud,withWebAddressQR}=require('../desktop/features/connections/cloud.cjs');
 const {pairingImage}=require('../desktop/features/connections/qr.cjs');
 
 test('desktop entry loads the cloud panel before rendering and exposes scoped cloud IPC',()=>{
@@ -114,4 +114,16 @@ test('direct pairing still returns a local image, never the one-time secret URL'
   assert.match(result.image,/^data:image\/png;base64,/);
   assert.equal(result.url,undefined);
   assert.equal(result.expires_at,'2026-10-30T00:05:00Z');
+});
+
+test('web QR encodes only the advertised HTTPS origin and ignores an image from the server',async()=>{
+  const origin='https://web.example.test:9443';
+  const response={mode:'selfhost',web_client:{enabled:true,origin},web_address_qr_image:'https://unexpected.example.test/image'};
+  const result=await withWebAddressQR(response);
+  assert.equal(result.web_address_qr_image,(await pairingImage({url:origin})).image);
+  assert.equal(result.web_client.origin,origin);
+  assert.equal(result.mode,'selfhost');
+  for(const entry of [null,{enabled:false,origin},...['http://web.example.test',origin+'/app',origin+'?token=test',origin+'#pair=test','https://user@web.example.test'].map(origin=>({enabled:true,origin}))]){
+    assert.equal((await withWebAddressQR({...response,web_client:entry})).web_address_qr_image,'');
+  }
 });

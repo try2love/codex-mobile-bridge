@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const {pathToFileURL}=require('node:url');
 const {runWorker,workerFor,createSnapshotWorker,createManagementWorker}=require('./shared/controller.cjs');
 const {pairingImage}=require('./features/connections/qr.cjs');
-const {validateCloud}=require('./features/connections/cloud.cjs');
+const {validateCloud,withWebAddressQR}=require('./features/connections/cloud.cjs');
 const {createTray}=require('./shell/tray.cjs');
 const {createIconTheme}=require('./shell/icons.cjs');
 const {normalize,translate}=require('./shared/i18n.js');
@@ -216,6 +216,7 @@ function register(){
     authorize(event);
     const request=validateCloud(payload);
     const result=await worker('cloud',request);
+    if(request.action==='capabilities')return withWebAddressQR(result);
     if(request.action==='devices')for(const device of result.devices||[]){
       const code=device.pairing_code;
       if(typeof code==='string'&&/^bridge-pair:v1:[0-9a-f-]{36}:[0-9A-F]{64}:[0-9a-f]{32}$/.test(code)){
@@ -476,6 +477,7 @@ function register(){
     if(target==='project-home')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge');
     if(target==='project-issues')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/issues');
     if(target==='project-pulls')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/pulls');
+    if(target==='cloud-server-source')return shell.openExternal('https://github.com/mc373906408/codex-mobile-bridge-server');
     if(target==='credentials')return shell.openPath(path.join(dataDir,'首次登录.txt'));
     if(target==='data')return shell.openPath(dataDir);
     if(target==='tailscale-download')return shell.openExternal('https://tailscale.com/download');
