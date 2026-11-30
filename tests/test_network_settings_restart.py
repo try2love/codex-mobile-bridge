@@ -1,7 +1,9 @@
 import socket
+import subprocess
 import tempfile
 import threading
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from bridge.app.desktop import Desktop
@@ -24,7 +26,30 @@ class NetworkSettingsTests(unittest.TestCase):
         write_json(self.desktop.data_dir/'desktop.json', {
             'port': self.port, 'codexHome': directory.name, 'lan': False, 'connections': []})
         self.desktop.config()
+        start_process = subprocess.Popen
+        gateways = ExitStack()
+
+        def track_gateway(args, *positional, **kwargs):
+            process = start_process(args, *positional, **kwargs)
+            if isinstance(args, (tuple, list)) and '--connection-secrets-stdin' in args:
+                gateways.callback(self.wait_for_exit, process)
+            return process
+
+        spawn = patch('bridge.app.desktop.subprocess.Popen', side_effect=track_gateway)
+        spawn.start()
+        self.addCleanup(spawn.stop)
+        self.addCleanup(gateways.close)
         self.addCleanup(self.stop)
+
+    @staticmethod
+    def wait_for_exit(process):
+        # Windows holds the inherited gateway.log handle until the child exits.
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+            raise
 
     def stop(self):
         if self.desktop.status()['running']:
