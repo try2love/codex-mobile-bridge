@@ -132,8 +132,9 @@ async function publishSnapshot(){
         if(revision!==profileRevision||quitting||updateQuitting)continue;
         const value=await worker('snapshot');
         if(revision!==profileRevision||quitting||updateQuitting)continue;
+        desktopEvents.snapshotReady();
         tray?.observe(value);sendDesktopEvent({snapshot:value});
-      }catch{if(revision===profileRevision&&!quitting&&!updateQuitting)tray?.observe(undefined);}
+      }catch{if(revision===profileRevision&&!quitting&&!updateQuitting){tray?.observe(undefined);desktopEvents.retrySnapshot();}}
     }
   }finally{publishingSnapshot=false;}
 }

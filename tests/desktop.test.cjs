@@ -141,6 +141,27 @@ test('a new desktop event supersedes an older pending snapshot without refetchin
   assert.equal(ui.run('snapshot.runtime.running'),true);
 });
 
+test('event snapshots cannot replace the active profile while network settings are being saved',async()=>{
+  const ui=await renderer();let finish;const calls=[];
+  ui.api.networkSettings=payload=>{calls.push(payload);return new Promise(resolve=>finish=resolve);};
+  const pending=ui.run("applyNetwork({setting:'port',value:8888})");
+  ui.publish({snapshot:{...structuredClone(ui.value),dataDir:'/stale-profile',preferences:{...ui.value.preferences,port:9999}}});
+  assert.equal(ui.run('snapshot.dataDir'),'/test');assert.equal(ui.run('snapshot.preferences.port'),8787);
+  assert.equal(ui.nodes.get('start').disabled,true,'saving keeps the network action guard');
+  ui.value.preferences.port=8888;finish({applied:true});await pending;
+  assert.equal(calls[0].dataDir,'/test');assert.equal(ui.run('snapshot.preferences.port'),8888);
+  assert.equal(ui.nodes.get('start').disabled,false);
+});
+
+test('a snapshot started before saving general settings cannot replace the saved result',async()=>{
+  const ui=await renderer();let finish;const before=structuredClone(ui.value);
+  ui.api.snapshot=()=>new Promise(resolve=>finish=resolve);const reading=ui.poll();
+  ui.nodes.get('auto-start').checked=true;
+  await ui.nodes.get('settings').onsubmit({preventDefault(){}});
+  assert.equal(ui.run('snapshot.preferences.autoStart'),true);
+  finish(before);await reading;assert.equal(ui.run('snapshot.preferences.autoStart'),true);
+});
+
 test('desktop tab transitions update visibility before Codex account polling resumes',async()=>{
   const events=[],accounts={dataset:{panel:'accounts'},hidden:true},overview={dataset:{panel:'overview'},hidden:false};
   const ui=await renderer('zh-CN',{AccountsPanel:class{

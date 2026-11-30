@@ -443,7 +443,7 @@ $('refresh-logs').onclick=loadLogs;
 for(const id of ['password','ntfy-token','bark-key','pushplus-token'])secretControl($(id));
 const offEvents=api.onEvents?.(event=>{
   if(document.hidden)return;
-  if(event.snapshot){snapshotEvent++;if(saving)refreshAfterSave=true;else applySnapshot(event.snapshot);}
+  if(event.snapshot){snapshotEvent++;if(saving)refreshAfterSave=true;else if(!networkApplying)applySnapshot(event.snapshot);}
   if(event.clients)void desktopConnections?.readVisibleClients();
   if(event.update&&snapshot){snapshot.update=event.update;renderUpdate();}
   if(event.cloudflaredInstall&&snapshot){snapshot.cloudflaredInstall=event.cloudflaredInstall;renderCloudflared();}

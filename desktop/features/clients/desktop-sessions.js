@@ -100,12 +100,12 @@ class DesktopConnectionsPanel {
   }
   syncPolling(){
     const visible=!document.hidden&&!document.getElementById('clients-page').hidden;
-    // Only verify a pending native startup. Steady state is refreshed when the
-    // panel opens or the profile changes.
-    const interval=visible&&(this.clientsPending||this.managementClients().some(client=>this.connection(client).waiting))?2000:0;
+    // Native apps can start or exit without changing a profile file. Reuse the
+    // same visible-only read loop for those changes and pending native startup.
+    const interval=visible?(this.clientsPending||this.managementClients().some(client=>this.connection(client).waiting)?2000:15000):0;
     if(interval===(this.pollInterval||0))return;
     clearInterval(this.pollTimer);this.pollInterval=interval;
-    if(interval)this.pollTimer=setInterval(()=>this.pollClients(true),interval);
+    if(interval)this.pollTimer=setInterval(()=>this.pollClients(interval===2000),interval);
   }
   pollClients(fast=false){
     if(fast&&!this.clientsPending&&!this.managementClients().some(client=>this.connection(client).waiting))return;

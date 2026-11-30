@@ -9,7 +9,7 @@ const clientFiles=new Set(['settings.json','settings.user.json','gateway-control
 function createDesktopEvents(deliver,{watch=fs.watch,delay=75,alive=pid=>{
   try{process.kill(pid,0);return true;}catch(error){return error.code!=='ESRCH';}
 }}={}){
-  let watcher,batch,retry,processTimer,generation=0,watchedPid;
+  let watcher,batch,retry,processTimer,snapshotRetry,snapshotDelay=1000,generation=0,watchedPid;
   const pending=new Set();
   function publish(...topics){
     for(const topic of topics)pending.add(topic);
@@ -31,9 +31,17 @@ function createDesktopEvents(deliver,{watch=fs.watch,delay=75,alive=pid=>{
     };
     processTimer=setTimeout(check,10000);processTimer.unref?.();
   }
+  function snapshotReady(){
+    clearTimeout(snapshotRetry);snapshotRetry=null;snapshotDelay=1000;
+  }
+  function retrySnapshot(){
+    if(snapshotRetry)return;
+    snapshotRetry=setTimeout(()=>{snapshotRetry=null;publish('snapshot');},snapshotDelay);
+    snapshotRetry.unref?.();snapshotDelay=Math.min(snapshotDelay*2,30000);
+  }
   function close(){
     generation++;watcher?.close();watcher=null;monitor(undefined);
-    clearTimeout(batch);batch=null;clearTimeout(retry);retry=null;pending.clear();
+    clearTimeout(batch);batch=null;clearTimeout(retry);retry=null;pending.clear();snapshotReady();
   }
   function follow(directory){
     close();const current=generation;
@@ -59,7 +67,7 @@ function createDesktopEvents(deliver,{watch=fs.watch,delay=75,alive=pid=>{
     }
     open();
   }
-  return {publish,follow,monitor,close};
+  return {publish,follow,monitor,snapshotReady,retrySnapshot,close};
 }
 
 module.exports={createDesktopEvents};
