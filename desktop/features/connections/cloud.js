@@ -13,6 +13,7 @@
         <summary class="gateway-setting-row network-row network-disclosure cloud-account-summary"><span class="connection-title"><strong data-cloud-account-label></strong><span class="connection-summary" data-cloud-account-summary></span><span class="connection-summary" data-cloud-entitlement></span></span><span class="cloud-row-status" data-cloud-state role="status"></span></summary>
         <div class="cloud-connection-details">
           <p class="connection-summary" data-cloud-identity></p>
+          <div class="cloud-credential-migration" data-cloud-credential-migration hidden><p class="hint" data-i18n="Keep your cloud account and paired phones. macOS may ask for Keychain access once during migration; later app updates will use the saved login without asking again.">Keep your cloud account and paired phones. macOS may ask for Keychain access once during migration; later app updates will use the saved login without asking again.</p><button type="button" class="gateway-button" data-cloud-action="migrate-credentials" data-i18n="Migrate cloud sign-in">Migrate cloud sign-in</button></div>
           <div class="actions"><button type="button" class="gateway-button" data-cloud-action="entitlement" data-i18n="Refresh Entitlement">Refresh Entitlement</button><button type="button" class="gateway-button" data-cloud-action="logout" data-i18n="Log Out">Log Out</button></div>
           <div data-cloud-redeem hidden><label for="cloud-redemption-code" data-i18n="Service-days redemption code">Service-days redemption code</label><div class="cloud-redeem-row"><input id="cloud-redemption-code" data-cloud-code autocomplete="off" maxlength="128"><button type="button" class="gateway-button" data-cloud-action="redeem" data-i18n="Redeem">Redeem</button></div></div>
           <section class="cloud-sponsor" data-cloud-sponsor hidden aria-labelledby="cloud-sponsor-title"><h3 id="cloud-sponsor-title" data-i18n="Sponsor support">Sponsor support</h3>
@@ -72,6 +73,8 @@
     invalid_local_configuration:'Local cloud configuration is invalid.',
     login_required:'Sign in to the cloud account first.',
     native_vault_unavailable:'The system credential vault is unavailable. Check desktop access permissions.',
+    local_vault_unavailable:'Saved cloud credentials are unavailable. Check this gateway profile and its file permissions.',
+    credential_migration_required:'Migrate the saved cloud sign-in to continue.',
     credential_scope_mismatch:'Stored credentials belong to a different server or account. Sign in again.',
     response_too_large:'The cloud response exceeds the size limit.',
     redirect_forbidden:'The cloud server redirected the request. Use its exact HTTPS origin.',
@@ -154,6 +157,7 @@
     logoutRemoteUnconfirmed:'Signed out locally. Cloud session revocation could not be confirmed; direct connections are unchanged.',
     logoutCredentialsUncleared:'Signed out locally, but saved cloud credentials could not be cleared. Check the system credential vault.',
     entitlement:'Cloud service status refreshed.',
+    'migrate-credentials':'Cloud sign-in migrated. Paired phones are unchanged.',
     redeem:'Service days redeemed. Service status refreshed.',
     redeemRefreshFailed:'Service days redeemed, but service status could not be refreshed. Refresh status; do not redeem again.',
     sponsorQrFailed:'Could not load the QR code. Close it and try again.',
@@ -190,6 +194,7 @@
   }
   function update(value){
     if(!value)return;
+    if(value.credentials_migration_required&&!state.credentials_migration_required)root.querySelector('[data-cloud-group="account"]').open=true;
     if(accountScope()!==accountScope(value)){entitlement=null;setResult('');}
     if(Object.hasOwn(value,'entitlement'))entitlement=value.entitlement;
     if(accountScope()!==accountScope(value))resetDirectory();
@@ -208,10 +213,12 @@
     const value=state;
     const runtimeState=state.runtime?.state||'stopped';
     const runtimeText=state.enabled&&runtimeState==='stopped'?runtimeMessages.automatic:state.enabled&&runtimeState==='disabled'?runtimeMessages.connecting:Object.hasOwn(runtimeMessages,runtimeState)?runtimeMessages[runtimeState]:runtimeState;
-    $('state').textContent=t(runtimeText)+(state.runtime?.code?' / '+codeText(state.runtime.code):'');
+    $('state').textContent=value.credentials_migration_required?t('Cloud sign-in migration needed'):t(runtimeText)+(state.runtime?.code?' / '+codeText(state.runtime.code):'');
     $('signed-out-state').hidden=!!value.configured||!state.runtime?.code;
     $('signed-out-state').textContent=$('state').textContent;
     all('button').forEach(button=>button.disabled=busy);
+    $('credential-migration').hidden=!value.configured||!value.credentials_migration_required;
+    for(const action of ['entitlement','redeem'])root.querySelector('[data-cloud-action="'+action+'"]').disabled=busy||!!value.credentials_migration_required;
     $('server').disabled=busy;$('login').disabled=busy;
     const custom=$('server').value==='custom';
     $('custom-origin').hidden=!custom;$('origin').disabled=busy||!custom;
@@ -273,7 +280,7 @@
     const visible=devices.filter(item=>item.remote_status!=='revoked'&&!item.device_revoked&&
       (item.remote_status!=='pending'||item.proof_verified));
     const pending=visible.filter(item=>item.remote_status==='pending').length;
-    $('device-summary').textContent=directoryError?t('Status unavailable'):pending?format('{count} phones · {pending} awaiting pairing',{count:visible.length,pending}):visible.length?format('{count} paired phones',{count:visible.length}):t('No paired phones or pending requests');
+    $('device-summary').textContent=state.credentials_migration_required?t('Migrate the saved cloud sign-in to continue.'):directoryError?t('Status unavailable'):pending?format('{count} phones · {pending} awaiting pairing',{count:visible.length,pending}):visible.length?format('{count} paired phones',{count:visible.length}):t('No paired phones or pending requests');
     renderDevices($('devices'),visible.sort((first,second)=>Number(second.remote_status==='pending')-Number(first.remote_status==='pending')));
   }
   function deviceLabel(item){
@@ -310,7 +317,7 @@
       const remove=document.createElement('button');
       remove.type='button';remove.textContent=t('Delete');remove.setAttribute('data-cloud-delete',item.binding_id);
       remove.setAttribute('aria-label',format('Delete {name}',{name:name.textContent}));
-      remove.disabled=busy||!expectedAccount||!!directoryError;
+      remove.disabled=busy||!expectedAccount||!!directoryError||!!state.credentials_migration_required;
       remove.onclick=()=>{
         if(busy||remove.disabled||expectedAccount!==accountScope())return;
         if(!window.confirm(format('Delete {name} from this computer? The device will be disconnected and must pair again to reconnect.',{name:name.textContent})))return;
@@ -322,7 +329,7 @@
       const status=document.createElement('p');status.className='hint';status.textContent=t(revoked?'Device permanently revoked':item.sync_state==='unconfirmed'?'Connection blocked locally; cloud permission unconfirmed':allowed?'Connection allowed':item.trusted?'Connection disabled; verified keys are kept':'Waiting for desktop permission')+' / '+(item.online?t('Online'):BridgeI18n.language()==='en'?'Offline':'离线');
       toggle.type='checkbox';toggle.setAttribute('role','switch');toggle.setAttribute('data-cloud-allow',item.binding_id);toggle.checked=allowed;
       toggle.setAttribute('aria-label',format('Allow connection for {name}',{name:item.device_name||t('Phone')}));
-      toggle.disabled=busy||revoked||item.sync_state==='identity_changed'||(!allowed&&(!state.enabled||!item.trusted));
+      toggle.disabled=busy||revoked||!!state.credentials_migration_required||item.sync_state==='identity_changed'||(!allowed&&(!state.enabled||!item.trusted));
       caption.textContent=t('Allow Connection');label.className='cloud-device-allow';label.append(toggle,caption);
       toggle.onchange=async()=>{
         const next=toggle.checked;toggle.checked=allowed;
@@ -333,7 +340,7 @@
     }
   }
   async function refreshDirectory(){
-    if(busy||directoryPolling||!state.configured||document.hidden)return;
+    if(busy||directoryPolling||!state.configured||state.credentials_migration_required||document.hidden)return;
     const expected=accountScope(),revision=directoryRevision;directoryPolling=true;
     try{
       const result=await api.cloud({action:'devices'});
@@ -342,14 +349,14 @@
     }catch(error){if(expected===accountScope()&&revision===directoryRevision){directoryError=error.message;renderDirectory();}}finally{directoryPolling=false;}
   }
   async function call(action,extra={}){
-    if(busy)return;
+    if(busy||state.credentials_migration_required&&['entitlement','redeem','access','delete-device'].includes(action))return;
     if(action==='signup-code'&&(authView!=='register'||!$('login').reportValidity()||($('server').value==='custom'&&!$('origin').reportValidity())))return;
     if(action==='signup-verify'&&(authView!=='register'||!$('login-form').reportValidity()))return;
     if(action==='register'){
       if(authView!=='password'||!canRegister()){clearRegistration();authView='register';setResult(errors.invalid_registration_token,true);render();return;}
       if(!$('login-form').reportValidity())return;
     }
-    let confirmedLogin='',signedIn=false,redeemed=false,refreshError='';
+    let confirmedLogin='',signedIn=false,migrated=false,redeemed=false,refreshError='';
     const expectedAccount=accountScope(),deleting=action==='delete-device';
     const loginScopeIsCurrent=()=>accountScope()===expectedAccount||!!confirmedLogin&&accountScope()===confirmedLogin;
     if(action==='access'||deleting)directoryRevision++;
@@ -381,6 +388,10 @@
         setResult(refreshError?serviceMessages.loginRefreshFailed:serviceMessages.login,!!refreshError);return;
       }
       if(expectedAccount&&expectedAccount!==accountScope()&&(action!=='logout'||state.configured))return;
+      if(action==='migrate-credentials'){
+        if(accountScope(result)!==expectedAccount||result.credentials_migration_required!==false)throw Error('Cloud sign-in migration could not be confirmed. Refresh status before trying again.');
+        update(result);directoryError='';migrated=true;setResult(serviceMessages[action]);return;
+      }
       if(deleting){
         if(expectedDirectory!==directoryRevision)return;
         if(result?.deleted_binding_id!==extra.binding_id)throw Error(errors.device_delete_unconfirmed);
@@ -449,7 +460,7 @@
       }
       setResult(action==='access'?/device_access_storage_error/.test(error.message)?errors.device_access_storage_error:errors.device_access_unconfirmed:redeemed?serviceMessages.redeemRefreshFailed:action==='register'&&/network_or_certificate_error/.test(error.message)?'The registration result could not be confirmed. Try signing in or resetting your password before registering again.':error.message,true);
     }
-    finally{busy=false;render();if(signedIn&&dialog.open)dialog.close();else if(dialog.open&&['register','signup-code','signup-verify'].includes(action))$(authView==='password'?'password':authView==='register'?'email-code':'login').focus();}
+    finally{busy=false;render();if(migrated)await refreshDirectory();if(signedIn&&dialog.open)dialog.close();else if(dialog.open&&['register','signup-code','signup-verify'].includes(action))$(authView==='password'?'password':authView==='register'?'email-code':'login').focus();}
   }
   function changeServer(){
     if(busy)return;

@@ -151,9 +151,12 @@ the original provider, host, conversation, owner, authentication or working dire
 - Account configuration in the private data directory stores origin, account ID,
   login and gateway ID, not passwords/tokens/private keys. Historical enabled
   values do not grant or prevent server authorization. Signing out clears local activation.
-- Account/device tokens and control/preview key material use the native OS vault,
-  scoped by exact origin and account ID. Vault failure is an error; no plaintext
-  credential fallback is permitted.
+- Account/device tokens and control/preview key material are scoped by exact
+  origin and account ID. macOS uses the existing profile-owned encrypted vault;
+  Windows/Linux keep the native OS vault. macOS legacy logins require an explicit
+  migration that may prompt once for Keychain access and preserves the original
+  device identity, keys and legacy item. Startup and refresh never read legacy
+  Keychain. Vault failure is an error; no plaintext credential fallback is permitted.
 - `cloud-entitlement.json` caches scoped display metadata. Neither the connector
   nor the panel schedules qualification queries. Hosted eligibility, real expiry,
   account/session validity and revocation are checked by the cloud server;
@@ -173,7 +176,7 @@ the original provider, host, conversation, owner, authentication or working dire
   credential-vault cleanup errors. Missing/expired credentials or an offline server
   do not keep the desktop signed in; unavailable vaults get an explicit cleanup
   warning, not a claim that stored credentials were erased. Local key material and
-  scoped approval pins remain in the native vault/private data directory.
+  scoped approval pins remain in the platform's vault/private data directory.
   The renderer restores sign-in from the confirmed logout result without requiring
   another status read. Unknown logout responses are reconciled with a
   read-only status request, never an automatic logout retry. Late service reads

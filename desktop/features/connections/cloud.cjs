@@ -1,7 +1,7 @@
 'use strict';
 
 const fields={
-  status:[],capabilities:['origin'],sponsorship:['origin'],entitlement:[],logout:[],
+  status:[],capabilities:['origin'],sponsorship:['origin'],entitlement:[],logout:[],'migrate-credentials':[],
   'web-access':['origin','account_id','gateway_id','allowed','expected_revision'],
   'delete-device':['origin','account_id','gateway_id','binding_id'],
   'signup-code':['origin','login'],'signup-verify':['origin','login','verification_code'],

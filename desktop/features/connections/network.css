@@ -46,6 +46,8 @@
 .cloud-redeem-row input {flex:1;min-width:0;margin:0}
 .cloud-redeem-row button {flex:none;white-space:nowrap}
 .cloud-web-setting {min-height:44px;padding:0}
+.cloud-credential-migration {margin:14px 0}
+.cloud-credential-migration .hint {margin:0 0 10px}
 .cloud-connection-details .cloud-sponsor {margin:20px 0 0;padding:16px 0 0;border:0;border-top:1px solid var(--line);border-radius:0;background:none}
 .cloud-connection-details .cloud-device:first-child {border-top:0;padding-top:0}
 .cloud-connection-details .cloud-device:last-child {padding-bottom:0}

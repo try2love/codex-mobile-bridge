@@ -86,6 +86,47 @@ function fixture(){
 
 async function signedIn(ui,value=account){ui.update(value);await ui.flush();ui.calls.length=0;}
 
+test('legacy cloud sign-in stays configured and migration only runs after its button is pressed',async()=>{
+  const ui=fixture();ui.language('en');
+  const legacy={...account,credentials_migration_required:true};
+  await signedIn(ui,legacy);
+  await ui.tick(6000);
+  assert.deepEqual(ui.calls,[]);
+  assert.equal(ui.node('account').hidden,false);
+  assert.equal(ui.node('open-login').hidden,true);
+  assert.equal(ui.node('credential-migration').hidden,false);
+  assert.equal(ui.node('state').textContent,'Cloud sign-in migration needed');
+  assert.equal(ui.root().querySelector('[data-cloud-group="account"]').open,true);
+  assert.equal(ui.root().querySelector('[data-cloud-action="entitlement"]').disabled,true);
+  ui.setRequest(payload=>{
+    if(payload.action==='migrate-credentials'){
+      const restored={...account,credentials_migration_required:false};
+      ui.setStatus(restored);return restored;
+    }
+    return ui.respond(payload);
+  });
+  await ui.action('migrate-credentials');
+  assert.deepEqual(ui.calls.filter(call=>call.action==='migrate-credentials'),[{action:'migrate-credentials'}]);
+  assert.equal(ui.node('credential-migration').hidden,true);
+  assert.equal(ui.node('result').textContent,'Cloud sign-in migrated. Paired phones are unchanged.');
+  assert.equal(ui.node('open-login').hidden,true);
+  assert.equal(ui.root().querySelector('[data-cloud-action="entitlement"]').disabled,false);
+  assert.ok(ui.calls.some(call=>call.action==='devices'));
+});
+
+test('a cancelled credential migration retains the saved account and does not retry on a timer',async()=>{
+  const ui=fixture();ui.language('en');
+  await signedIn(ui,{...account,credentials_migration_required:true});
+  ui.setRequest(payload=>{if(payload.action==='migrate-credentials')throw Error('Cloud service: native_vault_unavailable');return ui.respond(payload);});
+  await ui.action('migrate-credentials');
+  await ui.tick(6000);
+  assert.deepEqual(ui.calls,[{action:'migrate-credentials'}]);
+  assert.equal(ui.node('credential-migration').hidden,false);
+  assert.equal(ui.node('open-login').hidden,true);
+  assert.match(ui.node('result').textContent,/native_vault_unavailable/);
+  assert.equal(ui.root().querySelector('[data-cloud-action="migrate-credentials"]').disabled,false);
+});
+
 const retiredAccount={...account,origin:'https://bridge.waken.cloudns.be:8787'};
 const officialAccount={...account,origin:'https://bridge.apijr.xyz',gateway_id:'gateway-official'};
 

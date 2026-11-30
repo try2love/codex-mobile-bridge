@@ -32,6 +32,8 @@ CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'auth-
                 'network-adaptation.json', 'desktop-sessions/settings.json', 'desktop-sessions/settings.user.json',
                 'client-instances/entries.json', 'codex-entries/entries.json', 'cli-access/index.json',
                 'account-drafts.json', '.credential-vault/key', '.credential-vault/connections.enc',
+                '.credential-vault/cloud.enc', 'cloud-vault.json', 'cloud-account.json', 'cloud-bindings.json',
+                'cloud-access.json', 'cloud-web-access.json', 'cloud-entitlement.json', 'cloud-redemption.json',
                 'zcode-official.json', 'zcode-official-auth.enc', 'zcode-official-auth.legacy.enc')
 ACCOUNT_FILES = ('index.json', 'switch.json', 'shared-daemon-stop.json', 'reset-dynamic.json',
                  'reminders.json', 'global-reset-watch.json')
@@ -193,6 +195,9 @@ def configuration_snapshot(data, *, rollback=False, transition=None):
             and any((name.endswith('/connections.enc') or name.endswith('zcode-official-auth.enc'))
                     and raw.startswith(b'CMB1') for name, raw in files.items())):
         raise ValueError('目标旧版本无法读取网关新凭据，已取消切换；请先完整备份资料并按凭据说明恢复旧凭据。')
+    if (rollback and transition and version_key(transition['to']) < version_key(transition['from'])
+            and any(name.endswith('/cloud.enc') and raw.startswith(b'CMB1') for name, raw in files.items())):
+        raise ValueError('目标旧版本尚未核验云登录新凭据兼容性，已取消切换；请先完整备份资料并按凭据说明恢复旧凭据。')
     return files
 
 

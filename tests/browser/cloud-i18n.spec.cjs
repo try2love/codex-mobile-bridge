@@ -55,7 +55,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
         return result;
       }
       const result=payload.action==='status'?window.cloudStatus:(window.cloudResponses[payload.action]||{});
-      if(payload.action==='login'&&result.configured)window.cloudStatus=result;
+      if(['login','migrate-credentials'].includes(payload.action)&&result.configured)window.cloudStatus=result;
       if(payload.action==='entitlement')window.cloudStatus={...window.cloudStatus,enabled:result.active,entitlement:result,entitlement_error:''};
       if(payload.action==='redeem'&&result.redeemed&&result.cloud)window.cloudStatus=result.cloud;
       return result;
@@ -111,6 +111,30 @@ test('redemption action stays at the right of the input in both languages',async
     expect(button.x).toBeGreaterThan(input.x+input.width);
     expect(button.x+button.width).toBeLessThanOrEqual(page.viewportSize().width);
   }
+});
+
+test('saved cloud sign-in exposes an explicit migration with one request and no login reset',async({page},testInfo)=>{
+  await page.evaluate(()=>{
+    window.cloudStatus={...window.cloudStatus,credentials_migration_required:true};
+    window.cloudResponses['migrate-credentials']={...window.cloudStatus,credentials_migration_required:false};
+    window.cloudPendingAction='migrate-credentials';
+    window.CloudPanel.update(window.cloudStatus);
+    return window.cloudTick();
+  });
+  await expect(page.locator('[data-cloud-open-login]')).toBeHidden();
+  await expect(page.locator('[data-cloud-credential-migration]')).toBeVisible();
+  await expect(page.locator('[data-cloud-action="entitlement"]')).toBeDisabled();
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
+  await page.locator('[data-cloud-credential-migration]').screenshot({path:testInfo.outputPath('cloud-sign-in-migration.png')});
+  await page.locator('[data-cloud-action="migrate-credentials"]').click();
+  await expect(page.locator('[data-cloud-action="migrate-credentials"]')).toBeDisabled();
+  await page.evaluate(()=>window.finishCloud());
+  await expect(page.locator('[data-cloud-credential-migration]')).toBeHidden();
+  await expect(page.locator('[data-cloud-account]')).toBeVisible();
+  await expect(page.locator('[data-cloud-open-login]')).toBeHidden();
+  await expect(page.locator('[data-cloud-action="entitlement"]')).toBeEnabled();
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([{action:'migrate-credentials'}]);
+  expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
 });
 
 async function openLogin(page){

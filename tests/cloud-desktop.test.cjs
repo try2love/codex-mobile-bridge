@@ -39,6 +39,13 @@ test('cloud IPC exposes only explicit scoped operations',()=>{
     {action:'login',origin:'https://relay.example.test',login:'local',password:'x'.repeat(1025)}])assert.throws(()=>validateCloud(value));
 });
 
+test('cloud credential migration accepts only an explicit action without credential selectors',()=>{
+  assert.deepEqual(validateCloud({action:'migrate-credentials'}),{action:'migrate-credentials'});
+  for(const extra of [{origin:'https://relay.example.test'},{account_id:'anything'},{password:'secret'},{token:'secret'},{path:'/tmp/other-profile'}]){
+    assert.throws(()=>validateCloud({action:'migrate-credentials',...extra}));
+  }
+});
+
 test('cloud origin is not silently normalized before credential selection',()=>{
   for(const origin of ['http://relay.example.test','https://relay.example.test/',
     'https://RELAY.example.test','https://relay.example.test:443','https://relay.example.test:08443',
