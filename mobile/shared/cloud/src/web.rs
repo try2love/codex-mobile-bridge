@@ -11,6 +11,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     sync::{Arc, OnceLock},
 };
@@ -25,6 +26,11 @@ struct View {
     shutdown: CancellationToken,
 }
 static VIEW: OnceLock<Mutex<Option<View>>> = OnceLock::new();
+struct NotificationView { fingerprint: String, entry: Entry, view: View }
+static NOTIFICATIONS: OnceLock<Mutex<BTreeMap<(String, String), NotificationView>>> = OnceLock::new();
+fn notifications() -> &'static Mutex<BTreeMap<(String, String), NotificationView>> {
+    NOTIFICATIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
 fn current() -> &'static Mutex<Option<View>> {
     VIEW.get_or_init(|| Mutex::new(None))
 }
@@ -35,6 +41,7 @@ pub(crate) async fn close() {
     }
 }
 pub(crate) async fn close_profile(profile: &str) {
+    retain_notifications(|key| key.0 != profile).await;
     let view = {
         let mut current = current().lock().await;
         if current.as_ref().is_some_and(|view| view.profile == profile) {
@@ -48,10 +55,42 @@ pub(crate) async fn close_profile(profile: &str) {
         view.relay.pause().await;
     }
 }
+#[derive(Clone)]
 pub(crate) struct Entry { pub url: String, pub authority: String }
 pub(crate) async fn open(profile: String, relay: Arc<Relay>, drafts: crate::local_state::Store) -> Result<Entry> {
     close().await;
-    // Allocated only for a user-selected, proven binding; never when displaying the directory.
+    let (entry, view) = listen(profile, relay, Some(drafts)).await?;
+    *current().lock().await = Some(view);
+    Ok(entry)
+}
+pub(crate) async fn notification_source(profile: String, binding: String, fingerprint: String, relay: Arc<Relay>) -> Result<Entry> {
+    let key = (profile.clone(), binding);
+    let mut sources = notifications().lock().await;
+    if let Some(source) = sources.get(&key) {
+        if source.fingerprint == fingerprint { return Ok(source.entry.clone()); }
+    }
+    if let Some(source) = sources.remove(&key) {
+        source.view.shutdown.cancel();
+        source.view.relay.pause().await;
+    }
+    let (entry, view) = listen(profile, relay, None).await?;
+    sources.insert(key, NotificationView { fingerprint, entry: entry.clone(), view });
+    Ok(entry)
+}
+async fn retain_notifications(keep: impl Fn(&(String, String)) -> bool) {
+    let removed = {
+        let mut sources = notifications().lock().await;
+        let keys = sources.keys().filter(|key| !keep(key)).cloned().collect::<Vec<_>>();
+        keys.into_iter().filter_map(|key| sources.remove(&key)).collect::<Vec<_>>()
+    };
+    for source in removed { source.view.shutdown.cancel(); source.view.relay.pause().await; }
+}
+pub(crate) async fn retain_notification_sources(keys: &BTreeSet<(String, String)>) {
+    retain_notifications(|key| keys.contains(key)).await;
+}
+async fn listen(profile: String, relay: Arc<Relay>, drafts: Option<crate::local_state::Store>) -> Result<(Entry, View)> {
+    // Workbench and notification listeners use separate grants for proven bindings.
+    // A notification listener cannot serve pages, drafts or chat commands.
     let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = socket.local_addr()?.to_string();
     let capability = uuid::Uuid::new_v4().simple().to_string();
@@ -59,11 +98,11 @@ pub(crate) async fn open(profile: String, relay: Arc<Relay>, drafts: crate::loca
     let authority = capability.clone();
     let grant = Arc::new((addr, capability, relay.clone(), drafts));
     let stop = CancellationToken::new();
-    *current().lock().await = Some(View {
+    let view = View {
         profile,
         relay,
         shutdown: stop.clone(),
-    });
+    };
     tokio::spawn(async move {
         let slots = Arc::new(tokio::sync::Semaphore::new(32));
         loop {
@@ -87,7 +126,7 @@ pub(crate) async fn open(profile: String, relay: Arc<Relay>, drafts: crate::loca
             });
         }
     });
-    Ok(Entry { url: entry, authority })
+    Ok((Entry { url: entry, authority }, view))
 }
 fn bytes(status: u16, mime: &str, data: Bytes) -> Response<Body> {
     Response::builder().status(status).header("Content-Type",mime).header("Cache-Control","no-store")
@@ -110,7 +149,7 @@ fn relay_failure(error: crate::error::BridgeError) -> Response<Body> {
     failure(status, &error.to_string())
 }
 async fn serve(
-    grant: Arc<(String, String, Arc<Relay>, crate::local_state::Store)>,
+    grant: Arc<(String, String, Arc<Relay>, Option<crate::local_state::Store>)>,
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
     let (host, cap, relay, drafts) = grant.as_ref();
@@ -124,6 +163,9 @@ async fn serve(
         return Ok(failure(403, "Invalid origin"));
     }
     let path = req.uri().path();
+    if drafts.is_none() && !notification_route(req.method(), path) {
+        return Ok(failure(403, "Notification source only"));
+    }
     if !path.starts_with("/api/") && path != "/cmb-cloud-state" {
         if req.method() != Method::GET {
             return Ok(failure(405, "Unsupported method"));
@@ -154,6 +196,7 @@ async fn serve(
         return Ok(failure(405, "Unsupported method"));
     }
     if path == "/cmb-cloud-state" {
+        let drafts = drafts.as_ref().unwrap();
         let result = if method == Method::GET {
             drafts.snapshot()
         } else {
@@ -209,6 +252,11 @@ async fn serve(
         .unwrap())
 }
 
+fn notification_route(method: &Method, path: &str) -> bool {
+    *method == Method::GET && matches!(path, "/api/auth" | "/api/updates" | "/api/mobile/events")
+        || *method == Method::POST && path == "/api/mobile/events/read"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +273,17 @@ mod tests {
         assert!(html.find("/cmb-cloud-host.js").unwrap() < html.find("/bootstrap.js").unwrap());
         assert!(asset("/api/auth").is_none());
         assert!(asset("/../gateway-control.json").is_none());
+    }
+    #[test]
+    fn notification_grants_cannot_read_chat_or_execute_commands() {
+        for path in ["/api/auth", "/api/updates", "/api/mobile/events"] { assert!(notification_route(&Method::GET, path)); }
+        assert!(notification_route(&Method::POST, "/api/mobile/events/read"));
+        for path in ["/", "/api/sessions", "/api/sessions/id/detail", "/api/send", "/api/respond", "/cmb-cloud-state", "/api/mobile/events/read/extra"] {
+            assert!(!notification_route(&Method::GET,path));
+            assert!(!notification_route(&Method::POST,path));
+        }
+        assert!(!notification_route(&Method::POST,"/api/mobile/events"));
+        assert!(!notification_route(&Method::DELETE,"/api/mobile/events/read"));
     }
     #[tokio::test]
     async fn loopback_requires_the_current_view_grant_and_keeps_profile_state_separate() {
@@ -250,6 +309,14 @@ mod tests {
         let key = "composer-v1:pending-v2:[\"gateway\",\"codex\",\"account\",\"local\",\"thread\"]";
         assert_eq!(client.post(format!("{base}cmb-cloud-state")).header("X-CMB-Cloud-View", &first.authority)
             .json(&json!({"key":key,"value":"unknown-write"})).send().await.unwrap().status(), 200);
+        let notice = notification_source("notification-profile".into(), "binding".into(), "identity".into(), relay.clone()).await.unwrap();
+        let notice_base = notice.url.split('#').next().unwrap();
+        assert_eq!(notification_source("notification-profile".into(), "binding".into(), "identity".into(), relay.clone()).await.unwrap().url,notice.url);
+        assert_eq!(client.get(format!("{notice_base}api/sessions")).header("X-CMB-Cloud-View", &notice.authority).send().await.unwrap().status(),403);
+        assert_eq!(client.post(format!("{notice_base}api/send")).header("X-CMB-Cloud-View", &notice.authority).send().await.unwrap().status(),403);
+        assert_eq!(client.get(format!("{notice_base}api/mobile/events")).send().await.unwrap().status(),403);
+        let other_notice = notification_source("other-notification-profile".into(), "binding".into(), "identity".into(), relay.clone()).await.unwrap();
+        let other_notice_base = other_notice.url.split('#').next().unwrap();
         let second = open("other-loopback-fixture".into(), relay, crate::local_state::Store::open(root.to_str().unwrap(), "second", &peer).unwrap()).await.unwrap();
         let second_base = second.url.split('#').next().unwrap();
         assert!(client.get(base).send().await.is_err());
@@ -260,6 +327,14 @@ mod tests {
         assert_eq!(crate::local_state::Store::open(root.to_str().unwrap(), "first", &peer).unwrap().snapshot().unwrap()[key], "unknown-write");
         close_profile("other-loopback-fixture").await;
         assert!(client.get(second_base).send().await.is_err());
+        // Returning home closes the workbench only, and revoking one profile
+        // leaves other notification grants alive.
+        assert_eq!(client.get(format!("{notice_base}api/sessions")).header("X-CMB-Cloud-View", &notice.authority).send().await.unwrap().status(),403);
+        close_profile("notification-profile").await;
+        assert!(client.get(notice_base).send().await.is_err());
+        assert_eq!(client.get(format!("{other_notice_base}api/sessions")).header("X-CMB-Cloud-View", &other_notice.authority).send().await.unwrap().status(),403);
+        retain_notification_sources(&BTreeSet::new()).await;
+        assert!(client.get(other_notice_base).send().await.is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

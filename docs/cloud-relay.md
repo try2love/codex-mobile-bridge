@@ -236,6 +236,16 @@ Disabling access or disconnecting clears its internal sessions, and an explicitl
 revoked session is rejected without issuing a replacement or replaying a request.
 Direct browser session lifetimes are unchanged.
 
+Native Android and iOS notification readers use separate loopback grants for
+saved, cryptographically proven bindings. Their scope permits only notification
+subscription, inbox reads, authentication metadata and marking that inbox read;
+it cannot serve workbench pages, drafts, chat history or commands. Returning home
+closes the workbench without retiring these sources. Notification cursors use
+the stable cloud account/computer identity rather than the temporary port.
+Android retains the existing opt-in foreground-service limits; iOS retains
+foreground-only reception. This source integration does not configure APNs or
+vendor background push.
+
 After `response_end`, the desktop leaves the per-request channel open for the
 phone to close, draining at most four trailing credits for at most five seconds.
 It must not race the receiver with an immediate outer Close; missing completion

@@ -205,3 +205,66 @@ precondition(!controller.rejected(first) && notices.delivered.count == identityN
 change("cursor=505"); precondition(notices.delivered.count == identityNotices + 2)
 controller.background()
 print("PASS iOS independent notification streams and inbox summaries; idle and background inbox requests=0")
+
+// Cloud-only foreground reception uses native scoped loopback grants while the
+// workbench is closed; stable archive identities own the notification cursors.
+let third = CommandLine.arguments[3]
+let cloudA = "https://" + String(repeating: "a", count: 64) + ".cloud.codexbridge.invalid"
+let cloudB = "https://" + String(repeating: "b", count: 64) + ".cloud.codexbridge.invalid"
+func source(_ network: String, address: String, profile: String, binding: String, authority: String) -> [String: Any] {
+    ["profile": profile, "binding": binding, "archiveOrigin": address, "name": "Cloud fixture",
+     "entry": network + "/#cmb-cloud=" + authority, "authority": authority]
+}
+controller.defaults.set([], forKey: "origins"); cookies.cookies = []; controller.origin = ""
+controller.defaults.set(true, forKey: "foregroundAlerts")
+controller.computerNotifications[cloudA] = UILabel(); controller.computerNotifications[cloudB] = UILabel()
+_ = control(first, "status=200&streamStatus=200&stream=cloud-stream&cursor=200&unread=200")
+_ = control(second, "status=200&streamStatus=200&stream=cloud-stream&cursor=200&unread=200")
+MobileCloud.sources = [source(first, address: cloudA, profile: "account-a", binding: "binding-a", authority: String(repeating: "a", count: 32)),
+                       source(second, address: cloudB, profile: "account-b", binding: "binding-b", authority: String(repeating: "b", count: 32))]
+let cloudBefore = notices.delivered.count
+controller.foreground()
+spin { controller.defaults.integer(forKey: "cursor:" + cloudA) == 200 && controller.defaults.integer(forKey: "cursor:" + cloudB) == 200 && !controller.loading }
+precondition(controller.cloudConnection == nil && notices.delivered.count == cloudBefore, "Cloud-only home baselines without opening or replaying a workbench")
+precondition(controller.computerNotifications[cloudA]?.text == "200", "Cloud source supplies the home summary")
+_ = control(first, "cursor=201")
+spin { controller.defaults.integer(forKey: "cursor:" + cloudA) == 201 && !controller.loading }
+precondition(notices.delivered.count == cloudBefore + 1 && notices.delivered.last!.hasPrefix(cloudA), "New cloud event posts with stable identity")
+var readDone = false
+controller.clearCloud(["streamId": "cloud-stream", "cursor": 201], address: cloudA) { readDone = true }
+spin { readDone && !controller.loading }
+precondition(controller.computerSnapshots[cloudA]?["clients"] as? [[String: Any]] != nil, "Cloud mark-read returns the production summary")
+precondition(controller.computerNotifications[cloudB]?.text == "200", "Marking one cloud source read leaves another computer unread")
+_ = control(third, "status=200&streamStatus=200&stream=cloud-stream&cursor=201&unread=1")
+MobileCloud.sources[0] = source(third, address: cloudA, profile: "account-a", binding: "binding-a", authority: String(repeating: "c", count: 32))
+let portNotices = notices.delivered.count
+controller.reloadCloudSources()
+spin { control(third).contains { $0["target"] as? String == "/api/mobile/events?after=201" } && !controller.loading }
+precondition(notices.delivered.count == portNotices, "Changing a cloud loopback port does not replay history")
+_ = control(third, "cursor=202")
+spin { controller.defaults.integer(forKey: "cursor:" + cloudA) == 202 && !controller.loading }
+precondition(notices.delivered.count == portNotices + 1, "Cloud reception survives loopback recreation")
+let removingReads = control(third).count
+_ = control(third, "hold=1&cursor=203")
+spin { control(third).count > removingReads }
+MobileCloud.sources.removeFirst(); controller.reloadCloudSources()
+_ = control(third, "release=1"); idle(0.1)
+precondition(controller.defaults.integer(forKey: "cursor:" + cloudA) == 202 && !controller.knownConnection(cloudA), "Removed cloud profile cannot advance a pending cursor")
+_ = control(second, "cursor=201")
+spin { controller.defaults.integer(forKey: "cursor:" + cloudB) == 201 && !controller.loading }
+let backgroundCloudReads = control(second).count
+controller.background(); _ = control(second, "cursor=202"); idle(0.2)
+precondition(control(second).count == backgroundCloudReads && controller.defaults.integer(forKey: "cursor:" + cloudB) == 201, "iOS cloud source stays foreground-only")
+precondition(control(third).filter { ($0["cloudGrant"] as? String) != nil }.allSatisfy { $0["cookie"] == nil || $0["cookie"] is NSNull }, "Native cloud requests do not use WebKit Cookie credentials")
+print("PASS iOS production cloud sources: closed workbench, native grants, multiple computers, stable port-independent cursor, per-source read, removal race and foreground boundary")
+MobileCloud.offline = true
+controller.foreground(); idle(0.05)
+let failedCalls = MobileCloud.calls
+precondition(!controller.knownConnection(cloudB), "Offline startup must not claim a cloud source is current")
+for _ in 0..<4 { controller.follow() }; idle(0.05)
+precondition(MobileCloud.calls == failedCalls, "A cloud source failure must not cause a hot native request loop")
+MobileCloud.offline = false; controller.retryCloudSources()
+spin { controller.knownConnection(cloudB) && controller.defaults.integer(forKey: "cursor:" + cloudB) == 202 && !controller.loading }
+precondition(MobileCloud.calls == failedCalls + 1, "Explicit network or manual refresh must retry a failed cloud source generation")
+controller.background()
+print("PASS iOS offline cloud startup, no failure hot loop, and explicit source recovery")

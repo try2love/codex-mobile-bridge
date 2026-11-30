@@ -17,6 +17,8 @@ final class ComputerNotifications {
  private static void changed(){Runnable callback=onChange;if(callback!=null)callback.run();}
  static synchronized JSONArray clients(Context context,String origin){
   Snapshot snapshot=snapshots.get(origin);SharedPreferences prefs=context.getSharedPreferences("bridge",0);
+  CloudNotificationSources.Source cloud=CloudNotificationSources.get(origin);
+  if(cloud!=null)return snapshot!=null&&snapshot.binding.equals(cloud.identity())&&snapshot.clients!=null?snapshot.clients:new JSONArray();
   if(snapshot==null||!prefs.getStringSet("origins",Collections.emptySet()).contains(origin)||!snapshot.binding.equals(EventClient.sessionCookie(CookieManager.getInstance().getCookie(origin+"/"),origin)))return new JSONArray();
   return snapshot.clients==null?new JSONArray():snapshot.clients;
  }

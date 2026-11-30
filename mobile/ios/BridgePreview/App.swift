@@ -263,8 +263,40 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var cloudPendingFragment: String?
     private let lastCloudKey = "last-cloud-view"
     private var cloudView: Bool { cloudConnection != nil }
-    private var notificationOrigins: [String] { saved + (cloudConnection.map { [$0.archiveOrigin] } ?? []) }
-    private func knownConnection(_ address: String) -> Bool { saved.contains(address) || cloudConnection?.archiveOrigin == address }
+    private var cloudNotificationConnections: [String: CloudConnection] = [:]
+    private var cloudNotificationGeneration = -1
+    private var notificationOrigins: [String] { saved + Array(Set(cloudNotificationConnections.keys).union(cloudConnection.map { [$0.archiveOrigin] } ?? [])).sorted() }
+    private func notificationCloud(_ address: String) -> CloudConnection? { cloudNotificationConnections[address] ?? (cloudConnection?.archiveOrigin == address ? cloudConnection : nil) }
+    private func refreshCloudNotificationSources() {
+        guard UIApplication.shared.applicationState == .active, cloudNotificationGeneration != pollGeneration else { return }
+        let ticket = pollGeneration; cloudNotificationGeneration = ticket
+        MobileCloud.run(["op": "notificationSources"]) { [weak self] result in
+            guard let self, self.pollCurrent(ticket), case .success(let value) = result else { return }
+            var next: [String: CloudConnection] = [:], archives = self.cloudArchives
+            for row in value["sources"] as? [[String: Any]] ?? [] {
+                guard let profile = row["profile"] as? String, let binding = row["binding"] as? String,
+                      let source = CloudConnection(value: row, profile: profile, binding: binding, name: row["name"] as? String ?? MobileStrings.text("云电脑")) else { continue }
+                next[source.archiveOrigin] = source
+                archives[source.archiveOrigin] = ["profile": profile, "binding": binding, "name": source.name]
+                let key = "cloud-notification-binding:" + source.archiveOrigin
+                if self.defaults.string(forKey: key) != binding { self.foregroundBaselines.remove(source.archiveOrigin); self.defaults.set(binding, forKey: key) }
+            }
+            for address in self.cloudNotificationConnections.keys where next[address] == nil {
+                self.computerSnapshots.removeValue(forKey: address)
+                self.updateComputerNotifications(nil, address: address)
+                self.foregroundBaselines.remove(address)
+            }
+            self.cloudNotificationConnections = next
+            self.defaults.set(archives, forKey: "cloud-archives-v1")
+            if let directory = self.cloudLastDirectory { self.renderCloud(directory) }
+            self.sync()
+        }
+    }
+    private func retryCloudNotificationSources() {
+        cloudNotificationGeneration = -1
+        sync()
+    }
+    private func knownConnection(_ address: String) -> Bool { saved.contains(address) || notificationCloud(address) != nil }
     private var cloudArchives: [String: [String: String]] { defaults.dictionary(forKey: "cloud-archives-v1") as? [String: [String: String]] ?? [:] }
     private func cloudArchive(_ address: String) -> String { cloudConnection?.origin == address ? cloudConnection!.archiveOrigin : address }
     private func networkAddress(_ address: String) -> String { cloudConnection?.archiveOrigin == address ? cloudConnection!.origin : address }
@@ -274,7 +306,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func cloudAction(_ input: [String: Any], failed: ((String) -> Void)? = nil, done: @escaping ([String: Any]) -> Void) {
         let revision = cloudRevision
         MobileCloud.run(input) { [weak self] result in
-            guard let self, revision == self.cloudRevision else { return }
+            guard let self else { return }
+            if case .success = result, ["login", "pair", "logout", "remove"].contains(input["op"] as? String ?? "") {
+                self.cloudNotificationConnections.removeAll(); self.cancelSync(); self.cloudNotificationGeneration = -1; self.sync()
+            }
+            guard revision == self.cloudRevision else { return }
             switch result {
             case .success(let value): done(value)
             case .failure(let error):
@@ -291,7 +327,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard cloudView || cloudOpening else { return }
         if let cloud = cloudConnection {
             downloads.cancel(origin: cloud.origin)
-            computerSnapshots.removeValue(forKey: cloud.archiveOrigin)
+            if cloudNotificationConnections[cloud.archiveOrigin] == nil { computerSnapshots.removeValue(forKey: cloud.archiveOrigin) }
             if origin == cloud.archiveOrigin { origin = "" }
         }
         cloudConnection = nil
@@ -373,6 +409,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         present(dialog, animated: true)
     }
     private func refreshCloud() {
+        retryCloudNotificationSources()
         guard cloudRows != nil, !cloudRefreshing else { return }
         if cloudProfiles.isEmpty { renderCloud(["profiles": []]); return }
         cloudRefreshing = true
@@ -843,6 +880,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             self.offlineWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
             self.notifyWebNetwork(path.status == .satisfied, repeatHint: true)
+            if path.status == .satisfied { self.retryCloudNotificationSources() }
             if let reader = self.offlineReader, self.readerAddress != nil {
                 if path.status != .satisfied { self.readerSawUnavailable = true }
                 else if self.readerSawUnavailable && self.offlineForeground {
@@ -1341,7 +1379,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var computerRevision = 0
     private let redirect = NoRedirect()
     private lazy var session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 12; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
-    private lazy var inboxSession: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
+    private lazy var inboxSession: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; c.httpCookieStorage = nil; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
     private var saved: [String] { defaults.stringArray(forKey: "origins") ?? [] }
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -2329,7 +2367,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func fetch(address requestedAddress: String? = nil, after: Int? = nil, poll: Int? = nil, route: String = "/api/mobile/events", body: [String: Any]? = nil, csrf: String? = nil, offlineReconnect: Bool = false, _ done: @escaping (Result<[String: Any], Error>) -> Void) {
         let address = requestedAddress ?? origin, ticket = generation
-        if let cloud = cloudConnection, address == cloud.archiveOrigin {
+        if let cloud = notificationCloud(address) {
             fetchCloud(cloud, after: after, poll: poll, route: route, body: body, csrf: csrf, done); return
         }
         func valid() -> Bool { ticket == self.generation && (poll.map { self.pollCurrent($0) } ?? true) }
@@ -2406,6 +2444,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             done(.failure(GatewayURL.InvalidURL())); return
         }
         var request = URLRequest(url: target)
+        request.httpShouldHandleCookies = false
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue(cloud.origin, forHTTPHeaderField: "Origin")
         request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
@@ -2413,7 +2452,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             request.httpMethod = "POST"; request.httpBody = try? JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
         }
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
+        let task = inboxSession.dataTask(with: request) { [weak self] data, response, error in
             let code = (response as? HTTPURLResponse)?.statusCode
             let result: Result<[String: Any], Error>
             if let error { result = .failure(error) }
@@ -2421,7 +2460,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { result = .success(value) }
             else { result = .failure(NSError(domain: "Bridge", code: code ?? 0, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("云连接暂不可用，请重新连接电脑")])) }
             DispatchQueue.main.async {
-                guard let self, self.generation == ticket, self.cloudConnection?.authority == cloud.authority,
+                guard let self, self.generation == ticket, self.notificationCloud(cloud.archiveOrigin)?.authority == cloud.authority,
                       poll.map({ self.pollCurrent($0) }) ?? true else { return }
                 if poll != nil { self.pollTasks.removeValue(forKey: cloud.archiveOrigin) }
                 done(result)
@@ -2451,15 +2490,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
     }
-    @objc private func inbox() { fetch { result in
+    @objc private func inbox() {
+        let choices = notificationOrigins
+        if knownConnection(origin) { showInbox(origin); return }
+        guard !choices.isEmpty else { info(MobileStrings.text("请先连接并登录电脑")); return }
+        if choices.count == 1 { showInbox(choices[0]); return }
+        let (picker, content) = sheet(MobileStrings.text("通知收件箱"))
+        for address in choices { content.addArrangedSubview(button(computerName(address), symbol: "desktopcomputer") { [weak self, weak picker] in picker?.dismiss(animated: true) { self?.showInbox(address) } }) }
+    }
+    private func showInbox(_ address: String) { fetch(address: address) { result in
         switch result {
         case .failure(let error): self.info(error.localizedDescription)
         case .success(let data):
             guard data["enabled"] as? Bool == true else { self.info(MobileStrings.text("请在电脑 Preview 的手机通知中开启“手机 App 通知收件箱”并保存。")); return }
             let stream = data["streamId"] as? String ?? ""
-            let clearKey = "cleared:" + self.origin + ":" + stream
+            let clearKey = "cleared:" + address + ":" + stream
             let events = (data["events"] as? [[String: Any]] ?? []).filter { ($0["sequence"] as? Int ?? 0) > self.defaults.integer(forKey: clearKey) }
-            let address = self.origin
             let (sheet, content) = self.sheet(MobileStrings.text("通知"))
             if !events.isEmpty {
                 content.addArrangedSubview(self.button(MobileStrings.text("清空通知"), symbol: "trash") { [weak self, weak sheet] in
@@ -2471,7 +2517,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             let ids = notices.filter { ($0.request.content.userInfo["origin"] as? String) == address && (Int(String(describing: $0.request.content.userInfo["sequence"] ?? 0)) ?? 0) <= cursor }.map { $0.request.identifier }
                             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
                         }
-                        sheet?.dismiss(animated: true) { self.inbox() }
+                        sheet?.dismiss(animated: true) { self.showInbox(address) }
                     }
                 })
             }
@@ -2486,7 +2532,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if let timestamp = event["createdAt"] as? Double { items.append(self.label(date.string(from: Date(timeIntervalSince1970: timestamp)), size: 12, secondary: true)) }
                 items.append(self.button(MobileStrings.text("查看聊天"), symbol: "arrow.up.right") { [weak self, weak sheet] in
                     sheet?.dismiss(animated: true) {
-                        if let thread = event["threadId"] as? String, let host = event["host"] as? String, let url = try? GatewayURL.chat(address, thread: thread, host: host) { self?.connect(url, address: address) }
+                        if let thread = event["threadId"] as? String, let host = event["host"] as? String { self?.openNotification(address, thread: thread, host: host) }
                     }
                 })
                 content.addArrangedSubview(self.card(items))
@@ -2494,7 +2540,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     } }
     @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity() }
-    @objc private func inactive() { offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
+    @objc private func inactive() { offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
         inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()
@@ -2505,6 +2551,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func sync() {
         guard UIApplication.shared.applicationState == .active else { return }
         registerNativePush()
+        refreshCloudNotificationSources()
         let ticket = pollGeneration
         let enabled = Set(notificationOrigins.filter { channelEnabled($0) })
         for address in Array(inboxStreams.keys) where !enabled.contains(address) {
@@ -2519,7 +2566,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private func watchInbox(_ address: String, ticket: Int) async {
-        if let cloud = cloudConnection, cloud.archiveOrigin == address { await watchCloudInbox(cloud, ticket: ticket); return }
+        if let cloud = notificationCloud(address) { await watchCloudInbox(cloud, ticket: ticket); return }
         guard let target = URL(string: address + "/api/updates") else { return }
         var backoff = 1
         var legacy = false
@@ -2576,7 +2623,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func watchCloudInbox(_ cloud: CloudConnection, ticket: Int) async {
         guard let target = URL(string: cloud.origin + "/api/updates"), let headers = cloud.headers(for: target) else { return }
         var backoff = 1, legacy = false
-        func current() -> Bool { !Task.isCancelled && pollCurrent(ticket) && cloudConnection?.authority == cloud.authority && !inboxRejected.contains(cloud.archiveOrigin) }
+        func current() -> Bool { !Task.isCancelled && pollCurrent(ticket) && notificationCloud(cloud.archiveOrigin)?.authority == cloud.authority && !inboxRejected.contains(cloud.archiveOrigin) }
         while current() {
             if legacy { refreshInbox(cloud.archiveOrigin, ticket: ticket); try? await Task.sleep(nanoseconds: 3_000_000_000); continue }
             do {

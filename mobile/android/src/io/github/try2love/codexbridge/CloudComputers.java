@@ -3,15 +3,12 @@ package io.github.try2love.codexbridge;
 import android.app.AlertDialog;
 import android.widget.*;
 import java.util.*;
-import java.util.concurrent.*;
 import java.util.function.Consumer;
 import org.json.*;
 
 /** Cloud configuration is independent of direct connections and loaded only on explicit use. */
 final class CloudComputers {
  private static final String LAST="last-cloud-view";
- private static final ExecutorService io=Executors.newSingleThreadExecutor();
- private static CloudNative nativeClient;
  private final MainActivity app;
  private LinearLayout rows;
  private JSONObject lastDirectory;
@@ -30,17 +27,12 @@ final class CloudComputers {
  private void call(JSONObject cmd,Consumer<JSONObject> done){call(cmd,done,app::message);}
  private void call(JSONObject cmd,Consumer<JSONObject> done,Consumer<String> failed){
   int current=generation;
-  io.execute(()->{
-   try{
-    if(nativeClient==null)nativeClient=new CloudNative(app.getApplicationContext());
-    JSONObject value=nativeClient.run(cmd);
-    app.runOnUiThread(()->{if(generation==current&&!app.isDestroyed())done.accept(value);});
-   }catch(Exception|LinkageError error){
-    app.runOnUiThread(()->{if(generation==current&&!app.isDestroyed())failed.accept(app.L(error.getMessage()==null?"云服务不可用":error.getMessage()));});
-   }
-  });
+  CloudNative.call(app,cmd,value->{
+   if(Arrays.asList("login","pair","logout","remove").contains(cmd.optString("op")))CloudNotificationSources.invalidate();
+   if(generation==current&&!app.isDestroyed())done.accept(value);
+  },error->{if(generation==current&&!app.isDestroyed())failed.accept(app.L(error));});
  }
- void closeView(){io.execute(()->{try{if(nativeClient!=null)nativeClient.run(command("close"));}catch(Exception|LinkageError ignored){}});}
+ void closeView(){CloudNative.call(app,command("close"),value->{},error->{});}
  void leave(){
   generation++;rows=null;directoryPending=false;
   if(opening){opening=false;closeView();}
@@ -186,6 +178,9 @@ final class CloudComputers {
  void selectDirect(){app.prefs.edit().remove(LAST).apply();}
  boolean isOpening(){return opening;}
  private void open(String profile,String binding,String name){
+  open(profile,binding,name,null,null);
+ }
+ void open(String profile,String binding,String name,String thread,String host){
   if(opening)return;
   leave();opening=true;app.cloudProgress(name);
   call(command("open","profile",profile,"binding",binding,"name","Android Bridge"),v->{
@@ -195,6 +190,7 @@ final class CloudComputers {
     try{route.put("profile",profile).put("binding",binding).put("name",resolved);}catch(JSONException error){throw new AssertionError(error);}
     app.prefs.edit().putString(LAST,route.toString()).apply();
     app.connectCloud(v.optString("entry"),resolved,profile,v.optString("archiveOrigin"),v.optString("authority"));
+    if(thread!=null&&!thread.isEmpty())app.cloudNotificationChat(thread,host);
    }else{app.home();lastDirectory=null;refresh();app.message("这台电脑尚未完成配对，请扫码配对后刷新电脑状态。");}
   },error->{opening=false;app.home();app.message(error);});
  }

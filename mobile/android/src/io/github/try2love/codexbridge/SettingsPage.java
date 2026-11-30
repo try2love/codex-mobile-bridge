@@ -130,9 +130,9 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private void showNotificationSources(){
   LinearLayout content=ui.column();content.setPadding(ui.dp(8),ui.dp(8),ui.dp(8),ui.dp(8));
   TextView hint=ui.text("仅控制这台手机的任务提醒，不影响聊天和通知收件箱。",13,ui.muted);hint.setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(12));content.addView(hint);
-  if(owner.saved().isEmpty())content.addView(ui.text("尚未保存电脑连接",15,ui.muted));
+  if(owner.notificationAddresses().isEmpty())content.addView(ui.text("尚未保存电脑连接",15,ui.muted));
   LinearLayout list=ui.column();content.addView(list);
-  for(String address:new TreeSet<>(owner.saved())){
+  for(String address:owner.notificationAddresses()){
    SettingsUi.ToggleRow[] choice=new SettingsUi.ToggleRow[1];
    choice[0]=ui.toggle(list,owner.computerName(address),NotificationSources.enabled(prefs,address),()->{
     boolean enabled=!NotificationSources.enabled(prefs,address);
@@ -141,7 +141,8 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
     MonitorService.refresh();
    });
    LinearLayout labels=(LinearLayout)choice[0].row.getChildAt(0);
-   TextView url=ui.text(address,12,ui.muted);url.setPadding(0,ui.dp(4),ui.dp(8),0);labels.addView(url);
+   CloudNotificationSources.Source source=CloudNotificationSources.get(address);
+   TextView url=ui.text(source==null?address:ui.L("云服务"),12,ui.muted);url.setPadding(0,ui.dp(4),ui.dp(8),0);labels.addView(url);
    choice[0].row.setContentDescription(owner.computerName(address)+", "+address+", "+ui.L(NotificationSources.enabled(prefs,address)?"已开启":"已关闭"));
   }
   ScrollView scroll=new ScrollView(getContext());scroll.addView(content);
@@ -150,7 +151,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private boolean blocked(String id){NotificationChannel channel=((NotificationManager)owner.getSystemService(Context.NOTIFICATION_SERVICE)).getNotificationChannel(id);return channel!=null&&channel.getImportance()==NotificationManager.IMPORTANCE_NONE;}
  private Map<String,String> connectionStates(){
   Map<String,NotificationReceiver.Status> statuses=MonitorService.connectionStates();Map<String,String> result=new TreeMap<>();
-  for(String address:owner.saved()){
+  for(String address:owner.notificationAddresses()){
    NotificationReceiver.Status status=statuses.get(address);
    result.put(address,status==NotificationReceiver.Status.RECEIVING?"已连接":status==NotificationReceiver.Status.RETRYING?"正在重试":"请重新登录");
   }
@@ -161,7 +162,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   for(Map.Entry<String,String> row:connectionStates().entrySet()){
    if(message.length()>0)message.append("\n\n");message.append(owner.computerName(row.getKey())).append('\n').append(row.getKey()).append('\n').append(ui.L(row.getValue()));
   }
-  new AlertDialog.Builder(getContext()).setTitle(ui.L("电脑连接")).setMessage(message).setNegativeButton(ui.L("关闭"),null).setPositiveButton(ui.L("刷新状态"),(d,w)->{MonitorService.refresh();showConnections();}).show();
+  new AlertDialog.Builder(getContext()).setTitle(ui.L("电脑连接")).setMessage(message).setNegativeButton(ui.L("关闭"),null).setPositiveButton(ui.L("刷新状态"),(d,w)->{MonitorService.retrySources();showConnections();}).show();
  }
  private Intent detailsIntent(){return new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+owner.getPackageName()));}
  private void openSetting(Intent intent){try{owner.startActivity(intent);}catch(RuntimeException unavailable){try{owner.startActivity(detailsIntent());}catch(RuntimeException denied){Toast.makeText(getContext(),ui.L("请从系统设置打开本应用的详情页。"),Toast.LENGTH_LONG).show();}}}

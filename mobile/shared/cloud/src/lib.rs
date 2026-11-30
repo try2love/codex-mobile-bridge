@@ -155,6 +155,38 @@ async fn action(
     if op == "profiles" {
         return Ok(json!({"profiles":store.list()}));
     }
+    if op == "notificationSources" {
+        use sha2::{Digest, Sha256};
+        let mut sources = Vec::new();
+        let mut keys = std::collections::BTreeSet::new();
+        let mut errors = Vec::new();
+        if input["active"] != false {
+            for id in store.profiles.keys().cloned().collect::<Vec<_>>() {
+                let mut vault = store.profiles[&id].clone();
+                if vault.signed_out { continue; }
+                if let Err(error) = vault.renew(&mut |p| {
+                    store.profiles.insert(id.clone(), p.clone()); save(&store)
+                }).await {
+                    errors.push(format!("{}: {error}", vault.label()));
+                    continue;
+                }
+                // Only existing, cryptographically proven bindings participate.
+                // Discovery and pairing stay explicit; requests recheck remote access.
+                for binding in vault.bindings.keys() {
+                    let Some((client, _)) = verified_client(&vault, binding)? else { continue; };
+                    let peer = &vault.bindings[binding].0;
+                    let archive = local_state::archive_origin(&id, peer);
+                    let fingerprint = format!("{:x}", Sha256::digest(client.export()?.as_bytes()));
+                    let entry = web::notification_source(id.clone(), binding.clone(), fingerprint, client).await?;
+                    keys.insert((id.clone(), binding.clone()));
+                    sources.push(json!({"profile":id,"binding":binding,"archiveOrigin":archive,
+                        "entry":entry.url,"authority":entry.authority,"name":device_name(&vault,binding)}));
+                }
+            }
+        }
+        web::retain_notification_sources(&keys).await;
+        return Ok(json!({"sources":sources,"errors":errors}));
+    }
     if op == "login" {
         let origin = login_origin(&input)?;
         let replace = input.get("replaceProfile")
@@ -396,6 +428,9 @@ async fn device_rows(
                 .get(&item.gateway.id)
                 .unwrap_or(&item.gateway.name)
         );
+        if verified_client(&vault, &item.binding_id)?.is_some() {
+            row["archiveOrigin"] = json!(local_state::archive_origin(id, &vault.bindings[&item.binding_id].0));
+        }
         if item.gateway.online && item.status == CloudDeviceStatus::Pending {
             match verified_device(&mut vault, item, name, &mut save).await {
                 Ok((_, state)) => row["safety"] = json!(state.safety_code),

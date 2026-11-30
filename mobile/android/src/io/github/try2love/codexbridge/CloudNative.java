@@ -15,6 +15,21 @@ import org.json.JSONObject;
 
 /** Loaded only after explicit cloud enrollment or opening an enrolled account. */
 final class CloudNative {
+    private static final java.util.concurrent.ExecutorService queue=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static CloudNative client;
+    static void call(Context context,JSONObject command,java.util.function.Consumer<JSONObject> done,java.util.function.Consumer<String> failed){
+        queue.execute(()->{
+            try{
+                if(client==null&&"close".equals(command.optString("op"))){new android.os.Handler(android.os.Looper.getMainLooper()).post(()->done.accept(new JSONObject()));return;}
+                if(client==null)client=new CloudNative(context.getApplicationContext());
+                JSONObject result=client.run(command);
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(()->done.accept(result));
+            }catch(Exception|LinkageError error){
+                String message=error.getMessage()==null?"云服务不可用":error.getMessage();
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(()->failed.accept(message));
+            }
+        });
+    }
     private static final String ALIAS="cmb-cloud-account-v1";
     private final AtomicFile file;
     private final File stateRoot;

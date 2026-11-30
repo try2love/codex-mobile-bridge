@@ -14,6 +14,7 @@ final class NotificationReceiver implements AutoCloseable {
 
   private static final class Computer {
     final String origin, binding;
+    final CloudNotificationSources.Source cloud;
     final long sourceRevision;
     final boolean notificationsEnabled;
     NotificationCheckpoint checkpoint;
@@ -28,6 +29,7 @@ final class NotificationReceiver implements AutoCloseable {
     Computer(String origin, String binding, NotificationCheckpoint checkpoint, SharedPreferences prefs) {
       this.origin = origin;
       this.binding = binding;
+      cloud = CloudNotificationSources.get(origin);
       this.checkpoint = checkpoint;
       sourceRevision = NotificationSources.revision(prefs, origin);
       notificationsEnabled = NotificationSources.enabled(prefs, origin);
@@ -57,11 +59,13 @@ final class NotificationReceiver implements AutoCloseable {
       String binding = binding(origin);
       if (!binding.isEmpty()) bindings.put(origin, binding);
     }
+    if(active)for(CloudNotificationSources.Source source:CloudNotificationSources.all())bindings.put(source.address,source.identity());
     workers.setCorePoolSize(Math.max(1, bindings.size()));
     Iterator<Computer> iterator = computers.values().iterator();
     while (iterator.hasNext()) {
       Computer computer = iterator.next();
       if (!computer.binding.equals(bindings.get(computer.origin))
+          || computer.cloud != CloudNotificationSources.get(computer.origin)
           || computer.sourceRevision != NotificationSources.revision(prefs, computer.origin)) {
         iterator.remove();
         retire(computer);
@@ -119,10 +123,13 @@ final class NotificationReceiver implements AutoCloseable {
 
   private boolean current(Computer computer) {
     return !closed && computers.get(computer.origin) == computer
-        && GatewayChannels.enabled(prefs,computer.origin,computer.origin)
+        && (computer.cloud != null
+            ? computer.cloud == CloudNotificationSources.get(computer.origin)
+            : GatewayChannels.enabled(prefs,computer.origin,computer.origin)
+              && prefs.getStringSet("origins", Collections.emptySet()).contains(computer.origin)
+              && computer.binding.equals(binding(computer.origin)))
         && computer.sourceRevision == NotificationSources.revision(prefs, computer.origin)
-        && prefs.getStringSet("origins", Collections.emptySet()).contains(computer.origin)
-        && computer.binding.equals(binding(computer.origin));
+        ;
   }
 
   private static String binding(String origin) {
@@ -138,7 +145,7 @@ final class NotificationReceiver implements AutoCloseable {
     }
     try {
       if (!computer.legacyInbox) {
-        try { EventClient.subscribe(computer.origin, read, () -> readInbox(computer, read)); }
+        try { EventClient.subscribe(computer.cloud==null?computer.origin:computer.cloud.origin, read, () -> readInbox(computer, read),computer.cloud); }
         catch (EventClient.SubscriptionUnavailable unavailable) { computer.legacyInbox = true; }
       }
       if (computer.legacyInbox) readInbox(computer, read);
@@ -173,16 +180,16 @@ final class NotificationReceiver implements AutoCloseable {
 
   private void readInbox(Computer computer, EventClient.Read read) throws Exception {
       synchronized (this) { if (!current(computer)) return; }
-      JSONObject data = EventClient.read(computer.origin, computer.checkpoint.cursor, read,
-          computer.legacyInbox ? computer.checkpoint.stream : null, computer.legacyInbox ? computer.revision : null);
+      JSONObject data = EventClient.read(computer.cloud==null?computer.origin:computer.cloud.origin, computer.checkpoint.cursor, read,
+          computer.legacyInbox ? computer.checkpoint.stream : null, computer.legacyInbox ? computer.revision : null,computer.cloud);
       long received = System.nanoTime();
       NotificationCheckpoint checkpoint = NotificationCheckpoint.read(data);
       synchronized (this) {
         // Removal and Cookie renewal share EventClient's binding lock.
         synchronized (EventClient.class) {
           if (!current(computer)) return;
-          ComputerNotifications.update(computer.origin, EventClient.sessionCookie(
-              CookieManager.getInstance().getCookie(computer.origin + "/"), computer.origin), data);
+          ComputerNotifications.update(computer.origin, computer.cloud==null?EventClient.sessionCookie(
+              CookieManager.getInstance().getCookie(computer.origin + "/"), computer.origin):computer.cloud.identity(), data);
         }
       }
       if (data.optBoolean("enabled")) receive(computer, checkpoint, data, received);
