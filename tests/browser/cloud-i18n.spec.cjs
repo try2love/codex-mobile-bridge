@@ -6,6 +6,7 @@ const root=path.resolve(__dirname,'../..');
 const chinese=/[\u4e00-\u9fff]/;
 const now=Date.parse('2030-05-01T00:00:00Z');
 const {pairingImage}=require('../../desktop/features/connections/qr.cjs');
+const {withWebAddressQR}=require('../../desktop/features/connections/cloud.cjs');
 const sponsorImage=()=>pairingImage({url:'https://fixture.example.test/purchase'});
 
 test.beforeEach(async({page,context,baseURL,request})=>{
@@ -16,7 +17,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
   await page.evaluate(now=>{
     window.cloudNow=now;Date.now=()=>window.cloudNow;
     window.setInterval=callback=>{window.cloudTick=callback;return 1;};
-    window.cloudCalls=[];window.cloudAllCalls=[];window.recordDirectoryCalls=false;window.cloudErrors={};window.cloudPendingAction='';
+    window.cloudCalls=[];window.cloudAllCalls=[];window.openedTargets=[];window.recordDirectoryCalls=false;window.cloudErrors={};window.cloudPendingAction='';
     window.cloudStatus={configured:true,enabled:true,origin:'https://relay.example.test',account_id:'account-original',login:'original-user',gateway_id:'gateway-original',entitlement:{required:true,active:true,expires_at:'2030-05-02T03:04:05Z',server_time:new Date(now).toISOString()},entitlement_error:'',runtime:{state:'connected'},bindings:[{binding_id:'pinned-original',mobile_public_key:'control-original',preview_public_key:'preview-original',device_name:'Verified phone',trusted:true,allowed:true,remote_status:'active',remote_revision:1,generation:0,safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90'}]};
     window.cloudStatus.web_access={allowed:false,revision:0,error:''};
     window.cloudOriginalAccount=JSON.parse(JSON.stringify(window.cloudStatus));
@@ -26,7 +27,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
       'signup-verify':{verified:true,registration_token:'t'.repeat(43),expires_in:600},register:{registered:true},
       devices:{devices:window.cloudStatus.bindings.map(item=>({...item}))}
     };
-    window.bridgeDesktop={cloud:async payload=>{
+    window.bridgeDesktop={open:async target=>{window.openedTargets.push(target);},cloud:async payload=>{
       window.cloudAllCalls.push({...payload});if(!['devices'].includes(payload.action)||window.recordDirectoryCalls)window.cloudCalls.push({...payload});
       if(window.cloudPendingAction===payload.action)await new Promise(resolve=>window.finishCloud=resolve);
       if(window.cloudErrors[payload.action])throw Error(window.cloudErrors[payload.action]);
@@ -63,7 +64,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
     window.confirm=message=>{window.cloudConfirmation=message;return false;};
     window.settingsSubmissions=0;document.getElementById('desktop-settings').addEventListener('submit',event=>{event.preventDefault();window.settingsSubmissions++;});
   },now);
-  for(const [name,file]of [['style.css','desktop/shell/style.css'],['layout.css','desktop/shell/layout.css']]){
+  for(const [name,file]of [['style.css','desktop/shell/style.css'],['layout.css','desktop/shell/layout.css'],['controls.css','desktop/shared/controls.css'],['network.css','desktop/features/connections/network.css']]){
     const url=baseURL+'/__cloud-i18n/'+name;
     await page.route(url,route=>route.fulfill({contentType:'text/css',body:readFileSync(path.join(root,file),'utf8')+'\n#desktop-settings{width:100%;min-width:0;padding:20px}'}));
     await page.evaluate(url=>{const link=document.createElement('link');link.rel='stylesheet';link.href=url;document.head.append(link);},url);
@@ -592,21 +593,38 @@ test('sponsor QR retries on reopening and closes on a custom account or logout',
   await expect(modal).toBeHidden();await expect(page.locator('[data-cloud-sponsor]')).toBeHidden();
 });
 
-test('enabled web cloud access displays the advertised origin without the redemption separator',async({page},testInfo)=>{
-  await page.evaluate(()=>window.cloudResponses.capabilities.web_client={enabled:true,origin:'https://web.example.test:18787'});
+test('enabled web cloud access displays the advertised origin and a local QR code',async({page},testInfo)=>{
+  const origin='https://web.example.test:18787';
+  const capability=await withWebAddressQR({web_client:{enabled:true,origin}});
+  await page.evaluate(capability=>Object.assign(window.cloudResponses.capabilities,capability),capability);
+  const qr=page.locator('[data-cloud-open-web-qr]'),dialog=page.locator('#cloud-web-qr-dialog');
+  await expect(qr).toBeHidden();
   await page.locator('[data-cloud-web-allow]').check();
   const address=page.locator('[data-cloud-web-address]');
-  await expect(address).toBeVisible();await expect(address).toHaveValue('https://web.example.test:18787');
+  await expect(address).toBeVisible();await expect(address).toHaveValue(origin);
   await expect(address).toHaveAttribute('readonly','');
-  await address.click();expect(await address.evaluate(n=>n.selectionEnd-n.selectionStart)).toBe('https://web.example.test:18787'.length);
+  await address.click();expect(await address.evaluate(n=>n.selectionEnd-n.selectionStart)).toBe(origin.length);
+  await expect(qr).toHaveAccessibleName('网页访问二维码');
+  await qr.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveAccessibleDescription(origin);
+  await expect(dialog.locator('img')).toHaveAttribute('src',capability.web_address_qr_image);
+  await dialog.locator('img').evaluate(image=>image.decode());
+  await page.emulateMedia({colorScheme:'dark'});
   await language(page,'en');await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
-  expect(await page.evaluate(()=>window.cloudAllCalls.filter(c=>c.action==='capabilities'))).toEqual([{action:'capabilities',origin:'https://relay.example.test'}]);
+  await expect(dialog).toHaveAccessibleName('Web cloud QR code');
+  await page.keyboard.press('Escape');await expect(dialog).toBeHidden();await expect(qr).toBeFocused();
   expect(await page.locator('.cloud-web-access').evaluate(n=>getComputedStyle(n).borderTopWidth)).toBe('0px');
   const gap=await page.evaluate(()=>document.querySelector('.cloud-web-access').getBoundingClientRect().top-document.querySelector('[data-cloud-redeem]').getBoundingClientRect().bottom);
   expect(gap).toBeGreaterThanOrEqual(24);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
   await page.screenshot({path:testInfo.outputPath('web-cloud-address.png')});
-  await page.locator('[data-cloud-web-allow]').uncheck();await expect(address).toBeHidden();await expect(address).toHaveValue('');
+  await qr.click();await expect(dialog).toBeVisible();
+  await page.evaluate(()=>{window.cloudStatus.web_access.allowed=false;window.CloudPanel.update(window.cloudStatus);});
+  await expect(dialog).toBeHidden();await expect(qr).toBeHidden();await expect(address).toHaveValue('');
+  await expect(dialog.locator('img')).not.toHaveAttribute('src',/.+/);
+  expect(await page.evaluate(()=>window.cloudAllCalls.map(c=>c.action))).toEqual(['web-access','capabilities']);
+  expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
 });
 
 test('new accounts use the official server and the login dialog fits wide and narrow screens',async({page},testInfo)=>{
@@ -630,6 +648,39 @@ test('new accounts use the official server and the login dialog fits wide and na
   const screenshot=testInfo.outputPath('cloud-login-dialog.png');
   await page.screenshot({path:screenshot});
   await testInfo.attach('cloud-login-dialog',{path:screenshot,contentType:'image/png'});
+});
+
+test('the custom server form keeps a readable GitHub link and its login draft across themes',async({page},testInfo)=>{
+  await page.evaluate(()=>{window.cloudStatus={configured:false,enabled:false};window.CloudPanel.update(window.cloudStatus);});
+  await openLogin(page);
+  const server=page.locator('[data-cloud-server]'),source=page.locator('[data-cloud-server-source]');
+  const origin=page.locator('[data-cloud-origin]'),login=page.locator('[data-cloud-login]');
+  const modal=page.locator('#cloud-login-dialog');
+  await expect(source).toBeHidden();await server.selectOption('custom');
+  await expect(source).toHaveText('服务端源码（GitHub）↗');
+  await origin.fill('https://relay.example.test:9443');await login.fill('example@example.test');
+  for(const [theme,surface] of [['light','rgb(255, 255, 255)'],['dark','rgb(34, 39, 49)']]){
+    await page.emulateMedia({colorScheme:theme});
+    await expect(modal).toHaveCSS('background-color',surface);
+    expect((await server.boundingBox()).height).toBeGreaterThanOrEqual(40);
+    const ratios=await modal.evaluate(node=>{
+      const luminance=color=>color.match(/\d+/g).slice(0,3).map(Number).map(n=>n/255)
+        .reduce((sum,n,index)=>sum+(.04045>=n?n/12.92:((n+.055)/1.055)**2.4)*[.2126,.7152,.0722][index],0);
+      const surface=luminance(getComputedStyle(node).backgroundColor);
+      return [...node.querySelectorAll('h2,#cloud-login-help,[data-cloud-server-source]')].map(item=>{
+        const ink=luminance(getComputedStyle(item).color);
+        return (Math.max(ink,surface)+.05)/(Math.min(ink,surface)+.05);
+      });
+    });
+    expect(Math.min(...ratios)).toBeGreaterThanOrEqual(4.5);
+    await modal.screenshot({path:testInfo.outputPath('self-host-'+theme+'.png')});
+  }
+  await source.click();
+  await expect(origin).toHaveValue('https://relay.example.test:9443');await expect(login).toHaveValue('example@example.test');
+  await language(page,'en');await expect(source).toHaveText('Server source on GitHub ↗');
+  await server.selectOption('official');await expect(source).toBeHidden();
+  expect(await page.evaluate(()=>({targets:window.openedTargets,calls:window.cloudAllCalls,submissions:window.settingsSubmissions})))
+    .toEqual({targets:['cloud-server-source'],calls:[],submissions:0});
 });
 
 test('closing or dismissing login clears only the password and never submits settings',async({page})=>{

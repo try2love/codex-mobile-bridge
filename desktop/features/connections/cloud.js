@@ -3,9 +3,9 @@
 (() => {
   const officialOrigin='https://bridge.apijr.xyz';
   const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('section'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
-  root.id='cloud-account';root.className='network-section';root.setAttribute('aria-labelledby','cloud-connections-title');
-  root.innerHTML=`<div class="section-head"><h2 id="cloud-connections-title"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><span data-i18n="Cloud Relay">Cloud Relay</span></h2><button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button></div>
-    <div class="network-group cloud-connection-body">
+  const webQRDialog=document.createElement('dialog');
+  root.id='cloud-account';root.className='network-group';root.setAttribute('aria-labelledby','cloud-connections-title');
+  root.innerHTML=`<div class="section-head"><h2 id="cloud-connections-title" data-i18n="Cloud Relay">Cloud Relay</h2><button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button></div>
     <p class="hint" data-cloud-signin-hint data-i18n="Sign in to use the cloud relay. Your direct connections are unchanged.">Sign in to use the cloud relay. Your direct connections are unchanged.</p>
     <p data-cloud-state role="status"></p>
     <section class="cloud-sponsor" data-cloud-sponsor hidden aria-labelledby="cloud-sponsor-title"><h3 id="cloud-sponsor-title" data-i18n="Sponsor support">Sponsor support</h3>
@@ -18,19 +18,23 @@
     <p class="hint" id="cloud-web-help" data-i18n="Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.">Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.</p>
     <label class="cloud-device-allow"><input type="checkbox" role="switch" data-cloud-web-allow aria-describedby="cloud-web-help"><span data-i18n="Allow web access to this computer">Allow web access to this computer</span></label>
     <p data-cloud-web-state class="hint" role="status"></p>
-    <div class="cloud-web-address" data-cloud-web-address-panel hidden><label data-cloud-web-address-field hidden><span data-i18n="Web cloud address">Web cloud address</span><input data-cloud-web-address type="url" readonly spellcheck="false"></label>
+    <div class="cloud-web-address" data-cloud-web-address-panel hidden><div data-cloud-web-address-field hidden>
+    <label for="cloud-web-address" data-i18n="Web cloud address">Web cloud address</label>
+    <div class="cloud-web-address-row"><input id="cloud-web-address" data-cloud-web-address type="url" readonly spellcheck="false">
+    <button type="button" class="network-address-action" data-cloud-open-web-qr aria-haspopup="dialog" aria-controls="cloud-web-qr-dialog" data-i18n-title="Web cloud QR code" data-i18n-aria-label="Web cloud QR code"><span class="network-icon network-qr-icon" aria-hidden="true"></span></button></div></div>
     <p class="hint" data-cloud-web-address-status role="status"></p><button type="button" data-cloud-web-address-refresh hidden data-i18n="Refresh address">Refresh address</button></div>
     <button type="button" data-cloud-web-disable hidden data-i18n="Retry saving web access as disabled">Retry saving web access as disabled</button></div>
     <h3 data-i18n="Cloud Devices">Cloud Devices</h3>
     <p data-cloud-directory-error class="hint" role="status"></p><div data-cloud-devices></div></div>
-    <p data-cloud-result role="status"></p></div>`;
+    <p data-cloud-result role="status"></p>`;
   dialog.id='cloud-login-dialog';dialog.className='cloud-login-dialog';
   dialog.setAttribute('aria-labelledby','cloud-login-title');dialog.setAttribute('aria-describedby','cloud-login-help');
   dialog.innerHTML=`<div class="cloud-login-head"><h2 id="cloud-login-title">Sign In to Cloud</h2><button type="button" data-cloud-close-login data-close="cloud-login-dialog" data-i18n="Close">Close</button></div>
     <p id="cloud-login-help" class="hint"></p>
     <form data-cloud-login-form>
       <label><span data-i18n="Cloud server">Cloud server</span><select data-cloud-server><option value="official" data-i18n="Official Cloud">Official Cloud</option><option value="custom" data-i18n="Custom Server">Custom Server</option></select></label>
-      <label data-cloud-custom-origin hidden><span data-i18n="Exact HTTPS server origin">Exact HTTPS server origin</span><input data-cloud-origin type="url" placeholder="https://relay.example.com:8443" autocomplete="off" maxlength="2048" required></label>
+      <div data-cloud-custom-origin hidden><label><span data-i18n="Exact HTTPS server origin">Exact HTTPS server origin</span><input data-cloud-origin type="url" placeholder="https://relay.example.com:8443" autocomplete="off" maxlength="2048" required></label>
+      <button type="button" class="cloud-auth-link cloud-server-source" data-cloud-server-source data-i18n="Server source on GitHub ↗">Server source on GitHub ↗</button></div>
       <label><span data-cloud-login-label></span><input data-cloud-login autocomplete="username" maxlength="320" required></label>
       <label data-cloud-email-code-field hidden><span data-i18n="Email verification code">Email verification code</span><div class="cloud-email-code-row"><input data-cloud-email-code type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required><button type="button" data-cloud-resend-code data-cloud-action="signup-code">Get code</button></div></label>
       <div data-cloud-password-field class="cloud-password-field"><div class="cloud-field-heading"><label for="cloud-login-password" data-cloud-password-label></label><button type="button" class="cloud-auth-link" data-cloud-view="forgot" data-cloud-forgot-link data-i18n="Forgot password?">Forgot password?</button></div><input id="cloud-login-password" data-cloud-password type="password" autocomplete="current-password" maxlength="1024" required></div>
@@ -52,7 +56,14 @@
     <p class="hint" id="cloud-sponsor-dialog-help" data-i18n="Scan with your phone to open the Xianyu purchase page.">Scan with your phone to open the Xianyu purchase page.</p>
     <p data-cloud-sponsor-qr-status role="status" aria-live="polite"></p><img data-cloud-sponsor-qr-image width="320" height="320" alt="Xianyu purchase QR code" hidden>`;
   document.body.append(sponsorDialog);
-  const $=key=>root.querySelector('[data-cloud-'+key+']')||dialog.querySelector('[data-cloud-'+key+']')||sponsorDialog.querySelector('[data-cloud-'+key+']');
+  webQRDialog.id='cloud-web-qr-dialog';webQRDialog.className='network-dialog cloud-web-qr-dialog';
+  webQRDialog.setAttribute('aria-labelledby','cloud-web-qr-title');webQRDialog.setAttribute('aria-describedby','cloud-web-qr-address');
+  webQRDialog.innerHTML=`<div class="section-head"><h2 id="cloud-web-qr-title" data-i18n="Web cloud QR code">Web cloud QR code</h2><button type="button" data-cloud-close-web-qr data-close="cloud-web-qr-dialog" data-i18n="Close">Close</button></div>
+    <p id="cloud-web-qr-address" class="connection-summary" data-cloud-web-qr-address></p>
+    <div class="qr-body"><img data-cloud-web-qr-image width="320" height="320" alt="" hidden></div>
+    <p class="hint" data-cloud-web-qr-error role="status" data-i18n="Could not generate the QR code." hidden>Could not generate the QR code.</p>`;
+  document.body.append(webQRDialog);
+  const $=key=>root.querySelector('[data-cloud-'+key+']')||dialog.querySelector('[data-cloud-'+key+']')||sponsorDialog.querySelector('[data-cloud-'+key+']')||webQRDialog.querySelector('[data-cloud-'+key+']');
   const all=selector=>[...root.querySelectorAll(selector),...dialog.querySelectorAll(selector)];
   const runtimeMessages={stopped:'Relay stopped',disabled:'Relay disabled',connecting:'Relay connecting',connected:'Relay connected',unavailable:'Relay unavailable',automatic:'Relay enabled automatically. Start the gateway to connect.'};
   const errors={
@@ -191,7 +202,7 @@
   }
   // Language changes only repaint cached state; they never replay cloud operations.
   function render(){
-    BridgeI18n.apply(root);BridgeI18n.apply(dialog);BridgeI18n.apply(sponsorDialog);
+    BridgeI18n.apply(root);BridgeI18n.apply(dialog);BridgeI18n.apply(sponsorDialog);BridgeI18n.apply(webQRDialog);
     const value=state;
     const runtimeState=state.runtime?.state||'stopped';
     const runtimeText=state.enabled&&runtimeState==='stopped'?runtimeMessages.automatic:state.enabled&&runtimeState==='disabled'?runtimeMessages.connecting:Object.hasOwn(runtimeMessages,runtimeState)?runtimeMessages[runtimeState]:runtimeState;
@@ -449,6 +460,7 @@
     $('web-address-panel').hidden=!expected;
     $('web-address-field').hidden=!expected||!current.origin;
     $('web-address').value=expected?current.origin:'';
+    if(webQRDialog.open&&(!expected||current.origin!==$('web-qr-address').textContent))webQRDialog.close();
     $('web-address-status').textContent=expected?t(webAddressMessages[current.status]):'';
     $('web-address-refresh').hidden=!expected||!['failed','unavailable'].includes(current.status);
     $('web-address-refresh').disabled=busy||current.status==='loading';
@@ -468,12 +480,13 @@
         if(typeof value!=='string'||value.length>2048||!/^[\x21-\x7e]+$/.test(value))throw Error('Invalid web origin');
         const url=new URL(value);
         if(url.protocol!=='https:'||url.origin!==value||url.href!==value+'/'||url.username||url.password)throw Error('Invalid web origin');
-        webAddress={scope:expected,origin:value,status:'ready'};
+        webAddress={scope:expected,origin:value,status:'ready',image:capabilities.web_address_qr_image};
       }else webAddress={scope:expected,origin:'',status:'unavailable'};
     }catch{if(revision===webAddressRequest&&expected===webAddressScope())webAddress={scope:expected,origin:'',status:'failed'};}
     finally{if(revision===webAddressRequest)renderWebAddress();}
   }
   $('server').onchange=changeServer;$('origin').addEventListener('input',changeServer);
+  $('server-source').onclick=()=>api.open('cloud-server-source').catch(error=>setResult(error.message,true));
   $('open-sponsor').onclick=async()=>{
     if(busy||$('sponsor').hidden||sponsorDialog.open)return;
     if(!sponsorQrBusy){sponsorQrError=false;sponsorQrImage='';}
@@ -489,6 +502,21 @@
   sponsorDialog.addEventListener('close',()=>{if(!$('sponsor').hidden&&!$('open-sponsor').disabled)$('open-sponsor').focus();});
   $('web-address-refresh').onclick=()=>refreshWebAddress(true);
   $('web-address').onclick=()=> $('web-address').select();
+  $('open-web-qr').onclick=()=>{
+    const scope=webAddressScope();
+    if(busy||!scope||scope!==webAddress.scope||!webAddress.origin||webQRDialog.open)return;
+    $('web-qr-address').textContent=webAddress.origin;
+    const image=$('web-qr-image');
+    image.hidden=!webAddress.image;$('web-qr-error').hidden=!image.hidden;
+    if(webAddress.image)image.src=webAddress.image;
+    webQRDialog.showModal();$('close-web-qr').focus();
+  };
+  $('close-web-qr').onclick=()=>webQRDialog.close();
+  webQRDialog.addEventListener('close',()=>{
+    if(webQRDialog.open)return;
+    $('web-qr-address').textContent='';$('web-qr-image').removeAttribute('src');$('web-qr-image').hidden=true;
+    if(!busy&&webAddressScope()&&$('web-address').value)$('open-web-qr').focus();
+  });
   $('web-allow').onchange=async()=>{
     const allowed=$('web-allow').checked;
     $('web-allow').checked=state.web_access?.allowed===true;
