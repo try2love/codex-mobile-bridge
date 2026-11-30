@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise production iOS event fetch/sync/lifecycle with real URLSession HTTP."""
-import argparse
+"""Exercise production iOS subscriptions and inbox reads over real URLSession HTTP."""
 import json
 from pathlib import Path
 import subprocess
@@ -11,10 +10,6 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / '.tmp/ios-events-tests'
 WORK.mkdir(parents=True, exist_ok=True)
-parser = argparse.ArgumentParser()
-parser.add_argument('--baseline', action='store_true')
-args = parser.parse_args()
-
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def parse_request(self):
@@ -33,16 +28,37 @@ class Handler(BaseHTTPRequestHandler):
         state = self.server.state
         query = parse_qs(urlsplit(self.path).query)
         if self.path.startswith('/control'):
-            for key in ('cursor', 'status', 'unread'):
-                if key in query: state[key] = int(query[key][0])
-            if 'stream' in query: state['stream'] = query['stream'][0]
-            if 'hold' in query: state['hold'] = True; state['release'].clear()
-            if 'release' in query: state['release'].set()
+            with state['changed']:
+                for key in ('cursor', 'status', 'unread'):
+                    if key in query: state[key] = int(query[key][0])
+                if 'stream' in query: state['stream'] = query['stream'][0]
+                if 'hold' in query: state['hold'] = True; state['release'].clear()
+                if 'release' in query: state['release'].set()
+                if {'cursor', 'stream', 'status', 'unread', 'change'} & query.keys():
+                    state['revision'] += 1
+                    state['changed'].notify_all()
             body = json.dumps({'requests': state['requests']}).encode()
             self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body); return
         row = {'target': self.path, 'requestBytes': self.request_bytes,
                'cookie': self.headers.get('Cookie'), 'origin': self.headers.get('Origin'), 'agent': self.headers.get('User-Agent')}
         state['requests'].append(row)
+        if self.path == '/api/updates':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            revision = -1
+            try:
+                while not state['stopped']:
+                    with state['changed']:
+                        state['changed'].wait_for(lambda: state['revision'] != revision or state['stopped'], timeout=.2)
+                        current = state['revision']
+                    self.wfile.write(b'data: changed\n\n' if current != revision else b': heartbeat\n\n')
+                    self.wfile.flush()
+                    revision = current
+            except OSError:
+                pass
+            return
         if state['hold']:
             state['hold'] = False
             state['release'].wait(5)
@@ -64,7 +80,8 @@ class Handler(BaseHTTPRequestHandler):
 servers = []
 for _ in range(2):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    server.state = {'cursor': 200, 'status': 200, 'stream': 'fixture-stream', 'requests': [], 'hold': False, 'release': threading.Event()}
+    server.state = {'cursor': 200, 'status': 200, 'stream': 'fixture-stream', 'requests': [], 'hold': False,
+                    'release': threading.Event(), 'changed': threading.Condition(), 'revision': 0, 'stopped': False}
     threading.Thread(target=server.serve_forever, daemon=True).start(); servers.append(server)
 
 source = (ROOT / 'mobile/ios/BridgePreview/App.swift').read_text()
@@ -134,7 +151,7 @@ final class BridgeController: NSObject {
     var foregroundBaselines = Set<String>()
     var loading: Bool { !polling.isEmpty }
     var polling = Set<String>()
-    var timer: Timer?
+    var inboxStreams: [String: Task<Void, Never>] = [:]
     var activityTimer: Timer?
     let downloads = Downloads()
     var offlineWiFi = false
@@ -152,7 +169,7 @@ methods = '''
     func stopComputerChecks() {}
     func registerNativePush() {}
     func syncLiveActivity() {}
-    func poll() { sync() }
+    func follow() { sync() }
     func foreground() { UIApplication.shared.applicationState = .active; active() }
     func background() { UIApplication.shared.applicationState = .background; inactive() }
     func full(_ done: @escaping (Result<[String: Any], Error>) -> Void) { fetch(done) }
@@ -171,11 +188,13 @@ runner = (ROOT / 'mobile/tests/MobileEventTests.swift').read_text()
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
                     str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
-    subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers],
-                    'baseline' if args.baseline else 'regression'], check=True, timeout=30)
+    subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=30)
     for server in servers:
         assert all(row['agent'] == 'BridgeMobile/0.1-iOS' and row['origin'] == f'http://127.0.0.1:{server.server_port}' for row in server.state['requests'])
-    (WORK / ('baseline.json' if args.baseline else 'requests.json')).write_text(json.dumps([s.state['requests'] for s in servers], indent=2))
+    (WORK / 'requests.json').write_text(json.dumps([s.state['requests'] for s in servers], indent=2))
 finally:
     for server in servers:
+        with server.state['changed']:
+            server.state['stopped'] = True
+            server.state['changed'].notify_all()
         server.state['release'].set(); server.shutdown(); server.server_close()

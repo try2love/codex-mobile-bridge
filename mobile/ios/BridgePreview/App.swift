@@ -2223,7 +2223,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             inboxStreams[address] = Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.watchInbox(address, ticket: ticket)
-                if self.pollGeneration == ticket { self.inboxStreams.removeValue(forKey: address) }
+                if !Task.isCancelled && self.pollGeneration == ticket { self.inboxStreams.removeValue(forKey: address) }
             }
         }
     }
