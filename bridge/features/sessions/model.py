@@ -411,7 +411,7 @@ def prepend_saved_process(live_turns, saved_turns):
 
 
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
-                    retain_transfer_attachments=False):
+                    retain_transfer_attachments=False, question_answers=()):
     turns = ordered_turns(state)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
@@ -545,11 +545,11 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             "collaborationMode": (state.get("latestCollaborationMode") or {}).get("mode"),
             **({'serviceTier': tier['serviceTier']} if 'serviceTier' in tier else {}),
             "goal": copy.deepcopy(state.get("threadGoal") or state.get("completedThreadGoal")),
-            "turns": result, "requests": pending_requests(state), "historyWindowMore": window_more,
+            "turns": result, "requests": pending_requests(state, question_answers=question_answers), "historyWindowMore": window_more,
             "historyComplete": history.get("isComplete", state.get("turnsPagination", {}).get("hasLoadedOldest", True))}
 
 
-def pending_requests(state):
+def pending_requests(state, *, question_answers=()):
     turns = ordered_turns(state)
     requests = []
     for request in state.get("requests", []):
@@ -562,7 +562,7 @@ def pending_requests(state):
             elif request.get("method") == "item/commandExecution/requestApproval" and not normalized["params"].get("command"):
                 normalized["params"]["command"] = related.get("command", "")
         requests.append(normalized)
-    return requests + async_requests(state)
+    return requests + async_requests(state, question_answers=question_answers)
 
 
 def computer_use_approval(params):
@@ -669,12 +669,13 @@ def retain_async_question_answers(state, previous=None, *, replace_complete=Fals
             turn.pop('_asyncQuestionAnswers', None)
 
 
-def async_requests(state):
+def async_requests(state, *, question_answers=()):
     result = []
     turns = ordered_turns(state)
     # An answer can start a new turn while other cards remain pending, and its
     # body can later leave the hosted window while the question stays visible.
     answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
+    answered.update(question_answers)
     for turn in turns:
         answered.update(async_question_answers(turn))
     for turn in turns:
