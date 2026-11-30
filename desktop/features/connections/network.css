@@ -64,7 +64,6 @@
 .network-pairing .qr-entry {margin:0;padding:0;border:0}
 .network-pairing .qr-entry > summary {display:none}
 .network-pairing .qr-body img {width:clamp(180px,36vh,280px)}
-.network-pairing > .actions {flex-wrap:nowrap}
 #network-pairing-address {margin:0 0 8px}
 #connections {display:flex;flex-direction:column}
 #connections :is(.quick-default,.quick-card) {order:-1}
@@ -104,6 +103,7 @@
 }
 .network-dialog :is(.hint,.setup-guide) {font-size:12px;line-height:1.6}
 .network-dialog .actions {justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.network-pairing > .actions {flex-wrap:nowrap}
 .network-dialog > .actions {margin-top:20px}
 .network-dialog .connection-body .actions {justify-content:flex-start}
 .network-dialog button {white-space:normal}
