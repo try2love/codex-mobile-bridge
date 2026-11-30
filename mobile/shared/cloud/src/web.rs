@@ -22,10 +22,75 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 struct View {
     profile: String,
-    relay: Arc<Relay>,
+    lease: RelayLease,
     shutdown: CancellationToken,
 }
+#[derive(Clone, Copy)]
+enum Scope { Workbench, Notifications }
+struct SharedRelay {
+    relay: Arc<Relay>, fingerprint: String, generation: uuid::Uuid,
+    revoked: CancellationToken, workbench: bool, notifications: bool,
+}
+struct RelayLease {
+    key: (String, String), generation: uuid::Uuid, scope: Scope,
+    relay: Arc<Relay>, revoked: CancellationToken,
+}
+static RELAYS: OnceLock<Mutex<BTreeMap<(String, String), SharedRelay>>> = OnceLock::new();
+fn relays() -> &'static Mutex<BTreeMap<(String, String), SharedRelay>> { RELAYS.get_or_init(|| Mutex::new(BTreeMap::new())) }
+pub(crate) async fn prepare_transport(profile: &str, binding: &str, fingerprint: &str, candidate: Arc<Relay>) -> Arc<Relay> {
+    let key = (profile.into(), binding.into());
+    let retired;
+    let relay = {
+        let mut pool = relays().lock().await;
+        if let Some(shared) = pool.get(&key) {
+            if shared.fingerprint == fingerprint { return shared.relay.clone(); }
+        }
+        retired = pool.remove(&key);
+        pool.insert(key.clone(), SharedRelay { relay: candidate.clone(), fingerprint: fingerprint.into(),
+            generation: uuid::Uuid::new_v4(), revoked: CancellationToken::new(), workbench: false, notifications: false });
+        candidate
+    };
+    if let Some(retired) = retired { retired.revoked.cancel(); retired.relay.revoke().await; }
+    relay
+}
+async fn acquire(profile: String, binding: String, fingerprint: String, candidate: Arc<Relay>, scope: Scope) -> RelayLease {
+    let relay = prepare_transport(&profile, &binding, &fingerprint, candidate).await;
+    let key = (profile, binding); let mut pool = relays().lock().await; let shared = pool.get_mut(&key).unwrap();
+    match scope { Scope::Workbench => shared.workbench = true, Scope::Notifications => shared.notifications = true }
+    RelayLease { key, generation: shared.generation, scope, relay, revoked: shared.revoked.clone() }
+}
+async fn release(lease: &RelayLease) {
+    let retired = {
+        let mut pool = relays().lock().await;
+        let Some(shared) = pool.get_mut(&lease.key).filter(|shared| shared.generation == lease.generation) else { return; };
+        match lease.scope { Scope::Workbench => shared.workbench = false, Scope::Notifications => shared.notifications = false }
+        if !shared.workbench && !shared.notifications { pool.remove(&lease.key) } else { None }
+    };
+    if let Some(retired) = retired { retired.revoked.cancel(); retired.relay.pause().await; }
+}
+pub(crate) async fn retire_unused_transport(profile: &str, binding: &str, fingerprint: &str) {
+    let key = (profile.into(), binding.into());
+    let retired = {
+        let mut pool = relays().lock().await;
+        if pool.get(&key).is_some_and(|shared| shared.fingerprint == fingerprint && !shared.workbench && !shared.notifications) { pool.remove(&key) } else { None }
+    };
+    if let Some(retired) = retired { retired.revoked.cancel(); retired.relay.pause().await; }
+}
+pub(crate) async fn retain_profile_transports(profile: &str, bindings: &BTreeSet<String>) {
+    let retired = {
+        let mut pool = relays().lock().await;
+        let keys = pool.keys().filter(|key| key.0 == profile && !bindings.contains(&key.1)).cloned().collect::<Vec<_>>();
+        keys.into_iter().filter_map(|key| pool.remove(&key)).collect::<Vec<_>>()
+    };
+    for retired in retired { retired.revoked.cancel(); retired.relay.revoke().await; }
+}
+async fn close_view(view: View) { view.shutdown.cancel(); release(&view.lease).await; }
 static VIEW: OnceLock<Mutex<Option<View>>> = OnceLock::new();
+#[cfg(test)]
+pub(crate) fn fixture_scope() -> &'static Mutex<()> {
+    static SCOPE: OnceLock<Mutex<()>> = OnceLock::new();
+    SCOPE.get_or_init(|| Mutex::new(()))
+}
 struct NotificationView { fingerprint: String, entry: Entry, view: View }
 static NOTIFICATIONS: OnceLock<Mutex<BTreeMap<(String, String), NotificationView>>> = OnceLock::new();
 fn notifications() -> &'static Mutex<BTreeMap<(String, String), NotificationView>> {
@@ -36,8 +101,7 @@ fn current() -> &'static Mutex<Option<View>> {
 }
 pub(crate) async fn close() {
     if let Some(view) = current().lock().await.take() {
-        view.shutdown.cancel();
-        view.relay.pause().await;
+        close_view(view).await;
     }
 }
 pub(crate) async fn close_profile(profile: &str) {
@@ -51,29 +115,30 @@ pub(crate) async fn close_profile(profile: &str) {
         }
     };
     if let Some(view) = view {
-        view.shutdown.cancel();
-        view.relay.pause().await;
+        close_view(view).await;
     }
+    retain_profile_transports(profile, &BTreeSet::new()).await;
 }
 #[derive(Clone)]
 pub(crate) struct Entry { pub url: String, pub authority: String }
-pub(crate) async fn open(profile: String, relay: Arc<Relay>, drafts: crate::local_state::Store) -> Result<Entry> {
+pub(crate) async fn open(profile: String, binding: String, fingerprint: String, relay: Arc<Relay>, drafts: crate::local_state::Store) -> Result<Entry> {
     close().await;
-    let (entry, view) = listen(profile, relay, Some(drafts)).await?;
+    let lease = acquire(profile.clone(), binding, fingerprint, relay, Scope::Workbench).await;
+    let (entry, view) = listen(profile, lease, Some(drafts)).await?;
     *current().lock().await = Some(view);
     Ok(entry)
 }
 pub(crate) async fn notification_source(profile: String, binding: String, fingerprint: String, relay: Arc<Relay>) -> Result<Entry> {
-    let key = (profile.clone(), binding);
+    let key = (profile.clone(), binding.clone());
     let mut sources = notifications().lock().await;
     if let Some(source) = sources.get(&key) {
-        if source.fingerprint == fingerprint { return Ok(source.entry.clone()); }
+        if source.fingerprint == fingerprint && !source.view.lease.revoked.is_cancelled() { return Ok(source.entry.clone()); }
     }
     if let Some(source) = sources.remove(&key) {
-        source.view.shutdown.cancel();
-        source.view.relay.pause().await;
+        close_view(source.view).await;
     }
-    let (entry, view) = listen(profile, relay, None).await?;
+    let lease = acquire(profile.clone(), binding, fingerprint.clone(), relay, Scope::Notifications).await;
+    let (entry, view) = listen(profile, lease, None).await?;
     sources.insert(key, NotificationView { fingerprint, entry: entry.clone(), view });
     Ok(entry)
 }
@@ -83,31 +148,32 @@ async fn retain_notifications(keep: impl Fn(&(String, String)) -> bool) {
         let keys = sources.keys().filter(|key| !keep(key)).cloned().collect::<Vec<_>>();
         keys.into_iter().filter_map(|key| sources.remove(&key)).collect::<Vec<_>>()
     };
-    for source in removed { source.view.shutdown.cancel(); source.view.relay.pause().await; }
+    for source in removed { close_view(source.view).await; }
 }
 pub(crate) async fn retain_notification_sources(keys: &BTreeSet<(String, String)>) {
     retain_notifications(|key| keys.contains(key)).await;
 }
-async fn listen(profile: String, relay: Arc<Relay>, drafts: Option<crate::local_state::Store>) -> Result<(Entry, View)> {
+async fn listen(profile: String, lease: RelayLease, drafts: Option<crate::local_state::Store>) -> Result<(Entry, View)> {
     // Workbench and notification listeners use separate grants for proven bindings.
     // A notification listener cannot serve pages, drafts or chat commands.
-    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let socket = match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await { Ok(socket) => socket, Err(error) => { release(&lease).await; return Err(error.into()); } };
     let addr = socket.local_addr()?.to_string();
     let capability = uuid::Uuid::new_v4().simple().to_string();
     let entry = format!("http://{addr}/#cmb-cloud={capability}");
     let authority = capability.clone();
-    let grant = Arc::new((addr, capability, relay.clone(), drafts));
+    let grant = Arc::new((addr, capability, lease.relay.clone(), drafts));
+    let revoked = lease.revoked.clone();
     let stop = CancellationToken::new();
     let view = View {
         profile,
-        relay,
+        lease,
         shutdown: stop.clone(),
     };
     tokio::spawn(async move {
         let slots = Arc::new(tokio::sync::Semaphore::new(32));
         loop {
             let Ok((stream, _)) =
-                (tokio::select! {_ = stop.cancelled()=>break, result=socket.accept()=>result})
+                (tokio::select! {_ = stop.cancelled()=>break, _ = revoked.cancelled()=>break, result=socket.accept()=>result})
             else {
                 break;
             };
@@ -116,13 +182,14 @@ async fn listen(profile: String, relay: Arc<Relay>, drafts: Option<crate::local_
             };
             let grant = grant.clone();
             let stop = stop.clone();
+            let revoked = revoked.clone();
             tokio::spawn(async move {
                 let _slot = slot;
                 let server = http1::Builder::new().serve_connection(
                     TokioIo::new(stream),
                     service_fn(move |req| serve(grant.clone(), req)),
                 );
-                tokio::select! {_ = stop.cancelled()=>{},_ = server=>{}}
+                tokio::select! {_ = stop.cancelled()=>{},_ = revoked.cancelled()=>{},_ = server=>{}}
             });
         }
     });
@@ -287,6 +354,7 @@ mod tests {
     }
     #[tokio::test]
     async fn loopback_requires_the_current_view_grant_and_keeps_profile_state_separate() {
+        let _scope = fixture_scope().lock().await;
         use base64::{Engine, engine::general_purpose::STANDARD};
         use serde_json::json;
         let root = crate::fixture_root().join(format!("loopback-{}", uuid::Uuid::new_v4()));
@@ -299,7 +367,7 @@ mod tests {
             "desktop_preview_public":"","device_name":"Phone","pairing_code":""}).to_string();
         let relay = Arc::new(Relay::new(&peer, &raw).unwrap());
         close().await; assert!(current().lock().await.is_none());
-        let first = open("loopback-fixture".into(), relay.clone(), crate::local_state::Store::open(root.to_str().unwrap(), "first", &peer).unwrap()).await.unwrap();
+        let first = open("loopback-fixture".into(), peer.binding_id.clone(), "identity".into(), relay.clone(), crate::local_state::Store::open(root.to_str().unwrap(), "first", &peer).unwrap()).await.unwrap();
         let base = first.url.split('#').next().unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         assert_eq!(client.get(format!("{base}api/auth")).send().await.unwrap().status(), 403);
@@ -317,7 +385,7 @@ mod tests {
         assert_eq!(client.get(format!("{notice_base}api/mobile/events")).send().await.unwrap().status(),403);
         let other_notice = notification_source("other-notification-profile".into(), "binding".into(), "identity".into(), relay.clone()).await.unwrap();
         let other_notice_base = other_notice.url.split('#').next().unwrap();
-        let second = open("other-loopback-fixture".into(), relay, crate::local_state::Store::open(root.to_str().unwrap(), "second", &peer).unwrap()).await.unwrap();
+        let second = open("other-loopback-fixture".into(), peer.binding_id.clone(), "identity".into(), relay, crate::local_state::Store::open(root.to_str().unwrap(), "second", &peer).unwrap()).await.unwrap();
         let second_base = second.url.split('#').next().unwrap();
         assert!(client.get(base).send().await.is_err());
         assert_eq!(client.get(format!("{second_base}cmb-cloud-state")).header("X-CMB-Cloud-View", &first.authority).send().await.unwrap().status(), 403);

@@ -170,11 +170,20 @@ async fn action(
                     errors.push(format!("{}: {error}", vault.label()));
                     continue;
                 }
-                // Only existing, cryptographically proven bindings participate.
-                // Discovery and pairing stay explicit; requests recheck remote access.
-                for binding in vault.bindings.keys() {
+                let directory = match relay::devices(&vault.credentials, &vault.origin, &vault.account).await {
+                    Ok(directory) => directory,
+                    Err(error) => { errors.push(format!("{}: {error}", vault.label())); continue; }
+                };
+                let mut current = std::collections::BTreeSet::new();
+                // Current access selects the binding; local proof still pins the peer.
+                // Offline computers stay registered for later subscription recovery.
+                for device in directory {
+                    if device.status != CloudDeviceStatus::Active || !device.access_allowed { continue; }
+                    let binding = &device.binding_id;
+                    let Some((peer, _)) = vault.bindings.get(binding) else { continue; };
+                    if peer.gateway_id != device.gateway.id || peer.desktop_public_key != device.gateway.control_public_key || peer.origin != device.gateway.origin { continue; }
                     let Some((client, _)) = verified_client(&vault, binding)? else { continue; };
-                    let peer = &vault.bindings[binding].0;
+                    current.insert(binding.clone());
                     let archive = local_state::archive_origin(&id, peer);
                     let fingerprint = format!("{:x}", Sha256::digest(client.export()?.as_bytes()));
                     let entry = web::notification_source(id.clone(), binding.clone(), fingerprint, client).await?;
@@ -182,6 +191,7 @@ async fn action(
                     sources.push(json!({"profile":id,"binding":binding,"archiveOrigin":archive,
                         "entry":entry.url,"authority":entry.authority,"name":device_name(&vault,binding)}));
                 }
+                web::retain_profile_transports(&id, &current).await;
             }
         }
         web::retain_notification_sources(&keys).await;
@@ -359,7 +369,6 @@ async fn action(
             let name = device_name(&vault, binding);
             // The pinned identity selects the peer; the relay still verifies
             // the account, installation token, peer key and desktop permission.
-            client.ensure_session().await?;
             return open_workbench(&input, &id, &vault, binding, client, &safety, name).await;
         }
     }
@@ -369,19 +378,26 @@ async fn action(
     if op == "verify" || state.status != "active" {
         return Ok(json!({"status":state.status,"safety":state.safety_code}));
     }
-    client.ensure_session().await?;
     let name = device_name(&vault, binding);
     open_workbench(&input, &id, &vault, binding, client, &state.safety_code, name).await
 }
 
 async fn open_workbench(input: &Value, id: &str, vault: &Vault, binding: &str,
     client: Arc<relay::Relay>, safety: &str, name: Option<&String>) -> Result<Value> {
-    let peer = &vault.bindings[binding].0;
-    let archive_origin = local_state::archive_origin(id, peer);
-    let entry = web::open(id.into(), client,
-        local_state::Store::open(field(input, "stateRoot")?, id, peer)?).await?;
-    Ok(json!({"status":"active","entry":entry.url,"authority":entry.authority,
-        "archiveOrigin":archive_origin,"safety":safety,"name":name}))
+    use sha2::{Digest, Sha256};
+    let fingerprint = format!("{:x}", Sha256::digest(client.export()?.as_bytes()));
+    let client = web::prepare_transport(id, binding, &fingerprint, client).await;
+    let result = async {
+        client.ensure_session().await?;
+        let peer = &vault.bindings[binding].0;
+        let archive_origin = local_state::archive_origin(id, peer);
+        let entry = web::open(id.into(), binding.into(), fingerprint.clone(), client,
+            local_state::Store::open(field(input, "stateRoot")?, id, peer)?).await?;
+        Ok(json!({"status":"active","entry":entry.url,"authority":entry.authority,
+            "archiveOrigin":archive_origin,"safety":safety,"name":name}))
+    }.await;
+    if result.is_err() { web::retire_unused_transport(id, binding, &fingerprint).await; }
+    result
 }
 
 fn verified_client(vault: &Vault, binding: &str) -> Result<Option<(Arc<relay::Relay>, String)>> {
@@ -805,3 +821,6 @@ mod logout_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod relay_coexistence_tests;
