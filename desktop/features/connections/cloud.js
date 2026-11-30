@@ -2,9 +2,10 @@
 
 (() => {
   const officialOrigin='https://bridge.apijr.xyz';
-  const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('article'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
-  root.id='cloud-account';
-  root.innerHTML=`<div class="section-head"><h2 data-i18n="Cloud Relay">Cloud Relay</h2><button type="button" class="primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button></div>
+  const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('section'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
+  root.id='cloud-account';root.className='network-section';root.setAttribute('aria-labelledby','cloud-connections-title');
+  root.innerHTML=`<div class="section-head"><h2 id="cloud-connections-title"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><span data-i18n="Cloud Relay">Cloud Relay</span></h2><button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button></div>
+    <div class="network-group cloud-connection-body">
     <p class="hint" data-cloud-signin-hint data-i18n="Sign in to use the cloud relay. Your direct connections are unchanged.">Sign in to use the cloud relay. Your direct connections are unchanged.</p>
     <p data-cloud-state role="status"></p>
     <section class="cloud-sponsor" data-cloud-sponsor hidden aria-labelledby="cloud-sponsor-title"><h3 id="cloud-sponsor-title" data-i18n="Sponsor support">Sponsor support</h3>
@@ -22,7 +23,7 @@
     <button type="button" data-cloud-web-disable hidden data-i18n="Retry saving web access as disabled">Retry saving web access as disabled</button></div>
     <h3 data-i18n="Cloud Devices">Cloud Devices</h3>
     <p data-cloud-directory-error class="hint" role="status"></p><div data-cloud-devices></div></div>
-    <p data-cloud-result role="status"></p>`;
+    <p data-cloud-result role="status"></p></div>`;
   dialog.id='cloud-login-dialog';dialog.className='cloud-login-dialog';
   dialog.setAttribute('aria-labelledby','cloud-login-title');dialog.setAttribute('aria-describedby','cloud-login-help');
   dialog.innerHTML=`<div class="cloud-login-head"><h2 id="cloud-login-title">Sign In to Cloud</h2><button type="button" data-cloud-close-login data-close="cloud-login-dialog" data-i18n="Close">Close</button></div>

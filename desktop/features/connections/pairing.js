@@ -12,7 +12,7 @@ function appendPairing(card,url,running,{transfer=false,dialog=false}={}){
     const node=document.createElement('details');node.className='qr-entry';
     const summary=pairingLabel('summary',''),body=document.createElement('div'),image=document.createElement('img');
     image.width=image.height=320;image.hidden=true;
-    const status=pairingLabel('p','','qr-status'),error=pairingLabel('p','','error'),hint=pairingLabel('p','','hint'),privacy=pairingLabel('p','','hint'),refresh=pairingLabel('button','','primary');
+    const status=pairingLabel('p','','qr-status'),error=pairingLabel('p','','error'),hint=pairingLabel('p','','hint'),privacy=pairingLabel('p','','hint'),refresh=pairingLabel('button','',dialog?'gateway-button primary':'primary');
     status.setAttribute('role','status');error.setAttribute('role','alert');refresh.type='button';
     body.className='qr-body';body.append(image,status,error,hint,privacy,refresh);node.append(summary,body);
     entry={url,transfer,node,summary,image,status,error,hint,privacy,refresh,grant:null,generation:0,busy:false,running};qrEntries.set(key,entry);
@@ -31,6 +31,7 @@ function openNetworkPairing(url){
   closeNetworkPairing();
   $('network-pairing-address').textContent=url.replace(/\/$/,'');
   networkPairing=appendPairing($('network-pairing-content'),url,true,{dialog:true});
+  dialog.querySelector('.actions').prepend(networkPairing.refresh);
   dialog.onclose=()=>{if(!dialog.open)closeNetworkPairing();};
   dialog.showModal();
   networkPairing.node.open=true;
@@ -42,6 +43,7 @@ function closeNetworkPairing(){
   networkPairing=null;
   entry.node.open=false;
   clearPairing(entry);
+  entry.refresh.remove();
   const dialog=$('network-pairing');
   if(dialog.open)dialog.close();
   $('network-pairing-content').replaceChildren();
