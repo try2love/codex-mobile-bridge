@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT / '.tmp/mobile-inbox-tests'
+WORK = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT / '.tmp/mobile-inbox-tests'))
 WORK.mkdir(parents=True, exist_ok=True)
 stubs = {
 'android/util/Log.java': 'package android.util;public class Log {public static final java.util.List<String> messages=new java.util.concurrent.CopyOnWriteArrayList<>();public static int w(String tag,String message){messages.add(message);return 0;}public static int i(String tag,String message){messages.add(message);return 0;}}',
@@ -37,7 +37,7 @@ for name, source in stubs.items():
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
 # org.json on the JVM exercises real serialized checkpoints and HTTP payloads.
-jar = ROOT / '.tmp/mobile-tools/json-20240303.jar'
+jar = Path(os.environ.get('BRIDGE_MOBILE_JSON_JAR', ROOT / '.tmp/mobile-tools/json-20240303.jar'))
 jar.parent.mkdir(parents=True, exist_ok=True)
 if not jar.exists():
     urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)

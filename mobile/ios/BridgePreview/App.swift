@@ -1506,8 +1506,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                           current?.value == cookie.value, previous?.value == cookie.value else { return }
                     if auth["authenticated"] as? Bool == true, auth["trustedDevice"] as? Bool == true,
                        (auth["cookieName"] as? String ?? "codex_mobile_session") == cookie.name {
+                        let previousBinding = DeviceBinding.load(address)
+                        let bindingChanged = previousBinding?.name != cookie.name || previousBinding?.token != cookie.value
                         DeviceBinding.save(address, .init(name: cookie.name, token: cookie.value))
-                        if self.inboxStreams[address] == nil { self.sync() }
+                        self.resumeInbox(address, bindingChanged: bindingChanged)
                     } else if auth["authenticated"] as? Bool == false {
                         self.markOfflineStatus(address, self.rejectedOfflineStatus(auth))
                         DeviceBinding.clear(address)
@@ -2121,14 +2123,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             let migrates = sent.name == "codex_mobile_session" && renewed.map { $0.value == sent.value && $0.name == selectedName } == true
                             return (sent.name == selectedName || migrates) && current.contains(where: { $0.name == sent.name && $0.value == sent.value && $0.domain == sent.domain && $0.path == sent.path })
                         })
-                        if !bindingCurrent { done(.failure(NSError(domain: "Bridge", code: 401))); return }
+                        if !bindingCurrent { done(.failure(URLError(.cancelled))); return }
                         guard bindingCurrent, let renewed else { done(result); return }
                         store.setCookie(renewed) {
                             guard valid() else { return }
                             guard poll != nil else { done(result); return }
                             store.getAllCookies { latest in
                                 guard valid() else { return }
-                                guard self.saved.contains(address), latest.contains(where: { $0.name == renewed.name && $0.value == renewed.value && $0.domain == renewed.domain && $0.path == renewed.path }) else { done(.failure(NSError(domain: "Bridge", code: 401))); return }
+                                guard self.saved.contains(address), latest.contains(where: { $0.name == renewed.name && $0.value == renewed.value && $0.domain == renewed.domain && $0.path == renewed.path }) else { done(.failure(URLError(.cancelled))); return }
                                 done(result)
                             }
                         }
@@ -2206,7 +2208,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     @objc private func inactive() { offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
-        inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll()
+        inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()
     }
     private func pollCurrent(_ ticket: Int) -> Bool {
         ticket == pollGeneration && UIApplication.shared.applicationState == .active
@@ -2230,23 +2232,39 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func watchInbox(_ address: String, ticket: Int) async {
         guard let target = URL(string: address + "/api/updates") else { return }
         var backoff = 1
-        while !Task.isCancelled && pollCurrent(ticket) && saved.contains(address) && channelEnabled(address) {
+        var legacy = false
+        while !Task.isCancelled && pollCurrent(ticket) && saved.contains(address) && channelEnabled(address) && !inboxRejected.contains(address) {
             let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
                 WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
             }
             let matching = cookies.filter { cookieMatches($0, address: address) }
             if matching.isEmpty || Task.isCancelled || !pollCurrent(ticket) { return }
+            if legacy {
+                refreshInbox(address, ticket: ticket)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                continue
+            }
             do {
                 var request = URLRequest(url: target, timeoutInterval: 45)
                 request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie")
                 request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin")
                 request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
                 let (bytes, value) = try await inboxSession.bytes(for: request)
+                guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
                 guard let response = value as? HTTPURLResponse, response.url == target else { return }
-                if [401, 403, 404, 405, 501].contains(response.statusCode) {
-                    if [401, 403].contains(response.statusCode) { refreshInbox(address, ticket: ticket) }
+                if [401, 403].contains(response.statusCode) {
+                    let current: [HTTPCookie] = await withCheckedContinuation { continuation in
+                        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+                    }
+                    guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address),
+                          matching.contains(where: { sent in current.contains(where: { $0.name == sent.name && $0.value == sent.value && $0.domain == sent.domain && $0.path == sent.path }) }) else { return }
+                    inboxRejected.insert(address)
+                    computerSnapshots.removeValue(forKey: address)
+                    computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                    updateComputerNotifications(nil, address: address)
                     return
                 }
+                if [404, 405, 501].contains(response.statusCode) { legacy = true; continue }
                 guard response.statusCode == 200, response.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
                 var line = [UInt8]()
                 for try await byte in bytes {
@@ -2266,8 +2284,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private var inboxDirty: Set<String> = []
+    private var inboxRejected: Set<String> = []
+    private func resumeInbox(_ address: String, bindingChanged: Bool) {
+        let rejected = inboxRejected.remove(address) != nil
+        if bindingChanged || rejected {
+            foregroundBaselines.remove(address)
+            inboxStreams.removeValue(forKey: address)?.cancel()
+            pollTasks[address]?.cancel()
+        }
+        if inboxStreams[address] == nil { sync() }
+    }
     private func refreshInbox(_ address: String, ticket: Int) {
-            guard pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
+            guard pollCurrent(ticket), saved.contains(address), channelEnabled(address), !inboxRejected.contains(address) else { return }
             if polling.contains(address) { inboxDirty.insert(address); return }
             polling.insert(address)
             let after = self.defaults.integer(forKey: "cursor:" + address)
@@ -2275,8 +2303,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 guard self.pollCurrent(ticket) else { return }
                 self.polling.remove(address)
                 defer { if self.inboxDirty.remove(address) != nil { self.refreshInbox(address, ticket: ticket) } }
+                if case .failure(let error) = result, (error as NSError).domain == NSURLErrorDomain,
+                   (error as NSError).code == URLError.cancelled.rawValue { return }
                 if case .success(let data) = result, self.saved.contains(address) { self.updateComputerNotifications(data, address: address) }
-                else { if case .failure(let error) = result, [401, 403].contains((error as NSError).code) { self.computerSnapshots.removeValue(forKey: address); self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() } }; self.updateComputerNotifications(nil, address: address) }
+                else { if case .failure(let error) = result, [401, 403].contains((error as NSError).code) { self.inboxRejected.insert(address); self.computerSnapshots.removeValue(forKey: address); self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() } }; self.updateComputerNotifications(nil, address: address) }
                 if self.saved.contains(address), case .success(let data) = result, data["enabled"] as? Bool == true, let stream = data["streamId"] as? String {
                     let key = "cursor:" + address, previous = self.defaults.integer(forKey: key)
                     let ready = self.foregroundBaselines.contains(address) && self.defaults.string(forKey: "stream:" + address) == stream

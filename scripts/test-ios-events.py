@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise production iOS subscriptions and inbox reads over real URLSession HTTP."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -8,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT / '.tmp/ios-events-tests'
+WORK = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT / '.tmp/ios-events-tests'))
 WORK.mkdir(parents=True, exist_ok=True)
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
@@ -29,7 +30,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(urlsplit(self.path).query)
         if self.path.startswith('/control'):
             with state['changed']:
-                for key in ('cursor', 'status', 'unread'):
+                for key in ('cursor', 'status', 'unread', 'streamStatus'):
                     if key in query: state[key] = int(query[key][0])
                 if 'stream' in query: state['stream'] = query['stream'][0]
                 if 'hold' in query: state['hold'] = True; state['release'].clear()
@@ -42,7 +43,13 @@ class Handler(BaseHTTPRequestHandler):
         row = {'target': self.path, 'requestBytes': self.request_bytes,
                'cookie': self.headers.get('Cookie'), 'origin': self.headers.get('Origin'), 'agent': self.headers.get('User-Agent')}
         state['requests'].append(row)
+        if self.path == '/api/auth':
+            body = json.dumps({'authenticated': True, 'trustedDevice': True, 'cookieName': 'codex_mobile_session'}).encode()
+            self.send_response(200); self.send_header('Content-Length', str(len(body)))
+            self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(body); return
         if self.path == '/api/updates':
+            if state['streamStatus'] != 200:
+                self.send_response(state['streamStatus']); self.send_header('Content-Length', '0'); self.end_headers(); return
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Connection', 'close')
@@ -80,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
 servers = []
 for _ in range(2):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    server.state = {'cursor': 200, 'status': 200, 'stream': 'fixture-stream', 'requests': [], 'hold': False,
+    server.state = {'cursor': 200, 'status': 200, 'streamStatus': 200, 'stream': 'fixture-stream', 'requests': [], 'hold': False,
                     'release': threading.Event(), 'changed': threading.Condition(), 'revision': 0, 'stopped': False}
     threading.Thread(target=server.serve_forever, daemon=True).start(); servers.append(server)
 
@@ -88,7 +95,7 @@ source = (ROOT / 'mobile/ios/BridgePreview/App.swift').read_text()
 def section(start, end):
     return source[source.index(start):source.index(end, source.index(start))]
 fetch = section('    private static func offlineHTTPRejection(', '    private func sheet(')
-sync = section('    @objc private func active()', '    private func sourceSwitch(').replace('self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() }', 'self.computerNotifications[address]?.isHidden = true')
+sync = section('    @objc private func active()', '    private func sourceSwitch(').replace('computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() }', 'computerNotifications[address]?.isHidden = true')
 redirect = section('final class NoRedirect:', '// Foreground-only')
 # OS/platform substitutes only. The production fetch, sync, foreground/background
 # lifecycle and shared URLSession setup remain intact.
@@ -122,7 +129,16 @@ final class UNMutableNotificationContent { var title = "", body = ""; struct Sou
 struct UNNotificationRequest { let identifier: String; let content: UNMutableNotificationContent; let trigger: String? }
 final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var delivered: [String] = []; var titles: [String] = []; func add(_ request: UNNotificationRequest) { titles.append(request.content.title); delivered.append(request.identifier) } }
 struct Downloads { func pause() {} }
-struct ConnectionDiscovery { func cancel() {} }
+struct ConnectionDiscovery { func cancel() {}; static func descriptor(_ auth: [String: Any], secret: String) -> [String: Any] { auth } }
+final class FixtureWeb: NSObject { func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }
+final class UURemote { var scope = ""; static func device(_ name: String) -> String { name } }
+enum DeviceBinding {
+    struct Credential { let name: String; let token: String }
+    static var values: [String: Credential] = [:]
+    static func load(_ address: String) -> Credential? { values[address] }
+    @discardableResult static func save(_ address: String, _ credential: Credential) -> Bool { values[address] = credential; return true }
+    static func clear(_ address: String) { values.removeValue(forKey: address) }
+}
 final class LiveActivityController { static let shared = LiveActivityController(); func pause() async {} }
 '''
 platform += "\nfinal class UILabel { var text: String?; var isHidden = false; var alpha = 1.0 }\n"
@@ -133,7 +149,7 @@ var routeAttempted = false
 
 final class BridgeController: NSObject {
     var pendingEntry: (address: String, url: URL, interrupted: Bool)?
-    var web: NSObject?
+    var web: FixtureWeb?
     func openComputer(_ address: String, _ url: URL) { pendingEntry = nil }
     func rollbackPeer() {}
 
@@ -147,6 +163,10 @@ final class BridgeController: NSObject {
     var computerNotifications: [String: UILabel] = [:]
     var computerSnapshots: [String: [String: Any]] = [:]
     var generation = 0
+    var bindingRevision = 0
+    var arrivingVia: String?
+    let uu = UURemote()
+    var uuAvailability = ""
     let defaults = MemoryDefaults()
     var foregroundBaselines = Set<String>()
     var loading: Bool { !polling.isEmpty }
@@ -164,6 +184,7 @@ fields += section('    private func channelRecord(', '    private var lastChanne
 fields += section('    private func preferenceKey(', '    private func addresses(')
 fields += section('    private let redirect = NoRedirect()', '    override func viewDidLoad()')
 fields += section('    private func cookieName(', '    private let page = UIStackView()').replace('private func', 'func')
+fields += section('    private func binding(', '    private func loadWithRecovery(')
 methods = '''
     func checkComputers() {}
     func stopComputerChecks() {}
@@ -173,6 +194,12 @@ methods = '''
     func foreground() { UIApplication.shared.applicationState = .active; active() }
     func background() { UIApplication.shared.applicationState = .background; inactive() }
     func full(_ done: @escaping (Result<[String: Any], Error>) -> Void) { fetch(done) }
+    func remember() { rememberConnection() }
+    func rejected(_ address: String) -> Bool { inboxRejected.contains(address) }
+    func markOfflineStatus(_ address: String, _ status: String) {}
+    func rejectedOfflineStatus(_ auth: [String: Any]) -> String { "unknownRejected" }
+    func routeNotice(_ message: String) {}
+    func enrollChannels(_ auth: [String: Any], address: String, cookie: HTTPCookie, ticket: Int) { precondition(auth["mobileRoutes"] == nil, "Legacy fixture does not enroll mobile routes") }
 }
 '''
 runner = (ROOT / 'mobile/tests/MobileEventTests.swift').read_text()
@@ -188,7 +215,7 @@ runner = (ROOT / 'mobile/tests/MobileEventTests.swift').read_text()
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
                     str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
-    subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=30)
+    subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=60)
     for server in servers:
         assert all(row['agent'] == 'BridgeMobile/0.1-iOS' and row['origin'] == f'http://127.0.0.1:{server.server_port}' for row in server.state['requests'])
     (WORK / 'requests.json').write_text(json.dumps([s.state['requests'] for s in servers], indent=2))

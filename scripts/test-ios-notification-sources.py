@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Exercise iOS notification source choices with queued inbox callbacks."""
 from pathlib import Path
+import os
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT / '.tmp/ios-notification-source-tests'
+WORK = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT / '.tmp/ios-notification-source-tests'))
 WORK.mkdir(parents=True, exist_ok=True)
 source = (ROOT / 'mobile/ios/BridgePreview/App.swift').read_text()
 methods = source[source.index('    private func cancelSync()'):source.index('    private func sync()')]

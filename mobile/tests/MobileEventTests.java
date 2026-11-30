@@ -31,7 +31,7 @@ public final class MobileEventTests {
   final ExecutorService workers=Executors.newCachedThreadPool();
   final List<String> targets=new CopyOnWriteArrayList<>();
   final List<Integer> responseBytes=new CopyOnWriteArrayList<>();
-  volatile String stream="fixture-stream";volatile int cursor=200,status=200,unread=-1;volatile boolean enabled=true;
+  volatile String stream="fixture-stream";volatile int cursor=200,status=200,subscriptionStatus=200,unread=-1;volatile boolean enabled=true,pollCapable=false;
   volatile long revision;
   synchronized void changed(){revision++;notifyAll();}
   void advance(int value){cursor=value;changed();}
@@ -44,6 +44,7 @@ public final class MobileEventTests {
    String headers=raw.toString("UTF-8"),target=headers.split(" ")[1];targets.add(target);
    check(headers.toLowerCase(Locale.ROOT).contains("origin: "+origin()),"Origin header retained");check(headers.contains(EventClient.USER_AGENT),"Native user agent retained");
    if(target.equals("/api/updates")){
+    if(subscriptionStatus!=200){client.getOutputStream().write(("HTTP/1.1 "+subscriptionStatus+" Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));return;}
     OutputStream out=client.getOutputStream();out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
     long sent=-1;
     while(!socket.isClosed()){
@@ -55,11 +56,15 @@ public final class MobileEventTests {
    }
    if(slow.compareAndSet(true,false)){received.countDown();release.await(5,TimeUnit.SECONDS);}
    long after=target.contains("?after=")?Long.parseLong(target.split("\\?after=")[1].split("&")[0]):0;
+   if(target.contains("&wait=60&")&&target.endsWith("revision="+String.format("%032x",revision))){
+    synchronized(this){wait(1000);}
+   }
    // Keep events and metadata on one cursor while the test thread advances it.
    int responseCursor=cursor;
    JSONArray events=new JSONArray();for(int i=Math.max(1,responseCursor-199);i<=responseCursor;i++)if(i>after)events.put(new JSONObject().put("id","event-"+i).put("sequence",i).put("threadId","thread").put("host","local").put("kind",i==201?"attention":i%2==0?"request":"completion").put("title",i==201?"Codex 需要你处理":"任务提醒").put("body","消息内容".repeat(30)));
    JSONArray summary=new JSONArray().put(new JSONObject().put("provider","claude").put("kind",responseCursor%2==0?"request":"completion").put("sequence",responseCursor));
    JSONObject value=new JSONObject().put("clients",new JSONArray().put(new JSONObject().put("id","claude").put("enabled",true).put("unread",enabled?(unread<0?responseCursor:unread):0))).put("summary",summary).put("streamId",stream).put("cursor",responseCursor).put("events",events).put("enabled",enabled);
+   if(pollCapable)value.put("longPoll",60).put("revision",String.format("%032x",revision));
    byte[] body=value.toString().getBytes(StandardCharsets.UTF_8);
    String head="HTTP/1.1 "+status+" OK\r\nContent-Type: application/json\r\nContent-Length: "+body.length+"\r\nConnection: close\r\n\r\n";
    client.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));client.getOutputStream().write(body);responseBytes.add(body.length);
@@ -121,7 +126,7 @@ public final class MobileEventTests {
    first.status=401;first.cursor=203;requests=first.responseBytes.size();count(receiver,first,requests);check(cursor(app,address)==202,"Expired login preserves checkpoint");
    status(receiver,NotificationReceiver.Status.SIGN_IN_REQUIRED);
    first.status=403;requests=first.responseBytes.size();count(receiver,first,requests);
-   status(receiver,NotificationReceiver.Status.RETRYING);
+   status(receiver,NotificationReceiver.Status.SIGN_IN_REQUIRED);
    check(logs.stream().anyMatch(line->line.contains("http=403")),"Access failure details remain in logs");
    first.status=503;requests=first.responseBytes.size();count(receiver,first,requests);
    status(receiver,NotificationReceiver.Status.RETRYING);check(cursor(app,address)==202,"Failed reads retain the inbox cursor");
@@ -177,9 +182,44 @@ public final class MobileEventTests {
    check(NotificationCheckpoint.restore(encoded,"other").cursor==0,"Persisted checkpoint isolates accounts");
    check(NotificationCheckpoint.restore("malformed","binding").cursor==0,"Corrupt checkpoint safely baselines");
    subscriptions();
+   legacySubscriptions();
    sourceSelection();
    System.out.println("PASS inbox baseline, incremental reads, deduplication, clear/mute, reconnect, process recreation, stream reset, login/removal races, parallel subscriptions, idle silence and cancellation");
   }finally{for(NotificationReceiver receiver:receivers)receiver.close();}
+ }
+ static void legacySubscriptions()throws Exception {
+  for(int code:new int[]{404,405,501})try(Gateway gateway=new Gateway()){
+   gateway.subscriptionStatus=code;gateway.pollCapable=true;
+   App app=new App();String address=gateway.origin();app.prefs.values.put("origins",Set.of(address));app.prefs.putBoolean("alerts",true);
+   int before=delivered.size();NotificationReceiver reader=receiver(app);reader.configure(true,true);
+   poll(reader,app,address,200);check(delivered.size()==before,"Legacy baseline suppresses history after HTTP "+code);
+   until(()->{reader.refresh();return gateway.targets.stream().anyMatch(path->path.contains("&wait=60&streamId=fixture-stream&revision="));},"Legacy transport reuses the negotiated long poll");
+   gateway.advance(201);poll(reader,app,address,201);check(delivered.size()==before+1,"Legacy transport delivers new events once");
+   gateway.unread=0;gateway.changed();
+   until(()->{reader.refresh();return ComputerNotifications.clients(app,address).optJSONObject(0).optLong("unread",-1)==0;},"Legacy same-cursor read updates unread count");
+   check(gateway.targets.stream().filter(path->path.equals("/api/updates")).count()==1,"Capability absence is cached only for the current receiver");
+   reader.configure(false,true);Thread.sleep(80);int stopped=gateway.targets.size();gateway.advance(202);reader.refresh();Thread.sleep(80);
+   check(gateway.targets.size()==stopped&&cursor(app,address)==201,"Legacy pause retires in-flight reads");reader.close();
+  }
+  for(int code:new int[]{401,403})try(Gateway gateway=new Gateway()){
+   gateway.subscriptionStatus=code;App app=new App();app.prefs.values.put("origins",Set.of(gateway.origin()));
+   NotificationReceiver reader=receiver(app);reader.configure(true,true);status(reader,NotificationReceiver.Status.SIGN_IN_REQUIRED);
+   check(gateway.targets.size()==1,"Authentication rejection never falls back to inbox reads");reader.close();
+  }
+  try(Gateway gateway=new Gateway()){
+   gateway.subscriptionStatus=500;App app=new App();app.prefs.values.put("origins",Set.of(gateway.origin()));
+   NotificationReceiver reader=receiver(app);reader.configure(true,true);until(()->!gateway.targets.isEmpty(),"Transient subscription failure observed");
+   check(gateway.targets.stream().noneMatch(path->path.startsWith("/api/mobile/events")),"Transient errors do not select legacy mode");
+   gateway.subscriptionStatus=200;poll(reader,app,gateway.origin(),200);
+   check(gateway.targets.stream().filter(path->path.equals("/api/updates")).count()>=2,"Subscription is retried after transient failure");reader.close();
+  }
+  try(Gateway gateway=new Gateway()){
+   gateway.status=404;App app=new App();app.prefs.values.put("origins",Set.of(gateway.origin()));
+   NotificationReceiver reader=receiver(app);reader.configure(true,true);
+   until(()->!gateway.responseBytes.isEmpty(),"Inbox failure observed behind a healthy subscription");
+   gateway.status=200;poll(reader,app,gateway.origin(),200);
+   check(gateway.targets.stream().filter(path->path.equals("/api/updates")).count()>=2,"An inbox 404 is not a subscription capability response");reader.close();
+  }
  }
  static void subscriptions()throws Exception {
   try(Gateway a=new Gateway();Gateway b=new Gateway();Gateway c=new Gateway();Gateway d=new Gateway()){

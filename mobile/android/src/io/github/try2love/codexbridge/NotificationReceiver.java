@@ -21,6 +21,8 @@ final class NotificationReceiver implements AutoCloseable {
     ScheduledFuture<?> next;
     int failures;
     boolean reconnect;
+    boolean legacyInbox;
+    String revision;
     Status status = Status.RETRYING;
 
     Computer(String origin, String binding, NotificationCheckpoint checkpoint, SharedPreferences prefs) {
@@ -135,12 +137,19 @@ final class NotificationReceiver implements AutoCloseable {
       computer.read = read;
     }
     try {
-      EventClient.subscribe(computer.origin, read, () -> readInbox(computer, read));
+      if (!computer.legacyInbox) {
+        try { EventClient.subscribe(computer.origin, read, () -> readInbox(computer, read)); }
+        catch (EventClient.SubscriptionUnavailable unavailable) { computer.legacyInbox = true; }
+      }
+      if (computer.legacyInbox) readInbox(computer, read);
     } catch (Exception unavailable) {
       synchronized (this) {
         if (current(computer) && !computer.reconnect) {
+          computer.revision = null;
           computer.failures = Math.min(4, computer.failures + 1);
-          updateStatus(computer, unavailable instanceof EventClient.AuthenticationRequired
+          boolean rejected = unavailable instanceof EventClient.AuthenticationRequired
+              || unavailable instanceof EventClient.HttpFailure && (((EventClient.HttpFailure) unavailable).status == 401 || ((EventClient.HttpFailure) unavailable).status == 403);
+          updateStatus(computer, rejected
               ? Status.SIGN_IN_REQUIRED : Status.RETRYING);
           android.util.Log.w("BridgeNotifications", "Inbox stream closed host=" + GatewayURL.httpOrigin(computer.origin)
               + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
@@ -153,7 +162,8 @@ final class NotificationReceiver implements AutoCloseable {
       synchronized (this) {
         computer.read = null;
         if (current(computer) && (computer.reconnect || computer.status != Status.SIGN_IN_REQUIRED)) {
-          long delay = computer.reconnect ? 0 : Math.min(120, 2L << computer.failures);
+          long delay = computer.reconnect || (computer.legacyInbox && computer.failures == 0 && computer.revision != null)
+              ? 0 : Math.min(120, (computer.legacyInbox ? 15L : 2L) << computer.failures);
           computer.reconnect = false;
           schedule(computer, delay);
         }
@@ -163,7 +173,8 @@ final class NotificationReceiver implements AutoCloseable {
 
   private void readInbox(Computer computer, EventClient.Read read) throws Exception {
       synchronized (this) { if (!current(computer)) return; }
-      JSONObject data = EventClient.read(computer.origin, computer.checkpoint.cursor, read);
+      JSONObject data = EventClient.read(computer.origin, computer.checkpoint.cursor, read,
+          computer.legacyInbox ? computer.checkpoint.stream : null, computer.legacyInbox ? computer.revision : null);
       long received = System.nanoTime();
       NotificationCheckpoint checkpoint = NotificationCheckpoint.read(data);
       synchronized (this) {
@@ -178,6 +189,9 @@ final class NotificationReceiver implements AutoCloseable {
       synchronized (this) {
         if (current(computer)) {
           computer.failures = 0;
+          String revision = data.optString("revision", "");
+          computer.revision = data.optBoolean("enabled") && data.optInt("longPoll", 0) == EventClient.POLL_SECONDS
+              && revision.matches("[a-f0-9]{32}") ? revision : null;
           updateStatus(computer, data.optBoolean("enabled") ? Status.RECEIVING : Status.RETRYING);
         }
       }

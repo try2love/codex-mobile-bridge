@@ -1,17 +1,21 @@
 let first = CommandLine.arguments[1], second = CommandLine.arguments[2]
-func spin(_ done: () -> Bool) {
-    let deadline = Date(timeIntervalSinceNow: 3)
+func spin(line: UInt = #line, _ done: () -> Bool) {
+    let deadline = Date(timeIntervalSinceNow: 5)
     while !done() && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005)) }
-    precondition(done(), "Timed out waiting for fixture")
+    precondition(done(), "Timed out waiting for fixture at line \(line)")
 }
+let controlSession = URLSession(configuration: .ephemeral)
 func control(_ address: String, _ query: String = "", streams: Bool = false) -> [[String: Any]] {
     var result: [[String: Any]]?
-    URLSession.shared.dataTask(with: URL(string: address + "/control?" + query)!) { data, _, _ in
+    controlSession.dataTask(with: URL(string: address + "/control?" + query)!) { data, _, _ in
         let json = try! JSONSerialization.jsonObject(with: data!) as! [String: Any]
         DispatchQueue.main.async { result = json["requests"] as? [[String: Any]] }
     }.resume()
     spin { result != nil }
-    return result!.filter { ($0["target"] as? String == "/api/updates") == streams }
+    return result!.filter { row in
+        let target = row["target"] as? String ?? ""
+        return streams ? target == "/api/updates" : target.hasPrefix("/api/mobile/events")
+    }
 }
 func metric(_ name: String, _ row: [String: Any]) { print("\(name) request_bytes=\(row["requestBytes"]!) response_body_bytes=\(row["responseBodyBytes"]!) target=\(row["target"]!)") }
 let controller = BridgeController(), notices = UNUserNotificationCenter.current()
@@ -122,5 +126,82 @@ precondition(controller.computerNotifications[first]?.text == "400", "Local clea
 change("unread=0"); precondition(controller.computerNotifications[first]?.text == "0", "Other phone read must update count without a new event")
 change("stream=summary-reset&cursor=1&unread=1"); precondition(controller.computerNotifications[first]?.text == "1")
 change("status=401"); precondition(controller.computerNotifications[first]?.isHidden == true, "Invalid login leaves a visible summary")
+controller.background()
+controller.defaults.set([first], forKey: "origins"); replaceCookie("fixture")
+controller.defaults.set(true, forKey: "foregroundAlerts")
+for status in [404, 405, 501] {
+    let noticesBefore = notices.delivered.count, streamsBefore = control(first, streams: true).count
+    _ = control(first, "status=200&streamStatus=\(status)&stream=legacy-\(status)&cursor=200")
+    controller.foreground()
+    spin { controller.defaults.integer(forKey: key) == 200 && !controller.loading }
+    precondition(notices.delivered.count == noticesBefore, "Legacy baseline replayed old notifications")
+    _ = control(first, "cursor=201")
+    spin { controller.defaults.integer(forKey: key) == 201 && !controller.loading }
+    precondition(notices.delivered.count == noticesBefore + 1, "Legacy gateway lost a new event after HTTP \(status)")
+    precondition(control(first, streams: true).count == streamsBefore + 1, "Known absent subscription was repeatedly retried")
+    if status == 404 {
+        _ = control(first, "status=403")
+        spin { controller.computerNotifications[first]?.isHidden == true && !controller.loading }
+        let rejectedReads = control(first).count
+        idle(3.1)
+        precondition(control(first).count == rejectedReads, "Rejected legacy login kept polling")
+        replaceCookie("legacy-relogin")
+        _ = control(first, "status=200&cursor=250")
+        let reloginNotices = notices.delivered.count
+        controller.remember()
+        spin { controller.defaults.integer(forKey: key) == 250 && !controller.loading }
+        precondition(!controller.rejected(first) && notices.delivered.count == reloginNotices, "Foreground reauthentication must establish a fresh silent baseline")
+        _ = control(first, "cursor=251")
+        spin { controller.defaults.integer(forKey: key) == 251 && !controller.loading }
+        precondition(notices.delivered.count == reloginNotices + 1, "Legacy login did not resume alerts without a lifecycle restart")
+    }
+    if status == 405 {
+        let reads = control(first).count
+        _ = control(first, "hold=1&cursor=202")
+        spin { control(first).count > reads }
+        controller.background(); _ = control(first, "release=1"); idle()
+        precondition(controller.defaults.integer(forKey: key) == 201 && notices.delivered.count == noticesBefore + 1, "Cancelled legacy response committed a cursor")
+    }
+    controller.background()
+}
+for status in [401, 403] {
+    let reads = control(first).count
+    _ = control(first, "streamStatus=\(status)")
+    controller.foreground(); idle(0.15)
+    precondition(control(first).count == reads, "Rejected subscription fell back to a data read")
+    controller.background()
+}
+let streamsBeforeRetry = control(first, streams: true).count
+_ = control(first, "streamStatus=500&stream=transient&cursor=220")
+controller.foreground(); spin { control(first, streams: true).count > streamsBeforeRetry }
+_ = control(first, "streamStatus=200")
+spin { controller.defaults.integer(forKey: key) == 220 && !controller.loading }
+precondition(control(first, streams: true).count >= streamsBeforeRetry + 2, "Temporary server failure disabled subscriptions")
+controller.background()
+// An old response after a same-foreground Cookie replacement is a retired
+// identity, not a refusal of the newly authenticated connection.
+replaceCookie("fixture")
+_ = control(first, "status=200&streamStatus=200&stream=foreground-identity&cursor=500")
+controller.foreground(); spin { controller.defaults.integer(forKey: key) == 500 && !controller.loading }
+let identityNotices = notices.delivered.count, identitySummary = controller.computerNotifications[first]?.text
+let identityReads = control(first).count
+_ = control(first, "hold=1&cursor=501")
+spin { control(first).count > identityReads }; replaceCookie("foreground-replacement")
+_ = control(first, "release=1"); spin { !controller.loading }
+precondition(!controller.rejected(first), "A retired login response rejected the new Cookie")
+precondition(controller.defaults.integer(forKey: key) == 500 && controller.computerNotifications[first]?.text == identitySummary && controller.computerNotifications[first]?.isHidden == false, "A retired login response changed the accepted inbox summary")
+controller.remember()
+spin { controller.defaults.integer(forKey: key) == 501 && !controller.loading }
+precondition(notices.delivered.count == identityNotices, "Reauthentication replayed the old identity backlog")
+change("cursor=502"); precondition(notices.delivered.count == identityNotices + 1)
+change("status=401&cursor=503")
+precondition(controller.rejected(first), "A current server rejection must stop reception")
+let identityRejectedReads = control(first).count
+_ = control(first, "status=200&cursor=504"); controller.follow(); idle(0.15)
+precondition(control(first).count == identityRejectedReads, "Sync bypassed a current login refusal")
+controller.remember()
+spin { controller.defaults.integer(forKey: key) == 504 && !controller.loading }
+precondition(!controller.rejected(first) && notices.delivered.count == identityNotices + 1, "Verified same-Cookie reauthentication did not resume with a silent baseline")
+change("cursor=505"); precondition(notices.delivered.count == identityNotices + 2)
 controller.background()
 print("PASS iOS independent notification streams and inbox summaries; idle and background inbox requests=0")
