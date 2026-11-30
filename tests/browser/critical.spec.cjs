@@ -733,6 +733,16 @@ test('Codex project trust cancellation prevents creation and confirmation stays 
 });
 
 test('message management keeps native Codex items visible and read only as the queue changes', async ({page}) => {
+  let sendChange,activeSocket;
+  await page.routeWebSocket(/\/api\/updates$/, socket=>{
+    socket.onMessage(raw=>{
+      const specs=JSON.parse(String(raw)).specs;
+      const index=specs.findIndex(spec=>spec.kind==='queue');
+      socket.send(JSON.stringify({changed:specs.map((_,i)=>i),unavailable:[]}));
+      if(index>=0){activeSocket=socket;sendChange=()=>socket.send(JSON.stringify({changed:[index],unavailable:[]}));}
+    });
+    socket.onClose(()=>{if(activeSocket===socket){activeSocket=null;sendChange=null;}});
+  });
   await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));
   await page.evaluate(async()=>{
     BridgeI18n.setLanguage('en');
@@ -749,22 +759,26 @@ test('message management keeps native Codex items visible and read only as the q
         queue:[{id:'gateway-item',text:'Bridge draft',status:'queued'}],nativeQueue:fixture.rows};
     };
     messageManagement.request=(...args)=>api(...args);
+    BridgeUpdates.bind('fixture',()=>{});
     await openMessageManagement();
   });
   const dialog=page.locator('dialog.message-management[open]');
   await expect(dialog.getByText('Bridge draft')).toBeVisible();
+  await expect.poll(()=>typeof sendChange).toBe('function');
   await page.evaluate(()=>{__nativeQueueFixture.rows=[{id:'desktop-item',text:'Queued on my computer',attachments:['report.png']}];});
+  sendChange();
   const native=dialog.locator('section').filter({has:page.getByRole('heading',{name:'Queued in Codex'})});
   await expect(native.getByText('Queued on my computer')).toBeVisible({timeout:7000});
   await expect(native.getByText('report.png')).toBeVisible();
   await expect(native.getByRole('button')).toHaveCount(0);
   await expect(dialog.getByRole('button',{name:'Edit',exact:true})).toHaveCount(1);
   await page.evaluate(()=>{__nativeQueueFixture.rows=[];});
+  sendChange();
   await expect(native).toHaveCount(0,{timeout:7000});
   await dialog.getByRole('button',{name:/^(Close|关闭)$/}).click();
   await expect(dialog).toHaveCount(0);
-  await expect.poll(()=>page.evaluate(()=>messageManagement.panel.nativeTimer)).toBe(null);
-  expect(await page.evaluate(()=>({writes:__nativeQueueFixture.writes,timer:messageManagement.panel.nativeTimer}))).toEqual({writes:0,timer:null});
+  await expect.poll(()=>page.evaluate(()=>messageManagement.panel.unlisten)).toBe(null);
+  expect(await page.evaluate(()=>__nativeQueueFixture.writes)).toBe(0);
 });
 
 test('Codex chat header uses the same host title when history is still unnamed', async ({page}) => {

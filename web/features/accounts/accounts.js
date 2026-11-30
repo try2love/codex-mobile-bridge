@@ -129,8 +129,7 @@ class AccountsPanel {
     const value=this.value;if(!value&&!this.readFailed)return;
     const phase=value?.switch?.phase||'idle',enrollment=value?.enrollment?.phase,update=value?.desktopUpdate?.state;
     const pending=value?.sshHosts?.some(host=>host.state==='checking')||!['idle','complete','restored','failed','interrupted'].includes(phase)||['starting','waiting'].includes(enrollment)||['checking','requesting','needsDesktop'].includes(update)||value?.current?.status==='checking'||['idle','loading'].includes(value?.globalReset?.state)||value?.globalReset?.refresh?.checking||this.globalResetRefreshIntent||this.accountRows().some(row=>row.details?.usage?.status==='loading'||row.details?.models?.status==='loading');
-    const sshRetry=Math.min(300000,...(value?.sshHosts||[]).filter(host=>host.state==='offline'&&host.nextRetryAt).map(host=>Math.max(5000,host.nextRetryAt*1000-Date.now()+1000)));
-    this.timer=setTimeout(()=>{if(this.visible())return this.refresh();},this.readFailed?10000:pending?2000:sshRetry);
+    if(pending&&!this.readFailed)this.timer=setTimeout(()=>{if(this.visible())return this.refresh();},2000);
   }
   visible(){const dialog=this.root.closest('dialog');return !this.root.closest('[hidden],.client-config-hidden')&&!document.hidden&&(!dialog||dialog.open);}
   resume(){

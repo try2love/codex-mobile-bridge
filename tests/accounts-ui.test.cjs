@@ -272,11 +272,11 @@ test('viewed quotas refresh at five minutes only while the account page is visib
  await ui.all().find(n=>n.attributes['aria-label']==='查看剩余额度').onclick();assert.equal(ui.requests.length,2);assert.equal(ui.requests[1].refresh,true);
 });
 
-test('desktop Codex configuration stops polling while hidden and resumes on return',async()=>{
- const ui=fixture(true);await ui.panel.refresh();assert.ok(ui.timers.some(row=>row.ms===300000&&!row.cancelled));
+test('desktop Codex configuration reads on return and stays idle between visits',async()=>{
+ const ui=fixture(true);await ui.panel.refresh();assert.equal(ui.timers.some(row=>!row.cancelled),false);
  ui.configHidden(true);assert.equal(ui.panel.visible(),false);assert.equal(ui.timers.some(row=>!row.cancelled),false);
  const before=ui.readCalls();ui.configHidden(false);await new Promise(setImmediate);
- assert.equal(ui.readCalls(),before+1);assert.ok(ui.timers.some(row=>row.ms===300000&&!row.cancelled));
+ assert.equal(ui.readCalls(),before+1);assert.equal(ui.timers.some(row=>!row.cancelled),false);
 });
 
 test('leaving during a quota batch drops its response and skips later accounts',async()=>{
@@ -322,11 +322,11 @@ test('returning during an account write refreshes the panel after the write sett
  assert.equal(ui.readCalls(),before+1);assert.equal(ui.panel.value.accounts[0].name,'new');
 });
 
-test('first account read failure stays visible and retries after ten seconds',async()=>{
+test('first account read failure stays visible until explicit refresh',async()=>{
  const ui=fixture();ui.setRead(async()=>{throw Error('offline');});await ui.panel.refresh();
  assert.match(ui.panel.error.textContent,/offline/);assert.equal(ui.panel.value,null);
- assert.ok(ui.timers.some(row=>row.ms===10000&&!row.cancelled));
- ui.setRead(async()=>structuredClone(ui.value()));await ui.fireTimer(10000);
+ assert.equal(ui.timers.some(row=>!row.cancelled),false);
+ ui.setRead(async()=>structuredClone(ui.value()));await ui.panel.refresh();
  assert.equal(ui.readCalls(),2);assert.ok(ui.panel.value);assert.equal(ui.panel.error.textContent,'');
 });
 
@@ -447,16 +447,16 @@ test('account models retain cached names and efforts when explicit refresh fails
  await ui.all().find(node=>node.tag==='button'&&node.textContent==='刷新模型').onclick();assert.equal(ui.requests.at(-1).refresh,true);assert.equal(ui.requests.at(-1).section,'models');
 });
 
-test('idle account reads do not poll every two seconds; pending account work does',async()=>{
+test('only pending account work schedules a follow-up read',async()=>{
  const ui=fixture(true),delay=()=>ui.timers[ui.panel.timer-1]?.ms;
- await ui.panel.refresh();assert.equal(delay(),300000);const idle=ui.timers[ui.panel.timer-1];assert.equal(ui.readCalls(),1);
+ await ui.panel.refresh();assert.equal(delay(),undefined);assert.equal(ui.readCalls(),1);
  ui.advance(2000);assert.equal(ui.readCalls(),1);
- ui.setValue({...ui.value(),enrollment:{phase:'waiting'}});await idle.fn();assert.equal(ui.readCalls(),2);assert.equal(delay(),2000);
- const pending=ui.timers[ui.panel.timer-1];ui.setValue({...ui.value(),enrollment:{phase:'complete'}});await pending.fn();assert.equal(ui.readCalls(),3);assert.equal(delay(),300000);
+ ui.setValue({...ui.value(),enrollment:{phase:'waiting'}});await ui.panel.refresh();assert.equal(ui.readCalls(),2);assert.equal(delay(),2000);
+ const pending=ui.timers[ui.panel.timer-1];ui.setValue({...ui.value(),enrollment:{phase:'complete'}});await pending.fn();assert.equal(ui.readCalls(),3);assert.equal(delay(),undefined);
  ui.setValue({...ui.value(),enrollment:{phase:'complete'},switch:{phase:'verifying'}});await ui.panel.refresh();assert.equal(delay(),2000);
  ui.setValue({...ui.value(),switch:{phase:'idle'},accounts:[{...ui.value().accounts[0],details:{models:{status:'loading'}}}]});await ui.panel.refresh();assert.equal(delay(),2000);
  ui.setValue({...ui.value(),accounts:[{...ui.value().accounts[0],details:{models:{status:'ready',models:[]}}}]});await ui.panel.refresh();assert.notEqual(delay(),2000);
- ui.setValue({...ui.value(),switch:{phase:'interrupted'}});await ui.panel.refresh();assert.equal(delay(),300000);
+ ui.setValue({...ui.value(),switch:{phase:'interrupted'}});await ui.panel.refresh();assert.equal(delay(),undefined);
 });
 
 test('Codex model scroller survives status reads and model timestamp changes',async()=>{

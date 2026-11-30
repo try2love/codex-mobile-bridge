@@ -742,7 +742,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let remove=button(MobileStrings.text("移除此电脑")){[weak self,weak sheet] in sheet?.dismiss(animated:true){self?.confirmRemove(address)}}
         remove.configuration?.baseForegroundColor = .systemRed
         let save=button(MobileStrings.text("保存"),primary:true){[weak self,weak sheet] in
-            self?.cancelSync();self?.defaults.set(Array(disabled),forKey:key);self?.paintAddresses(address);self?.checkComputers();sheet?.dismiss(animated:true)
+            self?.cancelSync();self?.defaults.set(Array(disabled),forKey:key);self?.paintAddresses(address);self?.checkComputers();self?.sync();sheet?.dismiss(animated:true)
         }
         for control in [remove,save]{control.configuration?.contentInsets=NSDirectionalEdgeInsets(top:6,leading:14,bottom:6,trailing:14)}
         controller.toolbarItems=[UIBarButtonItem(customView:remove),UIBarButtonItem.flexibleSpace(),UIBarButtonItem(customView:save)];sheet.setToolbarHidden(false,animated:false)
@@ -1086,7 +1086,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var mediaPicker: UIViewController?
     private var uploadTicket = UUID()
     private var mediaUploadDirectory: URL?
-    private var timer: Timer?
+    private var inboxStreams: [String: Task<Void, Never>] = [:]
     private var activityTimer: Timer?
     private var foregroundBaselines = Set<String>()
     private var polling = Set<String>()
@@ -1122,6 +1122,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var computerRevision = 0
     private let redirect = NoRedirect()
     private lazy var session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 12; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
+    private lazy var inboxSession: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
     private var saved: [String] { defaults.stringArray(forKey: "origins") ?? [] }
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -1506,6 +1507,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     if auth["authenticated"] as? Bool == true, auth["trustedDevice"] as? Bool == true,
                        (auth["cookieName"] as? String ?? "codex_mobile_session") == cookie.name {
                         DeviceBinding.save(address, .init(name: cookie.name, token: cookie.value))
+                        if self.inboxStreams[address] == nil { self.sync() }
                     } else if auth["authenticated"] as? Bool == false {
                         self.markOfflineStatus(address, self.rejectedOfflineStatus(auth))
                         DeviceBinding.clear(address)
@@ -2200,10 +2202,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
     } }
-    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); timer?.invalidate(); timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.sync() } }
-    @objc private func inactive() { offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); downloads.pause(); stopComputerChecks(); timer?.invalidate(); timer = nil; activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
+    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity() }
+    @objc private func inactive() { offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
+        inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll()
     }
     private func pollCurrent(_ ticket: Int) -> Bool {
         ticket == pollGeneration && UIApplication.shared.applicationState == .active
@@ -2212,14 +2215,66 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard UIApplication.shared.applicationState == .active else { return }
         registerNativePush()
         let ticket = pollGeneration
-        // Each saved computer has one request in flight. A slow/offline gateway
-        // must not delay notifications from another computer.
-        for address in saved where channelEnabled(address) && !polling.contains(address) {
+        let enabled = Set(saved.filter { channelEnabled($0) })
+        for address in Array(inboxStreams.keys) where !enabled.contains(address) {
+            inboxStreams.removeValue(forKey: address)?.cancel()
+        }
+        for address in enabled where inboxStreams[address] == nil {
+            inboxStreams[address] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.watchInbox(address, ticket: ticket)
+                if self.pollGeneration == ticket { self.inboxStreams.removeValue(forKey: address) }
+            }
+        }
+    }
+    private func watchInbox(_ address: String, ticket: Int) async {
+        guard let target = URL(string: address + "/api/updates") else { return }
+        var backoff = 1
+        while !Task.isCancelled && pollCurrent(ticket) && saved.contains(address) && channelEnabled(address) {
+            let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+                WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+            }
+            let matching = cookies.filter { cookieMatches($0, address: address) }
+            if matching.isEmpty || Task.isCancelled || !pollCurrent(ticket) { return }
+            do {
+                var request = URLRequest(url: target, timeoutInterval: 45)
+                request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie")
+                request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin")
+                request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+                let (bytes, value) = try await inboxSession.bytes(for: request)
+                guard let response = value as? HTTPURLResponse, response.url == target else { return }
+                if [401, 403, 404, 405, 501].contains(response.statusCode) {
+                    if [401, 403].contains(response.statusCode) { refreshInbox(address, ticket: ticket) }
+                    return
+                }
+                guard response.statusCode == 200, response.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
+                var line = [UInt8]()
+                for try await byte in bytes {
+                    guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
+                    if byte == 10 {
+                        if line == Array("data: changed".utf8) { backoff = 1; refreshInbox(address, ticket: ticket) }
+                        else if !line.isEmpty && line.first != 58 { throw URLError(.cannotParseResponse) }
+                        line.removeAll(keepingCapacity: true)
+                    } else {
+                        guard line.count < 128 else { throw URLError(.cannotParseResponse) }
+                        line.append(byte)
+                    }
+                }
+            } catch { if Task.isCancelled { return } }
+            try? await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000)
+            backoff = min(30, backoff * 2)
+        }
+    }
+    private var inboxDirty: Set<String> = []
+    private func refreshInbox(_ address: String, ticket: Int) {
+            guard pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
+            if polling.contains(address) { inboxDirty.insert(address); return }
             polling.insert(address)
             let after = self.defaults.integer(forKey: "cursor:" + address)
             self.fetch(address: address, after: after, poll: ticket) { result in
                 guard self.pollCurrent(ticket) else { return }
                 self.polling.remove(address)
+                defer { if self.inboxDirty.remove(address) != nil { self.refreshInbox(address, ticket: ticket) } }
                 if case .success(let data) = result, self.saved.contains(address) { self.updateComputerNotifications(data, address: address) }
                 else { if case .failure(let error) = result, [401, 403].contains((error as NSError).code) { self.computerSnapshots.removeValue(forKey: address); self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() } }; self.updateComputerNotifications(nil, address: address) }
                 if self.saved.contains(address), case .success(let data) = result, data["enabled"] as? Bool == true, let stream = data["streamId"] as? String {
@@ -2243,7 +2298,6 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     self.foregroundBaselines.insert(address)
                 }
             }
-        }
     }
     func notificationSourceEnabled(_ address: String) -> Bool {
         !defaults.bool(forKey: "notificationsMuted:" + address)

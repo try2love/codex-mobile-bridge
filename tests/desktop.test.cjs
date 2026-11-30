@@ -20,7 +20,7 @@ test('tray prefers public HTTPS and rejects non-web addresses',()=>{
 });
 
 async function trayFixture(t){
-  let menu,timer,destroyed=false,cleared=false,quit=false,opened=false,copied,error,failStop=false,renders=0;
+  let menu,destroyed=false,quit=false,opened=false,copied,error,failStop=false,renders=0;
   const state={runtime:{running:true},urls:['http://127.0.0.1:8787','https://example.com']};
   const actions=[];
   const tray=createTray({
@@ -28,18 +28,17 @@ async function trayFixture(t){
     Menu:{buildFromTemplate:value=>value},icon:'icon',show:()=>{opened=true;},t,
     worker:async action=>{if(action==='snapshot')return state;actions.push(action);if(failStop)throw Error('stop failed');state.runtime.running=false;},
     open:async()=>{opened=true;},copy:async value=>{copied=value;},quit:()=>{quit=true;},onError:value=>{error=value;},
-    setTimer:callback=>{timer=callback;return 1;},clearTimer:()=>{cleared=true;},
   });
-  await new Promise(setImmediate);
-  return {tray,state,actions,find:text=>menu.find(item=>item.label?.includes(text)),poll:()=>timer(),
-    fail:()=>{failStop=true;},result:()=>({destroyed,cleared,quit,opened,copied,error,renders})};
+  tray.observe(state);
+  return {tray,state,actions,find:text=>menu.find(item=>item.label?.includes(text)),publish:()=>tray.observe(state),
+    fail:()=>{failStop=true;},result:()=>({destroyed,quit,opened,copied,error,renders})};
 }
 
 test('unchanged tray snapshots reuse the menu; URL and busy changes remain immediate',async()=>{
   const ui=await trayFixture(),before=ui.result().renders;
-  for(let i=0;i<10;i++)await ui.poll();
+  for(let i=0;i<10;i++)ui.publish();
   assert.equal(ui.result().renders,before);
-  ui.state.urls=['https://new.example.com'];await ui.poll();
+  ui.state.urls=['https://new.example.com'];ui.publish();
   assert.equal(ui.result().renders,before+1);
   await ui.find('复制手机').click();
   assert.equal(ui.result().copied,'https://new.example.com');
@@ -49,23 +48,19 @@ test('unchanged tray snapshots reuse the menu; URL and busy changes remain immed
 test('tray can stop then quit and dispose without duplicate operations',async()=>{
   const ui=await trayFixture();await ui.find('复制手机').click();assert.equal(ui.result().copied,'https://example.com');
   await ui.find('停止网关').click();assert.deepEqual(ui.actions,['stop']);assert.equal(ui.result().quit,true);
-  ui.tray.dispose();assert.equal(ui.result().destroyed,true);assert.equal(ui.result().cleared,true);
+  ui.tray.dispose();assert.equal(ui.result().destroyed,true);
 });
 
-test('window observations defer tray reads and a late fallback cannot replace a newer address',async()=>{
-  const timers=new Map();let serial=0,menu,reads=0,resolve;
+test('tray observations do not read state until an address is requested',async()=>{
+  let menu,reads=0,copied;
   const state=url=>({runtime:{running:true},urls:[url]});
   const tray=createTray({Tray:class{on(){}setToolTip(){}setContextMenu(value){menu=value;}destroy(){}},
-    Menu:{buildFromTemplate:v=>v},worker:()=>{reads++;return new Promise(done=>{resolve=done;});},
-    setTimer:(cb,ms)=>{const id=++serial;timers.set(id,{cb,ms});return id;},clearTimer:id=>timers.delete(id),copy:()=>{}});
-  resolve(state('https://first.test'));await new Promise(setImmediate);
+    Menu:{buildFromTemplate:v=>v},worker:async()=>{reads++;return state('https://verified.test');},copy:url=>{copied=url;}});
   for(let i=0;i<10;i++)tray.observe(state('https://first.test'));
-  assert.equal(reads,1);assert.equal(timers.size,1);
-  const [id,fallback]=[...timers][0];assert.equal(fallback.ms,5000);timers.delete(id);
-  const read=fallback.cb();assert.equal(reads,2);
-  tray.observe(state('https://new.test'));const newest=menu;
-  resolve(state('https://stale.test'));await read;assert.equal(menu,newest);
-  tray.dispose();assert.equal(timers.size,0);
+  assert.equal(reads,0);
+  await menu.find(item=>item.label?.includes('复制手机')).click();
+  assert.equal(reads,1);assert.equal(copied,'https://verified.test');
+  tray.dispose();
 });
 
 test('tray can relabel without changing gateway state',async()=>{
@@ -77,7 +72,7 @@ test('tray can relabel without changing gateway state',async()=>{
 
 test('tray never quits after a failed stop or stops an unmanaged port',async()=>{
   const ui=await trayFixture();ui.fail();await ui.find('停止网关').click();assert.equal(ui.result().quit,false);assert.match(ui.result().error.message,/stop failed/);
-  ui.state.runtime={running:false,portOccupied:true};await ui.poll();assert.equal(ui.find('停止网关').enabled,false);assert.equal(ui.find('打开手机').enabled,false);ui.tray.dispose();
+  ui.state.runtime={running:false,portOccupied:true};ui.publish();assert.equal(ui.find('停止网关').enabled,false);assert.equal(ui.find('打开手机').enabled,false);ui.tray.dispose();
 });
 
 test('quitting only the controller leaves the gateway untouched',async()=>{
@@ -118,18 +113,29 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
     preferences:{port:8787,lan:true,tunnel:false,autoStart,connections:[]},
     auth:{mode:'password',username:'admin'},notifications:{enabled:false,server:'https://ntfy.sh',topic:'',webhookTemplates:{generic:'{"event":"{{event}}"}',feishu:JSON.stringify({msg_type:'text',content:{text:'{{title}}\n{{body}}\n{{url}}'}}),dingtalk:'{"msgtype":"text"}',discord:'{"content":"{{body}}"}',telegram:'{"chat_id":"","text":"{{body}}"}'}},
     notificationStatus:{},watches:[],origins:[],urls:[],dataDir:'/test',credentialsAvailable:false};
-  let now=1000,poll;
+  let now=1000,subscriber;
   const calls=[];
   const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
-    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};return structuredClone(value);},logs:async()=>({text:''})};
+    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};return structuredClone(value);},logs:async()=>({text:''}),onEvents:callback=>{subscriber=callback;}};
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
   const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
     localStorage:{getItem(){return null;},setItem(){}},document:{head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelectorAll:()=>[]},
-    URL,Date:class extends Date{static now(){return now;}},setTimeout(){},clearTimeout(){},clearInterval(){},setInterval:(callback,ms)=>{if(callback.name==='refresh')poll=callback;}});
+    URL,Date:class extends Date{static now(){return now;}},setTimeout(){},clearTimeout(){},clearInterval(){},setInterval(){}});
   for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
-  return {nodes,value,context,api,calls,run:code=>vm.runInContext(code,context),poll:()=>poll(),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
+  const run=code=>vm.runInContext(code,context);
+  return {nodes,value,context,api,calls,run,publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
 }
+
+test('a new desktop event supersedes an older pending snapshot without refetching',async()=>{
+  const ui=await renderer();let resolve;
+  const before=structuredClone(ui.value);
+  ui.api.snapshot=()=>new Promise(done=>{resolve=done;});
+  const old=ui.poll();
+  ui.publish({snapshot:{...before,runtime:{running:true,supportsNotifications:true},urls:['http://localhost:8787/']}});
+  resolve(before);await old;
+  assert.equal(ui.run('snapshot.runtime.running'),true);
+});
 
 test('desktop tab transitions update visibility before Codex account polling resumes',async()=>{
   const events=[],accounts={dataset:{panel:'accounts'},hidden:true},overview={dataset:{panel:'overview'},hidden:false};

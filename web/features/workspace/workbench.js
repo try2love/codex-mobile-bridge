@@ -271,6 +271,7 @@ class Workbench {
     }
     if(restoreMain)this.chat.querySelector('.timeline').scrollTop=session.scroll;
     this.refreshThumbnails();
+    window.BridgeUpdates?.sync();
   }
   back() {
     if (this.previewFullscreen) { this.closePreviewFullscreen(); return true; }
