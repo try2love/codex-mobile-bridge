@@ -7,7 +7,7 @@
   --heading-ink:light-dark(#194f61,#edf0f5);
   --heading-art:light-dark(#194f61,#b2e7e8);
 }
-.network-section[aria-labelledby="remote-connections-title"] {
+.network-section[aria-labelledby="remote-connections-title"],#cloud-account {
   --heading-bg:var(--gateway-remote-band);
   --heading-ink:light-dark(#4b427f,#edf0f5);
   --heading-art:light-dark(#4b427f,#d5ccff);
@@ -22,6 +22,8 @@
 .network-section .section-head h2 {display:flex;align-items:center;gap:10px;margin:0;font-weight:600;line-height:1.4;color:inherit}
 .network-heading-art {width:72px;height:50px;flex:none;color:var(--heading-art);opacity:.64}
 .network-section > .network-group {border-top-left-radius:0;border-top-right-radius:0}
+#cloud-account {margin-bottom:24px}
+.cloud-connection-body {padding:16px}
 .network-section .section-head button {
   min-inline-size:96px;
 }
@@ -62,6 +64,7 @@
 .network-pairing .qr-entry {margin:0;padding:0;border:0}
 .network-pairing .qr-entry > summary {display:none}
 .network-pairing .qr-body img {width:clamp(180px,36vh,280px)}
+.network-pairing > .actions {flex-wrap:nowrap}
 #network-pairing-address {margin:0 0 8px}
 #connections {display:flex;flex-direction:column}
 #connections :is(.quick-default,.quick-card) {order:-1}
