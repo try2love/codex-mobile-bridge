@@ -276,6 +276,18 @@ class ClientNavigation {
     this.listReadDone=true;
     this.request('/api/mobile/events/read',{provider,streamId:read.streamId,through:read.cursor}).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
   }
+  acknowledgeChat(host,threadId,read){
+    if(document.hidden||document.getElementById('app').hidden||!read||read.host!==host||read.threadId!==threadId||
+       typeof read.streamId!=='string'||!read.streamId||!Number.isSafeInteger(read.cursor)||read.cursor<0)return;
+    const provider=isCodexClient(this.provider)?'codex':this.provider;
+    if((host.startsWith('desktop:')?host.slice(8):'codex')!==provider)return;
+    const key=JSON.stringify([provider,host,threadId,read.streamId,read.cursor]);
+    if(this.chatReadDone===key||this.chatReadPending===key)return;
+    this.chatReadPending=key;
+    this.request('/api/mobile/events/read',{provider,streamId:read.streamId,through:read.cursor,host,threadId})
+      .then(()=>{if(this.chatReadPending===key)this.chatReadDone=key;})
+      .catch(()=>{}).finally(()=>{if(this.chatReadPending===key)this.chatReadPending=null;});
+  }
   chatTarget(hash){
     try{
       const value=hash.replace(/^#/,''),at=value.indexOf('~'),id=decodeURIComponent(at<0?value:value.slice(0,at)),host=at<0?'local':decodeURIComponent(value.slice(at+1));

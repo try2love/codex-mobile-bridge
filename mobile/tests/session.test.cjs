@@ -36,7 +36,7 @@ test('only the currently displayed and loaded chat requests notification cleanup
  const appSource=fs.readFileSync(path.join(__dirname,'../../web/shell/app.js'),'utf8');
  const report=appSource.slice(appSource.indexOf('function reportVisibleChat(){'),appSource.indexOf('\ndesktopSessions.onDetailReady='));
  const events=[],app={hidden:false},document={hidden:false,dispatchEvent:event=>events.push(event.detail)};
- const context={document,$:()=>app,isCodexClient:value=>value==='codex',clientNavigation:{provider:'codex'},currentId:'chat-A',currentHost:'local',chatTimeline:{cached:false,meta:{loadingHistory:false}},visibleChat:()=>true,desktopSessions:{sid:'chat-B',provider:'claude',state:{},visibleActivity:()=>true},CustomEvent:class{constructor(type,options){this.detail=options.detail;}}};
+ const context={document,$:()=>app,isCodexClient:value=>value==='codex',clientNavigation:{provider:'codex',acknowledgeChat(){}},currentId:'chat-A',currentHost:'local',chatTimeline:{cached:false,meta:{loadingHistory:false}},visibleChat:()=>true,desktopSessions:{sid:'chat-B',provider:'claude',state:{},visibleActivity:()=>true},CustomEvent:class{constructor(type,options){this.detail=options.detail;}}};
  vm.createContext(context);vm.runInContext(report,context);
  const run=()=>vm.runInContext('reportVisibleChat()',context);
  run();assert.deepEqual(JSON.parse(JSON.stringify(events.pop())),{threadId:'chat-A',host:'local'});

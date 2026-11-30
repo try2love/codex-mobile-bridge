@@ -2347,3 +2347,14 @@ test('upload deadline includes a stalled Blob read and prevents a late request',
  await request;for(let i=0;i<10;i++)await Promise.resolve();
  assert.equal(ui.calls.filter(c=>c.upload).length,0);
 });
+
+test('only fresh displayed desktop detail keeps its scoped notification bookmark',async()=>{
+ const ui=await opened(),view=ui.view,read={host:'desktop:claude',threadId:'a',streamId:'stream',cursor:2};
+ const detail={session:{id:'a',title:'A'},messages:[{id:'reply',role:'assistant',text:'Latest reply'}],notificationRead:read};
+ view.applyDetail(detail);assert.equal(view.notificationRead,read);
+ view.applyDetail(detail,true);assert.equal(view.notificationRead,null);
+ view.applyDetail({...detail,connected:false});assert.equal(view.notificationRead,null);
+ view.applyDetail({...detail,loadingHistory:true});assert.equal(view.notificationRead,null);
+ view.applyDetail(detail);view.staleDetail();assert.equal(view.notificationRead,null);
+ view.applyDetail(detail);view.prepareChat('b');assert.equal(view.notificationRead,null);
+});

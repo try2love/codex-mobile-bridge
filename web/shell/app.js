@@ -248,6 +248,8 @@ function reportVisibleChat(){
   if(document.hidden||$('app').hidden)return;
   const codex=isCodexClient(clientNavigation.provider);
   if(codex?(!visibleChat()||!chatTimeline||chatTimeline.cached||!chatTimeline.meta||chatTimeline.meta.loadingHistory):(!desktopSessions.visibleActivity()||!desktopSessions.state))return;
+  clientNavigation.acknowledgeChat(codex?currentHost:'desktop:'+desktopSessions.provider,
+    codex?currentId:desktopSessions.sid,codex?chatTimeline.meta.notificationRead:desktopSessions.notificationRead);
   document.dispatchEvent(new CustomEvent('bridge-chat-visible',{detail:{threadId:codex?currentId:desktopSessions.sid,host:codex?currentHost:'desktop:'+desktopSessions.provider}}));
 }
 desktopSessions.onDetailReady=reportVisibleChat;

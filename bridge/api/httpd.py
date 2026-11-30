@@ -203,6 +203,21 @@ class GatewayServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def notification_page(self, read, host, thread_id):
+        # Capture before the history read: a notification arriving during it
+        # has not necessarily been displayed and must stay unread.
+        mobile = self.server.notifications.mobile if self.server.notifications else None
+        checkpoint = mobile.checkpoint() if mobile else None
+        result = read()
+        if checkpoint is None or not thread_id or not isinstance(result, dict) or result.get('pending'):
+            return result
+        bookmark = {**checkpoint, 'host': host, 'threadId': thread_id}
+        if isinstance(result.get('session'), dict):
+            return {**result, 'notificationRead': bookmark}
+        if isinstance(result.get('meta'), dict):
+            return {**result, 'meta': {**result['meta'], 'notificationRead': bookmark}}
+        return result
+
     def desktop_context(self, provider, query, *, require_enabled=True):
         """Resolve explicit entries once; unknown entries never use defaults."""
         manager = self.server.desktop_sessions
@@ -842,7 +857,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.output(503, {'error': '桌面会话接入不可用'})
                 if len(parts) != 4 or parts[2] not in ('deepseek', 'claude', 'zcode', 'antigravity') or parts[3] not in ({'delivery'} | (WRITES if write else READS | {'sync'})):
                     return self.output(404, {'error': '接口不存在'})
-                manager, uploads, _ = self.desktop_context(parts[2], query)
+                manager, uploads, notification_host = self.desktop_context(parts[2], query)
                 if parts[3] == 'delivery':
                     sid = query.get('sessionId', [None])[0]
                     if len(query.get('sessionId', [])) != 1 or len(query.get('entry', [])) > 1:
@@ -860,7 +875,8 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: manager.history_sync(parts[2], sid, mode, options),
                                                lambda: manager.sync_watch_source(parts[2], sid), options)
-                    return self.output(200, manager.history_sync(parts[2], sid, mode, options))
+                    read = lambda: manager.history_sync(parts[2], sid, mode, options)
+                    return self.output(200, self.notification_page(read, notification_host, sid) if mode == 'recent' else read())
                 body = self.read_json() if write else ({'section': query.get('section', ['all'])[0],
                                                          'refresh': query.get('refresh') == ['true']}
                                                         if parts[3] == 'catalog' else
@@ -890,7 +906,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.output(503, {'error': '桌面会话接入不可用'})
                     self.resolve_desktop_send(manager, uploads, parts[2], sid, body)
                 feed = self.server.notifications.mobile.checkpoint() if parts[3] == 'list' and self.server.notifications else None
-                result = manager.list_with_activity(parts[2]) if parts[3] == 'list' else manager.call(parts[2], parts[3], sid, body)
+                if not write and parts[3] == 'detail':
+                    result = self.notification_page(
+                        lambda: manager.call(parts[2], parts[3], sid, body), notification_host, sid)
+                else:
+                    result = manager.list_with_activity(parts[2]) if parts[3] == 'list' else manager.call(parts[2], parts[3], sid, body)
                 if feed is not None:
                     result['notificationRead'] = {key: feed[key] for key in ('streamId', 'cursor')}
                 return self.output(200, result)
@@ -913,9 +933,12 @@ class Handler(BaseHTTPRequestHandler):
                 if manager is None:
                     return self.output(503, {'error': '手机通知暂不可用'})
                 body = self.read_json()
-                if set(body) != {'provider', 'streamId', 'through'}:
+                if set(body) not in ({'provider', 'streamId', 'through'},
+                                     {'provider', 'streamId', 'through', 'host', 'threadId'}):
                     raise ValueError('通知已读参数无效')
-                manager.mobile.acknowledge(body['provider'], body['streamId'], body['through'])
+                manager.mobile.acknowledge(body['provider'], body['streamId'], body['through'],
+                                           **({'host': body['host'], 'thread_id': body['threadId']}
+                                              if 'host' in body else {}))
                 return self.output(200, manager.mobile_snapshot(manager.mobile.checkpoint()['cursor']))
             if not write and path == '/api/mobile/events':
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -1577,10 +1600,12 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options),
                                                lambda: bridge.sync_watch_source(thread_id), options)
-                    return self.output(200, bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options))
+                    read = lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options)
+                    return self.output(200, self.notification_page(read, bridge.host, thread_id) if mode == 'recent' else read())
                 if action in ('timeline', 'conversation'):
-                    return self.output(200, bridge.timeline_read(thread_id, limit=int(query.get('limit', ['20'])[0]), before=query.get('before', [None])[0],
-                                                               **({'projection': 'conversation'} if action == 'conversation' else {})))
+                    return self.output(200, self.notification_page(
+                        lambda: bridge.timeline_read(thread_id, limit=int(query.get('limit', ['20'])[0]), before=query.get('before', [None])[0],
+                                                    **({'projection': 'conversation'} if action == 'conversation' else {})), bridge.host, thread_id))
                 if action == 'process':
                     return self.output(200, bridge.timeline_read(thread_id, 'process', cursor=query.get('cursor', [''])[0],
                                                                after=query.get('after', [None])[0], limit=int(query.get('limit', ['20'])[0])))
