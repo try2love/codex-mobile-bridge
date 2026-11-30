@@ -593,3 +593,42 @@ test('a trusted phone can be disabled while offline and remote uncertainty stays
   assert.equal(ui.node('result').textContent,'Connection is blocked locally. The cloud permission change could not be confirmed; refresh before trying again.');
   assert.equal(ui.calls.filter(call=>call.action==='access').length,1);
 });
+
+
+test('cloud groups stay collapsed initially and disclosure does not replay operations or reset drafts',async()=>{
+  const ui=fixture();await signedIn(ui,officialAccount);
+  const groups=ui.root().querySelectorAll('[data-cloud-group]');
+  assert.equal(groups.length,3);assert.ok(groups.every(group=>!group.open));
+  groups[0].open=true;ui.node('code').value='unsubmitted-code';
+  ui.update({...officialAccount,runtime:{state:'connecting'}});ui.language('en');
+  assert.equal(groups[0].open,true);assert.equal(ui.node('code').value,'unsubmitted-code');
+  assert.match(ui.node('state').textContent,/connecting/);
+  assert.deepEqual(ui.calls,[]);
+});
+
+test('collapsed cloud summaries expose web permission and verified pairing requests',async()=>{
+  const ui=fixture();await signedIn(ui);ui.language('en');
+  assert.equal(ui.node('web-summary').textContent,'Disabled');
+  ui.responses.devices={devices:[
+    {binding_id:'paired',device_name:'Phone A',remote_status:'active',trusted:true},
+    {binding_id:'pending',device_name:'Phone B',remote_status:'pending',proof_verified:true},
+    {binding_id:'unverified',remote_status:'pending',proof_verified:false},
+    {binding_id:'revoked',remote_status:'revoked'}
+  ]};
+  await ui.tick(2000);
+  assert.equal(ui.node('device-summary').textContent,'2 phones · 1 awaiting pairing');
+  assert.ok(ui.root().querySelectorAll('[data-cloud-group]').every(group=>!group.open));
+  ui.update({...account,web_access:{allowed:true,revision:1,error:''}});await ui.flush();
+  assert.equal(ui.node('web-summary').textContent,'Enabled');
+});
+
+
+test('a signed-out cloud configuration error remains visible outside the collapsed account',async()=>{
+  const ui=fixture();ui.language('en');
+  ui.update({configured:false,enabled:false,runtime:{state:'unavailable',code:'invalid_local_configuration'}});
+  assert.equal(ui.node('account').hidden,true);
+  assert.equal(ui.node('signed-out-state').hidden,false);
+  assert.match(ui.node('signed-out-state').textContent,/Local cloud configuration is invalid/);
+  ui.update({configured:false,enabled:false,runtime:{state:'stopped'}});
+  assert.equal(ui.node('signed-out-state').hidden,true);
+});

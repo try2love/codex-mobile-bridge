@@ -4,26 +4,39 @@
   const officialOrigin='https://bridge.apijr.xyz';
   const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('section'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
   root.id='cloud-account';root.className='network-section';root.setAttribute('aria-labelledby','cloud-connections-title');
-  root.innerHTML=`<div class="section-head"><h2 id="cloud-connections-title"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><span data-i18n="Cloud Relay">Cloud Relay</span></h2><button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button></div>
+  root.innerHTML=`<div class="section-head"><div class="cloud-heading"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><div class="cloud-heading-copy"><h2 id="cloud-connections-title"><span data-i18n="Cloud Relay">Cloud Relay</span></h2><span class="cloud-region-note" data-i18n="Best for direct access in China">Best for direct access in China</span></div></div><button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button></div>
     <div class="network-group cloud-connection-body">
-    <p class="hint" data-cloud-signin-hint data-i18n="Sign in to use the cloud relay. Your direct connections are unchanged.">Sign in to use the cloud relay. Your direct connections are unchanged.</p>
-    <p data-cloud-state role="status"></p>
-    <section class="cloud-sponsor" data-cloud-sponsor hidden aria-labelledby="cloud-sponsor-title"><h3 id="cloud-sponsor-title" data-i18n="Sponsor support">Sponsor support</h3>
-    <p class="hint" id="cloud-sponsor-help" data-i18n="After purchasing, sign in to your Official Cloud account and redeem the code on this page.">After purchasing, sign in to your Official Cloud account and redeem the code on this page.</p>
-    <button type="button" data-cloud-open-sponsor aria-haspopup="dialog" aria-controls="cloud-sponsor-dialog" aria-describedby="cloud-sponsor-help" data-i18n="Buy a 30-day Official Cloud activation code (Xianyu)">Buy a 30-day Official Cloud activation code (Xianyu)</button></section>
-    <div data-cloud-account hidden><p data-cloud-identity></p>
-    <div class="actions"><button type="button" data-cloud-action="entitlement" data-i18n="Refresh Entitlement">Refresh Entitlement</button><button type="button" data-cloud-action="logout" data-i18n="Log Out">Log Out</button></div>
-    <p data-cloud-entitlement></p><div data-cloud-redeem hidden><label><span data-i18n="Service-days redemption code">Service-days redemption code</span><input data-cloud-code autocomplete="off" maxlength="128"></label><button type="button" data-cloud-action="redeem" data-i18n="Redeem">Redeem</button></div>
-    <div class="cloud-device cloud-web-access"><h3 data-i18n="Web Cloud Access">Web Cloud Access</h3>
-    <p class="hint" id="cloud-web-help" data-i18n="Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.">Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.</p>
-    <label class="cloud-device-allow"><input type="checkbox" role="switch" data-cloud-web-allow aria-describedby="cloud-web-help"><span data-i18n="Allow web access to this computer">Allow web access to this computer</span></label>
-    <p data-cloud-web-state class="hint" role="status"></p>
-    <div class="cloud-web-address" data-cloud-web-address-panel hidden><label data-cloud-web-address-field hidden><span data-i18n="Web cloud address">Web cloud address</span><input data-cloud-web-address type="url" readonly spellcheck="false"></label>
-    <p class="hint" data-cloud-web-address-status role="status"></p><button type="button" data-cloud-web-address-refresh hidden data-i18n="Refresh address">Refresh address</button></div>
-    <button type="button" data-cloud-web-disable hidden data-i18n="Retry saving web access as disabled">Retry saving web access as disabled</button></div>
-    <h3 data-i18n="Cloud Devices">Cloud Devices</h3>
-    <p data-cloud-directory-error class="hint" role="status"></p><div data-cloud-devices></div></div>
-    <p data-cloud-result role="status"></p></div>`;
+    <p class="hint cloud-signin-hint" data-cloud-signin-hint data-i18n="Sign in to use the cloud relay. Your direct connections are unchanged.">Sign in to use the cloud relay. Your direct connections are unchanged.</p>
+    <p class="hint cloud-signin-hint" data-cloud-signed-out-state role="status" hidden></p>
+    <div data-cloud-account hidden>
+      <details class="cloud-connection-group" data-cloud-group="account">
+        <summary class="gateway-setting-row network-row network-disclosure cloud-account-summary"><span class="connection-title"><strong data-cloud-account-label></strong><span class="connection-summary" data-cloud-account-summary></span><span class="connection-summary" data-cloud-entitlement></span></span><span class="cloud-row-status" data-cloud-state role="status"></span></summary>
+        <div class="cloud-connection-details">
+          <p class="connection-summary" data-cloud-identity></p>
+          <div class="actions"><button type="button" class="gateway-button" data-cloud-action="entitlement" data-i18n="Refresh Entitlement">Refresh Entitlement</button><button type="button" class="gateway-button" data-cloud-action="logout" data-i18n="Log Out">Log Out</button></div>
+          <div data-cloud-redeem hidden><label><span data-i18n="Service-days redemption code">Service-days redemption code</span><input data-cloud-code autocomplete="off" maxlength="128"></label><button type="button" class="gateway-button" data-cloud-action="redeem" data-i18n="Redeem">Redeem</button></div>
+          <section class="cloud-sponsor" data-cloud-sponsor hidden aria-labelledby="cloud-sponsor-title"><h3 id="cloud-sponsor-title" data-i18n="Sponsor support">Sponsor support</h3>
+          <p class="hint" id="cloud-sponsor-help" data-i18n="After purchasing, sign in to your Official Cloud account and redeem the code on this page.">After purchasing, sign in to your Official Cloud account and redeem the code on this page.</p>
+          <button type="button" class="gateway-button" data-cloud-open-sponsor aria-haspopup="dialog" aria-controls="cloud-sponsor-dialog" aria-describedby="cloud-sponsor-help" data-i18n="Buy a 30-day Official Cloud activation code (Xianyu)">Buy a 30-day Official Cloud activation code (Xianyu)</button></section>
+        </div>
+      </details>
+      <details class="cloud-connection-group" data-cloud-group="web">
+        <summary class="gateway-setting-row network-row network-disclosure"><span class="connection-title"><strong data-i18n="Web Cloud Access">Web Cloud Access</strong><span class="connection-summary" data-cloud-web-summary></span></span></summary>
+        <div class="cloud-connection-details cloud-web-access">
+          <label class="cloud-device-allow"><input type="checkbox" role="switch" class="gateway-switch" data-cloud-web-allow aria-describedby="cloud-web-help"><span data-i18n="Allow web access to this computer">Allow web access to this computer</span></label>
+          <p class="hint" id="cloud-web-help" data-i18n="Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.">Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.</p>
+          <p data-cloud-web-state class="hint" role="status"></p>
+          <div class="cloud-web-address" data-cloud-web-address-panel hidden><label data-cloud-web-address-field hidden><span data-i18n="Web cloud address">Web cloud address</span><input data-cloud-web-address type="url" readonly spellcheck="false"></label>
+          <p class="hint" data-cloud-web-address-status role="status"></p><button type="button" class="gateway-button" data-cloud-web-address-refresh hidden data-i18n="Refresh address">Refresh address</button></div>
+          <button type="button" class="gateway-button" data-cloud-web-disable hidden data-i18n="Retry saving web access as disabled">Retry saving web access as disabled</button>
+        </div>
+      </details>
+      <details class="cloud-connection-group" data-cloud-group="devices">
+        <summary class="gateway-setting-row network-row network-disclosure"><span class="connection-title"><strong data-i18n="Cloud Devices">Cloud Devices</strong><span class="connection-summary" data-cloud-device-summary role="status"></span></span></summary>
+        <div class="cloud-connection-details"><p data-cloud-directory-error class="hint" role="status"></p><div data-cloud-devices></div></div>
+      </details>
+    </div>
+    <p class="cloud-connection-result" data-cloud-result role="status"></p></div>`;
   dialog.id='cloud-login-dialog';dialog.className='cloud-login-dialog';
   dialog.setAttribute('aria-labelledby','cloud-login-title');dialog.setAttribute('aria-describedby','cloud-login-help');
   dialog.innerHTML=`<div class="cloud-login-head"><h2 id="cloud-login-title">Sign In to Cloud</h2><button type="button" data-cloud-close-login data-close="cloud-login-dialog" data-i18n="Close">Close</button></div>
@@ -196,6 +209,8 @@
     const runtimeState=state.runtime?.state||'stopped';
     const runtimeText=state.enabled&&runtimeState==='stopped'?runtimeMessages.automatic:state.enabled&&runtimeState==='disabled'?runtimeMessages.connecting:Object.hasOwn(runtimeMessages,runtimeState)?runtimeMessages[runtimeState]:runtimeState;
     $('state').textContent=t(runtimeText)+(state.runtime?.code?' / '+codeText(state.runtime.code):'');
+    $('signed-out-state').hidden=!!value.configured||!state.runtime?.code;
+    $('signed-out-state').textContent=$('state').textContent;
     all('button').forEach(button=>button.disabled=busy);
     $('server').disabled=busy;$('login').disabled=busy;
     const custom=$('server').value==='custom';
@@ -206,9 +221,12 @@
     $('account').hidden=!value.configured;
     $('open-login').hidden=!!value.configured;
     $('signin-hint').hidden=!!value.configured;
+    $('account-label').textContent=t(value.origin===officialOrigin?'Official Cloud':'Cloud account');
+    $('account-summary').textContent=value.configured?value.login+(value.origin===officialOrigin?'':' · '+value.origin):'';
     $('identity').textContent=value.configured?(value.origin===officialOrigin?t('Official Cloud'):value.origin)+' / '+value.login+' / '+format('Gateway ID: {id}',{id:value.gateway_id}):'';
     $('redeem').hidden=!(value.configured&&entitlement?.required===true);
     const web=value.web_access;
+    $('web-summary').textContent=!web||web.error?t('Status unavailable'):t(web.allowed?'Enabled':'Disabled');
     $('web-allow').checked=web?.allowed===true&&!web.error;
     $('web-allow').disabled=busy||!value.configured||!web||!!web.error;
     $('web-disable').hidden=web?.error!=='web_access_storage_error';
@@ -254,6 +272,8 @@
     $('directory-error').textContent=directoryError?errorText(directoryError):'';
     const visible=devices.filter(item=>item.remote_status!=='revoked'&&!item.device_revoked&&
       (item.remote_status!=='pending'||item.proof_verified));
+    const pending=visible.filter(item=>item.remote_status==='pending').length;
+    $('device-summary').textContent=directoryError?t('Status unavailable'):pending?format('{count} phones · {pending} awaiting pairing',{count:visible.length,pending}):visible.length?format('{count} paired phones',{count:visible.length}):t('No paired phones or pending requests');
     renderDevices($('devices'),visible.sort((first,second)=>Number(second.remote_status==='pending')-Number(first.remote_status==='pending')));
   }
   function deviceLabel(item){

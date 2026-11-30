@@ -63,7 +63,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
     window.confirm=message=>{window.cloudConfirmation=message;return false;};
     window.settingsSubmissions=0;document.getElementById('desktop-settings').addEventListener('submit',event=>{event.preventDefault();window.settingsSubmissions++;});
   },now);
-  for(const [name,file]of [['style.css','desktop/shell/style.css'],['layout.css','desktop/shell/layout.css']]){
+  for(const [name,file]of [['style.css','desktop/shell/style.css'],['layout.css','desktop/shell/layout.css'],['controls.css','desktop/shared/controls.css'],['network.css','desktop/features/connections/network.css']]){
     const url=baseURL+'/__cloud-i18n/'+name;
     await page.route(url,route=>route.fulfill({contentType:'text/css',body:readFileSync(path.join(root,file),'utf8')+'\n#desktop-settings{width:100%;min-width:0;padding:20px}'}));
     await page.evaluate(url=>{const link=document.createElement('link');link.rel='stylesheet';link.href=url;document.head.append(link);},url);
@@ -77,7 +77,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
   await expect(page.locator('[data-cloud-allow="pinned-original"]')).toBeChecked();
   expect(await page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual([]);
   expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'}]);
-  await page.evaluate(()=>{window.cloudCalls=[];window.cloudAllCalls=[];});
+  await page.evaluate(()=>{window.cloudCalls=[];window.cloudAllCalls=[];window.cloudGroupsInitiallyClosed=[...document.querySelectorAll('[data-cloud-group]')].every(group=>!group.open);document.querySelectorAll('[data-cloud-group]').forEach(group=>group.open=true);});
 });
 
 async function language(page,value){await page.evaluate(value=>BridgeI18n.setLanguage(value),value);}
@@ -1180,4 +1180,32 @@ test('a boolean verification receipt without a registration proof cannot unlock 
   await expect(page.locator('#cloud-login-dialog')).toHaveAttribute('data-view','register');
   await expect(page.locator('[data-cloud-password-field]')).toBeHidden();
   expect(await page.evaluate(()=>window.cloudCalls.length)).toBe(1);
+});
+
+
+test('cloud connection summaries group operations without hiding pending pairing status',async({page},testInfo)=>{
+  expect(await page.evaluate(()=>window.cloudGroupsInitiallyClosed)).toBe(true);
+  await page.evaluate(()=>document.querySelectorAll('[data-cloud-group]').forEach(group=>group.open=false));
+  await expect(page.locator('[data-cloud-action="logout"]')).toBeHidden();
+  await expect(page.locator('[data-cloud-web-allow]')).toBeHidden();
+  await expect(page.locator('[data-cloud-account-summary]')).toHaveText('original-user · https://relay.example.test');
+  await expect(page.locator('[data-cloud-device-summary]')).toContainText('1');
+  await page.locator('[data-cloud-group="account"] > summary').click();
+  await page.locator('[data-cloud-code]').fill('unsent-code');
+  await page.locator('[data-cloud-group="account"] > summary').click();
+  await language(page,'en');
+  await expect(page.locator('[data-cloud-code]')).toBeHidden();
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
+  await page.locator('[data-cloud-group="account"] > summary').click();
+  await expect(page.locator('[data-cloud-code]')).toHaveValue('unsent-code');
+  await page.locator('[data-cloud-group="account"] > summary').click();
+  await page.evaluate(async()=>{window.cloudResponses.devices.devices.push({binding_id:'pending-summary',device_name:'Pairing phone',remote_status:'pending',proof_verified:true});await window.cloudTick();});
+  await expect(page.locator('[data-cloud-device-summary]')).toHaveText('2 phones · 1 awaiting pairing');
+  expect(await page.locator('#cloud-account').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  if(page.viewportSize().width>520)expect(await page.locator('[data-cloud-state]').evaluate(node=>node.getBoundingClientRect().height<=parseFloat(getComputedStyle(node).lineHeight)*2)).toBe(true);
+  const screenshot=testInfo.outputPath('cloud-connection-groups.png');
+  await page.locator('#cloud-account').screenshot({path:screenshot});
+  await testInfo.attach('cloud-connection-groups',{path:screenshot,contentType:'image/png'});
+  await page.locator('[data-cloud-group="devices"] > summary').click();
+  await expect(page.locator('[data-cloud-device="pending-summary"]')).toBeVisible();
 });
