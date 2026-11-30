@@ -116,18 +116,19 @@ final class CloudComputers {
    JSONObject device=devices.optJSONObject(i),gateway=device==null?null:device.optJSONObject("gateway");if(gateway==null)continue;
    String id=device.optString("binding_id"),profile=device.optString("profile"),name=device.optString("name"),status=device.optString("status");
    boolean online=gateway.optBoolean("online"),active="active".equals(status),pending="pending".equals(status);
-   LinearLayout card=app.card();TextView title=app.computerTitle(name);app.add(title,card,4);
-   String kind="custom".equals(device.optString("sourceKind"))?device.optString("customOrigin").replaceFirst("^https://",""):app.L("官方云服务");
-   String state=app.L(!online?"离线":active?"已配对":pending?"待扫码配对":"未配对");
-   app.add(app.text(kind+" · "+device.optString("sourceLogin")+" · "+state,14),card,4);
-   if(pending&&!device.optString("safety").isEmpty())app.add(app.text(device.optString("safety"),13),card,4);
-   if(device.has("proofError"))app.add(app.text(app.L(device.optString("proofError")),13),card,4);
-   app.computerActions(card,"管理云服务",()->rename(profile,gateway.optString("id"),name),()->showPage(profile));
    Runnable pairing=()->{
     if(pending&&!id.isEmpty())pairingCode(profile,id,name,device.optString("safety"));
     else requestPairing(profile,gateway.optString("id"),id,name);
    };
-   app.add(app.button(app.L(active?"重新配对":"扫码配对"),pairing),card,0);
+   LinearLayout card=app.card(),heading=app.column();heading.setOrientation(0);heading.setGravity(android.view.Gravity.CENTER_VERTICAL);heading.addView(app.computerTitle(name),new LinearLayout.LayoutParams(0,-2,1));heading.addView(app.computerMore(name,new String[]{"重命名","管理云服务",active?"重新配对":"扫码配对"},new Runnable[]{()->rename(profile,gateway.optString("id"),name),()->showPage(profile),pairing}),new LinearLayout.LayoutParams(app.dp(48),app.dp(48)));app.add(heading,card,4);
+   String archive=device.optString("archiveOrigin");if(!archive.isEmpty())app.add(app.computerNotifications(archive),card,4);
+   String kind="custom".equals(device.optString("sourceKind"))?device.optString("customOrigin").replaceFirst("^https://",""):app.L("官方云服务");
+   String state=app.L(online?"在线":"离线")+" · "+app.L(active?"已配对":pending?"待扫码配对":"未配对");
+   TextView stateLabel=app.text(state,13);stateLabel.setTextColor(app.homeMutedColor());app.add(stateLabel,card,0);
+   TextView source=app.text(kind+" · "+device.optString("sourceLogin"),13);source.setTextColor(app.homeMutedColor());app.add(source,card,8);
+   if(pending&&!device.optString("safety").isEmpty())app.add(app.text(device.optString("safety"),13),card,4);
+   if(device.has("proofError"))app.add(app.text(app.L(device.optString("proofError")),13),card,4);
+   Button connect=app.button(app.L(active?"连接":"扫码配对"),active?()->open(profile,id,name):pairing);connect.setEnabled(online);connect.setAlpha(online?1f:.5f);app.add(connect,card,0);
    if(online){card.setOnClickListener(t->{if(active)open(profile,id,name);else pairing.run();});card.setContentDescription(app.L("连接 ")+name);}
    app.add(card,rows,12);
   }

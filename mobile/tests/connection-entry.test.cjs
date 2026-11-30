@@ -77,7 +77,8 @@ test('Android offline reader separates the local document from live gateway navi
 
 test('Android keeps the private offline anchor out of external URL validation and requires HTTP 200 proof',()=>{
  const client=fs.readFileSync(path.join(root,'mobile/android/src/io/github/try2love/codexbridge/EventClient.java'),'utf8');
- assert.match(method(client,'static JSONObject request('),/getResponseCode\(\)!=200\)throw/);
+ assert.match(method(client,'static JSONObject request(String origin,String path,JSONObject body,String csrf)'),/return request\(origin,path,body,csrf,null\)/);
+ assert.match(method(client,'static JSONObject request(String origin,String path,JSONObject body,String csrf,Headers headers)'),/getResponseCode\(\)!=200\)throw/);
  assert.match(method(android,'private void connect(String target,JSONObject offlineAnchor)'),/GatewayURL\.targetBase\(target\).*\?offlineAnchor=.*connectDocument\(url,target,base\)/s);
  assert.match(method(android,'public void onPageFinished(WebView view,String target)'),/target\.equals\(offlineTarget\).*epoch==documentEpoch.*GatewayURL\.isChatPage\(loaded,document\).*offlineBridge\.attach/s);
 });

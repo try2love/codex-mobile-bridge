@@ -5,6 +5,7 @@ final class MobileStrings {
  static {
   values.put("云服务","Cloud service");values.put("官方云服务","Official cloud");values.put("自建云服务","Self-hosted cloud");
   values.put("国内直连最佳","Best for direct access in China");
+  values.put("更多选项","More options");
   values.put("添加云服务","Add cloud service");values.put("退出云账号","Sign out of cloud account");values.put("删除云服务配置","Delete cloud configuration");
   values.put("云服务不可用","Cloud service unavailable");values.put("云登录密钥不可用","Cloud credentials are unavailable");values.put("云操作未完成","Cloud operation did not finish");
   values.put("密码","Password");values.put("已停用","Disabled");values.put("已登录","Signed in");values.put("已退出","Signed out");values.put("接入","Connection");

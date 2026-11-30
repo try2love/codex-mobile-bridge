@@ -489,6 +489,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private int pageColor(){return ui.dark?ui.page:0xfff5f5f3;}
  private int textColor(){return ui.dark?ui.text:0xff202124;}
  private int mutedColor(){return ui.dark?ui.muted:0xff777b80;}
+ int homeMutedColor(){return ui.dark?ui.muted:0xff62666b;}
  private int surfaceColor(){return ui.dark?ui.surface:0xffffffff;}
  private int buttonColor(){return ui.dark?ui.pressed:0xfff4f5f7;}
  private void syncWebTheme(){if(web!=null&&GatewayURL.sameOrigin(web.getUrl(),pageOrigin))web.evaluateJavascript("window.BridgeNativeTheme={theme:"+JSONObject.quote(SettingsUi.theme(this))+",dark:"+ui.dark+"};document.dispatchEvent(new Event(\"bridge-native-theme\"));",null);}
@@ -713,23 +714,42 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  }
  void clear(){if(cloudDownloadGrant!=null){cloudDownloadGrant.close();cloudDownloadGrant=null;}cloudView=false;cloudProfile="";cloudArchiveOrigin="";cloudNotificationTarget=null;offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
  void home(){if(cloud!=null){if(cloudView||cloud.isOpening())cloud.rememberHome();cloud.leave();if(cloudView)cloud.closeView();}clear();header(false);status.setVisibility(View.GONE);ScrollView scroll=new ScrollView(ui.context);scroll.setFillViewport(true);LinearLayout content=column();content.setPadding(dp(20),dp(16),dp(20),dp(24));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+  boolean hasComputers=!saved().isEmpty()||!DshMobileStore.ids(this).isEmpty()||(cloud!=null&&cloud.enabled());
+  if(!hasComputers){
   ImageView icon=new ImageView(ui.context);icon.setImageResource(getResources().getIdentifier("ic_computer","drawable",getPackageName()));icon.setColorFilter(textColor());icon.setScaleType(ImageView.ScaleType.FIT_CENTER);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(64),dp(58));ip.gravity=Gravity.CENTER;ip.bottomMargin=dp(24);content.addView(icon,ip);
   TextView headline=text(L("电脑上的工作，\n带在身边。"),30);headline.setTypeface(null,android.graphics.Typeface.BOLD);headline.setGravity(Gravity.CENTER);add(headline,content,10);
   TextView intro=text(L("继续聊天、查看结果，让电脑替你运行。"),15);intro.setTextColor(mutedColor());intro.setGravity(Gravity.CENTER);add(intro,content,26);
-  LinearLayout connection=card();if(cloud!=null)add(button(L("云服务"),cloud::account),connection,8);Button scan=button(L("扫码连接电脑"),this::scan);scan.setTextColor(surfaceColor());scan.setBackground(background(textColor(),16));add(scan,connection,8);add(button(L("输入网关地址"),this::manualAddress),connection,8);add(button("DSH Mobile",()->manualDsh()),connection,0);add(connection,content,24);
-  LinearLayout sectionRow=new LinearLayout(ui.context);sectionRow.setGravity(Gravity.CENTER_VERTICAL);TextView section=text(L("我的电脑"),19);section.setTypeface(null,android.graphics.Typeface.BOLD);sectionRow.addView(section,new LinearLayout.LayoutParams(0,-2,1));sectionRow.addView(button(L("刷新状态"),()->{checkComputers();MonitorService.refresh();if(cloud!=null)cloud.refresh();}));add(sectionRow,content,12);
+  }
+  if(cloud!=null){
+   Button entry=button(L("云服务")+"\n"+L("国内直连最佳"),cloud::account);entry.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);entry.setMinHeight(dp(72));
+   android.graphics.drawable.Drawable cloudIcon=getDrawable(getResources().getIdentifier("ic_cloud","drawable",getPackageName())),chevron=getDrawable(getResources().getIdentifier("ic_chevron_right","drawable",getPackageName()));cloudIcon.setTint(textColor());chevron.setTint(homeMutedColor());entry.setCompoundDrawablesRelativeWithIntrinsicBounds(cloudIcon,null,chevron,null);entry.setCompoundDrawablePadding(dp(12));
+   android.text.SpannableString copy=new android.text.SpannableString(entry.getText());int detail=copy.toString().indexOf('\n')+1;copy.setSpan(new android.text.style.RelativeSizeSpan(.8f),detail,copy.length(),0);copy.setSpan(new android.text.style.ForegroundColorSpan(homeMutedColor()),detail,copy.length(),0);entry.setText(copy);add(entry,content,20);
+  }
+  if(!hasComputers)add(homeConnections(),content,24);
+  LinearLayout sectionRow=new LinearLayout(ui.context);sectionRow.setGravity(Gravity.CENTER_VERTICAL);TextView section=text(L("我的电脑"),19);section.setTypeface(null,android.graphics.Typeface.BOLD);sectionRow.addView(section,new LinearLayout.LayoutParams(0,-2,1));Button refresh=homeTextButton(L("刷新状态"),()->{checkComputers();MonitorService.retrySources();if(cloud!=null)cloud.refresh();});sectionRow.addView(refresh);add(sectionRow,content,8);
   if(cloud!=null)cloud.show(content);
   if(saved().isEmpty()&&DshMobileStore.ids(this).isEmpty()&&(cloud==null||!cloud.enabled())){LinearLayout empty=card();add(text(L("还没有连接的电脑"),17),empty,6);TextView hint=text(L("在电脑网关中展开“扫码登录”，然后用上方按钮扫描。"),14);hint.setTextColor(mutedColor());add(hint,empty,0);add(empty,content,18);}
   for(String entry:recentComputers()){
    if(entry.startsWith("dsh:")){add(dshComputer(entry.substring(4)),content,12);continue;}
    LinearLayout computer=card(),heading=new LinearLayout(ui.context);heading.setGravity(Gravity.CENTER_VERTICAL);
-   TextView name=text(computerName(entry),17);name.setTypeface(null,android.graphics.Typeface.BOLD);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.END);name.setPadding(dp(10),dp(5),dp(8),dp(5));heading.addView(name,new LinearLayout.LayoutParams(0,-2,1));LinearLayout apps=new LinearLayout(ui.context);apps.setGravity(Gravity.CENTER_VERTICAL);heading.addView(apps);homeNotifications.put(entry,apps);add(heading,computer,4);
+   TextView name=computerTitle(computerName(entry));heading.addView(name,new LinearLayout.LayoutParams(0,-2,1));heading.addView(computerMore(computerName(entry),new String[]{"重命名","管理这台电脑"},new Runnable[]{()->renameComputer(entry),()->manageComputer(entry)}),new LinearLayout.LayoutParams(dp(48),dp(48)));add(heading,computer,4);
    computerTitles.put(entry,name);LinearLayout addresses=column();addressLists.put(entry,addresses);paintAddresses(entry);add(addresses,computer,4);
-   LinearLayout actions=new LinearLayout(ui.context);Button rename=button(L("重命名"),()->renameComputer(entry));Button remove=button(L("管理这台电脑"),()->manageComputer(entry));
-   LinearLayout.LayoutParams renameSize=new LinearLayout.LayoutParams(0,-2,1);renameSize.setMarginEnd(dp(8));actions.addView(rename,renameSize);actions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));add(actions,computer,0);
+   add(computerNotifications(entry),computer,0);
    computer.setOnClickListener(v->openComputer(entry,"/"));computer.setContentDescription(L("连接 ")+computerName(entry));add(computer,content,12);
   }
+  if(hasComputers){TextView connect=text(L("连接电脑"),17);connect.setTypeface(null,android.graphics.Typeface.BOLD);add(connect,content,8);add(homeConnections(),content,16);}
   TextView foot=text(L("外出使用 HTTPS 地址；局域网地址需要连接同一网络。"),13);foot.setTextColor(mutedColor());foot.setGravity(Gravity.CENTER);add(foot,content,0);renderComputerNotifications();checkComputers();
+ }
+ Button homeTextButton(String title,Runnable action){Button value=button(title,action);value.setTextSize(14);value.setTextColor(homeMutedColor());value.setMinHeight(dp(48));value.setPadding(dp(8),dp(8),dp(8),dp(8));android.util.TypedValue ripple=new android.util.TypedValue();ui.context.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true);value.setBackgroundResource(ripple.resourceId);return value;}
+ LinearLayout homeConnections(){
+  LinearLayout group=column(),direct=new LinearLayout(ui.context);direct.setBaselineAligned(false);
+  Button scan=button(L("扫码连接电脑"),this::scan);scan.setTextColor(surfaceColor());scan.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ui.dark?0x33ffffff:0x33000000),background(textColor(),12),null));scan.setPadding(dp(12),dp(10),dp(12),dp(10));
+  Button address=button(L("输入网关地址"),this::manualAddress);address.setPadding(dp(12),dp(10),dp(12),dp(10));
+  LinearLayout.LayoutParams first=new LinearLayout.LayoutParams(0,-1,1);first.setMarginEnd(dp(8));direct.addView(scan,first);direct.addView(address,new LinearLayout.LayoutParams(0,-1,1));add(direct,group,4);add(homeTextButton("DSH Mobile",this::manualDsh),group,0);return group;
+ }
+ LinearLayout computerNotifications(String address){LinearLayout apps=new LinearLayout(ui.context);apps.setGravity(Gravity.CENTER_VERTICAL);homeNotifications.put(address,apps);return apps;}
+ ImageButton computerMore(String name,String[] titles,Runnable[] actions){
+  ImageButton more=icon("ic_more",L("更多选项")+" · "+name,()->{});more.setOnClickListener(anchor->{PopupMenu menu=new PopupMenu(ui.context,anchor,Gravity.END);for(int i=0;i<titles.length;i++)menu.getMenu().add(0,i,i,L(titles[i]));menu.setOnMenuItemClickListener(item->{actions[item.getItemId()].run();return true;});menu.show();});return more;
  }
  List<String> recentComputers(){List<String> entries=new ArrayList<>(saved());for(String id:DshMobileStore.ids(this))entries.add("dsh:"+id);entries.sort((a,b)->{int order=Long.compare(prefs.getLong("last-opened:"+b,0),prefs.getLong("last-opened:"+a,0));return order!=0?order:a.compareTo(b);});return entries;}
  LinearLayout dshComputer(String id){
@@ -1068,8 +1088,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  void cloudAccountsChanged(String... profiles){if(web==null){home();return;}if(cloudView)for(String profile:profiles)if(profile.equals(cloudProfile)){home();return;}}
  void closeCloudProfile(String profile){if(cloudView&&profile.equals(cloudProfile))home();}
  void cloudProfileSignedOut(String profile){for(String address:prefs.getStringSet("cloud-archives:"+profile,Collections.emptySet()))offlineBridge.status(address,"loggedOut");}
- TextView computerTitle(String name){TextView title=text(name,17);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setSingleLine();title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setPadding(dp(10),dp(5),dp(8),dp(5));return title;}
- void computerActions(LinearLayout card,String title,Runnable rename,Runnable manage){LinearLayout row=new LinearLayout(ui.context);LinearLayout.LayoutParams first=new LinearLayout.LayoutParams(0,-2,1);first.setMarginEnd(dp(8));row.addView(button(L("重命名"),rename),first);row.addView(button(L(title),manage),new LinearLayout.LayoutParams(0,-2,1));add(row,card,0);}
+ TextView computerTitle(String name){TextView title=text(name,17);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setPadding(0,dp(5),dp(8),dp(5));return title;}
  void cloudProgress(String name){clear();header(true);status.setVisibility(View.GONE);LinearLayout panel=column();panel.setGravity(Gravity.CENTER_VERTICAL);panel.setPadding(dp(24),0,dp(24),0);entryProgress=panel;root.addView(panel,new LinearLayout.LayoutParams(-1,0,1));panel.addView(text(L("正在连接 · ")+name,20));panel.addView(button(L("取消"),this::home));}
  void settings(){if(settingsPage==null||!settingsPage.isShowing()){settingsPage=new SettingsPage(this,0);settingsPage.show();}}
  void reopenSettings(SettingsPage previous){if(previous!=settingsPage||!previous.isShowing()||previous.isClosing())return;SettingsPage replacement=previous.replacement();previous.dismiss();settingsPage=replacement;settingsPage.show();}
