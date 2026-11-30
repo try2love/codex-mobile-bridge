@@ -1,7 +1,5 @@
 """Small, bounded WebSocket transport for an existing terminal session."""
-import base64
 import collections
-import hashlib
 import hmac
 import json
 import socket
@@ -10,70 +8,22 @@ import threading
 import time
 
 
-GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
-MAX_FRAME = 32768
-
-
-def _read(stream, size):
-    data = bytearray()
-    while len(data) < size:
-        part = stream.read(size - len(data))
-        if not part:
-            raise EOFError()
-        data.extend(part)
-    return bytes(data)
-
-
-def _frame(stream):
-    head = _read(stream, 2)
-    opcode = head[0] & 15
-    if head[0] & 0x70 or not head[0] & 0x80 or not head[1] & 0x80:
-        raise ValueError('Invalid WebSocket frame')
-    size = head[1] & 127
-    if size == 126:
-        size = struct.unpack('!H', _read(stream, 2))[0]
-        if size < 126: raise ValueError('Nonminimal WebSocket length')
-    elif size == 127:
-        size = struct.unpack('!Q', _read(stream, 8))[0]
-        if size < 65536: raise ValueError('Nonminimal WebSocket length')
-    if size > MAX_FRAME or opcode not in (1, 8, 9, 10) or (opcode >= 8 and size > 125):
-        raise ValueError('Unsupported WebSocket frame')
-    mask = _read(stream, 4)
-    return opcode, bytes(byte ^ mask[index % 4] for index, byte in enumerate(_read(stream, size)))
+from bridge.api.websocket import accept_key, frame, read_frame, upgrade
 
 
 def serve(handler, bridge, thread, owner, identifier, after, csrf, enabled):
     """Upgrade only an already authenticated, CSRF checked terminal read route."""
-    headers = handler.headers
-    key = headers.get('Sec-WebSocket-Key', '')
-    protocols = [item.strip() for item in headers.get('Sec-WebSocket-Protocol', '').split(',')]
-    if (headers.get('Upgrade', '').lower() != 'websocket' or
-            'upgrade' not in [item.strip().lower() for item in headers.get('Connection', '').split(',')] or
-            headers.get('Sec-WebSocket-Version') != '13' or
-            len(headers.get_all('Sec-WebSocket-Key', [])) != 1 or
-            len(headers.get_all('Sec-WebSocket-Protocol', [])) != 1 or
-            len(protocols) != 2 or protocols[0] != 'terminal.v1' or
-            not hmac.compare_digest(protocols[1], csrf) or
-            headers.get('Content-Length') or headers.get('Transfer-Encoding')):
-        raise PermissionError('终端连接验证失败')
     try:
-        if len(key) != 24 or len(base64.b64decode(key, validate=True)) != 16:
-            raise ValueError()
-    except ValueError:
+        accept = accept_key(handler.headers, 'terminal.v1', csrf)
+    except PermissionError:
         raise PermissionError('终端连接验证失败') from None
     # Validate binding before 101. An unknown or other owner's PTY is never upgraded.
     bridge.terminal(thread, owner, 'poll', {'id': identifier, 'after': after, 'waitMs': 0})
     if not handler.server.terminal_sockets.acquire(blocking=False):
         handler.output(503, {'error': '终端连接数已满'})
         return
-    accept = base64.b64encode(hashlib.sha1((key + GUID).encode('ascii')).digest()).decode('ascii')
     try:
-        handler.send_response(101, 'Switching Protocols')
-        handler.send_header('Upgrade', 'websocket')
-        handler.send_header('Connection', 'Upgrade')
-        handler.send_header('Sec-WebSocket-Accept', accept)
-        handler.send_header('Sec-WebSocket-Protocol', 'terminal.v1')
-        handler.end_headers()
+        upgrade(handler, accept, 'terminal.v1')
     except Exception:
         handler.server.terminal_sockets.release()
         raise
@@ -90,12 +40,8 @@ def serve(handler, bridge, thread, owner, identifier, after, csrf, enabled):
     def emit(opcode, payload):
         if isinstance(payload, dict):
             payload = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-        if len(payload) > 1048576: raise ValueError('WebSocket output too large')
-        head = (bytes((0x80 | opcode, len(payload))) if len(payload) < 126 else
-                bytes((0x80 | opcode, 126)) + struct.pack('!H', len(payload)) if len(payload) <= 65535 else
-                bytes((0x80 | opcode, 127)) + struct.pack('!Q', len(payload)))
         with send_lock:
-            handler.wfile.write(head + payload)
+            handler.wfile.write(frame(opcode, payload))
             handler.wfile.flush()
 
     def authorized():
@@ -157,7 +103,7 @@ def serve(handler, bridge, thread, owner, identifier, after, csrf, enabled):
     worker.start()
     try:
         while not stopped.is_set():
-            opcode, payload = _frame(handler.rfile)
+            opcode, payload = read_frame(handler.rfile)
             if opcode == 8: break
             if opcode == 9:
                 emit(10, payload)

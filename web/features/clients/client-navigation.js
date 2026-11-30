@@ -86,8 +86,9 @@ class ClientNavigation {
     document.querySelector('#chat .chat-info').before(this.icon('codex'));
     new MutationObserver(()=>document.body.classList.toggle('gateway-authenticated',!document.getElementById('app').hidden)).observe(document.getElementById('app'),{attributes:true,attributeFilter:['hidden']});
     document.addEventListener('bridge-language',()=>{this.paint();BridgeI18n.apply();});
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)this.refresh();});
-    this.timer=setInterval(()=>this.poll(),15000);this.connectingTimer=setInterval(()=>this.poll(true),2000);this.paint();
+    window.BridgeUpdates?.listen({kind:'clients'},()=>this.refresh({silent:true}),{
+      active:()=>!document.getElementById('app').hidden&&!this.hasUncertain(),
+    });this.paint();
   }
   syncHome(){this.home.hidden=!BridgeHost.hasNativeLayout();}
   restoreClientSelection(){
@@ -227,7 +228,7 @@ class ClientNavigation {
     this.onClientStates?.(this.clients);
   }
   async refresh({silent=false}={}){
-    if(this.loading||this.pending.size||this.choosing||document.getElementById('app').hidden)return;
+    if(this.loading||this.pending.size||this.choosing||document.hidden||document.getElementById('app').hidden)return;
     this.loading=true;const revision=this.revision;
     try{const data=await ClientLifecycle.request(signal=>this.request('/api/clients',undefined,signal),{timeout:this.statusTimeout??25000,uncertain:false,message:'客户端状态读取超时，请重试。'});if(revision===this.revision){this.statusPending=data.pending===true;if(data.refreshError)throw Error(data.refreshError);if(!this.statusPending){ClientLifecycle.reconcile(this.operationFailures,this.managementClients(data.clients));this.applyClients(data);}}}
     catch(error){if(!(silent&&this.clientsKnown))this.notify(error.message);}finally{this.loading=false;this.paint();}
@@ -240,10 +241,6 @@ class ClientNavigation {
     try{const value=await this.request('/api/clients',{action:'scan-wsl'});if(revision!==this.revision)return;this.applyClients(value);if(value.errors?.length)this.notify(value.errors.map(row=>row.distribution+'：'+row.error).join('\n'));}
     catch(error){if(revision===this.revision)this.notify(error.message);}
     finally{if(revision===this.revision){this.choosing=null;this.revision++;button.disabled=false;this.paint();}}
-  }
-  poll(fast=false){
-    if(document.hidden||document.getElementById('app').hidden||this.hasUncertain()||(fast&&!this.statusPending&&!this.managementClients().some(client=>ClientLifecycle.connection(client).waiting)))return;
-    return this.refresh({silent:true});
   }
   connection(client){return ClientLifecycle.connection({...client,pendingEnable:this.gatewayRunning!==false&&this.pending.has(client.id)&&client.enabled});}
   managementClients(clients=this.clients){return clients.flatMap(client=>client.id==='codex'&&client.entries?.length?client.entries.map(entry=>({...entry,id:entry.id==='desktop'?'codex':entry.id,parentId:'codex'})):client.id==='claude'&&client.entries?.length?[{...client,enabled:client.nativeEnabled??client.enabled,parentId:'claude'},...client.entries.map(entry=>({...entry,parentId:'claude'}))]:[client]);}

@@ -31,8 +31,10 @@ public final class MobileEventTests {
   final ExecutorService workers=Executors.newCachedThreadPool();
   final List<String> targets=new CopyOnWriteArrayList<>();
   final List<Integer> responseBytes=new CopyOnWriteArrayList<>();
-  volatile String stream="fixture-stream";volatile int cursor=200,status=200,unread=-1;volatile boolean enabled=true,longPoll;
-  synchronized void advance(int value){cursor=value;notifyAll();}
+  volatile String stream="fixture-stream";volatile int cursor=200,status=200,unread=-1;volatile boolean enabled=true;
+  volatile long revision;
+  synchronized void changed(){revision++;notifyAll();}
+  void advance(int value){cursor=value;changed();}
   volatile CountDownLatch received,release;final AtomicBoolean slow=new AtomicBoolean();
   Gateway()throws Exception {workers.submit(()->{while(!socket.isClosed())try{Socket client=socket.accept();workers.submit(()->serve(client));}catch(IOException ignored){}});}
   String origin(){return "http://127.0.0.1:"+socket.getLocalPort();}
@@ -41,17 +43,23 @@ public final class MobileEventTests {
    ByteArrayOutputStream raw=new ByteArrayOutputStream();int c;while((c=client.getInputStream().read())!=-1){raw.write(c);byte[] b=raw.toByteArray();int n=b.length;if(n>=4&&b[n-4]==13&&b[n-3]==10&&b[n-2]==13&&b[n-1]==10)break;}
    String headers=raw.toString("UTF-8"),target=headers.split(" ")[1];targets.add(target);
    check(headers.toLowerCase(Locale.ROOT).contains("origin: "+origin()),"Origin header retained");check(headers.contains(EventClient.USER_AGENT),"Native user agent retained");
+   if(target.equals("/api/updates")){
+    OutputStream out=client.getOutputStream();out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+    long sent=-1;
+    while(!socket.isClosed()){
+     long current=revision;
+     out.write((current==sent?": heartbeat\n\n":"data: changed\n\n").getBytes(StandardCharsets.US_ASCII));out.flush();sent=current;
+     synchronized(this){if(sent==revision)wait(100);}
+    }
+    return;
+   }
    if(slow.compareAndSet(true,false)){received.countDown();release.await(5,TimeUnit.SECONDS);}
    long after=target.contains("?after=")?Long.parseLong(target.split("\\?after=")[1].split("&")[0]):0;
-   synchronized(this){
-    while(longPoll&&target.contains("&wait=60")&&cursor==after&&target.contains("&streamId="+stream+"&")&&!socket.isClosed())wait(60000);
-   }
    // Keep events and metadata on one cursor while the test thread advances it.
    int responseCursor=cursor;
    JSONArray events=new JSONArray();for(int i=Math.max(1,responseCursor-199);i<=responseCursor;i++)if(i>after)events.put(new JSONObject().put("id","event-"+i).put("sequence",i).put("threadId","thread").put("host","local").put("kind",i==201?"attention":i%2==0?"request":"completion").put("title",i==201?"Codex 需要你处理":"任务提醒").put("body","消息内容".repeat(30)));
    JSONArray summary=new JSONArray().put(new JSONObject().put("provider","claude").put("kind",responseCursor%2==0?"request":"completion").put("sequence",responseCursor));
    JSONObject value=new JSONObject().put("clients",new JSONArray().put(new JSONObject().put("id","claude").put("enabled",true).put("unread",enabled?(unread<0?responseCursor:unread):0))).put("summary",summary).put("streamId",stream).put("cursor",responseCursor).put("events",events).put("enabled",enabled);
-   if(longPoll)value.put("longPoll",60).put("revision",String.format("%032x",responseCursor));
    byte[] body=value.toString().getBytes(StandardCharsets.UTF_8);
    String head="HTTP/1.1 "+status+" OK\r\nContent-Type: application/json\r\nContent-Length: "+body.length+"\r\nConnection: close\r\n\r\n";
    client.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));client.getOutputStream().write(body);responseBytes.add(body.length);
@@ -79,10 +87,12 @@ public final class MobileEventTests {
   until(()->{receiver.refresh();return cursor(app,address)==expected;},"Checkpoint reaches "+expected);
  }
  static void count(NotificationReceiver receiver,Gateway gateway,int before)throws Exception {
+  gateway.changed();
   until(()->{receiver.refresh();return gateway.responseBytes.size()>before;},"Request completed");
   Thread.sleep(50);
  }
  static void awaitHeld(NotificationReceiver receiver,Gateway gateway,String message)throws Exception {
+  gateway.changed();
   // A checkpoint can become visible before the previous read finishes cleanup.
   until(()->{receiver.refresh();return gateway.received.getCount()==0;},message);
  }
@@ -101,14 +111,13 @@ public final class MobileEventTests {
    check(prefs.commits.get()==writes,"Unchanged reads avoid synchronous checkpoint writes");
    check(statusChanges.get()==changes,"Unchanged reads avoid redundant status updates");
    check(first.targets.get(first.targets.size()-1).endsWith("?after=200"),"Incremental cursor");
-   check(first.responseBytes.get(first.responseBytes.size()-1)<500,"Idle polls avoid downloading old messages");
-   first.cursor=201;poll(receiver,app,address,201);check(delivered.size()==1,"Attention delivered");
+   check(first.responseBytes.get(first.responseBytes.size()-1)<500,"Change reads avoid downloading old messages");
+   first.advance(201);poll(receiver,app,address,201);check(delivered.size()==1,"Attention delivered");
    check(deliveredEvents.get(0).getString("kind").equals("attention")&&deliveredEvents.get(0).getString("title").equals("Codex 需要你处理"),"Attention copy reaches the original notification route");
-   check(logs.stream().anyMatch(line->line.contains("requestMs=")&&line.contains("serverWaitMs=")&&line.contains("overheadMs=")),"Request stages are measured without clock subtraction");
    check(logs.stream().anyMatch(line->line.contains("receiveToPostMs=")&&line.contains("serverAgeMs=")),"System handoff stage is measured");
    check(logs.stream().noneMatch(line->line.contains("消息内容")||line.contains("任务提醒")||line.contains("codex_mobile_session")),"Timing logs omit notification content and credentials");
    requests=first.responseBytes.size();count(receiver,first,requests);check(delivered.size()==1,"Same cursor deduplicated");
-   prefs.putLong("cleared:"+address+":"+first.stream,202);first.cursor=202;poll(receiver,app,address,202);check(delivered.size()==1,"Cleared event suppressed");
+   prefs.putLong("cleared:"+address+":"+first.stream,202);first.advance(202);poll(receiver,app,address,202);check(delivered.size()==1,"Cleared event suppressed");
    first.status=401;first.cursor=203;requests=first.responseBytes.size();count(receiver,first,requests);check(cursor(app,address)==202,"Expired login preserves checkpoint");
    status(receiver,NotificationReceiver.Status.SIGN_IN_REQUIRED);
    first.status=403;requests=first.responseBytes.size();count(receiver,first,requests);
@@ -119,12 +128,12 @@ public final class MobileEventTests {
    check(logs.stream().anyMatch(line->line.contains("http=503")),"Changed failure details remain in logs");
    first.status=200;first.enabled=false;requests=first.responseBytes.size();count(receiver,first,requests);
    status(receiver,NotificationReceiver.Status.RETRYING);
-   first.enabled=true;poll(receiver,app,address,203);status(receiver,NotificationReceiver.Status.RECEIVING);check(delivered.size()==2,"Reconnect catches up");
+   first.enabled=true;first.changed();poll(receiver,app,address,203);status(receiver,NotificationReceiver.Status.RECEIVING);check(delivered.size()==2,"Reconnect catches up");
    receiver.close();first.cursor=205;receiver=receiver(app);receiver.configure(true,true);
    poll(receiver,app,address,205);check(delivered.size()==4,"Service recreation resumes persisted cursor");
-   first.stream="replacement-stream";first.cursor=1;poll(receiver,app,address,1);check(delivered.size()==4,"Stream replacement establishes baseline");
-   first.cursor=2;poll(receiver,app,address,2);check(delivered.size()==5,"New stream remains live");
-   prefs.putBoolean("alerts",false);first.cursor=3;poll(receiver,app,address,3);check(delivered.size()==5,"Muted reception still updates cursor");
+   first.stream="replacement-stream";first.advance(1);poll(receiver,app,address,1);check(delivered.size()==4,"Stream replacement establishes baseline");
+   first.advance(2);poll(receiver,app,address,2);check(delivered.size()==5,"New stream remains live");
+   prefs.putBoolean("alerts",false);first.advance(3);poll(receiver,app,address,3);check(delivered.size()==5,"Muted reception still updates cursor");
    check(ComputerNotifications.clients(app,address).getJSONObject(0).optLong("unread")==3,"Computer badges continue updating");prefs.putBoolean("alerts",true);
    first.hold();first.cursor=4;awaitHeld(receiver,first,"Delayed request started");
    CookieManager.getInstance().value="codex_mobile_session=replaced-account";first.release.countDown();Thread.sleep(80);
@@ -143,7 +152,7 @@ public final class MobileEventTests {
    first.status=200;requests=first.responseBytes.size();count(receiver,first,requests);
    status(receiver,NotificationReceiver.Status.RECEIVING);
    first.hold();awaitHeld(receiver,first,"One computer blocks");
-   second.cursor=201;poll(receiver,app,second.origin(),201);check(delivered.size()==6,"Other computer delivers independently");
+   second.advance(201);poll(receiver,app,second.origin(),201);check(delivered.size()==6,"Other computer delivers independently");
    first.release.countDown();receiver.configure(false,true);Thread.sleep(80);
    requests=first.targets.size()+second.targets.size();receiver.refresh();Thread.sleep(100);
    check(first.targets.size()+second.targets.size()==requests,"Paused receiver schedules no reads");
@@ -151,7 +160,7 @@ public final class MobileEventTests {
    receiver=receiver(app);receiver.configure(true,false);poll(receiver,app,address,10);
    check(delivered.size()==6,"Foreground-only return baselines rather than replaying background history");
    final NotificationReceiver receiverForRefresh=receiver;
-   TaskNotifications.fail=12;first.cursor=12;
+   TaskNotifications.fail=12;first.advance(12);
    until(()->{receiverForRefresh.refresh();return cursor(app,address)==11;},"Successful event is committed before a later delivery fails");
    status(receiver,NotificationReceiver.Status.RETRYING);
    TaskNotifications.fail=-1;poll(receiver,app,address,12);
@@ -167,26 +176,26 @@ public final class MobileEventTests {
    String encoded=new NotificationCheckpoint("saved-stream",42).encode("binding");
    check(NotificationCheckpoint.restore(encoded,"other").cursor==0,"Persisted checkpoint isolates accounts");
    check(NotificationCheckpoint.restore("malformed","binding").cursor==0,"Corrupt checkpoint safely baselines");
-   longPolling();
+   subscriptions();
    sourceSelection();
-   System.out.println("PASS inbox baseline, incremental reads, deduplication, clear/mute, reconnect, process recreation, stream reset, login/removal races, parallel computers, pause and reception status transitions; long-poll capability, four concurrent computers, cancellation and network recovery");
+   System.out.println("PASS inbox baseline, incremental reads, deduplication, clear/mute, reconnect, process recreation, stream reset, login/removal races, parallel subscriptions, idle silence and cancellation");
   }finally{for(NotificationReceiver receiver:receivers)receiver.close();}
  }
- static void longPolling()throws Exception {
-  try(Gateway a=new Gateway();Gateway b=new Gateway();Gateway c=new Gateway();Gateway d=new Gateway();Gateway legacy=new Gateway()){
+ static void subscriptions()throws Exception {
+  try(Gateway a=new Gateway();Gateway b=new Gateway();Gateway c=new Gateway();Gateway d=new Gateway()){
    List<Gateway> gateways=List.of(a,b,c,d);
    App app=new App();Set<String> origins=new HashSet<>();
-   for(Gateway gateway:gateways){gateway.longPoll=true;origins.add(gateway.origin());}
-   origins.add(legacy.origin());app.prefs.values.put("origins",origins);app.prefs.putBoolean("alerts",true);
-   CookieManager.getInstance().value="codex_mobile_session=long-poll-account";
+   for(Gateway gateway:gateways)origins.add(gateway.origin());
+   app.prefs.values.put("origins",origins);app.prefs.putBoolean("alerts",true);
+   CookieManager.getInstance().value="codex_mobile_session=subscription-account";
    NotificationReceiver receiver=receiver(app);receiver.configure(true,true);
-   until(()->gateways.stream().allMatch(g->g.targets.size()>=2)&&legacy.targets.size()==1,"Every computer reaches its own wait");
-   for(Gateway gateway:gateways){check(!gateway.targets.get(0).contains("wait="),"Capability discovery is immediate");check(gateway.targets.get(1).contains("wait=60&streamId=fixture-stream&revision="),"Wait carries cursor, stream and revision");}
+   until(()->gateways.stream().allMatch(g->cursor(app,g.origin())==200),"Every computer gets a baseline");
+   Thread.sleep(300);
+   for(Gateway gateway:gateways){check(gateway.targets.size()==2,"One stream and one read per computer while idle");check(gateway.targets.get(0).equals("/api/updates"),"Stream opens before the baseline");}
    int before=delivered.size();d.advance(201);
    until(()->cursor(app,d.origin())==201,"Fourth computer delivers while the others wait");
    check(delivered.size()==before+1,"Incremental event delivered once");
-   until(()->d.targets.size()>=3,"Success immediately starts the next wait");
-   Thread.sleep(100);check(legacy.targets.size()==1,"Older gateways retain the 15-second interval");
+   check(d.targets.size()==3,"Output reads only on change");
    int requests=a.targets.size();receiver.reconnect();
    until(()->a.targets.size()>requests,"Network availability restarts a pending read immediately");
    receiver.configure(false,true);Thread.sleep(100);
@@ -204,11 +213,11 @@ public final class MobileEventTests {
    app.prefs.values.put("origins",origins);app.prefs.putBoolean("alerts",true);
    NotificationReceiver reader=receiver(app);reader.configure(true,true);
    for(Gateway gateway:gateways)poll(reader,app,gateway.origin(),200);
-   int before=delivered.size();for(Gateway gateway:gateways){gateway.cursor=201;poll(reader,app,gateway.origin(),201);}
+   int before=delivered.size();for(Gateway gateway:gateways){gateway.advance(201);poll(reader,app,gateway.origin(),201);}
    check(delivered.size()==before+4,"Four saved addresses default to enabled");
    for(Gateway gateway:List.of(b,c,d))sourceEnabled(app,gateway.origin(),false);
    reader.configure(true,true);for(Gateway gateway:gateways)poll(reader,app,gateway.origin(),201);
-   before=delivered.size();for(Gateway gateway:gateways){gateway.cursor=202;poll(reader,app,gateway.origin(),202);}
+   before=delivered.size();for(Gateway gateway:gateways){gateway.advance(202);poll(reader,app,gateway.origin(),202);}
    check(delivered.size()==before+1&&delivered.get(before).startsWith(a.origin()+":"),"Only the selected address alerts; other inboxes still advance");
    check(ComputerNotifications.clients(app,b.origin()).getJSONObject(0).optLong("unread")==202,"Muted address keeps its inbox badge");
    reader.close();reader=receiver(app);reader.configure(true,true);b.cursor=203;poll(reader,app,b.origin(),203);
@@ -217,7 +226,7 @@ public final class MobileEventTests {
    sourceEnabled(app,b.origin(),true);sourceEnabled(app,b.origin(),false);sourceEnabled(app,b.origin(),true);
    reader.configure(true,true);b.release.countDown();poll(reader,app,b.origin(),204);
    check(delivered.size()==before+1,"Rapid toggles retire old responses and do not replay muted backlog");
-   b.cursor=205;poll(reader,app,b.origin(),205);check(delivered.size()==before+2,"Re-enabled source alerts for new events");
+   b.advance(205);poll(reader,app,b.origin(),205);check(delivered.size()==before+2,"Re-enabled source alerts for new events");
    b.hold();b.cursor=206;awaitHeld(reader,b,"Enabled response remains in flight");
    sourceEnabled(app,b.origin(),false);reader.configure(true,true);b.release.countDown();poll(reader,app,b.origin(),206);
    check(delivered.size()==before+2,"Disabling an address rejects its in-flight alert");reader.close();

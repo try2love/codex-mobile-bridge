@@ -51,6 +51,8 @@ from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_cs
 LOG = logging.getLogger(__name__)
 from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.api.assets import STATIC, FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, VERSION_KEY, served_asset_bytes
+from bridge.api import updates as update_api
+from bridge.features.network.updates import UpdateBroker
 
 
 @lru_cache(maxsize=32)
@@ -93,12 +95,17 @@ class GatewayServer(ThreadingHTTPServer):
     # HTTP/2 proxies fan a cold page out into many simultaneous HTTP/1.1 connects.
     request_queue_size = 128
 
-    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None):
+    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None):
         self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
         self.auth_owner = shared is None
         self.mobile_updates_owner = shared is None and data_dir is not None
         self.mobile_updates = MobileUpdates(data_dir) if self.mobile_updates_owner else getattr(shared, 'mobile_updates', None)
+        borrowed_updates = shared.updates if shared is not None else updates
+        self.updates_owner = borrowed_updates is None
+        self.updates = UpdateBroker() if self.updates_owner else borrowed_updates
+        self.updates_closed = threading.Event()
+        self.request_slot = threading.local()
         self.local_access = config.get('localAccess', True)
         if shared is None:
             self.bridge = bridge
@@ -143,6 +150,9 @@ class GatewayServer(ThreadingHTTPServer):
 
     def server_close(self):
         try:
+            self.updates_closed.set()
+            if self.updates_owner:
+                self.updates.close()
             if self.auth_owner:
                 self.auth.close()
             if self.mobile_updates_owner and self.cli_connections:
@@ -174,9 +184,15 @@ class GatewayServer(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, client_address):
+        self.request_slot.held = True
         try:
             super().process_request_thread(request, client_address)
         finally:
+            self.release_request_slot()
+
+    def release_request_slot(self):
+        if getattr(self.request_slot, 'held', False):
+            self.request_slot.held = False
             self.slots.release()
 
     def handle_error(self, request, client_address):
@@ -611,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            if path == update_api.PATH:
+                return update_api.serve(self, write, auth)
             if path.startswith('/api/history-transfer/'):
                 return self.history_transfer(path, write, auth)
             if not write and path == '/api/session-transfers':

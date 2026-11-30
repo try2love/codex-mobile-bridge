@@ -6,7 +6,7 @@ class DesktopConnectionsPanel {
     this.deepseekHome.placeholder=this.configurationExample('deepseek');
     const add=document.getElementById('add-client');if(add)add.onclick=()=>this.addClient();
     const refresh=document.getElementById('refresh-clients');if(refresh)refresh.onclick=()=>this.scan(true);
-    document.addEventListener('visibilitychange',()=>{this.syncPolling();if(!document.hidden)this.pollClients();});
+    document.addEventListener('visibilitychange',()=>{this.syncPolling();if(!document.hidden)this.readVisibleClients();});
     root.querySelectorAll('[data-desktop-action]').forEach(button=>button.onclick=()=>button.dataset.desktopAction==='scan'?this.scan(true):this.action(button.dataset.desktopAction));
     root.querySelector('[data-desktop-choose]').onclick=async()=>{try{const path=await api.choose('folder');if(path)this.deepseekHome.value=path;}catch(error){feedback(error.message,true);}};
     document.addEventListener('bridge-language',()=>{this.renderClients();this.renderScan();});
@@ -100,13 +100,19 @@ class DesktopConnectionsPanel {
   }
   syncPolling(){
     const visible=!document.hidden&&!document.getElementById('clients-page').hidden;
-    const interval=visible?(this.clientsPending||this.managementClients().some(client=>this.connection(client).waiting)?2000:15000):0;
+    // Only verify a pending native startup. Steady state is refreshed when the
+    // panel opens or the profile changes.
+    const interval=visible&&(this.clientsPending||this.managementClients().some(client=>this.connection(client).waiting))?2000:0;
     if(interval===(this.pollInterval||0))return;
     clearInterval(this.pollTimer);this.pollInterval=interval;
-    if(interval)this.pollTimer=setInterval(()=>this.pollClients(),interval);
+    if(interval)this.pollTimer=setInterval(()=>this.pollClients(true),interval);
   }
   pollClients(fast=false){
-    if(document.hidden||document.getElementById('clients-page').hidden||(this.hasUncertain()&&!this.clientsPending)||(fast&&!this.clientsPending&&!this.managementClients().some(client=>this.connection(client).waiting)))return;
+    if(fast&&!this.clientsPending&&!this.managementClients().some(client=>this.connection(client).waiting))return;
+    return this.readVisibleClients();
+  }
+  readVisibleClients(){
+    if(document.hidden||document.getElementById('clients-page').hidden||(this.hasUncertain()&&!this.clientsPending))return;
     return this.refreshClients();
   }
   async scan(manual=false){

@@ -150,12 +150,12 @@ test('pending client status preserves selection and uncertain operation evidence
  assert.equal(nav.statusPending,true);assert.deepEqual(notices,[]);
 });
 
-test('pending client status uses existing fast poll and applies only complete results',async()=>{
+test('a client status notification applies only the complete result',async()=>{
  const {nav}=fixture();let reads=0;const current=nav.clients;
  nav.applyClients=data=>{nav.clients=data.clients;};
  nav.request=async()=>++reads===1?{pending:true,clients:[]}:{pending:false,clients:[{...current[0],name:'新状态'}]};
  await nav.refresh();assert.equal(nav.clients.length,3);
- await nav.poll(true);assert.equal(reads,2);assert.equal(nav.clients.length,1);
+ await nav.refresh();assert.equal(reads,2);assert.equal(nav.clients.length,1);
  assert.equal(nav.clients[0].name,'新状态');assert.equal(nav.statusPending,false);
 });
 
@@ -163,7 +163,7 @@ test('unknown mobile quit requires a successful status read before retry and ign
  const ui=fixture(),nav=ui.nav;nav.lifecycleTimeout=5;const client={id:'claude',name:'Claude',enabled:true,configured:true,installed:true,connected:true,running:true};nav.clients=[client];nav.provider='claude';let finish,reads=0,mutations=0,readable=false;
  nav.request=(url,body)=>{if(body){mutations++;return new Promise(resolve=>finish=resolve);}reads++;return readable?Promise.resolve({clients:[client]}):Promise.reject(Error('status offline'));};
  await assert.rejects(nav.toggle('claude',false),/尚未确认/);assert.equal(nav.pending.size,0);assert.equal(nav.hasUncertain(),true);assert.equal(nav.clients[0].connected,true);assert.equal(nav.managementState(nav.clients[0]),'结果待确认');
- const before=reads;await nav.poll();await nav.retryOperation('claude');await nav.toggle('claude',false);assert.equal(reads,before);assert.equal(mutations,1);await nav.refresh();assert.equal(nav.hasUncertain(),true);
+ const before=reads;await nav.retryOperation('claude');await nav.toggle('claude',false);assert.equal(reads,before);assert.equal(mutations,1);await nav.refresh();assert.equal(nav.hasUncertain(),true);
  readable=true;await nav.refresh();assert.equal(nav.hasUncertain(),false);finish({clients:[{...client,enabled:false,running:false,connected:false}]});await Promise.resolve();await Promise.resolve();assert.equal(nav.clients[0].enabled,true);assert.equal(nav.clients[0].connected,true);
  ui.setChoice(null);await nav.retryOperation('claude');assert.equal(ui.choices.length,2);assert.equal(mutations,1);
 });
@@ -175,19 +175,19 @@ test('an explicit quit rejection remains visible without rewriting the connectio
  nav.applyClients({clients:nav.clients,windowsSession:{state:'unlocked',interactive:true}});assert.equal(writes,1);assert.equal(ui.initializations.length,0);
 });
 
-test('mobile connection progress survives launch acknowledgment and fast polls stop at a terminal state',async()=>{
+test('mobile connection progress survives launch acknowledgment until the next status read',async()=>{
  const ui=fixture(),nav=ui.nav;nav.clients=[{id:'deepseek',enabled:false,selectable:true,configured:true,running:false,connected:false,reason:'客户端已配置，可开启桌面应用'}];nav.provider='deepseek';nav.gatewayRunning=true;let finish,reads=0;const snapshots=[];
  nav.view.setClientStates=clients=>snapshots.push(clients);nav.request=(url,body)=>body?new Promise(resolve=>finish=resolve):Promise.resolve({clients:[{...nav.clients[0],connectionState:'connected',connected:true,running:true}]});
  const starting=nav.toggle('deepseek',true);assert.equal(nav.runtimeState(nav.clients[0]),'正在启动应用…');assert.equal(snapshots.at(-1)[0].pendingEnable,true);assert.equal(nav.clients[0].running,false);
  finish({clients:[{...nav.clients[0],connectionState:'connecting',reason:'Harness 已启动，正在等待桌面连接'}]});await starting;
  assert.equal(nav.managementState(nav.clients[0]),'已启用');assert.equal(nav.runtimeState(nav.clients[0]),'正在连接，请稍候…');
- const read=nav.request;nav.request=(...args)=>{reads++;return read(...args);};await nav.poll(true);assert.equal(reads,1);assert.equal(nav.runtimeState(nav.clients[0]),'已连接');await nav.poll(true);assert.equal(reads,1);
- nav.clients[0].connected=false;nav.clients[0].connectionState='connecting';ui.document.hidden=true;await nav.poll(true);assert.equal(reads,1);
+ const read=nav.request;nav.request=(...args)=>{reads++;return read(...args);};await nav.refresh();assert.equal(reads,1);assert.equal(nav.runtimeState(nav.clients[0]),'已连接');
+ nav.clients[0].connected=false;nav.clients[0].connectionState='connecting';ui.document.hidden=true;await nav.refresh();assert.equal(reads,1);
 });
 
-test('mobile fast polls deduplicate reads and retry sends the same enabled=true request',async()=>{
+test('mobile status reads are deduplicated and explicit retry sends enabled=true',async()=>{
  const {nav}=fixture();nav.clients=[{id:'deepseek',enabled:true,selectable:true,configured:true,running:false,connected:false,connectionState:'connecting'}];nav.provider='deepseek';let finish,reads=0;nav.request=()=>{reads++;return new Promise(resolve=>finish=resolve);};
- const first=nav.poll(true);await nav.poll(true);assert.equal(reads,1);finish({clients:[{...nav.clients[0],connectionState:'timeout',retryable:true}]});await first;await nav.poll(true);assert.equal(reads,1);assert.equal(nav.runtimeState(nav.clients[0]),'连接超时');
+ const first=nav.refresh();await nav.refresh();assert.equal(reads,1);finish({clients:[{...nav.clients[0],connectionState:'timeout',retryable:true}]});await first;assert.equal(reads,1);assert.equal(nav.runtimeState(nav.clients[0]),'连接超时');
  let body;nav.request=async(url,value)=>{body=value;return {clients:[{...nav.clients[0],connectionState:'connecting',retryable:false}]};};await nav.toggle('deepseek',true);assert.equal(body.enabled,true);assert.equal(body.provider,'deepseek');assert.equal(nav.clients[0].connected,false);
 });
 test('disabling the active client updates the switcher immediately and stale polling cannot restore it',async()=>{
@@ -222,7 +222,7 @@ test('notification waits through pending status and opens after a complete read 
   nav.request=async()=>++reads===1?{pending:true,clients:[]}:{clients:[{id:'claude',enabled:true}]};
   await nav.openChatLink('#target~desktop%3Aclaude',()=>{});
   await nav.refresh();assert.equal(nav.statusPending,true);assert.deepEqual(opened,[]);assert.deepEqual(notices,[]);
-  await nav.poll(true);assert.deepEqual(opened,[['claude','target']]);assert.deepEqual(notices,[]);
+  await nav.refresh();assert.deepEqual(opened,[['claude','target']]);assert.deepEqual(notices,[]);
   assert.equal(nav.pendingChatLink,null);assert.ok(options.length);assert.ok(options.every(value=>value.loadList===false));
   await nav.refresh();assert.equal(opened.length,1);
 });
@@ -589,14 +589,14 @@ test('account management owns the shared connection chooser and releases its sta
  nav.pending.clear();nav.clients[0].connectionMode='private-pipe';for(const render of nav.accountManagementRenderers)render();assert.equal(values.at(-1).client.connectionMode,'private-pipe');release();assert.equal(nav.accountManagementRenderers.size,0);
 });
 
-test('background status poll suppresses error toast after clients are known while explicit refresh notifies',async()=>{
+test('background status refresh suppresses error toast after clients are known while explicit refresh notifies',async()=>{
  const {nav}=fixture(),notices=[];nav.notify=text=>notices.push(text);
  nav.request=async()=>{throw Error('客户端状态读取超时，请重试。');};
  nav.clientsKnown=false;
- await nav.poll();
+ await nav.refresh({silent:true});
  assert.equal(notices.length,1);
  nav.clientsKnown=true;
- await nav.poll();
+ await nav.refresh({silent:true});
  assert.equal(notices.length,1);
  await nav.refresh();
  assert.equal(notices.length,2);

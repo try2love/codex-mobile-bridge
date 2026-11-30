@@ -8,6 +8,7 @@ MAX_BODY = 20 * 1024 * 1024
 MAX_FRAME = (MAX_BODY + 2) // 3 * 4 + 16384
 UUID = r'[0-9a-f-]{36}'
 SESSION_SYNC_HEADER = 'X-Bridge-Session-Sync'
+UPDATES_PATH = '/api/updates'
 SESSION_SYNC_PATH = re.compile(r'/api/(?:sessions/' + UUID + r'/(?:sync|delivery)|desktop-sessions/(?:claude|deepseek|zcode|antigravity)/(?:sync|delivery)|session-transfers|history-transfer/(?:catalog|manifest|chunk|content))')
 DIAGNOSTIC_UUID = r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 THREAD = re.compile(r'/api/sessions/' + UUID + r'(?:/(.*))?')
@@ -57,6 +58,8 @@ def validate(method, path, size=0):
         raise ValueError('Unsupported request or body too large')
     if method == 'GET' and size:
         raise ValueError('GET body is not allowed')
+    if p.path == UPDATES_PATH and not p.query and (method == 'GET' or 0 < size <= 60000):
+        return
     if p.path == '/api/session-transfers':
         if method == 'GET' and not p.query:
             return
