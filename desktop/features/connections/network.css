@@ -42,6 +42,10 @@
 .cloud-connection-details > :first-child {margin-top:0}
 .cloud-connection-details > .hint:empty {display:none}
 .cloud-connection-details [data-cloud-redeem] {margin-top:18px}
+.cloud-redeem-row {display:flex;align-items:center;gap:8px;margin-top:6px}
+.cloud-redeem-row input {flex:1;min-width:0;margin:0}
+.cloud-redeem-row button {flex:none;white-space:nowrap}
+.cloud-web-setting {min-height:44px;padding:0}
 .cloud-connection-details .cloud-sponsor {margin:20px 0 0;padding:16px 0 0;border:0;border-top:1px solid var(--line);border-radius:0;background:none}
 .cloud-connection-details .cloud-device:first-child {border-top:0;padding-top:0}
 .cloud-connection-details .cloud-device:last-child {padding-bottom:0}

@@ -14,7 +14,7 @@
         <div class="cloud-connection-details">
           <p class="connection-summary" data-cloud-identity></p>
           <div class="actions"><button type="button" class="gateway-button" data-cloud-action="entitlement" data-i18n="Refresh Entitlement">Refresh Entitlement</button><button type="button" class="gateway-button" data-cloud-action="logout" data-i18n="Log Out">Log Out</button></div>
-          <div data-cloud-redeem hidden><label><span data-i18n="Service-days redemption code">Service-days redemption code</span><input data-cloud-code autocomplete="off" maxlength="128"></label><button type="button" class="gateway-button" data-cloud-action="redeem" data-i18n="Redeem">Redeem</button></div>
+          <div data-cloud-redeem hidden><label for="cloud-redemption-code" data-i18n="Service-days redemption code">Service-days redemption code</label><div class="cloud-redeem-row"><input id="cloud-redemption-code" data-cloud-code autocomplete="off" maxlength="128"><button type="button" class="gateway-button" data-cloud-action="redeem" data-i18n="Redeem">Redeem</button></div></div>
           <section class="cloud-sponsor" data-cloud-sponsor hidden aria-labelledby="cloud-sponsor-title"><h3 id="cloud-sponsor-title" data-i18n="Sponsor support">Sponsor support</h3>
           <p class="hint" id="cloud-sponsor-help" data-i18n="After purchasing, sign in to your Official Cloud account and redeem the code on this page.">After purchasing, sign in to your Official Cloud account and redeem the code on this page.</p>
           <button type="button" class="gateway-button" data-cloud-open-sponsor aria-haspopup="dialog" aria-controls="cloud-sponsor-dialog" aria-describedby="cloud-sponsor-help" data-i18n="Buy a 30-day Official Cloud activation code (Xianyu)">Buy a 30-day Official Cloud activation code (Xianyu)</button></section>
@@ -23,7 +23,7 @@
       <details class="cloud-connection-group" data-cloud-group="web">
         <summary class="gateway-setting-row network-row network-disclosure"><span class="connection-title"><strong data-i18n="Web Cloud Access">Web Cloud Access</strong><span class="connection-summary" data-cloud-web-summary></span></span></summary>
         <div class="cloud-connection-details cloud-web-access">
-          <label class="cloud-device-allow"><input type="checkbox" role="switch" class="gateway-switch" data-cloud-web-allow aria-describedby="cloud-web-help"><span data-i18n="Allow web access to this computer">Allow web access to this computer</span></label>
+          <div class="gateway-setting-row network-row cloud-web-setting"><div class="connection-title"><label for="cloud-web-allow" data-i18n="Allow web access to this computer">Allow web access to this computer</label></div><input id="cloud-web-allow" type="checkbox" role="switch" class="gateway-switch network-toggle" data-cloud-web-allow aria-describedby="cloud-web-help"></div>
           <p class="hint" id="cloud-web-help" data-i18n="Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.">Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.</p>
           <p data-cloud-web-state class="hint" role="status"></p>
           <div class="cloud-web-address" data-cloud-web-address-panel hidden><label data-cloud-web-address-field hidden><span data-i18n="Web cloud address">Web cloud address</span><input data-cloud-web-address type="url" readonly spellcheck="false"></label>

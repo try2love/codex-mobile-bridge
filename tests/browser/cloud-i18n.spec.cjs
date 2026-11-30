@@ -81,6 +81,38 @@ test.beforeEach(async({page,context,baseURL,request})=>{
 });
 
 async function language(page,value){await page.evaluate(value=>BridgeI18n.setLanguage(value),value);}
+
+test('web permission switch keeps its thumb inside the track in both states',async({page},testInfo)=>{
+  const toggle=page.locator('[data-cloud-web-allow]');
+  for(const allowed of [false,true]){
+    await page.evaluate(allowed=>{
+      window.cloudStatus.web_access.allowed=allowed;
+      window.CloudPanel.update(window.cloudStatus);
+    },allowed);
+    const metrics=await toggle.evaluate(node=>{
+      const track=getComputedStyle(node),thumb=getComputedStyle(node,'::before');
+      const offset=thumb.position==='absolute'?parseFloat(thumb.left):parseFloat(track.paddingLeft);
+      const translate=thumb.transform==='none'?0:new DOMMatrix(thumb.transform).m41;
+      return {left:offset+translate,right:offset+translate+parseFloat(thumb.width),width:node.getBoundingClientRect().width};
+    });
+    await page.locator('[data-cloud-group="web"]').screenshot({path:testInfo.outputPath('web-permission-'+allowed+'.png')});
+    expect(metrics.left).toBeGreaterThanOrEqual(0);
+    expect(metrics.right).toBeLessThanOrEqual(metrics.width);
+  }
+});
+
+test('redemption action stays at the right of the input in both languages',async({page},testInfo)=>{
+  for(const locale of ['zh','en']){
+    await language(page,locale);
+    const input=await page.locator('[data-cloud-code]').boundingBox();
+    const button=await page.locator('[data-cloud-action="redeem"]').boundingBox();
+    await page.locator('[data-cloud-redeem]').screenshot({path:testInfo.outputPath('redeem-'+locale+'.png')});
+    expect(Math.abs(input.y+input.height/2-button.y-button.height/2)).toBeLessThanOrEqual(1);
+    expect(button.x).toBeGreaterThan(input.x+input.width);
+    expect(button.x+button.width).toBeLessThanOrEqual(page.viewportSize().width);
+  }
+});
+
 async function openLogin(page){
   if(!await page.locator('#cloud-login-dialog').isVisible()){
     const signedIn=await page.locator('[data-cloud-open-login]').isHidden();
@@ -300,9 +332,6 @@ test('sign-in uses backend service mode and cached entitlements use the selected
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='capabilities'))).toEqual([]);
   await language(page,'en');
   await expect(page.locator('[data-cloud-redeem]')).toBeVisible();
-  const redemptionGap=await page.locator('[data-cloud-redeem]').evaluate(node=>
-    node.querySelector('[data-cloud-action="redeem"]').getBoundingClientRect().top-node.querySelector('[data-cloud-code]').getBoundingClientRect().bottom);
-  expect(redemptionGap).toBeGreaterThanOrEqual(12);
   await action(page,'entitlement');
   await expect(page.locator('[data-cloud-result]')).toHaveText('Cloud service status refreshed.');
   const englishDate=await page.evaluate(()=>new Date(window.cloudResponses.entitlement.expires_at).toLocaleString('en-US'));
