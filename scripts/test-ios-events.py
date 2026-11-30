@@ -143,11 +143,17 @@ final class LiveActivityController { static let shared = LiveActivityController(
 '''
 platform += "\nfinal class UILabel { var text: String?; var isHidden = false; var alpha = 1.0 }\n"
 platform += section("enum ComputerNotificationSummary {", "enum MobileStrings {")
+cloud_source = (ROOT / 'mobile/ios/BridgePreview/CloudAccount.swift').read_text()
+platform += cloud_source[cloud_source.index('struct CloudConnection {'):cloud_source.index('final class CloudLoginForm:')]
 fields = '''
 var routeDiscovery: ConnectionDiscovery?
 var routeAttempted = false
 
 final class BridgeController: NSObject {
+    var cloudConnection: CloudConnection?
+    var cloudView: Bool { cloudConnection != nil }
+    var notificationOrigins: [String] { saved + (cloudConnection.map { [$0.archiveOrigin] } ?? []) }
+    func knownConnection(_ address: String) -> Bool { saved.contains(address) || cloudConnection?.archiveOrigin == address }
     var pendingEntry: (address: String, url: URL, interrupted: Bool)?
     var web: FixtureWeb?
     func openComputer(_ address: String, _ url: URL) { pendingEntry = nil }

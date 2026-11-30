@@ -107,11 +107,18 @@ final class EventClient {
   final String rejection;
   OfflineVerification(JSONObject value,String rejection){this.value=value;this.rejection=rejection;}
  }
+ interface Headers {java.util.Map<String,String> read(String target)throws IOException;}
  static OfflineVerification verifyOffline(String origin,String path,String cookie)throws Exception {
-  if(!GatewayURL.origin(origin).equals(origin)||cookie==null||cookie.isEmpty())throw new IOException("Invalid binding");
+  return verifyOffline(origin,path,cookie,null);
+ }
+ static OfflineVerification verifyOffline(String origin,String path,String cookie,Headers headers)throws Exception {
+  if(!GatewayURL.origin(origin).equals(origin)||(headers==null&&(cookie==null||cookie.isEmpty())))throw new IOException("Invalid binding");
+  if(!GatewayURL.sameOrigin(origin+path,origin)||path.contains("#"))throw new IOException("Invalid binding");
   HttpURLConnection c=(HttpURLConnection)new URL(origin+path).openConnection();
   c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(10000);
-  c.setRequestProperty("Cookie",cookie);c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
+  if(headers!=null){for(java.util.Map.Entry<String,String> header:headers.read(origin+path).entrySet())c.setRequestProperty(header.getKey(),header.getValue());}
+  else c.setRequestProperty("Cookie",cookie);
+  c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
   try{
    int code=c.getResponseCode();
    if(code!=200&&code!=401&&code!=403)throw new HttpFailure(code);

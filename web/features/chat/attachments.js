@@ -38,7 +38,7 @@ function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offli
       link.textContent=link.dataset.imageName;originalLinks.set(item,link);continue;
     }
     const image=document.createElement('img');image.className='attachment-image';image.alt=item.name||t('图片附件');
-    image.loading='lazy';image.decoding='async';image.src=source.preview;
+    image.loading='lazy';image.decoding='async';if(globalThis.window?.BridgeCloudImageSource)window.BridgeCloudImageSource(image,source.preview);else image.src=source.preview;
     image.onerror=()=>link.remove();link.append(image);attachments.append(link);
   }
   const label=document.createElement('small');label.className='muted';
@@ -219,8 +219,9 @@ class ChatAttachments {
       const card=node('div',null,'attachment-chip'),info=node('div',null,'attachment-info');
       if(row.image){
         const image=node('img',null,'attachment-thumb');image.alt='';image.decoding='async';
-        image.src=(row.status==='ready'&&row.thumb&&this.preview&&this.key)?this.preview(this.key,row.id):(row.objectUrl||'');
-        if(row.status==='ready'&&this.preview&&this.key){image.src=this.preview(this.key,row.id);image.dataset.imagePreview=image.src+(image.src.includes('?')?'&':'?')+'variant=original';image.dataset.imageName=row.name;image.tabIndex=0;image.setAttribute('role','button');image.setAttribute('aria-label',t('图片附件')+' '+row.name);}
+        const imageSource=(row.status==='ready'&&this.preview&&this.key)?this.preview(this.key,row.id):(row.objectUrl||'');
+        if(globalThis.window?.BridgeCloudImageSource)window.BridgeCloudImageSource(image,imageSource);else image.src=imageSource;
+        if(row.status==='ready'&&this.preview&&this.key){const preview=this.preview(this.key,row.id);image.dataset.imagePreview=preview+(preview.includes('?')?'&':'?')+'variant=original';image.dataset.imageName=row.name;image.tabIndex=0;image.setAttribute('role','button');image.setAttribute('aria-label',t('图片附件')+' '+row.name);}
         image.onerror=()=>image.remove();card.append(image);
       }
       info.append(node('strong',row.name));

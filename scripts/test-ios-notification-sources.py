@@ -35,6 +35,7 @@ enum NotificationSource { static func apply(_ content: UNMutableNotificationCont
 final class Controller {
  let defaults = MemoryDefaults()
  var saved: [String] { defaults.stringArray(forKey: "origins") ?? [] }
+ func knownConnection(_ address: String) -> Bool { saved.contains(address) }
  var pollGeneration = 0, pollsStarted = 0
  var polling = Set<String>(), foregroundBaselines = Set<String>()
  var pollTasks: [String: FakeTask] = [:], computerNotifications: [String: FakeView] = [:]

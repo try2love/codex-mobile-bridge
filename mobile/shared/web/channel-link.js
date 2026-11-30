@@ -1,7 +1,7 @@
 // A route peer is a tiny, verified top-level WebView. Only native code can arm
 // one; the chat document, its origin, composer and cached timeline stay alive.
 (() => {
-  if (window.BridgeChannelLink) return;
+  if (window.BridgeCloudWorkbench || window.BridgeChannelLink) return;
   const direct = window.fetch.bind(window);
   const apiPath = path => {
     const url = new URL(path,location.origin);

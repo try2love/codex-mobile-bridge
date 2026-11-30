@@ -27,3 +27,27 @@ def prepareChatAssets = tasks.register('prepareChatAssets', Exec) {
 }
 android.sourceSets.main.assets.srcDir(chatAssets)
 tasks.named('preBuild').configure { dependsOn(prepareLicenseAssets, prepareChatAssets) }
+
+// Native cloud inputs are prepared with the existing toolchain; Gradle never downloads them.
+def preparedCloudLibs = project.findProperty('cloudLibs') ?: System.getenv('CMB_CLOUD_LIBS')
+if (!preparedCloudLibs) throw new GradleException('Prepared cloud libraries are required. Set -PcloudLibs or CMB_CLOUD_LIBS to the android-libs output of scripts/build-mobile-cloud-prototype.py.')
+if (preparedCloudLibs) {
+ def cloudLibs = file(preparedCloudLibs)
+ ['arm64-v8a/libcmb_cloud.so', 'arm64-v8a/libcmb_cloud_android.so', 'verifier.jar', 'kotlin-stdlib.jar'].each { name ->
+  if (!new File(cloudLibs, name).isFile()) throw new GradleException('Missing prepared cloud input: ' + name)
+ }
+ android.sourceSets.main.jniLibs.srcDir(cloudLibs)
+ dependencies { implementation files(new File(cloudLibs, 'verifier.jar'), new File(cloudLibs, 'kotlin-stdlib.jar')) }
+ def cloudAssets = layout.buildDirectory.dir('generated/cloud-assets')
+ def prepareCloudAssets = tasks.register('prepareCloudAssets') {
+  outputs.dir(cloudAssets)
+  doLast {
+   def destination = cloudAssets.get().asFile
+   destination.mkdirs()
+   new File(destination, 'cmb-cloud.enabled').text = 'v2'
+   copy { from('../shared/cloud/LICENSE.upstream'); into(destination); rename { 'Bridge-Mobile-LICENSE.txt' } }
+  }
+ }
+ android.sourceSets.main.assets.srcDir(cloudAssets)
+ tasks.named('preBuild').configure { dependsOn(prepareCloudAssets) }
+}

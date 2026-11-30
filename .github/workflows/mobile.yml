@@ -17,7 +17,7 @@ on:
         default: false
   push:
     branches: [release/v2.0.0]
-    paths: ['mobile/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
+    paths: ['mobile/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'scripts/build-mobile-cloud-prototype.py', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
 permissions:
   contents: read
 jobs:
@@ -59,7 +59,11 @@ jobs:
           node --test mobile/tests/*.test.cjs
           python -B -m unittest discover -s tests -p test_mobile_ios_build.py -v
       - name: Build unsigned iPhone app and tracked Xcode source
-        run: python scripts/build-mobile-ios.py
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --target aarch64-apple-ios
+          python scripts/build-mobile-ios.py
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-iOS

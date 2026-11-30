@@ -2,6 +2,7 @@
 """Run the production Foundation downloader against local bounded HTTP fixtures."""
 import re
 import json
+import os
 import subprocess
 import threading
 import time
@@ -10,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT/'.tmp/download-tests'
+WORK = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT/'.tmp/download-tests'))
 WORK.mkdir(parents=True, exist_ok=True)
 scratch = WORK/'files'
 scratch.mkdir(exist_ok=True)

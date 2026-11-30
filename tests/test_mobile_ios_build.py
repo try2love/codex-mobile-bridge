@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 import plistlib
 import tempfile
@@ -31,8 +32,9 @@ class IOSReleaseBuildTests(unittest.TestCase):
         self.assertIn('openPendingNotification()', active[:active.index('\n    }')])
 
     def setUp(self):
-        (ROOT/'.tmp').mkdir(exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(dir=ROOT/'.tmp', prefix='ios-source-test-')
+        temporary_root = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT/'.tmp'))
+        temporary_root.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=temporary_root, prefix='ios-source-test-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
@@ -81,7 +83,7 @@ class IOSReleaseBuildTests(unittest.TestCase):
             (bundle/'Info.plist').write_bytes(plistlib.dumps(info))
             (bundle/bundle.stem).write_bytes(b'fixture executable')
         for name in ('mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js', 'channel-link.js', 'mobile-offline.js',
-                     'offline-shell/manifest.json', 'offline-shell/index.html', 'offline-shell/bootstrap.js', 'offline-shell/app.js', 'codex.png', 'claude.png', 'deepseek.png', 'zcode.png', 'LICENSE', 'NOTICE'):
+                     'offline-shell/manifest.json', 'offline-shell/index.html', 'offline-shell/bootstrap.js', 'offline-shell/app.js', 'codex.png', 'claude.png', 'deepseek.png', 'zcode.png', 'LICENSE', 'NOTICE', 'LICENSE.upstream'):
             (app/name).parent.mkdir(parents=True, exist_ok=True)
             (app/name).write_bytes(b'fixture resource')
         with patch.object(builder.subprocess, 'run') as native:
@@ -89,6 +91,10 @@ class IOSReleaseBuildTests(unittest.TestCase):
             self.assertEqual(native.call_count, 3)
             for call in native.call_args_list:
                 self.assertEqual(call.args[0][-2:], ['-verify_arch', 'arm64'])
+            (app/'LICENSE.upstream').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'Missing iOS resource: LICENSE.upstream'):
+                builder.verify_app(app, '2.0.0', '27')
+            (app/'LICENSE.upstream').write_bytes(b'fixture upstream license')
             with self.assertRaisesRegex(RuntimeError, 'identity/version mismatch'):
                 builder.verify_app(app, '2.0.0', '28')
             (app/'embedded.mobileprovision').write_bytes(b'private signing profile')

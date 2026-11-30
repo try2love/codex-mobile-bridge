@@ -25,4 +25,4 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-The apps use the existing Codex Mobile Bridge web client. No code or prebuilt packages from the two reviewed derivative apps are included.
+The apps use the existing Codex Mobile Bridge web client. The native cloud protocol derives from Bridge Mobile by mc373906408 under its MIT license; the retained notice is in `shared/cloud/LICENSE.upstream` and its source reference is in `shared/cloud/UPSTREAM.md`. The upstream Flutter UI and chat adapters are not included.
