@@ -18,6 +18,26 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+test('native connection shows persistent registration failures and next-launch readiness',async({page})=>{
+  await ready(page);
+  await page.evaluate(()=>BridgeFeatures.load('accounts'));
+  const result=await page.evaluate(()=>{
+    const checks=[];
+    for(const desktop of [false,true]){
+      const root=document.createElement('div');root.style.cssText='position:fixed;inset:0;background:white;overflow:auto;z-index:999999';document.body.append(root);
+      let writes=0;const panel=new AccountsPanel({root,desktop,read:async()=>({}),request:async()=>{writes++;return {};}});
+      const value={accounts:[],canManageDesktop:true,switch:{operation:'desktopRuntime',phase:'complete'},desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'},launchRegistration:{state:'failed',error:'fixture conflict'}}};
+      panel.accept(value);
+      checks.push(!panel.runtimeRegistration.hidden&&panel.runtimeRegistration.textContent.includes('fixture conflict')&&panel.runtimeRegistration.textContent.includes('当前连接可用'));
+      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
+      checks.push(panel.runtimeRegistration.textContent.includes('下次启动 Codex 时生效')&&!panel.forceInitializeRuntime.hidden);
+      checks.push(writes===0);panel.clear();root.remove();
+    }
+    return checks;
+  });
+  expect(result).toEqual([true,true,true,true,true,true]);
+});
+
 test('Git diff reading controls change rendered text and persist in historical diffs',async({page})=>{
   await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));
   await page.evaluate(()=>{
