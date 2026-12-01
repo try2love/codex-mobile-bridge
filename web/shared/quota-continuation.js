@@ -47,6 +47,7 @@ class QuotaContinuationToggle {
       this.paint(value);this.input.disabled=false;
     }catch(error){
       if(revision===this.revision&&this.visible()){this.input.disabled=true;this.error.textContent=error.message;}
+      if(![400,401,403,404,405,410,422].includes(error?.status))return false;
     }finally{this.reading=false;}
   }
   async change(){

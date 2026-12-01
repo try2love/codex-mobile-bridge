@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from bridge.api.assets import STATIC, served_asset_bytes  # noqa: E402
-from bridge.api.updates import parse_specs  # noqa: E402
+from bridge.api.updates import KINDS, parse_specs  # noqa: E402
 from bridge.api.visualize import shell_bytes as visualize_shell, SHELL_CSP as VISUALIZE_CSP  # noqa: E402
 
 WEB = ROOT / 'web'
@@ -126,6 +126,7 @@ class Handler(BaseHTTPRequestHandler):
             value = {}
             if path == '/api/auth':
                 value = {'authenticated': True, 'csrf': 'synthetic', 'draftIdentity': 'synthetic',
+                         'updateTopics': sorted(KINDS),
                          'listCacheIdentity': 'a' * 64, 'computer': {'name': '菜单测试电脑'}, 'uiLanguage': 'zh'}
             elif path == '/api/clients':
                 value = {'clients': clients, 'computer': '菜单测试电脑'}

@@ -3,12 +3,14 @@
 // One subscription for the page. Consumers keep only one pending read.
 window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
+  const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
   let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
   const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
   function stop(){
     clearTimeout(timer);timer=null;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
     const previous=connection;connection=null;
+    clearTimeout(previous?.pollTimer);
     previous?.abort.abort();previous?.socket?.close();
   }
   function dispatch(listener){
@@ -49,17 +51,21 @@ window.BridgeUpdates=(()=>{
     // Hold the active stream until layout and provider changes settle.
     timer=setTimeout(()=>{stop();void open(key,keys);},80);
   }
-  async function open(key,keys){
+  async function open(key,allKeys){
     const current=context,stream=connection={key,abort:new AbortController()};
+    const keys=allKeys.filter(value=>current.topics.has(JSON.parse(value).kind));
+    const legacy=allKeys.filter(value=>!keys.includes(value));
     const body=JSON.stringify({specs:keys.map(value=>JSON.parse(value))});
     const matches=()=>connection===stream&&context===current&&!stream.abort.signal.aborted;
-    const poll=()=>{
+    const poll=pollKeys=>{
       if(!matches()||!visible())return;
-      for(const listener of listeners)if(keys.includes(listener.key)&&listener.active())dispatch(listener);
-      timer=setTimeout(()=>{timer=null;poll();},3000);
+      clearTimeout(stream.pollTimer);
+      for(const listener of listeners)if(pollKeys.includes(listener.key)&&listener.active())dispatch(listener);
+      stream.pollTimer=setTimeout(()=>poll(pollKeys),3000);
     };
-    if(unsupported){poll();return;}
-    let watchdog,reader,terminal=false;
+    const pollLegacy=()=>{if(legacy.length&&!stream.pollTimer)poll(legacy);};
+    if(unsupported||!keys.length){poll(allKeys);return;}
+    let watchdog,reader,terminal=false,fallbackOnly=false;
     stream.abort.signal.addEventListener('abort',()=>clearTimeout(watchdog),{once:true});
     const watch=()=>{clearTimeout(watchdog);watchdog=setTimeout(()=>{
       stream.abort.abort('timeout');stream.socket?.close();
@@ -71,12 +77,13 @@ window.BridgeUpdates=(()=>{
     const receive=text=>{
       if(text.length>4096)throw Error('Update frame too large');
       const event=JSON.parse(text);
-      if(event.heartbeat===true)return;
+      if(event.heartbeat===true){pollLegacy();return;}
       const {changed,unavailable}=event;
       if(!Array.isArray(changed)||!Array.isArray(unavailable))throw Error('Invalid update event');
       if(changed.length)failures=0;
       for(const index of changed)visit(index,dispatch);
       for(const index of unavailable)visit(index,item=>item.failed?.(Object.assign(Error('Update source unavailable'),{code:'source_unavailable'})));
+      pollLegacy();
     };
     try{
       if(!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
@@ -116,7 +123,7 @@ window.BridgeUpdates=(()=>{
       });
       if(!matches())return;
       if([404,405,501].includes(response.status)){
-        unsupported=true;terminal=true;clearTimeout(watchdog);poll();return;
+        unsupported=true;terminal=true;fallbackOnly=true;clearTimeout(watchdog);poll(allKeys);return;
       }
       if(response.status===401||response.status===403){
         terminal=true;
@@ -127,6 +134,7 @@ window.BridgeUpdates=(()=>{
         terminal||=[400,404,405,501].includes(response.status)||response.ok;
         throw Object.assign(Error('Update stream unavailable'),{status:response.status});
       }
+      pollLegacy();
       reader=response.body.getReader();
       const decoder=new TextDecoder();
       let buffer='';
@@ -146,10 +154,11 @@ window.BridgeUpdates=(()=>{
       }
     }catch(error){
       if(connection===stream&&context===current&&(!stream.abort.signal.aborted||stream.abort.signal.reason==='timeout')){
-        for(const item of listeners)if(keys.includes(item.key)&&item.active())item.failed?.(error);
+        for(const item of listeners)if(allKeys.includes(item.key)&&item.active())item.failed?.(error);
       }
     }finally{
       clearTimeout(watchdog);if(reader)void reader.cancel().catch(()=>{});
+      if(!fallbackOnly)clearTimeout(stream.pollTimer);
       if(connection===stream&&!terminal){
         connection=null;
         if(visible()&&!timer)timer=setTimeout(()=>{timer=null;sync();},Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);
@@ -165,6 +174,6 @@ window.BridgeUpdates=(()=>{
   }
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
-  return {listen,sync,bind(csrf,rejected){stop();context={csrf,rejected};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
+  return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics)};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
     suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
 })();

@@ -113,3 +113,71 @@ test('production chat timeline recovers the final update after a transient recen
   assert.equal(reads,1);assert.equal(notices.at(-1),'重新连接中');push(': heartbeat\n\n');await tick();await runTimer(f,1000);
   assert.equal(reads,2);assert.equal(merged,1);f.updates.suspend();await tick();
 });
+
+test('quota read failures retry even when the subscription only sends heartbeats',async()=>{
+  const {QuotaContinuationToggle}=require('../web/shared/quota-continuation.js');
+  let socket,reads=0;
+  const f=fixture({WebSocket:class {
+    constructor(){socket=this;}send(){}close(){}
+    push(value){this.onmessage({data:JSON.stringify(value)});}
+  },fetch(){assert.fail('healthy direct subscription');}});
+  const input={checked:true,disabled:false},error={textContent:''};
+  const toggle=new QuotaContinuationToggle({input,error,read:async()=>{
+    if(++reads===1)throw Object.assign(Error('temporary failure'),{status:503});
+    return {enabled:false};
+  },write:async()=>assert.fail('read retry must not write')});
+  f.updates.listen({kind:'quota-continuation'},()=>toggle.refresh());
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'),['quota-continuation']);await f.open();
+  socket.push({changed:[0],unavailable:[]});await tick();
+  for(let i=0;i<12;i++)socket.push({heartbeat:true});await tick();
+  assert.equal(input.disabled,true);assert.equal(reads,1);
+  await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(input.checked,false);assert.equal(input.disabled,false);assert.equal(error.textContent,'');
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('a cloud page keeps legacy topics subscribed and only polls an undeclared new topic',async()=>{
+  const calls=[],reads=[0,0];
+  const f=fixture({async fetch(_path,options){
+    const specs=JSON.parse(options.body).specs;
+    assert.deepEqual(specs,[{kind:'clients'}]);
+    return new Response(new ReadableStream({start(controller){
+      calls.push({specs,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.window.BridgeCloudWorkbench=true;
+  f.updates.listen({kind:'clients'},()=>reads[0]++);
+  let quotaVisible=true;
+  f.updates.listen({kind:'quota-continuation'},()=>reads[1]++,{active:()=>quotaVisible});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));await f.open();
+  calls[0].push({changed:[0],unavailable:[]});await tick();assert.deepEqual(reads,[1,1]);
+  calls[0].push({heartbeat:true});await tick();await runTimer(f,3000);assert.deepEqual(reads,[1,2]);assert.equal(calls.length,1);
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));assert.equal(f.timers.size,0);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();assert.deepEqual(reads,[1,3]);
+  quotaVisible=false;f.updates.sync();await f.open();assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('advertised topics share the event stream and a rebind discards legacy polling',async()=>{
+  const calls=[],reads=[0,0];
+  const f=fixture({async fetch(_path,options){return new Response(new ReadableStream({start(controller){
+    calls.push({specs:JSON.parse(options.body).specs,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+  }}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.updates.listen({kind:'clients'},()=>reads[0]++);
+  f.updates.listen({kind:'quota-continuation'},()=>reads[1]++);
+  f.updates.bind('old',()=>{});await f.open();assert.deepEqual(reads,[0,1]);
+  f.updates.bind('new',()=>{},['clients','quota-continuation']);await f.open();
+  assert.deepEqual(calls[1].specs,[{kind:'clients'},{kind:'quota-continuation'}]);
+  calls[0].push({changed:[0],unavailable:[]});await tick();assert.deepEqual(reads,[0,1]);
+  calls[1].push({changed:[0,1],unavailable:[]});await tick();assert.deepEqual(reads,[1,2]);
+  assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+for(const status of [400,401,403])test(`stream rejection ${status} stops all reads without compatibility downgrade`,async()=>{
+  let reads=0;
+  const f=fixture({async fetch(){return new Response('{}',{status,headers:{'Content-Type':'application/json'}});}});
+  f.updates.listen({kind:'clients'},()=>reads++);
+  f.updates.listen({kind:'quota-continuation'},()=>reads++);
+  f.updates.bind('fixture',()=>{});await f.open();
+  assert.equal(reads,0);assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);f.updates.suspend();
+});

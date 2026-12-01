@@ -113,6 +113,15 @@ class UpdateSubscriptionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_specs({'specs': [{'kind': 'quota-continuation', field: True}]})
 
+    def test_authenticated_topic_capabilities_match_the_subscription_validator(self):
+        from bridge.api.updates import KINDS
+        self.assertNotIn('updateTopics', self.request('GET', '/api/auth')[2])
+        auth = self.login()
+        status, _, value = self.request('GET', '/api/auth', headers=auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(value['updateTopics'], sorted(KINDS))
+        self.assertIn('quota-continuation', value['updateTopics'])
+
     def test_native_subscription_wakes_only_on_notification_revisions(self):
         from bridge.features.notifications.events import MobileEvents
         directory = tempfile.TemporaryDirectory()
