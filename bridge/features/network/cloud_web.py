@@ -94,8 +94,7 @@ class CloudWeb:
         stream_id = request['stream_id']
         try:
             self.validate_request(request)
-            async with asyncio.timeout(request['expires'] - time.time()):
-                await self.forward_request(request, queue)
+            await asyncio.wait_for(self.forward_request(request, queue), request['expires'] - time.time())
         except asyncio.CancelledError:
             raise
         except Exception:

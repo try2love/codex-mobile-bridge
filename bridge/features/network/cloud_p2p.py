@@ -27,8 +27,17 @@ class P2P:
         self.runner = None
         self.port = None
         self.offers = {}
-        self.lock = asyncio.Lock()
+        self._lock = None
         self.enabled = False
+
+    @property
+    def lock(self):
+        # Connector is constructed before its worker loop starts. Python 3.9
+        # binds locks at construction, so create this on first async use.
+        if self._lock is None:
+            asyncio.get_running_loop()
+            self._lock = asyncio.Lock()
+        return self._lock
 
     def active(self):
         return any(getattr(c, 'p2p', False) for c in self.owner.channels.values())

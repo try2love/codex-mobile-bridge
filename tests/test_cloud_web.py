@@ -80,6 +80,49 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(records[-1]['kind'], 'response_end', records)
         return next(row for row in records if row['kind'] == 'response_start'), bytes(data)
 
+    async def test_request_deadline_cancels_forwarding_without_replay(self):
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                request = self.request()
+                request['expires'] = int(time.time()) + 10
+                cancelled = asyncio.Event()
+                async def forward(*_):
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        cancelled.set()
+                self.web.forward_request = AsyncMock(side_effect=forward)
+                self.web.send = AsyncMock()
+                self.web.tasks[1] = {'request': request}
+                now = request['expires'] + 1 if expired else request['expires'] - .05
+                with patch('bridge.features.network.cloud_web.time.time', return_value=now):
+                    await asyncio.wait_for(self.web.forward(request, asyncio.Queue()), 2)
+                self.assertEqual(self.web.forward_request.await_count, 0 if expired else 1)
+                self.assertEqual(cancelled.is_set(), not expired)
+                self.web.send.assert_awaited_once_with({'kind': 'stream_error', 'stream_id': 1})
+                self.assertNotIn(1, self.web.tasks)
+
+    async def test_external_cancellation_stays_cancellation(self):
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+        async def forward(*_):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        self.web.forward_request = AsyncMock(side_effect=forward)
+        self.web.send = AsyncMock()
+        request = self.request()
+        task = asyncio.create_task(self.web.forward(request, asyncio.Queue()))
+        self.web.tasks[1] = {'request': request, 'task': task}
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(cancelled.is_set())
+        self.web.send.assert_not_awaited()
+        self.assertNotIn(1, self.web.tasks)
+
     async def test_creation_models_keep_selected_project_host_and_entry_through_live_http(self):
         catalog = {'models': [{'id': 'chosen', 'efforts': ['high']}], 'cache': {'identity': 'project-account'}}
         target = self.server.bridge
