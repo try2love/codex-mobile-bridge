@@ -778,7 +778,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   web.setWebViewClient(new WebViewClient(){
    private int documentEpoch;
    public void onPageStarted(WebView view,String target,android.graphics.Bitmap favicon){if(view==web){documentEpoch++;offlineBridge.detach();channelTicket++;rollbackPeer();navigationFailed=false;dismissGatewayMenu();}}
-   public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){String target=request.getUrl().toString();if(!request.isForMainFrame())return !isolatedPreviewShell(target);if(isolatedPreviewShell(target))return true;if(target.equals("codexbridge://home")&&request.hasGesture()&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)){home();return true;}if(ArtifactDownload.accepts(target,pageOrigin)&&request.hasGesture()){downloadArtifact(target);return true;}if(GatewayURL.sameOrigin(target,pageOrigin))return false;if(request.hasGesture()&&("https".equals(request.getUrl().getScheme())||"http".equals(request.getUrl().getScheme())))new AlertDialog.Builder(ui.context).setMessage(L("在浏览器打开外部链接？\n")+request.getUrl().getHost()).setPositiveButton(L("打开"),(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl()))).setNegativeButton(L("取消"),null).show();return true;}
+   public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){String target=request.getUrl().toString();if(!request.isForMainFrame())return !isolatedPreviewShell(target);if(isolatedPreviewShell(target))return true;if(target.equals("codexbridge://home")&&request.hasGesture()&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)){home();return true;}if(view==web&&ArtifactDownload.accepts(target,ArtifactDownload.documentScope(view.getUrl(),pageOrigin))&&request.hasGesture()){downloadArtifact(target);return true;}if(GatewayURL.sameOrigin(target,pageOrigin))return false;if(request.hasGesture()&&("https".equals(request.getUrl().getScheme())||"http".equals(request.getUrl().getScheme())))new AlertDialog.Builder(ui.context).setMessage(L("在浏览器打开外部链接？\n")+request.getUrl().getHost()).setPositiveButton(L("打开"),(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl()))).setNegativeButton(L("取消"),null).show();return true;}
    public void onPageCommitVisible(WebView view,String target){if(view==web&&!navigationFailed&&GatewayURL.sameOrigin(target,pageOrigin)){cancelConnectionDeadline();hideConnectionError();hideEntryProgress();syncWebTheme();status.setVisibility(View.GONE);}}
    public void onPageFinished(WebView view,String target){if(view==web&&!navigationFailed&&GatewayURL.sameOrigin(target,pageOrigin)){cancelConnectionDeadline();hideConnectionError();hideEntryProgress();pageReady=true;CookieManager.getInstance().flush();view.evaluateJavascript("window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true });",null);int epoch=documentEpoch;view.evaluateJavascript(appearance,ignored->{
      String loaded=view.getUrl();boolean restore=target.equals(offlineTarget);
@@ -890,19 +890,21 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     try{startActivityForResult(picker,31);}catch(Exception e){files.onReceiveValue(null);files=null;fileView=null;message(L("没有可用的文件选择器"));}return true;
    }});
 
-  web.setDownloadListener((target,agent,disposition,mime,length)->downloadArtifact(target));
+  WebView downloadView=web;
+  web.setDownloadListener((target,agent,disposition,mime,length)->{if(web==downloadView)downloadArtifact(target);});
   watchConnection(url,web,generation);loadWithRecovery(base,url,web,generation);monitor();
  }catch(Exception e){message(e.getMessage());}}
  void renderDownload(){downloadCard.render(downloadTask,savingDownload||choosingDownload!=null,openingDownload,updateSession!=null);}
  void downloadArtifact(String target){
   if(preparingUpdate!=null){message(L("电脑正在准备更新，请稍候"));return;}
   if(downloadTask!=null){downloadCard.showTask();renderDownload();message(L("已有下载任务，请先完成或取消"));return;}
-  if(web==null||!GatewayURL.sameOrigin(web.getUrl(),pageOrigin)||!ArtifactDownload.accepts(target,pageOrigin)){message(L("此下载不是当前电脑的附件，请在浏览器中打开"));return;}
-  startDownload(origin+target.substring(pageOrigin.length()),origin);
+  String scope=web==null?null:ArtifactDownload.documentScope(web.getUrl(),pageOrigin);
+  if(scope==null||!ArtifactDownload.accepts(target,scope)){message(L("此下载不是当前电脑的附件，请在浏览器中打开"));return;}
+  startDownload(origin+target.substring(pageOrigin.length()),origin,origin+scope.substring(pageOrigin.length()));
  }
- void startDownload(String target,String base){
+ void startDownload(String target,String base,String scope){
   if(restoringUpdate){message(L("正在恢复更新，请稍候"));return;}
-  try{downloadTask=new ArtifactDownload.Task(target,base,getCacheDir());downloadCard.showTask();renderDownload();runDownload(downloadTask);}catch(java.io.IOException e){message(e.getMessage());}
+  try{downloadTask=new ArtifactDownload.Task(target,base,scope,getCacheDir());downloadCard.showTask();renderDownload();runDownload(downloadTask);}catch(java.io.IOException e){message(e.getMessage());}
  }
  void runDownload(ArtifactDownload.Task task){
   final UpdateInstallSession session=updateSession;task.state=ArtifactDownload.State.READY;renderDownload();
@@ -920,7 +922,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(task.state==ArtifactDownload.State.RUNNING){task.pause();renderDownload();}
   else if(task.state==ArtifactDownload.State.FAILED&&updateSession!=null){chooseUpdateDownload(updateSession.release,null);}
   else if(task.state==ArtifactDownload.State.PAUSED||task.state==ArtifactDownload.State.FAILED){
-   if(task.resumable()){runDownload(task);}else{MobileRelease release=updateSession==null?null:updateSession.release;String target=task.url,base=task.origin;boolean assisted=task.gatewayUpdate;cancelDownload();if(release!=null){if(assisted)startGatewayUpdate(release,base);else startUpdateDownload(release);}else startDownload(target,base);}
+   if(task.resumable()){runDownload(task);}else{MobileRelease release=updateSession==null?null:updateSession.release;String target=task.url,base=task.origin,scope=task.scope;boolean assisted=task.gatewayUpdate;cancelDownload();if(release!=null){if(assisted)startGatewayUpdate(release,base);else startUpdateDownload(release);}else startDownload(target,base,scope);}
   }else if(task.state==ArtifactDownload.State.COMPLETE){
    Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,task.name);
    try{choosingUpdateFile=updateSession==null?null:task.result().file.getName();choosingDownload=task;renderDownload();startActivityForResult(save,32);}catch(Exception e){choosingDownload=null;choosingUpdateFile=null;renderDownload();message(L("没有可用的文件保存器"));}

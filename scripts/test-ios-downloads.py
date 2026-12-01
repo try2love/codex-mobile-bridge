@@ -16,7 +16,7 @@ scratch = WORK/'files'
 scratch.mkdir(exist_ok=True)
 content = bytes(range(251)) * ((3 * 1024 * 1024 + 301)//251 + 1)
 content = content[:3 * 1024 * 1024 + 301]
-requests, redirected = [], []
+requests, redirected, cloud_requests = [], [], []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -52,7 +52,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         scenario = parse_qs(urlsplit(self.path).query)['case'][0]
         start, end = map(int, re.fullmatch(r'bytes=(\d+)-(\d+)', self.headers['Range']).groups())
-        requests.append((scenario, start, self.headers.get('If-Range'), self.headers.get('Cookie'), self.headers.get('User-Agent')))
+        cloud = urlsplit(self.path).path.startswith('/d/')
+        record = (scenario, start, self.headers.get('If-Range'), self.headers.get('Cookie'), self.headers.get('User-Agent'))
+        (cloud_requests if cloud else requests).append(record)
+        if cloud:
+            expected_path = '/d/01234567-89ab-cdef-0123-456789abcdef/api/desktop-sessions/claude/workspace/download'
+            expected_cookie = 'bridge_dev_web_client=' + ('renewed' if start else 'fixture')
+            if (urlsplit(self.path).path != expected_path or self.headers.get('Cookie') != expected_cookie
+                    or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}'):
+                self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
         if scenario == 'unauthorized':
             self.send_response(401); self.send_header('Content-Length', '0'); self.end_headers(); return
         if scenario in ('changed-409', 'offline-409') and start:
@@ -84,13 +92,77 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError): pass
 
 
+# Exercise the App's actual credential adapter without UIKit or an installed app.
+app_source = (ROOT/'mobile/ios/BridgePreview/App.swift').read_text()
+start = app_source.index('        manager.credentials = { [weak self] address,')
+end = app_source.index('        return manager', start)
+credential_adapter = app_source[start:end]
+start = app_source.index('    private func cookieName(')
+end = app_source.index('    private let page =', start)
+cookie_policy = app_source[start:end]
+fixture = r'''import Foundation
+final class WKWebsiteDataStore {
+    static let store = WKWebsiteDataStore()
+    static func `default`() -> WKWebsiteDataStore { store }
+    let httpCookieStore = FixtureCookieStore()
+}
+final class FixtureCookieStore {
+    var cookies: [HTTPCookie] = []
+    var pending: (([HTTPCookie]) -> Void)?
+    var delay = false
+    func getAllCookies(_ done: @escaping ([HTTPCookie]) -> Void) {
+        if delay { pending = done } else { done(cookies) }
+    }
+}
+final class CloudCredentialController {
+    var saved: [String] = []
+    let defaults = UserDefaults(suiteName: "cloud-download-fixture-" + UUID().uuidString)!
+COOKIE_POLICY
+    func manager() -> DownloadManager {
+        let manager = DownloadManager()
+CREDENTIAL_ADAPTER
+        return manager
+    }
+    static func test() {
+        let controller = CloudCredentialController(), manager = controller.manager()
+        let origin = "https://cloud.example", scope = origin + "/d/01234567-89ab-cdef-0123-456789abcdef"
+        let url = URL(string: scope + "/api/desktop-sessions/claude/workspace/download")!
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        func cookie(_ name: String) -> HTTPCookie {
+            HTTPCookie(properties: [.name: name, .value: "fixture", .domain: "cloud.example", .path: "/", .secure: "TRUE"])!
+        }
+        controller.saved = [origin]
+        store.cookies = [cookie("__Host-bridge_web_client"), cookie("__Host-bridge_web_client_guest"), cookie("codex_mobile_session")]
+        var result: String?
+        manager.credentials!(origin, scope, url) { result = $0 }
+        precondition(result == "__Host-bridge_web_client=fixture", "App must select only the authenticated cloud cookie")
+        manager.credentials!(origin, origin, URL(string: origin + "/api/sessions/diagnostics")!) { result = $0 }
+        precondition(result == "codex_mobile_session=fixture", "Direct downloads keep the gateway cookie policy")
+        manager.credentials!(origin, scope, URL(string: origin + "/d/ffffffff-ffff-ffff-ffff-ffffffffffff/api/sessions/diagnostics")!) { result = $0 }
+        precondition(result == nil, "App credential adapter rejects another computer")
+        store.cookies = [cookie("__Host-bridge_web_client_guest"), cookie("codex_mobile_session")]
+        manager.credentials!(origin, scope, url) { result = $0 }
+        precondition(result == nil, "Guest and gateway cookies cannot authenticate account Web")
+        store.cookies = [cookie("__Host-bridge_web_client")]; store.delay = true
+        manager.credentials!(origin, scope, url) { result = $0 }
+        controller.saved = []
+        store.pending?(store.cookies)
+        precondition(result == nil, "Removing the saved connection invalidates an outstanding cookie callback")
+        store.pending = nil; store.delay = false; store.cookies = []
+        print("Production App credential adapter: cloud/direct isolation and connection removal passed")
+    }
+}
+'''.replace('COOKIE_POLICY', cookie_policy).replace('CREDENTIAL_ADAPTER', credential_adapter)
+(WORK/'CloudCredentialController.swift').write_text(fixture)
+
+
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK/'module-cache'),
                     str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),
                     str(ROOT/'mobile/ios/BridgePreview/DownloadManager.swift'),
-                    str(ROOT/'mobile/tests/DownloadManagerTests.swift'), '-o', str(WORK/'download-tests')], check=True)
+                    str(ROOT/'mobile/tests/DownloadManagerTests.swift'), str(WORK/'CloudCredentialController.swift'), '-o', str(WORK/'download-tests')], check=True)
     subprocess.run([str(WORK/'download-tests'), f'http://127.0.0.1:{server.server_port}', str(scratch)], check=True, timeout=60)
     assert not redirected, 'Downloader leaked a request to the redirect target'
     assert all(agent == 'BridgeMobile/0.1-iOS' for _, _, _, _, agent in requests)
@@ -98,6 +170,11 @@ try:
     assert resumed and all(row[2] == '"fixture"' and row[3] == 'codex_mobile_session=renewed' for row in resumed)
     assert sum(row[0] == 'revoked' for row in requests) == 1, 'Resume sent a request without current credentials'
     assert not any(row[0] == 'cancel-before-auth' for row in requests), 'Delayed credentials started a cancelled task'
+    assert all(row[4] == 'BridgeMobile/0.1-iOS' for row in cloud_requests)
+    cloud_resumed = [row for row in cloud_requests if row[0] == 'pause' and row[1] > 0]
+    assert cloud_resumed and all(row[2] == '"fixture"' and row[3] == 'bridge_dev_web_client=renewed' for row in cloud_resumed)
+    assert sum(row[0] == 'revoked' for row in cloud_requests) == 1
+    assert not any(row[0] == 'cancel-before-auth' for row in cloud_requests)
     print('HTTP request range, refreshed credentials, UA and redirect assertions passed')
 finally:
     server.shutdown(); server.server_close()
