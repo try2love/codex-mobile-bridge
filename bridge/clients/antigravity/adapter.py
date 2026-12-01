@@ -438,10 +438,17 @@ class Antigravity:
             items.append({'text': text_chunk})
         return items
 
+    def _is_native_busy(self, surface_root, cid):
+        """Read native busy state, surfacing transient SQLite errors as BridgeUnavailable."""
+        try:
+            return self.store.is_native_busy(surface_root, cid)
+        except sqlite3.OperationalError:
+            raise BridgeUnavailable('Antigravity 原生状态暂时不可读，请稍后再试') from None
+
     def _ensure_native_idle(self, row, key, cid, surface, *, waiting_msg, busy_msg, expected_identity=None):
         if not self.cli.available(surface):
             raise BridgeUnavailable('原客户端服务未连接，请先打开 Antigravity 应用')
-        native_busy = self.store.is_native_busy(row['surfaceRoot'], cid)
+        native_busy = self._is_native_busy(row['surfaceRoot'], cid)
         waiting_by_cid, active_cids = self._waiting_state(surface, live=True, fresh=True,
                                                         **({'expected_identity': expected_identity} if expected_identity is not None else {}))
         if waiting_by_cid.get(cid) or (self.hooks and self.hooks.has_pending_approvals(key)):
@@ -864,7 +871,7 @@ class Antigravity:
                 raise ValueError('排队消息已发送或移除')
             return {'status': 'accepted', **({'text': item['text']} if operation == 'edit' else {})}
         if action == 'send':
-            native_busy = self.store.is_native_busy(row['surfaceRoot'], cid)
+            native_busy = self._is_native_busy(row['surfaceRoot'], cid)
             media, _ = self._build_media(body)
             scope_items, _ = self._build_scope_items(body)
             prompt = self._prompt(body, exclude_scoped_references=True)
