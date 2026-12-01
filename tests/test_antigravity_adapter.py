@@ -2015,3 +2015,19 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertEqual(legacy_detail['session']['model'], 'gemini-4-hydrogen')
             self.assertEqual(legacy_detail['session']['effort'], 'xhigh')
             self.assertEqual(legacy_detail['session']['modelDisplayName'], 'Gemini 4 Hydrogen')
+
+    def test_transient_sqlite_operational_error_blocks_fork_and_send_without_500(self):
+        from bridge.clients.errors import ResumePreflightBlocked
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value={'pid': 123}), \
+                mock.patch.object(adapter.store, 'is_native_busy', side_effect=sqlite3.OperationalError('database is locked')), \
+                mock.patch.object(adapter.cli, 'fork_conversation') as fork_rpc, \
+                mock.patch.object(adapter.cli, 'send_user_message') as send_rpc:
+            with self.assertRaisesRegex(ResumePreflightBlocked, '原生状态暂时不可读'):
+                adapter.call('fork', sid, {'messageId': '0'})
+            with self.assertRaisesRegex(BridgeUnavailable, '原生状态暂时不可读'):
+                adapter.call('send', sid, {'text': 'hello'})
+            fork_rpc.assert_not_called()
+            send_rpc.assert_not_called()
