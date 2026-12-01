@@ -28,7 +28,14 @@ test('mobile, web and desktop read the same server switch after changes',async()
   await Promise.all(surfaces.map(s=>s.toggle.refresh()));
   assert.ok(surfaces.every(s=>!s.input.checked));
 });
-test('an older read cannot overwrite a newly saved switch',async()=>{
+test('overlapping refreshes share a transient read failure',async()=>{
+  const s=surface({enabled:false});let reject,reads=0;
+  s.toggle.read=()=>{reads++;return new Promise((_,fail)=>reject=fail);};
+  const first=s.toggle.refresh(),second=s.toggle.refresh();
+  reject(Object.assign(Error('temporary failure'),{status:503}));
+  assert.deepEqual(await Promise.all([first,second]),[false,false]);assert.equal(reads,1);
+});
+test('an older read cannot overwrite a newly saved switch',{timeout:1000},async()=>{
   const store={enabled:false},s=surface(store);
   let resolve;
   s.toggle.read=()=>new Promise(r=>{resolve=r;});
@@ -37,6 +44,19 @@ test('an older read cannot overwrite a newly saved switch',async()=>{
   await s.input.onchange();
   resolve({enabled:false});await reading;
   assert.equal(s.input.checked,true);
+});
+test('hidden and writing surfaces do not join an old read',{timeout:1000},async()=>{
+  const s=surface({enabled:false});let visible=true,rejectRead,finishWrite,reads=0;
+  s.toggle.visible=()=>visible;
+  s.toggle.read=()=>{reads++;return new Promise((_,reject)=>rejectRead=reject);};
+  const reading=s.toggle.refresh();
+  visible=false;await s.toggle.refresh();visible=true;
+  s.toggle.write=()=>new Promise(resolve=>finishWrite=resolve);
+  s.input.checked=true;const writing=s.input.onchange();
+  await s.toggle.refresh();assert.equal(reads,1);
+  finishWrite({enabled:true});await writing;
+  rejectRead(Object.assign(Error('old failure'),{status:503}));await reading;
+  assert.equal(s.input.checked,true);assert.equal(s.input.disabled,false);assert.equal(s.error.textContent,'');
 });
 test('failed writes reread the server and display read failures',async()=>{
   const s=surface({enabled:false});

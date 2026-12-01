@@ -136,6 +136,34 @@ test('quota read failures retry even when the subscription only sends heartbeats
   f.updates.suspend();await tick();assert.equal(f.timers.size,0);
 });
 
+for(const status of [503,401,403])test(`quota first subscription observes an overlapping manual read failure ${status}`,async()=>{
+  const {QuotaContinuationToggle}=require('../web/shared/quota-continuation.js');
+  let socket,reads=0,rejectRead;
+  const f=fixture({WebSocket:class {
+    constructor(){socket=this;}send(){}close(){}
+    push(value){this.onmessage({data:JSON.stringify(value)});}
+  },fetch(){assert.fail('healthy direct subscription');}});
+  const input={checked:true,disabled:true},error={textContent:''};
+  const toggle=new QuotaContinuationToggle({input,error,read:()=>{
+    if(++reads===1)return new Promise((_,reject)=>rejectRead=reject);
+    return Promise.resolve({enabled:false});
+  },write:async()=>assert.fail('read retry must not write')});
+  f.updates.listen({kind:'quota-continuation'},()=>toggle.refresh());
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'),['quota-continuation']);
+  const manual=toggle.refresh();
+  await f.open();socket.push({changed:[0],unavailable:[]});await tick();assert.equal(reads,1);
+  rejectRead(Object.assign(Error('quota read failed'),{status}));await manual;await tick();
+  for(let i=0;i<12;i++)socket.push({heartbeat:true});await tick();
+  assert.equal(input.disabled,true);assert.equal(error.textContent,'quota read failed');assert.equal(reads,1);
+  if(status===503){
+    await runTimer(f,1000);
+    assert.equal(reads,2);assert.equal(input.checked,false);assert.equal(input.disabled,false);assert.equal(error.textContent,'');
+  }else{
+    assert.deepEqual([...f.timers.values()].map(value=>value.ms),[40000]);
+  }
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
 test('a cloud page keeps legacy topics subscribed and only polls an undeclared new topic',async()=>{
   const calls=[],reads=[0,0];
   const f=fixture({async fetch(_path,options){
