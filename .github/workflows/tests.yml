@@ -61,6 +61,7 @@ jobs:
           java-version: '17'
       - run: python3 scripts/test-mobile-releases.py
       - run: python3 scripts/test-mobile-downloads.py
+      - run: python3 scripts/test-ios-downloads.py
       - run: python3 scripts/test-ios-events.py
       - run: python3 scripts/test-ios-notification-routing.py
       - run: python3 scripts/test-ios-notification-source.py

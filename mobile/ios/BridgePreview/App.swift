@@ -1067,12 +1067,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let self else { return }; self.downloadState = state; self.downloadPanel.render(state)
             self.view.bringSubviewToFront(self.downloadPanel)
         }
-        manager.credentials = { [weak self] address, target, done in
-            guard let self, self.saved.contains(address), DownloadManager.allows(target, origin: address) else { done(nil); return }
+        manager.credentials = { [weak self] address, scope, target, done in
+            guard let self, self.saved.contains(address), DownloadManager.allows(target, origin: address, scope: scope) else { done(nil); return }
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self, self.saved.contains(address) else { done(nil); return }
                 let matching = cookies.filter { cookie in
-                    self.cookieMatches(cookie, address: address)
+                    scope == address ? self.cookieMatches(cookie, address: address) : DownloadManager.cloudCookieMatches(cookie, origin: address, scope: scope)
                 }
                 done(matching.isEmpty ? nil : HTTPCookie.requestHeaderFields(with: matching)["Cookie"])
             }
@@ -1695,7 +1695,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         } else if !action.sourceFrame.isMainFrame { decisionHandler(.cancel); return }
         if isIsolatedShell(url) { decisionHandler(.cancel); return }
         if url.absoluteString == "codexbridge://home", action.sourceFrame.isMainFrame, action.navigationType == .linkActivated, let source = webView.url, GatewayURL.same(source, documentAddress) { decisionHandler(.cancel); home(); return }
-        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+        if webView === web, action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
            let source = webView.url, GatewayURL.same(source, documentAddress), isArtifact(url) {
             decisionHandler(.cancel); downloadArtifact(action.request); return
         }
@@ -1925,15 +1925,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         setNeedsStatusBarAppearanceUpdate(); navigationController?.setNeedsStatusBarAppearanceUpdate()
     }
     private func isArtifact(_ url: URL) -> Bool {
-        DownloadManager.allows(url, origin: documentAddress)
+        guard let document = web?.url, let scope = DownloadManager.documentScope(document, origin: documentAddress) else { return false }
+        return DownloadManager.allows(url, origin: documentAddress, scope: scope)
     }
     private func isIsolatedShell(_ url: URL) -> Bool {
         url.absoluteString == documentAddress + "/html-preview-shell" || url.absoluteString == documentAddress + "/mermaid-render-shell" || url.absoluteString == documentAddress + "/visualize-shell"
     }
     private func downloadArtifact(_ request: URLRequest) {
         guard !downloadState.busy else { downloadPanel.expand(); info(MobileStrings.text("已有下载进行中，请稍候")); return }
-        guard let url = request.url, isArtifact(url) else { return }
-        guard let physical=URL(string:origin+url.absoluteString.dropFirst(documentAddress.count)) else{return};downloadPanel.expand(); downloads.start(physical, origin: origin)
+        guard let url = request.url, let document = web?.url,
+              let scope = DownloadManager.documentScope(document, origin: documentAddress),
+              DownloadManager.allows(url, origin: documentAddress, scope: scope) else { return }
+        guard let physical=URL(string:origin+url.absoluteString.dropFirst(documentAddress.count)) else{return}
+        downloadPanel.expand(); downloads.start(physical, origin: origin, scope: origin + scope.dropFirst(documentAddress.count))
     }
     private func openDownload() {
         guard downloadState.phase == .complete, let file = downloadState.file, presentedViewController == nil else { return }

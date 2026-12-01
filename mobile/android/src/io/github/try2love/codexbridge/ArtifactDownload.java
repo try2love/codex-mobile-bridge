@@ -7,6 +7,18 @@ import java.util.regex.*;
 /** Gateway attachments and allowlisted release packages. Credentials never follow a redirect. */
 public final class ArtifactDownload {
  public static final long CHUNK=1024L*1024;
+ /** Account-Web scope comes from the current main document, never the clicked URL. */
+ public static String documentScope(String document,String origin){
+  try{
+   if(!GatewayURL.sameOrigin(document,origin))return null;
+   String path=GatewayURL.apiPath(document,origin);
+   if(origin.equals(GatewayURL.httpOrigin(origin))&&path.startsWith("/d/")){
+    if(!path.matches("/d/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/?"))return null;
+    return origin+path.replaceAll("/$","");
+   }
+   return origin;
+  }catch(Exception invalid){return null;}
+ }
  public static boolean accepts(String url,String origin){
   try{return GatewayURL.sameOrigin(url,origin)&&(GatewayURL.apiPath(url,origin).matches("(?:/api/sessions/[0-9a-f-]{36}/(?:files/[a-f0-9]{64}|workspace/download)|/api/desktop-sessions/(?:claude|deepseek|zcode|antigravity)/workspace/download)")||imageDownload(url,origin)||diagnostics(url,origin));}catch(Exception e){return false;}
  }
@@ -46,7 +58,7 @@ public final class ArtifactDownload {
  }
  /** One resumable task, independent of the current WebView or chat. */
  public static final class Task {
-  public final String url,origin;private final File directory;private final long limit;
+  public final String url,origin,scope;private final File directory;private final long limit;
   private final long expectedSize;private final String expectedSha256;private final String fallbackName;private final boolean update,diagnosticReport;
   public final boolean gatewayUpdate;
   public volatile State state=State.READY;
@@ -56,6 +68,9 @@ public final class ArtifactDownload {
   private File file;private String etag;private boolean running;private Observer observer;
   private long lastSample,lastBytes;
   public Task(String url,String origin,File directory)throws IOException {this(url,origin,directory,-1,null,null);}
+  public Task(String url,String origin,String scope,File directory)throws IOException {
+   this(url,origin,scope,directory,-1,null,null,false);
+  }
   public Task(String url,String origin,File directory,long expectedSize,String expectedSha256,String fallbackName)throws IOException {
    this(url,origin,directory,expectedSize,expectedSha256,fallbackName,false);
   }
@@ -65,10 +80,13 @@ public final class ArtifactDownload {
    return new Task(base+"/api/mobile/update/packages/"+identifier,base,directory,release.size,release.sha256,MobileRelease.asset(release.version),true);
   }
   private Task(String url,String origin,File directory,long expectedSize,String expectedSha256,String fallbackName,boolean gatewayUpdate)throws IOException {
-   this.gatewayUpdate=gatewayUpdate;update=gatewayUpdate||MobileRelease.isDownload(url);diagnosticReport=diagnostics(url,origin);
-   if(!accepts(url,origin)&&!update)throw new IOException("下载地址不是当前电脑的附件");
+   this(url,origin,origin,directory,expectedSize,expectedSha256,fallbackName,gatewayUpdate);
+  }
+  private Task(String url,String origin,String scope,File directory,long expectedSize,String expectedSha256,String fallbackName,boolean gatewayUpdate)throws IOException {
+   this.gatewayUpdate=gatewayUpdate;update=gatewayUpdate||MobileRelease.isDownload(url);diagnosticReport=diagnostics(url,scope);
+   if(!update&&(scope==null||!scope.equals(documentScope(scope+"/",origin))||!accepts(url,scope)))throw new IOException("下载地址不是当前电脑的附件");
    if(update&&(expectedSize<=0||expectedSize>MobileRelease.MAX_SIZE||expectedSha256==null||!expectedSha256.matches("[a-fA-F0-9]{64}")))throw new IOException("更新缺少有效的大小或 SHA-256 校验信息，请打开版本页面下载。");
-   this.url=url;this.origin=origin;this.directory=directory;this.expectedSize=expectedSize;this.expectedSha256=expectedSha256;this.fallbackName=fallbackName==null||fallbackName.isEmpty()?"download":fallbackName;name=this.fallbackName;limit=update?MobileRelease.MAX_SIZE:9007199254740991L; // Gateway policy is enforced by the authenticated relay; update packages have a local size ceiling.
+   this.url=url;this.origin=origin;this.scope=scope;this.directory=directory;this.expectedSize=expectedSize;this.expectedSha256=expectedSha256;this.fallbackName=fallbackName==null||fallbackName.isEmpty()?"download":fallbackName;name=this.fallbackName;limit=update?MobileRelease.MAX_SIZE:9007199254740991L; // Gateway policy is enforced by the authenticated relay; update packages have a local size ceiling.
   }
   public synchronized boolean resumable(){return !restartRequired&&(downloaded==0||!diagnosticReport&&etag!=null);}
   public void pause(){HttpURLConnection active;synchronized(this){if(state!=State.RUNNING)return;pause=true;state=State.PAUSING;active=connection;}if(active!=null)active.disconnect();}
