@@ -1617,17 +1617,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         label.attributedText = text; label.textColor = UIColor.label.withAlphaComponent(0.72); label.accessibilityLabel = state
     }
     private func homeConnections() -> UIStackView {
-        let cloud = button(MobileStrings.text("云服务"), symbol: "cloud.fill") { [weak self] in self?.cloudDirectory() }
-        cloud.configuration?.subtitle = MobileStrings.text("国内直连最佳"); cloud.configuration?.titleAlignment = .leading; cloud.contentHorizontalAlignment = .leading
-        cloud.configuration?.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { values in var next = values; next.foregroundColor = UIColor.label.withAlphaComponent(0.72); return next }
-        cloud.configuration?.background.backgroundColor = UIColor.systemTeal.withAlphaComponent(0.20); cloud.configuration?.background.backgroundColorTransformer = nil
-        cloud.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 18)
+        let cloud = button(MobileStrings.text("云服务"), symbol: "icloud", primary: true) { [weak self] in self?.cloudDirectory() }
         let scan = button(MobileStrings.text("扫码连接电脑"), symbol: "qrcode.viewfinder", primary: true) { [weak self] in self?.scan() }
         let address = button(MobileStrings.text("输入网关地址"), symbol: "link") { [weak self] in self?.manualAddress() }
         let dsh = button("DSH Mobile", symbol: "link") { [weak self] in self?.manualDsh() }
         for item in [cloud, scan, address, dsh] { item.configuration?.titleLineBreakMode = .byWordWrapping; item.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
         let secondary = UIStackView(arrangedSubviews: [address, dsh]); secondary.axis = .horizontal; secondary.spacing = 8; secondary.distribution = .fillEqually
-        return card([cloud, scan, secondary])
+        let connections = card([cloud, scan, secondary])
+        cloud.heightAnchor.constraint(equalTo: scan.heightAnchor).isActive = true
+        return connections
     }
     private func computerManagement(_ name: String, actions: [UIMenuElement]) -> UIButton {
         let value = UIButton(type: .system); var configuration = UIButton.Configuration.tinted()

@@ -111,6 +111,18 @@ public final class AndroidCloudHomeTests extends Instrumentation {
         view.getLocationOnScreen(position);
         return position[1];
     }
+    private JSONObject connectionGeometry(Button row)throws Exception {
+        int[] screen=new int[2];
+        row.getLocationOnScreen(screen);
+        return new JSONObject()
+            .put("screenBounds",new JSONArray(new int[]{screen[0],screen[1],screen[0]+row.getWidth(),screen[1]+row.getHeight()}))
+            .put("padding",new JSONArray(new int[]{row.getPaddingLeft(),row.getPaddingTop(),row.getPaddingRight(),row.getPaddingBottom()}))
+            .put("gravity",row.getGravity())
+            .put("textSize",row.getTextSize())
+            .put("baseline",row.getBaseline())
+            .put("labelLines",row.getLineCount())
+            .put("label",row.getText().toString());
+    }
     private boolean activeText(String title) {
         return !getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(app.L(title)).isEmpty();
     }
@@ -227,16 +239,40 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             // Check the shared list and native home presentation.
             check(keys().subList(0,3).equals(Arrays.asList(CloudNative.A,direct,CloudNative.B)),"mixed cloud and direct recent ordering");
             check(card(CloudNative.C)!=null&&card(CloudNative.D)!=null&&card("cloud:fixture-profile:unpaired")==null,"default hide retains disabled and unknown paired computers");
-            View scan=label(app.getWindow().getDecorView(),"扫码连接电脑"),heading=label(app.getWindow().getDecorView(),"我的电脑");
+            Button scan=(Button)label(app.getWindow().getDecorView(),"扫码连接电脑");
+            View heading=label(app.getWindow().getDecorView(),"我的电脑");
             check(scan!=null&&heading!=null&&screenTop(scan)<screenTop(heading),"connect actions appear before computer list");
-            String cloudEntryText=app.L("云服务")+"\n"+app.L("国内直连最佳");
+            String cloudEntryText=app.L("云服务");
             Button cloudEntry=(Button)label(app.getWindow().getDecorView(),cloudEntryText);
-            check(cloudEntry!=null&&cloudEntry.getParent()==scan.getParent()&&((ViewGroup)scan.getParent()).getChildAt(0)==cloudEntry&&screenTop(cloudEntry)<screenTop(scan),"cloud service is first in the shared connection card");
+            check(cloudEntry!=null&&label(app.getWindow().getDecorView(),"国内直连最佳")==null,"home cloud service shows only its title");
+            LinearLayout primary=(LinearLayout)scan.getParent();
+            check(cloudEntry.getParent()==primary&&primary.getChildAt(0)==cloudEntry&&((ViewGroup)primary.getParent()).getChildAt(0)==primary&&screenTop(cloudEntry)<screenTop(scan),"cloud service is first in the shared connection card");
             check(views(app.getWindow().getDecorView()).stream().filter(view->view instanceof TextView&&((TextView)view).getText().toString().equals(cloudEntryText)).count()==1,"home has one cloud service entry");
-            check(cloudEntry.getCompoundDrawablesRelative()[0]!=null&&cloudEntry.getCompoundDrawablesRelative()[2]!=null,"cloud service entry retains cloud icon and navigation affordance");
-            android.graphics.drawable.RippleDrawable cloudFace=(android.graphics.drawable.RippleDrawable)cloudEntry.getBackground();
-            int cloudFill=((android.graphics.drawable.GradientDrawable)cloudFace.getDrawable(0)).getColor().getDefaultColor();
-            check(android.graphics.Color.blue(cloudFill)-android.graphics.Color.red(cloudFill)>20,"cloud service has a visible blue background in the current theme");
+            android.graphics.drawable.RippleDrawable cloudFace=(android.graphics.drawable.RippleDrawable)cloudEntry.getBackground(),scanFace=(android.graphics.drawable.RippleDrawable)scan.getBackground();
+            android.graphics.drawable.GradientDrawable cloudShape=(android.graphics.drawable.GradientDrawable)cloudFace.getDrawable(0),scanShape=(android.graphics.drawable.GradientDrawable)scanFace.getDrawable(0);
+            check(cloudShape.getColor().getDefaultColor()==scanShape.getColor().getDefaultColor(),"cloud service matches the scan button background in the current theme");
+            check(cloudEntry.getCurrentTextColor()==scan.getCurrentTextColor(),"cloud service matches the scan button foreground in the current theme");
+            check(cloudShape.getCornerRadius()==scanShape.getCornerRadius(),"cloud service matches the scan button corners");
+            check(cloudEntry.getWidth()==scan.getWidth()&&cloudEntry.getHeight()==scan.getHeight()&&cloudEntry.getLeft()==scan.getLeft()&&cloudEntry.getRight()==scan.getRight(),"cloud and scan have equal actual bounds and horizontal alignment");
+            check(cloudEntry.getPaddingLeft()==scan.getPaddingLeft()&&cloudEntry.getPaddingTop()==scan.getPaddingTop()&&cloudEntry.getPaddingRight()==scan.getPaddingRight()&&cloudEntry.getPaddingBottom()==scan.getPaddingBottom(),"cloud and scan have equal content insets");
+            check(cloudEntry.getGravity()==Gravity.CENTER&&scan.getGravity()==Gravity.CENTER,"cloud and scan use the same centered content layout");
+            check(cloudEntry.getTextSize()==scan.getTextSize()&&cloudEntry.getTypeface().equals(scan.getTypeface())&&cloudEntry.getMinHeight()==scan.getMinHeight(),"cloud and scan have the same type and minimum height");
+            check(scan.getTop()-cloudEntry.getBottom()==app.dp(8),"primary entries retain the shared spacing");
+            for(Button entry:Arrays.asList(cloudEntry,scan)) {
+                check(Arrays.stream(entry.getCompoundDrawablesRelative()).allMatch(Objects::isNull),"primary entry has no icon or arrow "+entry.getText());
+                android.text.Layout textLayout=entry.getLayout();
+                for(int line=0;line<textLayout.getLineCount();line++)check(Math.abs(textLayout.getLineLeft(line)+textLayout.getLineRight(line)-textLayout.getWidth())<=1,"primary text line is horizontally centered "+entry.getText()+" "+line);
+                check(entry.getHeight()>=textLayout.getHeight()+entry.getCompoundPaddingTop()+entry.getCompoundPaddingBottom()&&entry.getEllipsize()==null,"primary label remains fully visible "+entry.getText());
+                check(entry.isClickable()&&entry.isFocusable()&&Button.class.getName().contentEquals(entry.getAccessibilityClassName()),"primary entry preserves button accessibility "+entry.getText());
+            }
+            int equalHeight=cloudEntry.getHeight(),primaryHeight=primary.getHeight();
+            runOnMainSync(primary::requestLayout);
+            until(()->!primary.isLayoutRequested());
+            check(cloudEntry.getHeight()==equalHeight&&scan.getHeight()==equalHeight&&primary.getHeight()==primaryHeight&&!primary.isLayoutRequested(),"equal button heights remain stable after a fresh measure");
+            JSONObject connectionLayout=new JSONObject().put("cloud",connectionGeometry(cloudEntry)).put("scan",connectionGeometry(scan));
+            try(FileWriter writer=new FileWriter(new File(output,"connection-layout.json"))) {
+                writer.write(connectionLayout.toString(2));
+            }
             check(((TextView)label(app.getWindow().getDecorView(),"输入网关地址")).getLineCount()<=2&&((TextView)label(app.getWindow().getDecorView(),"DSH Mobile")).getLineCount()<=2,"alternative connection labels stay within two lines");
             check(label(app.getWindow().getDecorView(),"电脑上的工作，\n带在身边。")!=null&&label(app.getWindow().getDecorView(),"继续聊天、查看结果，让电脑替你运行。")!=null,"paired home retains the original introduction");
             assertCardLayout(CloudNative.A,"管理云服务");

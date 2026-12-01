@@ -40,6 +40,15 @@ test('iOS settings opens the independent cloud page and pairing is an explicit d
   assert.match(pairing, /"binding": binding, "code": code/);
 });
 
+test('iOS home cloud entry shares the scan button theme and keeps a single label and connection order', () => {
+  const connections = method('private func homeConnections()', 'private func computerManagement(');
+  assert.match(connections, /button\(MobileStrings\.text\("云服务"\), symbol: "icloud", primary: true\)/);
+  assert.match(connections, /button\(MobileStrings\.text\("扫码连接电脑"\), symbol: "qrcode\.viewfinder", primary: true\)/);
+  assert.doesNotMatch(connections, /subtitle|systemTeal|background\.backgroundColor\s*=|contentHorizontalAlignment|UIGraphicsImageRenderer|cloud\.configuration\?\.contentInsets/);
+  assert.match(connections, /let connections = card\(\[cloud, scan, secondary\]\)[\s\S]*cloud\.heightAnchor\.constraint\(equalTo: scan\.heightAnchor\)\.isActive = true[\s\S]*return connections/);
+  assert.match(connections, /arrangedSubviews: \[address, dsh\]/);
+});
+
 test('a verified cloud loopback view keeps direct gateway settings and uses a private WebView', () => {
   const connect = method('private func connect(', '@objc private func refresh()');
   assert.match(connect, /if cloud == nil \{ var all = saved;[^\n]+defaults\.set\(address, forKey: "active"\)/);

@@ -761,17 +761,16 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   TextView foot=text(L("外出使用 HTTPS 地址；局域网地址需要连接同一网络。"),13);foot.setTextColor(mutedColor());foot.setGravity(Gravity.CENTER);add(foot,content,0);renderComputerNotifications();checkComputers();
  }
  Button homeTextButton(String title,Runnable action){Button value=button(title,action);value.setTextSize(14);value.setTextColor(homeMutedColor());value.setMinHeight(dp(48));value.setPadding(dp(8),dp(8),dp(8),dp(8));android.util.TypedValue ripple=new android.util.TypedValue();ui.context.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,ripple,true);value.setBackgroundResource(ripple.resourceId);return value;}
+ Button primaryConnectionButton(String title,Runnable action){
+  Button value=button(L(title),action);value.setGravity(Gravity.CENTER);value.setPadding(dp(12),dp(10),dp(12),dp(10));value.setTextColor(surfaceColor());value.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ui.dark?0x33ffffff:0x33000000),background(textColor(),12),null));return value;
+ }
  LinearLayout homeConnections(){
-  LinearLayout group=card(),alternatives=new LinearLayout(ui.context);alternatives.setBaselineAligned(false);
+  LinearLayout group=card(),primary=column(),alternatives=new LinearLayout(ui.context);primary.setMeasureWithLargestChildEnabled(true);alternatives.setBaselineAligned(false);
   if(cloud!=null){
-   int foreground=ui.dark?0xffa8d5ff:0xff084b83,fill=ui.dark?0xff143f63:0xffdceeff;
-   Button entry=button(L("云服务")+"\n"+L("国内直连最佳"),cloud::account);entry.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);entry.setMinHeight(dp(72));entry.setTextColor(foreground);entry.setContentDescription(L("云服务")+" · "+L("国内直连最佳"));entry.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ui.dark?0x33ffffff:0x18000000),background(fill,12),null));
-   android.graphics.drawable.Drawable cloudIcon=getDrawable(getResources().getIdentifier("ic_cloud","drawable",getPackageName())),chevron=getDrawable(getResources().getIdentifier("ic_chevron_right","drawable",getPackageName()));cloudIcon.setTint(foreground);chevron.setTint(foreground);entry.setCompoundDrawablesRelativeWithIntrinsicBounds(cloudIcon,null,chevron,null);entry.setCompoundDrawablePadding(dp(12));
-   android.text.SpannableString copy=new android.text.SpannableString(entry.getText());int detail=copy.toString().indexOf('\n')+1;copy.setSpan(new android.text.style.RelativeSizeSpan(.8f),detail,copy.length(),0);entry.setText(copy);add(entry,group,8);
+   LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,-2,1);size.bottomMargin=dp(8);primary.addView(primaryConnectionButton("云服务",cloud::account),size);
   }
-  Button scan=button(L("扫码连接电脑"),this::scan);scan.setTextColor(surfaceColor());scan.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ui.dark?0x33ffffff:0x33000000),background(textColor(),12),null));scan.setPadding(dp(12),dp(10),dp(12),dp(10));
+  primary.addView(primaryConnectionButton("扫码连接电脑",this::scan),new LinearLayout.LayoutParams(-1,-2,1));add(primary,group,8);
   Button address=button(L("输入网关地址"),this::manualAddress),dsh=button("DSH Mobile",this::manualDsh);address.setTextSize(14);dsh.setTextSize(14);address.setPadding(dp(12),dp(10),dp(12),dp(10));
-  add(scan,group,8);
   if(getResources().getConfiguration().screenWidthDp/getResources().getConfiguration().fontScale<320){alternatives.setOrientation(LinearLayout.VERTICAL);add(address,alternatives,8);add(dsh,alternatives,0);}
   else{LinearLayout.LayoutParams first=new LinearLayout.LayoutParams(0,-1,1);first.setMarginEnd(dp(8));alternatives.addView(address,first);alternatives.addView(dsh,new LinearLayout.LayoutParams(0,-1,1));}
   add(alternatives,group,0);return group;
