@@ -6,6 +6,8 @@ Status: implemented
 
 后续[双端初始化与接口增量兼容](2026-11-22-codex-shared-initialization.md)补充应用管理、断线提示和 Linux 菜单入口；本篇保留 macOS 普通启动登记机制及实机边界。[Windows/Linux 后续实现](2026-11-22-codex-windows-linux-ordinary-launch.md)另行记录普通图标和菜单验收。
 
+[普通启动登记独立修复](../bug-fix/2026-12-01-persistent-codex-launch-repair.md)补充已初始化配置在当前连接不可用时的独立登记维护、诊断回执及 macOS 更新占用保护；本篇保留原分派器机制与历史验收边界。
+
 ## 问题
 
 新版原生执行器使用 App 内部的 stdio，已有适配器只在网关指定启动环境时加载。用户从 Dock、访达等原入口打开后又失去接入，需要反复远程关闭再启动。用户明确允许初始化、持久接入和必要的自动重启，要求尽量减少操作。

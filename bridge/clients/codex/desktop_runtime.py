@@ -167,7 +167,8 @@ def settings(home):
     if not path.exists() and not path.is_symlink():
         return None
     value = _read(path)
-    if value.get('version') != VERSION or value.get('home') != str(Path(home).resolve()):
+    if (not isinstance(value, dict) or value.get('version') != VERSION or
+            value.get('home') != str(Path(home).resolve())):
         raise ValueError('共享接入配置不匹配，请重新初始化')
     return value
 
@@ -330,7 +331,7 @@ def preparation(home):
     if not path.exists() and not path.is_symlink():
         return None
     value = _read(path)
-    if (value.get('version') != VERSION or value.get('home') != str(Path(home).resolve())
+    if (not isinstance(value, dict) or value.get('version') != VERSION or value.get('home') != str(Path(home).resolve())
             or value.get('state') not in ('pending', 'complete') or not isinstance(value.get('requestId'), str)):
         raise ValueError('原生连接准备记录无法核验，请在账号管理中检查')
     return value
@@ -470,9 +471,9 @@ def ordinary_launch_helper():
     return root / 'client-helpers' / ('codex-launcher.exe' if sys.platform == 'win32' else 'codex-launcher')
 
 
-def enable_ordinary_launch(home, application):
+def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
     """Prepare normal GUI opening without changing the App or restarting it."""
-    if takeover_disabled(home):
+    if cancelled() or takeover_disabled(home):
         return False
     if sys.platform == 'win32':
         value = settings(home)
@@ -519,6 +520,8 @@ def enable_ordinary_launch(home, application):
         if takeover_disabled(home):
             return False
         previous = codex_launch.get_environment()
+        if cancelled():
+            return False
         gui = private_directory(root / 'gui')
         if previous and not (Path(previous).parent.parent == gui and Path(previous).name == 'codex-launcher'):
             raise ValueError('已有其他 Codex 启动配置，保留原配置；当前连接不受影响')
@@ -537,6 +540,8 @@ def enable_ordinary_launch(home, application):
         command += ['codex-desktop-runtime', '--configuration', str(root / 'settings.json'), '--']
         record = {**value, 'command': command}
         target = root / 'ordinary-launch.json'
+        if cancelled():
+            return False
         if not target.exists() or _read(target) != record:
             _write(target, json.dumps(record))
         _record_environment(home,codex_launch,launcher)
@@ -544,6 +549,65 @@ def enable_ordinary_launch(home, application):
             codex_launch.set_environment(launcher)
         codex_launch.install_login_environment(launcher)
         return True
+
+
+def ordinary_launch_status(home):
+    """A saved receipt is diagnostic history, never current readiness."""
+    path = directory(home) / 'ordinary-launch-status.json'
+    if not path.exists() and not path.is_symlink():
+        return {'state': 'unchecked'}
+    value = _read(path)
+    if (not isinstance(value, dict) or value.get('version') != VERSION or
+            value.get('home') != str(Path(home).resolve()) or
+            type(value.get('checkedAt')) not in (int, float) or
+            value.get('state') not in ('ready', 'failed') or
+            value.get('lastError') is not None and not isinstance(value['lastError'], str)):
+        raise ValueError('普通启动登记记录无法核验')
+    return {'state': 'unchecked', 'lastCheckedAt': value.get('checkedAt'),
+            'lastError': value.get('lastError')}
+
+
+def record_ordinary_launch_status(home, *, ready=False, error=None):
+    """Keep the last failure across gateway restarts, without saving credentials."""
+    root = private_directory(directory(home))
+    path = root / 'ordinary-launch-status.json'
+    previous = ordinary_launch_status(home)
+    result = {'state': 'ready' if ready else 'failed', 'checkedAt': time.time(),
+              'error': error, 'lastError': error or previous.get('lastError')}
+    value = {'version': VERSION, 'home': str(Path(home).resolve()), **result}
+    # A status receipt is cheap, but stable maintenance need not write every 30s.
+    old = _read(path) if path.exists() else {}
+    if (any(old.get(key) != value[key] for key in ('state', 'error', 'lastError')) or
+            result['checkedAt'] - old.get('checkedAt', 0) >= 300):
+        _write(path, json.dumps(value))
+    return result
+
+
+def repair_ordinary_launch(home, application, cli, *, cancelled=lambda: False):
+    """Repair only a completed macOS registration, independently of live tasks.
+
+    This never configures a runtime or completes/replays an initialization.
+    The caller's existing maintenance loop supplies the retry cadence.
+    """
+    if sys.platform != 'darwin' or cancelled() or settings(home) is None:
+        return None
+    with initialization_lock(home):
+        if cancelled():
+            return None
+        value, receipt = settings(home), preparation(home)
+        if value is None or receipt is None or receipt['state'] != 'complete':
+            return None
+        try:
+            if (value['application'] != str(Path(application).resolve()) or
+                    value['cli'] != str(Path(cli).resolve())):
+                raise DesktopRuntimeOutdated('Codex 程序已变化，普通启动登记尚未更新')
+            ready = enable_ordinary_launch(home, application, cancelled=cancelled)
+            if cancelled():
+                return None
+            return record_ordinary_launch_status(home, ready=ready,
+                error=None if ready else '普通启动自动接入尚未登记')
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return record_ordinary_launch_status(home, error=str(exc))
 
 
 def process_identity(pid):

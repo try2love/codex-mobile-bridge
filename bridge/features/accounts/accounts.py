@@ -199,6 +199,7 @@ class Accounts:
         self.login_cancel = threading.Event()
         self.thread = None
         self.desktop_preparation = {'state': 'idle'}
+        self.launch_registration = None
 
     @property
     def independent(self):
@@ -358,6 +359,12 @@ class Accounts:
                 result['releaseSupported'] = sys.platform in ('darwin','win32')
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
+            if sys.platform == 'darwin':
+                from bridge.clients.codex.desktop_runtime import ordinary_launch_status
+                try:
+                    result['launchRegistration'] = self.launch_registration or ordinary_launch_status(self.home)
+                except (OSError, ValueError, TypeError, KeyError):
+                    result['launchRegistration'] = {'state': 'failed', 'error': '普通启动登记记录无法核验'}
         return result
 
     @staticmethod
@@ -1118,10 +1125,24 @@ class Accounts:
         """
         if sys.platform not in ('darwin', 'win32', 'linux') or getattr(self.bridge, 'host', 'local') != 'local':
             return False
+        if self.bridge.closed.is_set() or cancelled():
+            return False
         from bridge.clients.codex.desktop_runtime import takeover_disabled
         if takeover_disabled(self.home):
             self.desktop_preparation = {'state':'disabled'}
             return False
+        if sys.platform == 'darwin':
+            from bridge.clients.codex.desktop_runtime import repair_ordinary_launch, DesktopRuntimeBusy
+            try:
+                # Future launches do not touch the current writer. In particular,
+                # an account operation or unknown task must not block registration.
+                registration = repair_ordinary_launch(self.home, app.executable, self.runtime,
+                    cancelled=lambda: self.bridge.closed.is_set() or cancelled())
+                self.launch_registration = registration
+            except DesktopRuntimeBusy:
+                self.launch_registration = {'state': 'waiting'}
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                self.launch_registration = {'state': 'failed', 'error': str(exc)}
         if not self.gate.acquire(timeout=0):
             self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前操作结束后自动准备原生侧聊'}
             return True
@@ -1155,12 +1176,22 @@ class Accounts:
         descriptor = {'id': 'codex', 'installed': True, 'executable': str(app.executable), 'dataDirectory': str(self.home)}
 
         def ordinary_launch():
-            from bridge.clients.codex.desktop_runtime import enable_ordinary_launch
+            from bridge.clients.codex.desktop_runtime import enable_ordinary_launch, record_ordinary_launch_status
             try:
-                return {'ordinaryLaunch': enable_ordinary_launch(self.home, app.executable)}
+                ready = enable_ordinary_launch(self.home, app.executable)
+                if sys.platform == 'darwin':
+                    self.launch_registration = record_ordinary_launch_status(self.home, ready=ready,
+                        error=None if ready else '普通启动自动接入尚未登记')
+                return {'ordinaryLaunch': ready}
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 # A launch-environment conflict must not discard a healthy
                 # connection or cause another desktop restart.
+                if sys.platform == 'darwin':
+                    self.launch_registration = {'state': 'failed', 'error': str(exc)}
+                    try:
+                        self.launch_registration = record_ordinary_launch_status(self.home, error=str(exc))
+                    except (OSError, ValueError, TypeError):
+                        pass  # Keep the current channel usable even if the receipt cannot be saved.
                 return {'ordinaryLaunch': False, 'ordinaryLaunchError': str(exc)}
 
         def observed():

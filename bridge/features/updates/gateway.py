@@ -502,6 +502,9 @@ def preflight(target):
     if sys.platform == 'win32':
         from bridge.platforms.windows.updates import require_update_ready
         require_update_ready(locations(Path(target))[1])
+    elif sys.platform == 'darwin':
+        from bridge.platforms.macos.updates import require_update_ready
+        require_update_ready(locations(Path(target))[1])
     return {'ready': True}
 
 

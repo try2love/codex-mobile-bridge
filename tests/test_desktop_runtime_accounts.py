@@ -278,6 +278,58 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.mocks['configure'].assert_not_called()
         self.app.start.assert_not_called()
 
+    @unittest.skipIf(os.name == 'nt', 'macOS launch registration uses POSIX ownership')
+    @patch.object(desktop_runtime.sys, 'platform', 'darwin')
+    def test_completed_registration_is_repaired_before_unknown_task_audit(self):
+        self.mocks['settings'].return_value = {'version': 1, 'home': str(self.home.resolve()),
+            'application': str(self.app.executable), 'cli': str(Path(self.manager.runtime).resolve())}
+        desktop_runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        self.mocks['connect'].return_value = None
+        self.mocks['inspect'].side_effect = [self.running]
+        self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('unknown')
+        self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
+        self.mocks['ordinary_launch'].assert_called_once()
+        self.assertEqual(self.mocks['ordinary_launch'].call_args.args, (self.home, self.app.executable))
+        status = self.manager.desktop_runtime_status()
+        self.assertEqual(status['launchRegistration']['state'], 'ready')
+        self.assertEqual(status['preparation']['state'], 'waiting')
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'macOS launch registration uses POSIX ownership')
+    @patch.object(desktop_runtime.sys, 'platform', 'darwin')
+    def test_registration_repair_does_not_wait_for_account_operation_gate(self):
+        self.mocks['settings'].return_value = {'version': 1, 'home': str(self.home.resolve()),
+            'application': str(self.app.executable), 'cli': str(Path(self.manager.runtime).resolve())}
+        desktop_runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        with patch.object(self.manager, 'gate', Mock(acquire=Mock(return_value=False))):
+            self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
+        self.mocks['ordinary_launch'].assert_called_once()
+        self.mocks['stop'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_registration_failure_survives_preparation_state_and_manager_restart(self):
+        self.mocks['ordinary_launch'].side_effect = ValueError('启动配置冲突')
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertEqual(self.manager.desktop_runtime_status()['launchRegistration']['state'], 'failed')
+        restored = accounts_module.Accounts(self.bridge).desktop_runtime_status()['launchRegistration']
+        self.assertEqual(restored['state'], 'unchecked')
+        self.assertIn('启动配置冲突', restored['lastError'])
+        self.mocks['stop'].assert_not_called()
+
+    def test_invalid_registration_history_does_not_discard_a_healthy_connection(self):
+        desktop_runtime.private_directory(desktop_runtime.directory(self.home))
+        desktop_runtime._write(desktop_runtime.directory(self.home)/'ordinary-launch-status.json', '[]')
+        self.assertFalse(self.manager.prepare_desktop_runtime(self.app))
+        status = self.manager.desktop_runtime_status()
+        self.assertEqual(status['preparation']['state'], 'ready')
+        self.assertEqual(status['launchRegistration']['state'], 'failed')
+        self.assertIn('记录无法核验', status['launchRegistration']['error'])
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
     def test_cold_start_audits_the_discovered_app_when_cli_is_installed_separately(self):
         from bridge.app.service import Bridge
         from bridge.clients.codex.ipc import IPCError
