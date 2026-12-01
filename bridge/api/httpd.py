@@ -757,7 +757,8 @@ class Handler(BaseHTTPRequestHandler):
                     value = self.read_json()
                     if value == {'action': 'scan-wsl'}:
                         return self.output(200, manager.scan_wsl())
-                    allowed = {'provider', 'enabled', 'quitDesktop', 'initializeDesktop', 'connectionMode', 'forceDesktop', 'forceConfirmed', 'acknowledgeUnavailable'}
+                    allowed = {'provider', 'enabled', 'quitDesktop', 'initializeDesktop', 'connectionMode', 'forceDesktop', 'forceConfirmed', 'acknowledgeUnavailable',
+                               'prepareQuitConfirmation', 'quitConfirmation', 'cancelQuitConfirmation'}
                     if isinstance(value, dict) and value.get('provider') == 'codex' and value.get('initializeDesktop') is True:
                         allowed |= {'requestId', 'confirmed', 'tasksConfirmed'}
                         if (not {'requestId', 'confirmed', 'tasksConfirmed'} <= set(value)

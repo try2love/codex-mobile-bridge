@@ -31,6 +31,8 @@ class TakeoverReleaseTests(unittest.TestCase):
         environment=[self.launcher]
         active=b'{"live":"writer"}'
         (self.root/'active.json').write_bytes(active)
+        quit_receipt=b'{"version":1,"phase":"submitted","target":{"fixture":"pending"}}'
+        (self.root/'normal-quit.json').write_bytes(quit_receipt)
         with patch.object(macos,'get_environment',side_effect=lambda:environment[0]), \
              patch.object(macos,'set_environment',side_effect=lambda value:environment.__setitem__(0,value)) as write, \
              patch.object(macos,'remove_login_environment',return_value=True):
@@ -38,6 +40,7 @@ class TakeoverReleaseTests(unittest.TestCase):
             self.assertTrue(result['environmentRestored']);self.assertTrue(result['loginRemoved'])
             self.assertEqual(environment[0],'/original/native-codex')
             self.assertEqual((self.root/'active.json').read_bytes(),active)
+            self.assertEqual((self.root/'normal-quit.json').read_bytes(),quit_receipt)
             self.assertTrue(runtime.takeover_disabled(self.home))
             self.assertFalse(runtime._read(self.root/'ordinary-launch.json')['enabled'])
             self.assertEqual(runtime.launch_environment(self.home,'application'),{})

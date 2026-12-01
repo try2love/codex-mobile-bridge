@@ -4345,6 +4345,14 @@ const en={
   "Codex 有任务运行或等待确认，请先结束任务再关闭": "Codex has running tasks or pending confirmations. Finish them before closing.",
   "Codex 有任务或待确认操作，请先处理后再关闭": "Codex has tasks or unconfirmed operations. Resolve them before closing.",
   "无法读取 Codex 桌面和 SSH 会话，请检查连接后重试": "Cannot read Codex desktop and SSH chats. Check the connections and try again.",
+  "无法读取 Codex 桌面主机登记，请检查桌面连接设置后重试": "Cannot read Codex desktop host registrations. Check the desktop connection settings and try again.",
+  "读取 Codex 本机会话索引失败，请检查本机历史目录后重试": "Cannot read the local Codex chat index. Check the local history directory and try again.",
+  "读取 Codex 本机会话索引超时，请检查本机历史目录后重试": "Reading the local Codex chat index timed out. Check the local history directory and try again.",
+  "Codex 退出目标或配置已变化，请重新检查后再确认退出": "The Codex quit target or configuration changed. Check again before confirming quit.",
+  "Codex 退出确认已过期或已使用，请重新检查": "The Codex quit confirmation expired or was already used. Check again.",
+  "Codex 正常退出确认无效，请重新检查": "The Codex normal quit confirmation is invalid. Check again.",
+  "Codex 任务核验缺口已变化，请重新检查后再确认退出": "The unavailable Codex task evidence changed. Check again before confirming quit.",
+  "上次 Codex 正常退出结果尚未确认，请先在电脑端检查；不会再次发送退出命令": "The previous Codex normal quit is still unconfirmed. Check the desktop app first; the quit command will not be sent again.",
   "未找到已配置的桌面应用，请重新扫描": "Configured desktop app not found. Scan again.",
   "桌面应用或数据目录不可用，请重新扫描": "The desktop app or its data directory is unavailable. Scan again.",
   "客户端进程已变化，无法确认任务状态，请重新检查后再关闭": "The app processes changed, so task status cannot be confirmed. Check again before closing.",
@@ -4695,6 +4703,10 @@ const zh=Object.fromEntries(Object.entries(en).filter(([,value])=>value!=='').ma
 function translateEnglish(source){
   if(typeof source==='string')source=source.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
   if(Object.hasOwn(en,source))return en[source];
+  const sshIndex=/^读取 SSH 主机“([\s\S]+)”的会话索引(失败|超时)，请检查该主机的 SSH 连接后重试$/.exec(source);
+  if(sshIndex)return (sshIndex[2]==='超时'?'Reading the chat index on SSH host “'+sshIndex[1]+'” timed out.':'Cannot read the chat index on SSH host “'+sshIndex[1]+'”.')+' Check this host’s SSH connection and try again.';
+  const sshSettings=/^无法读取 SSH 主机“([\s\S]+)”的连接设置，请检查该主机后重试$/.exec(source);
+  if(sshSettings)return 'Cannot read the connection settings for SSH host “'+sshSettings[1]+'”. Check this host and try again.';
   const quitError=/^macOS 退出请求失败，请检查客户端状态（quit: native-error; code: (-?\d+)）$/.exec(source);
   if(quitError)return 'The macOS quit request failed. Check the client status (quit: native-error; code: '+quitError[1]+').';
   const fileLimit=/^文件超过 (\d+) MB 下载限制$/.exec(source);

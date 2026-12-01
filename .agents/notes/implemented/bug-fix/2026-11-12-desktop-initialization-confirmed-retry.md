@@ -38,4 +38,6 @@ Test 12 实操暴露了此前测试缺口：共享面板测试直接调用账号
 
 ## 历史笔记核对
 
+[Codex 正常退出确认](2026-12-01-codex-normal-quit-confirmation.md)增加独立的一次性普通退出授权。初始化在共享锁内保留其未确认 submitted 回执，不能借明确重试对仍存活的同代进程再次发送退出；本篇初始化任务确认的其他边界不变。
+
 [原核验期限与任务范围](2026-11-10-desktop-initialization-task-audit.md)部分重叠：保留被动 owner 核验、CLI 归属证据和总期限；本决定仅增加用户显式确认后的例外，不把超时判为空闲。[共享运行时数据边界](../architecture/2026-11-08-codex-shared-runtime-data-deletion.md)部分重叠，继续保留透明适配器和原 App 生命周期。没有替换其他提案或修改未跟踪笔记。

@@ -1446,6 +1446,7 @@ class Bridge:
                 raise ValueError('Codex 有任务或待确认操作，请先处理后再关闭')
 
         check_submissions()
+        metadata_source = None
         try:
             # AppHosts normally tolerates damaged metadata for list rendering.
             # A lifecycle decision must not silently lose its remote coverage.
@@ -1463,12 +1464,25 @@ class Bridge:
             for host in hosts:
                 remaining()
                 if host not in sources:
+                    metadata_source = host
                     sources[host] = self.for_host(host)
         except TaskAuditIncomplete:
             raise
         except Exception as exc:
-            raise ValueError('无法读取 Codex 桌面和 SSH 会话，请检查连接后重试') from exc
+            if metadata_source is None:
+                raise ValueError('无法读取 Codex 桌面主机登记，请检查桌面连接设置后重试') from exc
+            label = hosts[metadata_source].get('displayName') or hosts[metadata_source]['alias']
+            raise ValueError(f'无法读取 SSH 主机“{label}”的连接设置，请检查该主机后重试') from exc
         check_submissions()
+
+        def metadata_message(host, error):
+            reason = '超时' if isinstance(error, TimeoutError) else '失败'
+            if host == self.host:
+                return f'读取 Codex 本机会话索引{reason}，请检查本机历史目录后重试'
+            info = hosts.get(host, {})
+            label = info.get('displayName') or info.get('alias') or host
+            return f'读取 SSH 主机“{label}”的会话索引{reason}，请检查该主机的 SSH 连接后重试'
+
         # SSH metadata already has its own finite transport timeout. Waiting on
         # these read-only jobs is also bounded by this operation's deadline.
         executor = ThreadPoolExecutor(max_workers=min(4, len(sources)))
@@ -1489,6 +1503,7 @@ class Bridge:
                     # Unavailable SSH metadata must not hide a busy local owner.
                     # Retain the gap and inspect every available source first.
                     metadata_error = exc
+                    metadata_source = host
                 if identifiers is None and getattr(source, 'live', None):
                     with source.lock:
                         source_identifiers.update(sid for sid, live in source.live.items() if (
@@ -1501,7 +1516,7 @@ class Bridge:
                 read.cancel()
             executor.shutdown(wait=False)
         if metadata_error and not threads:
-            raise TaskStateUnavailable('无法读取 Codex 桌面和 SSH 会话，请检查连接后重试') from metadata_error
+            raise TaskStateUnavailable(metadata_message(metadata_source, metadata_error)) from metadata_error
 
         condition = threading.Condition()
         followed = {}
@@ -1699,7 +1714,7 @@ class Bridge:
             if unavailable:
                 raise TaskStateUnavailable(unknown)
             if metadata_error:
-                raise TaskStateUnavailable('无法读取 Codex 桌面和 SSH 会话，请检查连接后重试') from metadata_error
+                raise TaskStateUnavailable(metadata_message(metadata_source, metadata_error)) from metadata_error
         except TaskAuditIncomplete:
             # A stalled historical lookup must not conceal a busy snapshot
             # already delivered by another owner during this same audit.

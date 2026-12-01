@@ -538,6 +538,27 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.assertIn('audit timeout', self.manager.state['error'])
         self.mocks['stop'].assert_not_called()
 
+    def test_initialization_does_not_replay_a_submitted_normal_quit(self):
+        self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('tasks unavailable')
+        self.run_initialization()
+        root = desktop_runtime.directory(self.home)
+        desktop_runtime.private_directory(root)
+        receipt = root / 'normal-quit.json'
+        desktop_runtime._write(receipt, json.dumps({'version': 1, 'phase': 'submitted',
+            'target': {'processes': {'41': self.identity}}}))
+        before = receipt.read_bytes()
+        self.mocks['inspect'].side_effect = [self.running, self.running, self.stopped]
+        self.value = {**self.value, 'requestId': str(uuid.uuid4()), 'acknowledgeUnavailable': True}
+        with patch.object(desktop_runtime, 'runtime_alive', return_value=True):
+            self.run_initialization()
+        self.assertEqual(self.manager.state['phase'], 'failed')
+        self.assertIn('上次 Codex 正常退出结果', self.manager.state['error'])
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+        self.assertIsNone(desktop_runtime.preparation(self.home))
+        self.assertEqual(receipt.read_bytes(), before)
+
     def test_unavailable_confirmation_requires_failed_audit_and_never_skips_busy_tasks(self):
         with self.assertRaisesRegex(ValueError, '核验'):
             self.manager.control({**self.value, 'acknowledgeUnavailable': True})

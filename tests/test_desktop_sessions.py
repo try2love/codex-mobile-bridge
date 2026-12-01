@@ -708,6 +708,25 @@ class HttpAdapters(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/clients', {
             'provider': 'claude', 'enabled': False, 'quitDesktop': False, 'force': True}, headers)[0], 400)
 
+    def test_codex_quit_confirmation_fields_cross_authenticated_http_unchanged(self):
+        manager = self.server.desktop_sessions = Mock()
+        manager.toggle_client.return_value = {'clients': [], 'quitConfirmation': {'token': 'fixture', 'reason': 'SSH unavailable'}}
+        base = {'provider': 'codex', 'enabled': False, 'quitDesktop': True}
+        self.assertEqual(self.request('POST', '/api/clients')[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', '/api/clients', headers={'Cookie': headers['Cookie']})[0], 403)
+        for extra in ({'prepareQuitConfirmation': True},
+                      {'quitConfirmation': 'fixture', 'acknowledgeUnavailable': True},
+                      {'quitConfirmation': 'fixture', 'cancelQuitConfirmation': True}):
+            body = {**base, **extra}
+            status, _, result = self.request('POST', '/api/clients', body, headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(result['quitConfirmation']['token'], 'fixture')
+            manager.toggle_client.assert_called_with(body)
+        manager.reset_mock()
+        self.assertEqual(self.request('POST', '/api/clients', {**base, 'arbitrary': True}, headers)[0], 400)
+        manager.toggle_client.assert_not_called()
+
 
     def test_record_directory_is_available_only_to_explicit_host_read_requests(self):
         temp = tempfile.TemporaryDirectory(dir=ROOT/'.tmp'); self.addCleanup(temp.cleanup)

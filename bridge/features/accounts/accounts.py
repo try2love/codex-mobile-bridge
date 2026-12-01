@@ -1168,6 +1168,7 @@ class Accounts:
         from bridge.clients.codex.desktop_runtime import configure, connect, initialization_lock, process_identity, DesktopRuntimeBusy
         from bridge.clients.codex.desktop_runtime import preparation, record_preparation, settings
         from bridge.clients.codex.app_server import AppServerUnavailable
+        from bridge.clients.codex.quit_confirmation import assert_no_pending_quit
         from bridge.clients.lifecycle import inspect_client, stop_client
         if sys.platform == 'win32':
             from bridge.platforms.windows.codex_daemon_env import read_process_environment
@@ -1228,6 +1229,7 @@ class Accounts:
 
         try:
             with self.gate, self.bridge.account.lock, initialization_lock(self.home):
+                assert_no_pending_quit(self.home)
                 preparation_error = None
                 if automatic:
                     from bridge.clients.codex.desktop_runtime import takeover_disabled
