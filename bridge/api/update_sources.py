@@ -19,6 +19,8 @@ def notification_revision(manager):
 
 def source_for(server, spec, owner):
     kind = spec['kind']
+    if kind == 'quota-continuation':
+        return server.bridge.accounts.monitor.continuation.public, None, 1
     if kind == 'notifications':
         notifications = server.notifications
         if notifications is None:
