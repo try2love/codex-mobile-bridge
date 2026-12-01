@@ -7,6 +7,12 @@
   --heading-ink:light-dark(#194f61,#edf0f5);
   --heading-art:light-dark(#194f61,#b2e7e8);
 }
+#cloud-account {
+  --heading-bg:light-dark(#dceafa,#283a52);
+  --heading-ink:light-dark(#234e7a,#edf0f5);
+  --heading-art:light-dark(#234e7a,#b7d6ff);
+  margin-bottom:24px;
+}
 .network-section[aria-labelledby="remote-connections-title"] {
   --heading-bg:var(--gateway-remote-band);
   --heading-ink:light-dark(#4b427f,#edf0f5);
@@ -22,10 +28,37 @@
 .network-section .section-head h2 {display:flex;align-items:center;gap:10px;margin:0;font-weight:600;line-height:1.4;color:inherit}
 .network-heading-art {width:72px;height:50px;flex:none;color:var(--heading-art);opacity:.64}
 .network-section > .network-group {border-top-left-radius:0;border-top-right-radius:0}
-#cloud-account {padding:20px 22px;margin-bottom:18px}
 #cloud-account > .section-head {flex-wrap:wrap}
-.cloud-web-address-row {display:grid;grid-template-columns:minmax(0,1fr) 36px;align-items:center;gap:8px;margin-top:8px}
-.cloud-web-address-row input {margin:0;min-width:0}
+#cloud-account > .section-head button {margin-inline-start:auto;min-inline-size:96px}
+.network-row.cloud-overview {grid-template-columns:minmax(0,1fr) auto 38px}
+.cloud-overview [data-cloud-web-allow] {grid-column:3}
+.cloud-overview [data-cloud-open-renewal] {grid-column:2;grid-row:1}
+.cloud-overview:has([data-cloud-web-allow][hidden]) {grid-template-columns:minmax(0,1fr)}
+.cloud-overview,.cloud-app-row,.cloud-settings-dialog,.cloud-result {overflow-wrap:anywhere}
+.cloud-app-row {border-top:1px solid var(--line)}
+.cloud-overview .network-address-line {flex-wrap:wrap}
+.cloud-overview .cloud-address-link {
+  min-width:0;padding:0;border:0;background:transparent;text-align:start;
+  white-space:normal;overflow-wrap:anywhere;user-select:text;
+}
+.cloud-overview .cloud-address-link:hover {text-decoration:underline}
+.cloud-overview .network-status-action {margin-inline-start:0}
+.cloud-result {margin:0;padding:0 16px 10px}
+.cloud-result.is-error {color:var(--error,#ae3027)}
+.cloud-result:empty,.cloud-settings-dialog .hint:empty {display:none}
+.cloud-settings-dialog .section-head {margin-bottom:14px}
+.cloud-settings-dialog h2 {min-width:0;margin:0}
+.cloud-settings-dialog .section-head button {flex:none}
+.cloud-settings-dialog .cloud-result {padding:0;margin-top:10px}
+#cloud-renewal [data-cloud-redeem] {display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+#cloud-renewal [data-cloud-redeem] label {flex:1 1 180px;min-width:0}
+#cloud-renewal [data-cloud-redeem] button {min-height:36px}
+#cloud-renewal [data-cloud-redeem]:not([hidden]) + [data-cloud-sponsor] {margin-top:10px}
+.cloud-device-pairing img {width:176px}
+.cloud-device-pairing [data-cloud-copy-pairing] {display:block;margin:10px auto 0}
+.cloud-settings-dialog [data-cloud-delete] {color:var(--error,#ae3027)}
+.address[data-cloud-overview] > div {min-width:0}
+.address[data-cloud-overview] .qr-body img {width:clamp(150px,32vh,240px)}
 .cloud-web-qr-dialog {--dialog-width:380px}
 .cloud-web-qr-dialog .section-head {align-items:flex-start}
 .cloud-web-qr-dialog h2 {margin:0;overflow-wrap:anywhere}
@@ -47,7 +80,6 @@
 .network-group {border:1px solid var(--line);border-radius:12px;background:var(--raised, #fff)}
 .network-row,.network-disclosure {display:grid;grid-template-columns:minmax(0,1fr) 38px;gap:8px}
 .network-row:has(> .network-gear) {grid-template-columns:minmax(0,1fr) 32px 38px}
-.network-row:has(> #lan) {grid-template-columns:minmax(0,1fr) 36px 38px}
 .network-group:not(#connections) > .network-row+.network-row {border-top:1px solid var(--line)}
 .network-row :is(label,h3,p) {margin:0}
 .network-row :is(label,h3),.network-advanced-content .network-disclosure {font-size:14px;font-weight:500;line-height:1.4}
@@ -59,12 +91,11 @@
 .network-address-line a {min-width:0;text-decoration:none}
 .network-address-line a:hover {text-decoration:underline}
 .network-address-actions {display:flex;gap:2px;flex:none}
-.network-address-action,.network-page .network-gear,.network-picker-close {
+.network-address-action,.network-row > .network-gear,.network-picker-close {
   display:grid;place-items:center;width:32px;height:32px;padding:0;color:var(--muted);
   border-color:transparent;background:transparent;
 }
 .network-address-actions .network-address-action {width:26px;height:26px;border-radius:6px}
-.cloud-web-address-row .network-address-action {width:36px;height:36px;margin:0}
 .network-address-action .network-icon {width:16px;height:16px}
 .network-copy-icon {--network-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Crect x='8' y='8' width='12' height='12' rx='2'/%3E%3Cpath d='M6 16a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2'/%3E%3C/svg%3E")}
 .network-qr-icon {--network-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h3v3h3v3h-6zm6 0v1'/%3E%3C/svg%3E")}
@@ -79,13 +110,13 @@
   border-bottom:1px solid var(--line);
 }
 
-.network-address-action:hover,.network-page .network-gear:hover,#port-trigger:hover,.tailscale-editor .setup-guide:hover {
+.network-address-action:hover,.network-row > .network-gear:hover,#port-trigger:hover,.tailscale-editor .setup-guide:hover {
   color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent);
 }
 .network-icon {display:block;flex:none;width:20px;height:20px;background:currentColor;mask:var(--network-icon) center / contain no-repeat}
 .network-settings-icon {width:18px;height:18px;--network-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'%3E%3Cpath d='m10 3-.5 2.5-1.8.9-2.3-.8-2 3.4 1.8 1.7v2.6L3.4 15l2 3.4 2.3-.8 1.8.9.5 2.5h4l.5-2.5 1.8-.9 2.3.8 2-3.4-1.8-1.7v-2.6l1.8-1.7-2-3.4-2.3.8-1.8-.9L14 3z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
 
-.network-page button:where(:not(.gateway-button)) {border-radius:var(--gateway-control-radius);font-size:13px}
+.network-row > .network-gear,.network-page button:where(:not(.gateway-button)) {border-radius:var(--gateway-control-radius);font-size:13px}
 .network-page .network-status-action {
   margin-inline-start:8px;padding:0;border:0;background:none;color:var(--accent);text-decoration:underline;
 }

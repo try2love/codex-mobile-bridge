@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const {pathToFileURL}=require('node:url');
 const {runWorker,workerFor,createSnapshotWorker,createManagementWorker}=require('./shared/controller.cjs');
 const {pairingImage}=require('./features/connections/qr.cjs');
-const {validateCloud,withWebAddressQR}=require('./features/connections/cloud.cjs');
+const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=require('./features/connections/cloud.cjs');
 const {createTray}=require('./shell/tray.cjs');
 const {createIconTheme}=require('./shell/icons.cjs');
 const {normalize,translate}=require('./shared/i18n.js');
@@ -211,12 +211,22 @@ function showWindow(){
   window.show();window.focus();
 }
 function register(){
+  let webEntry;
   ipcMain.handle('bridge:appearance',(event,theme)=>{authorize(event);return appearance(theme);});
   ipcMain.handle('bridge:cloud',async(event,payload)=>{
     authorize(event);
     const request=validateCloud(payload);
+    const profile=dataDir;
+    if(request.action==='open-web'){
+      const entry=webEntry,current=await worker('cloud',{action:'status'});
+      if(profile!==dataDir||entry!==webEntry||entry?.profile!==profile||!webOpenAllowed(request,current,entry))throw Error('Cloud service: web_address_unavailable');
+      return shell.openExternal(entry.webOrigin);
+    }
     const result=await worker('cloud',request);
-    if(request.action==='capabilities')return withWebAddressQR(result);
+    if(request.action==='capabilities'){
+      if(dataDir===profile)webEntry={profile,origin:request.origin,webOrigin:advertisedWebOrigin(result)};
+      return withWebAddressQR(result);
+    }
     if(request.action==='devices')for(const device of result.devices||[]){
       const code=device.pairing_code;
       if(typeof code==='string'&&/^bridge-pair:v1:[0-9a-f-]{36}:[0-9A-F]{64}:[0-9a-f]{32}$/.test(code)){

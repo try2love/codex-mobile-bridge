@@ -51,7 +51,7 @@ class CloudAccountsTests(unittest.TestCase):
         return {'action': 'web-access', 'allowed': allowed, 'expected_revision': revision,
                 **{key: self.config[key] for key in ('origin', 'account_id', 'gateway_id')}}
 
-    def test_web_access_defaults_off_persists_and_never_uses_cloud_network(self):
+    def test_web_access_stays_off_without_a_saved_grant_and_toggles_locally(self):
         self.controller.request = Mock(side_effect=AssertionError('unexpected cloud request'))
         before = self.controller.path.read_bytes()
         self.assertEqual(self.controller.status()['web_access'], {'allowed': False, 'revision': 0, 'error': ''})
@@ -466,6 +466,56 @@ class CloudAccountsTests(unittest.TestCase):
                 self.assertEqual(self.controller.request.call_args_list[-1].args[1], '/v1/account/entitlement')
                 self.assertEqual(self.controller.secret()['control_private'], self.secret['control_private'])
                 self.assertFalse((self.directory / 'cloud-bindings.json').exists())
+                self.assertFalse(result['web_access']['allowed'])  # The server did not advertise web access.
+
+    def web_login(self):
+        control_key = base64.b64encode(public_key(base64.b64decode(self.secret['control_private']))).decode()
+        return [
+            {'web_client': {'enabled': True, 'origin': 'https://web.example.test', 'protocol': 'bridge-web-proxy-v1'}},
+            {'account': {'id': self.config['account_id'], 'login': self.config['login']},
+             'access_token': 'test-access', 'refresh_token': 'test-refresh', 'expires_in': 600},
+            {'account_id': self.config['account_id'], 'control_public_key': control_key, 'device_token': 'test-device'},
+            self.entitlement(),
+        ]
+
+    def test_login_defaults_web_on_once_but_respects_a_saved_denial(self):
+        login = {'origin': self.config['origin'], 'login': self.config['login'], 'password': 'synthetic-password'}
+        self.controller.request = Mock(side_effect=self.web_login())
+        self.assertFalse(self.controller.web_access_state()['allowed'])
+        self.assertFalse(self.controller.web_access.path.exists())
+        result = self.controller.login(login)
+        self.assertEqual(result['web_access'], {'allowed': True, 'revision': 1, 'error': ''})
+        self.assertEqual(result['bindings'], [])
+        self.assertEqual(self.controller.request.call_count, 4)
+        self.assertTrue(Controller(self.directory).web_access_state()['allowed'])
+        self.controller.control(self.web_change(False, 1))
+        saved = self.controller.web_access.path.read_bytes()
+        self.controller.request = Mock(return_value={'logged_out': True})
+        self.controller.logout()
+        self.assertFalse(self.controller.web_access_state()['allowed'])
+        self.controller.request = Mock(side_effect=self.web_login())
+        result = self.controller.login(login)
+        self.assertEqual(result['web_access'], {'allowed': False, 'revision': 2, 'error': ''})
+        self.assertEqual(self.controller.web_access.path.read_bytes(), saved)
+
+    def test_web_default_needs_verified_login_and_writable_valid_storage(self):
+        login = {'origin': self.config['origin'], 'login': self.config['login'], 'password': 'synthetic-password'}
+        capability, account, device, _ = self.web_login()
+        for responses in ([capability, CloudError('invalid_credentials')],
+                          [capability, account, {**device, 'account_id': str(uuid.uuid4())}]):
+            self.controller.request = Mock(side_effect=responses)
+            with self.assertRaises(CloudError):
+                self.controller.login(login)
+            self.assertFalse(self.controller.web_access.path.exists())
+        self.controller.request = Mock(side_effect=self.web_login())
+        with patch.object(self.controller.web_access, 'save', side_effect=OSError('disk unavailable')):
+            self.assertFalse(self.controller.login(login)['web_access']['allowed'])
+        self.assertFalse(self.controller.web_access.path.exists())
+        self.controller.web_access.path.write_text('invalid-json')
+        self.controller.request = Mock(side_effect=self.web_login())
+        self.assertEqual(self.controller.login(login)['web_access'],
+                         {'allowed': False, 'revision': 0, 'error': 'web_access_storage_error'})
+        self.assertEqual(self.controller.web_access.path.read_text(), 'invalid-json')
 
     def test_login_on_new_origin_does_not_reuse_old_credentials_or_permissions(self):
         self.controller.control(self.web_change(True))

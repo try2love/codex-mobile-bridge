@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {validateCloud,withWebAddressQR}=require('../desktop/features/connections/cloud.cjs');
+const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=require('../desktop/features/connections/cloud.cjs');
 const {pairingImage}=require('../desktop/features/connections/qr.cjs');
 
 test('desktop entry loads the cloud panel before rendering and exposes scoped cloud IPC',()=>{
@@ -107,6 +107,24 @@ test('web permission requires the exact account, gateway and explicit versioned 
   const value={action:'web-access',origin:'https://relay.example.test',account_id:'11111111-1111-4111-8111-111111111111',gateway_id:'22222222-2222-4222-8222-222222222222',allowed:false,expected_revision:1};
   assert.deepEqual(validateCloud(value),value);
   for(const change of [{allowed:'false'},{allowed:undefined},{expected_revision:undefined},{expected_revision:Number.MAX_SAFE_INTEGER},{account_id:'unknown'},{gateway_id:undefined},{origin:value.origin+'/'},{token:'secret'}])assert.throws(()=>validateCloud({...value,...change}));
+});
+
+test('opening a cloud webpage requires the advertised origin and current account permission',()=>{
+  const request={action:'open-web',origin:'https://relay.example.test',web_origin:'https://web.example.test:9443',
+    account_id:'11111111-1111-4111-8111-111111111111',gateway_id:'22222222-2222-4222-8222-222222222222',expected_revision:1};
+  const current={...request,configured:true,web_access:{allowed:true,revision:1,error:''}};
+  const entry={origin:request.origin,webOrigin:advertisedWebOrigin({web_client:{enabled:true,origin:request.web_origin}})};
+  assert.deepEqual(validateCloud(request),request);
+  assert.equal(webOpenAllowed(request,current,entry),true);
+  for(const web_origin of ['javascript:alert(1)',request.web_origin+'/path',request.web_origin+'?token=test',request.web_origin+':443']){
+    assert.throws(()=>validateCloud({...request,web_origin}));
+  }
+  assert.equal(webOpenAllowed({...request,web_origin:'https://other.example.test'},current,entry),false);
+  assert.equal(webOpenAllowed(request,current,undefined),false);
+  for(const change of [{configured:false},{origin:'https://other.example.test'},{account_id:'other'},{gateway_id:'other'},
+    {web_access:{allowed:false,revision:1}},{web_access:{allowed:true,revision:2}},{web_access:{allowed:true,revision:1,error:'unavailable'}}]){
+    assert.equal(webOpenAllowed(request,{...current,...change},entry),false);
+  }
 });
 
 test('direct pairing still returns a local image, never the one-time secret URL',async()=>{

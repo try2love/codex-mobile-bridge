@@ -3,6 +3,7 @@
 const {qrImage}=require('./qr.cjs');
 const fields={
   status:[],capabilities:['origin'],sponsorship:['origin'],entitlement:[],logout:[],
+  'open-web':['origin','account_id','gateway_id','expected_revision','web_origin'],
   'web-access':['origin','account_id','gateway_id','allowed','expected_revision'],
   'delete-device':['origin','account_id','gateway_id','binding_id'],
   'signup-code':['origin','login'],'signup-verify':['origin','login','verification_code'],
@@ -10,7 +11,7 @@ const fields={
   register:['origin','login','password','registration_token'],
   forgot:['origin','login'],redeem:['code']
 };
-const limits={origin:2048,login:320,password:1024,name:128,code:128,binding_id:36,replace_binding_id:36,account_id:36,gateway_id:36,verification_code:6,registration_token:43};
+const limits={origin:2048,web_origin:2048,login:320,password:1024,name:128,code:128,binding_id:36,replace_binding_id:36,account_id:36,gateway_id:36,verification_code:6,registration_token:43};
 
 function isExactHttpsOrigin(value){
   if(typeof value!=='string'||value.length>limits.origin||!/^[\x21-\x7e]+$/.test(value))return false;
@@ -20,14 +21,25 @@ function isExactHttpsOrigin(value){
   }catch{return false;}
 }
 
-async function withWebAddressQR(capabilities){
+function advertisedWebOrigin(capabilities){
   const entry=capabilities?.web_client;
+  return entry?.enabled===true&&isExactHttpsOrigin(entry.origin)?entry.origin:'';
+}
+
+async function withWebAddressQR(capabilities){
+  const origin=advertisedWebOrigin(capabilities);
   let image='';
-  if(entry?.enabled===true&&isExactHttpsOrigin(entry.origin)){
+  if(origin){
     // A local encoding failure must not hide a valid browser address.
-    try{image=await qrImage(entry.origin);}catch{}
+    try{image=await qrImage(origin);}catch{}
   }
   return {...capabilities,web_address_qr_image:image};
+}
+
+function webOpenAllowed(request,current,entry){
+  return entry?.origin===request.origin&&entry.webOrigin===request.web_origin&&current?.configured===true&&
+    ['origin','account_id','gateway_id'].every(key=>request[key]===current[key])&&
+    current.web_access?.allowed===true&&!current.web_access.error&&current.web_access.revision===request.expected_revision;
 }
 
 function validateCloud(value={action:'status'}){
@@ -43,6 +55,7 @@ function validateCloud(value={action:'status'}){
     if(typeof value[key]!=='string'||!value[key].length||value[key].length>limits[key]||value[key].includes('\0'))throw Error('Invalid cloud field: '+key);
   }
   if(value.origin&&!isExactHttpsOrigin(value.origin))throw Error('An exact HTTPS origin is required');
+  if(value.web_origin&&!isExactHttpsOrigin(value.web_origin))throw Error('An exact HTTPS origin is required');
   if(value.binding_id&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.binding_id))throw Error('Invalid cloud binding');
   for(const key of ['account_id','gateway_id','replace_binding_id'])if(value[key]&&!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value[key]))throw Error('Invalid cloud field: '+key);
   if(value.replace_binding_id&&(!value.confirm_pairing||value.replace_binding_id===value.binding_id))throw Error('Invalid replacement binding');
@@ -51,4 +64,4 @@ function validateCloud(value={action:'status'}){
   return {...value,action};
 }
 
-module.exports={validateCloud,withWebAddressQR};
+module.exports={validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed};
