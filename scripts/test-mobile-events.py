@@ -27,6 +27,7 @@ public abstract class Context {public abstract SharedPreferences getSharedPrefer
 import java.util.*;
 public interface SharedPreferences {boolean getBoolean(String k,boolean d);String getString(String k,String d);long getLong(String k,long d);Set<String> getStringSet(String k,Set<String> d);Editor edit();interface Editor{Editor putString(String k,String v);Editor putBoolean(String k,boolean v);Editor putLong(String k,long v);boolean commit();void apply();}}''',
 'io/github/try2love/codexbridge/MobileStrings.java': 'package io.github.try2love.codexbridge;final class MobileStrings {static String text(android.content.Context c,String s){return s;}}',
+'io/github/try2love/codexbridge/GatewayChannels.java': 'package io.github.try2love.codexbridge;final class GatewayChannels {static boolean enabled(android.content.SharedPreferences p,String origin,String route){return true;}}',
 }
 stubs['io/github/try2love/codexbridge/TaskNotifications.java'] = r'''package io.github.try2love.codexbridge;
 final class TaskNotifications {static long fail=-1;static void show(android.content.Context context,String origin,String stream,org.json.JSONObject event,String channel)throws Exception {if(event.getLong("sequence")==fail)throw new java.io.IOException("Delivery unavailable");MobileEventTests.deliveredEvents.add(event);MobileEventTests.delivered.add(origin+":"+stream+":"+event.getLong("sequence"));}}

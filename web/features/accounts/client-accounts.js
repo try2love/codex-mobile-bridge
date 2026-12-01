@@ -98,9 +98,8 @@ class DesktopClientAccountsPanel {
     if(!this.desktop||this.busy||this.loading||row.saved===false)return;
     if(window.confirm(this.text('删除此已保存接入？仅删除网关保存的副本，不会退出电脑上的账号。')))return this.perform({action:'remove',id:row.id});
   }
-  dispose(){this.generation++;clearTimeout(this.timer);clearTimeout(this.modelsTimer);this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
-  resume(){clearTimeout(this.timer);this.scheduleModels();if(this.disposed||!this.visible())return;if(!this.checkedAt||Date.now()-this.checkedAt>=300000)return this.refresh(false);this.schedule();}
-  schedule(){clearTimeout(this.timer);if(!this.disposed&&this.visible())this.timer=setTimeout(()=>this.resume(),Math.max(0,300000-(Date.now()-this.checkedAt)));}
+  dispose(){this.generation++;this.closeEditor();this.disposed=true;document.removeEventListener('bridge-language',this.languageListener);document.removeEventListener('visibilitychange',this.visibilityListener);}
+  resume(){if(this.disposed||!this.visible())return;if(!this.checkedAt||Date.now()-this.checkedAt>=300000)return this.refresh(false);}
   activeIds(value=this.value){return new Set(value?.activeIds||[value?.activeId].filter(Boolean));}
   accept(value,notifyChange=true){
     if(!value||!Array.isArray(value.accounts))throw Error(this.text('账号信息暂不可用'));
@@ -109,7 +108,7 @@ class DesktopClientAccountsPanel {
     if(changed){this.modelsRevision++;this.modelsLoading=false;this.models=null;this.modelsOpen=false;if(notifyChange)this.onChanged(value,previous);}this.onUpdate(value);this.render();
   }
   async refresh(force=true){
-    if(this.disposed||this.loading||this.busy)return;clearTimeout(this.timer);this.loading=true;this.error='';this.render();const generation=this.generation;
+    if(this.disposed||this.loading||this.busy)return;this.loading=true;this.error='';this.render();const generation=this.generation;
     try{
       const value=await this.read();if(generation!==this.generation)return;this.accept(value);
       if(this.provider!=='claude'&&this.value.capabilities?.quota!==false&&this.visible())for(const row of this.value.accounts){
@@ -118,13 +117,13 @@ class DesktopClientAccountsPanel {
         const details=await this.request({action:'details',id:row.id,refresh:force});if(generation!==this.generation)return;this.accept(details);
       }
     }catch(error){if(generation===this.generation)this.error=error.message;}
-    finally{if(generation===this.generation){this.checkedAt=Date.now();this.loading=false;this.render();if(this.value)this.onUpdate(this.value);this.schedule();}}
+    finally{if(generation===this.generation){this.checkedAt=Date.now();this.loading=false;this.render();if(this.value)this.onUpdate(this.value);}}
   }
   async perform(value){
-    if(this.disposed||this.busy||this.loading)return false;clearTimeout(this.timer);this.busy=true;this.queryingId=this.provider==='claude'&&value.action==='details'?value.id:null;this.error='';this.render();const generation=this.generation;
+    if(this.disposed||this.busy||this.loading)return false;this.busy=true;this.queryingId=this.provider==='claude'&&value.action==='details'?value.id:null;this.error='';this.render();const generation=this.generation;
     try{const result=await this.request(value);if(generation!==this.generation)return false;if(['switch','import-current','save-api','remove'].includes(value.action)){this.modelsRevision++;this.models=null;this.modelsOpen=false;}this.accept(result,!['import-current','save-api','rename','remove'].includes(value.action));return true;}
     catch(error){if(generation===this.generation)this.error=error.message;return false;}
-    finally{if(generation===this.generation){this.busy=false;this.queryingId=null;this.checkedAt=Date.now();this.render();if(this.value)this.onUpdate(this.value);this.schedule();}}
+    finally{if(generation===this.generation){this.busy=false;this.queryingId=null;this.checkedAt=Date.now();this.render();if(this.value)this.onUpdate(this.value);}}
   }
   async importCurrent(kind){
     if(!this.desktop||this.busy||this.loading)return;
@@ -169,13 +168,8 @@ class DesktopClientAccountsPanel {
     if(shown&&usage?.status==='error')results.append(this.node('small',this.text(usage.error||failure)+' · '+this.text('保留上次结果，数据尚未更新'),'account-muted'));
     box.append(results);
   }
-  scheduleModels(){
-    clearTimeout(this.modelsTimer);
-    const hasWindows=this.models?.models?.some(row=>row.quotaWindows?.length)||this.models?.groups?.some(group=>group.models?.some(row=>row.quotaWindows?.length));
-    if(!this.disposed&&this.visible()&&this.modelsOpen&&hasWindows)this.modelsTimer=setTimeout(async()=>{if(this.disposed||!this.visible()||!this.modelsOpen)return;if(!this.modelsLoading&&!this.busy&&!this.loading)await this.loadModels(false);else this.scheduleModels();},60000);
-  }
   async toggleModels(){
-    this.modelsOpen=!this.modelsOpen;if(!this.modelsOpen){clearTimeout(this.modelsTimer);this.render();return;}
+    this.modelsOpen=!this.modelsOpen;if(!this.modelsOpen){this.render();return;}
     if(!this.value?.modelCatalogIdentity)this.models=null;
     return this.loadModels();
   }
@@ -183,7 +177,7 @@ class DesktopClientAccountsPanel {
     const focused=refresh&&document.activeElement===this.modelsRefreshButton,generation=this.generation,revision=++this.modelsRevision,identity=this.value?.modelCatalogIdentity||'';this.modelsError='';this.modelsLoading=true;this.render();
     try{const value=await this.readModels(refresh);if(generation!==this.generation||revision!==this.modelsRevision)return;if(identity&&value.cache?.identity!==identity){this.models=null;throw Error(this.text('账号已切换，请重新打开模型设置'));}this.models=value;}
     catch(error){if(generation===this.generation&&revision===this.modelsRevision)this.modelsError=error.message;}
-    finally{if(generation===this.generation&&revision===this.modelsRevision){this.modelsLoading=false;this.render();this.scheduleModels();if(focused&&this.modelsRefreshButton.isConnected&&(document.activeElement===document.body||document.activeElement===this.modelsRefreshButton)&&!this.modelsTouching)this.modelsRefreshButton.focus({preventScroll:true});}}
+    finally{if(generation===this.generation&&revision===this.modelsRevision){this.modelsLoading=false;this.render();if(focused&&this.modelsRefreshButton.isConnected&&(document.activeElement===document.body||document.activeElement===this.modelsRefreshButton)&&!this.modelsTouching)this.modelsRefreshButton.focus({preventScroll:true});}}
   }
   renderModels(box){
     const expanded=new Set([...(box.querySelectorAll?.('details')||[])].filter(row=>row.open).map(row=>row.dataset.quotaKey));

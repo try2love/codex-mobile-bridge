@@ -7,7 +7,6 @@ import java.nio.charset.StandardCharsets;
 
 final class EventClient {
  static final String USER_AGENT="BridgeMobile/0.1-Android";
- static final int POLL_SECONDS=60;
  static final class AuthenticationRequired extends IOException {
   AuthenticationRequired(){super("登录已失效，请重新连接电脑");}
  }
@@ -20,11 +19,11 @@ final class EventClient {
  static String cookieName(String origin){return names.getOrDefault(origin,"codex_mobile_session");}
  static final class Read {
   private volatile boolean cancelled;
-  private HttpURLConnection connection;
-  synchronized void attach(HttpURLConnection value)throws IOException {check();connection=value;}
-  synchronized void detach(){connection=null;}
+  private final java.util.Set<HttpURLConnection> connections=new java.util.HashSet<>();
+  synchronized void attach(HttpURLConnection value)throws IOException {check();connections.add(value);}
+  synchronized void detach(HttpURLConnection value){connections.remove(value);}
   void check()throws IOException {if(cancelled)throw new InterruptedIOException("Notification check cancelled");}
-  void cancel(){HttpURLConnection current;synchronized(this){cancelled=true;current=connection;connection=null;}if(current!=null)current.disconnect();}
+  void cancel(){HttpURLConnection[] current;synchronized(this){cancelled=true;current=connections.toArray(new HttpURLConnection[0]);connections.clear();}for(HttpURLConnection value:current)value.disconnect();}
  }
  static String sessionCookie(String header,String origin){String wanted=cookieName(origin)+"=";if(header!=null)for(String part:header.split(";"))if(part.trim().startsWith(wanted))return part.trim();return "";}
  static String tokenValue(String cookie){return cookie.isEmpty()?"":cookie.substring(cookie.indexOf('=')+1);}
@@ -45,23 +44,44 @@ final class EventClient {
   return read(origin,null,null);
  }
  static JSONObject read(String origin,Long after,Read pending)throws Exception {
-  return read(origin,after,pending,null,null);
- }
- static JSONObject read(String origin,Long after,Read pending,String stream,String revision)throws Exception {
   if(!GatewayURL.origin(origin).equals(origin))throw new IOException("连接地址无效");
   String cookie=CookieManager.getInstance().getCookie(origin+"/"),binding=sessionCookie(cookie,origin);if(binding.isEmpty())throw new AuthenticationRequired();
-  boolean waiting=after!=null&&stream!=null&&revision!=null;
   String query=after==null?"":"?after="+Math.max(0,after);
-  if(waiting)query+="&wait="+POLL_SECONDS+"&streamId="+URLEncoder.encode(stream,"UTF-8")+"&revision="+URLEncoder.encode(revision,"UTF-8");
   HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/mobile/events"+query).openConnection();
-  c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(waiting?80000:10000);c.setRequestProperty("Cookie",cookie);c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
+  c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(10000);c.setRequestProperty("Cookie",cookie);c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
   try{if(pending!=null)pending.attach(c);int code=c.getResponseCode();if(code==401)throw new AuthenticationRequired();if(code!=200)throw new HttpFailure(code);
    if(pending!=null)pending.check();
    renew(c,origin,cookie);
    ByteArrayOutputStream out=new ByteArrayOutputStream();try(InputStream in=c.getInputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(pending!=null)pending.check();if(out.size()+n>512000)throw new IOException("通知数据过大");out.write(b,0,n);}}
    if(pending!=null){pending.check();if(!tokenValue(binding).equals(tokenValue(sessionCookie(CookieManager.getInstance().getCookie(origin+"/"),origin))))throw new IOException("登录已失效，请重新连接电脑");}
    return new JSONObject(out.toString("UTF-8"));
-  }finally{if(pending!=null)pending.detach();c.disconnect();}
+  }finally{if(pending!=null)pending.detach(c);c.disconnect();}
+ }
+ interface Change { void read() throws Exception; }
+ static void subscribe(String origin,Read pending,Change changed)throws Exception {
+  if(!GatewayURL.origin(origin).equals(origin))throw new IOException("连接地址无效");
+  String cookie=CookieManager.getInstance().getCookie(origin+"/"),binding=sessionCookie(cookie,origin);
+  if(binding.isEmpty())throw new AuthenticationRequired();
+  HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/updates").openConnection();
+  c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(45000);
+  c.setRequestProperty("Cookie",cookie);c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
+  try{
+   pending.attach(c);int code=c.getResponseCode();if(code==401||code==403)throw new AuthenticationRequired();
+   if(code!=200||!"text/event-stream".equals(c.getContentType()))throw new HttpFailure(code);
+   try(Reader stream=new BufferedReader(new InputStreamReader(c.getInputStream(),StandardCharsets.UTF_8))){
+    StringBuilder line=new StringBuilder();int ch;
+    while((ch=stream.read())!=-1){
+     pending.check();
+     if(ch!='\n'){if(line.length()>=128)throw new IOException("Invalid notification event");line.append((char)ch);continue;}
+     String value=line.toString();line.setLength(0);
+     if(value.isEmpty()||value.startsWith(":"))continue;
+     if(!value.equals("data: changed"))throw new IOException("Invalid notification event");
+     if(!binding.equals(sessionCookie(CookieManager.getInstance().getCookie(origin+"/"),origin)))throw new AuthenticationRequired();
+     changed.read();
+    }
+   }
+   throw new EOFException("Notification subscription closed");
+  }finally{pending.detach(c);c.disconnect();}
  }
  static void register(android.content.Context context,String token)throws Exception {
   android.content.SharedPreferences prefs=context.getSharedPreferences("bridge",0);

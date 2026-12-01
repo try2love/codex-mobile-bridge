@@ -13,7 +13,7 @@ from aiohttp import web, WSMsgType
 from bridge.api.html_preview import SHELL_PATH, SHELL_FILE, SHELL_CSP
 from bridge.api.visualize import SHELL_PATH as VISUALIZE_SHELL_PATH, SHELL_CSP as VISUALIZE_CSP, shell_bytes as visualization_shell_bytes
 from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_csp as mermaid_shell_csp, shell_bytes as mermaid_shell_bytes, is_public_renderer_script
-from .protocol import MAX_BODY, MAX_FRAME, origin, validate, decode, content_type, download_headers
+from .protocol import MAX_BODY, MAX_FRAME, UPDATES_PATH, origin, validate, decode, content_type, download_headers
 from .protocol import SESSION_SYNC_HEADER, SESSION_SYNC_PATH, sync_gateway, phone_sync
 from .registry import Registry, token, PHONE_LIFETIME
 from .stream import WINDOW, unpack
@@ -243,7 +243,7 @@ class Relay:
                         if item['device'] != device['id'] or item['ws'] is not ws or item.get('queue') is None or item.get('ended'):
                             raise ValueError('Unexpected download chunk')
                         item['received'] += len(chunk)
-                        if item['received'] > item['length']:
+                        if item['length'] is not None and item['received'] > item['length']:
                             raise ValueError('Download exceeds declared length')
                         item['queue'].put_nowait(chunk)
                         continue
@@ -268,7 +268,7 @@ class Relay:
                         item['queue'].put_nowait(None)
                         continue
                     if value.get('type') == 'end':
-                        if item.get('queue') is None or item.get('ended') or item['received'] != item['length']:
+                        if item.get('queue') is None or item.get('ended') or (item['length'] is not None and item['received'] != item['length']):
                             raise ValueError('Incomplete download')
                         item['ended'] = True
                         item['queue'].put_nowait(None)
@@ -281,7 +281,8 @@ class Relay:
                     streaming = value.get('type') == 'start'
                     if streaming:
                         length = value.get('length')
-                        if not item['stream'] or type(length) is not int or not 0 <= length <= 9007199254740991:
+                        events = item['events'] and length is None and value.get('contentType') == 'text/event-stream'
+                        if not item['stream'] or not (events or type(length) is int and 0 <= length <= 9007199254740991):
                             raise ValueError('Invalid download length')
                         item.update(queue=asyncio.Queue(maxsize=WINDOW + 1), length=length, received=0)
                     body = b'' if streaming else decode(value.get('body'))
@@ -323,14 +324,21 @@ class Relay:
             return web.json_response({'error': '电脑离线，请保持 Codex 和电脑网关运行。', 'code': 'device_offline'}, status=503)
         if SESSION_SYNC_PATH.fullmatch(urlsplit(path).path) and phone['device'] not in self.sync_gateways:
             return web.json_response({'error': '当前电脑网关未提供会话同步。'}, status=404)
+        events = path == UPDATES_PATH
         if len(self.pending) >= 64 or sum(i['device'] == phone['device'] for i in self.pending.values()) >= 12:
             raise web.HTTPTooManyRequests()
+        if events:
+            streams = [i['device'] for i in self.pending.values() if i['events']]
+            if len(streams) >= 24 or streams.count(phone['device']) >= 6:
+                raise web.HTTPTooManyRequests()
         if self.buffered + length > 128 * 1024 * 1024:
             raise web.HTTPTooManyRequests()
         identifier = token()
         future = asyncio.get_running_loop().create_future()
-        item = {'device': phone['device'], 'phone': phone['id'], 'ws': ws, 'future': future, 'response_size': 0}
-        item['stream'] = request.method == 'GET' and self.protocols.get(phone['device'], False)
+        item = {'device': phone['device'], 'phone': phone['id'], 'ws': ws, 'future': future, 'response_size': 0, 'events': events}
+        item['stream'] = (request.method == 'GET' or events) and self.protocols.get(phone['device'], False)
+        if events and not item['stream']:
+            return web.json_response({'error': '共享中继暂不支持订阅'}, status=501)
         self.pending[identifier] = item
         self.buffered += length
         try:
@@ -349,8 +357,11 @@ class Relay:
             if disposition:
                 headers['Content-Disposition'] = disposition
             if item.get('queue') is not None:
-                result = web.StreamResponse(status=status, headers={**headers, 'Content-Length': str(item['length']),
-                                            **security_headers(self.origin, self.scope(request))})
+                if item['length'] is not None:
+                    headers['Content-Length'] = str(item['length'])
+                else:
+                    headers.update({'X-Accel-Buffering': 'no', 'Cache-Control': 'no-store'})
+                result = web.StreamResponse(status=status, headers={**headers, **security_headers(self.origin, self.scope(request))})
                 self.renew(request, result, phone)
                 await result.prepare(request)
                 try:
@@ -371,7 +382,7 @@ class Relay:
                 return result
             return self.renew(request, web.Response(status=status, body=response, headers=headers), phone)
         except (asyncio.TimeoutError, ConnectionError, OSError):
-            unknown = request.method == 'POST'
+            unknown = request.method == 'POST' and not events
             return web.json_response({'error': '连接中断，操作结果待确认，请先查看状态，勿重复提交。' if unknown else '电脑连接中断，请稍后刷新。',
                                       'code': 'outcome_unknown' if unknown else 'device_offline'}, status=504 if unknown else 503)
         finally:

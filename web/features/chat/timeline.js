@@ -26,8 +26,8 @@ function timelineFilePath(path,cwd){
 // History and live changes share stable keys, but never share a request queue.
 class ChatTimeline {
   static clearCache(key){if(key)recentTimelinePages.delete(key);else recentTimelinePages.clear();window.BridgeChatHistoryCache?.forget(key);}
-  constructor({url, request, renderMeta, renderCachedContext, renderText, status, onAction, onFile, onReady, canEdit = () => true, elements = {}, active = () => true, cacheKey = '', syncTarget, initialSync}) {
-    Object.assign(this,{url,request,renderMeta,renderCachedContext,renderText,status,onAction,onFile,onReady,active,cacheKey,syncTarget});
+  constructor({url, request, renderMeta, renderCachedContext, renderText, status, onAction, onFile, onReady, canEdit = () => true, elements = {}, active = () => true, cacheKey = '', syncTarget, initialSync, updates}) {
+    Object.assign(this,{url,request,renderMeta,renderCachedContext,renderText,status,onAction,onFile,onReady,active,cacheKey,syncTarget,updateSpec:updates});
     this.canEdit=()=>!this.cached&&canEdit();
     this.viewport=elements.viewport||document.getElementById('timeline');
     this.container=elements.container||document.getElementById('messages');
@@ -85,7 +85,7 @@ class ChatTimeline {
     // The keyboard and composer can resize the viewport without changing message content.
     this.resize.observe(this.viewport);
   }
-  dispose(){this.abort.abort();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);clearTimeout(this.startRetry);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
+  dispose(){this.abort.abort();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
   nearTop(){return this.viewport.scrollTop<=160;}
   capture(accept){return this.viewport.clientHeight?captureChatScrollAnchor(this.viewport,this.container,accept):this.anchor;}
@@ -131,7 +131,7 @@ class ChatTimeline {
   syncNotice(){this.newer.textContent=timelineText(this.turnRetained()?'查看最终答复':'回到最新');this.newer.hidden=false;}
   get syncEnabled(){return !!this.sync?.enabled;}
   get syncLoop(){return !!this.sync?.loop;}
-  wakeSync(){this.sync?.wake?.();}
+  wakeSync(){this.sync?.resume();}
   cancelWatch(){this.sync?.cancelWatch();}
   syncRead(...args){return this.sync?.read(...args);}
   mergeSyncRecent(...args){
@@ -173,7 +173,7 @@ class ChatTimeline {
       return;
     }
     if(this.starting||this.abort.signal.aborted)return;
-    clearTimeout(this.startRetry);this.starting=true;
+    this.starting=true;
     if(this.sequence<0&&this.cacheKey&&recentTimelinePages.has(this.cacheKey)){
       this.apply(recentTimelinePages.get(this.cacheKey),true,false,true);
     }
@@ -186,7 +186,7 @@ class ChatTimeline {
       if(this.abort.signal.aborted)return;
       this.apply(page,true);this.updates();
       if(this.hasMore&&page.rows.length&&page.rows.every(row=>chatActivityKind(row)))this.loadOlder(100);
-    }catch(e){if(this.abort.signal.aborted)return;this.older.disabled=false;this.older.textContent=timelineText('读取失败，点击重试');this.status(e.message);this.startRetry=setTimeout(()=>this.start(),3000);}
+    }catch(e){if(this.abort.signal.aborted)return;this.older.disabled=false;this.older.textContent=timelineText('读取失败，点击重试');this.status(e.message);}
     finally{this.starting=false;}
   }
   historyStatus(){this.older.hidden=!this.hasMore&&!(this.sync&&this.sequence<0);this.older.disabled=this.busy;this.older.textContent=this.sync&&this.sequence<0?timelineText('正在读取最近内容…'):this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
@@ -415,28 +415,23 @@ class ChatTimeline {
     const ordered=[...this.rows.values()].map(value=>value.row).sort((a,b)=>a.order-b.order);
     chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions());
   }
-  async updates(){
-    let after=this.sequence,through='',snapshot=null;
-    while(!this.abort.signal.aborted){
-      if(!this.active()){await this.pause(1000);continue;}
+  updates(){
+    if(this.unlisten||!this.updateSpec)return;
+    this.unlisten=window.BridgeUpdates?.listen(this.updateSpec,async()=>{
+      let after=this.updateAfter??this.sequence,through='',snapshot=null;
       try{
-        const generation=this.generation,windowRevision=this.windowRevision;
-        const page=await this.read('changes',{after,epoch:this.epoch,start:this.before||'',paged:1,through});
-        if(this.abort.signal.aborted)return;
-        if(generation!==this.generation||windowRevision!==this.windowRevision){after=-1;through='';snapshot=null;continue;}
-        // History may have expanded the window while this poll was in flight.
-        // Polls never replace the oldest loaded cursor.
-        this.apply(page,!!page.reset);
-        if(page.reset){after=this.sequence;through='';snapshot=null;}
-        else{
+        do{
+          const generation=this.generation,windowRevision=this.windowRevision;
+          const page=await this.read('changes',{after,epoch:this.epoch,start:this.before||'',paged:1,through});
+          if(this.abort.signal.aborted||!this.active())return;
+          if(generation!==this.generation||windowRevision!==this.windowRevision){after=-1;through='';snapshot=null;continue;}
+          this.apply(page,!!page.reset);
+          if(page.reset){this.updateAfter=this.sequence;return;}
           snapshot=snapshot===null?page.sequence:Math.min(snapshot,page.sequence);
           through=page.next||'';
-          // Revisit edits made during a multi-page resync on the next poll.
-          if(!through){after=snapshot;snapshot=null;}
-        }
-        await this.pause(through?0:200);
-      }catch(e){if(this.abort.signal.aborted)return;this.status(timelineText('重新连接中'));await this.pause(3000);}
-    }
+          if(!through){this.updateAfter=snapshot;return;}
+        }while(!this.abort.signal.aborted);
+      }catch(e){if(!this.abort.signal.aborted)this.status(timelineText('重新连接中'));}
+    },{active:()=>this.active()&&!this.abort.signal.aborted});
   }
-  pause(ms){return new Promise(resolve=>{const done=()=>{clearTimeout(timer);this.abort.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,ms);this.abort.signal.addEventListener('abort',done,{once:true});});}
 }

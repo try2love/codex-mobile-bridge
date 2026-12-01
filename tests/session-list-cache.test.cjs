@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const source=fs.readFileSync(require.resolve('../web/shell/app.js'),'utf8');
 const functions=source.slice(source.indexOf('function listSnapshotKey('),source.indexOf("$('list-mode').value="))+
   source.slice(source.indexOf('function renderHostErrors('),source.indexOf('function clearListSnapshot('))+
-  source.slice(source.indexOf('async function loadList('),source.indexOf('function loadMoreSessions('));
+  source.slice(source.indexOf('let listReadDone='),source.indexOf('function loadMoreSessions('));
 const tick=()=>new Promise(setImmediate);
 const row=(id,host='local')=>({id,host,title:id,recency:10});
 const reply=(sessions,remoteHosts=[])=>({sessions,remoteHosts,availableSources:['desktop'],complete:true});
@@ -15,7 +15,7 @@ function fixture(read,cache=storage()){
     listIdentity:'a'.repeat(64),selectedCodexEntry:null,listSource:'all',listLoading:0,listGeneration:0,listOffset:0,listHasMore:true,listRows:[],availableSources:[],listHostIds:[],listFilterKey:'',
     listQuery:'',listArchived:false,listComplete:false,listReadFinished:false,
     sessionPins:{capture:()=>({}),observe(){},pending:()=>false},pinRow:value=>value,chatKey:(id,host)=>host+'|'+id,recentInteractions:new Map(),
-    renderList(){},renderSourceFilter:()=>true,refreshActivity(){},el:element,dismissedHostFaults:new Map(),location:{origin:'http://fixture'},
+    renderList(){},renderSourceFilter:()=>true,syncActivity(){},el:element,dismissedHostFaults:new Map(),location:{origin:'http://fixture'},
     clientNavigation:{acknowledgeList:()=>context.acknowledged++},listSync:{acknowledgeSuccess(){},update:()=>context.loadList(true)},acknowledged:0,
     t:value=>value,toast:message=>context.toasts.push(message),toasts:[],window:{},
     api:url=>read(new URL(url,'http://fixture').searchParams.get('host')),

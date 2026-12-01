@@ -1,0 +1,148 @@
+'use strict';
+
+// One subscription for the page. Consumers keep only one pending read.
+window.BridgeUpdates=(()=>{
+  const listeners=new Set(),path='/api/updates';
+  let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false;
+  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
+  function stop(){
+    clearTimeout(timer);timer=null;
+    const previous=connection;connection=null;
+    previous?.abort.abort();previous?.socket?.close();
+  }
+  function dispatch(listener){
+    listener.dirty=true;
+    if(listener.busy)return;
+    listener.busy=true;
+    void (async()=>{
+      try{
+        while(listener.dirty&&listeners.has(listener)&&visible()&&listener.active()){
+          listener.dirty=false;
+          try{await listener.changed();}catch(error){listener.failed?.(error);}
+        }
+      }finally{listener.busy=false;}
+    })();
+  }
+  function listen(spec,changed,{active=()=>true,failed}={}){
+    const listener={key:JSON.stringify(spec),changed,active,failed};
+    listeners.add(listener);sync();
+    return ()=>{listeners.delete(listener);sync();};
+  }
+  function sync(){
+    const keys=visible()?[...new Set([...listeners].filter(item=>item.active()).map(item=>item.key))].sort():[];
+    const key=keys.join('\n');
+    if(key===desired&&(timer||connection?.key===key))return;
+    clearTimeout(timer);timer=null;desired=key;
+    if(!keys.length){stop();preferStream=false;return;}
+    // Hold the active stream until layout and provider changes settle.
+    timer=setTimeout(()=>{stop();void open(key,keys);},80);
+  }
+  async function open(key,keys){
+    const current=context,stream=connection={key,abort:new AbortController()};
+    const body=JSON.stringify({specs:keys.map(value=>JSON.parse(value))});
+    const matches=()=>connection===stream&&context===current&&!stream.abort.signal.aborted;
+    let watchdog,reader,terminal=false;
+    const watch=()=>{clearTimeout(watchdog);watchdog=setTimeout(()=>{
+      stream.abort.abort('timeout');stream.socket?.close();
+    },40000);};
+    const visit=(index,call)=>{
+      if(!Number.isInteger(index)||!keys[index])throw Error('Invalid update index');
+      for(const listener of listeners)if(listener.key===keys[index]&&listener.active())call(listener);
+    };
+    const receive=text=>{
+      if(text.length>4096)throw Error('Update frame too large');
+      const event=JSON.parse(text);
+      if(event.heartbeat===true)return;
+      const {changed,unavailable}=event;
+      if(!Array.isArray(changed)||!Array.isArray(unavailable))throw Error('Invalid update event');
+      if(changed.length)failures=0;
+      for(const index of changed)visit(index,dispatch);
+      for(const index of unavailable)visit(index,item=>item.failed?.(Object.assign(Error('Update source unavailable'),{code:'source_unavailable'})));
+    };
+    try{
+      if(!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
+        // The ordinary gateway gives the browser an upgrade; proxies that
+        // cannot upgrade can deliver the same invalidations as a stream.
+        let received=false;
+        try{
+          const address=new URL(path,location.href);
+          address.protocol=address.protocol==='https:'?'wss:':'ws:';
+          await new Promise((resolve,reject)=>{
+            const socket=stream.socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
+            watch();
+            socket.onopen=()=>{if(matches())socket.send(body);};
+            socket.onmessage=event=>{
+              if(!matches())return;
+              try{receive(event.data);received=true;watch();}
+              catch(error){reject(error);socket.close();}
+            };
+            socket.onclose=event=>reject(Object.assign(Error('Update socket closed'),{code:event.code}));
+            socket.onerror=()=>reject(Error('Update socket unavailable'));
+            stream.abort.signal.addEventListener('abort',resolve,{once:true});
+          });
+        }catch(error){
+          if(!matches())return;
+          if(received&&error.code!==4401)throw error;
+          preferStream=true;
+        }finally{
+          if(!received&&stream.abort.signal.reason==='timeout')preferStream=true;
+          clearTimeout(watchdog);stream.socket?.close();stream.socket=null;
+        }
+        if(!matches())return;
+      }
+      watch();
+      const response=await fetch(window.BridgeRelayURL?.(path)||path,{
+        method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal:stream.abort.signal,
+        headers:{'Content-Type':'application/json','X-CSRF-Token':current.csrf},body,
+      });
+      if(!matches())return;
+      if(response.status===401||response.status===403){
+        terminal=true;
+        const value=await response.json().catch(()=>null);
+        if(matches()&&(response.status===401||value?.authStatus==='revoked'))current.rejected(value?.authStatus);
+      }
+      if(!response.ok||!response.body||!response.headers.get('Content-Type')?.startsWith('text/event-stream')){
+        terminal||=[400,404,405,501].includes(response.status)||response.ok;
+        throw Object.assign(Error('Update stream unavailable'),{status:response.status});
+      }
+      reader=response.body.getReader();
+      const decoder=new TextDecoder();
+      let buffer='';
+      while(matches()){
+        watch();const {value,done}=await reader.read();
+        if(done)throw Error('Update stream closed');
+        if(!matches())return;
+        buffer+=decoder.decode(value,{stream:true});
+        let end;
+        while((end=buffer.indexOf('\n\n'))>=0){
+          const line=buffer.slice(0,end);buffer=buffer.slice(end+2);
+          if(line.startsWith(':'))continue;
+          if(!line.startsWith('data: '))throw Error('Invalid update event');
+          receive(line.slice(6));
+        }
+        if(buffer.length>4096)throw Error('Update frame too large');
+      }
+    }catch(error){
+      if(connection===stream&&context===current&&(!stream.abort.signal.aborted||stream.abort.signal.reason==='timeout')){
+        for(const item of listeners)if(keys.includes(item.key)&&item.active())item.failed?.(error);
+      }
+    }finally{
+      clearTimeout(watchdog);if(reader)void reader.cancel().catch(()=>{});
+      if(connection===stream&&!terminal){
+        connection=null;
+        if(visible()&&!timer)timer=setTimeout(()=>{timer=null;sync();},Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);
+      }
+    }
+  }
+  for(const name of ['online','offline','bridge-chat-foreground','pagehide','pageshow']){
+    window.addEventListener(name,event=>{
+      if(event.type==='pagehide')hidden=true;
+      if(event.type==='pageshow')hidden=false;
+      sync();
+    });
+  }
+  document.addEventListener('bridge-hot-offline',sync);
+  document.addEventListener('visibilitychange',sync);
+  return {listen,sync,bind(csrf,rejected){stop();context={csrf,rejected};failures=0;preferStream=false;sync();},
+    suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
+})();

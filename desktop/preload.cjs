@@ -3,6 +3,11 @@ const {contextBridge,ipcRenderer}=require('electron');
 
 contextBridge.exposeInMainWorld('bridgeDesktop',{
   platform:process.platform,
+  onEvents:callback=>{
+    const listener=(_event,value)=>callback(value);
+    ipcRenderer.on('bridge:events',listener);
+    return ()=>ipcRenderer.removeListener('bridge:events',listener);
+  },
   checkUpdate:value=>ipcRenderer.invoke('bridge:check-update',value),
   skipUpdate:()=>ipcRenderer.invoke('bridge:skip-update'),
   installUpdate:value=>ipcRenderer.invoke('bridge:install-update',value),

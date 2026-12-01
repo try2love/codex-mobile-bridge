@@ -1,7 +1,14 @@
 'use strict';
 
 class AgentsPanel {
-  constructor(workbench,session,tab){Object.assign(this,{workbench,session,tab});this.node=(...a)=>workbench.node(...a);this.button=(...a)=>workbench.button(...a);this.windowState={};this.load();}
+  constructor(workbench,session,tab){Object.assign(this,{workbench,session,tab});this.node=(...a)=>workbench.node(...a);this.button=(...a)=>workbench.button(...a);this.windowState={};
+    const client=session.provider||'codex',provider=ClientIdentity.family(client),host=session.host||'local';
+    this.unlisten=window.BridgeUpdates?.listen({kind:'agents',provider,host,id:session.id,
+      entry:provider==='codex'?(host.startsWith('codex:')?host:''):(client===provider?'':client)},()=>this.load(),{
+      active:()=>!this.disposed&&this.workbench.isVisible(session,tab),
+    });
+    this.load();
+  }
   url(id=''){return this.session.provider?ClientIdentity.path(this.session.provider,'tasks',this.session.id):'/api/sessions/'+this.session.id+'/subagents?host='+encodeURIComponent(this.session.host)+(id?'&id='+encodeURIComponent(id):'');}
   async load(){
     this.controller?.abort();const controller=this.controller=new AbortController();
@@ -26,9 +33,7 @@ class AgentsPanel {
       }
       if(this.selected)await this.readDetail();
     }catch(e){if(!controller.signal.aborted)this.status.textContent=BridgeI18n.t(e.message);}
-    finally{clearTimeout(this.timer);if(!this.disposed)this.timer=setTimeout(()=>{if(this.workbench.isVisible(this.session,this.tab)&&!document.hidden)this.load();else this.schedule();},10000);}
   }
-  schedule(){clearTimeout(this.timer);if(!this.disposed)this.timer=setTimeout(()=>{if(this.workbench.isVisible(this.session,this.tab)&&!document.hidden)this.load();else this.schedule();},10000);}
   renderTasks(tasks){
     this.status.textContent=BridgeI18n.t('当前会话的后台任务');const stamp=JSON.stringify(tasks);if(stamp===this.stamp)return;this.stamp=stamp;
     const scroll=this.list.scrollTop;this.list.replaceChildren();
@@ -73,5 +78,5 @@ class AgentsPanel {
       this.detail.scrollTop=follow?this.detail.scrollHeight:scroll;
     }catch(e){if(!controller.signal.aborted)this.detail.textContent=BridgeI18n.t(e.message);}
   }
-  dispose(){this.disposed=true;clearTimeout(this.timer);this.controller?.abort();this.detailController?.abort();this.window?.destroy();}
+  dispose(){this.disposed=true;this.unlisten?.();this.controller?.abort();this.detailController?.abort();this.window?.destroy();}
 }

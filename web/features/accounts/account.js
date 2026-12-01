@@ -4,11 +4,10 @@ class AccountPanel {
   constructor({root,button,status=null,read,consume,onHidden=()=>{},onConsumed=()=>{},visible=()=>false,resetOnly=false}){
     Object.assign(this,{root,button,status,read,consume,onHidden,onConsumed,visible,resetOnly});
     this.value=null;this.generation=0;this.busy=false;this.loading=false;this.checkedAt=0;
-    this.timer=null;this.countdownTimer=null;this.pending=null;this.message='';this.error='';
+    this.countdownTimer=null;this.pending=null;this.message='';this.error='';
   }
   clear(){
     this.confirmation?.cancel();
-    clearTimeout(this.timer);
     clearTimeout(this.countdownTimer);this.countdownTimer=null;
     this.loading=false;
     this.generation++;this.value=null;this.pending=null;this.checkedAt=0;
@@ -16,8 +15,6 @@ class AccountPanel {
     if(this.status)this.status.hidden=true;
   }
   schedule(){
-    clearTimeout(this.timer);
-    if(this.visible())this.timer=setTimeout(()=>{if(this.visible())this.refresh(false);},Math.max(0,300000-(Date.now()-this.checkedAt)));
     if(!this.visible()){clearTimeout(this.countdownTimer);this.countdownTimer=null;this.confirmation?.cancel();}
     else if(!this.countdownTimer)this.countdownTimer=setTimeout(()=>{this.countdownTimer=null;if(this.visible()){this.render();this.schedule();}},60000);
   }

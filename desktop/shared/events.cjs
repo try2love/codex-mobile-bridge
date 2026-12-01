@@ -1,0 +1,65 @@
+'use strict';
+const fs=require('node:fs');
+
+const snapshotFiles=new Set(['config.json','desktop.json','gateway-control.json','network-status.json','network-adaptation.json',
+  'cloudflare-status.json','首次登录.txt','外网地址.txt','notifications.json','notification-watches.json','notification-status.json',
+  'security-notifications.json','address-notifications.json','desktop-update-result.json']);
+const clientFiles=new Set(['settings.json','settings.user.json','gateway-control.json']);
+
+function createDesktopEvents(deliver,{watch=fs.watch,delay=75,alive=pid=>{
+  try{process.kill(pid,0);return true;}catch(error){return error.code!=='ESRCH';}
+}}={}){
+  let watcher,batch,retry,processTimer,generation=0,watchedPid;
+  const pending=new Set();
+  function publish(...topics){
+    for(const topic of topics)pending.add(topic);
+    if(!pending.size||batch)return;
+    batch=setTimeout(()=>{
+      batch=null;const topics=[...pending];pending.clear();deliver(topics);
+    },delay);
+    batch.unref?.();
+  }
+  function monitor(pid){
+    if(watchedPid===pid)return;
+    clearTimeout(processTimer);watchedPid=pid;
+    if(!Number.isInteger(pid)||pid<=0)return;
+    const check=()=>{
+      if(watchedPid!==pid)return;
+      // An abrupt gateway exit may leave the control file behind.
+      if(!alive(pid)){watchedPid=null;publish('snapshot','clients');return;}
+      processTimer=setTimeout(check,10000);processTimer.unref?.();
+    };
+    processTimer=setTimeout(check,10000);processTimer.unref?.();
+  }
+  function close(){
+    generation++;watcher?.close();watcher=null;monitor(undefined);
+    clearTimeout(batch);batch=null;clearTimeout(retry);retry=null;pending.clear();
+  }
+  function follow(directory){
+    close();const current=generation;
+    function open(attempt=0){
+      let handle;
+      const failed=()=>{
+        if(current!==generation||(handle&&watcher!==handle))return;
+        watcher=null;handle?.close();
+        if(!retry&&attempt<5){
+          retry=setTimeout(()=>{retry=null;open(attempt+1);},250*2**attempt);
+          retry.unref?.();
+        }
+      };
+      try{
+        handle=watcher=watch(directory,{persistent:false},(_event,file)=>{
+          if(current!==generation||watcher!==handle)return;
+          if(!file||snapshotFiles.has(file)||/^ssh-status(?:-[a-z0-9-]+)?\.json$/i.test(file))publish('snapshot');
+          if(!file||clientFiles.has(file))publish('clients');
+        });
+        handle.once('error',failed);handle.once('close',failed);
+      }catch{failed();}
+      publish('snapshot','clients');
+    }
+    open();
+  }
+  return {publish,follow,monitor,close};
+}
+
+module.exports={createDesktopEvents};

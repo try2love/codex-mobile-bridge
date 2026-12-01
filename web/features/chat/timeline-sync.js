@@ -54,17 +54,17 @@ class ChatTimelineSync {
     window.addEventListener('bridge-cache-cleared',this.onClear);
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
-  dispose(){this.initial?.cancel();this.cancelWatch();this.wake?.();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){this.initial?.cancel();this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
-    this.clearRevision++;this.cancelWatch();
+    this.clearRevision++;
     const removed=new Set(turnIds);
     this.rows=this.rows.filter(row=>!removed.has(row.turnId));
     for(const key of removed)this.turns.delete(key);
     for(const [key,group] of this.processes)if(removed.has(group.turnId))this.processes.delete(key);
     this.ranges.clear();this.deferred=null;this.recent=[];this.recentRange=null;this.version=null;
     this.needsRefill=true;this.hasMore=false;this.before=null;
-    this.paint({history:true});this.host.syncNotice?.();this.wake?.();
+    this.paint({history:true});this.host.syncNotice?.();
   }
   async read(mode,params={},source='manual',signal){
     const revision=this.clearRevision;
@@ -274,7 +274,7 @@ class ChatTimelineSync {
         if(error.code==='sync_cursor_changed'){
           group.previous=null;group.next=null;group.loadedVersion=null;group.recovering=true;
           if(group.recoveredAt!==(this.version||group.version)){
-            this.needsRefresh=true;this.cancelWatch();this.wake?.();
+            this.resume();
           }
         }
         this.paint({process:true});
@@ -324,75 +324,46 @@ class ChatTimelineSync {
       this.recent=page.index||[];this.recentRange=page.range;
     }
   }
-  cancelWatch(){this.watch?.abort();}
+  cancelWatch(){this.unlisten?.();this.unlisten=null;this.loop=false;}
   resume(){
     this.needsRefresh=true;
     for(const group of this.processes.values())if(group.open&&group.error){
       group.error=null;group.loadedVersion=null;group.previous=null;group.next=null;group.recoveredAt=null;
     }
-    this.cancelWatch();this.wake?.();
+    if(!this.loop)this.updates();else void this.readChange();
   }
-  pause(ms){return new Promise(resolve=>{const timer=setTimeout(()=>this.wake(),ms);this.wake=()=>{clearTimeout(timer);this.wake=null;resolve();};});}
-  async updates(){
-    if(this.loop||this.abort.signal.aborted)return;
-    this.loop=true;
-    let wasActive=this.active();
-    const lifecycle=event=>{
-      if(event.type==='beforeunload'||event.type==='pagehide')this.pageHidden=true;
-      if(event.type==='pageshow')this.pageHidden=false;
-      const active=this.active();
-      if(!active)this.cancelWatch();
-      else if(!wasActive||event.type==='online'||event.type==='pageshow')this.resume();
-      wasActive=active;
-      this.wake?.();
-    };
-    const events=['bridge-chat-foreground','offline','online','beforeunload','pagehide','pageshow'];
-    for(const event of events)window.addEventListener(event,lifecycle);
-    document.addEventListener('visibilitychange',lifecycle);
+  watching(){return this.active()&&!this.target.offline&&!window.OfflineChatReader?.enabled;}
+  updates(){
+    if(this.loop||!this.target?.updates||this.abort.signal.aborted)return;
+    this.unlisten=window.BridgeUpdates?.listen(this.target.updates,()=>this.readChange(),{
+      active:()=>this.watching(),failed:()=>{if(this.watching())this.host.status(timelineText('重新连接中'));},
+    });
+    this.loop=!!this.unlisten;
+  }
+  async readChange(){
+    this.dirty=true;
+    if(this.reading)return;
+    this.reading=true;
     try{
-      while(!this.abort.signal.aborted){
-        if(!this.active()||this.needsRefill||this.target.offline||window.OfflineChatReader?.enabled){await this.pause(350);continue;}
-        const meta=this.value?.session||this.value?.meta;
-        const live=meta?.status==='active'||meta?.requests?.length;
-        let delay=live?500:2400;
+      while(this.dirty&&this.watching()&&!this.needsRefill){
+        this.dirty=false;
         try{
+          if(this.starting)await this.starting;
+          if(!this.watching())return;
           this.refreshRunning();
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start(this.enabled?'live':'manual');
-            if(this.active())await this.reconcile();
           }else{
-            const params=this.version?{ifVersion:this.version}:{},start=Date.now();
-            if(!live&&this.version&&this.waitSupported!==false)params.waitMs=8000;
-            const watch=this.watch=new AbortController();
-            let update;
-            try{update=await this.read('watch',params,'live',watch.signal);}
-            catch(error){
-              if(watch.signal.aborted)continue;
-              if(params.waitMs&&[400,422].includes(error.status)){this.waitSupported=false;continue;}
-              throw error;
-            }finally{this.watch=null;}
-            if(!watch.signal.aborted&&this.active()&&update&&!update.notModified&&update.version!==this.version){
-              const page=await this.read('recent',{},'live');
-              if(page&&this.active()){
-                await this.mergeRecent(page,'live');
-                if(this.active())await this.reconcile();
-                this.version=page.sourceVersion||update.version;
-              }
-            }
-            if(params.waitMs){this.waitSupported=update?.waitSupported===true;if(this.waitSupported)delay=Math.max(0,250-(Date.now()-start));}
+            const page=await this.read('recent',{},'live');
+            if(page&&this.watching()&&(!page.sourceVersion||page.sourceVersion!==this.version))await this.mergeRecent(page,'live');
           }
+          if(this.watching())await this.reconcile();
         }catch(error){
-          if(this.abort.signal.aborted)return;
+          if(!this.watching())return;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}
-          if(this.active())this.host.status(timelineText('重新连接中'));
-          delay=3000;
+          this.host.status(timelineText('重新连接中'));
         }
-        if(delay)await this.pause(delay);
       }
-    }finally{
-      this.loop=false;
-      for(const event of events)window.removeEventListener(event,lifecycle);
-      document.removeEventListener('visibilitychange',lifecycle);
-    }
+    }finally{this.reading=false;}
   }
 }

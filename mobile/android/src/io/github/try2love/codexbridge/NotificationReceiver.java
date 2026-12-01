@@ -20,7 +20,6 @@ final class NotificationReceiver implements AutoCloseable {
     EventClient.Read read;
     ScheduledFuture<?> next;
     int failures;
-    String revision;
     boolean reconnect;
     Status status = Status.RETRYING;
 
@@ -136,15 +135,36 @@ final class NotificationReceiver implements AutoCloseable {
       computer.read = read;
     }
     try {
-      JSONObject data = EventClient.read(computer.origin, computer.checkpoint.cursor, read,
-          computer.checkpoint.stream, computer.revision);
+      EventClient.subscribe(computer.origin, read, () -> readInbox(computer, read));
+    } catch (Exception unavailable) {
+      synchronized (this) {
+        if (current(computer) && !computer.reconnect) {
+          computer.failures = Math.min(4, computer.failures + 1);
+          updateStatus(computer, unavailable instanceof EventClient.AuthenticationRequired
+              ? Status.SIGN_IN_REQUIRED : Status.RETRYING);
+          android.util.Log.w("BridgeNotifications", "Inbox stream closed host=" + GatewayURL.httpOrigin(computer.origin)
+              + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+              + " type=" + unavailable.getClass().getSimpleName()
+              + (unavailable instanceof EventClient.HttpFailure ? " http=" + ((EventClient.HttpFailure) unavailable).status : ""));
+          ComputerNotifications.forget(computer.origin);
+        }
+      }
+    } finally {
+      synchronized (this) {
+        computer.read = null;
+        if (current(computer) && (computer.reconnect || computer.status != Status.SIGN_IN_REQUIRED)) {
+          long delay = computer.reconnect ? 0 : Math.min(120, 2L << computer.failures);
+          computer.reconnect = false;
+          schedule(computer, delay);
+        }
+      }
+    }
+  }
+
+  private void readInbox(Computer computer, EventClient.Read read) throws Exception {
+      synchronized (this) { if (!current(computer)) return; }
+      JSONObject data = EventClient.read(computer.origin, computer.checkpoint.cursor, read);
       long received = System.nanoTime();
-      long requestMs = TimeUnit.NANOSECONDS.toMillis(received - started);
-      JSONObject timing = data.optJSONObject("timing");
-      long waitMs = timing == null ? -1 : timing.optLong("waitMs", -1);
-      android.util.Log.i("BridgeNotifications", "Inbox timing host=" + GatewayURL.httpOrigin(computer.origin)
-          + " requestMs=" + requestMs + " serverWaitMs=" + waitMs
-          + " overheadMs=" + (waitMs < 0 ? -1 : Math.max(0, requestMs - waitMs)));
       NotificationCheckpoint checkpoint = NotificationCheckpoint.read(data);
       synchronized (this) {
         // Removal and Cookie renewal share EventClient's binding lock.
@@ -158,40 +178,9 @@ final class NotificationReceiver implements AutoCloseable {
       synchronized (this) {
         if (current(computer)) {
           computer.failures = 0;
-          String revision = data.optString("revision", "");
-          computer.revision = data.optBoolean("enabled") && data.optInt("longPoll", 0) == EventClient.POLL_SECONDS
-              && revision.matches("[a-f0-9]{32}") ? revision : null;
           updateStatus(computer, data.optBoolean("enabled") ? Status.RECEIVING : Status.RETRYING);
         }
       }
-    } catch (Exception unavailable) {
-      synchronized (this) {
-        if (current(computer) && !computer.reconnect) {
-          computer.revision = null;
-          computer.failures = Math.min(4, computer.failures + 1);
-          updateStatus(computer, unavailable instanceof EventClient.AuthenticationRequired
-              ? Status.SIGN_IN_REQUIRED : Status.RETRYING);
-          // Log the endpoint and code location while keeping credentials and notification content private.
-          StackTraceElement[] trace = unavailable.getStackTrace();
-          android.util.Log.w("BridgeNotifications", "Inbox failure host=" + GatewayURL.httpOrigin(computer.origin)
-              + " requestMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-              + " type=" + unavailable.getClass().getSimpleName()
-              + (unavailable instanceof EventClient.HttpFailure ? " http=" + ((EventClient.HttpFailure) unavailable).status : "")
-              + " at=" + (trace.length == 0 ? "unknown" : trace[0]));
-          ComputerNotifications.forget(computer.origin);
-        }
-      }
-    } finally {
-      synchronized (this) {
-        computer.read = null;
-        if (current(computer)) {
-          long delay = computer.reconnect || (computer.failures == 0 && computer.revision != null)
-              ? 0 : Math.min(120, 15L << computer.failures);
-          computer.reconnect = false;
-          schedule(computer, delay);
-        }
-      }
-    }
   }
 
   private void receive(Computer computer, NotificationCheckpoint checkpoint, JSONObject data, long received) throws Exception {
