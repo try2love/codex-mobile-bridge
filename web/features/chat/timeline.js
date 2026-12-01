@@ -102,7 +102,7 @@ class ChatTimeline {
   }
   rowAttachments(row){
     const detail=this.details.get(row.key);
-    return (detail?.version===row.version?detail.attachments:undefined)??row.attachments;
+    return (detail&&detail.version===row.version?detail.attachments:undefined)??row.attachments;
   }
   rowHasProcessImages(row){
     return this.rowAttachments(row)?.some(item=>item.type==='toolImage'||(row.role==='activity'||row.kind==='imageGeneration')&&['localImage','image'].includes(item.type));
