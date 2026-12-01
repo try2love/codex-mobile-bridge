@@ -1,4 +1,5 @@
 import socket
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -24,11 +25,26 @@ class NetworkSettingsTests(unittest.TestCase):
         write_json(self.desktop.data_dir/'desktop.json', {
             'port': self.port, 'codexHome': directory.name, 'lan': False, 'connections': []})
         self.desktop.config()
+        self.processes = []
+        popen = subprocess.Popen
+        def launch(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            command = args[0]
+            if 'serve' in command and '--data-dir' in command and command[command.index('--data-dir') + 1] == str(self.desktop.data_dir):
+                self.processes.append(process)
+            return process
+        capture = patch('bridge.app.desktop.subprocess.Popen', side_effect=launch)
+        capture.start()
+        self.addCleanup(capture.stop)
         self.addCleanup(self.stop)
 
     def stop(self):
         if self.desktop.status()['running']:
             self.desktop.stop()
+        # A removed control record acknowledges shutdown before the child has
+        # finished closing its inherited gateway.log handle on Windows.
+        for process in self.processes:
+            process.wait(timeout=20)
 
     def test_offline_edit_preserves_auth_and_does_not_start(self):
         old = self.desktop.config()['auth']

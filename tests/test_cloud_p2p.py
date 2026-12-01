@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,42 @@ from unittest.mock import AsyncMock, Mock
 from bridge.features.network.cloud_connector import Connector
 from bridge.features.network.cloud_p2p import P2P
 from bridge.features.network.cloud_account import CloudError
+
+
+class P2PLoopOwnership(unittest.TestCase):
+    def test_constructor_needs_no_loop_and_first_use_serializes_on_worker(self):
+        failures = []
+        def worker():
+            try:
+                asyncio.run(asyncio.sleep(0))  # No current loop remains.
+                p2p = P2P(SimpleNamespace())
+                async def exercise():
+                    entered, release = asyncio.Event(), asyncio.Event()
+                    second_entered = asyncio.Event()
+                    async def first():
+                        async with p2p.lock:
+                            entered.set()
+                            await release.wait()
+                    async def second():
+                        await entered.wait()
+                        async with p2p.lock:
+                            second_entered.set()
+                    tasks = [asyncio.create_task(first()), asyncio.create_task(second())]
+                    await entered.wait()
+                    await asyncio.sleep(0)
+                    self.assertFalse(second_entered.is_set())
+                    release.set()
+                    await asyncio.wait_for(asyncio.gather(*tasks), 2)
+                    self.assertTrue(second_entered.is_set())
+                asyncio.run(exercise())
+            except BaseException as error:
+                failures.append(error)
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        if failures:
+            raise failures[0]
 
 
 class P2PLifetime(unittest.IsolatedAsyncioTestCase):
