@@ -27,3 +27,5 @@ Status: implemented
 ## 影响
 
 依赖 #132 的 Rust P2P wrapper、固定源码与第三方许可须实际入包，不能用未匹配源码的 EasyTier 通用程序代替。网络设置的交互及回滚规则沿用 [网络设置重启说明](2026-11-29-network-settings-restart.md)。
+
+云界面及必要网络依赖移入 fork `main` 的范围与验证见 [PR #132 源分支整合](../process/2026-12-01-pr132-cloud-ui-integration.md)，本篇保留原 Test 集成记录。
