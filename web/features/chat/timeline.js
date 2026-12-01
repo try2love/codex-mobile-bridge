@@ -100,6 +100,13 @@ class ChatTimeline {
     if(row.role==='activity'||row.phase==='commentary')return this.showProcess;
     return true;
   }
+  rowAttachments(row){
+    const detail=this.details.get(row.key);
+    return (detail?.version===row.version?detail.attachments:undefined)??row.attachments;
+  }
+  rowHasProcessImages(row){
+    return this.rowAttachments(row)?.some(item=>item.type==='toolImage'||(row.role==='activity'||row.kind==='imageGeneration')&&['localImage','image'].includes(item.type));
+  }
   setVisibility({showReasoning=this.showReasoning,showProcess=this.showProcess,showToolImages=this.showToolImages}){
     if(this.showReasoning===showReasoning&&this.showProcess===showProcess&&this.showToolImages===showToolImages)return;
     const imagesChanged=this.showToolImages!==showToolImages;
@@ -108,7 +115,7 @@ class ChatTimeline {
     const anchor=this.capture(node=>this.rowVisible(this.rows.get(node.dataset.key)?.row||{})),bottom=this.following;
     for(const [key,entry] of this.nodes){
       const row=this.rows.get(key).row;
-      if(imagesChanged&&row.attachments?.some(item=>item.type==='toolImage')){
+      if(imagesChanged&&this.rowHasProcessImages(row)){
         const reading=captureChatActivityState(entry.node);
         const node=this.renderRow(row,reading?.open);node.dataset.key=key;
         entry.node.replaceWith(node);entry.node=node;restoreChatActivityState(node,reading);
@@ -297,7 +304,7 @@ class ChatTimeline {
   renderRow(row,open){
     if(row.kind==='syncProcessPage')return renderChatProcessPager(row,(...args)=>this.sync.processAction(...args));
     const activity=chatActivityKind(row)==='reasoning'||row.role==='activity'||row.role==='fileChanges';
-    const toolImages=activity&&row.attachments?.some(item=>item.type==='toolImage');
+    const toolImages=activity&&this.rowHasProcessImages(row);
     const node=document.createElement(activity&&!toolImages?'details':'div');
     node.__chatMessage=row;
     node.className=toolImages?'tool-images timeline-row':activity?'activity timeline-row':'message timeline-row '+row.role;
@@ -322,10 +329,11 @@ class ChatTimeline {
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
     const paintAttachments=()=>{
       node.querySelector('.timeline-attachments')?.remove();
-    renderChatAttachments(node,row.attachments,{offlineTurnId:row.turnId,showToolImages:this.showToolImages,deferOriginals:!!this.cached&&!!this.syncTarget&&!this.syncTarget.offline,fileUrl:item=>{
+    renderChatAttachments(node,this.rowAttachments(row),{offlineTurnId:row.turnId,showToolImages:this.showToolImages||row.role==='user',deferOriginals:!!this.cached&&!!this.syncTarget&&!this.syncTarget.offline,fileUrl:item=>{
       const file=[...this.files.values()].find(file=>file.reference===item.path||file.references?.includes(item.path));
       return file?this.fileUrl(file):null;
     },url:item=>{
+      if(activity&&!this.showToolImages)return null;
       if(this.syncTarget?.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;
       if(!item.uploadId&&!item.desktopId)return null;
       const source=item.uploadId?this.url('uploads/'+encodeURIComponent(item.uploadId)+'/preview'):this.url('desktop-images/'+encodeURIComponent(item.desktopId));
@@ -350,7 +358,13 @@ class ChatTimeline {
         const detail=await this.readDetails(row,prior?.next||0);
         if(!detail||this.abort.signal.aborted||!node.isConnected||this.rows.get(row.key)?.row.version!==detail.version)return;
         for(const file of detail.files||[])this.files.set(file.id,file);
-        this.details.set(row.key,{version:detail.version,text:(detail.offset?prior?.text||'':'')+detail.text,next:detail.next});paint();
+        this.details.set(row.key,{version:detail.version,text:(detail.offset?prior?.text||'':'')+detail.text,next:detail.next,attachments:detail.attachments??prior?.attachments});
+        if(activity&&!toolImages&&this.rowHasProcessImages(row)){
+          const reading=captureChatActivityState(node),replacement=this.renderRow(row,reading?.open);
+          replacement.dataset.key=row.key;replacement.hidden=node.hidden;
+          replacement.classList.toggle('chat-process-collapsed',node.classList.contains('chat-process-collapsed'));
+          node.replaceWith(replacement);this.nodes.get(row.key).node=replacement;restoreChatActivityState(replacement,reading);
+        }else paint();
       }catch(e){if(!this.abort.signal.aborted){more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
