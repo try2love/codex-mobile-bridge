@@ -252,21 +252,27 @@ function showWindow(){
   window.show();window.focus();
 }
 function register(){
-  let webEntry;
+  const webEntries=new Map();
   ipcMain.handle('bridge:appearance',(event,theme)=>{authorize(event);return appearance(theme);});
   ipcMain.handle('bridge:cloud',async(event,payload)=>{
     authorize(event);
-    const request=validateCloud(payload);
-    const profile=dataDir;
+    const request=validateCloud(payload),requestedDirectory=request.dataDir;
+    if(requestedDirectory!==undefined&&requestedDirectory!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
+    delete request.dataDir;
+    const profile=dataDir,revision=profileRevision;
+    const entryKey=profile+'\0'+request.origin;
     if(request.action==='open-web'){
-      const entry=webEntry,current=await worker('cloud',{action:'status'});
-      if(profile!==dataDir||entry!==webEntry||entry?.profile!==profile||!webOpenAllowed(request,current,entry))throw Error('Cloud service: web_address_unavailable');
+      const entry=webEntries.get(entryKey),current=await worker('cloud',{action:'status',...(request.profile_id?{profile_id:request.profile_id}:{})});
+      if(profile!==dataDir||revision!==profileRevision||entry!==webEntries.get(entryKey)||entry?.profile!==profile||!webOpenAllowed(request,current,entry))throw Error('Cloud service: web_address_unavailable');
       return shell.openExternal(entry.webOrigin);
     }
     const result=await worker('cloud',request);
+    if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
     if(request.action==='capabilities'){
-      if(dataDir===profile)webEntry={profile,origin:request.origin,webOrigin:advertisedWebOrigin(result)};
-      return withWebAddressQR(result);
+      const value=await withWebAddressQR(result);
+      if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
+      webEntries.set(entryKey,{profile,origin:request.origin,webOrigin:advertisedWebOrigin(result)});
+      return value;
     }
     if(request.action==='devices')for(const device of result.devices||[]){
       const code=device.pairing_code;
@@ -274,6 +280,7 @@ function register(){
         device.pairing_image=(await pairingImage({url:code})).image;
       }
     }
+    if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
     return result;
   });
   ipcMain.handle('bridge:check-update',(event,payload)=>{authorize(event);return updater.check({manual:true,channel:payload?.channel});});

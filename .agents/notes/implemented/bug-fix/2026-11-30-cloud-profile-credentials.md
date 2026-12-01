@@ -8,6 +8,8 @@ macOS 网关的 SSH 与 ZCode 凭据已使用资料目录容器，但云账号 `
 
 ## 决策
 
+[多账号同时连接](../feature/2026-12-01-desktop-cloud-profiles.md)为账号操作增加 `profile_id` 选择器，并扩展分作用域元数据备份。下述凭据容器、显式迁移和未知回执规则继续有效。
+
 云账号仅在 macOS 复用现有 `LocalVault`，用途为 `cloud`，密文保存在 `.credential-vault/cloud.enc`，沿用资料目录主密钥、CMB1 AES-GCM、0700/0600 权限与原子替换。精确 origin 和账号 ID 的哈希继续隔离各账号；`cloud-vault.json` 仅保存作用域与格式标记，用来区分旧登录和新密文丢失。更新一个账号时保留其他账号记录。Windows/Linux 继续原系统凭据后端，不改连接凭据或编码客户端账号。
 
 已有云账号保持 configured。普通启动、状态读取、登录和刷新不查询旧钥匙串；当前账号缺少本地记录时返回 `credential_migration_required`，私有状态同时提供 `credentials_migration_required`。本地密文、索引、密钥损坏或权限不合要求时返回 `local_vault_unavailable`，不回退系统存储或生成替代身份。

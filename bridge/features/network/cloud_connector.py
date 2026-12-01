@@ -100,9 +100,9 @@ class Channel:
 
 
 class Connector:
-    def __init__(self, directory, gateway):
+    def __init__(self, directory, gateway, profile_id=None):
         self.directory, self.gateway = Path(directory), gateway
-        self.accounts = Controller(directory)
+        self.accounts = Controller(directory, profile_id, profiles=profile_id is not None)
         self.closed = threading.Event()
         self.lock = threading.RLock()
         self.access_lock = threading.Lock()
@@ -139,17 +139,24 @@ class Connector:
         return pin if self.accounts.access.state(key, config['gateway_id'], binding)['allowed'] else None
 
     def status(self, state, code=''):
-        config = self.config or self.accounts.config()
-        write_json(self.directory / 'cloud-status.json', {
+        current = self.accounts.config()
+        if (self.config and self.config != current
+                or self.accounts.profile_id is not None and not current):
+            return
+        config = self.config or current
+        write_json(self.accounts.metadata_path('cloud-status.json', config), {
             'state': state, 'code': code, 'pid': __import__('os').getpid(),
             'scope': scope(config['origin'], config['account_id']) if config else '',
             'gateway_id': config.get('gateway_id'), 'p2p_tx': self.p2p_tx, 'p2p_rx': self.p2p_rx,
+            **({'connection_generation': config['connection_generation']} if 'connection_generation' in config else {}),
             'p2p_active': self.p2p.active()})
 
     def relay_current(self, config=None):
-        config = self.accounts.config() if config is None else config
+        current = self.accounts.config()
+        config = current if config is None else config
         # Entitlement is enforced by the server. Cached display data is not authority.
-        return bool(not self.closed.is_set() and config and self.config == config)
+        return bool(not self.closed.is_set() and config and self.config == config and config == current
+                    and ('connection_generation' not in config or config.get('enabled') is True))
 
     def credentials_current(self):
         return bool(self.relay_current() and self.secret and
@@ -625,7 +632,8 @@ class Connector:
                     while not self.closed.is_set():
                         started = time.monotonic()
                         try:
-                            if not self.accounts.config():
+                            config = self.accounts.config()
+                            if not config or 'connection_generation' in config and not config['enabled']:
                                 self.status('disabled')
                                 await self.wait_for_change(1)
                                 continue

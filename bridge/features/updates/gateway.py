@@ -32,7 +32,7 @@ CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'auth-
                 'network-adaptation.json', 'desktop-sessions/settings.json', 'desktop-sessions/settings.user.json',
                 'client-instances/entries.json', 'codex-entries/entries.json', 'cli-access/index.json',
                 'account-drafts.json', '.credential-vault/key', '.credential-vault/connections.enc',
-                '.credential-vault/cloud.enc', 'cloud-vault.json', 'cloud-account.json', 'cloud-bindings.json',
+                '.credential-vault/cloud.enc', 'cloud-vault.json', 'cloud-account.json', 'cloud-profiles.json', 'cloud-bindings.json',
                 'cloud-access.json', 'cloud-web-access.json', 'cloud-entitlement.json', 'cloud-redemption.json',
                 'zcode-official.json', 'zcode-official-auth.enc', 'zcode-official-auth.legacy.enc')
 ACCOUNT_FILES = ('index.json', 'switch.json', 'shared-daemon-stop.json', 'reset-dynamic.json',
@@ -91,6 +91,17 @@ def configuration_files(data):
         if (root / '.credential-vault').is_symlink():
             raise ValueError('网关凭据目录不能使用符号链接。')
         yield from (root / name for name in CONFIG_FILES)
+        profiles = root / 'cloud-profiles'
+        if profiles.is_symlink():
+            raise ValueError('云连接目录不能使用符号链接。')
+        if profiles.is_dir():
+            for profile in profiles.iterdir():
+                if re.fullmatch(r'[0-9a-f]{64}', profile.name):
+                    if profile.is_symlink():
+                        raise ValueError('云连接目录不能使用符号链接。')
+                    if profile.is_dir():
+                        yield from (profile / name for name in ('cloud-status.json', 'cloud-entitlement.json',
+                                                               'cloud-redemption.json'))
         accounts = root / 'accounts'
         if accounts.is_symlink():
             raise ValueError('账号目录不能使用符号链接。')

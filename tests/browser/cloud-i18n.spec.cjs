@@ -89,6 +89,7 @@ test('web permission switch keeps its thumb inside the track in both states',asy
   for(const allowed of [false,true]){
     await page.evaluate(allowed=>{
       window.cloudStatus.web_access.allowed=allowed;
+      window.cloudStatus.web_access.revision++;
       window.CloudPanel.update(window.cloudStatus);
     },allowed);
     const metrics=await toggle.evaluate(node=>{
@@ -773,7 +774,7 @@ test('enabled web cloud access shows the same address and QR on both pages, with
   const overview=page.locator('[data-panel="overview"]'),scan=overview.locator('[data-cloud-overview-scan]');
   const summary=scan.getByText('Scan to sign in',{exact:true}),image=scan.locator('[data-cloud-overview-qr]');
   await expect(overview.locator('[data-cloud-overview-origin]')).toHaveText(origin);
-  await expect(overview.locator('[data-cloud-overview] + #addresses')).toBeVisible();
+  await expect(overview.locator('[data-cloud-overview] ~ #addresses')).toBeVisible();
   await overview.getByRole('button',{name:'Copy',exact:true}).click();
   expect(await page.evaluate(()=>window.cloudCopied)).toBe(origin);
   const open=overview.getByRole('button',{name:'Open',exact:true});
@@ -786,7 +787,7 @@ test('enabled web cloud access shows the same address and QR on both pages, with
   await expect(dialog).toBeHidden();
   await summary.click();await expect(image).not.toHaveAttribute('src',/.+/);
   await summary.focus();await summary.press('Enter');await expect(image).toBeVisible();
-  await page.evaluate(()=>{window.cloudStatus.web_access.allowed=false;window.CloudPanel.update(window.cloudStatus);});
+  await page.evaluate(()=>{window.cloudStatus.web_access={allowed:false,revision:2,error:''};window.CloudPanel.update(window.cloudStatus);});
   await expect(overview.locator('[data-cloud-overview]')).toBeHidden();
   await expect(scan).not.toHaveAttribute('open','');await expect(image).not.toHaveAttribute('src',/.+/);
   await expect(qr).toBeHidden();await expect(address).toHaveText('');
@@ -1429,4 +1430,46 @@ test('cloud overview preserves its title and renewal draft without hiding pendin
   const screenshot=testInfo.outputPath('cloud-overview.png');
   await page.locator('#cloud-account').screenshot({path:screenshot});
   await testInfo.attach('cloud-overview',{path:screenshot,contentType:'image/png'});
+});
+
+test('cloud device settings align with local and remote connection controls',async({page,baseURL},testInfo)=>{
+  const networkMarkup=readFileSync(path.join(root,'desktop/index.html'),'utf8');
+  await page.evaluate(markup=>{
+    const parsed=new DOMParser().parseFromString(markup,'text/html');
+    const panel=document.querySelector('[data-panel="network"]');
+    panel.classList.remove('network-page');
+    const network=parsed.querySelector('[data-panel="network"] .network-page').cloneNode(true);
+    panel.append(network);
+    window.snapshot={urls:[],preferences:{connections:[{id:'fixture-remote',name:'Remote fixture',enabled:false,accessMode:'external',publicUrl:''}]},runtime:{running:false}};
+    window.busyActions=new Set();window.connectionSecretDraft=new Map();window.t=source=>source;
+    window.$=id=>document.getElementById(id);
+    window.openConnectionEditor=()=>{};
+  },networkMarkup);
+  const connectionsUrl=baseURL+'/__cloud-i18n/connections.js';
+  await page.route(connectionsUrl,route=>route.fulfill({contentType:'application/javascript',body:readFileSync(path.join(root,'desktop/features/connections/connections.js'),'utf8')}));
+  await page.addScriptTag({url:connectionsUrl});
+  await page.evaluate(()=>renderConnections());
+  for(const locale of ['zh','en']){
+    await language(page,locale);
+    const controls=await page.evaluate(()=>[
+      document.querySelector('[data-cloud-device-settings="pinned-original"]'),
+      document.querySelector('[data-network-open="lan-dialog"]'),
+      document.querySelector('[data-connection-id="fixture-remote"] > .network-gear'),
+    ].map(gear=>{
+      const box=gear.getBoundingClientRect(),row=gear.parentElement,toggle=row.querySelector('.gateway-switch');
+      const toggleBox=toggle.getBoundingClientRect(),style=getComputedStyle(gear);
+      return {x:box.x,width:box.width,height:box.height,padding:style.padding,display:style.display,
+        centerY:box.y+box.height/2,toggleCenterY:toggleBox.y+toggleBox.height/2,toggleX:toggleBox.x};
+    }));
+    await testInfo.attach('settings-control-metrics-'+locale,{body:JSON.stringify(controls,null,2),contentType:'application/json'});
+    await page.locator('[data-panel="network"]').screenshot({path:testInfo.outputPath('settings-alignment-'+locale+'.png')});
+    for(const control of controls){
+      expect(control.width).toBe(32);expect(control.height).toBe(32);expect(control.padding).toBe('0px');
+      expect(Math.abs(control.centerY-control.toggleCenterY)).toBeLessThanOrEqual(1);
+      expect(control.x).toBeCloseTo(controls[0].x,0);expect(control.toggleX).toBeCloseTo(controls[0].toggleX,0);
+    }
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  }
+  await page.locator('[data-cloud-device-settings="pinned-original"]').click();
+  await expect(page.locator('#cloud-device-settings')).toBeVisible();
 });

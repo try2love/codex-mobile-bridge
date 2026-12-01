@@ -3,6 +3,7 @@
 const {qrImage}=require('./qr.cjs');
 const fields={
   status:[],capabilities:['origin'],sponsorship:['origin'],entitlement:[],logout:[],'migrate-credentials':[],
+  'set-enabled':['enabled'],
   'open-web':['origin','account_id','gateway_id','expected_revision','web_origin'],
   'web-access':['origin','account_id','gateway_id','allowed','expected_revision'],
   'delete-device':['origin','account_id','gateway_id','binding_id'],
@@ -11,6 +12,7 @@ const fields={
   register:['origin','login','password','registration_token'],
   forgot:['origin','login'],redeem:['code']
 };
+const profileActions=new Set(['status','entitlement','logout','migrate-credentials','open-web','web-access','delete-device','devices','access','redeem','set-enabled']);
 const limits={origin:2048,web_origin:2048,login:320,password:1024,name:128,code:128,binding_id:36,replace_binding_id:36,account_id:36,gateway_id:36,verification_code:6,registration_token:43};
 
 function isExactHttpsOrigin(value){
@@ -38,6 +40,7 @@ async function withWebAddressQR(capabilities){
 
 function webOpenAllowed(request,current,entry){
   return entry?.origin===request.origin&&entry.webOrigin===request.web_origin&&current?.configured===true&&
+    (!request.profile_id||request.profile_id===current.profile_id)&&current.enabled!==false&&
     ['origin','account_id','gateway_id'].every(key=>request[key]===current[key])&&
     current.web_access?.allowed===true&&!current.web_access.error&&current.web_access.revision===request.expected_revision;
 }
@@ -45,12 +48,16 @@ function webOpenAllowed(request,current,entry){
 function validateCloud(value={action:'status'}){
   if(!value||Array.isArray(value)||typeof value!=='object')throw Error('Invalid cloud operation');
   const action=value.action||'status',allowed=fields[action];
-  if(!allowed||Object.keys(value).some(key=>key!=='action'&&!allowed.includes(key)))throw Error('Invalid cloud operation');
+  if(!allowed||Object.keys(value).some(key=>key!=='action'&&key!=='dataDir'&&!allowed.includes(key)&&!(key==='profile_id'&&profileActions.has(action))))throw Error('Invalid cloud operation');
+  if(value.dataDir!==undefined&&(typeof value.dataDir!=='string'||!value.dataDir.length||value.dataDir.length>32768||value.dataDir.includes('\0')))throw Error('Invalid cloud operation');
+  if(value.profile_id!==undefined&&(typeof value.profile_id!=='string'||!/^[0-9a-f]{64}$/.test(value.profile_id)))throw Error('Invalid cloud profile');
+  if(action==='set-enabled'&&!value.profile_id)throw Error('Invalid cloud profile');
   for(const key of allowed){
     if(key==='name'&&value[key]===undefined)continue;
     if(action==='access'&&['confirm_pairing','replace_binding_id'].includes(key)&&value[key]===undefined)continue;
     if(key==='confirm_pairing'){if(value[key]!==true||value.allowed!==true)throw Error('Invalid pairing confirmation');continue;}
     if(key==='allowed'){if(typeof value[key]!=='boolean')throw Error('Invalid cloud switch');continue;}
+    if(key==='enabled'){if(typeof value[key]!=='boolean')throw Error('Invalid cloud switch');continue;}
     if(key==='expected_revision'){if(!Number.isSafeInteger(value[key])||value[key]<0||(action==='web-access'&&value[key]===Number.MAX_SAFE_INTEGER))throw Error('Invalid cloud access revision');continue;}
     if(typeof value[key]!=='string'||!value[key].length||value[key].length>limits[key]||value[key].includes('\0'))throw Error('Invalid cloud field: '+key);
   }

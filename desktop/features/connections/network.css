@@ -45,6 +45,15 @@
 .cloud-overview .network-status-action {margin-inline-start:0}
 .cloud-result {margin:0;padding:0 16px 10px}
 .cloud-result.is-error {color:var(--error,#ae3027)}
+.cloud-profile-row .is-error {color:var(--error,#ae3027)}
+.cloud-profile-row .connection-title {overflow-wrap:anywhere}
+.cloud-empty {margin:0;padding:16px}
+#cloud-profile-settings {--dialog-width:560px}
+#cloud-profile-settings [data-cloud-profile-origin] {overflow-wrap:anywhere}
+#cloud-profile-settings .network-gear {display:grid;place-items:center;width:32px;height:32px;padding:0;border-color:transparent;background:transparent;color:var(--muted)}
+#cloud-profile-settings .network-gear:hover {color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}
+[data-cloud-profile-addresses] .address > div {min-width:0}
+[data-cloud-profile-addresses] .qr-body img {width:clamp(150px,32vh,240px)}
 .cloud-result:empty,.cloud-settings-dialog .hint:empty {display:none}
 .cloud-settings-dialog .section-head {margin-bottom:14px}
 .cloud-settings-dialog h2 {min-width:0;margin:0}
@@ -80,7 +89,6 @@
 .network-group {border:1px solid var(--line);border-radius:12px;background:var(--raised, #fff)}
 .network-row,.network-disclosure {display:grid;grid-template-columns:minmax(0,1fr) 38px;gap:8px}
 .network-row:has(> .network-gear) {grid-template-columns:minmax(0,1fr) 32px 38px}
-.network-row:has(> #lan) {grid-template-columns:minmax(0,1fr) 36px 38px}
 .network-group:not(#connections) > .network-row+.network-row {border-top:1px solid var(--line)}
 .network-row :is(label,h3,p) {margin:0}
 .network-row :is(label,h3),.network-advanced-content .network-disclosure {font-size:14px;font-weight:500;line-height:1.4}
@@ -92,7 +100,7 @@
 .network-address-line a {min-width:0;text-decoration:none}
 .network-address-line a:hover {text-decoration:underline}
 .network-address-actions {display:flex;gap:2px;flex:none}
-.network-address-actions .network-address-action,.network-page .network-gear,.network-picker-close {
+.network-address-actions .network-address-action,.network-section .network-gear,.network-picker-close {
   display:grid;place-items:center;width:32px;height:32px;padding:0;color:var(--muted);
   border-color:transparent;background:transparent;
 }
@@ -111,7 +119,7 @@
   border-bottom:1px solid var(--line);
 }
 
-.network-page :is(.network-address-action,.network-gear):hover,#port-trigger:hover,.tailscale-editor .setup-guide:hover {
+.network-page :is(.network-address-action,.network-gear):hover,.network-section .network-gear:hover,#port-trigger:hover,.tailscale-editor .setup-guide:hover {
   color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent);
 }
 .network-icon {display:block;flex:none;width:20px;height:20px;background:currentColor;mask:var(--network-icon) center / contain no-repeat}

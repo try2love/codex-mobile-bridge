@@ -291,12 +291,39 @@ class MacCloudCredentialsTests(unittest.TestCase):
         first_config, first_secret = first.config(), first.secret()
         key = (self.directory / '.credential-vault/key').read_bytes()
         self.account = str(uuid.uuid4())
-        self.login()
-        second = Controller(self.directory).secret()
+        second_status = self.login()
+        second = Controller(self.directory, second_status['profile_id']).secret()
         self.assertNotEqual(second['gateway_id'], first_secret['gateway_id'])
         self.assertEqual(Controller(self.directory).secret(first_config), first_secret)
+        self.assertEqual(Controller(self.directory, scope(self.origin, first_config['account_id'])).secret(), first_secret)
+        with self.assertRaisesRegex(CloudError, 'profile_required'):
+            Controller(self.directory).secret()
         self.assertEqual((self.directory / '.credential-vault/key').read_bytes(), key)
         self.backend_mock.assert_not_called()
+
+    def test_migrating_one_legacy_profile_keeps_a_second_profiles_local_credentials(self):
+        legacy_config, legacy_secret = self.legacy_login()
+        legacy_bytes = (self.directory / 'cloud-account.json').read_bytes()
+        legacy_id = scope(self.origin, legacy_config['account_id'])
+        self.account = str(uuid.uuid4())
+        second = self.login()
+        second_controller = Controller(self.directory, second['profile_id'])
+        second_secret = second_controller.secret()
+        key = (self.directory / '.credential-vault/key').read_bytes()
+        self.backend_mock.assert_not_called()
+        self.assertTrue(Desktop(self.directory).cloud({'action': 'status', 'profile_id': legacy_id})
+                        ['credentials_migration_required'])
+        with patch.object(cloud_account, 'new_key', side_effect=AssertionError('migration cannot replace keys')):
+            result = Desktop(self.directory).cloud({'action': 'migrate-credentials', 'profile_id': legacy_id})
+        self.assertFalse(result['credentials_migration_required'])
+        self.assertEqual(Controller(self.directory, legacy_id).secret(), legacy_secret)
+        self.assertEqual(second_controller.secret(), second_secret)
+        self.assertEqual((self.directory / '.credential-vault/key').read_bytes(), key)
+        self.assertEqual((self.directory / 'cloud-account.json').read_bytes(), legacy_bytes)
+        self.native.get_password.assert_called_once_with(
+            cloud_account.service(self.directory) + '.cloud.v1', legacy_id)
+        self.native.set_password.assert_not_called()
+        self.native.delete_password.assert_not_called()
 
     def update_payload(self, target_version, intent='switch-version'):
         target = self.directory / 'synthetic-application'
@@ -316,7 +343,9 @@ class MacCloudCredentialsTests(unittest.TestCase):
         metadata = {'cloud-bindings.json': {'synthetic-binding': {'gateway_id': config['gateway_id']}},
                     'cloud-access.json': {'synthetic-binding': {'allowed': True, 'revision': 7}},
                     'cloud-web-access.json': {'synthetic-scope': {'allowed': True, 'revision': 3}},
-                    'cloud-redemption.json': {'request_id': str(uuid.uuid4()), 'digest': 'synthetic-digest'}}
+                    'cloud-profiles/' + scope(config['origin'], config['account_id']) + '/cloud-redemption.json': {
+                        'scope': scope(config['origin'], config['account_id']),
+                        'request_id': str(uuid.uuid4()), 'digest': 'synthetic-digest'}}
         for name, value in metadata.items():
             write_json(self.directory / name, value)
         result = updater.backup_configuration(self.directory, self.update_payload('2.2.3-preview.6', 'update'))
@@ -331,7 +360,7 @@ class MacCloudCredentialsTests(unittest.TestCase):
             self.assertEqual(json.loads((restored / name).read_text()), value)
         manifest = json.loads((backup / 'backup.json').read_text())
         for name in ('.credential-vault/key', '.credential-vault/cloud.enc', 'cloud-vault.json',
-                     'cloud-account.json', *metadata):
+                     'cloud-profiles.json', *metadata):
             self.assertIn(name, manifest['files'])
             self.assertEqual((backup / name).stat().st_mode & 0o777, 0o600)
         self.backend_mock.assert_not_called()

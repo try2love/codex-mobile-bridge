@@ -26,7 +26,7 @@ function fixture(){
         if(!['input','img','br','hr','meta','link'].includes(tag))stack.push(node);
       }
     }
-    append(...nodes){for(const node of nodes){node.parentElement=this;this.childNodes.push(node);if(this.tagName==='SELECT'&&node.tagName==='OPTION'&&this.children.length===1)this.value=node.value;}}
+    append(...nodes){for(const node of nodes){if(node.parentElement)node.parentElement.childNodes=node.parentElement.childNodes.filter(child=>child!==node);node.parentElement=this;this.childNodes.push(node);if(this.tagName==='SELECT'&&node.tagName==='OPTION'&&this.children.length===1)this.value=node.value;}}
     prepend(node){node.parentElement=this;this.childNodes.unshift(node);}
     replaceChildren(...nodes){this._text='';this.childNodes=[];this.append(...nodes);}
     setAttribute(name,value){this.attributes[name]=String(value);if(name.startsWith('data-'))this.dataset[name.slice(5).replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase())]=String(value);if(['type','value','id'].includes(name))this[name]=String(value);if(['required','hidden','disabled'].includes(name))this[name]=true;}
@@ -80,7 +80,7 @@ function fixture(){
   for(const file of ['web/shared/i18n.js','desktop/features/connections/cloud.js'])vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
   const node=key=>document.querySelector('[data-cloud-'+key+']');
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  return {calls,responses,respond,node,context,flush,setRequest:fn=>request=fn,setStatus:value=>status=copy(value),update(value){status=copy(value);context.window.CloudPanel.update(copy(value));},language:value=>vm.runInContext('BridgeI18n.setLanguage('+JSON.stringify(value)+')',context),async action(name){await document.querySelector('[data-cloud-action="'+name+'"]').onclick();await flush();},async tick(ms){now+=ms;for(const timer of timers)await timer();await flush();},root:()=>document.querySelector('#cloud-account'),dialog:()=>document.querySelector('#cloud-login-dialog'),renewal:()=>document.querySelector('#cloud-renewal'),device:()=>document.querySelector('#cloud-device-settings'),openDevice(binding){document.querySelector('[data-cloud-device-settings="'+binding+'"]').onclick();},async login(){node('open-login').onclick();node('server').value='custom';node('origin').value=account.origin;node('login').value=account.login;node('password').value='synthetic-password';node('login-form').onsubmit({preventDefault(){},stopPropagation(){}});await flush();}};
+  return {calls,responses,respond,node,context,flush,setRequest:fn=>request=fn,setStatus:value=>status=copy(value),update(value,directory){status=copy(value);context.window.CloudPanel.update(copy(value),directory);},language:value=>vm.runInContext('BridgeI18n.setLanguage('+JSON.stringify(value)+')',context),async action(name){await document.querySelector('[data-cloud-action="'+name+'"]').onclick();await flush();},async tick(ms){now+=ms;for(const timer of timers)await timer();await flush();},root:()=>document.querySelector('#cloud-account'),dialog:()=>document.querySelector('#cloud-login-dialog'),renewal:()=>document.querySelector('#cloud-renewal'),device:()=>document.querySelector('#cloud-device-settings'),openDevice(binding){document.querySelector('[data-cloud-device-settings="'+binding+'"]').onclick();},async login(){node('open-login').onclick();node('server').value='custom';node('origin').value=account.origin;node('login').value=account.login;node('password').value='synthetic-password';node('login-form').onsubmit({preventDefault(){},stopPropagation(){}});await flush();}};
 }
 
 async function signedIn(ui,value=account){ui.update(value);await ui.flush();ui.calls.length=0;}
@@ -250,7 +250,8 @@ test('web address uses the selected server capability once per enabled account a
   assert.equal(ui.node('web-address').textContent,'https://web.example.test:9443');assert.equal(ui.node('web-address-panel').hidden,false);
   ui.node('code').value='KEEP-THIS-CODE';ui.language('en');ui.language('zh');ui.update(enabled);await ui.flush();
   assert.equal(ui.calls.length,1);assert.equal(ui.node('code').value,'KEEP-THIS-CODE');
-  ui.update(account);assert.equal(ui.node('web-address-panel').hidden,true);assert.equal(ui.node('web-address').textContent,'');
+  ui.update({...account,web_access:{allowed:false,revision:2,error:''}});
+  assert.equal(ui.node('web-address-panel').hidden,true);assert.equal(ui.node('web-address').textContent,'');
 });
 
 test('web address rejects invalid server origins and only retries after an explicit refresh',async()=>{
@@ -275,7 +276,7 @@ test('late web address reads cannot cross accounts or restore a disabled entry',
   pending[1]({web_client:{enabled:true,origin:'https://other-web.example.test'}});await ui.flush();
   pending[0]({web_client:{enabled:true,origin:'https://old-web.example.test'}});await ui.flush();
   assert.equal(ui.node('web-address').textContent,'https://other-web.example.test');
-  ui.update(enabled);ui.update(account);
+  ui.update(enabled);ui.update({...account,web_access:{allowed:false,revision:2,error:''}});
   pending[2]({web_client:{enabled:true,origin:'https://late-web.example.test'}});await ui.flush();
   assert.equal(ui.node('web-address').textContent,'');assert.equal(ui.node('web-address-panel').hidden,true);
 });
@@ -637,4 +638,270 @@ test('a replaced device row cannot change permission after switching cloud accou
   assert.notEqual(ui.node('allow'),old);ui.calls.length=0;
   old.checked=true;await old.onchange();
   assert.deepEqual(ui.calls,[]);
+});
+
+function multipleAccounts(){
+  const ui=fixture(),a={...copy(account),profile_id:'a'.repeat(64),connection_generation:1};
+  const b={...copy(a),profile_id:'b'.repeat(64),account_id:'second-account',login:'second-user'};
+  const c={...copy(a),profile_id:'c'.repeat(64),origin:'https://custom.example.test',login:'custom-user'};
+  let profiles=[a,b,c],generation=1;
+  const aggregate=()=>({configured:false,enabled:profiles.some(item=>item.enabled),runtime:{state:'stopped'},profiles_generation:generation,profiles:copy(profiles)});
+  const respond=payload=>{
+    const profile=profiles.find(item=>item.profile_id===payload.profile_id);
+    if(payload.action==='status')return payload.profile_id?copy({...profile,profiles_generation:generation}):aggregate();
+    if(payload.action==='set-enabled'){
+      profile.enabled=payload.enabled;profile.connection_generation++;profile.runtime={state:payload.enabled?'connecting':'disabled'};
+      generation++;return copy({...profile,profiles_generation:generation});
+    }
+    if(payload.action==='logout'){
+      profiles=profiles.filter(item=>item.profile_id!==payload.profile_id);
+      generation++;return {configured:false,profile_id:payload.profile_id,remote_logout_confirmed:true,profiles_generation:generation};
+    }
+    if(payload.action==='devices')return {devices:[{binding_id:'same-binding',device_name:profile.login,trusted:true,allowed:true,remote_status:'active',online:true,remote_revision:1}]};
+    if(payload.action==='web-access'){
+      profile.web_access={allowed:payload.allowed,revision:payload.expected_revision+1,error:''};return copy(profile);
+    }
+    return ui.respond(payload);
+  };
+  ui.setRequest(respond);ui.update(aggregate());ui.language('en');
+  const selector=(key,id)=>ui.context.document.querySelector('[data-cloud-'+key+'="'+id+'"]');
+  return {ui,a,b,c,aggregate,respond,selector,
+    async open(id){await selector('profile-settings',id).onclick();await ui.flush();},
+    async toggle(id,enabled){const node=selector('profile-enabled',id);node.checked=enabled;await node.onchange();await ui.flush();}
+  };
+}
+
+test('multiple saved accounts keep the add entry and toggle only the selected connection',async()=>{
+  const {ui,a,b,c,selector,toggle}=multipleAccounts();
+  assert.equal(ui.node('open-login').hidden,false);
+  assert.equal(ui.node('open-login').textContent,'Add cloud service');
+  assert.equal(ui.node('profiles').children.length,3);
+  ui.node('open-login').onclick();
+  assert.equal(ui.dialog().open,true);
+  assert.equal(ui.node('server').value,'official');
+  assert.equal(ui.node('login').value,'');
+  ui.node('close-login').onclick();
+  assert.deepEqual(ui.calls,[]);
+  await toggle(a.profile_id,false);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',c.profile_id).checked,true);
+  assert.deepEqual(ui.calls,[{action:'set-enabled',profile_id:a.profile_id,enabled:false}]);
+});
+
+test('account settings route web permission and logout by profile even when account IDs or origins match',async()=>{
+  const {ui,a,b,c,open,selector}=multipleAccounts();
+  await open(c.profile_id);
+  assert.equal(ui.node('profile-title').textContent,c.login);
+  assert.equal(ui.node('profile-origin').textContent,c.origin);
+  assert.equal(ui.node('devices').textContent.includes(c.login),true);
+  const toggle=ui.node('web-allow');toggle.checked=true;await toggle.onchange();
+  const writes=ui.calls.filter(item=>item.action==='web-access');
+  assert.equal(writes.length,1);assert.equal(writes[0].profile_id,c.profile_id);
+  assert.equal(writes[0].account_id,a.account_id);assert.equal(writes[0].origin,c.origin);
+  await ui.action('logout');
+  assert.equal(ui.node('profiles').children.length,2);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',c.profile_id),null);
+  assert.equal(ui.context.document.querySelector('#cloud-profile-settings').open,false);
+  assert.deepEqual(ui.calls.filter(item=>item.action==='logout'),[{action:'logout',profile_id:c.profile_id}]);
+});
+
+test('late device data cannot populate a different cloud account settings dialog',async()=>{
+  const {ui,a,b,open,respond}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='devices'&&payload.profile_id===a.profile_id?new Promise(resolve=>finish=resolve):respond(payload));
+  const pending=open(a.profile_id);await ui.flush();
+  ui.node('close-profile').onclick();await open(b.profile_id);
+  finish({devices:[{binding_id:'same-binding',device_name:'Old account phone',trusted:true,allowed:true,remote_status:'active'}]});
+  await pending;await ui.tick(2000);
+  assert.equal(ui.node('profile-title').textContent,b.login);
+  assert.equal(ui.node('devices').textContent.includes(b.login),true);
+  assert.equal(ui.node('devices').textContent.includes('Old account phone'),false);
+  assert.ok(ui.calls.some(item=>item.action==='devices'&&item.profile_id===b.profile_id));
+});
+
+test('a delayed disable receipt cannot overwrite a newer enabled connection generation',async()=>{
+  const {ui,a,b,c,aggregate,selector,toggle}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='set-enabled'?new Promise(resolve=>finish=resolve):{});
+  const pending=toggle(a.profile_id,false);await ui.flush();
+  const newer={...a,enabled:true,connection_generation:3,runtime:{state:'connected'}};
+  ui.update({...aggregate(),profiles:[newer,b,c]});
+  finish({...a,enabled:false,connection_generation:2});await pending;
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+});
+
+test('a failed cloud toggle restores the switch and leaves other account controls usable',async()=>{
+  const {ui,a,b,selector,toggle}=multipleAccounts();
+  ui.setRequest(()=>{throw Error('Cloud service: network_or_certificate_error');});
+  await toggle(a.profile_id,false);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',b.profile_id).disabled,false);
+  assert.match(selector('profile',a.profile_id).textContent,/network_or_certificate_error/);
+  assert.equal(ui.calls.length,1);
+});
+
+test('a stopped cloud account exposes settings without polling its devices',async()=>{
+  const {ui,a,toggle,open}=multipleAccounts();
+  await toggle(a.profile_id,false);ui.calls.length=0;await open(a.profile_id);await ui.tick(6000);
+  assert.equal(ui.node('web-allow').disabled,true);
+  assert.deepEqual(ui.calls,[]);
+  assert.equal(ui.node('logout').hidden,false);
+});
+
+test('an older desktop snapshot cannot restore a stopped or removed cloud profile',async()=>{
+  const {ui,a,b,aggregate,toggle,open,selector}=multipleAccounts();
+  const prior=aggregate();
+  await toggle(a.profile_id,false);
+  ui.update(prior);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
+  const beforeLogout=aggregate();
+  await open(a.profile_id);await ui.action('logout');
+  ui.update(beforeLogout);
+  assert.equal(selector('profile-enabled',a.profile_id),null);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+});
+
+test('a new login survives an older desktop snapshot that omitted it',async()=>{
+  const {ui,aggregate,respond,selector}=multipleAccounts(),prior=aggregate();
+  const added={...copy(account),profile_id:'d'.repeat(64),connection_generation:2,profiles_generation:2};
+  ui.setRequest(payload=>{
+    if(payload.action==='login'||payload.action==='status'&&payload.profile_id===added.profile_id)return copy(added);
+    return respond(payload);
+  });
+  await ui.login();
+  assert.equal(ui.dialog().open,false);
+  assert.ok(selector('profile-enabled',added.profile_id));
+  ui.update(prior);
+  assert.ok(selector('profile-enabled',added.profile_id));
+  assert.equal(ui.node('profiles').children.length,4);
+});
+
+test('changing gateway directories resets snapshot generations and ignores the old toggle receipt',async()=>{
+  const {ui,a,b,aggregate,respond,selector,toggle}=multipleAccounts();
+  ui.update({...aggregate(),profiles_generation:9},'first-gateway');
+  let finish;
+  ui.setRequest(payload=>payload.action==='set-enabled'?new Promise(resolve=>finish=resolve):respond(payload));
+  const pending=toggle(a.profile_id,false);await ui.flush();
+  ui.update({...aggregate(),profiles_generation:1,profiles:[a,b]},'second-gateway');
+  finish({...a,enabled:false,connection_generation:10,profiles_generation:10});await pending;
+  assert.equal(ui.node('profiles').children.length,2);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+  ui.update({...aggregate(),profiles_generation:2,profiles:[b]},'second-gateway');
+  assert.equal(ui.node('profiles').children.length,1);
+});
+
+test('late logout completion cannot remove the same profile after it signs in again',async()=>{
+  const {ui,a,b,c,aggregate,respond,open,selector}=multipleAccounts();
+  await open(a.profile_id);
+  let finish;
+  ui.setRequest(payload=>payload.action==='logout'?new Promise(resolve=>finish=resolve):respond(payload));
+  const pending=ui.action('logout'),removed=respond({action:'logout',profile_id:a.profile_id});
+  ui.update(aggregate());
+  const renewed={...a,connection_generation:4};
+  ui.update({...aggregate(),profiles_generation:4,profiles:[renewed,b,c]});
+  finish(removed);await pending;
+  assert.ok(selector('profile-enabled',a.profile_id));
+  assert.equal(ui.node('profiles').children.length,3);
+  assert.doesNotMatch(ui.node('result').textContent,/Signed out/);
+  assert.equal(ui.calls.filter(item=>item.action==='logout').length,1);
+});
+
+test('late logout reconciliation cannot clear or report an error on a new connection',async()=>{
+  for(const statusFails of [false,true]){
+    const {ui,a,b,c,aggregate,respond,open,selector}=multipleAccounts();
+    await open(a.profile_id);
+    let finish;
+    ui.setRequest(payload=>{
+      if(payload.action==='logout')throw Error('Cloud service: login_required');
+      if(payload.action==='status')return new Promise((resolve,reject)=>finish=()=>statusFails?reject(Error('Old status failed')):resolve({configured:false,profile_id:a.profile_id}));
+      return respond(payload);
+    });
+    const pending=ui.action('logout');await ui.flush();
+    assert.equal(typeof finish,'function');
+    respond({action:'logout',profile_id:a.profile_id});ui.update(aggregate());
+    ui.update({...aggregate(),profiles_generation:4,profiles:[{...a,connection_generation:4},b,c]});
+    finish();await pending;
+    assert.ok(selector('profile-enabled',a.profile_id));
+    assert.equal(ui.node('profiles').children.length,3);
+    assert.equal(ui.node('result').textContent,'');
+  }
+});
+
+test('logout recovery stops when the displayed gateway directory changes',async()=>{
+  const {ui,a,b,aggregate,respond,open,selector}=multipleAccounts();
+  ui.update(aggregate(),'/synthetic/first-gateway');await open(a.profile_id);
+  let fail;
+  ui.setRequest(payload=>payload.action==='logout'?new Promise((resolve,reject)=>fail=reject):respond(payload));
+  const pending=ui.action('logout');await ui.flush();
+  ui.update({...aggregate(),profiles:[a,b]},'/synthetic/second-gateway');
+  fail(Error('Old gateway reply failed'));await pending;
+  assert.equal(ui.calls.some(item=>item.action==='status'),false);
+  assert.ok(selector('profile-enabled',a.profile_id));
+  assert.equal(ui.node('result').textContent,'');
+});
+
+test('cloud controls send the gateway directory represented by their displayed state',async()=>{
+  const {ui,a,b,aggregate,toggle,open}=multipleAccounts();
+  ui.update(aggregate(),'/synthetic/first-gateway');
+  await toggle(a.profile_id,false);await open(b.profile_id);
+  const web=ui.node('web-allow');web.checked=true;await web.onchange();await ui.action('logout');
+  assert.ok(ui.calls.some(item=>item.action==='set-enabled'));
+  assert.ok(ui.calls.some(item=>item.action==='devices'));
+  assert.ok(ui.calls.some(item=>item.action==='capabilities'));
+  assert.ok(ui.calls.some(item=>item.action==='web-access'));
+  assert.ok(ui.calls.some(item=>item.action==='logout'));
+  assert.ok(ui.calls.every(item=>item.dataDir==='/synthetic/first-gateway'));
+  ui.update(aggregate(),'/synthetic/second-gateway');ui.calls.length=0;
+  await toggle(a.profile_id,true);
+  assert.equal(ui.calls[0].dataDir,'/synthetic/second-gateway');
+});
+
+test('a profile receipt remains valid after a different account advances the registry generation',async()=>{
+  const {ui,a,b,c,aggregate,selector,toggle}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='set-enabled'?new Promise(resolve=>finish=resolve):{});
+  const pending=toggle(a.profile_id,false);await ui.flush();
+  ui.update({...aggregate(),profiles_generation:7,profiles:[a,{...b,connection_generation:7},c]});
+  finish({...a,enabled:false,connection_generation:2,profiles_generation:2});await pending;
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+});
+
+test('equal-generation snapshots cannot roll back a newer confirmed web permission revision',async()=>{
+  const {ui,a,aggregate,open}=multipleAccounts();
+  a.web_access={allowed:true,revision:1,error:''};
+  ui.update(aggregate());const previous=aggregate();await open(a.profile_id);
+  const web=ui.node('web-allow');web.checked=false;await web.onchange();
+  assert.equal(web.checked,false);assert.equal(a.web_access.revision,2);
+  ui.update(previous);
+  assert.equal(web.checked,false);assert.equal(ui.node('web-address-panel').hidden,true);
+  ui.update(previous.profiles[0]);
+  assert.equal(web.checked,false);
+});
+
+test('unavailable incoming web permission remains closed despite a newer saved allowance',async()=>{
+  for(const web_access of [undefined,{allowed:false,revision:0,error:'web_access_unavailable'},{allowed:false,revision:1,error:'web_access_storage_error'}]){
+    const {ui,a,b,c,aggregate,open}=multipleAccounts();
+    a.web_access={allowed:true,revision:5,error:''};ui.update(aggregate());await open(a.profile_id);
+    const incoming={...a,web_access};
+    ui.update({...aggregate(),profiles:[incoming,b,c]});
+    assert.equal(ui.node('web-allow').checked,false);
+    assert.equal(ui.node('web-allow').disabled,true);
+    assert.equal(ui.node('web-address-panel').hidden,true);
+  }
+});
+
+test('web revision history resets for a new connection or gateway directory',async()=>{
+  for(const change of ['connection','directory']){
+    const {ui,a,b,c,aggregate,open}=multipleAccounts();
+    a.web_access={allowed:true,revision:5,error:''};ui.update(aggregate(),'/synthetic/first-gateway');await open(a.profile_id);
+    const incoming={...a,connection_generation:change==='connection'?2:1,web_access:{allowed:false,revision:0,error:''}};
+    ui.update({...aggregate(),profiles_generation:2,profiles:[incoming,b,c]},change==='directory'?'/synthetic/second-gateway':'/synthetic/first-gateway');
+    if(change==='directory')await open(a.profile_id);
+    assert.equal(ui.node('web-allow').checked,false);
+    assert.equal(ui.node('web-address-panel').hidden,true);
+  }
 });

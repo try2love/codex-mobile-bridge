@@ -77,6 +77,18 @@ def scope(origin, account_id):
     return hashlib.sha256((origin + "\0" + account_id).encode("ascii")).hexdigest()
 
 
+def account_config(value):
+    if value:
+        if (not isinstance(value, dict)
+                or set(value) != {'origin', 'account_id', 'gateway_id', 'login', 'enabled'}
+                or not isinstance(value['login'], str) or len(value['login']) > 320
+                or type(value['enabled']) is not bool):
+            raise CloudError('invalid_local_configuration')
+        scope(value['origin'], value['account_id'])
+        uuid.UUID(value['gateway_id'])
+    return value
+
+
 def gateway_name(gateway_id):
     try:
         name = socket.gethostname().strip()
@@ -124,12 +136,34 @@ def verified_entitlement(value):
 
 
 class Controller:
-    def __init__(self, directory):
+    def __init__(self, directory, profile_id=None, *, profiles=False):
         self.directory = Path(directory)
         self.path = self.directory / 'cloud-account.json'
         self.lock_path = self.directory / 'cloud-account.lock'
+        self.profile_id = profile_id
+        self.profiles = profiles
         self.access = BindingAccess(directory)
         self.web_access = WebAccess(directory)
+
+    def profile_store(self):
+        from bridge.features.network.cloud_profiles import ProfileStore
+        return ProfileStore(self.directory)
+
+    def profile_mode(self):
+        path = self.directory / 'cloud-profiles.json'
+        return self.profiles or self.profile_id is not None or path.exists() or path.is_symlink()
+
+    def metadata_path(self, name, config=None, *, read=False):
+        if not self.profile_mode():
+            return self.directory / name
+        config = self.config() if config is None else config
+        return self.profile_store().metadata_path(config, name, read=read)
+
+    def _write_config(self, config):
+        if self.profile_mode():
+            self.profile_id = self.profile_store().save_config(config, self.profile_id)
+        else:
+            write_json(self.path, config)
 
     def web_access_state(self, config=None):
         config = self.config() if config is None else config
@@ -161,16 +195,9 @@ class Controller:
             return self.status()
 
     def config(self):
-        value = read_json(self.path, {})
-        if value:
-            if (not isinstance(value, dict)
-                    or set(value) != {'origin', 'account_id', 'gateway_id', 'login', 'enabled'}
-                    or not isinstance(value['login'], str) or len(value['login']) > 320
-                    or type(value['enabled']) is not bool):
-                raise CloudError('invalid_local_configuration')
-            scope(value['origin'], value['account_id'])
-            uuid.UUID(value['gateway_id'])
-        return value
+        if self.profile_mode():
+            return self.profile_store().config(self.profile_id)
+        return account_config(read_json(self.path, {}))
 
     def _vault(self):
         vault = ProfileCloudVault(self.directory) if sys.platform == 'darwin' else backend()
@@ -316,11 +343,13 @@ class Controller:
 
     def device_request(self, path, method='GET', value=None):
         config = self.config()
+        if 'connection_generation' in config and not config['enabled']:
+            raise CloudError('connection_disabled')
         return self.request(config['origin'], path, method, value, self.secret(config)['device_token'])
 
     def _save_entitlement_locked(self, config, value, code=''):
         # This file is display metadata, not an offline authorization or credential.
-        write_json(self.directory / 'cloud-entitlement.json', {
+        write_json(self.metadata_path('cloud-entitlement.json', config), {
             'scope': scope(config['origin'], config['account_id']), 'gateway_id': config['gateway_id'],
             'entitlement': value, 'code': code, 'checked_at': time.time()})
 
@@ -346,7 +375,7 @@ class Controller:
     def _cached_entitlement(self, config):
         if not config:
             return None, ''
-        cached = read_json(self.directory / 'cloud-entitlement.json', {})
+        cached = read_json(self.metadata_path('cloud-entitlement.json', config, read=True), {})
         if (not isinstance(cached, dict) or cached.get('scope') != scope(config['origin'], config['account_id'])
                 or cached.get('gateway_id') != config['gateway_id']):
             return None, ''
@@ -378,6 +407,8 @@ class Controller:
         capabilities = self.request(origin, '/v1/capabilities')
         result = self.request(origin, '/v1/auth/login', 'POST', {'login': login, 'password': password})
         account = result['account']
+        if self.profile_mode():
+            self.profile_id = scope(origin, account['id'])
         config = {'origin': origin, 'account_id': account['id'], 'login': account['login'], 'enabled': True}
         try:
             old = self.secret(config)
@@ -401,7 +432,7 @@ class Controller:
                    access_deadline=time.time() + result['expires_in'], device_token=device['device_token'])
         old.pop('refresh_request_id', None)
         self.save_secret(config, old)
-        write_json(self.path, config)
+        self._write_config(config)
         web = capabilities.get('web_client') if isinstance(capabilities, dict) else None
         if isinstance(web, dict) and web.get('enabled') is True:
             try:
@@ -420,7 +451,7 @@ class Controller:
             config = self.config()
             if config:
                 # Fence local relay authority before any vault or network operation.
-                write_json(self.path, {})
+                self._write_config({})
                 try:
                     secret = self.secret(config)
                 except (CloudError, OSError, ValueError) as exc:
@@ -452,19 +483,33 @@ class Controller:
         return {**self.status(), 'logged_out': True, 'remote_logout_confirmed': confirmed,
                 'logout_error': error, 'credential_clear_error': clear_error}
 
-    def status(self):
-        config = self.config()
+    def status(self, config=None, *, profiles_generation=None):
+        config = self.config() if config is None else config
         pins = read_json(self.directory / 'cloud-bindings.json', {})
         bindings = pins.get(scope(config['origin'], config['account_id']), {}) if config and isinstance(pins, dict) else {}
         if not isinstance(bindings, dict):
             bindings = {}
-        runtime = read_json(self.directory / 'cloud-status.json', {})
+        runtime = read_json(self.metadata_path('cloud-status.json', config, read=True), {})
         entitlement, error = self._cached_entitlement(config)
         current_scope = scope(config['origin'], config['account_id']) if config else ''
         if not isinstance(runtime, dict) or runtime.get('scope') != current_scope or runtime.get('gateway_id') != config.get('gateway_id'):
             runtime = {'state': 'stopped'}
+        if (config.get('connection_generation') is not None
+                and runtime.get('connection_generation', 1) != config['connection_generation']):
+            runtime = {'state': 'stopped'}
+        enabled = bool(config)
+        if self.profile_mode() and config.get('enabled') is False:
+            enabled = False
+        if self.profile_mode() and profiles_generation is None:
+            profiles_generation = self.profile_store().load()['generation']
+        if config and not enabled:
+            runtime = {'state': 'disabled'}
         return {'configured': bool(config), **config,
-                'enabled': bool(config),
+                'enabled': enabled,
+                **({'profile_id': self.profile_id or current_scope,
+                    'connection_generation': config.get('connection_generation', 0),
+                    'profiles_generation': profiles_generation}
+                   if self.profile_mode() else {}),
                 'credentials_migration_required': self.credentials_migration_required(config),
                 'web_access': self.web_access_state(config),
                 'entitlement': entitlement, 'entitlement_error': error,
@@ -530,6 +575,8 @@ class Controller:
 
     def device_directory(self):
         config = self.config()
+        if 'connection_generation' in config and not config['enabled']:
+            raise CloudError('connection_disabled')
         secret = self.secret(config)
         caps = self.request(config['origin'], '/v1/capabilities')
         if caps.get('device_discovery') != 'account_directory_v2' or caps.get('pairing_method') != 'desktop_qr_v1':
@@ -747,8 +794,8 @@ class Controller:
                 config = self.config()
                 self.secret(config)
                 digest = hashlib.sha256(code.encode('utf-8')).hexdigest()
-                path = self.directory / 'cloud-redemption.json'
-                prior = read_json(path, {})
+                path = self.metadata_path('cloud-redemption.json', config)
+                prior = read_json(self.metadata_path('cloud-redemption.json', config, read=True), {})
                 if prior.get('scope') != scope(config['origin'], config['account_id']) or prior.get('digest') != digest:
                     prior = {'scope': scope(config['origin'], config['account_id']), 'digest': digest,
                              'request_id': str(uuid.uuid4())}
