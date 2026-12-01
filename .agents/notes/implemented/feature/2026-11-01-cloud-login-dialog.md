@@ -10,6 +10,8 @@ Status: implemented
 
 面板通过 `Sign In to Cloud` 打开原生 modal。官方服务为首项，新配置默认选择 `https://bridge.apijr.xyz`，已有自建 origin 优先；选择自建才显示可编辑 HTTPS 地址。官方 hostname 只在内部使用，界面显示名称。
 
+自建地址下方显示服务端 GitHub 源码入口，复用主进程固定链接的打开动作。打开外部浏览器不提交登录表单、不修改自建地址，也不把任何草稿传给外部浏览器。
+
 打开、换服或换语言不调用云 API。有效 origin 改变时清除未发密码，保留其他草稿、已保存作用域、公钥和授权。独立 form 使 Enter 只提交一次登录；按钮、Escape、背景关闭都会清密码，等待操作禁止换服和关闭，未知响应不重试。登录回执与当前账号一致才关闭对话框，业务授权与服务资格仍分别判断。静态和动态文案使用共享词典，TLS、精确 origin 和 IPC 白名单不改变。
 
 [标准登录流程](../simplification/2026-11-25-desktop-cloud-standard-signin.md)在已登录时隐藏本表单入口，不为旧官方地址增加专用入口。
@@ -31,3 +33,5 @@ Status: implemented
 ## Testing
 
 2026-11-01 的 1,322 项 Node、26 项 Edge 宽窄合成回归通过，覆盖选项顺序、密码/服务器隔离、提交、焦点、背景/Escape、未知写入和回执一致性，并检查宽窄截图。当时刷新 Windows 面板验证中文入口，原网关继续运行；未验证 WebKit、真实账号、配对或推送。独立缺依赖问题后来由[运行依赖修复](../bug-fix/2026-11-01-cloud-runtime-dependencies.md)处理。
+
+`dev/cloud-service` 的 Chromium/WebKit 合成夹具在 1280 和 390 像素宽度下切换明暗主题。弹窗背景随主题切换，标题、帮助文案与 GitHub 链接对比度均至少为 4.5:1。自建模式发出一次固定浏览器打开指令，地址与账号草稿保留，云调用与设置提交均为零。

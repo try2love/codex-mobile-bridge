@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {validateCloud}=require('../desktop/features/connections/cloud.cjs');
+const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=require('../desktop/features/connections/cloud.cjs');
 const {pairingImage}=require('../desktop/features/connections/qr.cjs');
 
 test('desktop entry loads the cloud panel before rendering and exposes scoped cloud IPC',()=>{
@@ -116,9 +116,39 @@ test('web permission requires the exact account, gateway and explicit versioned 
   for(const change of [{allowed:'false'},{allowed:undefined},{expected_revision:undefined},{expected_revision:Number.MAX_SAFE_INTEGER},{account_id:'unknown'},{gateway_id:undefined},{origin:value.origin+'/'},{token:'secret'}])assert.throws(()=>validateCloud({...value,...change}));
 });
 
+test('opening a cloud webpage requires the advertised origin and current account permission',()=>{
+  const request={action:'open-web',origin:'https://relay.example.test',web_origin:'https://web.example.test:9443',
+    account_id:'11111111-1111-4111-8111-111111111111',gateway_id:'22222222-2222-4222-8222-222222222222',expected_revision:1};
+  const current={...request,configured:true,web_access:{allowed:true,revision:1,error:''}};
+  const entry={origin:request.origin,webOrigin:advertisedWebOrigin({web_client:{enabled:true,origin:request.web_origin}})};
+  assert.deepEqual(validateCloud(request),request);
+  assert.equal(webOpenAllowed(request,current,entry),true);
+  for(const web_origin of ['javascript:alert(1)',request.web_origin+'/path',request.web_origin+'?token=test',request.web_origin+':443']){
+    assert.throws(()=>validateCloud({...request,web_origin}));
+  }
+  assert.equal(webOpenAllowed({...request,web_origin:'https://other.example.test'},current,entry),false);
+  assert.equal(webOpenAllowed(request,current,undefined),false);
+  for(const change of [{configured:false},{origin:'https://other.example.test'},{account_id:'other'},{gateway_id:'other'},
+    {web_access:{allowed:false,revision:1}},{web_access:{allowed:true,revision:2}},{web_access:{allowed:true,revision:1,error:'unavailable'}}]){
+    assert.equal(webOpenAllowed(request,{...current,...change},entry),false);
+  }
+});
+
 test('direct pairing still returns a local image, never the one-time secret URL',async()=>{
   const result=await pairingImage({url:'https://direct.example.test/#pair=test-only',expires_at:'2026-10-30T00:05:00Z'});
   assert.match(result.image,/^data:image\/png;base64,/);
   assert.equal(result.url,undefined);
   assert.equal(result.expires_at,'2026-10-30T00:05:00Z');
+});
+
+test('web QR encodes only the advertised HTTPS origin and ignores an image from the server',async()=>{
+  const origin='https://web.example.test:9443';
+  const response={mode:'selfhost',web_client:{enabled:true,origin},web_address_qr_image:'https://unexpected.example.test/image'};
+  const result=await withWebAddressQR(response);
+  assert.equal(result.web_address_qr_image,(await pairingImage({url:origin})).image);
+  assert.equal(result.web_client.origin,origin);
+  assert.equal(result.mode,'selfhost');
+  for(const entry of [null,{enabled:false,origin},...['http://web.example.test',origin+'/app',origin+'?token=test',origin+'#pair=test','https://user@web.example.test'].map(origin=>({enabled:true,origin}))]){
+    assert.equal((await withWebAddressQR({...response,web_client:entry})).web_address_qr_image,'');
+  }
 });

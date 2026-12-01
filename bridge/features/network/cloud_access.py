@@ -5,7 +5,7 @@ from bridge.features.notifications.channels import read_json, write_json
 
 
 class WebAccess:
-    """A desktop-local grant; never inferred from cloud login or phone trust."""
+    """A desktop-local grant scoped to an exact cloud account and gateway."""
     def __init__(self, directory):
         self.path = Path(directory) / 'cloud-web-access.json'
 
@@ -23,11 +23,14 @@ class WebAccess:
         except (OSError, ValueError):
             return {'allowed': False, 'revision': 0, 'error': 'web_access_storage_error'}
 
-    def save(self, key, gateway, allowed, revision):
+    def save(self, key, gateway, allowed, revision, *, if_missing=False):
         values = read_json(self.path, {})
         if not isinstance(values, dict):
             raise ValueError('invalid Web access state')
-        values[key + ':' + gateway] = {'allowed': allowed, 'revision': revision}
+        identity = key + ':' + gateway
+        if if_missing and identity in values:
+            return
+        values[identity] = {'allowed': allowed, 'revision': revision}
         write_json(self.path, values)
 
 

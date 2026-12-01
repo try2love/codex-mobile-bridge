@@ -3,48 +3,58 @@
 (() => {
   const officialOrigin='https://bridge.apijr.xyz';
   const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('section'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
+  const renewalDialog=document.createElement('dialog'),deviceDialog=document.createElement('dialog'),webQRDialog=document.createElement('dialog');
+  const addresses=document.querySelector('#addresses'),overview=addresses&&document.createElement('div');
+  if(overview){
+    overview.className='address';overview.setAttribute('data-cloud-overview','');overview.hidden=true;
+    overview.innerHTML=`<div><small data-i18n="Web cloud address">Web cloud address</small><strong data-cloud-overview-origin></strong></div>
+    <button type="button" data-cloud-overview-copy data-i18n="Copy">Copy</button>
+    <button type="button" data-cloud-overview-open data-i18n="Open">Open</button>
+    <details class="qr-entry" data-cloud-overview-scan><summary data-i18n="Scan to sign in">Scan to sign in</summary>
+    <div class="qr-body"><img data-cloud-overview-qr width="320" height="320" alt="" hidden>
+    <p class="hint qr-status" data-cloud-overview-qr-error data-i18n="Could not generate the QR code." hidden>Could not generate the QR code.</p></div></details>`;
+    addresses.before(overview);
+  }
   root.id='cloud-account';root.className='network-section';root.setAttribute('aria-labelledby','cloud-connections-title');
-  root.innerHTML=`<div class="section-head"><div class="cloud-heading"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><div class="cloud-heading-copy"><h2 id="cloud-connections-title"><span data-i18n="Cloud Relay">Cloud Relay</span></h2><span class="cloud-region-note" data-i18n="Best for direct access in China">Best for direct access in China</span></div></div><button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button></div>
-    <div class="network-group cloud-connection-body">
-    <p class="hint cloud-signin-hint" data-cloud-signin-hint data-i18n="Sign in to use the cloud relay. Your direct connections are unchanged.">Sign in to use the cloud relay. Your direct connections are unchanged.</p>
-    <p class="hint cloud-signin-hint" data-cloud-signed-out-state role="status" hidden></p>
-    <div data-cloud-account hidden>
-      <details class="cloud-connection-group" data-cloud-group="account">
-        <summary class="gateway-setting-row network-row network-disclosure cloud-account-summary"><span class="connection-title"><strong data-cloud-account-label></strong><span class="connection-summary" data-cloud-account-summary></span><span class="connection-summary" data-cloud-entitlement></span></span><span class="cloud-row-status" data-cloud-state role="status"></span></summary>
-        <div class="cloud-connection-details">
-          <p class="connection-summary" data-cloud-identity></p>
-          <div class="cloud-credential-migration" data-cloud-credential-migration hidden><p class="hint" data-i18n="Keep your cloud account and paired phones. macOS may ask for Keychain access once during migration; later app updates will use the saved login without asking again.">Keep your cloud account and paired phones. macOS may ask for Keychain access once during migration; later app updates will use the saved login without asking again.</p><button type="button" class="gateway-button" data-cloud-action="migrate-credentials" data-i18n="Migrate cloud sign-in">Migrate cloud sign-in</button></div>
-          <div class="actions"><button type="button" class="gateway-button" data-cloud-action="entitlement" data-i18n="Refresh Entitlement">Refresh Entitlement</button><button type="button" class="gateway-button" data-cloud-action="logout" data-i18n="Log Out">Log Out</button></div>
-          <div data-cloud-redeem hidden><label for="cloud-redemption-code" data-i18n="Service-days redemption code">Service-days redemption code</label><div class="cloud-redeem-row"><input id="cloud-redemption-code" data-cloud-code autocomplete="off" maxlength="128"><button type="button" class="gateway-button" data-cloud-action="redeem" data-i18n="Redeem">Redeem</button></div></div>
-          <section class="cloud-sponsor" data-cloud-sponsor hidden aria-labelledby="cloud-sponsor-title"><h3 id="cloud-sponsor-title" data-i18n="Sponsor support">Sponsor support</h3>
-          <p class="hint" id="cloud-sponsor-help" data-i18n="After purchasing, sign in to your Official Cloud account and redeem the code on this page.">After purchasing, sign in to your Official Cloud account and redeem the code on this page.</p>
-          <button type="button" class="gateway-button" data-cloud-open-sponsor aria-haspopup="dialog" aria-controls="cloud-sponsor-dialog" aria-describedby="cloud-sponsor-help" data-i18n="Buy a 30-day Official Cloud activation code (Xianyu)">Buy a 30-day Official Cloud activation code (Xianyu)</button></section>
-        </div>
-      </details>
-      <details class="cloud-connection-group" data-cloud-group="web">
-        <summary class="gateway-setting-row network-row network-disclosure"><span class="connection-title"><strong data-i18n="Web Cloud Access">Web Cloud Access</strong><span class="connection-summary" data-cloud-web-summary></span></span></summary>
-        <div class="cloud-connection-details cloud-web-access">
-          <div class="gateway-setting-row network-row cloud-web-setting"><div class="connection-title"><label for="cloud-web-allow" data-i18n="Allow web access to this computer">Allow web access to this computer</label></div><input id="cloud-web-allow" type="checkbox" role="switch" class="gateway-switch network-toggle" data-cloud-web-allow aria-describedby="cloud-web-help"></div>
-          <p class="hint" id="cloud-web-help" data-i18n="Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.">Allow this cloud account to access this computer from a browser. Turning this off disconnects open web sessions; phone permissions are separate.</p>
-          <p data-cloud-web-state class="hint" role="status"></p>
-          <div class="cloud-web-address" data-cloud-web-address-panel hidden><label data-cloud-web-address-field hidden><span data-i18n="Web cloud address">Web cloud address</span><input data-cloud-web-address type="url" readonly spellcheck="false"></label>
-          <p class="hint" data-cloud-web-address-status role="status"></p><button type="button" class="gateway-button" data-cloud-web-address-refresh hidden data-i18n="Refresh address">Refresh address</button></div>
-          <button type="button" class="gateway-button" data-cloud-web-disable hidden data-i18n="Retry saving web access as disabled">Retry saving web access as disabled</button>
-        </div>
-      </details>
-      <details class="cloud-connection-group" data-cloud-group="devices">
-        <summary class="gateway-setting-row network-row network-disclosure"><span class="connection-title"><strong data-i18n="Cloud Devices">Cloud Devices</strong><span class="connection-summary" data-cloud-device-summary role="status"></span></span></summary>
-        <div class="cloud-connection-details"><p data-cloud-directory-error class="hint" role="status"></p><div data-cloud-devices></div></div>
-      </details>
-    </div>
-    <p class="cloud-connection-result" data-cloud-result role="status"></p></div>`;
+  root.innerHTML=`<div class="section-head"><div class="cloud-heading"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><div class="cloud-heading-copy"><h2 id="cloud-connections-title"><span data-i18n="Cloud Relay">Cloud Relay</span></h2><span class="cloud-region-note" data-i18n="Best for direct access in China">Best for direct access in China</span></div></div>
+    <button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button><button type="button" class="gateway-button compact" data-cloud-action="logout" data-i18n="Log Out" hidden>Log Out</button></div>
+    <div class="network-group">
+    <div class="gateway-setting-row network-row cloud-overview"><div class="connection-title">
+    <h3 data-cloud-entitlement role="status" hidden></h3><p class="connection-summary" data-cloud-state role="status"></p>
+    <div data-cloud-web-address-panel hidden><div class="network-address-line" data-cloud-web-address-field hidden>
+    <button type="button" class="connection-address cloud-address-link" data-cloud-web-address></button><span class="network-address-actions">
+    <button type="button" class="network-address-action" data-cloud-copy-web aria-label="Copy address" data-i18n-title="Copy address" data-i18n-aria-label="Copy address"><span class="network-icon network-copy-icon" aria-hidden="true"></span></button>
+    <button type="button" class="network-address-action" data-cloud-open-web-qr aria-haspopup="dialog" aria-controls="cloud-web-qr-dialog" data-i18n-title="Web cloud QR code" data-i18n-aria-label="Web cloud QR code"><span class="network-icon network-qr-icon" aria-hidden="true"></span></button></span></div>
+    <p class="connection-summary" data-cloud-web-address-status role="status" hidden></p><button type="button" class="network-status-action" data-cloud-web-address-refresh hidden data-i18n="Refresh address">Refresh address</button></div>
+    <p class="connection-summary" id="cloud-web-state" data-cloud-web-state role="status" hidden></p>
+    <button type="button" class="network-status-action" data-cloud-web-disable hidden data-i18n="Retry saving web access as disabled">Retry saving web access as disabled</button></div>
+    <button type="button" class="gateway-button compact" data-cloud-open-renewal aria-controls="cloud-renewal" aria-haspopup="dialog" data-i18n="Renew" hidden>Renew</button>
+    <input class="gateway-switch network-toggle" type="checkbox" role="switch" data-cloud-web-allow aria-describedby="cloud-web-state" data-i18n-title="Allow web access to this computer" data-i18n-aria-label="Allow web access to this computer" hidden></div>
+    <div class="cloud-credential-migration" data-cloud-credential-migration hidden><p class="hint" data-i18n="Keep your cloud account and paired phones. macOS may ask for Keychain access once during migration; later app updates will use the saved login without asking again.">Keep your cloud account and paired phones. macOS may ask for Keychain access once during migration; later app updates will use the saved login without asking again.</p><button type="button" class="gateway-button" data-cloud-action="migrate-credentials" data-i18n="Migrate cloud sign-in">Migrate cloud sign-in</button></div>
+    <div data-cloud-devices></div><p data-cloud-directory-error class="hint cloud-result" role="status"></p>
+    <p class="hint cloud-result" data-cloud-result role="status"></p></div>`;
+  renewalDialog.id='cloud-renewal';renewalDialog.className='network-dialog cloud-settings-dialog';
+  renewalDialog.setAttribute('aria-labelledby','cloud-renewal-title');
+  renewalDialog.innerHTML=`<div class="section-head"><h2 id="cloud-renewal-title" data-i18n="Renew cloud service">Renew cloud service</h2><button type="button" data-cloud-close-renewal data-close="cloud-renewal" data-i18n="Close">Close</button></div>
+    <div data-cloud-redeem hidden><label><span data-i18n="Service-days redemption code">Service-days redemption code</span><input data-cloud-code autocomplete="off" maxlength="128"></label><button type="button" data-cloud-action="redeem" data-i18n="Redeem">Redeem</button></div>
+    <div data-cloud-sponsor hidden><button type="button" class="gateway-button compact" data-cloud-open-sponsor aria-haspopup="dialog" aria-controls="cloud-sponsor-dialog" data-i18n="Buy a 30-day Official Cloud activation code (Xianyu)">Buy a 30-day Official Cloud activation code (Xianyu)</button></div>
+    <p class="hint cloud-result" data-cloud-renewal-result role="status"></p>`;
+  deviceDialog.id='cloud-device-settings';deviceDialog.className='network-dialog cloud-settings-dialog';
+  deviceDialog.setAttribute('aria-labelledby','cloud-device-title');
+  deviceDialog.innerHTML=`<div class="section-head"><h2 id="cloud-device-title" data-cloud-device-title></h2><button type="button" data-cloud-close-device data-close="cloud-device-settings" data-i18n="Close">Close</button></div>
+    <p class="hint" data-cloud-device-state role="status"></p>
+    <div class="cloud-device-pairing" data-cloud-device-pairing hidden><p class="hint" data-cloud-device-replaces hidden></p><div class="qr-body"><img data-cloud-pairing-image width="176" height="176" hidden></div>
+    <button type="button" data-cloud-copy-pairing data-i18n="Copy pairing code" hidden>Copy pairing code</button></div>
+    <div class="actions" data-cloud-device-controls hidden><button type="button" data-cloud-delete data-i18n="Delete">Delete</button></div>
+    <p class="hint cloud-result" data-cloud-device-result role="status"></p>`;
   dialog.id='cloud-login-dialog';dialog.className='cloud-login-dialog';
   dialog.setAttribute('aria-labelledby','cloud-login-title');dialog.setAttribute('aria-describedby','cloud-login-help');
   dialog.innerHTML=`<div class="cloud-login-head"><h2 id="cloud-login-title">Sign In to Cloud</h2><button type="button" data-cloud-close-login data-close="cloud-login-dialog" data-i18n="Close">Close</button></div>
     <p id="cloud-login-help" class="hint"></p>
     <form data-cloud-login-form>
       <label><span data-i18n="Cloud server">Cloud server</span><select data-cloud-server><option value="official" data-i18n="Official Cloud">Official Cloud</option><option value="custom" data-i18n="Custom Server">Custom Server</option></select></label>
-      <label data-cloud-custom-origin hidden><span data-i18n="Exact HTTPS server origin">Exact HTTPS server origin</span><input data-cloud-origin type="url" placeholder="https://relay.example.com:8443" autocomplete="off" maxlength="2048" required></label>
+      <div data-cloud-custom-origin hidden><label><span data-i18n="Exact HTTPS server origin">Exact HTTPS server origin</span><input data-cloud-origin type="url" placeholder="https://relay.example.com:8443" autocomplete="off" maxlength="2048" required></label>
+      <button type="button" class="cloud-auth-link cloud-server-source" data-cloud-server-source data-i18n="Server source on GitHub ↗">Server source on GitHub ↗</button></div>
       <label><span data-cloud-login-label></span><input data-cloud-login autocomplete="username" maxlength="320" required></label>
       <label data-cloud-email-code-field hidden><span data-i18n="Email verification code">Email verification code</span><div class="cloud-email-code-row"><input data-cloud-email-code type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required><button type="button" data-cloud-resend-code data-cloud-action="signup-code">Get code</button></div></label>
       <div data-cloud-password-field class="cloud-password-field"><div class="cloud-field-heading"><label for="cloud-login-password" data-cloud-password-label></label><button type="button" class="cloud-auth-link" data-cloud-view="forgot" data-cloud-forgot-link data-i18n="Forgot password?">Forgot password?</button></div><input id="cloud-login-password" data-cloud-password type="password" autocomplete="current-password" maxlength="1024" required></div>
@@ -60,15 +70,27 @@
   document.querySelector('[data-panel="network"]').prepend(root);
   // Keep the login form outside the desktop settings form.
   document.body.append(dialog);
+  document.body.append(renewalDialog,deviceDialog);
   sponsorDialog.id='cloud-sponsor-dialog';sponsorDialog.className='cloud-login-dialog cloud-sponsor-dialog';
   sponsorDialog.setAttribute('aria-labelledby','cloud-sponsor-dialog-title');sponsorDialog.setAttribute('aria-describedby','cloud-sponsor-dialog-help');
   sponsorDialog.innerHTML=`<div class="cloud-login-head"><h2 id="cloud-sponsor-dialog-title" data-i18n="Scan with phone">Scan with phone</h2><button type="button" data-cloud-close-sponsor data-close="cloud-sponsor-dialog" data-i18n="Close">Close</button></div>
     <p class="hint" id="cloud-sponsor-dialog-help" data-i18n="Scan with your phone to open the Xianyu purchase page.">Scan with your phone to open the Xianyu purchase page.</p>
     <p data-cloud-sponsor-qr-status role="status" aria-live="polite"></p><img data-cloud-sponsor-qr-image width="320" height="320" alt="Xianyu purchase QR code" hidden>`;
   document.body.append(sponsorDialog);
-  const $=key=>root.querySelector('[data-cloud-'+key+']')||dialog.querySelector('[data-cloud-'+key+']')||sponsorDialog.querySelector('[data-cloud-'+key+']');
-  const all=selector=>[...root.querySelectorAll(selector),...dialog.querySelectorAll(selector)];
-  const runtimeMessages={stopped:'Relay stopped',disabled:'Relay disabled',connecting:'Relay connecting',connected:'Relay connected',unavailable:'Relay unavailable',automatic:'Relay enabled automatically. Start the gateway to connect.'};
+  webQRDialog.id='cloud-web-qr-dialog';webQRDialog.className='network-dialog cloud-web-qr-dialog';
+  webQRDialog.setAttribute('aria-labelledby','cloud-web-qr-title');webQRDialog.setAttribute('aria-describedby','cloud-web-qr-address');
+  webQRDialog.innerHTML=`<div class="section-head"><h2 id="cloud-web-qr-title" data-i18n="Web cloud QR code">Web cloud QR code</h2><button type="button" data-cloud-close-web-qr data-close="cloud-web-qr-dialog" data-i18n="Close">Close</button></div>
+    <p id="cloud-web-qr-address" class="connection-summary" data-cloud-web-qr-address></p>
+    <div class="qr-body"><img data-cloud-web-qr-image width="320" height="320" alt="" hidden></div>
+    <p class="hint" data-cloud-web-qr-error role="status" data-i18n="Could not generate the QR code." hidden>Could not generate the QR code.</p>`;
+  document.body.append(webQRDialog);
+  const surfaces=[root,dialog,renewalDialog,deviceDialog,sponsorDialog,webQRDialog,...(overview?[overview]:[])];
+  const all=selector=>surfaces.flatMap(node=>Array.from(node.querySelectorAll(selector)));
+  const $=key=>{
+    const selector='[data-cloud-'+key+']';
+    for(const surface of surfaces){const node=surface.querySelector(selector);if(node)return node;}
+  };
+  const runtimeMessages={stopped:'Cloud service stopped',disabled:'Cloud service disabled',connecting:'Cloud service connecting',connected:'Cloud service connected',unavailable:'Cloud service unavailable',automatic:'Cloud service enabled automatically. Start the gateway to connect.'};
   const errors={
     invalid_local_configuration:'Local cloud configuration is invalid.',
     login_required:'Sign in to the cloud account first.',
@@ -97,7 +119,7 @@
     protocol_upgrade_required:'Update the server, desktop and phone together to use automatic device discovery.',
     capacity:'Too many attempts. Wait before trying again.',
     gateway_already_connected:'The cloud gateway is not connected. Keep the gateway running and wait for automatic connection.',
-    cloud_dependencies_missing:'Cloud relay dependencies are missing. Complete the gateway runtime setup.',
+    cloud_dependencies_missing:'Cloud service dependencies are missing. Complete the gateway runtime setup.',
     invalid_credentials:'Incorrect credentials or account unavailable. Hosted accounts must verify their email first.',
     authentication_required:'Your cloud session has expired. Sign in again.',
     entitlement_required:'Cloud service is inactive or expired. Redeem service days; direct connections are unchanged.',
@@ -119,9 +141,10 @@
     invalid_verification_code:'The verification code is incorrect, expired or exhausted. Request a new code.',
     email_first_registration_unsupported:'This server does not support email-first registration yet. Update the server before registering.',
     invalid_registration_token:'Email verification has expired or already been used. Verify your email again.',
-    invalid_entitlement_response:'Cloud service status could not be verified. Refresh the service status.',
-    service_status_unavailable:'Cloud service status could not be verified. Refresh the service status.',
-    redemption_result_unconfirmed:'The redemption result could not be confirmed. Refresh service status before submitting again.'
+    invalid_entitlement_response:'Cloud service status could not be verified.',
+    service_status_unavailable:'Cloud service status could not be verified.',
+    redemption_result_unconfirmed:'The redemption result could not be confirmed. Check your service expiry before submitting again.',
+    web_address_unavailable:'The web cloud address is no longer available.'
   };
   const validationMessages={
     'An exact HTTPS origin is required':'Enter the exact HTTPS server origin without a path, query or fragment.',
@@ -151,24 +174,23 @@
   const completionMessages={'signup-code':'If this email can be registered, a six-digit code will be sent. It expires after 10 minutes.',forgot:'If this account exists, a password reset link will be sent to its verified email address.'};
   const serviceMessages={
     login:'Cloud sign-in completed. Phones on this account appear automatically; allow connections on this desktop.',
-    loginRefreshFailed:'Cloud sign-in completed, but service status could not be refreshed. Refresh the service status.',
+    loginRefreshFailed:'Cloud sign-in completed, but service status could not be verified.',
     loginUnconfirmed:'The cloud sign-in result could not be confirmed. Refresh status before trying again.',
     logout:'Signed out of the cloud account.',
     logoutRemoteUnconfirmed:'Signed out locally. Cloud session revocation could not be confirmed; direct connections are unchanged.',
     logoutCredentialsUncleared:'Signed out locally, but saved cloud credentials could not be cleared. Check the system credential vault.',
-    entitlement:'Cloud service status refreshed.',
     'migrate-credentials':'Cloud sign-in migrated. Paired phones are unchanged.',
     redeem:'Service days redeemed. Service status refreshed.',
-    redeemRefreshFailed:'Service days redeemed, but service status could not be refreshed. Refresh status; do not redeem again.',
+    redeemRefreshFailed:'Service days redeemed, but service status could not be verified. Do not redeem again.',
     sponsorQrFailed:'Could not load the QR code. Close it and try again.',
     sponsorQrLoading:'Loading QR code...'
   };
-  const webAddressMessages={loading:'Loading web cloud address...',ready:'Open this address in a browser and sign in with the same cloud account.',unavailable:'This server has not provided a web cloud address.',failed:'Could not load the web cloud address. Try refreshing it.'};
-  const codeRetries=new Map();
+  const webAddressMessages={loading:'Loading web cloud address...',unavailable:'This server has not provided a web cloud address.',failed:'Could not load the web cloud address.'};
+  const codeRetries=new Map(),deviceRows=new Map();
   let state={},busy=false,authView='login',registrationProof=null,originEdited=false,draftOrigin=officialOrigin,devices=[],directoryPolling=false,entitlement=null,resultMessage='',resultIsError=false,directoryError='';
-  let directoryRevision=0;
+  let directoryRevision=0,directoryOrder=[],selectedDevice=null,resultTarget='';
   let sponsorQrBusy=false,sponsorQrImage='',sponsorQrError=false;
-  let webAddress={scope:'',origin:'',status:'loading'},webAddressRequest=0;
+  let webAddress={scope:'',origin:'',status:'loading'},webAddressRequest=0,openingWeb=false;
   function accountScope(value=state){return value.configured?value.origin+'\0'+value.account_id+'\0'+value.gateway_id:'';}
   function selectedOrigin(){return $('server').value==='official'?officialOrigin:$('origin').value.trim();}
   function authAction(){return authView==='register'?'signup-verify':authView==='password'?'register':authView;}
@@ -184,9 +206,32 @@
     if(field)return format('Invalid cloud field: {field}',{field:t(Object.hasOwn(fieldLabels,field[1])?fieldLabels[field[1]]:field[1])})+' ('+field[1]+')';
     return t(Object.hasOwn(validationMessages,source)?validationMessages[source]:source);
   }
-  function renderResult(){const text=resultIsError?errorText(resultMessage):t(resultMessage);$('result').textContent=text;$('login-result').textContent=text;$('login-result').classList.toggle('is-error',resultIsError);}
-  function setResult(message,error=false){resultMessage=message;resultIsError=error;renderResult();}
-  function resetDirectory(){directoryRevision++;devices=[];directoryError='';$('devices').replaceChildren();}
+  function renderResult(){
+    const text=resultIsError?errorText(resultMessage):t(resultMessage);
+    for(const key of ['result','login-result','renewal-result','device-result']){
+      const node=$(key),message=key==='result'||key===resultTarget?text:'';
+      if(node.textContent!==message)node.textContent=message;
+      node.classList.toggle('is-error',resultIsError);
+    }
+  }
+  function setResult(message,error=false){
+    resultMessage=message;resultIsError=error;
+    resultTarget=renewalDialog.open?'renewal-result':deviceDialog.open?'device-result':'login-result';
+    renderResult();
+  }
+  function resetDirectory(){directoryRevision++;devices=[];directoryError='';deviceRows.clear();}
+  function focusAvailable(node){if(node&&!node.hidden&&!node.disabled)node.focus();}
+  function focusCloudAction(){
+    focusAvailable([$('open-renewal'),$('web-allow'),$('open-login'),root.querySelector('[data-cloud-action="logout"]')].find(node=>!node.hidden&&!node.disabled));
+  }
+  function closeCloudSettings(){
+    if(sponsorDialog.open)sponsorDialog.close();
+    if(renewalDialog.open)renewalDialog.close();
+    if(deviceDialog.open)deviceDialog.close();
+    if(webQRDialog.open)webQRDialog.close();
+    selectedDevice=null;
+    clearDeviceDetails();
+  }
   function completeLogout(value){
     resetDirectory();clearRegistration();authView='login';$('code').value='';update(value);
     const uncleared=!!value.credential_clear_error,unconfirmed=value.remote_logout_confirmed!==true;
@@ -194,10 +239,8 @@
   }
   function update(value){
     if(!value)return;
-    if(value.credentials_migration_required&&!state.credentials_migration_required)root.querySelector('[data-cloud-group="account"]').open=true;
-    if(accountScope()!==accountScope(value)){entitlement=null;setResult('');}
+    if(accountScope()!==accountScope(value)){entitlement=null;$('code').value='';setResult('');resetDirectory();closeCloudSettings();}
     if(Object.hasOwn(value,'entitlement'))entitlement=value.entitlement;
-    if(accountScope()!==accountScope(value))resetDirectory();
     state=value;
     // A saved custom origin takes precedence until the user edits the address.
     if(!originEdited){const custom=value.origin&&value.origin!==officialOrigin;$('server').value=custom?'custom':'official';$('origin').value=custom?value.origin:'';draftOrigin=selectedOrigin();}
@@ -209,37 +252,40 @@
   }
   // Language changes only repaint cached state; they never replay cloud operations.
   function render(){
-    BridgeI18n.apply(root);BridgeI18n.apply(dialog);BridgeI18n.apply(sponsorDialog);
+    surfaces.forEach(node=>BridgeI18n.apply(node));
     const value=state;
     const runtimeState=state.runtime?.state||'stopped';
     const runtimeText=state.enabled&&runtimeState==='stopped'?runtimeMessages.automatic:state.enabled&&runtimeState==='disabled'?runtimeMessages.connecting:Object.hasOwn(runtimeMessages,runtimeState)?runtimeMessages[runtimeState]:runtimeState;
     $('state').textContent=value.credentials_migration_required?t('Cloud sign-in migration needed'):t(runtimeText)+(state.runtime?.code?' / '+codeText(state.runtime.code):'');
-    $('signed-out-state').hidden=!!value.configured||!state.runtime?.code;
-    $('signed-out-state').textContent=$('state').textContent;
+    const date=entitlement?.expires_at;
+    const expiry=!value.configured?'':!entitlement?(value.entitlement_error?t(errors.service_status_unavailable):''):
+      !entitlement.active?t('Cloud service inactive'):date?format('Active until {date}',{date:new Date(date).toLocaleString(BridgeI18n.locale())}):t('Active (selfhost)');
+    $('entitlement').textContent=expiry;$('entitlement').hidden=!expiry;
+    $('state').hidden=!value.credentials_migration_required&&!!expiry&&runtimeState==='connected'&&!state.runtime?.code;
     all('button').forEach(button=>button.disabled=busy);
     $('credential-migration').hidden=!value.configured||!value.credentials_migration_required;
-    for(const action of ['entitlement','redeem'])root.querySelector('[data-cloud-action="'+action+'"]').disabled=busy||!!value.credentials_migration_required;
+    all('[data-cloud-action="redeem"]').forEach(button=>button.disabled=busy||!!value.credentials_migration_required);
     $('server').disabled=busy;$('login').disabled=busy;
     const custom=$('server').value==='custom';
     $('custom-origin').hidden=!custom;$('origin').disabled=busy||!custom;
     $('sponsor').hidden=!value.configured||value.origin!==officialOrigin;
     if($('sponsor').hidden&&sponsorDialog.open)sponsorDialog.close();
     renderSponsorQR();
-    $('account').hidden=!value.configured;
     $('open-login').hidden=!!value.configured;
-    $('signin-hint').hidden=!!value.configured;
-    $('account-label').textContent=t(value.origin===officialOrigin?'Official Cloud':'Cloud account');
-    $('account-summary').textContent=value.configured?value.login+(value.origin===officialOrigin?'':' · '+value.origin):'';
-    $('identity').textContent=value.configured?(value.origin===officialOrigin?t('Official Cloud'):value.origin)+' / '+value.login+' / '+format('Gateway ID: {id}',{id:value.gateway_id}):'';
+    root.querySelector('[data-cloud-action="logout"]').hidden=!value.configured;
     $('redeem').hidden=!(value.configured&&entitlement?.required===true);
+    $('open-renewal').hidden=$('sponsor').hidden&&$('redeem').hidden;
+    if($('open-renewal').hidden&&renewalDialog.open)renewalDialog.close();
+    $('code').disabled=busy;
     const web=value.web_access;
-    $('web-summary').textContent=!web||web.error?t('Status unavailable'):t(web.allowed?'Enabled':'Disabled');
+    $('web-allow').hidden=!value.configured;
     $('web-allow').checked=web?.allowed===true&&!web.error;
     $('web-allow').disabled=busy||!value.configured||!web||!!web.error;
-    $('web-disable').hidden=web?.error!=='web_access_storage_error';
-    $('web-state').textContent=!web?t('Restart the updated gateway to manage web access.'):web.error?codeText(web.error):t(web.allowed?'Web access allowed for this cloud account.':'Web access disabled. Enable it here to connect from a browser.');
+    $('web-disable').hidden=!value.configured||web?.error!=='web_access_storage_error';
+    const webStatus=!value.configured?'':!web?t('Restart the updated gateway to manage web access.'):
+      web.error?codeText(web.error):web.allowed?'':t('Web access off');
+    $('web-state').textContent=webStatus;$('web-state').hidden=!webStatus;
     renderWebAddress();
-    $('entitlement').textContent=!entitlement?(value.configured&&value.entitlement_error?t('Cloud service status could not be verified. Refresh the service status.'):''):!entitlement.active?t('Cloud entitlement is inactive. Direct connections are unchanged.'):entitlement.expires_at?format('Active until {date}',{date:new Date(entitlement.expires_at).toLocaleString(BridgeI18n.locale())}):t('Active (selfhost)');
     renderResult();
     renderAuth();
     renderDirectory();
@@ -275,69 +321,107 @@
     if(authView!==view){clearRegistration();setResult('');}
     authView=view;render();$('login').focus();
   }
+  function visibleDevices(){
+    return devices.filter(item=>item.remote_status!=='revoked'&&!item.device_revoked&&
+      (item.remote_status!=='pending'||item.proof_verified));
+  }
   function renderDirectory(){
     $('directory-error').textContent=directoryError?errorText(directoryError):'';
-    const visible=devices.filter(item=>item.remote_status!=='revoked'&&!item.device_revoked&&
-      (item.remote_status!=='pending'||item.proof_verified));
-    const pending=visible.filter(item=>item.remote_status==='pending').length;
-    $('device-summary').textContent=state.credentials_migration_required?t('Migrate the saved cloud sign-in to continue.'):directoryError?t('Status unavailable'):pending?format('{count} phones · {pending} awaiting pairing',{count:visible.length,pending}):visible.length?format('{count} paired phones',{count:visible.length}):t('No paired phones or pending requests');
-    renderDevices($('devices'),visible.sort((first,second)=>Number(second.remote_status==='pending')-Number(first.remote_status==='pending')));
+    const visible=visibleDevices().sort((first,second)=>Number(second.remote_status==='pending')-Number(first.remote_status==='pending'));
+    renderDevices(visible);
+    if(deviceDialog.open)renderDeviceDetails(currentDevice(visible));
   }
   function deviceLabel(item){
     const name=item.device_name||t('Phone'), suffix=item.safety_code?.split(' ').at(-1)||item.binding_id.slice(-8);
     return `${name} · ${suffix}`;
   }
-  function renderPairing(row,item,devices){
-    const status=document.createElement('p');status.className='hint';
-    status.textContent=item.scan_verified
-      ?item.pairing_in_progress?t('Phone verified. Connecting…'):t('Connection could not be confirmed. Refresh the status or pair again.')
-      :t('Scan to allow this phone to connect.');row.append(status);
-    if(item.replaces_binding_id){
-      const old=devices.find(entry=>entry.binding_id===item.replaces_binding_id);
-      const summary=document.createElement('p');summary.className='hint';
-      summary.textContent=format('Replaces {name}',{name:old?deviceLabel(old):item.replaces_binding_id.slice(-8)});row.append(summary);
-    }
-    if(!item.scan_verified){
-      if(!item.pairing_image)return;
-      const image=document.createElement('img');image.src=item.pairing_image;image.alt=t('Cloud pairing QR');image.width=176;image.height=176;
-      const copy=document.createElement('button');copy.type='button';copy.textContent=t('Copy pairing code');
-      copy.onclick=async()=>{try{await navigator.clipboard.writeText(item.pairing_code);copy.textContent=t('Copied');}catch{setResult('Could not copy pairing code.',true);}};
-      row.append(image,copy);return;
+  function connectionAllowed(item){return item.allowed===true&&item.remote_status==='active'&&item.trusted&&!item.device_revoked;}
+  function pairingStatus(item){
+    return !item.scan_verified?t('Scan to allow this phone to connect.'):item.pairing_in_progress?t('Phone verified. Connecting…'):t('Connection could not be confirmed. Refresh the status or pair again.');
+  }
+  function deviceSummary(item){
+    if(item.remote_status==='pending')return !item.scan_verified?t('Phone pairing pending'):pairingStatus(item);
+    const presence=item.online?t('Online'):t('Offline');
+    return connectionAllowed(item)?presence:t(item.trusted?'Connection disabled':'Waiting for desktop permission')+' · '+presence;
+  }
+  function createDeviceRow(binding,scope){
+    const row=document.createElement('div');row.className='gateway-setting-row network-row cloud-app-row';row.setAttribute('data-cloud-device',binding);
+    const title=document.createElement('div'),heading=document.createElement('h3'),summary=document.createElement('p');
+    title.className='connection-title';summary.className='connection-summary';title.append(heading,summary);
+    const gear=document.createElement('button');gear.type='button';gear.className='network-gear';
+    gear.setAttribute('data-cloud-device-settings',binding);gear.setAttribute('aria-haspopup','dialog');gear.setAttribute('aria-controls',deviceDialog.id);
+    gear.innerHTML='<span class="network-icon network-settings-icon" aria-hidden="true"></span>';
+    const toggle=document.createElement('input');toggle.type='checkbox';toggle.className='gateway-switch network-toggle';
+    toggle.setAttribute('role','switch');toggle.setAttribute('data-cloud-allow',binding);
+    const entry={row,heading,summary,gear,toggle,item:null};
+    const current=()=>!busy&&scope===accountScope()&&entry===deviceRows.get(binding);
+    gear.onclick=()=>{
+      if(!current()||deviceDialog.open)return;
+      selectedDevice={scope,binding};$('device-result').textContent='';
+      renderDeviceDetails(entry.item);deviceDialog.showModal();$('close-device').focus();
+    };
+    toggle.onchange=()=>{
+      const allowed=toggle.checked,item=entry.item;
+      toggle.checked=connectionAllowed(item);
+      if(!current()||toggle.hidden||toggle.disabled||allowed===toggle.checked)return;
+      return call('access',{binding_id:binding,allowed,expected_revision:item.remote_revision||0});
+    };
+    row.append(title,gear,toggle);return entry;
+  }
+  function renderDevices(visible){
+    const scope=accountScope(),bindings=new Set(visible.map(item=>item.binding_id));
+    for(const binding of deviceRows.keys())if(!bindings.has(binding))deviceRows.delete(binding);
+    const rows=visible.map(item=>{
+      const binding=item.binding_id,name=deviceLabel(item),status=deviceSummary(item);
+      const entry=deviceRows.get(binding)||createDeviceRow(binding,scope);
+      entry.item=item;deviceRows.set(binding,entry);
+      const {row,heading,summary,gear,toggle}=entry;
+      if(heading.textContent!==name)heading.textContent=name;
+      if(summary.textContent!==status)summary.textContent=status;
+      gear.disabled=busy||!!state.credentials_migration_required;gear.title=t('Settings');gear.setAttribute('aria-label',name+' · '+gear.title);
+      toggle.checked=connectionAllowed(item);toggle.hidden=item.remote_status==='pending';
+      toggle.disabled=busy||!!state.credentials_migration_required||toggle.hidden||item.sync_state==='identity_changed'||(!toggle.checked&&(!state.enabled||!item.trusted||!!directoryError));
+      const label=format('Allow connection for {name}',{name});
+      toggle.title=label;toggle.setAttribute('aria-label',label);
+      return row;
+    });
+    if(rows.length===directoryOrder.length&&rows.every((row,index)=>row===directoryOrder[index]))return;
+    directoryOrder=rows;
+    const focused=document.activeElement,binding=focused?.getAttribute('data-cloud-allow')||focused?.getAttribute('data-cloud-device-settings');
+    $('devices').replaceChildren(...rows);
+    if(binding){
+      const entry=deviceRows.get(binding);
+      if(focused===entry?.gear||focused===entry?.toggle)focusAvailable(focused);
+      else focusCloudAction();
     }
   }
-  function renderDevices(container,devices){
-    container.replaceChildren();
-    if(!devices.length){const empty=document.createElement('p');empty.className='hint';empty.textContent=t('No paired phones or pending requests');container.append(empty);}
-    const {origin,account_id,gateway_id}=state,expectedAccount=accountScope();
-    for(const item of devices){
-      const row=document.createElement('div'),name=document.createElement('strong'),label=document.createElement('label'),toggle=document.createElement('input'),caption=document.createElement('span');
-      row.className='cloud-device';row.setAttribute('data-cloud-device',item.binding_id);
-      name.textContent=deviceLabel(item);row.append(name);
-      if(item.remote_status==='pending'){renderPairing(row,item,devices);container.append(row);continue;}
-      const remove=document.createElement('button');
-      remove.type='button';remove.textContent=t('Delete');remove.setAttribute('data-cloud-delete',item.binding_id);
-      remove.setAttribute('aria-label',format('Delete {name}',{name:name.textContent}));
-      remove.disabled=busy||!expectedAccount||!!directoryError||!!state.credentials_migration_required;
-      remove.onclick=()=>{
-        if(busy||remove.disabled||expectedAccount!==accountScope())return;
-        if(!window.confirm(format('Delete {name} from this computer? The device will be disconnected and must pair again to reconnect.',{name:name.textContent})))return;
-        return call('delete-device',{origin,account_id,gateway_id,binding_id:item.binding_id});
-      };
-      row.append(remove);
-      const allowed=item.allowed===true&&item.remote_status==='active'&&item.trusted&&!item.device_revoked;
-      const revoked=item.remote_status==='revoked'||item.device_revoked;
-      const status=document.createElement('p');status.className='hint';status.textContent=t(revoked?'Device permanently revoked':item.sync_state==='unconfirmed'?'Connection blocked locally; cloud permission unconfirmed':allowed?'Connection allowed':item.trusted?'Connection disabled; verified keys are kept':'Waiting for desktop permission')+' / '+(item.online?t('Online'):BridgeI18n.language()==='en'?'Offline':'离线');
-      toggle.type='checkbox';toggle.setAttribute('role','switch');toggle.setAttribute('data-cloud-allow',item.binding_id);toggle.checked=allowed;
-      toggle.setAttribute('aria-label',format('Allow connection for {name}',{name:item.device_name||t('Phone')}));
-      toggle.disabled=busy||revoked||!!state.credentials_migration_required||item.sync_state==='identity_changed'||(!allowed&&(!state.enabled||!item.trusted));
-      caption.textContent=t('Allow Connection');label.className='cloud-device-allow';label.append(toggle,caption);
-      toggle.onchange=async()=>{
-        const next=toggle.checked;toggle.checked=allowed;
-        await call('access',{binding_id:item.binding_id,allowed:next,expected_revision:item.remote_revision||0});
-      };
-      row.append(status,label);
-      container.append(row);
+  function currentDevice(visible=visibleDevices()){
+    if(deviceDialog.open&&selectedDevice?.scope===accountScope())return visible.find(item=>item.binding_id===selectedDevice.binding);
+  }
+  function clearDeviceDetails(){
+    $('device-title').textContent='';$('device-state').textContent='';$('device-replaces').textContent='';
+    $('pairing-image').removeAttribute('src');$('pairing-image').hidden=true;
+    $('device-pairing').hidden=$('device-controls').hidden=true;
+    $('delete').setAttribute('data-cloud-delete','');
+  }
+  function renderDeviceDetails(item){
+    if(!item){deviceDialog.close();return;}
+    const pending=item.remote_status==='pending',name=deviceLabel(item),allowed=connectionAllowed(item);
+    $('device-title').textContent=name;
+    $('device-state').textContent=pending?pairingStatus(item):t(item.sync_state==='unconfirmed'?'Connection blocked locally; cloud permission unconfirmed':allowed?'Connection allowed':item.trusted?'Connection disabled; verified keys are kept':'Waiting for desktop permission');
+    $('device-pairing').hidden=!pending;$('device-controls').hidden=pending;
+    const image=pending&&!item.scan_verified?item.pairing_image:'';
+    const qr=$('pairing-image');qr.alt=t('Cloud pairing QR');qr.hidden=!image;
+    if(image){if(qr.getAttribute('src')!==image)qr.setAttribute('src',image);}else qr.removeAttribute('src');
+    $('copy-pairing').hidden=!image||!item.pairing_code;
+    $('device-replaces').hidden=!pending||!item.replaces_binding_id;
+    if(!$('device-replaces').hidden){
+      const old=devices.find(entry=>entry.binding_id===item.replaces_binding_id);
+      $('device-replaces').textContent=format('Replaces {name}',{name:old?deviceLabel(old):item.replaces_binding_id.slice(-8)});
     }
+    const remove=$('delete');
+    remove.setAttribute('data-cloud-delete',pending?'':item.binding_id);
+    remove.setAttribute('aria-label',format('Delete {name}',{name}));remove.disabled=busy||pending||!!directoryError||!!state.credentials_migration_required;
   }
   async function refreshDirectory(){
     if(busy||directoryPolling||!state.configured||state.credentials_migration_required||document.hidden)return;
@@ -407,7 +491,7 @@
         completeLogout(result);return;
       }
       if(action==='redeem'){
-        if(result.redeemed!==true)throw Error('The redemption result could not be confirmed. Refresh service status before submitting again.');
+        if(result.redeemed!==true)throw Error(errors.redemption_result_unconfirmed);
         redeemed=true;refreshError=result.refresh_error||'';
         if(expectedAccount===accountScope()){
           entitlement=result.entitlement||null;
@@ -426,7 +510,6 @@
         $('email-code').value='';
         codeRetries.set(requestScope,Date.now()+Math.min(300,Math.max(0,Number(result.retry_after)||60))*1000);
       }
-      if(action==='entitlement')entitlement=result;
       if(result.configured!==undefined)update(result);
       if(action==='register')authView='login';
       if(!['signup-code','signup-verify','register'].includes(action)){
@@ -452,7 +535,11 @@
         if(current?.configured===false){completeLogout(current);return;}
         update(current);
       }catch{}
-      if(action==='access')try{update(await api.cloud({action:'status'}));}catch{}
+      if(action==='access'){
+        if(expectedAccount!==accountScope())return;
+        try{const current=await api.cloud({action:'status'});if(expectedAccount===accountScope())update(current);}catch{}
+        if(expectedAccount!==accountScope())return;
+      }
       if(action==='web-access'){
         if(expectedAccount!==accountScope())return;
         try{const current=await api.cloud({action:'status'});if(expectedAccount===accountScope()&&expectedAccount===accountScope(current))update(current);}catch{}
@@ -460,7 +547,13 @@
       }
       setResult(action==='access'?/device_access_storage_error/.test(error.message)?errors.device_access_storage_error:errors.device_access_unconfirmed:redeemed?serviceMessages.redeemRefreshFailed:action==='register'&&/network_or_certificate_error/.test(error.message)?'The registration result could not be confirmed. Try signing in or resetting your password before registering again.':error.message,true);
     }
-    finally{busy=false;render();if(migrated)await refreshDirectory();if(signedIn&&dialog.open)dialog.close();else if(dialog.open&&['register','signup-code','signup-verify'].includes(action))$(authView==='password'?'password':authView==='register'?'email-code':'login').focus();}
+    finally{
+      busy=false;render();
+      if(migrated)await refreshDirectory();
+      if(signedIn&&dialog.open)dialog.close();
+      else if(dialog.open&&['register','signup-code','signup-verify'].includes(action))$(authView==='password'?'password':authView==='register'?'email-code':'login').focus();
+      else if(action==='logout'&&!state.configured)$('open-login').focus();
+    }
   }
   function changeServer(){
     if(busy)return;
@@ -475,14 +568,32 @@
     if(sponsorQrImage)$('sponsor-qr-image').src=sponsorQrImage;
   }
   function webAddressScope(){return state.configured&&state.web_access?.allowed===true&&!state.web_access.error?accountScope():'';}
+  function currentWebAddress(){return webAddress.scope===webAddressScope()?webAddress.origin:'';}
+  function renderOverviewQR(){
+    const image=$('overview-qr'),ready=$('overview-scan').open&&!!currentWebAddress();
+    const source=ready?webAddress.image:'';
+    image.alt=t('Web cloud QR code');image.hidden=!source;
+    if(source){if(image.getAttribute('src')!==source)image.setAttribute('src',source);}else image.removeAttribute('src');
+    $('overview-qr-error').hidden=!ready||!!source;
+  }
   function renderWebAddress(){
-    const expected=webAddressScope(),current=webAddress.scope===expected?webAddress:{origin:'',status:'loading'};
+    const expected=webAddressScope(),origin=currentWebAddress(),status=webAddress.scope===expected?webAddress.status:'loading';
+    if(overview){
+      overview.hidden=!origin;
+      const text=$('overview-origin');if(text.textContent!==origin)text.textContent=origin;
+      if(!origin)$('overview-scan').open=false;
+      $('overview-open').disabled=busy||openingWeb;
+      renderOverviewQR();
+    }
     $('web-address-panel').hidden=!expected;
-    $('web-address-field').hidden=!expected||!current.origin;
-    $('web-address').value=expected?current.origin:'';
-    $('web-address-status').textContent=expected?t(webAddressMessages[current.status]):'';
-    $('web-address-refresh').hidden=!expected||!['failed','unavailable'].includes(current.status);
-    $('web-address-refresh').disabled=busy||current.status==='loading';
+    $('web-address-field').hidden=!origin;
+    $('web-address').textContent=origin;
+    $('web-address').disabled=busy||openingWeb;
+    if(webQRDialog.open&&(!origin||origin!==$('web-qr-address').textContent))webQRDialog.close();
+    $('web-address-status').textContent=expected&&!origin?t(webAddressMessages[status]):'';
+    $('web-address-status').hidden=!expected||!!origin;
+    $('web-address-refresh').hidden=!expected||!['failed','unavailable'].includes(status);
+    $('web-address-refresh').disabled=busy;
   }
   async function refreshWebAddress(force=false){
     const expected=webAddressScope();
@@ -499,12 +610,13 @@
         if(typeof value!=='string'||value.length>2048||!/^[\x21-\x7e]+$/.test(value))throw Error('Invalid web origin');
         const url=new URL(value);
         if(url.protocol!=='https:'||url.origin!==value||url.href!==value+'/'||url.username||url.password)throw Error('Invalid web origin');
-        webAddress={scope:expected,origin:value,status:'ready'};
+        webAddress={scope:expected,origin:value,status:'ready',image:capabilities.web_address_qr_image};
       }else webAddress={scope:expected,origin:'',status:'unavailable'};
     }catch{if(revision===webAddressRequest&&expected===webAddressScope())webAddress={scope:expected,origin:'',status:'failed'};}
     finally{if(revision===webAddressRequest)renderWebAddress();}
   }
   $('server').onchange=changeServer;$('origin').addEventListener('input',changeServer);
+  $('server-source').onclick=()=>api.open('cloud-server-source').catch(error=>setResult(error.message,true));
   $('open-sponsor').onclick=async()=>{
     if(busy||$('sponsor').hidden||sponsorDialog.open)return;
     if(!sponsorQrBusy){sponsorQrError=false;sponsorQrImage='';}
@@ -517,31 +629,95 @@
   };
   $('close-sponsor').onclick=()=>sponsorDialog.close();
   $('sponsor-qr-image').onerror=()=>{sponsorQrImage='';sponsorQrError=true;renderSponsorQR();};
-  sponsorDialog.addEventListener('close',()=>{if(!$('sponsor').hidden&&!$('open-sponsor').disabled)$('open-sponsor').focus();});
+  sponsorDialog.addEventListener('close',()=>{if(renewalDialog.open&&!$('sponsor').hidden)focusAvailable($('open-sponsor'));});
   $('web-address-refresh').onclick=()=>refreshWebAddress(true);
-  $('web-address').onclick=()=> $('web-address').select();
+  $('open-web-qr').onclick=()=>{
+    const origin=currentWebAddress();
+    if(busy||!origin||webQRDialog.open)return;
+    $('web-qr-address').textContent=origin;
+    const image=$('web-qr-image');
+    image.hidden=!webAddress.image;$('web-qr-error').hidden=!image.hidden;
+    if(webAddress.image)image.src=webAddress.image;
+    webQRDialog.showModal();$('close-web-qr').focus();
+  };
+  const copyWebAddress=async()=>{
+    const origin=currentWebAddress();if(!origin||busy)return;
+    try{await navigator.clipboard.writeText(origin);feedback(t('Copied'));}
+    catch{feedback(t('Could not copy the web cloud address.'),true);}
+  };
+  $('copy-web').onclick=copyWebAddress;
+  async function openWebAddress(){
+    const web_origin=currentWebAddress();if(!web_origin||busy||openingWeb)return;
+    const {origin,account_id,gateway_id}=state,expected_revision=state.web_access.revision,scope=webAddressScope();
+    openingWeb=true;renderWebAddress();
+    try{await api.cloud({action:'open-web',origin,account_id,gateway_id,expected_revision,web_origin});}
+    catch(error){if(scope===webAddressScope()&&expected_revision===state.web_access?.revision)feedback(errorText(error.message),true);}
+    finally{openingWeb=false;renderWebAddress();}
+  }
+  $('web-address').onclick=openWebAddress;
+  if(overview){
+    $('overview-scan').ontoggle=renderOverviewQR;
+    $('overview-copy').onclick=copyWebAddress;
+    $('overview-open').onclick=openWebAddress;
+  }
+  $('close-web-qr').onclick=()=>webQRDialog.close();
+  webQRDialog.addEventListener('close',()=>{
+    if(webQRDialog.open)return;
+    $('web-qr-address').textContent='';$('web-qr-image').removeAttribute('src');$('web-qr-image').hidden=true;
+    if(currentWebAddress())focusAvailable($('open-web-qr'));
+  });
   $('web-allow').onchange=async()=>{
-    const allowed=$('web-allow').checked;
-    $('web-allow').checked=state.web_access?.allowed===true;
-    if(busy||!state.configured||!state.web_access)return;
+    const control=$('web-allow'),allowed=control.checked;
+    control.checked=state.web_access?.allowed===true&&!state.web_access.error;
+    if(busy||control.hidden||control.disabled||allowed===control.checked)return;
     await call('web-access',{origin:state.origin,account_id:state.account_id,gateway_id:state.gateway_id,
       allowed,expected_revision:state.web_access.revision});
   };
-  $('web-disable').onclick=()=>call('web-access',{origin:state.origin,account_id:state.account_id,gateway_id:state.gateway_id,
-    allowed:false,expected_revision:state.web_access.revision});
+  $('web-disable').onclick=()=>{
+    if($('web-disable').hidden)return;
+    return call('web-access',{origin:state.origin,account_id:state.account_id,gateway_id:state.gateway_id,
+      allowed:false,expected_revision:state.web_access.revision});
+  };
+  $('open-renewal').onclick=()=>{
+    if(busy||$('open-renewal').hidden||renewalDialog.open)return;
+    renewalDialog.showModal();$('close-renewal').focus();
+  };
+  $('close-renewal').onclick=()=>renewalDialog.close();
+  $('close-device').onclick=()=>deviceDialog.close();
+  for(const modal of [renewalDialog,deviceDialog])modal.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
+  renewalDialog.addEventListener('close',()=>{if(!renewalDialog.open)focusCloudAction();});
+  deviceDialog.addEventListener('close',()=>{
+    if(deviceDialog.open)return;
+    const gear=selectedDevice?.scope===accountScope()?deviceRows.get(selectedDevice.binding)?.gear:null;
+    selectedDevice=null;clearDeviceDetails();
+    if(gear)focusAvailable(gear);else focusCloudAction();
+    if(resultTarget==='device-result'){resultTarget='';renderResult();}
+  });
+  $('delete').onclick=()=>{
+    const item=currentDevice();if(busy||!item||$('delete').disabled)return;
+    const {origin,account_id,gateway_id}=state;
+    if(!window.confirm(format('Delete {name} from this computer? The device will be disconnected and must pair again to reconnect.',{name:deviceLabel(item)})))return;
+    return call('delete-device',{origin,account_id,gateway_id,binding_id:item.binding_id});
+  };
+  $('copy-pairing').onclick=async()=>{
+    const item=currentDevice(),selection=selectedDevice;
+    if(busy||!item||$('copy-pairing').hidden)return;
+    try{await navigator.clipboard.writeText(item.pairing_code);feedback(t('Copied'));}
+    catch{if(selection===selectedDevice)setResult('Could not copy pairing code.',true);}
+  };
   $('open-login').onclick=()=>{if(busy||dialog.open||state.configured)return;clearRegistration();originEdited=true;authView='login';render();dialog.showModal();$('server').focus();};
   $('close-login').onclick=()=>{if(!busy)dialog.close();};
   $('restart-registration').onclick=()=>showView('register');
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
-  dialog.addEventListener('close',()=>{if(dialog.open)return;clearRegistration();if(!$('open-login').hidden&&!$('open-login').disabled)$('open-login').focus();});
+  dialog.addEventListener('close',()=>{if(!dialog.open){clearRegistration();focusCloudAction();}});
   $('login').addEventListener('input',()=>{if(busy)return;clearRegistration();if(authView==='password')authView='register';setResult('');renderAuth();});
   $('email-code').addEventListener('input',renderAuth);
   $('password').addEventListener('input',renderAuth);$('password-confirm').addEventListener('input',renderAuth);
   $('login-form').onsubmit=event=>{event.preventDefault();event.stopPropagation();if(dialog.open)call(authAction());};
   all('[data-cloud-view]').forEach(button=>button.onclick=()=>showView(button.dataset.cloudView));
   all('[data-cloud-action]').filter(button=>button.type!=='submit').forEach(button=>button.onclick=()=>call(button.dataset.cloudAction));
-  root.addEventListener('keydown',event=>{
-    if(event.key==='Enter'&&event.target.hasAttribute('data-cloud-code')){
+  renewalDialog.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&!event.isComposing&&event.target.hasAttribute('data-cloud-code')){
       event.preventDefault();event.stopPropagation();call('redeem');
     }
   });

@@ -375,7 +375,7 @@ class Controller:
         login, password = value.get('login', ''), value.get('password', '')
         if not isinstance(login, str) or not isinstance(password, str) or len(password) > 1024:
             raise ValueError('invalid cloud login')
-        self.request(origin, '/v1/capabilities')
+        capabilities = self.request(origin, '/v1/capabilities')
         result = self.request(origin, '/v1/auth/login', 'POST', {'login': login, 'password': password})
         account = result['account']
         config = {'origin': origin, 'account_id': account['id'], 'login': account['login'], 'enabled': True}
@@ -402,6 +402,12 @@ class Controller:
         old.pop('refresh_request_id', None)
         self.save_secret(config, old)
         write_json(self.path, config)
+        web = capabilities.get('web_client') if isinstance(capabilities, dict) else None
+        if isinstance(web, dict) and web.get('enabled') is True:
+            try:
+                self.web_access.save(scope(origin, config['account_id']), config['gateway_id'], True, 1, if_missing=True)
+            except (OSError, ValueError):
+                pass  # An unsaved default cannot grant access or invalidate a confirmed sign-in.
         try:
             self._refresh_entitlement_locked()
         except (CloudError, OSError):

@@ -19,15 +19,22 @@ After cloud IPC or Python-controller source updates, restart both the desktop
 application and gateway. Reloading only the renderer does not replace cached
 main-process IPC validation or the running Python controller.
 
-The Electron network panel contains **Cloud Relay**. Its operations use the
+The Electron network panel contains **Cloud Service**. The title bar shows
+**Sign In to Cloud** or **Log Out** for the current account. The service row shows
+the expiry, browser address, **Renew** when available, and the web access switch.
+Paired phones have their own switches on their rows. Use a phone's gear to pair
+or delete it. These operations use the
 existing local management worker and a field-validated IPC allowlist; they are
-not exposed as new unauthenticated gateway HTTP administration endpoints.
+not exposed as unauthenticated gateway HTTP administration endpoints.
 
-When **Allow web access to this computer** is enabled, the desktop reads the
-selected server's `capabilities.web_client.origin` and shows **Web cloud
-address** below the switch. Click the read-only address to select it for copying,
-then sign in in a browser using the same cloud account. Only an exact HTTPS
-origin is displayed. Turning the switch off hides the address; failures or an
+After a successful sign-in to a server that advertises web access, the desktop
+enables **Allow web access to this computer** for an account and gateway that
+have no recorded preference. An existing choice, including off, is preserved.
+The desktop displays `capabilities.web_client.origin` on the cloud card and at
+the top of **Overview → Phone access addresses**. Use **Copy** or **Open** on
+the address row; expand **Scan to sign in** below it for the QR code.
+Sign in in the browser using the same cloud account. The QR code contains only
+the HTTPS address. Turning the switch off hides the address; failures or an
 unavailable server entry offer **Refresh address**. The address is an entry
 point, not a claim that the gateway is connected or the account is entitled.
 
@@ -35,7 +42,8 @@ point, not a claim that the gateway is connected or the account is entitled.
    the first server option and the default for a new account, using
    `https://bridge.apijr.xyz`. Select **Custom Server** to enter a
    self-hosted exact canonical HTTPS origin, without a path, query, fragment,
-   credentials, or explicit default `:443` port. Existing custom origins remain
+   credentials, or explicit default `:443` port. **Server source on GitHub** opens
+   the self-hosting repository in your browser. Existing custom origins remain
    selected for an already configured account. Opening the dialog or changing
    servers does not sign in, connect or move any account/device authorization;
    changing the selected origin clears the unsent password and verification code.
@@ -48,23 +56,25 @@ point, not a claim that the gateway is connected or the account is entitled.
    There is no server-detection button; capability discovery remains internal to
    explicit sign-in so hosted/self-host entitlement rules still come from the
    selected server.
-   The official endpoint is used internally; both the login dialog and signed-in
-   account summary show only **Official Cloud**, not its hostname or port.
+   **Official Cloud** uses the account server internally. The cloud card shows the
+   browser entry published by the selected server when web access is allowed.
    Hosted mode requires verified email and account-wide service days; independent
    selfhost mode uses administrator-created accounts and no official payment service.
 2. Log in to that selected origin/account. Hosted registration, verification,
    password-reset requests and service-days redemption have explicit desktop
-   controls. Service qualification is queried on login, confirmed redemption and
-   explicit refresh; no client timer polls it. The desktop's **Sponsor support**
-   section offers **Buy a 30-day Official Cloud activation code (Xianyu)** when
-   Official Cloud is selected before login or the signed-in account uses the
-   official server, including inactive or expired service. Clicking the purchase
+   controls. The desktop shows the latest verified entitlement from the gateway,
+   including after login and redemption. There is no manual service refresh in the
+   panel. Click **Renew** next to the service expiry. The dialog offers
+   **Buy a 30-day Official Cloud activation code (Xianyu)** when
+   the signed-in account uses the official server, including inactive or expired
+   service. Clicking the purchase
    button opens a QR dialog and reads the image from the official server's
    `GET /v1/sponsorship` endpoint. The desktop does not store a purchase URL or
    generate a purchase QR code. Each reopening fetches the current image;
-   language changes only repaint the dialog. After purchase, sign in and redeem
-   the code on this page. The image request sends no account credentials.
-   Custom-server accounts do not show this section.
+   language changes only repaint the dialog. After purchase, redeem the code in
+   the same dialog. The image request sends no account credentials.
+   Hosted custom servers can accept redemption codes without showing the
+   official purchase link. Self-hosted accounts without service days do not show **Renew**.
    Purchase entry and display rules are recorded in the
    [purchase dialog decision](../.agents/notes/implemented/feature/2026-11-11-sponsor-dialog-and-web-address.md).
    The mobile app does not add a purchase or external-purchase link.
@@ -103,7 +113,8 @@ point, not a claim that the gateway is connected or the account is entitled.
    records removal of the former cloud-specific inbox initialization.
 4. Sign in on the phone and select the computer. Login lists same-account desktops
    without creating requests. Saved, verified phones reconnect directly.
-5. For a new connection, scan the QR in the desktop's **Cloud Devices** list.
+5. For a new connection, open the pending phone's gear on the **Cloud Service**
+   card and scan the pairing QR in its settings dialog.
    Scanning grants permission: after the app verifies the full encrypted fingerprint
    and sends the QR challenge over Noise, the gateway automatically confirms access.
    No extra **Allow Connection** click is needed. A copied pairing code uses the same
@@ -113,8 +124,8 @@ point, not a claim that the gateway is connected or the account is entitled.
    phone. The request identifies that exact old binding, which is shown beside the
    QR and revoked only when the new approval commits. A new phone keeps existing
    authorizations; remove an old phone separately using **Delete**.
-7. To remove an old phone without pairing a replacement, click **Delete** in its
-   **Cloud Devices** row and confirm the name and short code. This disconnects
+7. To remove an old phone without pairing a replacement, open its settings, click
+   **Delete**, and confirm the name and short code. This disconnects
    the phone from this computer and revokes only this pairing, even if the
    phone is offline. It must pair again to reconnect. If the cloud result is
    uncertain, check the device list before retrying.
@@ -127,7 +138,7 @@ existing access switch is reversible. A permanent revocation is different: the o
 binding never regains authority, and its connections and queued notifications stop.
 
 If the desktop is still signed in to the retired Official Cloud origin, use
-**Log Out** under **Network access → Cloud Relay**, then **Sign In to Cloud**
+**Log Out** at the top right of **Network access → Cloud Service**, then **Sign In to Cloud**
 with **Official Cloud** selected. Local sign-out works even when the retired
 server is offline. Use the same account at `https://bridge.apijr.xyz`; if already
 signed in there, no action is needed. On the updated phone app, sign in to

@@ -3,6 +3,7 @@
 Status: implemented
 
 [网页入口地址展示](2026-11-11-sponsor-dialog-and-web-address.md)在开关确认允许后读取服务器 capability 并显示访问地址，沿用本篇的账号隔离和权限规则，不将地址展示视为通道已就绪。
+[桌面云服务概览](2026-11-30-desktop-cloud-overview.md)取代本篇的首次登录默认关闭规则，保留已保存选择和撤销边界。
 
 ## Problem
 
