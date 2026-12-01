@@ -174,6 +174,7 @@ final class MobileStrings {
   values.put("无法读取所选文件，请从系统文件选择器重新选择。","Cannot read the selected file. Select it again using the system file picker.");
 
   values.put("重命名","Rename");
+  values.put("管理","Manage");
   values.put("重命名电脑","Rename computer");
   values.put("留空恢复默认名称","Leave blank to restore the default name");
   values.put("名称最多 80 个字符","Use no more than 80 characters");

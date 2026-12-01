@@ -89,18 +89,66 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             break;
         }
     }
+    private void reveal(View view) {
+        runOnMainSync(()->view.requestRectangleOnScreen(new android.graphics.Rect(0,0,view.getWidth(),view.getHeight()),true));
+        waitForIdleSync();
+    }
+    private void tap(View view) {
+        reveal(view);
+        android.graphics.Rect bounds=new android.graphics.Rect();
+        if(!view.getGlobalVisibleRect(bounds))throw new AssertionError("Control is outside the visible viewport");
+        long when=SystemClock.uptimeMillis();
+        MotionEvent down=MotionEvent.obtain(when,when,MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
+        MotionEvent up=MotionEvent.obtain(when,when+30,MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
+        sendPointerSync(down);
+        sendPointerSync(up);
+        down.recycle();
+        up.recycle();
+        waitForIdleSync();
+    }
+    private int screenTop(View view) {
+        int[] position=new int[2];
+        view.getLocationOnScreen(position);
+        return position[1];
+    }
+    private boolean activeText(String title) {
+        return !getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(app.L(title)).isEmpty();
+    }
+    private void clickActive(String title) {
+        android.view.accessibility.AccessibilityNodeInfo node=getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(app.L(title)).get(0);
+        while(node!=null&&!node.isClickable())node=node.getParent();
+        if(node==null||!node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))throw new AssertionError("Active control is not clickable "+title);
+        waitForIdleSync();
+    }
+    private void assertCardLayout(String key,String manageTitle)throws Exception {
+        LinearLayout computer=(LinearLayout)card(key),heading=(LinearLayout)computer.getChildAt(0);
+        TextView name=(TextView)heading.getChildAt(0);
+        HorizontalScrollView strip=(HorizontalScrollView)heading.getChildAt(1);
+        check(name.getWidth()>=heading.getWidth()*.4f&&name.getMaxLines()==2,"long computer name retains space "+key);
+        LinearLayout agents=(LinearLayout)strip.getChildAt(0);
+        check(agents.getChildCount()==5&&label(agents,"7")!=null&&label(agents,"2")!=null&&label(agents,"99+")!=null,"five Agent icons and per-Agent unread badges share name row "+key);
+        for(View view:views(agents))if(view instanceof ImageButton)check(view.getWidth()>=app.dp(48)&&view.getHeight()>=app.dp(48),"Agent touch target "+key+" "+view.getContentDescription());
+        View rename=label(computer,"重命名"),manage=label(computer,"管理");
+        check(rename instanceof Button&&manage instanceof Button&&rename.getParent()==manage.getParent()&&((View)rename.getParent()).getParent()==computer&&screenTop(rename)>screenTop(name),"visible rename and management action row "+key);
+        check(app.L(manageTitle).contentEquals(manage.getContentDescription()),"management action keeps its full accessible name "+key);
+        check(rename.getHeight()>=app.dp(48)&&manage.getHeight()>=app.dp(48),"visible action touch targets "+key);
+    }
     private void notifications()throws Exception {
         runOnMainSync(()-> {
             try {
                 CloudNotificationSources.replace(new JSONObject(CloudNative.sources()));
                 CloudNotificationSources.Source source=CloudNotificationSources.get(CloudNative.A);
-                ComputerNotifications.update(source.address,source.identity(),new JSONObject("{\"clients\":[{\"id\":\"codex\",\"enabled\":true,\"connected\":true,\"unread\":7},{\"id\":\"claude\",\"enabled\":true,\"connected\":true,\"unread\":2}]}"));
+                JSONObject data=new JSONObject("{\"clients\":[{\"id\":\"codex\",\"enabled\":true,\"connected\":true,\"unread\":7},{\"id\":\"claude\",\"enabled\":true,\"connected\":true,\"unread\":2},{\"id\":\"deepseek\",\"enabled\":true,\"connected\":true,\"unread\":0},{\"id\":\"zcode\",\"enabled\":true,\"connected\":true,\"unread\":105},{\"id\":\"antigravity\",\"enabled\":true,\"connected\":true,\"unread\":1}]}");
+                ComputerNotifications.update(source.address,source.identity(),data);
+                String direct=CloudNative.base();
+                ComputerNotifications.update(direct,EventClient.sessionCookie(CookieManager.getInstance().getCookie(direct+"/"),direct),data);
                 app.renderComputerNotifications();
             }
             catch(Exception error) {
                 throw new RuntimeException(error);
             }
         });
+        waitForIdleSync();
     }
     private void home()throws Exception {
         runOnMainSync(app::home);
@@ -145,6 +193,7 @@ public final class AndroidCloudHomeTests extends Instrumentation {
     }
     public void onStart() {
         try {
+            result.put("scope",options.getString("scope","full"));
             check(PACKAGE.equals(getTargetContext().getPackageName()),"isolated fixture package");
             CloudNative.start();
 
@@ -152,7 +201,7 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             SharedPreferences prefs=getTargetContext().getSharedPreferences("bridge",0);
             String direct=CloudNative.base(),polluted=CloudNative.archive('f');
             prefs.edit().clear().putString("language",options.getString("language","zh")).putString("settingsTheme",options.getString("theme","light")).putBoolean("cloud-account-enabled",true).putBoolean("alerts",false)
-            .putStringSet("origins",new HashSet<>(Arrays.asList(direct,"https://direct-offline.invalid",polluted))).putString("active",polluted).putString("name:"+direct,"办公室电脑").putString("name:https://direct-offline.invalid","离线直连电脑")
+            .putStringSet("origins",new HashSet<>(Arrays.asList(direct,"https://direct-offline.invalid",polluted))).putString("active",polluted).putString("name:"+direct,"办公室电脑 · MacBook Pro 2026").putString("name:https://direct-offline.invalid","离线直连电脑")
             .putLong("recent-connected:"+CloudNative.A,300000).putLong("recent-connected:"+direct,200000).putLong("last-opened:"+CloudNative.B,100000)
             .putString("notificationCheckpoint:"+polluted,"preserved-checkpoint").putString("cloud-notification-route:"+polluted,"{\"profile\":\"fixture-profile\",\"binding\":\"archived-binding\",\"name\":\"Old cloud computer\"}")
             .putStringSet("cloud-archives:fixture-profile",new HashSet<>(Arrays.asList(polluted))).apply();
@@ -166,6 +215,7 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             until(()->card(CloudNative.A)!=null);
             notifications();
             output=new File(getTargetContext().getFilesDir(),"cloud-home-"+options.getString("name","paired-light"));
+            if(output.isDirectory())for(File previous:output.listFiles())if(!previous.delete())throw new IOException("Could not clear prior fixture output "+previous);
             output.mkdirs();
             check(!prefs.getStringSet("origins",Collections.emptySet()).contains(polluted)&&!prefs.contains("active"),"legacy internal origin removed from direct storage");
             check("preserved-checkpoint".equals(prefs.getString("notificationCheckpoint:"+polluted,""))&&prefs.contains("cloud-notification-route:"+polluted)&&prefs.getStringSet("cloud-archives:fixture-profile",Collections.emptySet()).contains(polluted),"migration preserves notification and cloud archive routes");
@@ -178,14 +228,76 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             check(keys().subList(0,3).equals(Arrays.asList(CloudNative.A,direct,CloudNative.B)),"mixed cloud and direct recent ordering");
             check(card(CloudNative.C)!=null&&card(CloudNative.D)!=null&&card("cloud:fixture-profile:unpaired")==null,"default hide retains disabled and unknown paired computers");
             View scan=label(app.getWindow().getDecorView(),"扫码连接电脑"),heading=label(app.getWindow().getDecorView(),"我的电脑");
-            check(scan!=null&&heading!=null&&scan.getTop()<=heading.getTop(),"connect actions appear before computer list");
+            check(scan!=null&&heading!=null&&screenTop(scan)<screenTop(heading),"connect actions appear before computer list");
+            String cloudEntryText=app.L("云服务")+"\n"+app.L("国内直连最佳");
+            Button cloudEntry=(Button)label(app.getWindow().getDecorView(),cloudEntryText);
+            check(cloudEntry!=null&&cloudEntry.getParent()==scan.getParent()&&((ViewGroup)scan.getParent()).getChildAt(0)==cloudEntry&&screenTop(cloudEntry)<screenTop(scan),"cloud service is first in the shared connection card");
+            check(views(app.getWindow().getDecorView()).stream().filter(view->view instanceof TextView&&((TextView)view).getText().toString().equals(cloudEntryText)).count()==1,"home has one cloud service entry");
+            check(cloudEntry.getCompoundDrawablesRelative()[0]!=null&&cloudEntry.getCompoundDrawablesRelative()[2]!=null,"cloud service entry retains cloud icon and navigation affordance");
+            android.graphics.drawable.RippleDrawable cloudFace=(android.graphics.drawable.RippleDrawable)cloudEntry.getBackground();
+            int cloudFill=((android.graphics.drawable.GradientDrawable)cloudFace.getDrawable(0)).getColor().getDefaultColor();
+            check(android.graphics.Color.blue(cloudFill)-android.graphics.Color.red(cloudFill)>20,"cloud service has a visible blue background in the current theme");
+            check(((TextView)label(app.getWindow().getDecorView(),"输入网关地址")).getLineCount()<=2&&((TextView)label(app.getWindow().getDecorView(),"DSH Mobile")).getLineCount()<=2,"alternative connection labels stay within two lines");
+            check(label(app.getWindow().getDecorView(),"电脑上的工作，\n带在身边。")!=null&&label(app.getWindow().getDecorView(),"继续聊天、查看结果，让电脑替你运行。")!=null,"paired home retains the original introduction");
+            assertCardLayout(CloudNative.A,"管理云服务");
+            assertCardLayout(direct,"管理这台电脑");
             check(label(card(CloudNative.A),"连接")==null&&label(card(CloudNative.A),"扫码配对")==null,"cloud card has no duplicate connection button");
             check(label(card(CloudNative.B),app.L("离线")+" · "+app.L("已配对"))!=null&&label(card(CloudNative.D),app.L("状态未知")+" · "+app.L("已配对"))!=null&&label(card(CloudNative.C),app.L("在线")+" · "+app.L("已配对 · 连接已关闭"))!=null,"online offline unknown disabled state labels");
             capture("home-top");
+            reveal(card(CloudNative.A));
+            capture("home-first-cards");
+            HorizontalScrollView agents=(HorizontalScrollView)((LinearLayout)((LinearLayout)card(CloudNative.A)).getChildAt(0)).getChildAt(1);
+            runOnMainSync(()->agents.scrollTo(agents.getChildAt(0).getWidth(),0));
+            waitForIdleSync();
+            View lastAgent=((LinearLayout)agents.getChildAt(0)).getChildAt(4);
+            android.graphics.Rect visible=new android.graphics.Rect();
+            check(lastAgent.getGlobalVisibleRect(visible)&&visible.width()>=app.dp(48),"horizontal Agent strip reveals the fifth complete touch target");
+            capture("home-agents-end");
+            reveal(card(direct));
+            capture("home-direct-card");
             scroll(app.getWindow().getDecorView(),true);
             capture("home-lower");
             scroll(app.getWindow().getDecorView(),false);
             assertTextFits(app.getWindow().getDecorView());
+
+            tap(cloudEntry);
+            CloudComputers cloudEntryOwner=(CloudComputers)field(app,"cloud");
+            until(()->field(cloudEntryOwner,"page")!=null);
+            CloudServicePage cloudEntryPage=(CloudServicePage)field(cloudEntryOwner,"page");
+            check(cloudEntryPage.isShowing()&&CloudNative.opens==0,"cloud entry opens account management without connecting a computer");
+            runOnMainSync(cloudEntryPage::dismiss);
+
+            // The visible action rows keep the existing native operations accessible.
+            reveal(card(CloudNative.A));
+            tap(label(card(CloudNative.A),"重命名"));
+            waitForIdleSync();
+            check(activeText(CloudNative.NAME)&&activeText("保存"),"visible cloud rename opens the existing editor");
+            clickActive("取消");
+            tap(label(card(CloudNative.A),"管理"));
+            waitForIdleSync();
+            check(activeText("重新配对")&&activeText("管理云服务"),"visible cloud management retains the pairing menu");
+            clickActive("管理云服务");
+            CloudComputers actionsCloud=(CloudComputers)field(app,"cloud");
+            until(()->field(actionsCloud,"page")!=null);
+            CloudServicePage actionsPage=(CloudServicePage)field(actionsCloud,"page");
+            check(actionsPage!=null&&actionsPage.isShowing(),"visible cloud management opens the full service directory");
+            runOnMainSync(actionsPage::dismiss);
+            reveal(card(direct));
+            tap(label(card(direct),"重命名"));
+            waitForIdleSync();
+            check(activeText("重命名电脑"),"visible direct rename opens the existing editor");
+            clickActive("取消");
+            tap(label(card(direct),"管理"));
+            waitForIdleSync();
+            check(activeText("移除此电脑")&&activeText("保存"),"visible direct management opens the existing channel controls");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            waitForIdleSync();
+            check(CloudNative.opens==0,"card management controls do not start a connection");
+
+            if("home".equals(options.getString("scope"))) {
+                writePassed();
+                return;
+            }
 
             // Verify the complete cloud directory and its existing pairing flow.
             runOnMainSync(app::cloudAccount);
@@ -255,7 +367,7 @@ public final class AndroidCloudHomeTests extends Instrumentation {
                 break;
             }
             check(provider!=null,"production cloud provider icon exists");
-            runOnMainSync(provider::performClick);
+            tap(provider);
             until(()->prefs.getLong("recent-connected:"+CloudNative.A,0)>300000);
             long cloudTime=prefs.getLong("recent-connected:"+CloudNative.A,0);
             check(CloudNative.opens==1&&"fixture-profile".equals(CloudNative.lastProfile)&&"binding-a".equals(CloudNative.lastBinding),"provider icon reopens exact cloud account and binding");
@@ -263,6 +375,15 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             runOnMainSync(app::rememberConnection);
             waitForIdleSync();
             check(prefs.getLong("recent-connected:"+CloudNative.A,0)==cloudTime,"passive cloud authentication does not update recency");
+            until(()->CloudNative.requests.stream().anyMatch(request->request.startsWith("/?client=codex ")));
+            check(CloudNative.opens==1,"Agent icon opens its provider once without a card connection");
+            home();
+            final int beforeCardOpen=CloudNative.opens;
+            final long beforeCardTime=cloudTime;
+            tap(((LinearLayout)((LinearLayout)card(CloudNative.A)).getChildAt(0)).getChildAt(0));
+            until(()->CloudNative.opens==beforeCardOpen+1&&prefs.getLong("recent-connected:"+CloudNative.A,0)>beforeCardTime);
+            cloudTime=prefs.getLong("recent-connected:"+CloudNative.A,0);
+            check("fixture-profile".equals(CloudNative.lastProfile)&&"binding-a".equals(CloudNative.lastBinding),"whole cloud card opens the exact binding once");
 
             // Successful user connections reorder the same list.
             home();
@@ -348,15 +469,7 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             until(()->prefs.getLong("recent-connected:dsh:"+dshId,0)>0);
             check(prefs.getLong("recent-connected:dsh:"+dshId,0)>0,"successful DSH retry records its connection time");
-            result.put("status","passed");
-            try(FileWriter writer=new FileWriter(new File(output,"result.json"))) {
-                writer.write(result.toString(2));
-            }
-            runOnMainSync(app::home);
-            Bundle report=new Bundle();
-            report.putString("result","PASS");
-            report.putString("output",output.toString());
-            finish(0,report);
+            writePassed();
         }
         catch(Throwable error) {
             try {
@@ -373,10 +486,22 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             finish(1,report);
         }
     }
+    private void writePassed()throws Exception {
+        result.put("status","passed");
+        try(FileWriter writer=new FileWriter(new File(output,"result.json"))) {
+            writer.write(result.toString(2));
+        }
+        runOnMainSync(app::home);
+        Bundle report=new Bundle();
+        report.putString("result","PASS");
+        report.putString("output",output.toString());
+        finish(0,report);
+    }
 }
 /** The only replacement is the cloud account boundary. All UI and routing code is production. */
 final class CloudNative {
     static final String A=archive('a'),B=archive('b'),C=archive('c'),D=archive('d');
+    static final String NAME="研究工作站 · 上海办公室 Mac Studio";
     static volatile int opens,pairRequests,devicesRequests,destructiveCalls,authRequests,grantedAuth,failedDocuments,successfulDocuments,documentStatus=200;
     static volatile boolean authenticated=true;
     static String lastProfile,lastBinding;
@@ -444,11 +569,11 @@ final class CloudNative {
         return row;
     }
     static JSONObject directory()throws Exception {
-        JSONArray devices=new JSONArray().put(device("a","研究工作站","active",true,A)).put(device("b","离线云电脑","active",false,B)).put(device("c","连接关闭的电脑","disabled",true,C)).put(device("d","状态待确认的电脑","active",JSONObject.NULL,D)).put(device("unpaired","未配对电脑","unpaired",true,null)).put(device("pending","待配对电脑","pending",true,null)).put(device("revoked","已撤销电脑","revoked",true,null));
+        JSONArray devices=new JSONArray().put(device("a",NAME,"active",true,A)).put(device("b","离线云电脑","active",false,B)).put(device("c","连接关闭的电脑","disabled",true,C)).put(device("d","状态待确认的电脑","active",JSONObject.NULL,D)).put(device("unpaired","未配对电脑","unpaired",true,null)).put(device("pending","待配对电脑","pending",true,null)).put(device("revoked","已撤销电脑","revoked",true,null));
         return new JSONObject().put("profiles",new JSONArray().put(new JSONObject().put("id","fixture-profile").put("serverType","official").put("login","research@example.invalid"))).put("devices",devices).put("errors",new JSONArray());
     }
     static String sources()throws Exception {
-        return new JSONObject().put("sources",new JSONArray().put(new JSONObject().put("profile","fixture-profile").put("binding","binding-a").put("name","研究工作站").put("archiveOrigin",A).put("entry",base()+"/#cmb-cloud="+repeat('9',32)).put("authority",repeat('9',32)))).toString();
+        return new JSONObject().put("sources",new JSONArray().put(new JSONObject().put("profile","fixture-profile").put("binding","binding-a").put("name",NAME).put("archiveOrigin",A).put("entry",base()+"/#cmb-cloud="+repeat('9',32)).put("authority",repeat('9',32)))).toString();
     }
     static void call(Context context,JSONObject command,java.util.function.Consumer<JSONObject> done,java.util.function.Consumer<String> failed) {
         new Handler(Looper.getMainLooper()).post(()-> {
@@ -467,7 +592,7 @@ final class CloudNative {
             opens++;
             lastProfile=command.optString("profile");
             lastBinding=command.optString("binding");
-            return new JSONObject().put("entry",base()+"/#cmb-cloud="+repeat('9',32)).put("authority",repeat('9',32)).put("archiveOrigin",A).put("name","研究工作站");
+            return new JSONObject().put("entry",base()+"/#cmb-cloud="+repeat('9',32)).put("authority",repeat('9',32)).put("archiveOrigin",A).put("name",NAME);
         }
         if(op.equals("requestPairing")) {
             pairRequests++;

@@ -17,6 +17,7 @@ parser.add_argument('--keystore', required=True, type=Path)
 parser.add_argument('--store-pass-env', default='CMB_ANDROID_STORE_PASSWORD')
 parser.add_argument('--work-dir', type=Path, default=ROOT / '.tmp/android-cloud-home-tests')
 parser.add_argument('--case', choices=['paired-light', 'paired-dark-narrow'], action='append')
+parser.add_argument('--home-only', action='store_true', help='Run home layout, screenshots and native entry/action taps.')
 args = parser.parse_args()
 if not args.serial.startswith('emulator-') or not args.serial[9:].isdigit():
     parser.error('Select an existing Android emulator explicitly.')
@@ -98,7 +99,8 @@ try:
         device('shell', 'wm', 'size', '840x1800' if narrow else 'reset')
         device('shell', 'settings', 'put', 'system', 'font_scale', '1.3' if narrow else '1.0')
         device('shell', 'cmd', 'uimode', 'night', 'yes' if narrow else 'no')
-        output = device('shell', 'am', 'instrument', '-w', '-r', '-e', 'theme', 'dark' if narrow else 'light', '-e', 'language', 'en' if narrow else 'zh', '-e', 'name', case, PACKAGE + '/io.github.try2love.codexbridge.AndroidCloudHomeTests').decode()
+        scope = ['-e', 'scope', 'home'] if args.home_only else []
+        output = device('shell', 'am', 'instrument', '-w', '-r', '-e', 'theme', 'dark' if narrow else 'light', '-e', 'language', 'en' if narrow else 'zh', '-e', 'name', case, *scope, PACKAGE + '/io.github.try2love.codexbridge.AndroidCloudHomeTests').decode()
         (work / (case + '.log')).write_text(output)
         print(output)
         target = work / case

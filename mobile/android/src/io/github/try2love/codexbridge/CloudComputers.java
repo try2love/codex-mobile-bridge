@@ -142,8 +142,8 @@ final class CloudComputers {
     if(pending&&!id.isEmpty())pairingCode(profile,id,name,device.optString("safety"));
     else requestPairing(profile,gateway.optString("id"),id,name);
    };
-   LinearLayout card=app.card(),heading=app.column();heading.setOrientation(0);heading.setGravity(android.view.Gravity.CENTER_VERTICAL);heading.addView(app.computerTitle(name),new LinearLayout.LayoutParams(0,-2,1));heading.addView(app.computerMore(name,new String[]{"重命名","管理云服务",paired?"重新配对":"扫码配对"},new Runnable[]{()->rename(profile,gateway.optString("id"),name),()->showPage(profile),pairing}),new LinearLayout.LayoutParams(app.dp(48),app.dp(48)));app.add(heading,card,4);
-   if(home&&GatewayURL.cloudArchive(archive))app.add(app.computerNotifications(archive),card,4);
+   LinearLayout card=app.card(),heading=app.column();heading.setOrientation(0);heading.setGravity(android.view.Gravity.CENTER_VERTICAL);heading.addView(app.computerTitle(name),new LinearLayout.LayoutParams(0,-2,1));
+   if(home&&GatewayURL.cloudArchive(archive))heading.addView(app.computerNotifications(archive));app.add(heading,card,4);
    String kind="custom".equals(device.optString("sourceKind"))?device.optString("customOrigin").replaceFirst("^https://",""):app.L("官方云服务");
    String connectivity=app.L(directoryPending?"正在刷新":!known?"状态未知":online?"在线":"离线");
    String pairingState=app.L(disabled&&paired?"已配对 · 连接已关闭":paired?"已配对":pending?"待扫码配对":"revoked".equals(status)?"配对已撤销":"未配对");
@@ -153,6 +153,9 @@ final class CloudComputers {
    TextView source=app.text(kind+" · "+device.optString("sourceLogin"),13);source.setTextColor(app.homeMutedColor());app.add(source,card,8);
    if(pending&&!device.optString("safety").isEmpty())app.add(app.text(device.optString("safety"),13),card,4);
    if(device.has("proofError"))app.add(app.text(app.L(device.optString("proofError")),13),card,4);
+   app.add(app.computerActions(()->rename(profile,gateway.optString("id"),name),"管理云服务",anchor->{
+    PopupMenu menu=new PopupMenu(anchor.getContext(),anchor,android.view.Gravity.END);menu.getMenu().add(0,0,0,app.L("管理云服务"));menu.getMenu().add(0,1,1,app.L(paired?"重新配对":"扫码配对"));menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)showPage(profile);else pairing.run();return true;});menu.show();
+   }),card,0);
    card.setOnClickListener(t->{if(disabled&&paired)showPage(profile);else if(active&&paired)open(profile,id,name);else if(online)pairing.run();else app.message(app.L(known?"这台电脑当前离线，请上线后配对":"电脑状态未知，请刷新状态"));});card.setFocusable(true);card.setContentDescription(app.L(disabled&&paired?"管理云服务":"连接 ")+name+" · "+connectivity+" · "+pairingState);
    return card;
  }

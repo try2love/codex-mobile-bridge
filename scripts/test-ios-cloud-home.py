@@ -26,7 +26,7 @@ dsh_navigation = section(dsh, '    func webView(_ webView: WKWebView, decidePoli
 document_start = section(app, '    func webView(_ webView: WKWebView, didStartProvisionalNavigation', '    func webView(_ webView: WKWebView, didCommit')
 document_start = document_start.split('{', 1)[1].rsplit('}', 1)[0]
 recent_migration = section(app, '                for prefix in ["last-opened:", "recent-connected:"]', '                self.connect(target, address: next);')
-card_action = section(app, '        let open: () -> Void = { [weak self] in self?.cloudTask', '        let title = homeTextButton(name, symbol: "cloud.fill", action: open)')
+card_action = section(app, '        let open: () -> Void = { [weak self] in self?.cloudTask', '        let title = homeTextButton(name, action: open)')
 fixture = '''import Foundation
 
 enum MobileStrings { static func text(_ value: String) -> String { value } }

@@ -152,7 +152,7 @@ private final class ComputerCard: UIStackView, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         var target = touch.view
         while let current = target, current !== self {
-            if current is UIControl { return false }
+            if current is UIControl || current is UIScrollView { return false }
             target = current.superview
         }
         return true
@@ -479,31 +479,31 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             else if online != true { self?.info(MobileStrings.text(online == false ? "这台电脑当前离线，请上线后配对" : "电脑状态未知，请刷新状态")) }
             else { self?.pairCloud(profile, gateway: gatewayId, binding: binding, name: name) }
         } }
-        let title = homeTextButton(name, symbol: "cloud.fill", action: open)
+        let title = homeTextButton(name, action: open)
         title.contentHorizontalAlignment = .leading; title.configuration?.titleLineBreakMode = .byWordWrapping
         title.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
-        let more = computerMore(name, actions: [
-            UIAction(title: MobileStrings.text("重命名"), image: UIImage(systemName: "pencil")) { [weak self] _ in self?.cloudTask { [weak self] in self?.renameCloud(profile, gateway: gatewayId, name: name) } },
+        let rename = button(MobileStrings.text("重命名"), symbol: "pencil") { [weak self] in self?.cloudTask { [weak self] in self?.renameCloud(profile, gateway: gatewayId, name: name) } }
+        let manage = computerManagement(name, actions: [
             UIAction(title: MobileStrings.text("管理云服务"), image: UIImage(systemName: "cloud.fill")) { [weak self] _ in self?.cloudTask { [weak self] in
                 guard let self else { return }; if let profile = self.cloudProfiles.first(where: { $0["id"] as? String == profile }) { self.manageCloud(profile) } else { self.cloudDirectory() }
             } },
             UIAction(title: MobileStrings.text(paired ? "重新配对" : "扫码配对"), image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in self?.cloudTask { [weak self] in self?.pairCloud(profile, gateway: gatewayId, binding: binding, name: name) } }
         ])
-        let heading = UIStackView(arrangedSubviews: [title, more]); heading.axis = .horizontal; heading.alignment = .center; heading.spacing = 8
+        let apps = UIStackView(); apps.axis = .horizontal; apps.spacing = 0
+        let heading = computerHeading(title, apps: apps)
         let status = label("", size: 13); paintComputerState(status, online: online)
         let pairingText = active ? "已允许连接" : paired ? "已配对 · 连接已关闭" : statusName == "pending" ? "等待配对确认" : statusName == "revoked" ? "配对已撤销" : "需要扫码配对"
         let pairing = homeDetailLabel(MobileStrings.text(pairingText))
         let state = UIStackView(arrangedSubviews: [status, pairing]); state.axis = .horizontal; state.spacing = 10; state.alignment = .firstBaseline
         let source = cloudProfiles.first { $0["id"] as? String == profile }.map(profileTitle) ?? row["source"] as? String ?? ""
-        let item = card([heading, state, homeDetailLabel(source)], open: open)
+        let item = card([heading, state, homeDetailLabel(source), computerActions([rename, manage])], open: open)
         item.accessibilityIdentifier = "computer:" + cloudComputerKey(row)
         if let address = row["archiveOrigin"] as? String, CloudConnection.isArchiveOrigin(address) {
             let route = ["profile": profile, "binding": binding, "name": name]
             if cloudArchives[address] != route {
                 var archives = cloudArchives; archives[address] = route; defaults.set(archives, forKey: "cloud-archives-v1")
             }
-            let apps = UIStackView(); apps.axis = .horizontal; apps.spacing = 0; apps.alignment = .leading
-            computerNotifications[address] = apps; item.addArrangedSubview(computerNotificationRow(apps)); updateComputerNotifications(computerSnapshots[address], address: address)
+            computerNotifications[address] = apps; updateComputerNotifications(computerSnapshots[address], address: address)
         }
         return item
     }
@@ -1617,20 +1617,41 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         label.attributedText = text; label.textColor = UIColor.label.withAlphaComponent(0.72); label.accessibilityLabel = state
     }
     private func homeConnections() -> UIStackView {
+        let cloud = button(MobileStrings.text("云服务"), symbol: "cloud.fill") { [weak self] in self?.cloudDirectory() }
+        cloud.configuration?.subtitle = MobileStrings.text("国内直连最佳"); cloud.configuration?.titleAlignment = .leading; cloud.contentHorizontalAlignment = .leading
+        cloud.configuration?.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { values in var next = values; next.foregroundColor = UIColor.label.withAlphaComponent(0.72); return next }
+        cloud.configuration?.background.backgroundColor = UIColor.systemTeal.withAlphaComponent(0.20); cloud.configuration?.background.backgroundColorTransformer = nil
+        cloud.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 18)
         let scan = button(MobileStrings.text("扫码连接电脑"), symbol: "qrcode.viewfinder", primary: true) { [weak self] in self?.scan() }
         let address = button(MobileStrings.text("输入网关地址"), symbol: "link") { [weak self] in self?.manualAddress() }
-        for item in [scan, address] { item.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12); item.configuration?.titleLineBreakMode = .byWordWrapping; item.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true }
-        let direct = UIStackView(arrangedSubviews: [scan, address]); direct.axis = .horizontal; direct.spacing = 8; direct.distribution = .fillEqually
-        let group = column(spacing: 4); group.addArrangedSubview(direct); group.addArrangedSubview(homeTextButton("DSH Mobile") { [weak self] in self?.manualDsh() }); return group
+        let dsh = button("DSH Mobile", symbol: "link") { [weak self] in self?.manualDsh() }
+        for item in [cloud, scan, address, dsh] { item.configuration?.titleLineBreakMode = .byWordWrapping; item.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
+        let secondary = UIStackView(arrangedSubviews: [address, dsh]); secondary.axis = .horizontal; secondary.spacing = 8; secondary.distribution = .fillEqually
+        return card([cloud, scan, secondary])
     }
-    private func computerMore(_ name: String, actions: [UIMenuElement]) -> UIButton {
-        let value = UIButton(type: .system); var configuration = UIButton.Configuration.plain(); configuration.image = UIImage(systemName: "ellipsis"); configuration.baseForegroundColor = .label; value.configuration = configuration
-        value.accessibilityLabel = MobileStrings.text("更多选项") + " · " + name; value.menu = UIMenu(children: actions); value.showsMenuAsPrimaryAction = true
-        NSLayoutConstraint.activate([value.widthAnchor.constraint(equalToConstant: 44), value.heightAnchor.constraint(equalToConstant: 44)]); return value
+    private func computerManagement(_ name: String, actions: [UIMenuElement]) -> UIButton {
+        let value = UIButton(type: .system); var configuration = UIButton.Configuration.tinted()
+        configuration.title = MobileStrings.text("管理"); configuration.image = UIImage(systemName: "slider.horizontal.3"); configuration.imagePadding = 10
+        configuration.baseForegroundColor = .label; configuration.baseBackgroundColor = .secondarySystemFill; configuration.cornerStyle = .fixed; configuration.background.cornerRadius = 16; value.configuration = configuration
+        value.accessibilityLabel = MobileStrings.text("管理云服务") + " · " + name; value.menu = UIMenu(children: actions); value.showsMenuAsPrimaryAction = true; return value
     }
-    private func computerNotificationRow(_ apps: UIStackView) -> UIStackView {
+    private func computerHeading(_ title: UIButton, apps: UIStackView) -> UIStackView {
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); title.configuration?.titleLineBreakMode = .byTruncatingTail; title.titleLabel?.numberOfLines = 1
         apps.setContentHuggingPriority(.required, for: .horizontal); apps.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = UIStackView(arrangedSubviews: [apps, UIView()]); row.axis = .horizontal; return row
+        let scroll = UIScrollView(); scroll.alwaysBounceHorizontal = false; scroll.isHidden = apps.arrangedSubviews.isEmpty; scroll.translatesAutoresizingMaskIntoConstraints = false
+        apps.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(apps)
+        let heading = UIStackView(arrangedSubviews: [title, scroll]); heading.axis = .horizontal; heading.alignment = .center; heading.spacing = 8
+        let contentWidth = scroll.widthAnchor.constraint(equalTo: apps.widthAnchor); contentWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([apps.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor), apps.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor), apps.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor), apps.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor), apps.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor), scroll.heightAnchor.constraint(equalToConstant: 44), scroll.widthAnchor.constraint(lessThanOrEqualTo: heading.widthAnchor, multiplier: 0.55), contentWidth])
+        return heading
+    }
+    private func computerActions(_ buttons: [UIButton]) -> UIStackView {
+        for item in buttons {
+            item.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 8, bottom: 14, trailing: 8); item.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17)
+            item.configuration?.titleLineBreakMode = .byClipping; item.titleLabel?.numberOfLines = 1; item.titleLabel?.adjustsFontSizeToFitWidth = true; item.titleLabel?.minimumScaleFactor = 0.5
+            item.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
+        let actions = UIStackView(arrangedSubviews: buttons); actions.axis = .horizontal; actions.distribution = .fillEqually; actions.spacing = 8; return actions
     }
     private func card(_ items: [UIView], open: (() -> Void)? = nil) -> UIStackView {
         let v: UIStackView = open.map { ComputerCard(open: $0) } ?? UIStackView()
@@ -1721,17 +1742,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         clear(); navigation(home: true); subtitle.isHidden = true
         let container = UIView(); page.addArrangedSubview(container); let content = scrollContent(in: container)
         let hasComputers = !saved.isEmpty || !DshMobileStore.ids.isEmpty || !cloudProfiles.isEmpty || !cloudArchives.isEmpty
-        if !hasComputers {
-        let visual = UIImageView(image: UIImage(systemName: "desktopcomputer")); visual.tintColor = .label; visual.contentMode = .scaleAspectFit; visual.heightAnchor.constraint(equalToConstant: 54).isActive = true
-        let hero = column(spacing: 14); hero.addArrangedSubview(visual)
-        let heading = label(MobileStrings.text("电脑上的工作，\n带在身边。"), size: 30, weight: .semibold); heading.textAlignment = .center; hero.addArrangedSubview(heading)
-        let hint = label(MobileStrings.text("继续聊天、查看结果，让电脑替你运行。"), secondary: true); hint.textAlignment = .center; hero.addArrangedSubview(hint)
-        hero.setCustomSpacing(24, after: visual); content.addArrangedSubview(hero)
-        }
-        let cloudEntry = button(MobileStrings.text("云服务"), symbol: "cloud.fill") { [weak self] in self?.cloudDirectory() }
-        cloudEntry.configuration?.subtitle = MobileStrings.text("国内直连最佳"); cloudEntry.configuration?.titleAlignment = .leading; cloudEntry.contentHorizontalAlignment = .leading
-        cloudEntry.configuration?.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { values in var next = values; next.foregroundColor = UIColor.label.withAlphaComponent(0.72); return next }
-        cloudEntry.configuration?.baseBackgroundColor = .secondarySystemGroupedBackground; cloudEntry.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 18, bottom: 12, trailing: 18); content.addArrangedSubview(cloudEntry)
+        let visual = UIImageView(image: UIImage(systemName: "desktopcomputer")); visual.tintColor = .label; visual.contentMode = .scaleAspectFit; visual.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let hero = column(spacing: 10); hero.addArrangedSubview(visual)
+        let heading = label(MobileStrings.text("电脑上的工作，\n带在身边。"), size: 26, weight: .semibold); heading.textAlignment = .center; hero.addArrangedSubview(heading)
+        let hint = label(MobileStrings.text("继续聊天、查看结果，让电脑替你运行。"), size: 14, secondary: true); hint.textAlignment = .center; hero.addArrangedSubview(hint)
+        hero.setCustomSpacing(16, after: visual); content.addArrangedSubview(hero)
         content.addArrangedSubview(homeConnections())
         let computersHeading = UIStackView(arrangedSubviews: [label(MobileStrings.text("我的电脑"), size: 19, weight: .semibold), homeTextButton(MobileStrings.text("刷新状态"), symbol: "arrow.clockwise") { [weak self] in self?.checkComputers(); self?.sync(); self?.refreshCloud() }])
         computersHeading.axis = .horizontal; computersHeading.alignment = .center; computersHeading.spacing = 8; content.addArrangedSubview(computersHeading)
@@ -1791,15 +1806,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             if address.hasPrefix("dsh:") { rows.addArrangedSubview(dshComputer(String(address.dropFirst(4)))); continue }
             let open: () -> Void = { [weak self] in self?.openSaved(address) }
-            let title = homeTextButton(computerName(address), symbol: "desktopcomputer", action: open)
+            let title = homeTextButton(computerName(address), action: open)
             title.contentHorizontalAlignment = .leading; title.configuration?.titleLineBreakMode = .byWordWrapping
             title.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
             title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); computerTitles[address] = title
             let list = column(spacing: 4); addressLists[address] = list; paintAddresses(address)
             let apps = UIStackView(); apps.axis = .horizontal; apps.spacing = 0; computerNotifications[address] = apps
-            let more = computerMore(computerName(address), actions: [UIAction(title: MobileStrings.text("重命名"), image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameComputer(address) }, UIAction(title: MobileStrings.text("管理这台电脑"), image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in self?.manageComputer(address) }])
-            let heading = UIStackView(arrangedSubviews: [title, more]); heading.axis = .horizontal; heading.alignment = .center; heading.spacing = 8
-            let item = card([heading, list, computerNotificationRow(apps)], open: open); item.accessibilityIdentifier = "computer:" + address
+            let rename = button(MobileStrings.text("重命名"), symbol: "pencil") { [weak self] in self?.renameComputer(address) }
+            let manage = button(MobileStrings.text("管理"), symbol: "slider.horizontal.3") { [weak self] in self?.manageComputer(address) }
+            manage.accessibilityLabel = MobileStrings.text("管理这台电脑") + " · " + computerName(address)
+            let heading = computerHeading(title, apps: apps)
+            let item = card([heading, list, computerActions([rename, manage])], open: open); item.accessibilityIdentifier = "computer:" + address
             rows.addArrangedSubview(item); updateComputerNotifications(computerSnapshots[address], address: address)
         }
         if rows.arrangedSubviews.isEmpty {
@@ -1863,6 +1880,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             apps.addArrangedSubview(button)
         }
+        apps.superview?.isHidden = apps.arrangedSubviews.isEmpty
     }
     private func stopComputerChecks() {
         computerRevision += 1; computerTimer?.invalidate(); computerTimer = nil
@@ -3702,6 +3720,7 @@ enum MobileStrings {
         "账号": "Account",
         "密码": "Password",
         "登录": "Sign in",
+        "管理": "Manage",
         "管理云服务": "Manage cloud service",
         "重新登录": "Sign in again",
         "编辑登录配置": "Edit sign-in settings",
