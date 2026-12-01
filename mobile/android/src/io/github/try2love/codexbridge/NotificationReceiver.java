@@ -54,6 +54,7 @@ final class NotificationReceiver implements AutoCloseable {
     if (closed) return;
     Map<String, String> bindings = new HashMap<>();
     if (active) for (String origin : new HashSet<>(prefs.getStringSet("origins", Collections.emptySet()))) {
+      if(GatewayURL.cloudArchive(origin))continue;
       if(!GatewayChannels.enabled(prefs,origin,origin))continue;
       EventClient.setName(origin, prefs.getString("cookieName:" + origin, null));
       String binding = binding(origin);

@@ -13,8 +13,10 @@ final class CloudComputers {
  private LinearLayout rows;
  private JSONObject lastDirectory;
  private JSONArray profiles;
+ private final List<android.view.View> cards=new ArrayList<>();
  private CloudServicePage page;
- private boolean directoryPending,opening;
+ private boolean directoryPending,directoryUnavailable,opening;
+ private String directoryError;
  private int generation;
  CloudComputers(MainActivity app){this.app=app;}
  boolean enabled(){return app.prefs.getBoolean("cloud-account-enabled",false);}
@@ -34,11 +36,13 @@ final class CloudComputers {
  }
  void closeView(){CloudNative.call(app,command("close"),value->{},error->{});}
  void leave(){
-  generation++;rows=null;directoryPending=false;
+  generation++;rows=null;cards.clear();directoryPending=false;
   if(opening){opening=false;closeView();}
   if(page!=null){page.dismiss();page=null;}
  }
- void show(LinearLayout parent){rows=app.column();app.add(rows,parent,0);if(enabled())refresh();}
+ void show(LinearLayout parent){rows=parent;if(enabled())refresh();}
+ boolean hideUnpaired(){return app.prefs.getBoolean("cloud-hide-unpaired",true);}
+ void hideUnpaired(boolean hidden){app.prefs.edit().putBoolean("cloud-hide-unpaired",hidden).apply();if(lastDirectory!=null)render(lastDirectory);}
  String profileTitle(JSONObject p){
   String kind="custom".equals(p.optString("serverType"))?p.optString("customOrigin").replaceFirst("^https://",""):app.L("官方云服务");
   return kind+" · "+p.optString("login");
@@ -95,44 +99,75 @@ final class CloudComputers {
      JSONObject row=devices.optJSONObject(i),computer=row==null?null:row.optJSONObject("gateway");
      if(row!=null&&computer!=null&&profile.equals(row.optString("profile"))&&gateway.equals(computer.optString("id"))){
       try{row.put("name",v.getString("name"));}catch(JSONException error){throw new AssertionError(error);}
-      render(lastDirectory);break;
+      render(lastDirectory);if(page!=null&&page.isShowing())page.refreshDirectory();break;
      }
     }
    })).show();
  }
  void refresh(){
   if(!enabled()||rows==null)return;
-  if(lastDirectory!=null)render(lastDirectory);
-  if(directoryPending)return;
-  directoryPending=true;
-  call(command("devices","name","Android Bridge"),v->{directoryPending=false;render(v);},
-   error->{directoryPending=false;if(rows!=null)app.add(app.text(error,14),rows,4);});
+  refreshDirectory();
  }
+ void refreshDirectory(){
+  if(directoryPending)return;
+  directoryPending=true;directoryError=null;
+  if(lastDirectory!=null)render(lastDirectory);
+  else if(rows!=null){TextView loading=app.text(app.L("正在读取云电脑…"),14);loading.setTextColor(app.homeMutedColor());cards.add(loading);app.addHomeComputer(loading,"");}
+  if(page!=null&&page.isShowing())page.refreshDirectory();
+  call(command("devices","name","Android Bridge"),v->{directoryPending=false;directoryUnavailable=false;render(v);if(page!=null&&page.isShowing())page.refreshDirectory();},
+   error->{directoryPending=false;directoryUnavailable=true;directoryError=error;if(lastDirectory!=null)render(lastDirectory);else clearCards();if(rows!=null){TextView failure=app.text(error,14);cards.add(failure);app.addHomeComputer(failure,"");}if(page!=null&&page.isShowing())page.refreshDirectory();});
+ }
+ private void clearCards(){for(android.view.View card:cards)app.removeHomeComputer(card);cards.clear();}
  private void render(JSONObject value){
-  if(rows==null)return;
   lastDirectory=value;if(value.has("profiles"))profiles=value.optJSONArray("profiles");
-  rows.removeAllViews();JSONArray devices=value.optJSONArray("devices");if(devices==null)return;
+  if(rows==null)return;
+  clearCards();JSONArray devices=value.optJSONArray("devices");if(devices==null)return;
   for(int i=0;i<devices.length();i++){
    JSONObject device=devices.optJSONObject(i),gateway=device==null?null:device.optJSONObject("gateway");if(gateway==null)continue;
+   if(hideUnpaired()&&!paired(device))continue;
+   LinearLayout card=deviceCard(device,true);String archive=device.optString("archiveOrigin");
+   cards.add(card);app.addHomeComputer(card,GatewayURL.cloudArchive(archive)?archive:"cloud:"+device.optString("profile")+":"+gateway.optString("id"));
+  }
+  if(cards.isEmpty()){TextView empty=app.text(app.L(hideUnpaired()?"暂无已配对的云电脑":"暂无云电脑"),14);empty.setTextColor(app.homeMutedColor());cards.add(empty);app.addHomeComputer(empty,"");}
+  JSONArray errors=value.optJSONArray("errors");if(errors!=null)for(int i=0;i<errors.length();i++){TextView error=app.text(errors.optString(i),14);cards.add(error);app.addHomeComputer(error,"");}
+  app.sortHomeComputers();app.renderComputerNotifications();
+ }
+ private boolean paired(JSONObject device){String status=device.optString("status");return ("active".equals(status)||"disabled".equals(status))&&GatewayURL.cloudArchive(device.optString("archiveOrigin"));}
+ private LinearLayout deviceCard(JSONObject device,boolean home){
+  JSONObject gateway=device.optJSONObject("gateway");
    String id=device.optString("binding_id"),profile=device.optString("profile"),name=device.optString("name"),status=device.optString("status");
-   boolean online=gateway.optBoolean("online"),active="active".equals(status),pending="pending".equals(status);
+   String archive=device.optString("archiveOrigin");
+   boolean known=!directoryUnavailable&&gateway.has("online")&&!gateway.isNull("online"),online=known&&gateway.optBoolean("online"),active="active".equals(status),disabled="disabled".equals(status)||active&&!device.optBoolean("access_allowed",true),pending="pending".equals(status),paired=(active||"disabled".equals(status))&&GatewayURL.cloudArchive(archive);
    Runnable pairing=()->{
     if(pending&&!id.isEmpty())pairingCode(profile,id,name,device.optString("safety"));
     else requestPairing(profile,gateway.optString("id"),id,name);
    };
-   LinearLayout card=app.card(),heading=app.column();heading.setOrientation(0);heading.setGravity(android.view.Gravity.CENTER_VERTICAL);heading.addView(app.computerTitle(name),new LinearLayout.LayoutParams(0,-2,1));heading.addView(app.computerMore(name,new String[]{"重命名","管理云服务",active?"重新配对":"扫码配对"},new Runnable[]{()->rename(profile,gateway.optString("id"),name),()->showPage(profile),pairing}),new LinearLayout.LayoutParams(app.dp(48),app.dp(48)));app.add(heading,card,4);
-   String archive=device.optString("archiveOrigin");if(!archive.isEmpty())app.add(app.computerNotifications(archive),card,4);
+   LinearLayout card=app.card(),heading=app.column();heading.setOrientation(0);heading.setGravity(android.view.Gravity.CENTER_VERTICAL);heading.addView(app.computerTitle(name),new LinearLayout.LayoutParams(0,-2,1));heading.addView(app.computerMore(name,new String[]{"重命名","管理云服务",paired?"重新配对":"扫码配对"},new Runnable[]{()->rename(profile,gateway.optString("id"),name),()->showPage(profile),pairing}),new LinearLayout.LayoutParams(app.dp(48),app.dp(48)));app.add(heading,card,4);
+   if(home&&GatewayURL.cloudArchive(archive))app.add(app.computerNotifications(archive),card,4);
    String kind="custom".equals(device.optString("sourceKind"))?device.optString("customOrigin").replaceFirst("^https://",""):app.L("官方云服务");
-   String state=app.L(online?"在线":"离线")+" · "+app.L(active?"已配对":pending?"待扫码配对":"未配对");
-   TextView stateLabel=app.text(state,13);stateLabel.setTextColor(app.homeMutedColor());app.add(stateLabel,card,0);
+   String connectivity=app.L(directoryPending?"正在刷新":!known?"状态未知":online?"在线":"离线");
+   String pairingState=app.L(disabled&&paired?"已配对 · 连接已关闭":paired?"已配对":pending?"待扫码配对":"revoked".equals(status)?"配对已撤销":"未配对");
+   LinearLayout state=app.column();state.setOrientation(LinearLayout.HORIZONTAL);state.setGravity(android.view.Gravity.CENTER_VERTICAL);
+   android.view.View dot=app.computerStatusDot(known&&!directoryPending,online);LinearLayout.LayoutParams dotSize=new LinearLayout.LayoutParams(app.dp(10),app.dp(10));dotSize.setMarginEnd(app.dp(7));state.addView(dot,dotSize);
+   TextView stateLabel=app.text(connectivity+" · "+pairingState,13);stateLabel.setTextColor(app.homeMutedColor());state.addView(stateLabel);app.add(state,card,0);
    TextView source=app.text(kind+" · "+device.optString("sourceLogin"),13);source.setTextColor(app.homeMutedColor());app.add(source,card,8);
    if(pending&&!device.optString("safety").isEmpty())app.add(app.text(device.optString("safety"),13),card,4);
    if(device.has("proofError"))app.add(app.text(app.L(device.optString("proofError")),13),card,4);
-   Button connect=app.button(app.L(active?"连接":"扫码配对"),active?()->open(profile,id,name):pairing);connect.setEnabled(online);connect.setAlpha(online?1f:.5f);app.add(connect,card,0);
-   if(online){card.setOnClickListener(t->{if(active)open(profile,id,name);else pairing.run();});card.setContentDescription(app.L("连接 ")+name);}
-   app.add(card,rows,12);
+   card.setOnClickListener(t->{if(disabled&&paired)showPage(profile);else if(active&&paired)open(profile,id,name);else if(online)pairing.run();else app.message(app.L(known?"这台电脑当前离线，请上线后配对":"电脑状态未知，请刷新状态"));});card.setFocusable(true);card.setContentDescription(app.L(disabled&&paired?"管理云服务":"连接 ")+name+" · "+connectivity+" · "+pairingState);
+   return card;
+ }
+ void directory(LinearLayout target,String profile){
+  if(lastDirectory!=null){fillDirectory(target,profile);return;}
+  target.removeAllViews();app.add(app.text(directoryError==null?app.L("正在读取云电脑…"):directoryError,14),target,8);
+  if(!directoryUnavailable)refreshDirectory();
+ }
+ private void fillDirectory(LinearLayout target,String profile){
+  target.removeAllViews();JSONArray devices=lastDirectory.optJSONArray("devices");int count=0;
+  if(devices!=null)for(int i=0;i<devices.length();i++){
+   JSONObject device=devices.optJSONObject(i);if(device==null||device.optJSONObject("gateway")==null||profile!=null&&!profile.equals(device.optString("profile")))continue;
+   app.add(deviceCard(device,false),target,12);count++;
   }
-  JSONArray errors=value.optJSONArray("errors");if(errors!=null)for(int i=0;i<errors.length();i++)app.add(app.text(errors.optString(i),14),rows,4);
+  if(count==0)app.add(app.text(app.L("暂无云电脑"),14),target,8);
  }
  private void requestPairing(String profile,String gateway,String previous,String name){
   String title=app.L(previous.isEmpty()?"配对云电脑":"重新配对");
@@ -141,7 +176,7 @@ final class CloudComputers {
     JSONObject cmd=command("requestPairing","profile",profile,"gateway",gateway,"name","Android Bridge");
     try{if(!previous.isEmpty())cmd.put("replacesBinding",previous);}catch(JSONException error){throw new AssertionError(error);}
     call(cmd,v->{
-     lastDirectory=null;refresh();String binding=v.optString("binding");if(binding.isEmpty())binding=v.optString("binding_id");
+     lastDirectory=null;refresh();if(page!=null&&page.isShowing())page.refreshDirectory();String binding=v.optString("binding");if(binding.isEmpty())binding=v.optString("binding_id");
      if(!binding.isEmpty())pairingCode(profile,binding,name,v.optString("safety"));
      else app.message("配对请求已提交，请刷新电脑状态。");
     },error->app.message(error+"\n"+app.L("配对请求结果未知时，请刷新电脑列表后查看。")));
@@ -160,14 +195,14 @@ final class CloudComputers {
  }
  private void pair(String profile,String binding,String name,String code){
   call(command("pair","profile",profile,"binding",binding,"name","Android Bridge","code",code),v->{
-   lastDirectory=null;refresh();
+   lastDirectory=null;refresh();if(page!=null&&page.isShowing())page.refreshDirectory();
    app.message(app.L("扫码配对已提交，请刷新电脑状态。")+(v.optString("safety").isEmpty()?"":"\n"+v.optString("safety")));
   });
  }
  boolean restore(){
   String raw=app.prefs.getString(LAST,null);if(raw==null)return false;
   if("home".equals(raw)){app.home();return true;}
-  try{JSONObject route=new JSONObject(raw);if(!enabled())throw new JSONException("signed out");open(route.getString("profile"),route.getString("binding"),route.getString("name"));}
+  try{JSONObject route=new JSONObject(raw);if(!enabled())throw new JSONException("signed out");open(route.getString("profile"),route.getString("binding"),route.getString("name"),null,null,null,false);}
   catch(JSONException invalid){forgetRoute(null);app.home();app.message("上次使用的云配置不可用");}
   return true;
  }
@@ -182,8 +217,14 @@ final class CloudComputers {
   open(profile,binding,name,null,null);
  }
  void open(String profile,String binding,String name,String thread,String host){
+  open(profile,binding,name,thread,host,null);
+ }
+ void open(String profile,String binding,String name,String thread,String host,String provider){
+  open(profile,binding,name,thread,host,provider,true);
+ }
+ private void open(String profile,String binding,String name,String thread,String host,String provider,boolean userRequested){
   if(opening)return;
-  leave();opening=true;app.cloudProgress(name);
+  leave();opening=true;app.cloudProgress(name);app.requestConnection(userRequested);
   call(command("open","profile",profile,"binding",binding,"name","Android Bridge"),v->{
    opening=false;
    if(v.has("entry")){
@@ -192,6 +233,7 @@ final class CloudComputers {
     app.prefs.edit().putString(LAST,route.toString()).apply();
     app.connectCloud(v.optString("entry"),resolved,profile,v.optString("archiveOrigin"),v.optString("authority"));
     if(thread!=null&&!thread.isEmpty())app.cloudNotificationChat(thread,host);
+    else app.cloudNotificationClient(provider);
    }else{app.home();lastDirectory=null;refresh();app.message("这台电脑尚未完成配对，请扫码配对后刷新电脑状态。");}
   },error->{opening=false;app.home();app.message(error);});
  }

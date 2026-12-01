@@ -74,14 +74,17 @@ enum MobileCloud {
 ''' + cloud + redirect + '''
 final class Controller {
     var cloudConnection: CloudConnection?
+    var cloudNotificationConnections: [String: CloudConnection] = [:]
     var cloudOpening = false
     var cloudView: Bool { cloudConnection != nil }
+    func notificationCloud(_ address: String) -> CloudConnection? { cloudNotificationConnections[address] ?? (cloudConnection?.archiveOrigin == address ? cloudConnection : nil) }
     var origin = "", generation = 0, pollGeneration = 0
     var computerSnapshots: [String: [String: Any]] = [:]
     var cloudArchives: [String: [String: String]] = [:]
     var pollTasks: [String: URLSessionDataTask] = [:]
     let downloads: DownloadManager
     let session: URLSession
+    var inboxSession: URLSession { session }
     init(work: URL) {
         downloads = DownloadManager(scratch: work)
         let configuration = URLSessionConfiguration.ephemeral

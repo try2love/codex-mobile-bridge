@@ -6,6 +6,13 @@ final class MobileStrings {
   values.put("云服务","Cloud service");values.put("官方云服务","Official cloud");values.put("自建云服务","Self-hosted cloud");
   values.put("国内直连最佳","Best for direct access in China");
   values.put("更多选项","More options");
+  values.put("首页显示","Home screen");values.put("隐藏未配对设备","Hide unpaired devices");values.put("仅影响本机首页的电脑列表","Applies to the computer list on this phone");
+  values.put("云电脑","Cloud computers");
+  values.put("正在读取云电脑…","Loading cloud computers…");values.put("正在刷新","Refreshing");values.put("状态未知","Status unknown");
+  values.put("已配对 · 连接已关闭","Paired · Connection disabled");values.put("配对已撤销","Pairing revoked");
+  values.put("暂无已配对的云电脑","No paired cloud computers");values.put("暂无云电脑","No cloud computers");
+  values.put("这台电脑当前离线，请上线后配对","This computer is offline. Bring it online to pair.");values.put("电脑状态未知，请刷新状态","Computer status is unknown. Refresh to check.");
+  values.put("云连接不可用，请从云服务重新连接","Cloud connection unavailable. Reconnect through Cloud service.");
   values.put("添加云服务","Add cloud service");values.put("退出云账号","Sign out of cloud account");values.put("删除云服务配置","Delete cloud configuration");
   values.put("云服务不可用","Cloud service unavailable");values.put("云登录密钥不可用","Cloud credentials are unavailable");values.put("云操作未完成","Cloud operation did not finish");
   values.put("密码","Password");values.put("已停用","Disabled");values.put("已登录","Signed in");values.put("已退出","Signed out");values.put("接入","Connection");

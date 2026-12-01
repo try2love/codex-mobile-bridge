@@ -25,7 +25,7 @@ package io.github.try2love.codexbridge;
 import org.json.*;
 class Prefs {java.util.Map<String,String> values=new java.util.HashMap<>();String getString(String key,String fallback){return values.getOrDefault(key,fallback);}}
 class CloudNotificationSources {static class Source {String profile,binding,name;}static Source get(String address){return null;}}
-class CloudComputers {String opened;void open(String profile,String binding,String name,String thread,String host){opened=profile+"|"+binding+"|"+name+"|"+thread+"|"+host;}}
+class CloudComputers {String opened;void open(String profile,String binding,String name,String thread,String host,String provider){opened=profile+"|"+binding+"|"+name+"|"+thread+"|"+host+"|"+provider;}}
 class MainActivity {CloudComputers cloud=new CloudComputers();Prefs prefs=new Prefs();String error;String L(String value){return value;}void message(String value){error=value;}
 METHOD
 }
@@ -33,7 +33,8 @@ public class CloudRoutingTests {
  public static void main(String[] args)throws Exception {
   MainActivity app=new MainActivity();String address="https://"+"a".repeat(64)+".cloud.codexbridge.invalid";
   app.prefs.values.put("cloud-notification-route:"+address,new JSONObject().put("profile","account-a").put("binding","binding-a").put("name","Computer A").toString());
-  if(!app.openCloudNotification(address,"thread","desktop:claude")||!"account-a|binding-a|Computer A|thread|desktop:claude".equals(app.cloud.opened))throw new AssertionError("Cold cloud tap must reopen the exact persisted account and binding without an in-memory source");
+  if(!app.openCloudNotification(address,"thread","desktop:claude")||!"account-a|binding-a|Computer A|thread|desktop:claude|null".equals(app.cloud.opened))throw new AssertionError("Cold cloud tap must reopen the exact persisted account and binding without an in-memory source");
+  if(!app.openCloudNotification(address,null,"local","claude")||!"account-a|binding-a|Computer A|null|local|claude".equals(app.cloud.opened))throw new AssertionError("Agent icon must preserve its provider in the cloud route");
   app.cloud.opened=null;if(app.openCloudNotification("https://direct.invalid","thread","local")||app.cloud.opened!=null)throw new AssertionError("Direct notifications must retain their existing router");
   app.prefs.values.put("cloud-notification-route:"+address,"invalid");app.openCloudNotification(address,"thread","local");if(app.cloud.opened!=null||app.error==null)throw new AssertionError("Corrupt cloud routes cannot invent a binding");
   System.out.println("PASS Android cold cloud notification account/binding routing and direct-route isolation");
@@ -41,7 +42,11 @@ public class CloudRoutingTests {
 }
 '''
 android = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/MainActivity.java').read_text()
-(WORK / 'CloudRoutingTests.java').write_text(java.replace('METHOD', method(android, ' boolean openCloudNotification(')))
+android_methods = "\n".join(method(android, signature) for signature in (
+    ' boolean openCloudNotification(String address,String thread,String host){',
+    ' boolean openCloudNotification(String address,String thread,String host,String provider){',
+))
+(WORK / 'CloudRoutingTests.java').write_text(java.replace('METHOD', android_methods))
 jar = Path(os.environ.get('BRIDGE_MOBILE_JSON_JAR', ROOT / '.tmp/mobile-tools/json-20240303.jar'))
 if not jar.is_file():
     raise SystemExit('Set BRIDGE_MOBILE_JSON_JAR to the existing pinned org.json test fixture.')
@@ -58,7 +63,7 @@ final class Controller {
  var opened:String?,direct:String?,error:String?
  func openCloud(_ profile:String,_ binding:String,_ name:String,thread:String?,host:String){opened=[profile,binding,name,thread ?? "",host].joined(separator:"|")}
  func info(_ value:String){error=value}
- func connect(_ target:URL,address:String){direct=address}
+ func connect(_ target:URL,address:String,userInitiated:Bool=false){direct=address}
  func openSaved(_ address:String){direct=address}
  METHOD
 }

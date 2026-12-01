@@ -56,6 +56,14 @@ final class CloudServicePage extends Dialog {
             }
         }else ui.append(group,ui.row("正在读取…",""));
         ui.action(group,"添加云服务","",()->edit(null));
+        LinearLayout display=ui.section(content,"首页显示");
+        SettingsUi.ToggleRow[] filter=new SettingsUi.ToggleRow[1];
+        filter[0]=ui.toggle(display,"隐藏未配对设备",cloud.hideUnpaired(),()->{
+            cloud.hideUnpaired(!cloud.hideUnpaired());filter[0].checked(cloud.hideUnpaired());
+        });
+        TextView hint=ui.text("仅影响本机首页的电脑列表",12,ui.muted);
+        LinearLayout.LayoutParams hintLayout=new LinearLayout.LayoutParams(-1,-2);hintLayout.setMargins(ui.dp(16),ui.dp(8),ui.dp(16),0);content.addView(hint,hintLayout);
+        directory(null);
     }
     void update(JSONArray value,String selected){
         profiles=value;
@@ -73,17 +81,28 @@ final class CloudServicePage extends Dialog {
         LinearLayout account=ui.section(content,cloud.profileTitle(p));
         ui.action(account,p.optBoolean("signedOut")?"重新登录":"编辑登录配置","",()->edit(p));
         if(!p.optBoolean("signedOut"))ui.action(account,"退出云账号","",()->cloud.confirm(p,false));
+        directory(p.optString("id"));
         LinearLayout removal=ui.section(content,"接入");
         LinearLayout row=ui.action(removal,"删除云服务配置","",()->cloud.confirm(p,true));
         ((TextView)((LinearLayout)row.getChildAt(0)).getChildAt(0)).setTextColor(ui.danger);
+    }
+    void refreshDirectory(){if(form)return;if(listing)list(profiles);else if(profile!=null)manage(profile);}
+    private void directory(String profile){
+        LinearLayout devices=ui.section(content,"云电脑");
+        ui.action(devices,"刷新状态","",cloud::refreshDirectory);
+        LinearLayout rows=ui.column();ui.append(devices,rows);cloud.directory(rows,profile);
     }
     private EditText field(LinearLayout group,String name,int input){
         LinearLayout row=ui.column();row.setPadding(ui.dp(16),ui.dp(10),ui.dp(16),ui.dp(10));
         row.addView(ui.text(name,13,ui.muted));
         EditText entry=new EditText(getContext());entry.setSingleLine(true);entry.setInputType(input);
         entry.setTextColor(ui.text);entry.setTextSize(TypedValue.COMPLEX_UNIT_SP,16);
-        entry.setContentDescription(ui.L(name));entry.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-        entry.setPadding(0,ui.dp(4),0,ui.dp(2));row.addView(entry,new LinearLayout.LayoutParams(-1,ui.dp(44)));
+        entry.setContentDescription(ui.L(name));
+        android.graphics.drawable.StateListDrawable face=new android.graphics.drawable.StateListDrawable();
+        android.graphics.drawable.GradientDrawable focused=ui.face(ui.surface,8),resting=ui.face(ui.surface,8);
+        focused.setStroke(ui.dp(2),ui.text);resting.setStroke(ui.dp(1),ui.muted);
+        face.addState(new int[]{android.R.attr.state_focused},focused);face.addState(new int[]{},resting);entry.setBackground(face);
+        entry.setPadding(ui.dp(12),ui.dp(8),ui.dp(12),ui.dp(8));LinearLayout.LayoutParams inputLayout=new LinearLayout.LayoutParams(-1,ui.dp(48));inputLayout.topMargin=ui.dp(7);row.addView(entry,inputLayout);
         ui.append(group,row);return entry;
     }
     void edit(JSONObject p){

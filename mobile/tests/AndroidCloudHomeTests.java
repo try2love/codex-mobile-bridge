@@ -1,0 +1,483 @@
+package io.github.try2love.codexbridge;
+import android.app.*;
+import android.content.*;
+import android.graphics.Bitmap;
+import android.os.*;
+import android.view.*;
+import android.webkit.*;
+import android.webkit.CookieManager;
+import android.widget.*;
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+import org.json.*;
+/** Production Android home, routing and WebView callbacks against local synthetic devices. */
+public final class AndroidCloudHomeTests extends Instrumentation {
+    private Bundle options;
+    private MainActivity app;
+    private File output;
+    private final JSONObject result=new JSONObject();
+    private static final String PACKAGE="io.github.try2love.codexbridge.cloudhometests";
+    public void onCreate(Bundle args) {
+        options=args;
+        start();
+    }
+    private void check(boolean value,String message)throws Exception {
+        if(!value)throw new AssertionError(message);
+        result.put(message,true);
+    }
+    private void until(BooleanSupplier condition)throws Exception {
+        long end=SystemClock.elapsedRealtime()+15000;
+        while(!condition.getAsBoolean()) {
+            if(SystemClock.elapsedRealtime()>end)throw new AssertionError("Timed out waiting for production callback");
+            SystemClock.sleep(100);
+        }
+        waitForIdleSync();
+    }
+    private Object field(Object owner,String name) {
+        try {
+            java.lang.reflect.Field value=owner.getClass().getDeclaredField(name);
+            value.setAccessible(true);
+            return value.get(owner);
+        }
+        catch(Exception error) {
+            throw new RuntimeException(error);
+        }
+    }
+    private ArrayList<View> views(View view) {
+        ArrayList<View> all=new ArrayList<>();
+        all.add(view);
+        if(view instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++)all.addAll(views(group.getChildAt(i)));
+        }
+        return all;
+    }
+    private View label(View root,String title) {
+        for(View view:views(root))if(view instanceof TextView&&((TextView)view).getText().toString().equals(app.L(title)))return view;
+        return null;
+    }
+    private View card(String key) {
+        LinearLayout list=(LinearLayout)field(app,"homeComputers");
+        for(int i=0;i<list.getChildCount();i++)if(key.equals(list.getChildAt(i).getTag()))return list.getChildAt(i);
+        return null;
+    }
+    private List<String> keys() {
+        List<String> keys=new ArrayList<>();
+        LinearLayout list=(LinearLayout)field(app,"homeComputers");
+        for(int i=0;i<list.getChildCount();i++) {
+            Object key=list.getChildAt(i).getTag();
+            if(key instanceof String&&!((String)key).isEmpty())keys.add((String)key);
+        }
+        return keys;
+    }
+    private void capture(String name)throws Exception {
+        waitForIdleSync();
+        getUiAutomation().waitForIdle(150,3000);
+        Bitmap image=getUiAutomation().takeScreenshot();
+        try(FileOutputStream stream=new FileOutputStream(new File(output,name+".png"))) {
+            image.compress(Bitmap.CompressFormat.PNG,100,stream);
+        }
+        image.recycle();
+    }
+    private void scroll(View root,boolean bottom) {
+        for(View view:views(root))if(view instanceof ScrollView) {
+            ScrollView scroll=(ScrollView)view;
+            runOnMainSync(()->scroll.scrollTo(0,bottom?scroll.getChildAt(0).getHeight():0));
+            waitForIdleSync();
+            break;
+        }
+    }
+    private void notifications()throws Exception {
+        runOnMainSync(()-> {
+            try {
+                CloudNotificationSources.replace(new JSONObject(CloudNative.sources()));
+                CloudNotificationSources.Source source=CloudNotificationSources.get(CloudNative.A);
+                ComputerNotifications.update(source.address,source.identity(),new JSONObject("{\"clients\":[{\"id\":\"codex\",\"enabled\":true,\"connected\":true,\"unread\":7},{\"id\":\"claude\",\"enabled\":true,\"connected\":true,\"unread\":2}]}"));
+                app.renderComputerNotifications();
+            }
+            catch(Exception error) {
+                throw new RuntimeException(error);
+            }
+        });
+    }
+    private void home()throws Exception {
+        runOnMainSync(app::home);
+        waitForIdleSync();
+        until(()->card(CloudNative.A)!=null);
+        notifications();
+    }
+    private void assertTextFits(View root)throws Exception {
+        for(View view:views(root))if(view.isShown()&&view instanceof TextView) {
+            TextView text=(TextView)view;
+            if(text.getLayout()!=null&&text.getEllipsize()==null)check(view.getHeight()>=text.getLayout().getHeight()+text.getCompoundPaddingTop()+text.getCompoundPaddingBottom(),"text fits "+text.getText());
+        }
+    }
+    private void traceWebCallbacks() {
+        WebView web=(WebView)field(app,"web");
+        WebViewClient original=web.getWebViewClient();
+        web.setWebViewClient(new WebViewClient() {
+            public void onPageStarted(WebView view,String url,Bitmap icon) {
+                CloudNative.requests.add("WEB started "+url);
+                original.onPageStarted(view,url,icon);
+            }
+            public void onPageCommitVisible(WebView view,String url) {
+                CloudNative.requests.add("WEB committed "+url);
+                original.onPageCommitVisible(view,url);
+            }
+            public void onPageFinished(WebView view,String url) {
+                CloudNative.requests.add("WEB finished "+url);
+                original.onPageFinished(view,url);
+            }
+            public void onReceivedHttpError(WebView view,WebResourceRequest request,WebResourceResponse response) {
+                CloudNative.requests.add("WEB HTTP "+response.getStatusCode()+" main="+request.isForMainFrame()+" url="+request.getUrl()+" pageOrigin="+field(app,"pageOrigin"));
+                original.onReceivedHttpError(view,request,response);
+            }
+            public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error) {
+                CloudNative.requests.add("WEB error "+error.getErrorCode()+" main="+request.isForMainFrame());
+                original.onReceivedError(view,request,error);
+            }
+            public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request) {
+                return original.shouldOverrideUrlLoading(view,request);
+            }
+        });
+    }
+    public void onStart() {
+        try {
+            check(PACKAGE.equals(getTargetContext().getPackageName()),"isolated fixture package");
+            CloudNative.start();
+
+            // Seed a historical polluted record and production offline storage.
+            SharedPreferences prefs=getTargetContext().getSharedPreferences("bridge",0);
+            String direct=CloudNative.base(),polluted=CloudNative.archive('f');
+            prefs.edit().clear().putString("language",options.getString("language","zh")).putString("settingsTheme",options.getString("theme","light")).putBoolean("cloud-account-enabled",true).putBoolean("alerts",false)
+            .putStringSet("origins",new HashSet<>(Arrays.asList(direct,"https://direct-offline.invalid",polluted))).putString("active",polluted).putString("name:"+direct,"办公室电脑").putString("name:https://direct-offline.invalid","离线直连电脑")
+            .putLong("recent-connected:"+CloudNative.A,300000).putLong("recent-connected:"+direct,200000).putLong("last-opened:"+CloudNative.B,100000)
+            .putString("notificationCheckpoint:"+polluted,"preserved-checkpoint").putString("cloud-notification-route:"+polluted,"{\"profile\":\"fixture-profile\",\"binding\":\"archived-binding\",\"name\":\"Old cloud computer\"}")
+            .putStringSet("cloud-archives:fixture-profile",new HashSet<>(Arrays.asList(polluted))).apply();
+            OfflineArchive archive=new OfflineArchive(getTargetContext());
+            OfflineArchive.Account offline=archive.bind(polluted,"Retained computer","fixture-gateway","fixture-identity");
+            archive.saveAppearance(offline,new JSONObject().put("fixture","preserved-offline"));
+            archive.close();
+            Intent intent=new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            app=(MainActivity)startActivitySync(intent);
+            waitForIdleSync();
+            until(()->card(CloudNative.A)!=null);
+            notifications();
+            output=new File(getTargetContext().getFilesDir(),"cloud-home-"+options.getString("name","paired-light"));
+            output.mkdirs();
+            check(!prefs.getStringSet("origins",Collections.emptySet()).contains(polluted)&&!prefs.contains("active"),"legacy internal origin removed from direct storage");
+            check("preserved-checkpoint".equals(prefs.getString("notificationCheckpoint:"+polluted,""))&&prefs.contains("cloud-notification-route:"+polluted)&&prefs.getStringSet("cloud-archives:fixture-profile",Collections.emptySet()).contains(polluted),"migration preserves notification and cloud archive routes");
+            archive=new OfflineArchive(getTargetContext());
+            OfflineArchive.Account retained=archive.forAddress(polluted);
+            check(retained!=null&&"preserved-offline".equals(archive.appearance(retained).getString("fixture")),"migration preserves production offline database");
+            archive.close();
+
+            // Check the shared list and native home presentation.
+            check(keys().subList(0,3).equals(Arrays.asList(CloudNative.A,direct,CloudNative.B)),"mixed cloud and direct recent ordering");
+            check(card(CloudNative.C)!=null&&card(CloudNative.D)!=null&&card("cloud:fixture-profile:unpaired")==null,"default hide retains disabled and unknown paired computers");
+            View scan=label(app.getWindow().getDecorView(),"扫码连接电脑"),heading=label(app.getWindow().getDecorView(),"我的电脑");
+            check(scan!=null&&heading!=null&&scan.getTop()<=heading.getTop(),"connect actions appear before computer list");
+            check(label(card(CloudNative.A),"连接")==null&&label(card(CloudNative.A),"扫码配对")==null,"cloud card has no duplicate connection button");
+            check(label(card(CloudNative.B),app.L("离线")+" · "+app.L("已配对"))!=null&&label(card(CloudNative.D),app.L("状态未知")+" · "+app.L("已配对"))!=null&&label(card(CloudNative.C),app.L("在线")+" · "+app.L("已配对 · 连接已关闭"))!=null,"online offline unknown disabled state labels");
+            capture("home-top");
+            scroll(app.getWindow().getDecorView(),true);
+            capture("home-lower");
+            scroll(app.getWindow().getDecorView(),false);
+            assertTextFits(app.getWindow().getDecorView());
+
+            // Verify the complete cloud directory and its existing pairing flow.
+            runOnMainSync(app::cloudAccount);
+            waitForIdleSync();
+            CloudComputers cloud=(CloudComputers)field(app,"cloud");
+            final CloudServicePage page=(CloudServicePage)field(cloud,"page");
+            check(label(page.getWindow().getDecorView(),"未配对电脑")!=null&&label(page.getWindow().getDecorView(),"待配对电脑")!=null&&label(page.getWindow().getDecorView(),"已撤销电脑")!=null,"cloud service directory retains every device while home hides unpaired");
+            capture("cloud-directory-top");
+            scroll(page.getWindow().getDecorView(),true);
+            capture("cloud-directory-lower");
+            View unpaired=label(page.getWindow().getDecorView(),"未配对电脑");
+            runOnMainSync(()->((View)unpaired.getParent().getParent()).performClick());
+            waitForIdleSync();
+            android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            List<android.view.accessibility.AccessibilityNodeInfo> buttons=root.findAccessibilityNodeInfosByText(app.L("继续"));
+            check(!buttons.isEmpty(),"unpaired cloud directory card starts pairing");
+            buttons.get(0).performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            until(()->CloudNative.pairRequests==1);
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            waitForIdleSync();
+            scroll(page.getWindow().getDecorView(),false);
+            View toggle=label(page.getWindow().getDecorView(),"隐藏未配对设备");
+            View toggleRow=(View)toggle.getParent().getParent();
+            runOnMainSync(toggleRow::performClick);
+            waitForIdleSync();
+            check(!cloud.hideUnpaired()&&card("cloud:fixture-profile:unpaired")!=null,"local hide toggle restores unpaired home cards");
+            runOnMainSync(toggleRow::performClick);
+            waitForIdleSync();
+            check(cloud.hideUnpaired()&&card("cloud:fixture-profile:unpaired")==null&&CloudNative.destructiveCalls==0,"local hide toggle preserves all server devices and permissions");
+            final int beforeRefresh=CloudNative.devicesRequests;
+            View refresh=label(page.getWindow().getDecorView(),"刷新状态");
+            runOnMainSync(()->((View)refresh.getParent().getParent()).performClick());
+            until(()->CloudNative.devicesRequests>beforeRefresh&&!Boolean.TRUE.equals(field(cloud,"directoryPending")));
+            check(label(page.getWindow().getDecorView(),"未配对电脑")!=null,"cloud directory refresh keeps unpaired pairing entries");
+
+            // Refreshes preserve the active sign-in fields and their draft.
+            View add=label(page.getWindow().getDecorView(),"添加云服务");
+            runOnMainSync(()->((View)add.getParent().getParent()).performClick());
+            waitForIdleSync();
+            List<EditText> inputs=new ArrayList<>();
+            for(View view:views(page.getWindow().getDecorView()))if(view instanceof EditText&&view.isShown())inputs.add((EditText)view);
+            check(inputs.size()==2,"official sign-in shows account and password inputs");
+            for(EditText input:inputs)check(input.getWidth()>0&&input.getHeight()/app.getResources().getDisplayMetrics().density>=48&&input.getBackground() instanceof android.graphics.drawable.StateListDrawable,"visible bounded input "+input.getContentDescription());
+            EditText account=inputs.get(0);
+            runOnMainSync(()->account.setText("draft@example.invalid"));
+            final int beforeFormRefresh=CloudNative.devicesRequests;
+            runOnMainSync(cloud::refreshDirectory);
+            until(()->CloudNative.devicesRequests>beforeFormRefresh&&!Boolean.TRUE.equals(field(cloud,"directoryPending")));
+            check(account.isAttachedToWindow()&&"draft@example.invalid".contentEquals(account.getText()),"cloud refresh preserves active sign-in form and draft");
+            capture("sign-in");
+            EditText password=inputs.get(inputs.size()-1);
+            runOnMainSync(()-> {
+                password.requestFocus();
+                ((android.view.inputmethod.InputMethodManager)app.getSystemService(Context.INPUT_METHOD_SERVICE)).showSoftInput(password,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+            waitForIdleSync();
+            capture("password-focused");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            CloudServicePage activePage=page;
+            runOnMainSync(activePage::dismiss);
+            home();
+
+            // The actual provider icon must open the exact cloud account with a native grant.
+            View provider=null;
+            for(View view:views(card(CloudNative.A)))if(view instanceof ImageButton&&view.getContentDescription()!=null&&view.getContentDescription().toString().startsWith("Codex ·")) {
+                provider=view;
+                break;
+            }
+            check(provider!=null,"production cloud provider icon exists");
+            runOnMainSync(provider::performClick);
+            until(()->prefs.getLong("recent-connected:"+CloudNative.A,0)>300000);
+            long cloudTime=prefs.getLong("recent-connected:"+CloudNative.A,0);
+            check(CloudNative.opens==1&&"fixture-profile".equals(CloudNative.lastProfile)&&"binding-a".equals(CloudNative.lastBinding),"provider icon reopens exact cloud account and binding");
+            check(!prefs.getStringSet("origins",Collections.emptySet()).contains(CloudNative.A)&&CloudNative.grantedAuth>0,"provider icon retains native loopback grant and direct storage isolation");
+            runOnMainSync(app::rememberConnection);
+            waitForIdleSync();
+            check(prefs.getLong("recent-connected:"+CloudNative.A,0)==cloudTime,"passive cloud authentication does not update recency");
+
+            // Successful user connections reorder the same list.
+            home();
+            runOnMainSync(()->CookieManager.getInstance().setCookie(direct+"/","codex_mobile_session="+CloudNative.repeat('e',43)+"; Path=/; HttpOnly"));
+            waitForIdleSync();
+            View directCard=card(direct);
+            runOnMainSync(directCard::performClick);
+            until(()->prefs.getLong("recent-connected:"+direct,0)>200000);
+            long directTime=prefs.getLong("recent-connected:"+direct,0);
+            result.put("directSuccessTime",directTime);
+            check(directTime>=cloudTime,"successful user direct connection moves above cloud");
+            home();
+            check(keys().get(0).equals(direct),"successful direct card precedes cloud in the shared list");
+
+            // A main-frame HTTP failure may precede the started callback.
+            CloudNative.documentStatus=503;
+            int failures=CloudNative.failedDocuments;
+            runOnMainSync(()-> {
+                card(direct).performClick();
+                traceWebCallbacks();
+            });
+            until(()->CloudNative.failedDocuments>failures&&field(app,"connectionError")!=null);
+            SystemClock.sleep(300);
+            waitForIdleSync();
+            result.put("httpFailureCallbacks",new JSONArray(CloudNative.requests));
+            result.put("directFailureTime",prefs.getLong("recent-connected:"+direct,0)).put("failurePageReady",field(app,"pageReady")).put("failureNavigationFailed",field(app,"navigationFailed")).put("failureRecentDocumentFailed",field(app,"recentDocumentFailed"));
+            check(prefs.getLong("recent-connected:"+direct,0)==directTime,"failed user connection does not update recency");
+
+            // Authentication failures and automatic restoration must preserve recency.
+            CloudNative.documentStatus=200;
+            CloudNative.authenticated=false;
+            home();
+            final int beforeUnauthenticated=CloudNative.authRequests;
+            runOnMainSync(card(direct)::performClick);
+            until(()->CloudNative.authRequests>beforeUnauthenticated);
+            SystemClock.sleep(300);
+            waitForIdleSync();
+            check(prefs.getLong("recent-connected:"+direct,0)==directTime,"unauthenticated connection does not update recency");
+            CloudNative.authenticated=true;
+            home();
+            prefs.edit().putString("last-cloud-view",new JSONObject().put("profile","fixture-profile").put("binding","binding-a").put("name","研究工作站").toString()).apply();
+            CloudComputers restoreCloud=(CloudComputers)field(app,"cloud");
+            runOnMainSync(restoreCloud::restore);
+            until(()->!restoreCloud.isOpening()&&Boolean.TRUE.equals(field(app,"pageReady")));
+            SystemClock.sleep(300);
+            waitForIdleSync();
+            check(prefs.getLong("recent-connected:"+CloudNative.A,0)==cloudTime,"automatic cloud restoration does not update recency");
+            runOnMainSync(()-> {
+                CloudNotificationSources.retry();
+                CloudNotificationSources.configure(app,true,()-> {
+                });
+            });
+            waitForIdleSync();
+            check(prefs.getLong("recent-connected:"+CloudNative.A,0)==cloudTime&&prefs.getLong("recent-connected:"+direct,0)==directTime,"notification source refresh preserves connection recency");
+            home();
+            CloudComputers directRestoreCloud=(CloudComputers)field(app,"cloud");
+            runOnMainSync(()-> {
+                directRestoreCloud.selectDirect();
+                app.finish();
+            });
+            app=(MainActivity)startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitForIdleSync();
+            until(()->Boolean.TRUE.equals(field(app,"pageReady")));
+            SystemClock.sleep(300);
+            check(prefs.getLong("recent-connected:"+direct,0)==directTime,"automatic direct restoration does not update recency");
+
+            // DSH reports success back from its separate WebView process.
+            String dshUrl=direct+"/?auth=synthetic-fixture";
+            String dshId=DshMobileStore.save(app,dshUrl);
+            CloudNative.documentStatus=503;
+            final int beforeDshFailure=CloudNative.failedDocuments;
+            runOnMainSync(()->app.openDsh(dshId,dshUrl));
+            until(()->CloudNative.failedDocuments>beforeDshFailure);
+            SystemClock.sleep(500);
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            until(()->label(app.getWindow().getDecorView(),"我的电脑")!=null);
+            check(prefs.getLong("recent-connected:dsh:"+dshId,0)==0,"failed DSH document does not update recency");
+            CloudNative.documentStatus=200;
+            final int beforeDshSuccess=CloudNative.successfulDocuments;
+            runOnMainSync(()->app.openDsh(dshId,dshUrl));
+            until(()->CloudNative.successfulDocuments>beforeDshSuccess);
+            SystemClock.sleep(500);
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            until(()->prefs.getLong("recent-connected:dsh:"+dshId,0)>0);
+            check(prefs.getLong("recent-connected:dsh:"+dshId,0)>0,"successful DSH retry records its connection time");
+            result.put("status","passed");
+            try(FileWriter writer=new FileWriter(new File(output,"result.json"))) {
+                writer.write(result.toString(2));
+            }
+            runOnMainSync(app::home);
+            Bundle report=new Bundle();
+            report.putString("result","PASS");
+            report.putString("output",output.toString());
+            finish(0,report);
+        }
+        catch(Throwable error) {
+            try {
+                result.put("status","failed").put("failure",error.toString()).put("requests",new JSONArray(CloudNative.requests)).put("recentAtFailure",app.prefs.getAll().toString()).put("pageReady",field(app,"pageReady")).put("navigationFailed",field(app,"navigationFailed")).put("recentDocumentFailed",field(app,"recentDocumentFailed"));
+                if(output!=null)capture("failure");
+                if(output!=null)try(FileWriter writer=new FileWriter(new File(output,"result.json"))) {
+                    writer.write(result.toString(2));
+                }
+            }
+            catch(Exception ignored) {
+            }
+            Bundle report=new Bundle();
+            report.putString("failure",error.toString());
+            finish(1,report);
+        }
+    }
+}
+/** The only replacement is the cloud account boundary. All UI and routing code is production. */
+final class CloudNative {
+    static final String A=archive('a'),B=archive('b'),C=archive('c'),D=archive('d');
+    static volatile int opens,pairRequests,devicesRequests,destructiveCalls,authRequests,grantedAuth,failedDocuments,successfulDocuments,documentStatus=200;
+    static volatile boolean authenticated=true;
+    static String lastProfile,lastBinding;
+    static final java.util.concurrent.ConcurrentLinkedQueue<String> requests=new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private static ServerSocket server;
+    CloudNative(Context context) {
+    }
+    static String repeat(char value,int count) {
+        char[] chars=new char[count];
+        Arrays.fill(chars,value);
+        return new String(chars);
+    }
+    static String archive(char value) {
+        return "https://"+repeat(value,64)+".cloud.codexbridge.invalid";
+    }
+    static String base() {
+        return "http://127.0.0.1:"+server.getLocalPort();
+    }
+    static void start()throws Exception {
+        server=new ServerSocket(0,20,InetAddress.getByName("127.0.0.1"));
+        Thread listener=new Thread(()-> {
+            while(!server.isClosed())try {
+                Socket socket=server.accept();
+                Thread client=new Thread(()->serve(socket));
+                client.setDaemon(true);
+                client.start();
+            }
+            catch(Exception ignored) {
+            }
+        });
+        listener.setDaemon(true);
+        listener.start();
+    }
+    private static void serve(Socket socket) {
+        try(Socket client=socket) {
+            client.setSoTimeout(3000);
+            BufferedReader input=new BufferedReader(new InputStreamReader(client.getInputStream(),"UTF-8"));
+            String request=input.readLine();
+            if(request==null)return;
+            String path=request.split(" ")[1],line;
+            boolean grant=false;
+            while((line=input.readLine())!=null&&!line.isEmpty())if(line.equalsIgnoreCase("X-CMB-Cloud-View: "+repeat('9',32)))grant=true;
+            boolean auth=path.equals("/api/auth"),api=path.startsWith("/api/");
+            int status=api?200:documentStatus;
+            requests.add(path+" "+status+" grant="+grant);
+            if(auth) {
+                authRequests++;
+                if(grant)grantedAuth++;
+            }
+            if(!api&&status>=400)failedDocuments++;
+            if(!api&&status==200)successfulDocuments++;
+            String body=auth?"{\"authenticated\":"+authenticated+",\"cookieName\":\"codex_mobile_session\",\"csrf\":\"fixture\"}":api?"{\"enabled\":true,\"events\":[],\"clients\":[],\"streamId\":\"fixture\",\"cursor\":0}":"<!doctype html><meta name='viewport' content='width=device-width'><title>Fixture</title><main id='app'>Connected fixture</main>";
+            byte[] bytes=body.getBytes("UTF-8");
+            OutputStream out=client.getOutputStream();
+            out.write(("HTTP/1.1 "+status+" "+(status==200?"OK":"Unavailable")+"\r\nContent-Type: "+(api?"application/json":"text/html")+"; charset=utf-8\r\nContent-Length: "+bytes.length+"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+            out.write(bytes);
+            out.flush();
+        }
+        catch(Exception ignored) {
+        }
+    }
+    static JSONObject device(String id,String name,String status,Object online,String archive)throws Exception {
+        JSONObject gateway=new JSONObject().put("id",id).put("online",online),row=new JSONObject().put("profile","fixture-profile").put("binding_id","binding-"+id).put("name",name).put("status",status).put("sourceKind","official").put("sourceLogin","research@example.invalid").put("gateway",gateway);
+        if(archive!=null)row.put("archiveOrigin",archive);
+        return row;
+    }
+    static JSONObject directory()throws Exception {
+        JSONArray devices=new JSONArray().put(device("a","研究工作站","active",true,A)).put(device("b","离线云电脑","active",false,B)).put(device("c","连接关闭的电脑","disabled",true,C)).put(device("d","状态待确认的电脑","active",JSONObject.NULL,D)).put(device("unpaired","未配对电脑","unpaired",true,null)).put(device("pending","待配对电脑","pending",true,null)).put(device("revoked","已撤销电脑","revoked",true,null));
+        return new JSONObject().put("profiles",new JSONArray().put(new JSONObject().put("id","fixture-profile").put("serverType","official").put("login","research@example.invalid"))).put("devices",devices).put("errors",new JSONArray());
+    }
+    static String sources()throws Exception {
+        return new JSONObject().put("sources",new JSONArray().put(new JSONObject().put("profile","fixture-profile").put("binding","binding-a").put("name","研究工作站").put("archiveOrigin",A).put("entry",base()+"/#cmb-cloud="+repeat('9',32)).put("authority",repeat('9',32)))).toString();
+    }
+    static void call(Context context,JSONObject command,java.util.function.Consumer<JSONObject> done,java.util.function.Consumer<String> failed) {
+        new Handler(Looper.getMainLooper()).post(()-> {
+            try {
+                done.accept(new CloudNative(context).run(command));
+            }
+            catch(Exception error) {
+                failed.accept(error.toString());
+            }
+        });
+    }
+    JSONObject run(JSONObject command)throws Exception {
+        String op=command.optString("op");
+        if(Arrays.asList("remove","logout","pair").contains(op))destructiveCalls++;
+        if(op.equals("open")) {
+            opens++;
+            lastProfile=command.optString("profile");
+            lastBinding=command.optString("binding");
+            return new JSONObject().put("entry",base()+"/#cmb-cloud="+repeat('9',32)).put("authority",repeat('9',32)).put("archiveOrigin",A).put("name","研究工作站");
+        }
+        if(op.equals("requestPairing")) {
+            pairRequests++;
+            return new JSONObject().put("binding","new-binding");
+        }
+        if(op.equals("notificationSources"))return new JSONObject(sources());
+        if(op.equals("profiles")||op.equals("devices")) {
+            if(op.equals("devices"))devicesRequests++;
+            return directory();
+        }
+        return new JSONObject();
+    }
+}

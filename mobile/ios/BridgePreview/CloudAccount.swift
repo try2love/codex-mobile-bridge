@@ -63,14 +63,16 @@ struct CloudConnection {
     let origin: String
     let archiveOrigin: String
     let authority: String
+    static func isArchiveOrigin(_ address: String) -> Bool {
+        address.range(of: "^https://[a-f0-9]{64}\\.cloud\\.codexbridge\\.invalid$", options: .regularExpression) != nil
+    }
     init?(value: [String: Any], profile: String, binding: String, name: String) {
         guard let entry = (value["entry"] as? String).flatMap(URL.init(string:)),
               entry.scheme == "http", entry.host == "127.0.0.1", entry.port != nil,
               entry.path == "/", entry.query == nil, entry.user == nil, entry.password == nil,
               let fragment = entry.fragment,
               fragment.range(of: "^cmb-cloud=[a-f0-9]{32}$", options: .regularExpression) != nil,
-              let archive = value["archiveOrigin"] as? String,
-              archive.range(of: "^https://[a-f0-9]{64}\\.cloud\\.codexbridge\\.invalid$", options: .regularExpression) != nil
+              let archive = value["archiveOrigin"] as? String, Self.isArchiveOrigin(archive)
         else { return nil }
         self.profile = profile; self.binding = binding; self.name = value["name"] as? String ?? name
         self.entry = entry; self.origin = GatewayURL.httpOrigin(entry.absoluteString)
@@ -90,6 +92,7 @@ struct CloudConnection {
 final class CloudLoginForm: UIViewController {
     private let type = UISegmentedControl(items: [MobileStrings.text("官方云服务"), MobileStrings.text("自建云服务")])
     private let server = UITextField(), login = UITextField(), password = UITextField()
+    private var serverRow: UIStackView?
     private var customOrigin = ""
     var profile: [String: Any]?
     var submit: (([String: Any]) -> Void)?
@@ -97,26 +100,54 @@ final class CloudLoginForm: UIViewController {
         super.viewDidLoad(); title = MobileStrings.text("登录云账号"); view.backgroundColor = .systemBackground
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: MobileStrings.text("取消"), style: .plain, target: self, action: #selector(cancel))
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: MobileStrings.text("登录"), style: .done, target: self, action: #selector(send))
-        let stack = UIStackView(arrangedSubviews: [type, server, login, password]); stack.axis = .vertical; stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
-        NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 22),
-            stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor), stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor)])
+        let scroll = UIScrollView(); scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(scroll)
+        let serverRow = fieldRow(server, title: "服务器地址"); self.serverRow = serverRow
+        let stack = UIStackView(arrangedSubviews: [type, serverRow, fieldRow(login, title: "账号"), fieldRow(password, title: "密码")])
+        stack.axis = .vertical; stack.spacing = 20; stack.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(stack)
+        NSLayoutConstraint.activate([scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 22),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -22),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)])
         for (field, hint) in [(server, "服务器地址"), (login, "账号"), (password, "密码")] {
-            field.borderStyle = .roundedRect; field.placeholder = MobileStrings.text(hint)
+            field.borderStyle = .none
+            field.attributedPlaceholder = NSAttributedString(string: MobileStrings.text(hint),
+                attributes: [.foregroundColor: UIColor.label.withAlphaComponent(0.65)])
+            field.backgroundColor = .secondarySystemBackground; field.layer.cornerRadius = 12; field.layer.borderWidth = 1
+            field.font = .preferredFont(forTextStyle: .body); field.adjustsFontForContentSizeCategory = true
+            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1)); field.leftViewMode = .always
+            field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1)); field.rightViewMode = .always
             field.autocorrectionType = .no; field.autocapitalizationType = .none
-            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
             field.addTarget(self, action: #selector(validateForm), for: .editingChanged)
         }
         server.keyboardType = .URL; login.textContentType = .username; password.textContentType = .password; password.isSecureTextEntry = true
         type.selectedSegmentIndex = profile?["serverType"] as? String == "custom" ? 1 : 0
         customOrigin = profile?["customOrigin"] as? String ?? ""; server.text = customOrigin
-        server.isHidden = type.selectedSegmentIndex == 0; login.text = profile?["login"] as? String
+        serverRow.isHidden = type.selectedSegmentIndex == 0; login.text = profile?["login"] as? String
+        updateFieldBorders()
         type.addTarget(self, action: #selector(modeChanged), for: .valueChanged); validateForm()
+    }
+    private func fieldRow(_ field: UITextField, title: String) -> UIStackView {
+        let label = UILabel(); label.text = MobileStrings.text(title); label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        field.accessibilityLabel = label.text
+        let row = UIStackView(arrangedSubviews: [label, field]); row.axis = .vertical; row.spacing = 8; return row
+    }
+    private func updateFieldBorders() {
+        for field in [server, login, password] { field.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor }
+    }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection); updateFieldBorders()
     }
     @objc private func modeChanged() {
         if type.selectedSegmentIndex == 0 { customOrigin = server.text ?? "" }
         else { server.text = customOrigin }
-        server.isHidden = type.selectedSegmentIndex == 0; password.text = ""; validateForm()
+        serverRow?.isHidden = type.selectedSegmentIndex == 0; password.text = ""; validateForm()
     }
     @objc private func validateForm() {
         navigationItem.rightBarButtonItem?.isEnabled = login.hasText && password.hasText && (type.selectedSegmentIndex == 0 || server.hasText)

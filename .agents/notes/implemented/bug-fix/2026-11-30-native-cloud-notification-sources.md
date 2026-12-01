@@ -22,6 +22,8 @@ Rust 为已保存且已有完整配对证明的绑定提供独立的通知监听
 
 ## 既有记录核对
 
+- [手机电脑列表调整](../feature/2026-12-01-mobile-cloud-computer-home.md)补充摘要图标的原生云导航、普通地址列表的历史污染处理与首页最近连接规则。
+
 - [原生云入口恢复](../feature/2026-11-30-native-cloud-entry-restoration.md)部分重叠：聊天页面仍按用户选中建立监听器，本篇补充更窄的独立通知 scope。
 - [网关更新订阅](../architecture/2026-11-30-gateway-update-subscriptions.md)及[原生通知兼容](2026-11-30-mobile-notification-subscription-fallback.md)部分重叠：继续复用 SSE 与明确不支持时的原读取，不把认证拒绝当作兼容回退。
 - [通知来源选择](../feature/2026-10-28-mobile-notification-sources.md)、[Android 后台通知](../feature/2026-10-27-android-background-notifications.md)与[iOS 前台通知](../feature/2026-10-28-ios-theme-and-foreground-notifications.md)部分重叠：云来源使用稳定电脑身份，平台生命周期、用户选择和系统权限继续有效。
