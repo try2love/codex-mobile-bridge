@@ -6,7 +6,7 @@ const grant={required:true,active:true,expires_at:'2030-06-01T00:00:00Z',server_
 const account={configured:true,enabled:true,origin:'https://relay.example.test',account_id:'account-original',gateway_id:'gateway-original',login:'original-user',entitlement:grant,entitlement_error:'',runtime:{state:'connected'},bindings:[],web_access:{allowed:false,revision:0,error:''}};
 
 function fixture(){
-  const events=new Map(),timers=[],calls=[],responses={entitlement:copy(grant)};
+  const events=new Map(),timers=[],calls=[],responses={};
   let document,now=Date.parse('2030-05-01T00:00:00Z'),status={configured:false,enabled:false,entitlement:null,runtime:{state:'stopped'},bindings:[]};
   // Parse just the production panel's markup; no browser, Electron or live IPC runs.
   class Node{
@@ -49,7 +49,6 @@ function fixture(){
   function respond(payload){
     if(payload.action==='status')return copy(status);
     if(payload.action==='web-access'){status.web_access={allowed:payload.allowed,revision:payload.expected_revision+1,error:''};return copy(status);}
-    if(payload.action==='entitlement'){status={...status,entitlement:copy(responses.entitlement),entitlement_error:'',enabled:responses.entitlement.active};return copy(responses.entitlement);}
     if(payload.action==='login'){status=copy(responses.login||account);return copy(status);}
     if(payload.action==='logout'){status={configured:false,enabled:false,entitlement:null,runtime:{state:'stopped'},bindings:[]};return {...copy(status),logged_out:true,remote_logout_confirmed:true,logout_error:'',credential_clear_error:'',...copy(responses.logout||{})};}
     if(payload.action==='redeem'){
@@ -81,7 +80,7 @@ function fixture(){
   for(const file of ['web/shared/i18n.js','desktop/features/connections/cloud.js'])vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
   const node=key=>document.querySelector('[data-cloud-'+key+']');
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  return {calls,responses,respond,node,context,flush,setRequest:fn=>request=fn,setStatus:value=>status=copy(value),update(value){status=copy(value);context.window.CloudPanel.update(copy(value));},language:value=>vm.runInContext('BridgeI18n.setLanguage('+JSON.stringify(value)+')',context),async action(name){await document.querySelector('[data-cloud-action="'+name+'"]').onclick();await flush();},async tick(ms){now+=ms;for(const timer of timers)await timer();await flush();},root:()=>document.querySelector('#cloud-account'),dialog:()=>document.querySelector('#cloud-login-dialog'),async login(){node('open-login').onclick();node('server').value='custom';node('origin').value=account.origin;node('login').value=account.login;node('password').value='synthetic-password';node('login-form').onsubmit({preventDefault(){},stopPropagation(){}});await flush();}};
+  return {calls,responses,respond,node,context,flush,setRequest:fn=>request=fn,setStatus:value=>status=copy(value),update(value){status=copy(value);context.window.CloudPanel.update(copy(value));},language:value=>vm.runInContext('BridgeI18n.setLanguage('+JSON.stringify(value)+')',context),async action(name){await document.querySelector('[data-cloud-action="'+name+'"]').onclick();await flush();},async tick(ms){now+=ms;for(const timer of timers)await timer();await flush();},root:()=>document.querySelector('#cloud-account'),dialog:()=>document.querySelector('#cloud-login-dialog'),renewal:()=>document.querySelector('#cloud-renewal'),device:()=>document.querySelector('#cloud-device-settings'),openDevice(binding){document.querySelector('[data-cloud-device-settings="'+binding+'"]').onclick();},async login(){node('open-login').onclick();node('server').value='custom';node('origin').value=account.origin;node('login').value=account.login;node('password').value='synthetic-password';node('login-form').onsubmit({preventDefault(){},stopPropagation(){}});await flush();}};
 }
 
 async function signedIn(ui,value=account){ui.update(value);await ui.flush();ui.calls.length=0;}
@@ -99,7 +98,7 @@ function submitLogin(ui){
 test('a retired account uses the standard logout and sign-in controls even when remote logout is unconfirmed',async()=>{
   const ui=fixture();ui.language('en');
   await signedIn(ui,retiredAccount);
-  assert.equal(ui.node('account').hidden,false);
+  assert.equal(ui.node('open-renewal').hidden,false);
   assert.equal(ui.node('open-login').hidden,true);
   assert.equal(ui.node('retired-logout'),null);
   ui.node('open-login').onclick();
@@ -123,7 +122,7 @@ test('a retired account uses the standard logout and sign-in controls even when 
   assert.equal(ui.dialog().open,false);
   assert.equal(ui.node('open-login').hidden,true);
   assert.equal(ui.node('web-allow').checked,false);
-  assert.match(ui.node('identity').textContent,/Official Cloud/);
+  assert.equal(ui.respond({action:'status'}).origin,officialAccount.origin);
 });
 
 test('late login receipts and status reads cannot repaint a different selected account',async()=>{
@@ -136,7 +135,7 @@ test('late login receipts and status reads cannot repaint a different selected a
     ui.update({...account,login:'different-user'});
     complete(officialAccount);await ui.flush();
     assert.equal(ui.node('open-login').hidden,true);
-    assert.match(ui.node('identity').textContent,/different-user/);
+    assert.equal(ui.respond({action:'status'}).login,'different-user');
     assert.equal(ui.node('result').textContent,'');
     assert.deepEqual(ui.calls.map(call=>call.action),action==='login'?['login']:['login','status']);
   }
@@ -161,12 +160,12 @@ test('cloud device presence uses the selected language for both states',async()=
   }))};
   await ui.tick(2000);
   ui.language('zh');
-  assert.match(ui.node('devices').textContent,/已允许连接 \/ 在线/);
-  assert.match(ui.node('devices').textContent,/已允许连接 \/ 离线/);
+  assert.match(ui.node('devices').textContent,/在线/);
+  assert.match(ui.node('devices').textContent,/离线/);
   assert.doesNotMatch(ui.node('devices').textContent,/Online|Offline/);
   ui.language('en');
-  assert.match(ui.node('devices').textContent,/Connection allowed \/ Online/);
-  assert.match(ui.node('devices').textContent,/Connection allowed \/ Offline/);
+  assert.match(ui.node('devices').textContent,/Online/);
+  assert.match(ui.node('devices').textContent,/Offline/);
 });
 
 test('web access starts off and writes only explicit account-scoped permission',async()=>{
@@ -174,10 +173,10 @@ test('web access starts off and writes only explicit account-scoped permission',
   const input=ui.node('web-allow');assert.equal(input.checked,false);assert.equal(input.disabled,false);
   input.checked=true;await input.onchange();
   assert.deepEqual(ui.calls,[{action:'web-access',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,allowed:true,expected_revision:0},{action:'capabilities',origin:account.origin}]);
-  assert.equal(input.checked,true);assert.match(ui.node('web-state').textContent,/allowed/);
+  assert.equal(input.checked,true);assert.match(ui.node('result').textContent,/allowed/);
   input.checked=false;await input.onchange();
   assert.equal(input.checked,false);assert.equal(ui.calls[2].expected_revision,1);assert.match(ui.node('result').textContent,/disconnected/);
-  ui.language('zh');assert.match(ui.node('web-state').textContent,/[\u4e00-\u9fff]/);
+  ui.language('zh');assert.match(ui.node('result').textContent,/[\u4e00-\u9fff]/);
 });
 
 test('web permission failures refresh without replay and stale account completions are ignored',async()=>{
@@ -207,10 +206,10 @@ test('web address uses the selected server capability once per enabled account a
   const enabled={...account,web_access:{allowed:true,revision:1,error:''}};
   ui.update(enabled);await ui.flush();
   assert.deepEqual(ui.calls,[{action:'capabilities',origin:account.origin}]);
-  assert.equal(ui.node('web-address').value,'https://web.example.test:9443');assert.equal(ui.node('web-address-panel').hidden,false);
+  assert.equal(ui.node('web-address').textContent,'https://web.example.test:9443');assert.equal(ui.node('web-address-panel').hidden,false);
   ui.node('code').value='KEEP-THIS-CODE';ui.language('en');ui.language('zh');ui.update(enabled);await ui.flush();
   assert.equal(ui.calls.length,1);assert.equal(ui.node('code').value,'KEEP-THIS-CODE');
-  ui.update(account);assert.equal(ui.node('web-address-panel').hidden,true);assert.equal(ui.node('web-address').value,'');
+  ui.update(account);assert.equal(ui.node('web-address-panel').hidden,true);assert.equal(ui.node('web-address').textContent,'');
 });
 
 test('web address rejects invalid server origins and only retries after an explicit refresh',async()=>{
@@ -218,11 +217,11 @@ test('web address rejects invalid server origins and only retries after an expli
     const ui=fixture();ui.responses.capabilities={web_client:{enabled:true,origin}};
     const enabled={...account,web_access:{allowed:true,revision:1,error:''}};
     ui.update(enabled);await ui.flush();
-    assert.equal(ui.node('web-address').value,'',origin);assert.equal(ui.node('web-address-field').hidden,true);
+    assert.equal(ui.node('web-address').textContent,'',origin);assert.equal(ui.node('web-address-field').hidden,true);
     assert.equal(ui.node('web-address-refresh').hidden,false);
     ui.language('en');ui.update(enabled);await ui.flush();assert.equal(ui.calls.length,1);
     ui.responses.capabilities={web_client:{enabled:true,origin:'https://bridge.apijr.xyz'}};
-    await ui.node('web-address-refresh').onclick();assert.equal(ui.node('web-address').value,'https://bridge.apijr.xyz');
+    await ui.node('web-address-refresh').onclick();assert.equal(ui.node('web-address').textContent,'https://bridge.apijr.xyz');
   }
 });
 
@@ -234,25 +233,26 @@ test('late web address reads cannot cross accounts or restore a disabled entry',
   ui.update({...enabled,origin:'https://other.example.test',account_id:'other-account'});
   pending[1]({web_client:{enabled:true,origin:'https://other-web.example.test'}});await ui.flush();
   pending[0]({web_client:{enabled:true,origin:'https://old-web.example.test'}});await ui.flush();
-  assert.equal(ui.node('web-address').value,'https://other-web.example.test');
+  assert.equal(ui.node('web-address').textContent,'https://other-web.example.test');
   ui.update(enabled);ui.update(account);
   pending[2]({web_client:{enabled:true,origin:'https://late-web.example.test'}});await ui.flush();
-  assert.equal(ui.node('web-address').value,'');assert.equal(ui.node('web-address-panel').hidden,true);
+  assert.equal(ui.node('web-address').textContent,'');assert.equal(ui.node('web-address-panel').hidden,true);
 });
 
 test('unavailable or failed web capability leaves an explicit retry without affecting permission',async()=>{
   for(const fails of [false,true]){
     const ui=fixture();ui.language('en');ui.setRequest(payload=>{if(fails&&payload.action==='capabilities')throw Error('offline');return ui.respond(payload);});
     ui.update({...account,web_access:{allowed:true,revision:1,error:''}});await ui.flush();
-    assert.equal(ui.node('web-allow').checked,true);assert.equal(ui.node('web-address').value,'');assert.equal(ui.node('web-address-refresh').hidden,false);
+    assert.equal(ui.node('web-allow').checked,true);assert.equal(ui.node('web-address').textContent,'');assert.equal(ui.node('web-address-refresh').hidden,false);
     assert.match(ui.node('web-address-status').textContent,fails?/Could not load/:/has not provided/);
   }
 });
 
 test('logged-in cloud accounts hide the sign-in entry and have no manual relay switch',async()=>{
   const ui=fixture();assert.equal(ui.node('open-login').hidden,false);
-  await signedIn(ui,{...account,enabled:false});
-  assert.equal(ui.node('open-login').hidden,true);assert.equal(ui.node('signin-hint').hidden,true);
+  ui.update({...account,enabled:false});await ui.flush();
+  assert.equal(ui.node('open-login').hidden,true);assert.equal(ui.node('open-renewal').hidden,false);
+  assert.equal(ui.renewal().open,false);
   assert.equal(ui.root().querySelector('[data-cloud-action="enabled"]'),null);
   assert.equal(ui.root().querySelector('[data-cloud-action="pairing"]'),null);
   ui.node('open-login').onclick();assert.equal(ui.dialog().open,false);
@@ -276,27 +276,19 @@ test('the recovery button is outside labels and the password label explicitly ta
 
 test('eligible service with a stopped gateway has translated automatic-enable guidance',async()=>{
   const ui=fixture();await signedIn(ui,{...account,runtime:{state:'stopped'}});ui.language('en');
-  assert.equal(ui.node('state').textContent,'Relay enabled automatically. Start the gateway to connect.');
-  ui.language('zh');assert.match(ui.node('state').textContent,/[\u4e00-\u9fff]/);
+  assert.equal(ui.node('state').textContent,'Cloud service enabled automatically. Start the gateway to connect.');
+  ui.language('zh');assert.equal(ui.node('state').textContent,'云服务已自动启用，启动网关后即可连接。');
   assert.equal(ui.root().querySelector('[data-cloud-action="pairing"]'),null);
   assert.deepEqual(ui.calls,[]);
 });
 
-test('service status refreshed feedback is translated and language repaint sends nothing',async()=>{
-  const ui=fixture();await signedIn(ui);await ui.action('entitlement');
-  assert.equal(ui.node('result').textContent,'\u670d\u52a1\u72b6\u6001\u5df2\u5237\u65b0\u3002');
-  ui.node('code').value='unsent-test-code';const before=copy(ui.calls);
-  ui.language('en');assert.equal(ui.node('result').textContent,'Cloud service status refreshed.');
-  ui.language('zh');assert.equal(ui.node('result').textContent,'\u670d\u52a1\u72b6\u6001\u5df2\u5237\u65b0\u3002');
-  assert.equal(ui.node('code').value,'unsent-test-code');assert.deepEqual(ui.calls,before);
-});
-
 test('service mode, expiry dates and pairing readiness come from the current server state',async()=>{
-  const ui=fixture();ui.responses.entitlement={...grant,active:false};await signedIn(ui,{...account,enabled:false,entitlement:ui.responses.entitlement});
+  const ui=fixture();await signedIn(ui,{...account,enabled:false,entitlement:{...grant,active:false}});
   assert.equal(ui.node('redeem').hidden,false);assert.equal(ui.root().querySelector('[data-cloud-action="pairing"]'),null);
-  ui.responses.entitlement={...grant,required:false,expires_at:null};await ui.action('entitlement');ui.language('en');
+  assert.equal(ui.root().querySelector('[data-cloud-action="entitlement"]'),null);
+  ui.update({...account,entitlement:{...grant,required:false,expires_at:null}});ui.language('en');
   assert.equal(ui.node('entitlement').textContent,'Active (selfhost)');assert.equal(ui.node('redeem').hidden,true);
-  ui.responses.entitlement=copy(grant);await ui.action('entitlement');
+  ui.update(account);
   assert.equal(ui.node('entitlement').textContent,'Active until '+new Date(grant.expires_at).toLocaleString('en-US'));
   const count=ui.calls.length;ui.language('zh');
   assert.equal(ui.node('entitlement').textContent,'\u670d\u52a1\u6709\u6548\u671f\u81f3 '+new Date(grant.expires_at).toLocaleString('zh-CN'));assert.equal(ui.calls.length,count);
@@ -311,12 +303,12 @@ test('confirmed redemption immediately displays refreshed expiry without another
   assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['redeem','status']);
 });
 
-test('a confirmed redemption with refresh failure waits for an explicit refresh',async()=>{
+test('a confirmed redemption with status failure warns against submitting again',async()=>{
   const ui=fixture();await signedIn(ui);
   ui.responses.redeem={redeemed:true,entitlement:null,refresh_error:'network_or_certificate_error',cloud:{...account,enabled:false,entitlement:null,entitlement_error:'network_or_certificate_error'}};
   ui.node('code').value='TEST-ONLY-CODE';await ui.action('redeem');ui.language('en');
-  assert.equal(ui.node('result').textContent,'Service days redeemed, but service status could not be refreshed. Refresh status; do not redeem again.');
-  ui.language('zh');assert.match(ui.node('result').textContent,/\u4e0d\u8981\u518d\u6b21\u5151\u6362/);
+  assert.equal(ui.node('result').textContent,'Service days redeemed, but service status could not be verified. Do not redeem again.');
+  ui.language('zh');assert.match(ui.node('result').textContent,/请勿再次兑换/);
   await ui.tick(5000);
   assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['redeem','status']);
 });
@@ -324,7 +316,7 @@ test('a confirmed redemption with refresh failure waits for an explicit refresh'
 test('a failed local status read after confirmed redemption does not misreport the redeemed write',async()=>{
   const ui=fixture();await signedIn(ui);ui.setRequest(payload=>{if(payload.action==='status')throw Error('synthetic status failure');return ui.respond(payload);});
   await ui.action('redeem');ui.language('en');
-  assert.equal(ui.node('result').textContent,'Service days redeemed, but service status could not be refreshed. Refresh status; do not redeem again.');
+  assert.equal(ui.node('result').textContent,'Service days redeemed, but service status could not be verified. Do not redeem again.');
   assert.equal(ui.calls.filter(call=>call.action==='redeem').length,1);
 });
 
@@ -345,31 +337,23 @@ test('background timers never query qualification before or after redemption',as
   assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['redeem','status']);
 });
 
-test('late service reads cannot cross server, account or gateway identity',async()=>{
+test('late redemption receipts cannot cross server, account or gateway identity',async()=>{
   for(const change of [{origin:'https://other.example.test'},{account_id:'other-account'},{gateway_id:'other-gateway'}]){
     const ui=fixture();await signedIn(ui);let finish;
-    ui.setRequest(payload=>payload.action==='entitlement'?new Promise(resolve=>finish=resolve):ui.respond(payload));
-    const pending=ui.action('entitlement');
+    ui.setRequest(payload=>payload.action==='redeem'?new Promise(resolve=>finish=resolve):ui.respond(payload));
+    const pending=ui.action('redeem');
     const selfhost={...grant,required:false,expires_at:null};ui.update({...account,...change,entitlement:selfhost});
-    finish({...grant,active:false});await pending;ui.language('en');
+    finish({redeemed:true,entitlement:grant,cloud:account});await pending;ui.language('en');
     assert.equal(ui.node('entitlement').textContent,'Active (selfhost)');assert.equal(ui.node('redeem').hidden,true);
-    assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['entitlement']);
+    assert.equal(ui.node('result').textContent,'');
+    assert.deepEqual(ui.calls.map(call=>call.action),['redeem']);
   }
 });
 
-test('a manual service read is also fenced when the account changes during its response',async()=>{
-  const ui=fixture();await signedIn(ui);let finish;
-  ui.setRequest(payload=>payload.action==='entitlement'?new Promise(resolve=>finish=resolve):ui.respond(payload));
-  const pending=ui.action('entitlement');ui.update({...account,account_id:'new-account',entitlement:{...grant,required:false,expires_at:null}});
-  finish({...grant,active:false});await pending;ui.language('en');
-  assert.equal(ui.node('entitlement').textContent,'Active (selfhost)');assert.equal(ui.node('result').textContent,'');
-  assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['entitlement']);
-});
-
 test('logout restores the sign-in button without starting a login or relay operation',async()=>{
-  const ui=fixture();await signedIn(ui);await ui.action('logout');
-  assert.equal(ui.node('open-login').hidden,false);assert.equal(ui.node('signin-hint').hidden,false);assert.equal(ui.node('account').hidden,true);
-  assert.equal(ui.node('identity').textContent,'');assert.equal(ui.node('entitlement').textContent,'');
+  const ui=fixture();await signedIn(ui);ui.node('open-renewal').onclick();await ui.action('logout');
+  assert.equal(ui.node('open-login').hidden,false);assert.equal(ui.node('open-renewal').hidden,true);assert.equal(ui.renewal().open,false);
+  assert.equal(ui.node('entitlement').textContent,'');
   ui.language('en');assert.equal(ui.node('result').textContent,'Signed out of the cloud account.');
   ui.language('zh');assert.equal(ui.node('result').textContent,'\u5df2\u9000\u51fa\u4e91\u8d26\u53f7\u3002');
   await ui.tick(60000);assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout']);
@@ -379,7 +363,7 @@ test('logout with expired credentials or a failed remote request displays local 
   for(const code of ['login_required','authentication_required','network_or_certificate_error']){
     const ui=fixture();await signedIn(ui);ui.responses.logout={remote_logout_confirmed:false,logout_error:code};
     await ui.action('logout');ui.language('en');
-    assert.equal(ui.node('account').hidden,true);assert.equal(ui.node('open-login').hidden,false);
+    assert.equal(ui.node('open-renewal').hidden,true);assert.equal(ui.node('open-login').hidden,false);
     assert.equal(ui.node('result').textContent,'Signed out locally. Cloud session revocation could not be confirmed; direct connections are unchanged.');
     ui.language('zh');assert.match(ui.node('result').textContent,/\u5df2\u5728\u672c\u673a\u9000\u51fa/);
     await ui.tick(60000);assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout']);
@@ -389,7 +373,7 @@ test('logout with expired credentials or a failed remote request displays local 
 test('logout clearly distinguishes an uncleared credential vault from remote revocation',async()=>{
   const ui=fixture();await signedIn(ui);ui.responses.logout={credential_clear_error:'native_vault_unavailable'};
   await ui.action('logout');ui.language('en');
-  assert.equal(ui.node('account').hidden,true);
+  assert.equal(ui.node('open-renewal').hidden,true);
   assert.equal(ui.node('result').textContent,'Signed out locally, but saved cloud credentials could not be cleared. Check the system credential vault.');
   assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout']);
 });
@@ -398,7 +382,7 @@ test('a legacy logout error is reconciled as local completion only after status 
   const ui=fixture();await signedIn(ui);
   ui.setRequest(payload=>{if(payload.action==='logout'){ui.respond(payload);throw Error('Cloud service: login_required');}return ui.respond(payload);});
   await ui.action('logout');ui.language('en');
-  assert.equal(ui.node('account').hidden,true);assert.equal(ui.node('open-login').hidden,false);
+  assert.equal(ui.node('open-renewal').hidden,true);assert.equal(ui.node('open-login').hidden,false);
   assert.equal(ui.node('result').textContent,'Signed out locally. Cloud session revocation could not be confirmed; direct connections are unchanged.');
   await ui.tick(60000);assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout','status']);
 });
@@ -407,7 +391,7 @@ test('an unconfirmed logout keeps the account visible and never replays the writ
   const ui=fixture();await signedIn(ui);
   ui.setRequest(payload=>{if(payload.action==='logout')throw Error('Cloud service: login_required');return ui.respond(payload);});
   await ui.action('logout');ui.language('en');
-  assert.equal(ui.node('account').hidden,false);assert.equal(ui.node('open-login').hidden,true);
+  assert.equal(ui.node('open-renewal').hidden,false);assert.equal(ui.node('open-login').hidden,true);
   assert.match(ui.node('result').textContent,/login_required/);
   ui.language('zh');await ui.tick(60000);
   assert.equal(ui.calls.filter(call=>call.action==='logout').length,1);
@@ -417,7 +401,7 @@ test('confirmed logout does not depend on another fallible status request',async
   const ui=fixture();await signedIn(ui);
   ui.setRequest(payload=>{if(payload.action==='status')throw Error('synthetic status failure');return ui.respond(payload);});
   await ui.action('logout');ui.language('en');
-  assert.equal(ui.node('account').hidden,true);assert.equal(ui.node('result').textContent,'Signed out of the cloud account.');
+  assert.equal(ui.node('open-renewal').hidden,true);assert.equal(ui.node('result').textContent,'Signed out of the cloud account.');
   assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout']);
 });
 
@@ -425,7 +409,7 @@ test('a configured logout response is not accepted as local completion',async()=
   const ui=fixture();await signedIn(ui);
   ui.setRequest(payload=>payload.action==='logout'?copy(account):ui.respond(payload));
   await ui.action('logout');ui.language('en');
-  assert.equal(ui.node('account').hidden,false);assert.equal(ui.node('open-login').hidden,true);
+  assert.equal(ui.node('open-renewal').hidden,false);assert.equal(ui.node('open-login').hidden,true);
   assert.equal(ui.node('result').textContent,'The cloud sign-out result could not be confirmed. Refresh status before trying again.');
   assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout','status']);
 });
@@ -444,7 +428,7 @@ test('a late logout response cannot clear a different configured account',async(
   ui.setRequest(payload=>payload.action==='logout'?new Promise(resolve=>finish=resolve):ui.respond(payload));
   const pending=ui.action('logout');ui.update({...account,account_id:'new-account',login:'new-user'});
   finish({configured:false,enabled:false,logged_out:true,bindings:[]});await pending;
-  assert.equal(ui.node('account').hidden,false);assert.match(ui.node('identity').textContent,/new-user/);
+  assert.equal(ui.renewal().open,false);assert.equal(ui.node('open-login').hidden,true);
   assert.deepEqual(ui.calls.filter(call=>!['devices'].includes(call.action)).map(call=>call.action),['logout']);
 });
 
@@ -463,22 +447,25 @@ test('pairing explains scan consent and shows gateway progress without another a
   const other={...old,binding_id:'other-phone',device_name:'Other phone'};
   ui.responses.devices={devices:[candidate,old,other]};
   await ui.tick(2000);
-  assert.equal(ui.context.document.querySelector('#cloud-pairing-dialog'),null);
   const row=()=>ui.node('devices').querySelector('[data-cloud-device="request-one"]');
-  assert.ok(row().querySelector('img'));
-  assert.match(row().textContent,/Scan to allow this phone to connect/);
-  assert.equal(row().querySelector('[data-cloud-allow]'),null);
+  assert.equal(ui.device().open,false);
+  assert.match(row().textContent,/Phone pairing pending/);
+  assert.equal(row().querySelector('img'),null);
+  ui.openDevice('request-one');
+  assert.equal(ui.node('pairing-image').hidden,false);
+  assert.match(ui.node('device-state').textContent,/Scan to allow this phone to connect/);
+  assert.equal(ui.node('device-controls').hidden,true);
   assert.equal(ui.calls.some(call=>call.action==='access'),false);
   candidate.scan_verified=true;candidate.pairing_in_progress=true;
   await ui.tick(2000);
-  assert.equal(row().querySelector('img'),null);
-  assert.equal(row().querySelector('button'),null);
-  assert.equal(row().querySelector('select'),null);
+  assert.equal(ui.node('pairing-image').hidden,true);
+  assert.equal(ui.node('copy-pairing').hidden,true);
   assert.match(row().textContent,/Phone verified\. Connecting/);
   ui.language('zh');assert.match(row().textContent,/手机已验证，正在连接/);
   Object.assign(candidate,{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});
   await ui.tick(2000);
   assert.deepEqual(ui.calls.filter(call=>call.action==='access'),[]);
+  assert.equal(ui.node('device-controls').hidden,false);
   assert.equal(row().querySelector('[data-cloud-allow]').checked,true);
   assert.ok(ui.node('devices').querySelector('[data-cloud-device="old-phone"]'));
   assert.ok(ui.node('devices').querySelector('[data-cloud-device="other-phone"]'));
@@ -490,14 +477,14 @@ test('pairing shows the required replacement before scan and never retries an un
     pairing_image:'data:image/png;base64,AAAA',replaces_binding_id:'old-phone'};
   ui.responses.devices={devices:[candidate,{binding_id:'old-phone',device_name:'Old phone',trusted:true,remote_status:'disabled'}]};
   await ui.tick(2000);
-  const row=()=>ui.node('devices').querySelector('[data-cloud-device="request-one"]');
-  assert.match(row().textContent,/Replaces Old phone/);
+  ui.openDevice('request-one');
+  assert.match(ui.node('device-replaces').textContent,/Replaces Old phone/);
   candidate.scan_verified=true;
   await ui.tick(2000);
-  assert.match(row().textContent,/Connection could not be confirmed/);
-  assert.equal(row().querySelector('button'),null);
+  assert.match(ui.node('device-state').textContent,/Connection could not be confirmed/);
+  assert.equal(ui.node('copy-pairing').hidden,true);
   await ui.tick(60000);ui.language('zh');
-  assert.match(row().textContent,/无法确认连接结果/);
+  assert.match(ui.node('device-state').textContent,/无法确认连接结果/);
   assert.equal(ui.calls.some(call=>call.action==='access'),false);
 });
 
@@ -506,7 +493,8 @@ test('deleting a paired phone confirms its identity and never removes another ro
   const target={binding_id:'target-phone',device_name:'iPhone',trusted:true,allowed:false,online:false,remote_status:'disabled',safety_code:'12345678 9ABCDEF0'};
   const other={...target,binding_id:'other-phone',allowed:true,online:true,remote_status:'active',safety_code:'12345678 ABCDEF90'};
   ui.responses.devices={devices:[copy(target),other]};await ui.tick(2000);ui.calls.length=0;
-  const button=()=>ui.node('devices').querySelector('[data-cloud-delete="target-phone"]');
+  ui.openDevice(target.binding_id);
+  const button=()=>ui.node('delete');
   let prompt;
   ui.language('zh');assert.equal(button().textContent,'删除');
   ui.context.window.confirm=message=>{prompt=message;return false;};
@@ -527,8 +515,9 @@ test('deleting a paired phone confirms its identity and never removes another ro
   assert.deepEqual(ui.calls,[{action:'devices'},{action:'delete-device',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,binding_id:target.binding_id}]);
   complete({deleted_binding_id:target.binding_id});await deleting;
   read({devices:[target,other]});await polling;
-  assert.equal(button(),null);
-  assert.ok(ui.node('devices').querySelector('[data-cloud-allow="other-phone"]').checked);
+  assert.equal(ui.device().open,false);
+  assert.equal(ui.node('devices').querySelector('[data-cloud-device="target-phone"]'),null);
+  assert.ok(ui.root().querySelector('[data-cloud-allow="other-phone"]').checked);
   assert.equal(ui.node('result').textContent,'Cloud device deleted.');
 });
 
@@ -536,13 +525,14 @@ test('an unconfirmed deletion keeps the row and does not retry on refresh or lan
   const ui=fixture();await signedIn(ui);ui.language('en');
   const phone={binding_id:'target-phone',device_name:'iPhone',trusted:true,allowed:true,remote_status:'active'};
   ui.responses.devices={devices:[phone]};await ui.tick(2000);
+  ui.openDevice(phone.binding_id);
   ui.context.window.confirm=()=>true;
   ui.responses['delete-device']={deleted_binding_id:'someone-else'};
-  await ui.node('devices').querySelector('[data-cloud-delete]').onclick();
+  await ui.node('delete').onclick();
   assert.equal(ui.node('result').textContent,'Could not confirm device deletion. Check the device list before trying again.');
   ui.language('zh');await ui.tick(2000);
   assert.match(ui.node('result').textContent,/无法确认设备是否已删除/);
-  assert.ok(ui.node('devices').querySelector('[data-cloud-delete]'));
+  assert.equal(ui.device().open,true);
   assert.equal(ui.calls.filter(call=>call.action==='delete-device').length,1);
 });
 
@@ -550,14 +540,16 @@ test('a late deletion result cannot change a different account directory',async(
   const ui=fixture();await signedIn(ui);ui.language('en');
   const phone={binding_id:'target-phone',device_name:'First phone',trusted:true,allowed:true,remote_status:'active'};
   ui.responses.devices={devices:[phone]};await ui.tick(2000);
+  ui.openDevice(phone.binding_id);
   let complete;
   ui.context.window.confirm=()=>true;
   ui.setRequest(payload=>payload.action==='delete-device'?new Promise(resolve=>complete=resolve):ui.respond(payload));
-  const deleting=ui.node('devices').querySelector('[data-cloud-delete]').onclick();
+  const deleting=ui.node('delete').onclick();
   ui.update({...account,account_id:'other-account'});
   complete({deleted_binding_id:phone.binding_id});await deleting;
   assert.equal(ui.node('result').textContent,'');
-  assert.equal(ui.node('devices').querySelector('[data-cloud-delete]'),null);
+  assert.equal(ui.device().open,false);
+  assert.equal(ui.node('devices').querySelector('[data-cloud-device]'),null);
 });
 
 test('a discovered phone without encrypted proof cannot be enabled or deleted',async()=>{
@@ -576,20 +568,32 @@ test('a late directory response cannot undo a confirmed permission change',async
   ui.responses.devices={devices:[copy(candidate)]};await ui.tick(2000);let finish,first=true;
   ui.setRequest(payload=>payload.action==='devices'&&first?(first=false,new Promise(resolve=>finish=resolve)):ui.respond(payload));
   const pending=ui.tick(2000);
-  const toggle=ui.node('devices').querySelector('[data-cloud-allow]');toggle.checked=true;await toggle.onchange();await ui.flush();
+  const toggle=ui.node('allow');toggle.checked=true;await toggle.onchange();await ui.flush();
   finish({devices:[candidate]});await pending;
-  assert.equal(ui.node('devices').querySelector('[data-cloud-allow]').checked,true);
+  assert.equal(toggle.checked,true);
 });
 
 test('a trusted phone can be disabled while offline and remote uncertainty stays explicit',async()=>{
   const ui=fixture();
   ui.responses.devices={devices:[{binding_id:'offline-phone',device_name:'Offline phone',trusted:true,allowed:true,remote_status:'active',remote_revision:7,generation:1,safety_code:'verified'}]};
   await signedIn(ui,{...account,runtime:{state:'unavailable'}});await ui.tick(2000);
-  const toggle=ui.node('devices').querySelector('[data-cloud-allow]');assert.equal(toggle.disabled,false);assert.equal(toggle.checked,true);
+  const toggle=ui.node('allow');assert.equal(toggle.disabled,false);assert.equal(toggle.checked,true);
   ui.responses.access={allowed:false,remote_access_confirmed:false,access_error:'network_or_certificate_error'};
   toggle.checked=false;await toggle.onchange();await ui.flush();ui.language('en');
-  assert.equal(ui.node('devices').querySelector('[data-cloud-allow]').checked,false);
+  assert.equal(toggle.checked,false);
   assert.match(ui.node('devices').textContent,/Offline phone/);
   assert.equal(ui.node('result').textContent,'Connection is blocked locally. The cloud permission change could not be confirmed; refresh before trying again.');
   assert.equal(ui.calls.filter(call=>call.action==='access').length,1);
+});
+
+test('a replaced device row cannot change permission after switching cloud accounts',async()=>{
+  const ui=fixture();await signedIn(ui);
+  const phone={binding_id:'same-id',device_name:'Phone',trusted:true,allowed:false,remote_status:'disabled',remote_revision:3};
+  ui.responses.devices={devices:[phone]};await ui.tick(2000);
+  const old=ui.node('allow');
+  ui.update({...account,account_id:'new-account'});
+  ui.responses.devices={devices:[{...phone,remote_revision:4}]};await ui.tick(2000);
+  assert.notEqual(ui.node('allow'),old);ui.calls.length=0;
+  old.checked=true;await old.onchange();
+  assert.deepEqual(ui.calls,[]);
 });

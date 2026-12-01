@@ -88,9 +88,3 @@ test('cloud repaint subscribes to the shared language event without adding an AP
   assert.match(source,/toLocaleString\(BridgeI18n\.locale\(\)\)/);
   assert.match(source,/expected!==accountScope\(\)\|\|revision!==directoryRevision/);
 });
-
-test('cloud redemption button has spacing below its input without changing other actions',()=>{
-  const css=fs.readFileSync(path.join(__dirname,'../desktop/shell/layout.css'),'utf8');
-  assert.match(css,/#cloud-account \[data-cloud-redeem\]>button\{margin-top:12px\}/);
-  assert.match(source,/<div data-cloud-redeem hidden><label>[\s\S]*?<input data-cloud-code[^>]*><\/label><button type="button" data-cloud-action="redeem"/);
-});

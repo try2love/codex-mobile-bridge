@@ -13,7 +13,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   expect(await (await request.get('/__fixture_health')).json()).toEqual({fixture:'cmb-browser-regression'});
   await page.goto('/__fixture_health');
-  await page.setContent('<!doctype html><html><head></head><body><form id="desktop-settings"><section data-panel="network"></section></form></body></html>');
+  await page.setContent('<!doctype html><html><head></head><body><form id="desktop-settings"><section data-panel="overview" hidden><div id="addresses">Direct address fixture</div></section><section class="network-page" data-panel="network"></section></form></body></html>');
   await page.evaluate(now=>{
     window.cloudNow=now;Date.now=()=>window.cloudNow;
     window.setInterval=callback=>{window.cloudTick=callback;return 1;};
@@ -22,7 +22,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
     window.cloudStatus.web_access={allowed:false,revision:0,error:''};
     window.cloudOriginalAccount=JSON.parse(JSON.stringify(window.cloudStatus));
     window.cloudResponses={
-      capabilities:{mode:'hosted',email_verification_methods:['code'],registration_flow:'email_code_password'},entitlement:{...window.cloudStatus.entitlement},
+      capabilities:{mode:'hosted',email_verification_methods:['code'],registration_flow:'email_code_password'},
       'signup-code':{accepted:true,verification_method:'code',expires_in:600,retry_after:60},forgot:{accepted:true},
       'signup-verify':{verified:true,registration_token:'t'.repeat(43),expires_in:600},register:{registered:true},
       devices:{devices:window.cloudStatus.bindings.map(item=>({...item}))}
@@ -31,6 +31,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
       window.cloudAllCalls.push({...payload});if(!['devices'].includes(payload.action)||window.recordDirectoryCalls)window.cloudCalls.push({...payload});
       if(window.cloudPendingAction===payload.action)await new Promise(resolve=>window.finishCloud=resolve);
       if(window.cloudErrors[payload.action])throw Error(window.cloudErrors[payload.action]);
+      if(payload.action==='open-web'){window.openedTargets.push(payload.web_origin);return;}
       if(payload.action==='web-access'){
         window.cloudStatus.web_access={allowed:payload.allowed,revision:payload.expected_revision+1,error:''};
         return JSON.parse(JSON.stringify(window.cloudStatus));
@@ -57,7 +58,6 @@ test.beforeEach(async({page,context,baseURL,request})=>{
       }
       const result=payload.action==='status'?window.cloudStatus:(window.cloudResponses[payload.action]||{});
       if(payload.action==='login'&&result.configured)window.cloudStatus=result;
-      if(payload.action==='entitlement')window.cloudStatus={...window.cloudStatus,enabled:result.active,entitlement:result,entitlement_error:''};
       if(payload.action==='redeem'&&result.redeemed&&result.cloud)window.cloudStatus=result.cloud;
       return result;
     }};
@@ -75,15 +75,30 @@ test.beforeEach(async({page,context,baseURL,request})=>{
     await page.addScriptTag({url});
   }
   await page.evaluate(()=>{window.cloudInitialServer=document.querySelector('[data-cloud-server]').value;BridgeI18n.setLanguage('zh');window.CloudPanel.update(window.cloudStatus);return window.cloudTick();});
-  await expect(page.locator('[data-cloud-allow="pinned-original"]')).toBeChecked();
+  await expect(page.locator('[data-cloud-device="pinned-original"]')).toBeVisible();
   expect(await page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual([]);
   expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'}]);
   await page.evaluate(()=>{window.cloudCalls=[];window.cloudAllCalls=[];});
 });
 
 async function language(page,value){await page.evaluate(value=>BridgeI18n.setLanguage(value),value);}
+async function openRenewal(page){
+  const settings=page.locator('#cloud-renewal');
+  if(await settings.isHidden())await page.locator('[data-cloud-open-renewal]').click();
+  await expect(settings).toBeVisible();
+}
+async function closeRenewal(page){
+  const settings=page.locator('#cloud-renewal');
+  if(await settings.isVisible())await settings.locator('[data-cloud-close-renewal]').click();
+  await expect(settings).toBeHidden();
+}
+async function openDevice(page,binding){
+  await page.locator('[data-cloud-device-settings="'+binding+'"]').click();
+  const modal=page.locator('#cloud-device-settings');await expect(modal).toBeVisible();return modal;
+}
 async function openLogin(page){
   if(!await page.locator('#cloud-login-dialog').isVisible()){
+    await closeRenewal(page);
     const signedIn=await page.locator('[data-cloud-open-login]').isHidden();
     const previousOrigin=signedIn?await page.evaluate(()=>window.cloudStatus.origin):'';
     if(signedIn){
@@ -116,14 +131,18 @@ async function authView(page,view){
 async function action(page,name){
   if(['signup-code','signup-verify'].includes(name))await authView(page,'register');
   else if(['login','forgot'].includes(name))await authView(page,name);
-  else await closeLogin(page);
+  else{
+    await closeLogin(page);
+    if(name==='redeem')await openRenewal(page);
+    else await closeRenewal(page);
+  }
   await page.locator('[data-cloud-action="'+name+'"]').click();
   await expect(page.locator('[data-cloud-open-login]')).toBeEnabled();
 }
 async function mockSignIn(page,mode){
   await page.evaluate(mode=>{
-    window.cloudResponses.entitlement=mode==='selfhost'?{required:false,active:true,expires_at:null,server_time:new Date(window.cloudNow).toISOString()}:{...window.cloudOriginalAccount.entitlement};
-    window.cloudResponses.login={...window.cloudOriginalAccount,entitlement:window.cloudResponses.entitlement};
+    const entitlement=mode==='selfhost'?{required:false,active:true,expires_at:null,server_time:new Date(window.cloudNow).toISOString()}:{...window.cloudOriginalAccount.entitlement};
+    window.cloudResponses.login={...window.cloudOriginalAccount,entitlement};
   },mode);
   await authView(page,'login');
   await page.locator('[data-cloud-login]').fill('original-user');
@@ -147,8 +166,8 @@ test('signed-in accounts hide login and relay switches while language changes st
   await expect(page.locator('[data-cloud-open-login]')).toBeHidden();
   await expect(page.locator('[data-cloud-action="enabled"]')).toHaveCount(0);
   await language(page,'en');
-  await expect(page.locator('[data-cloud-identity]')).toHaveText('https://relay.example.test / original-user / Gateway ID: gateway-original');
-  await expect(page.locator('[data-cloud-devices] [data-cloud-allow="pinned-original"]')).toBeChecked();
+  await expect(page.locator('[data-cloud-device="pinned-original"] [data-cloud-allow]')).toBeChecked();
+  await expect(page.locator('#cloud-device-settings')).toBeHidden();
   await language(page,'zh');
   expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
   await openLogin(page);
@@ -164,13 +183,57 @@ test('signed-in accounts hide login and relay switches while language changes st
   expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
 });
 
-test('logout restores sign-in and clears account details without another request or settings submission',async({page})=>{
+test('the cloud card shows expiry, web switch and a one-click renewal dialog',async({page})=>{
+  const panel=page.locator('#cloud-account'),settings=page.locator('#cloud-renewal');
+  const trigger=panel.getByRole('button',{name:'充值',exact:true});
+  const height=()=>panel.evaluate(node=>node.getBoundingClientRect().height);
+  await expect(settings).toBeHidden();
+  await expect(trigger).toHaveAttribute('aria-haspopup','dialog');
+  await expect(panel.locator('[data-cloud-entitlement]')).toContainText('服务有效期至');
+  await expect(panel.getByRole('switch',{name:'允许网页访问本电脑'})).not.toBeChecked();
+  await expect(settings.getByRole('switch',{includeHidden:true})).toHaveCount(0);
+  await expect(panel).not.toContainText('original-user');
+  await expect(page.locator('[data-cloud-action="entitlement"]')).toHaveCount(0);
+  const compact=await height();
+  expect(compact).toBeLessThan(210);
+  await trigger.focus();await trigger.press('Enter');
+  await expect(settings).toHaveAccessibleName('云服务充值');
+  expect(await settings.evaluate(node=>node.matches(':modal')&&!node.closest('form'))).toBe(true);
+  expect(await height()).toBe(compact);
+  await expect(settings).not.toContainText('服务有效期至');
+  await page.locator('[data-cloud-code]').fill('UNSENT-TEST-CODE');
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  await expect(trigger).toBeFocused();
+  expect(await height()).toBe(compact);
+  await openRenewal(page);
+  await expect(page.locator('[data-cloud-code]')).toHaveValue('UNSENT-TEST-CODE');
   await language(page,'en');
-  await page.locator('[data-cloud-action="logout"]').click();
-  await expect(page.locator('[data-cloud-open-login]')).toBeVisible();
-  await expect(page.locator('[data-cloud-account]')).toBeHidden();
-  await expect(page.locator('[data-cloud-identity]')).toHaveText('');
+  await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
+  await expect(settings).toBeVisible();
+  await expect(settings).toHaveAccessibleName('Renew cloud service');
+  await page.evaluate(()=>window.CloudPanel.update({...window.cloudStatus,account_id:'another-account',login:'different-user'}));
+  await expect(settings).toBeHidden();
+  await expect(panel.locator('[data-cloud-device]')).toHaveCount(0);
+  await expect(page.locator('[data-cloud-code]')).toHaveValue('');
+  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
+  expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
+});
+
+test('logout restores sign-in and clears account details without another request or settings submission',async({page})=>{
+  const header=page.locator('#cloud-account > .section-head');
+  const logout=header.getByRole('button',{name:'退出云账号'});
+  await expect(page.locator('#cloud-renewal')).toBeHidden();
+  await expect(logout).toBeVisible();
+  const title=await header.getByRole('heading').boundingBox(),button=await logout.boundingBox();
+  expect(button.x).toBeGreaterThan(title.x+title.width);
+  await logout.click();
+  const login=header.getByRole('button',{name:'登录云服务'});
+  await expect(login).toBeVisible();await expect(login).toBeFocused();
+  await expect(header.locator('[data-cloud-action="logout"]')).toBeHidden();
+  await expect(page.locator('#cloud-renewal')).toBeHidden();
   await expect(page.locator('[data-cloud-entitlement]')).toHaveText('');
+  await language(page,'en');
   await expect(page.locator('[data-cloud-result]')).toHaveText('Signed out of the cloud account.');
   await language(page,'zh');
   await expect(page.locator('[data-cloud-result]')).toHaveText('\u5df2\u9000\u51fa\u4e91\u8d26\u53f7\u3002');
@@ -185,7 +248,7 @@ for(const code of ['login_required','authentication_required','network_or_certif
     await language(page,'en');
     await page.locator('[data-cloud-action="logout"]').click();
     await expect(page.locator('[data-cloud-open-login]')).toBeVisible();
-    await expect(page.locator('[data-cloud-account]')).toBeHidden();
+    await expect(page.locator('#cloud-renewal')).toBeHidden();
     await expect(page.locator('[data-cloud-result]')).toHaveText('Signed out locally. Cloud session revocation could not be confirmed; direct connections are unchanged.');
     await language(page,'zh');
     await expect(page.locator('[data-cloud-result]')).toContainText('\u5df2\u5728\u672c\u673a\u9000\u51fa');
@@ -224,8 +287,9 @@ test('a signed-out snapshot arriving before the logout response does not hide co
   expect(await page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual(['logout']);
 });
 
-test('a delayed entitlement response after logout cannot restore account details or start more cloud work',async({page})=>{
-  await page.evaluate(()=>{window.cloudPendingAction='entitlement';document.querySelector('[data-cloud-action="entitlement"]').click();});
+test('a delayed redemption response after logout cannot restore service dates or start more cloud work',async({page})=>{
+  await openRenewal(page);
+  await page.evaluate(()=>{window.cloudPendingAction='redeem';window.cloudResponses.redeem={redeemed:true,cloud:window.cloudStatus};document.querySelector('[data-cloud-action="redeem"]').click();});
   await expect.poll(()=>page.evaluate(()=>typeof window.finishCloud)).toBe('function');
   await language(page,'en');
   await page.evaluate(()=>{window.cloudStatus={configured:false,enabled:false};window.CloudPanel.update(window.cloudStatus);});
@@ -234,7 +298,7 @@ test('a delayed entitlement response after logout cannot restore account details
   await expect(page.locator('[data-cloud-entitlement]')).toHaveText('');
   await expect(page.locator('[data-cloud-result]')).toHaveText('');
   await page.evaluate(async()=>{window.cloudNow+=60000;await window.cloudTick();});
-  expect(await page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual(['entitlement']);
+  expect(await page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual(['redeem']);
 });
 
 test('official cloud selection changes only the draft and clears a different server password',async({page})=>{
@@ -245,7 +309,7 @@ test('official cloud selection changes only the draft and clears a different ser
   await expect(page.locator('#cloud-login-dialog')).not.toContainText('bridge.apijr.xyz');
   await expect(page.locator('[data-cloud-custom-origin]')).toBeHidden();
   await expect(page.locator('[data-cloud-password]')).toHaveValue('');
-  await expect(page.locator('[data-cloud-account]')).toBeHidden();
+  await expect(page.locator('#cloud-renewal')).toBeHidden();
   expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
   await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
   await language(page,'en');
@@ -282,13 +346,14 @@ test('cloud login drafts switch languages without losing inputs or making reques
     else await input.fill(value);
   }
   await language(page,'en');
-  await expect(page.locator('#cloud-account h2')).toHaveText('Cloud Relay');
+  await expect(page.locator('#cloud-account h2')).toHaveText('Cloud Service');
   await expect(page.locator('[data-cloud-action="enabled"]')).toHaveCount(0);
-  await expect(page.locator('[data-cloud-state]')).toHaveText('Relay stopped');
+  await expect(page.locator('[data-cloud-state]')).toHaveText('Cloud service stopped');
   await expect(page.locator('[data-cloud-qr]')).toHaveCount(0);
-  await expect(page.locator('[data-cloud-account]')).toBeHidden();
+  await expect(page.locator('#cloud-renewal')).toBeHidden();
   await language(page,'zh');
   await expect(page.locator('#cloud-account h2')).toHaveText('\u4e91\u670d\u52a1');
+  await expect(page.locator('[data-cloud-state]')).toHaveText('云服务已停止');
   for(const [name,value]of Object.entries(drafts))await expect(page.locator('[data-cloud-'+name+']')).toHaveValue(value);
   expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
   await closeLogin(page);
@@ -296,30 +361,31 @@ test('cloud login drafts switch languages without losing inputs or making reques
 });
 
 test('sign-in uses backend service mode and cached entitlements use the selected date locale',async({page})=>{
+  await openRenewal(page);
   await expect(page.locator('[data-cloud-redeem]')).toBeVisible();
   await mockSignIn(page,'hosted');
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='capabilities'))).toEqual([]);
   await language(page,'en');
+  await openRenewal(page);
   await expect(page.locator('[data-cloud-redeem]')).toBeVisible();
-  const redemptionGap=await page.locator('[data-cloud-redeem]').evaluate(node=>
-    node.querySelector('[data-cloud-action="redeem"]').getBoundingClientRect().top-node.querySelector('[data-cloud-code]').getBoundingClientRect().bottom);
-  expect(redemptionGap).toBeGreaterThanOrEqual(12);
-  await action(page,'entitlement');
-  await expect(page.locator('[data-cloud-result]')).toHaveText('Cloud service status refreshed.');
-  const englishDate=await page.evaluate(()=>new Date(window.cloudResponses.entitlement.expires_at).toLocaleString('en-US'));
+  expect(await page.locator('[data-cloud-redeem]').evaluate(node=>{
+    const input=node.querySelector('[data-cloud-code]').getBoundingClientRect();
+    const button=node.querySelector('[data-cloud-action="redeem"]').getBoundingClientRect();
+    return button.left>=input.right+7||button.top>=input.bottom+7;
+  })).toBe(true);
+  const englishDate=await page.evaluate(()=>new Date(window.cloudStatus.entitlement.expires_at).toLocaleString('en-US'));
   await expect(page.locator('[data-cloud-entitlement]')).toHaveText('Active until '+englishDate);
   const calls=await page.evaluate(()=>window.cloudCalls.length);
   await language(page,'zh');
-  await expect(page.locator('[data-cloud-result]')).toHaveText('\u670d\u52a1\u72b6\u6001\u5df2\u5237\u65b0\u3002');
-  const chineseDate=await page.evaluate(()=>new Date(window.cloudResponses.entitlement.expires_at).toLocaleString('zh-CN'));
+  const chineseDate=await page.evaluate(()=>new Date(window.cloudStatus.entitlement.expires_at).toLocaleString('zh-CN'));
   await expect(page.locator('[data-cloud-entitlement]')).toHaveText('\u670d\u52a1\u6709\u6548\u671f\u81f3 '+chineseDate);
   expect(await page.evaluate(()=>window.cloudCalls.length)).toBe(calls);
-  await mockSignIn(page,'selfhost');await action(page,'entitlement');
+  await mockSignIn(page,'selfhost');
   await language(page,'en');
   await expect(page.locator('[data-cloud-entitlement]')).toHaveText('Active (selfhost)');
+  await expect(page.locator('[data-cloud-open-renewal]')).toBeHidden();
   await expect(page.locator('[data-cloud-redeem]')).toBeHidden();
-  await page.evaluate(()=>window.cloudResponses.entitlement={...window.cloudResponses.entitlement,active:false});
-  await action(page,'entitlement');
+  await page.evaluate(()=>{window.cloudStatus.entitlement.active=false;window.CloudPanel.update(window.cloudStatus);});
   await language(page,'zh');
   await expect(page.locator('[data-cloud-entitlement]')).toContainText(chinese);
 });
@@ -349,24 +415,26 @@ test('cloud errors translate while preserving diagnostic codes and unknown serve
   await expect(page.locator('[data-cloud-result]')).toHaveText('\u4e91\u670d\u52a1\uff1afuture_error');
 });
 
-test('trusted account phones appear without a popup and their access switch is reversible',async({page},testInfo)=>{
+test('trusted account phones have an independent switch on each row',async({page},testInfo)=>{
   await page.evaluate(()=>{window.recordDirectoryCalls=true;window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'request-original',device_name:'Test phone',mobile_public_key:'candidate-control',preview_public_key:'candidate-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',trusted:true,proof_verified:true,allowed:false,remote_status:'disabled',remote_revision:0,generation:0,online:true}]};return window.cloudTick();});
-  await expect(page.locator('#cloud-pairing-dialog')).toHaveCount(0);
   const devices=page.locator('[data-cloud-devices]');
   await expect(devices).toContainText('Test phone');
-  const toggle=devices.locator('[data-cloud-allow]');
-  await expect(toggle).not.toBeChecked();await expect(toggle).toBeEnabled();
+  await expect(page.locator('#cloud-device-settings')).toBeHidden();
+  const toggle=devices.locator('[data-cloud-allow="request-original"]');
+  await expect(toggle).toBeVisible();await expect(toggle).not.toBeChecked();await expect(toggle).toBeEnabled();
+  const webSwitch=page.locator('[data-cloud-web-allow]');
+  expect((await webSwitch.boundingBox()).x).toBeCloseTo((await toggle.boundingBox()).x,0);
   await expect(page.locator('[data-cloud-qr]')).toHaveCount(0);
   await expect(page.locator('[data-cloud-action="pairing"]')).toHaveCount(0);
-  await language(page,'en');await expect(devices).toContainText('Test phone · ABCDEF90');await expect(devices).toContainText('Connection disabled; verified keys are kept / Online');
+  await language(page,'en');await expect(devices).toContainText('Test phone · ABCDEF90');await expect(devices).toContainText('Connection disabled · Online');
   await expect(devices).not.toContainText('12345678 ABCDEF90 12345678 ABCDEF90');
   const screenshot=testInfo.outputPath('desktop-account-devices.png');await page.locator('#cloud-account').screenshot({path:screenshot});await testInfo.attach('desktop-account-devices',{path:screenshot,contentType:'image/png'});
+  await toggle.focus();
   await page.evaluate(()=>{window.cloudNow+=365*24*60*60*1000;return window.cloudTick();});
   await expect(page.locator('[data-cloud-devices]')).toContainText('Test phone');
-  await expect(page.locator('[data-cloud-devices] [data-cloud-allow]')).not.toBeChecked();
+  await expect(toggle).not.toBeChecked();await expect(toggle).toBeFocused();
   expect(await page.evaluate(()=>window.cloudCalls.some(call=>['approve','reject','access'].includes(call.action)))).toBe(false);
-  await page.locator('[data-cloud-devices] [data-cloud-allow]').click();
-  await expect(page.locator('[data-cloud-devices] [data-cloud-allow="request-original"]')).toBeChecked();
+  await toggle.click();await expect(toggle).toBeChecked();
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([{action:'access',binding_id:'request-original',allowed:true,expected_revision:0}]);
   await toggle.click();await expect(toggle).not.toBeChecked();
   await expect(devices).toContainText('Test phone');
@@ -375,34 +443,49 @@ test('trusted account phones appear without a popup and their access switch is r
     {action:'access',binding_id:'request-original',allowed:false,expected_revision:1},
     {action:'access',binding_id:'request-original',allowed:true,expected_revision:2}
   ]);
+  await expect(webSwitch).not.toBeChecked();
+  await expect(page.locator('#cloud-device-settings')).toBeHidden();
+  const before=await page.evaluate(()=>window.cloudAllCalls.length);
+  const modal=await openDevice(page,'request-original');
+  await expect(modal.getByRole('switch',{includeHidden:true})).toHaveCount(0);
+  expect(await page.evaluate(()=>window.cloudAllCalls.length)).toBe(before);
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  await expect(devices.locator('[data-cloud-device-settings="request-original"]')).toBeFocused();
+  await openDevice(page,'request-original');await language(page,'zh');
+  await expect(modal.locator('[data-cloud-device-result]')).toBeEmpty();
   expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
 });
 
 test('unverified requests stay hidden and scanned phones need no extra approval button',async({page})=>{
   await page.evaluate(()=>{window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'unverified',device_name:'Unverified phone',mobile_public_key:'unverified-control',preview_public_key:'unverified-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',proof_verified:false,scan_verified:false,allowed:false,remote_status:'pending',remote_revision:0,generation:0}]};return window.cloudTick();});
   await expect(page.locator('[data-cloud-device="unverified"]')).toHaveCount(0);
-  await expect(page.locator('[data-cloud-devices] [data-cloud-allow]')).toHaveCount(0);
-  await expect(page.locator('#cloud-pairing-dialog')).toHaveCount(0);
   await expect(page.locator('[data-cloud-devices] button')).toHaveCount(0);
   await language(page,'en');
-  await page.evaluate(()=>{window.cloudResponses.devices.devices[0].proof_verified=true;return window.cloudTick();});
+  const image=(await pairingImage({url:'https://fixture.example.test/synthetic-pairing'})).image;
+  await page.evaluate(image=>{Object.assign(window.cloudResponses.devices.devices[0],{proof_verified:true,pairing_image:image,pairing_code:'synthetic-pairing'});return window.cloudTick();},image);
   const row=page.locator('[data-cloud-device="unverified"]');
-  await expect(row).toContainText('Scan to allow this phone to connect.');
-  await expect(row.locator('[data-cloud-allow]')).toHaveCount(0);
-  await expect(row.getByRole('button',{name:'Allow Connection',exact:true})).toHaveCount(0);
+  await expect(row).toContainText('Phone pairing pending');
+  const modal=await openDevice(page,'unverified');
+  await expect(modal).toContainText('Scan to allow this phone to connect.');
+  await expect(modal.locator('[data-cloud-pairing-image]')).toHaveAttribute('src',image);
+  await expect(row.locator('[data-cloud-allow]')).toBeHidden();
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>['approve','reject','access','delete-device'].includes(call.action)))).toEqual([]);
   await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{scan_verified:true,pairing_in_progress:true});return window.cloudTick();});
   await expect(row).toContainText('Phone verified. Connecting…');
-  await expect(row.getByRole('button')).toHaveCount(0);
+  await expect(modal.locator('[data-cloud-pairing-image]')).not.toHaveAttribute('src',/.+/);
   await language(page,'zh');await expect(row).toContainText('手机已验证，正在连接…');
-  await expect(row.getByRole('button')).toHaveCount(0);
   await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});return window.cloudTick();});
+  await expect(row.locator('[data-cloud-allow]')).toBeVisible();
   await expect(row.locator('[data-cloud-allow]')).toBeChecked();
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
   await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:false,allowed:false,remote_status:'pending'});return window.cloudTick();});
-  await expect(row).toContainText('无法确认连接结果，请刷新状态或重新配对。');
-  await expect(row.getByRole('button')).toHaveCount(0);
-  await language(page,'en');await expect(row).toContainText('Connection could not be confirmed. Refresh the status or pair again.');
+  await expect(modal).toContainText('无法确认连接结果，请刷新状态或重新配对。');
+  await expect(row.locator('[data-cloud-allow]')).toBeHidden();
+  await language(page,'en');await expect(modal).toContainText('Connection could not be confirmed. Refresh the status or pair again.');
+  await page.evaluate(()=>{window.cloudResponses.devices.devices[0].device_revoked=true;return window.cloudTick();});
+  await expect(modal).toBeHidden();await expect(row).toHaveCount(0);
+  await expect(page.locator('[data-cloud-open-renewal]')).toBeFocused();
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
 });
 
@@ -412,19 +495,20 @@ test('cloud device deletion confirms the selected offline phone and preserves th
     window.cloudResponses.devices={devices:[phone,{...phone,binding_id:'online-phone',online:true,safety_code:'12345678 ABCDEF90'}]};
     return window.cloudTick();
   });
-  const panel=page.locator('[data-cloud-devices]'),button=panel.getByRole('button',{name:'删除 iPhone · 9ABCDEF0'});
+  const panel=page.locator('[data-cloud-devices]'),modal=await openDevice(page,'offline-phone');
+  const button=modal.getByRole('button',{name:'删除 iPhone · 9ABCDEF0'});
   await expect(button).toBeVisible();await expect(button).toHaveText('删除');
   expect(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
-  await panel.screenshot({path:testInfo.outputPath('cloud-device-delete.png')});
+  await modal.screenshot({path:testInfo.outputPath('cloud-device-delete.png')});
   await button.click();
   expect(await page.evaluate(()=>window.cloudConfirmation)).toMatch(/从本电脑删除 iPhone · 9ABCDEF0.*重新配对/);
   expect(await page.evaluate(()=>window.cloudAllCalls.filter(call=>call.action==='delete-device'))).toEqual([]);
 
   await language(page,'en');
   await page.evaluate(()=>window.confirm=()=>true);
-  await panel.getByRole('button',{name:'Delete iPhone · 9ABCDEF0'}).click();
+  await modal.getByRole('button',{name:'Delete iPhone · 9ABCDEF0'}).click();
   await expect(panel.locator('[data-cloud-device="offline-phone"]')).toHaveCount(0);
-  await expect(panel.locator('[data-cloud-allow="online-phone"]')).toBeChecked();
+  await expect(modal).toBeHidden();await expect(panel.locator('[data-cloud-device="online-phone"]')).toContainText('Online');
   await expect(page.locator('[data-cloud-result]')).toHaveText('Cloud device deleted.');
   expect(await page.evaluate(()=>window.cloudAllCalls.filter(call=>call.action==='delete-device'))).toEqual([
     {action:'delete-device',origin:'https://relay.example.test',account_id:'account-original',gateway_id:'gateway-original',binding_id:'offline-phone'}
@@ -433,6 +517,7 @@ test('cloud device deletion confirms the selected offline phone and preserves th
 });
 
 test('switching language keeps pending operations disabled and never retries failed writes',async({page})=>{
+  await openRenewal(page);
   await page.evaluate(()=>window.cloudPendingAction='redeem');
   await page.locator('[data-cloud-code]').fill('TESTONLY234567AB');
   await page.locator('[data-cloud-action="redeem"]').click();
@@ -442,7 +527,7 @@ test('switching language keeps pending operations disabled and never retries fai
   await expect(page.locator('[data-cloud-action="redeem"]')).toBeDisabled();
   await expect(page.locator('[data-cloud-server]')).toBeDisabled();
   await expect(page.locator('[data-cloud-open-login]')).toBeDisabled();
-  await expect(page.locator('[data-cloud-devices] [data-cloud-allow]')).toBeDisabled();
+  await expect(page.locator('[data-cloud-device-settings="pinned-original"]')).toBeDisabled();
   expect(await page.evaluate(()=>window.cloudCalls)).toEqual([{action:'redeem',code:'TESTONLY234567AB'}]);
   await page.evaluate(()=>{window.cloudErrors.redeem='Cloud service: network_or_certificate_error';window.finishCloud();});
   await expect(page.locator('[data-cloud-action="redeem"]')).toBeEnabled();
@@ -453,6 +538,7 @@ test('switching language keeps pending operations disabled and never retries fai
 });
 
 test('confirmed redemption updates service dates and translates feedback without repeating the code',async({page})=>{
+  await openRenewal(page);
   await page.evaluate(()=>{
     const entitlement={...window.cloudStatus.entitlement,expires_at:'2030-06-01T00:00:00Z'};
     window.cloudResponses.redeem={redeemed:true,entitlement,refresh_error:'',cloud:{...window.cloudStatus,entitlement}};
@@ -470,11 +556,12 @@ test('confirmed redemption updates service dates and translates feedback without
 });
 
 test('confirmed redemption with a status refresh failure warns against redeeming again in either language',async({page})=>{
+  await openRenewal(page);
   await page.evaluate(()=>window.cloudResponses.redeem={redeemed:true,entitlement:null,refresh_error:'network_or_certificate_error',cloud:{...window.cloudStatus,enabled:false,entitlement:null,entitlement_error:'network_or_certificate_error'}});
   await page.locator('[data-cloud-code]').fill('TESTONLY234567AB');await action(page,'redeem');
   await expect(page.locator('[data-cloud-result]')).toContainText(chinese);
   await language(page,'en');
-  await expect(page.locator('[data-cloud-result]')).toHaveText('Service days redeemed, but service status could not be refreshed. Refresh status; do not redeem again.');
+  await expect(page.locator('[data-cloud-result]')).toHaveText('Service days redeemed, but service status could not be verified. Do not redeem again.');
   await page.evaluate(()=>{window.cloudNow+=5000;return window.cloudTick();});
   expect(await page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual(['redeem','status']);
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='redeem').length)).toBe(1);
@@ -482,6 +569,7 @@ test('confirmed redemption with a status refresh failure warns against redeeming
 
 test('sponsorship appears only for a signed-in official cloud account',async({page},testInfo)=>{
   const sponsor=page.locator('[data-cloud-sponsor]');
+  await openRenewal(page);
   await expect(sponsor).toBeHidden();
   await page.evaluate(()=>{window.cloudStatus={configured:false,enabled:false};window.CloudPanel.update(window.cloudStatus);});
   await expect(sponsor).toBeHidden();
@@ -503,15 +591,18 @@ test('sponsorship appears only for a signed-in official cloud account',async({pa
       window.cloudStatus={...window.cloudOriginalAccount,origin:'https://bridge.apijr.xyz',entitlement};
       window.CloudPanel.update(window.cloudStatus);
     },entitlement);
+    await openRenewal(page);
     await expect(sponsor).toBeVisible();
   }
   await page.evaluate(()=>window.CloudPanel.update(window.cloudOriginalAccount));
+  await openRenewal(page);
   await expect(sponsor).toBeHidden();
   expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
   await page.evaluate(()=>{
     window.cloudStatus={...window.cloudOriginalAccount,origin:'https://bridge.apijr.xyz'};
     window.CloudPanel.update(window.cloudStatus);
   });
+  await openRenewal(page);
   await expect(sponsor).toBeVisible();
   await language(page,'zh');
   await page.screenshot({path:testInfo.outputPath('cloud-sponsor-signed-in.png')});
@@ -532,10 +623,10 @@ test('sponsor purchase opens a QR dialog, preserves drafts and fits both UI lang
     window.cloudStatus={...window.cloudOriginalAccount,origin:'https://bridge.apijr.xyz'};
     window.CloudPanel.update(window.cloudStatus);
   },qr);
+  await openRenewal(page);
   const sponsor=page.locator('[data-cloud-sponsor]'),button=page.locator('[data-cloud-open-sponsor]');
   const modal=page.locator('#cloud-sponsor-dialog'),image=page.locator('[data-cloud-sponsor-qr-image]');
   await page.locator('[data-cloud-code]').fill('UNSENT-TEST-CODE');
-  await expect(sponsor.getByRole('heading')).toHaveText('赞助支持');
   await expect(button).toHaveText('购买官方云服务 30 天激活码（闲鱼）');
   await button.click();
   await expect(modal).toBeVisible();await expect(image).toBeVisible();await expect(image).toHaveAttribute('src',qr.image);
@@ -557,7 +648,6 @@ test('sponsor purchase opens a QR dialog, preserves drafts and fits both UI lang
   await button.click();await page.locator('[data-cloud-close-sponsor]').click();await expect(modal).toBeHidden();
   await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
   await expect(page.locator('[data-cloud-code]')).toHaveValue('UNSENT-TEST-CODE');
-  await expect(page.locator('[data-cloud-identity]')).toContainText('original-user');
   expect(await page.evaluate(()=>({opened:window.cloudOpened,cloud:window.cloudAllCalls,submissions:window.settingsSubmissions}))).toEqual({opened:[],cloud:Array.from({length:3},()=>({action:'sponsorship',origin:'https://bridge.apijr.xyz'})),submissions:0});
 });
 
@@ -567,6 +657,7 @@ test('sponsor QR retries on reopening and closes on a custom account or logout',
     window.cloudErrors.sponsorship='synthetic QR failure';window.cloudResponses.sponsorship=qr;
     window.cloudStatus={...window.cloudOriginalAccount,origin:'https://bridge.apijr.xyz'};window.CloudPanel.update(window.cloudStatus);
   },qr);
+  await openRenewal(page);
   const button=page.locator('[data-cloud-open-sponsor]'),image=page.locator('[data-cloud-sponsor-qr-image]'),modal=page.locator('#cloud-sponsor-dialog');
   await button.click();await expect(modal).toBeVisible();await expect(image).toBeHidden();
   await expect(page.locator('[data-cloud-sponsor-qr-status]')).toHaveText('无法加载二维码，请关闭后重试。');
@@ -581,6 +672,7 @@ test('sponsor QR retries on reopening and closes on a custom account or logout',
     window.CloudPanel.update(window.cloudStatus);
     window.cloudPendingAction='sponsorship';
   });
+  await openRenewal(page);
   await button.click();await expect(modal).toBeVisible();
   await expect(page.locator('[data-cloud-sponsor-qr-status]')).toHaveText('Loading QR code...');
   await page.evaluate(()=>{
@@ -593,17 +685,15 @@ test('sponsor QR retries on reopening and closes on a custom account or logout',
   await expect(modal).toBeHidden();await expect(page.locator('[data-cloud-sponsor]')).toBeHidden();
 });
 
-test('enabled web cloud access displays the advertised origin and a local QR code',async({page},testInfo)=>{
+test('enabled web cloud access shows the same address and QR on both pages, with Open above Scan to sign in',async({page},testInfo)=>{
   const origin='https://web.example.test:18787';
   const capability=await withWebAddressQR({web_client:{enabled:true,origin}});
   await page.evaluate(capability=>Object.assign(window.cloudResponses.capabilities,capability),capability);
   const qr=page.locator('[data-cloud-open-web-qr]'),dialog=page.locator('#cloud-web-qr-dialog');
   await expect(qr).toBeHidden();
   await page.locator('[data-cloud-web-allow]').check();
-  const address=page.locator('[data-cloud-web-address]');
-  await expect(address).toBeVisible();await expect(address).toHaveValue(origin);
-  await expect(address).toHaveAttribute('readonly','');
-  await address.click();expect(await address.evaluate(n=>n.selectionEnd-n.selectionStart)).toBe(origin.length);
+  const address=page.locator('#cloud-account [data-cloud-web-address]');
+  await expect(address).toBeVisible();await expect(address).toHaveText(origin);
   await expect(qr).toHaveAccessibleName('网页访问二维码');
   await qr.click();
   await expect(dialog).toBeVisible();
@@ -614,22 +704,44 @@ test('enabled web cloud access displays the advertised origin and a local QR cod
   await language(page,'en');await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
   await expect(dialog).toHaveAccessibleName('Web cloud QR code');
   await page.keyboard.press('Escape');await expect(dialog).toBeHidden();await expect(qr).toBeFocused();
-  expect(await page.locator('.cloud-web-access').evaluate(n=>getComputedStyle(n).borderTopWidth)).toBe('0px');
-  const gap=await page.evaluate(()=>document.querySelector('.cloud-web-access').getBoundingClientRect().top-document.querySelector('[data-cloud-redeem]').getBoundingClientRect().bottom);
-  expect(gap).toBeGreaterThanOrEqual(24);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
   await page.screenshot({path:testInfo.outputPath('web-cloud-address.png')});
-  await qr.click();await expect(dialog).toBeVisible();
+  await page.evaluate(()=>{
+    document.querySelector('[data-panel="overview"]').hidden=false;
+    document.querySelector('[data-panel="network"]').hidden=true;
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.cloudCopied=value;}}});
+    window.feedback=()=>{};
+  });
+  const overview=page.locator('[data-panel="overview"]'),scan=overview.locator('[data-cloud-overview-scan]');
+  const summary=scan.getByText('Scan to sign in',{exact:true}),image=scan.locator('[data-cloud-overview-qr]');
+  await expect(overview.locator('[data-cloud-overview-origin]')).toHaveText(origin);
+  await expect(overview.locator('[data-cloud-overview] + #addresses')).toBeVisible();
+  await overview.getByRole('button',{name:'Copy',exact:true}).click();
+  expect(await page.evaluate(()=>window.cloudCopied)).toBe(origin);
+  const open=overview.getByRole('button',{name:'Open',exact:true});
+  await expect(image).toBeHidden();
+  expect((await summary.boundingBox()).y).toBeGreaterThanOrEqual((await open.boundingBox()).y+(await open.boundingBox()).height);
+  await open.click();
+  expect(await page.evaluate(()=>window.openedTargets)).toEqual([origin]);
+  await summary.click();await expect(image).toBeVisible();
+  await expect(image).toHaveAttribute('src',capability.web_address_qr_image);
+  await expect(dialog).toBeHidden();
+  await summary.click();await expect(image).not.toHaveAttribute('src',/.+/);
+  await summary.focus();await summary.press('Enter');await expect(image).toBeVisible();
   await page.evaluate(()=>{window.cloudStatus.web_access.allowed=false;window.CloudPanel.update(window.cloudStatus);});
-  await expect(dialog).toBeHidden();await expect(qr).toBeHidden();await expect(address).toHaveValue('');
+  await expect(overview.locator('[data-cloud-overview]')).toBeHidden();
+  await expect(scan).not.toHaveAttribute('open','');await expect(image).not.toHaveAttribute('src',/.+/);
+  await expect(qr).toBeHidden();await expect(address).toHaveText('');
   await expect(dialog.locator('img')).not.toHaveAttribute('src',/.+/);
-  expect(await page.evaluate(()=>window.cloudAllCalls.map(c=>c.action))).toEqual(['web-access','capabilities']);
+  expect(await page.evaluate(()=>window.cloudAllCalls.slice(2))).toEqual([
+    {action:'open-web',origin:'https://relay.example.test',account_id:'account-original',gateway_id:'gateway-original',expected_revision:1,web_origin:origin}
+  ]);
   expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
 });
 
 test('new accounts use the official server and the login dialog fits wide and narrow screens',async({page},testInfo)=>{
   await page.evaluate(()=>{window.cloudStatus={configured:false,enabled:false};window.CloudPanel.update(window.cloudStatus);});
-  await expect(page.locator('[data-cloud-account]')).toBeHidden();
+  await expect(page.locator('#cloud-renewal')).toBeHidden();
   await openLogin(page);
   await expect(page.locator('[data-cloud-server]')).toHaveValue('official');
   await expect(page.locator('[data-cloud-origin]')).toBeHidden();
@@ -712,11 +824,12 @@ test('login submits once to the selected server and closes only after the accoun
   await page.locator('[data-cloud-password]').fill('synthetic-test-password');
   await page.locator('[data-cloud-password]').press('Enter');
   await expect(page.locator('#cloud-login-dialog')).toBeHidden();
-  await expect(page.locator('[data-cloud-identity]')).toContainText('new-user');
-  await expect(page.locator('[data-cloud-identity]')).toContainText(chinese);
+  await expect(page.locator('[data-cloud-open-renewal]')).toBeFocused();
+  await expect(page.locator('#cloud-renewal')).toBeHidden();
+  await expect(page.locator('[data-cloud-entitlement]')).toHaveText('云服务未激活或已到期');
   await expect(page.locator('#cloud-account')).not.toContainText('bridge.apijr.xyz');
   await language(page,'en');
-  await expect(page.locator('[data-cloud-identity]')).toHaveText('Official Cloud / new-user / Gateway ID: new-gateway');
+  await expect(page.locator('[data-cloud-entitlement]')).toHaveText('Cloud service inactive');
   await language(page,'zh');
   await expect(page.locator('[data-cloud-result]')).toContainText(chinese);
   await expect(page.locator('[data-cloud-password]')).toHaveValue('');
@@ -739,7 +852,7 @@ test('a retired official account uses the standard logout and sign-in controls',
   const entry=page.locator('[data-cloud-open-login]'),modal=page.locator('#cloud-login-dialog');
   await expect(entry).toBeHidden();
   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toHaveCount(0);
-  await expect(page.locator('[data-cloud-account]')).toBeVisible();
+  await expect(page.locator('#cloud-renewal')).toBeHidden();
   expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
   await language(page,'en');
   await page.locator('[data-cloud-action="logout"]').click();
@@ -752,7 +865,7 @@ test('a retired official account uses the standard logout and sign-in controls',
   await page.locator('[data-cloud-password]').fill('synthetic-test-password');
   await page.locator('[data-cloud-password]').press('Enter');
   await expect(modal).toBeHidden();
-  await expect(page.locator('[data-cloud-identity]')).toHaveText('Official Cloud / original-user / Gateway ID: new-gateway');
+  await expect(page.locator('[data-cloud-entitlement]')).toContainText('Active until');
   await expect(page.locator('[data-cloud-web-allow]')).not.toBeChecked();
   expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([
     {action:'logout'},
@@ -1200,14 +1313,15 @@ test('unknown registration results discard the one-time proof and require checki
   expect(await page.evaluate(()=>window.cloudStatus.configured)).toBe(false);
 });
 
-test('web access switches independently and has translated stable feedback',async({page},testInfo)=>{
+test('web access switches from the card independently and has translated feedback',async({page},testInfo)=>{
   await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
-  const control=page.getByRole('switch',{name:'允许网页访问本电脑'});
+  const control=page.locator('#cloud-account').getByRole('switch',{name:'允许网页访问本电脑'});
+  const device=page.locator('[data-cloud-allow="pinned-original"]');
   await expect(control).not.toBeChecked();
   await control.check();
   await expect(control).toBeChecked();
-  await expect(page.locator('[data-cloud-web-state]')).toHaveText('已允许当前云账号通过网页访问。');
-  expect(await page.evaluate(()=>window.cloudStatus.bindings[0].allowed)).toBe(true);
+  await expect(page.locator('[data-cloud-result]')).toHaveText('已允许当前云账号通过网页访问。');
+  await expect(device).toBeChecked();
   await control.uncheck();
   await expect(page.locator('[data-cloud-result]')).toHaveText('网页访问已关闭，已打开的网页会话已断开。');
   expect(await page.evaluate(()=>window.cloudAllCalls.filter(c=>c.action==='web-access'))).toEqual([
@@ -1218,7 +1332,8 @@ test('web access switches independently and has translated stable feedback',asyn
   await page.screenshot({path:path.join(root,'.tmp/web-access-20261108',testInfo.project.name+'.png'),fullPage:true});
   await language(page,'en');
   await expect(page.getByRole('switch',{name:'Allow web access to this computer'})).not.toBeChecked();
-  await expect(page.locator('[data-cloud-web-state]')).toHaveText('Web access disabled. Enable it here to connect from a browser.');
+  await expect(page.locator('[data-cloud-web-state]')).toHaveText('Web access off');
+  await expect(device).toBeChecked();
 });
 
 test('a boolean verification receipt without a registration proof cannot unlock password entry',async({page})=>{
