@@ -108,6 +108,29 @@ test('automatic native preparation stays passive and offers unknown-task recover
  assert.equal(ui.requests.length,0);
 });
 
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates current connection from persistent launch registration`,()=>{
+ const ui=fixture(desktop),base={...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'},launchRegistration:{state:'failed',error:'fixture registration conflict'}},switch:{operation:'desktopRuntime',phase:'complete'}};
+ ui.panel.accept(base);
+ assert.match(ui.panel.runtimeStatus.textContent,/准备好/);
+ assert.match(ui.panel.runtimeRegistration.textContent,/当前连接可用.*自动接入尚未就绪/);
+ assert.match(ui.panel.runtimeRegistration.textContent,/fixture registration conflict/);
+ assert.equal(ui.panel.runtimeRegistration.hidden,false);
+ ui.language();assert.match(ui.panel.runtimeRegistration.textContent,/current connection works.*not ready/);
+ ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
+ assert.match(ui.panel.runtimeRegistration.textContent,/next time Codex starts/);
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
+ ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,launchRegistration:{state:'unchecked',lastError:'previous failure'}}});
+ assert.match(ui.panel.runtimeRegistration.textContent,/previous failure/);
+ assert.equal(ui.requests.length,0);
+});
+
+test('old runtime registration errors remain visible without the new status object',()=>{
+ const ui=fixture();ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'ready',ordinaryLaunch:false,ordinaryLaunchError:'legacy registration failure'}}});
+ assert.equal(ui.panel.runtimeRegistration.hidden,false);assert.match(ui.panel.runtimeRegistration.textContent,/legacy registration failure/);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'ready'}}});
+ assert.equal(ui.panel.runtimeRegistration.hidden,true);
+});
+
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} offers a confirmed retry only for unavailable native task state`,async()=>{
  const ui=fixture(desktop),state={...ui.value(),desktopRuntime:{supported:true},switch:{phase:'failed',operation:'desktopRuntime',taskStateUnavailable:true}};
  ui.panel.accept(state);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);assert.equal(ui.panel.forceInitializeRuntime.disabled,false);

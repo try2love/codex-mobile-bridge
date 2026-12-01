@@ -2,6 +2,8 @@
 
 Status: implemented
 
+后续[普通启动登记独立修复](../bug-fix/2026-12-01-persistent-codex-launch-repair.md)增加 macOS 更新占用预检；源码与合成进程回归不替代本篇真实安装包升级验证。
+
 ## 问题
 
 既有 `smoke-update.cjs` 与 `smoke-update-controller.cjs` 验证当前构建的更新协议、替换及失败恢复，但旧版本由当前构建夹具模拟，不能证明真实 v2.2.1 包升级后的兼容性。稳定版更新选择器会过滤预发布版本，不能为验收临时放宽这一规则。
