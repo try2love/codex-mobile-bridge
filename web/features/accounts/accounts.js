@@ -448,9 +448,9 @@ class AccountsPanel {
     this.runtimeStatus.textContent=this.text(runtime.error||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
     const registration=runtime.launchRegistration;
     const registrationError=registration?.error||(registration?.state==='unchecked'?registration.lastError:null)||preparation.ordinaryLaunchError;
-    this.runtimeRegistration.hidden=!registration&&!registrationError;
+    this.runtimeRegistration.hidden=runtime.disabled===true||!registration&&!registrationError;
     this.runtimeRegistration.className=registrationError&&registration?.state!=='ready'?'error':'account-muted';
-    this.runtimeRegistration.textContent=registration?.state==='ready'
+    this.runtimeRegistration.textContent=runtime.disabled===true?'':registration?.state==='ready'
       ?this.text(preparation.state==='ready'?'普通启动自动接入已登记。':'普通启动自动接入已登记；下次启动 Codex 时生效。')
       :registrationError?this.text(preparation.state==='ready'?'当前连接可用，但普通启动自动接入尚未就绪。':'普通启动自动接入尚未就绪。')+' '+this.text(registrationError)
       :this.text('正在核验普通启动自动接入。');

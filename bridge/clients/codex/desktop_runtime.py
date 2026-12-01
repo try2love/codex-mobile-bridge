@@ -589,15 +589,20 @@ def repair_ordinary_launch(home, application, cli, *, cancelled=lambda: False):
     This never configures a runtime or completes/replays an initialization.
     The caller's existing maintenance loop supplies the retry cadence.
     """
-    if sys.platform != 'darwin' or cancelled() or settings(home) is None:
+    if sys.platform != 'darwin' or cancelled():
+        return None
+    configured = directory(home) / 'settings.json'
+    if not configured.exists() and not configured.is_symlink():
         return None
     with initialization_lock(home):
         if cancelled():
             return None
-        value, receipt = settings(home), preparation(home)
-        if value is None or receipt is None or receipt['state'] != 'complete':
-            return None
         try:
+            if takeover_disabled(home):
+                return None
+            value, receipt = settings(home), preparation(home)
+            if value is None or receipt is None or receipt['state'] != 'complete':
+                return None
             if (value['application'] != str(Path(application).resolve()) or
                     value['cli'] != str(Path(cli).resolve())):
                 raise DesktopRuntimeOutdated('Codex 程序已变化，普通启动登记尚未更新')
@@ -606,7 +611,7 @@ def repair_ordinary_launch(home, application, cli, *, cancelled=lambda: False):
                 return None
             return record_ordinary_launch_status(home, ready=ready,
                 error=None if ready else '普通启动自动接入尚未登记')
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
             return record_ordinary_launch_status(home, error=str(exc))
 
 

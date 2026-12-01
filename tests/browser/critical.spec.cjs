@@ -106,11 +106,13 @@ test('native connection shows persistent registration failures and next-launch r
       checks.push(!panel.runtimeRegistration.hidden&&panel.runtimeRegistration.textContent.includes('fixture conflict')&&panel.runtimeRegistration.textContent.includes('当前连接可用'));
       panel.accept({...value,desktopRuntime:{...value.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
       checks.push(panel.runtimeRegistration.textContent.includes('下次启动 Codex 时生效')&&!panel.forceInitializeRuntime.hidden);
+      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,disabled:true,preparation:{state:'disabled'},launchRegistration:{state:'ready'}}});
+      checks.push(panel.runtimeRegistration.hidden&&panel.runtimeRegistration.textContent===''&&panel.initializeRuntime.textContent==='重新启用原生连接');
       checks.push(writes===0);panel.clear();root.remove();
     }
     return checks;
   });
-  expect(result).toEqual([true,true,true,true,true,true]);
+  expect(result).toEqual([true,true,true,true,true,true,true,true]);
 });
 
 test('Git diff reading controls change rendered text and persist in historical diffs',async({page})=>{

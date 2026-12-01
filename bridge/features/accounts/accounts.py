@@ -354,15 +354,18 @@ class Accounts:
         if supported:
             from bridge.clients.codex.desktop_runtime import settings, takeover_disabled
             try:
-                result['configured'] = settings(self.home) is not None
                 result['disabled'] = takeover_disabled(self.home)
+                result['configured'] = settings(self.home) is not None
                 result['releaseSupported'] = sys.platform in ('darwin','win32')
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
             if sys.platform == 'darwin':
                 from bridge.clients.codex.desktop_runtime import ordinary_launch_status
                 try:
-                    result['launchRegistration'] = self.launch_registration or ordinary_launch_status(self.home)
+                    if result.get('disabled'):
+                        self.launch_registration = None
+                    result['launchRegistration'] = (None if result.get('disabled') else
+                        self.launch_registration or ordinary_launch_status(self.home))
                 except (OSError, ValueError, TypeError, KeyError):
                     result['launchRegistration'] = {'state': 'failed', 'error': '普通启动登记记录无法核验'}
         return result
@@ -1070,6 +1073,7 @@ class Accounts:
         with self.gate, self.bridge.account.lock, self.lock:
             self.assert_editable()
             result = release_takeover(self.home)
+            self.launch_registration = None
             self.desktop_preparation = {'state':'disabled', **result}
             self.state = {'operation':'desktopRuntimeRelease','phase':'complete','error':None}
             self.invalidate()
@@ -1129,6 +1133,7 @@ class Accounts:
             return False
         from bridge.clients.codex.desktop_runtime import takeover_disabled
         if takeover_disabled(self.home):
+            self.launch_registration = None
             self.desktop_preparation = {'state':'disabled'}
             return False
         if sys.platform == 'darwin':

@@ -1,4 +1,5 @@
 """Explicit shared Desktop initialization without starting a real App."""
+import json
 import os
 import threading
 import unittest
@@ -150,12 +151,24 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.mocks['inspect'].assert_not_called();self.app.start.assert_not_called()
 
     def test_release_uses_same_account_action_without_stopping_running_tasks(self):
+        self.manager.launch_registration = {'state': 'ready'}
         with patch.object(desktop_runtime,'release_takeover',return_value={'environmentRestored':True}) as release:
             self.manager.control({'action':'releaseDesktopRuntime','confirmed':True})
         release.assert_called_once_with(self.home)
         self.assertEqual(self.manager.desktop_preparation['state'],'disabled')
+        self.assertIsNone(self.manager.launch_registration)
         self.bridge.assert_desktop_idle.assert_not_called();self.mocks['stop'].assert_not_called()
         self.app.start.assert_not_called()
+
+    def test_external_release_hides_and_clears_a_previous_registration_result(self):
+        self.manager.launch_registration = {'state': 'ready'}
+        with patch.object(desktop_runtime, 'takeover_disabled', return_value=True), \
+                patch.object(desktop_runtime, 'ordinary_launch_status') as saved:
+            status = self.manager.desktop_runtime_status()
+        self.assertTrue(status['disabled'])
+        self.assertIsNone(status['launchRegistration'])
+        self.assertIsNone(self.manager.launch_registration)
+        saved.assert_not_called()
 
     def test_external_management_allows_transport_preparation_without_config_writes(self):
         self.manager.index['accessManagement'] = 'external'
@@ -284,6 +297,7 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.mocks['settings'].return_value = {'version': 1, 'home': str(self.home.resolve()),
             'application': str(self.app.executable), 'cli': str(Path(self.manager.runtime).resolve())}
         desktop_runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        desktop_runtime._write(desktop_runtime.directory(self.home)/'settings.json', json.dumps(self.mocks['settings'].return_value))
         self.mocks['connect'].return_value = None
         self.mocks['inspect'].side_effect = [self.running]
         self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('unknown')
@@ -303,6 +317,7 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.mocks['settings'].return_value = {'version': 1, 'home': str(self.home.resolve()),
             'application': str(self.app.executable), 'cli': str(Path(self.manager.runtime).resolve())}
         desktop_runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        desktop_runtime._write(desktop_runtime.directory(self.home)/'settings.json', json.dumps(self.mocks['settings'].return_value))
         with patch.object(self.manager, 'gate', Mock(acquire=Mock(return_value=False))):
             self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
         self.mocks['ordinary_launch'].assert_called_once()
