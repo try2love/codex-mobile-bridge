@@ -23,7 +23,7 @@
     else event.stopImmediatePropagation();
   },true);
   document.addEventListener('DOMContentLoaded',()=>{
-    for(const id of ['accounts-button','account-button','account-status','pushplus-settings','settings-accounts','settings-pushplus','harness-open']){
+    for(const id of ['account-button','account-status','settings-accounts','settings-pushplus','harness-open']){
       const node=document.getElementById(id);if(node)node.hidden=true;
     }
     document.getElementById('notification-requests')?.closest('fieldset')?.setAttribute('hidden','');

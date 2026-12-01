@@ -66,7 +66,7 @@ test('Codex initialization uses authenticated client management through relay an
   if(accepted){assert.equal(calls[0].path,'/api/clients');assert.equal(calls[0].body.provider,'codex');assert.equal(calls[0].body.initializeDesktop,true);assert.equal(calls[0].body.confirmed,true);assert.equal(calls[0].body.tasksConfirmed,true);assert.match(calls[0].body.requestId,/^[0-9a-f-]{36}$/);}
  }
 });
-test('notification settings stay hidden on shared relay while remaining actions use all columns',()=>{
+test('notification settings stay hidden on legacy shared relay but remain available on account Web',()=>{
   const ui=fixture(),classes=new Set();
   ui.nav.switchToggle={hidden:false};ui.nav.settingsNotifications={hidden:false};
   ui.nav.settingsActions={children:[ui.nav.switchToggle,ui.nav.settingsNotifications,{},{}],classList:{toggle(name,enabled){if(enabled)classes.add(name);else classes.delete(name);}}};
@@ -76,6 +76,9 @@ test('notification settings stay hidden on shared relay while remaining actions 
   assert.equal(ui.nav.settingsNotifications.hidden,true);assert.equal(classes.has('three-actions'),true);
   ui.nav.switchToggle.hidden=true;ui.nav.paintSettingsActions();
   assert.equal(classes.has('three-actions'),false);assert.equal(classes.has('two-actions'),true);
+  ui.window.BridgeCloudWeb=true;ui.nav.paintSettingsActions();
+  assert.equal(ui.nav.settingsNotifications.hidden,false);
+  assert.deepEqual([...classes],['three-actions']);
 });
 test('changing provider paints the shell before its slow read resolves',async()=>{
   const {nav,painted}=fixture();let resolve;
@@ -282,8 +285,13 @@ test('installed selectable clients can be enabled without pretending they are co
  const {nav}=fixture();nav.clients[1]={id:'claude',installed:true,configured:false,selectable:true,enabled:false};nav.request=async()=>({clients:nav.clients,gatewayRunning:true});await nav.toggle('claude',true);assert.equal(nav.clients[1].enabled,true);assert.equal(nav.runtimeState(nav.clients[1]),'尚未连接');
 });
 
-test('the computer-list shortcut exists only in the native mobile shell',()=>{
- const ui=fixture();ui.nav.home={};ui.nav.syncHome();assert.equal(ui.nav.home.hidden,true);ui.mobile(true);ui.nav.syncHome();assert.equal(ui.nav.home.hidden,false);ui.mobile(false);ui.nav.syncHome();assert.equal(ui.nav.home.hidden,true);
+test('the computer-list shortcut targets the cloud directory or the ready native shell',()=>{
+ const ui=fixture();ui.nav.home={};ui.nav.syncHome();assert.equal(ui.nav.home.hidden,true);
+ ui.mobile(true);ui.nav.syncHome();assert.equal(ui.nav.home.href,'codexbridge://home');assert.equal(ui.nav.home.hidden,false);
+ ui.mobile(false);ui.window.BridgeSharedRelay=true;ui.nav.syncHome();assert.equal(ui.nav.home.hidden,true);
+ ui.window.BridgeCloudWeb=true;ui.nav.syncHome();assert.equal(ui.nav.home.href,'/');assert.equal(ui.nav.home.hidden,false);
+ ui.mobile(true);ui.nav.syncHome();assert.equal(ui.nav.home.href,'codexbridge://home');assert.equal(ui.nav.home.hidden,false);
+ ui.mobile(false);ui.nav.syncHome();assert.equal(ui.nav.home.href,'/');assert.equal(ui.nav.home.hidden,false);
 });
 
 

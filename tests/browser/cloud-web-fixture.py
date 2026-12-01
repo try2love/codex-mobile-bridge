@@ -56,9 +56,20 @@ async def main():
     servers, tasks = [], []
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None), cookie_jar=aiohttp.DummyCookieJar()) as local, aiohttp.ClientSession() as remote:
         for device in settings['devices']:
-            server = GatewayServer(('127.0.0.1', 0), Mock(),
+            bridge = Mock()
+            bridge.accounts.public.return_value = {
+                'accounts': [{
+                    'id': 'fixture-account', 'kind': 'chatgpt', 'name': 'Fixture Codex account',
+                    'details': {'usage': {'status': 'ready', 'checkedAt': time.time(), 'limits': []}},
+                }],
+                'activeId': 'fixture-account', 'current': {'status': 'ready'}, 'switch': {'phase': 'idle'},
+            }
+            bridge.accounts.info.request.return_value = bridge.accounts.public.return_value
+            bridge.cli_access.public.return_value = {}
+            server = GatewayServer(('127.0.0.1', 0), bridge,
                 {'auth': {'mode': 'password', 'sessionHours': 0}, 'origins': [], 'localAccess': True}, ROOT/'web')
             server.RequestHandlerClass = FixtureHandler
+            server.notifications = SimpleNamespace(lock=threading.Lock(), data_dir=args.settings.parent / device['id'])
             origin = 'http://127.0.0.1:' + str(server.server_port)
             server.origins.add(origin);server.hosts.add(origin.removeprefix('http://'))
             threading.Thread(target=server.serve_forever, daemon=True).start();servers.append(server)

@@ -45,4 +45,5 @@ Status: implemented
 - [独立 Codex 管理](../feature/2026-11-02-independent-codex-management.md)：部分重叠，落实其实例隔离决定并补齐分主机路径和新建分类。
 - [独立配置接入](../feature/2026-11-01-independent-codex-home.md)：部分重叠，保留目录身份、账号和原生 owner 边界；入口展示的后续决定见前项。
 - [共享列表刷新](../feature/2026-10-12-shared-client-list-refresh.md)：部分重叠，保留原列表读取和请求合并；本篇只管理外壳状态，不替代会话列表滚动契约。
+- [云网页底栏入口](../bug-fix/2026-11-30-cloud-web-footer-shortcuts.md)：部分重叠，按账号 Web 和原生布局确定返回目标；本篇的实例能力与底栏复用不变。
 - 图片、附件和 ZCode 模型功能笔记与本次外壳行为无关，不合并。
