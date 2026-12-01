@@ -11,6 +11,9 @@ const BridgeHost = (() => {
     // Native injection can finish after deferred page scripts have executed.
     return !!globalThis.document?.documentElement?.classList.contains('bridge-mobile');
   }
-  return Object.freeze({kind, isNativeApp, hasNativeLayout});
+  function isLegacySharedRelay() {
+    return !!globalThis.window?.BridgeSharedRelay && !globalThis.window?.BridgeCloudWeb;
+  }
+  return Object.freeze({kind, isNativeApp, hasNativeLayout, isLegacySharedRelay});
 })();
 if (typeof module === 'object' && module.exports) module.exports = BridgeHost;

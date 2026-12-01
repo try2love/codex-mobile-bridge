@@ -10,7 +10,9 @@
 
 ## 网页复用
 
-`bridge/api/cloud_web.py` 适配现有固定资源、CSP、manifest 和认证响应，将路径放入 `/d/{gateway_id}/`。`web/hosts/cloud-web.js` 在原网页启动前提供现有 URL 钩子，将草稿与偏好按账号和电脑隔离，并把返回电脑入口接到云目录。同一电脑的多标签页仍能同步偏好，其他电脑的存储事件被过滤。原网站的会话和客户端控制逻辑继续使用。
+`bridge/api/cloud_web.py` 适配现有固定资源、CSP、manifest 和认证响应，将路径放入 `/d/{gateway_id}/`。`web/hosts/cloud-web.js` 在原网页启动前提供现有 URL 钩子，将草稿与偏好按账号和电脑隔离。同一电脑的多标签页仍能同步偏好，其他电脑的存储事件被过滤。原网站的会话和客户端控制逻辑继续使用。
+
+进入电脑后，聊天列表底部的「账号管理」「第三方通知」「应用管理」沿用网关的面板与显示偏好。浏览器中的「返回电脑列表」回到同站云目录，保留登录；在完成原生布局注入的 App 中，该入口仍返回 App 的原生电脑列表。旧共享中继的账号与通知限制不变。
 
 账号 Web 的启动器先完成样式，再维持最多四个脚本预加载请求；脚本仍按依赖顺序执行。HTTPS/HTTP2 可以同时发起大量请求，全部脚本一起预加载会超过每会话八路限制并触发 429，不能依赖 HTTP/1.1 的浏览器连接上限来控制流量。普通网页与原生宿主保留原有调度。
 
@@ -20,7 +22,7 @@ HTML 与 Mermaid 沙箱仍保持隔离。Mermaid 壳通过随机 CSP nonce 内�
 
 ## 验证与部署
 
-Python `test_cloud_web.py` 覆盖实际私有 HTTP、通用方法与正文透传、业务鉴权、实时资源版本和会话清理。接口是否存在和是否允许执行统一由网关 HTTP 处理器判断，各通道不维护接口白名单或黑名单。`tests/browser/cloud-web.spec.cjs` 使用真实 Go/Python 代理及生产网页，在 Chromium/WebKit 的宽、窄视口验证登录、资源、图表、HTML 预览、PDF 模块、跨电脑和多标签存储、退出。
+Python `test_cloud_web.py` 覆盖实际私有 HTTP、通用方法与正文透传、业务鉴权、实时资源版本和会话清理。云账号网页的接口是否存在和是否允许执行由网关 HTTP 处理器判断。`tests/browser/cloud-web.spec.cjs` 使用真实 Go/Python 代理及生产网页，在 Chromium/WebKit 的宽、窄视口验证登录、底栏与面板读取、返回云目录、资源、图表、HTML 预览、PDF 模块、跨电脑和多标签存储、退出。
 
 先启动服务端仓库的 `internal/webproxy/testdata/fixture.go`（需隔离 PostgreSQL），再运行 `python -B tests/browser/cloud-web-fixture.py <fixture.json>` 和 `playwright test -c tests/browser/cloud-web.config.cjs`。这些测试使用合成账号和客户端列表，不代表生产或真实编码客户端已验收。
 

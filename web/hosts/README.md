@@ -11,6 +11,7 @@
 | `kind(userAgent?)` | 返回 `browser`、`ios`、`android` 或 `harmony`，沿用现有 `BridgeMobile` 标识语法 |
 | `isNativeApp(userAgent?)` | 登录界面和附件下载选择原生壳已有行为 |
 | `hasNativeLayout()` | 查询原生脚本是否已注入布局；供返回电脑列表、终端输入行为使用 |
+| `isLegacySharedRelay()` | 区分旧共享中继与复用其中继标记的云账号网页；供入口呈现使用，不判断请求权限 |
 
 身份与原生布局准备状态是两件事。Android/iOS 注入时机不同，`hasNativeLayout()` 每次读取当前标记，不在页面加载时永久缓存。普通 Safari/Chrome 即使在手机上运行，也属于浏览器宿主。
 
