@@ -18,7 +18,22 @@ const syncResponse=(page,mode)=>page.waitForResponse(response=>{
   return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')===mode;
 });
 
+function sessionSubscriptions(page){
+  const streams=[],polls=[];
+  page.on('websocket',socket=>{
+    if(new URL(socket.url()).pathname!=='/api/updates')return;
+    const stream={sessions:[],closed:false,received:false};streams.push(stream);
+    socket.on('framesent',({payload})=>{if(typeof payload==='string')stream.sessions=JSON.parse(payload).specs.filter(spec=>spec.kind==='session').map(spec=>spec.id);});
+    socket.on('framereceived',()=>stream.received=true);
+    socket.on('close',()=>stream.closed=true);
+  });
+  page.on('request',request=>{if(new URL(request.url()).searchParams.get('mode')==='watch')polls.push(request.url());});
+  return {polls,selected:()=>streams.filter(stream=>!stream.closed&&stream.received).flatMap(stream=>stream.sessions)};
+}
+
 async function readCommittedSession(page,provider,id,deterministic=false){
+  // A saved list can paint before /api/auth has bound the cache owner.
+  await page.waitForFunction(()=>!!window.BridgeChatSyncCache?.owner);
   return page.evaluate(async({provider,id,deterministic})=>{
     const cache=BridgeChatSyncCache,scope=cache.scope(provider,'local',id);
     await cache.disk.open();
@@ -27,7 +42,11 @@ async function readCommittedSession(page,provider,id,deterministic=false){
       const [mode,...pairs]=JSON.parse(manifest.key);
       if(mode==='process'){
         const saved=await cache.read(scope,mode,Object.fromEntries(pairs));
-        if(!saved)throw Error('Committed process cache is unavailable');
+        if(!saved){
+          const rows=await cache.disk.get(scope,'row',manifest.value.index.map(item=>item.key));
+          throw Error('Committed process cache is unavailable: '+JSON.stringify({key:manifest.key,
+            permitted:cache.permitted(scope),missing:manifest.value.index.filter((item,i)=>rows[i]?.version!==item.version)}));
+        }
         process.push(...saved.rows);
       }
     }
@@ -255,6 +274,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       });
       await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       const pages=[];
+      const updates=sessionSubscriptions(page);
       page.on('response',response=>{
         const url=new URL(response.url());
         if(url.pathname.endsWith('/sync'))pages.push({mode:url.searchParams.get('mode'),response});
@@ -373,8 +393,8 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       expect(saved.recent.some(row=>row.text==='Answer 89')).toBe(true);
       expect(saved.process).toHaveLength(24);
       pages.length=0;
-      const watchReply=syncResponse(page,'watch');
       const warm=await recent();
+      await expect.poll(updates.selected).toEqual([await entry.getAttribute('data-id')]);
       expect(warm.page.rows).toHaveLength(0);
       for(const [index,effort] of [[87,''],[88,''],[89,' high']]){
         const row=chat.locator('.message.assistant').filter({has:page.locator('.message-body').getByText('Answer '+index,{exact:true})});
@@ -388,9 +408,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       await body();
       await longBody();
       expect(pages.filter(value=>value.mode==='body')).toHaveLength(0);
-      const watch=await payload(await watchReply);
-      expect(watch.waitSupported).toBe(true);
-      expect(watch.rows).toBeUndefined();
+      expect(updates.polls).toEqual([]);
       await expect.poll(()=>page.evaluate(codex=>{
         const timeline=codex?chatTimeline:desktopSessions.syncTimeline;
         return !!(timeline?.receivedFreshPage&&timeline.syncEnabled);

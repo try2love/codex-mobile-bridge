@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bridge.features.network.updates import UpdateBroker
 import test_bridge as support
@@ -91,6 +91,27 @@ class UpdateSubscriptionTests(unittest.TestCase):
             if not value.get('heartbeat'):
                 self.assertEqual(value['unavailable'], [])
                 seen.update(value['changed'])
+
+    def test_quota_continuation_observes_public_state_without_running_tasks(self):
+        auth = self.login()
+        continuation = Mock()
+        continuation.public.return_value = {'enabled': False}
+        accounts = SimpleNamespace(monitor=SimpleNamespace(continuation=continuation))
+        with patch.object(self.server.bridge, 'accounts', accounts, create=True):
+            conn, header = self.websocket(auth)
+            self.assertIn(b'101 Switching Protocols', header)
+            wire.TerminalSocketTests.send(conn, {'specs': [{'kind': 'quota-continuation'}]})
+            self.assertEqual(wire.TerminalSocketTests.receive(conn), (1, {'changed': [0], 'unavailable': []}))
+            continuation.public.return_value = {'enabled': True}
+            self.assertEqual(wire.TerminalSocketTests.receive(conn), (1, {'changed': [0], 'unavailable': []}))
+            conn.close()
+            self.assertTrue(all(call[0] == 'public' for call in continuation.mock_calls))
+
+    def test_quota_subscription_rejects_mutation_fields(self):
+        from bridge.api.updates import parse_specs
+        for field in ('enabled', 'threadId', 'excluded'):
+            with self.assertRaises(ValueError):
+                parse_specs({'specs': [{'kind': 'quota-continuation', field: True}]})
 
     def test_native_subscription_wakes_only_on_notification_revisions(self):
         from bridge.features.notifications.events import MobileEvents

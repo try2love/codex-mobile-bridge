@@ -415,7 +415,7 @@ class DesktopSessionsView {
     const scope=window.BridgeChatSync?.scope(provider,'local',sid,legacyScope);
     const family=ClientIdentity.family(provider);
     const updates={kind:'session',provider:family,entry:provider===family?'':provider,host:'local',id:sid};
-    const target=this.syncUnavailableRevision!==revision&&window.BridgeChatSync
+    const target=this.syncUnavailableRevision!==revision&&(offline||scope)&&window.BridgeChatSync
       ?{scope,offline,legacyScope,provider,updates,title:this.state?.title,url:this.path('sync',sid,provider),request:this.request,
         authorized:()=>active()&&legacyScope===this.historyCacheScope()}:null;
     const initial=target&&window.BridgeChatSync.begin(target,active);

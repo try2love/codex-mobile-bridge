@@ -220,10 +220,18 @@ test('history cache logout session and namespace forget defeat stale writes from
 
 test('quota account switch stays below native connection and syncs across gateway pages', async ({page, context}, info) => {
   let enabled=false;
+  const streams=new Map();
+  const publish=()=>{for(const [socket,specs] of streams){const index=specs.findIndex(spec=>spec.kind==='quota-continuation');if(index>=0)socket.send(JSON.stringify({changed:[index],unavailable:[]}));}};
+  const subscribers=()=>[...streams.values()].filter(specs=>specs.some(spec=>spec.kind==='quota-continuation')).length;
+  await context.routeWebSocket('**/api/updates',socket=>{
+    socket.onMessage(data=>{streams.set(socket,JSON.parse(data).specs);publish();});
+    socket.onClose(()=>streams.delete(socket));
+  });
   await context.route('**/api/accounts',route=>route.fulfill({json:{accounts:[],current:{kind:'signedOut',status:'ready'},switch:{phase:'complete'},desktopRuntime:{supported:true,configured:true},canManageDesktop:true}}));
   await context.route('**/api/quota-continuation',async route=>{
     if(route.request().method()==='POST')enabled=route.request().postDataJSON().enabled;
     await route.fulfill({contentType:'application/json',body:JSON.stringify({enabled,error:''})});
+    if(route.request().method()==='POST')publish();
   });
   await ready(page,'session-menu');
   await expect(page.locator('#sidebar #quota-continue-enabled')).toHaveCount(0);
@@ -232,16 +240,24 @@ test('quota account switch stays below native connection and syncs across gatewa
   expect(await page.locator('#quota-continue-setting').evaluate(node=>node.previousElementSibling.classList.contains('accounts-native-runtime'))).toBe(true);
   const toggle=page.locator('#quota-continue-enabled');
   await expect(toggle).toBeVisible();await expect(toggle).toBeEnabled();
+  await expect.poll(subscribers).toBe(1);
   await expect(toggle).not.toBeChecked();await toggle.check();
   await expect(toggle).toBeChecked();
   const other=await context.newPage();
   await ready(other,'session-menu');
   await other.locator('#accounts-button').click();
   await expect(other.locator('#quota-continue-enabled')).toBeChecked();
+  await expect.poll(subscribers).toBe(2);
   await other.locator('#quota-continue-enabled').uncheck();
   await page.bringToFront();
   await expect(toggle).not.toBeChecked({timeout:15000});
   await expect(page.locator('#quota-continue-error')).toBeEmpty();
+  await page.evaluate(()=>document.getElementById('accounts-dialog').close());
+  await expect.poll(subscribers).toBe(1);
+  await other.locator('#quota-continue-enabled').check();
+  await page.locator('#accounts-button').click();
+  await expect(toggle).toBeChecked();
+  await expect.poll(subscribers).toBe(2);
   await info.attach('quota-account-switch',{body:await page.screenshot({path:path.resolve(__dirname,'../../.tmp/quota-account-'+info.project.name+'.png')}),contentType:'image/png'});
   await other.close();
 });
