@@ -50,7 +50,7 @@ Android 继续从 WebView CookieManager 为实际文件 URL 读取当前凭据�
 
 ## Testing
 
-2026-12-01 原项目 App 下载适配：修改前的 Java/Swift 最小用例均复现云电脑文件被保存站点根地址拒绝。`scripts/test-mobile-downloads.py` 与 `scripts/test-ios-downloads.py` 编译生产下载器并通过隔离 HTTP 传输；覆盖云文件字节一致、分段续传、当前 Cookie、撤权、取消、重试、异电脑/异站点/编码路径及重定向拒绝，并保留直连、旧中继与 Android 更新下载回归。Swift 夹具另外抽取 App 的真实凭据闭包，验证云/网关 Cookie 隔离和删除连接后的迟到回调；iOS 下载夹具接入现有移动测试 CI。两端各 37 项 URL 用例、iOS 13 项导航 guard、116 项 Node 用例、18 项云转发、4 项模块边界和 5 项资源布局测试通过；`App.swift` 语法解析通过。笔记格式与归档校验通过，全树链接校验仍报上游已有的 `2026-11-12-chat-media-playback.md` 行内“本机路径”示例，未改该非云记录。未构建、签名或安装手机 App，未声称真机文件保存完成。
+2026-12-01 原项目 App 下载适配：修改前的 Java/Swift 最小用例均复现云电脑文件被保存站点根地址拒绝。`scripts/test-mobile-downloads.py` 与 `scripts/test-ios-downloads.py` 编译生产下载器并通过隔离 HTTP 传输；覆盖云文件字节一致、分段续传、当前 Cookie、撤权、取消、重试、异电脑/异站点/编码路径及重定向拒绝，并保留直连、旧中继与 Android 更新下载回归。Swift 夹具另外抽取 App 的真实凭据闭包，验证云/网关 Cookie 隔离和删除连接后的迟到回调；iOS 下载夹具同时接入现有 ARM 移动测试 CI 与 Intel 补充工作流，保持两者检查集合一致。两端各 37 项 URL 用例、iOS 13 项导航 guard、116 项 Node 用例、18 项云转发、4 项模块边界和 5 项资源布局测试通过；`App.swift` 语法解析通过。笔记格式与归档校验通过，全树链接校验仍报上游已有的 `2026-11-12-chat-media-playback.md` 行内“本机路径”示例，未改该非云记录。未构建、签名或安装手机 App，未声称真机文件保存完成。
 
 桌面云 Python 103 项、资源 8 项通过；模块边界通过，仍为原有 22 条例外。Node 1368 项首次运行 1367 通过，图标函数依赖 window 导致隔离 VM 用例失败；改用 globalThis 后该文件与连接作用域共 12 项定向回归通过。错误发送遇已断开 WebSocket 也会安全退役任务，相关 5 项 Python 重新通过。
 
