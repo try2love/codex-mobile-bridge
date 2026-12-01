@@ -1243,6 +1243,7 @@ class SessionStore:
                 def header_for(row):
                     if row['turn_id'] not in headers:
                         header = conn.execute('SELECT turn_id, status, error_json, started_at, first_user_item_id, '
+                                              + ('completed_at, ' if 'completed_at' in columns else 'NULL AS completed_at, ')
                                               + ('rollout_byte_offset ' if has_offsets else 'NULL AS rollout_byte_offset ')
                                               + 'FROM thread_turns WHERE thread_id=? AND turn_id=?',
                                               (row['thread_id'], row['turn_id'])).fetchone()
@@ -1258,6 +1259,11 @@ class SessionStore:
                                                 '_firstUserItemId': header['first_user_item_id'],
                                                 'error': json.loads(header['error_json']) if header['error_json'] else None,
                                                 'items': []}
+                        ended = header['completed_at']
+                        if header['status'] in ('completed', 'interrupted', 'failed') and type(ended) in (int, float) and ended > 0:
+                            # Older or inherited turns may be outside the bounded
+                            # rollout tail; their native index still owns the end.
+                            headers[row['turn_id']]['completedAt'] = ended * 1000
                     return headers[row['turn_id']]
 
                 for row in selected:
@@ -1339,6 +1345,8 @@ class SessionStore:
                 turn['_recordedReplyLabel'] = labels.get(turn['turnId'], {})
             for turn in metadata_turns.values():
                 turn['_recordedReplyLabel'] = labels.get(turn['id'], {})
+                if headers[turn['id']].get('completedAt') is not None:
+                    turn['completedAt'] = headers[turn['id']]['completedAt']
                 if turn['id'] in completed_turns:
                     turn['completedAt'] = completed_turns[turn['id']]
                 for item in turn['messages']:

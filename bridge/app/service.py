@@ -3691,8 +3691,15 @@ class Bridge:
                 # Live snapshots can omit clocks that are written later to the
                 # native rollout. Reuse the bounded presentation, not message
                 # text or poll sequence, to coalesce those evidence reads.
-                time_key = tuple((turn['id'], turn.get('status'), message['id'], message['kind'], message['role'])
-                                 for turn in session.timeline_view()['turns'] if turn.get('actionable', True)
+                turns = session.timeline_view()['turns']
+                time_key = tuple(('turn-clock', turn['id'], turn['status'],
+                                  tuple(field for field in ('startedAt', 'completedAt') if turn.get(field) is None))
+                                 for turn in turns if turn.get('actionable', True)
+                                 and isinstance(turn.get('id'), str) and turn['id'] and turn['id'] != 'history'
+                                 and turn.get('status') in ('completed', 'interrupted', 'failed')
+                                 and (turn.get('startedAt') is None or turn.get('completedAt') is None))
+                time_key += tuple((turn['id'], turn.get('status'), message['id'], message['kind'], message['role'])
+                                 for turn in turns if turn.get('actionable', True)
                                  for message in turn['messages']
                                  if message['role'] in ('user', 'assistant') and (message.get('timestamp') is None or
                                      message['role'] == 'assistant' and not message.get('model') and not (turn.get('_recordedReplyLabel') or {}).get('model'))
