@@ -20,6 +20,9 @@ const syncResponse=(page,mode)=>page.waitForResponse(response=>{
 
 function sessionSubscriptions(page){
   const streams=[],polls=[];
+  // A replaced document can lose its socket-close event during navigation.
+  // Count the current document only; duplicate streams within it still fail.
+  page.on('framenavigated',frame=>{if(frame===page.mainFrame())streams.length=0;});
   page.on('websocket',socket=>{
     if(new URL(socket.url()).pathname!=='/api/updates')return;
     const stream={sessions:[],closed:false,received:false};streams.push(stream);
