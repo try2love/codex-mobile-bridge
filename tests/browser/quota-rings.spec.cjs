@@ -271,6 +271,8 @@ test('cold offline composer loads persisted readings through the native storage 
     const reply=await route.fetch();
     await route.fulfill({response:reply,body:(await reply.text()).replace('<html ','<html data-bridge-offline ')});
   });
+  // Finish online setup before counting requests from the cold offline page.
+  await page.goto('about:blank');
   await context.route('**/api/**',route=>{network.push(new URL(route.request().url()).pathname);return route.abort();});
   await page.goto('/?case=session-menu&cold-composer=1');
   await expect(page.locator('#app')).toBeVisible();
@@ -323,6 +325,7 @@ test('cold offline composer loads persisted readings through the native storage 
     accountsPanel.accept({accounts:[],activeId:'another-account'});
     if((await BridgeOfflineComposer.get(route))?.context?.usage)throw Error('Prior account reading is visible after account switch');
   },session);
+  await page.goto('about:blank');
   await context.route('**/api/**',route=>{network.push(new URL(route.request().url()).pathname);return route.abort();});
   await page.goto('/?case=session-menu&cold-composer=1');
   await page.locator('#sessions .session').filter({hasText:'本机持久化会话'}).click();
