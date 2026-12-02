@@ -3,7 +3,7 @@
 // Hosted runners only. Debugger transport uses official bytes and the shipped key.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {spawn,execFileSync}=require('node:child_process'),net=require('node:net');
-const {createHash,randomUUID}=require('node:crypto');
+const {createHash,createPublicKey,randomUUID}=require('node:crypto');
 const {runWorker}=require('../desktop/shared/controller.cjs');
 const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.2',candidateVersion='2.2.3-preview.1';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -447,7 +447,7 @@ async function upgradeThroughOriginalUpdater(files,data,work,directory,worker,ba
     }
     assert.equal(selected.current,baseline);assert.equal(selected.version,candidateVersion);assert.equal(selected.intent,intent);assert.equal(selected.requiresConfirmation,sameVersion||optIn);
     const shippedKey=await main.evaluate("acceptance.updater.key.toString()");
-    assert.equal(shippedKey,await fs.readFile(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'),'utf8'),'original public key');
+    assert.deepEqual(createPublicKey(shippedKey).export({type:'spki',format:'der'}),createPublicKey(await fs.readFile(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'))).export({type:'spki',format:'der'}),'original public key');
     await main.call('Debugger.enable');
     const script=main.events.find(value=>value.method==='Debugger.scriptParsed'&&/[\\/]desktop[\\/]main\.cjs$/.test(value.params.url));assert.ok(script);
     const source=(await main.call('Debugger.getScriptSource',{scriptId:script.params.scriptId})).scriptSource;
