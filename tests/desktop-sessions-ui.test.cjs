@@ -2358,3 +2358,20 @@ test('only fresh displayed desktop detail keeps its scoped notification bookmark
  view.applyDetail(detail);view.staleDetail();assert.equal(view.notificationRead,null);
  view.applyDetail(detail);view.prepareChat('b');assert.equal(view.notificationRead,null);
 });
+
+test('blocked fork or revert clears pending idempotency key so retries use a fresh id',async()=>{
+ const ui=await opened(),view=ui.view,ids=[];
+ view.applyDetail({session:{id:'a',title:'A',status:'idle',capabilities:{fork:true}},messages:[]});
+ view.freshDetail=true;view.refresh=async()=>{};
+ ui.setHandler(async(url,body)=>{
+  if(body){ids.push(body.id);return ids.length===1?{status:'blocked',message:'Busy'}:{status:'ready',result:{id:'branch'}};}
+  return url.includes('/detail')?{session:{id:'a',title:'A',status:'idle',capabilities:{fork:true}},messages:[]}:{sessions:[]};
+ });
+ assert.equal(await view.mutate('fork',{messageId:'0'},'a'),null);
+ assert.equal(view.pending.size,0);
+ view.freshDetail=true;
+ const retried=await view.mutate('fork',{messageId:'0'},'a');
+ assert.equal(retried.status,'ready');
+ assert.equal(ids.length,2);
+ assert.notEqual(ids[0],ids[1]);
+});
