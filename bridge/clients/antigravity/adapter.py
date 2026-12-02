@@ -16,7 +16,7 @@ from .cli_session import AntigravityCli
 from .hook_ipc import HookIPCServer
 from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
-from .store import AntigravityStore, read_annotation_pbtxt
+from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
 _UNSET = object()
 _SLASH_PREFIX_RE = re.compile(r'^/([A-Za-z0-9_-]+)(?:$|([ \t\r\n][\s\S]*))')
@@ -439,11 +439,15 @@ class Antigravity:
         return items
 
     def _is_native_busy(self, surface_root, cid):
-        """Read native busy state, surfacing transient SQLite errors as BridgeUnavailable."""
+        """Classify only failures of the read before any native write."""
         try:
             return self.store.is_native_busy(surface_root, cid)
-        except sqlite3.OperationalError:
-            raise BridgeUnavailable('Antigravity 原生状态暂时不可读，请稍后再试') from None
+        except sqlite3.DatabaseError as exc:
+            if sqlite_read_error_code(exc) in (5, 6):
+                raise ResumePreflightBlocked('Antigravity 原生状态暂时不可读，请稍后再试') from None
+            raise ResumePreflightBlocked('无法读取 Antigravity 原生状态，请在电脑端检查会话数据库') from None
+        except ValueError as exc:
+            raise ResumePreflightBlocked(str(exc)) from exc
 
     def _ensure_native_idle(self, row, key, cid, surface, *, waiting_msg, busy_msg, expected_identity=None):
         if not self.cli.available(surface):

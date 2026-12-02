@@ -2359,19 +2359,71 @@ test('only fresh displayed desktop detail keeps its scoped notification bookmark
  view.applyDetail(detail);view.prepareChat('b');assert.equal(view.notificationRead,null);
 });
 
-test('blocked fork or revert clears pending idempotency key so retries use a fresh id',async()=>{
+for(const action of ['fork','revert'])test('blocked '+action+' uses a fresh id on manual retry',async()=>{
  const ui=await opened(),view=ui.view,ids=[];
- view.applyDetail({session:{id:'a',title:'A',status:'idle',capabilities:{fork:true}},messages:[]});
+ const body=action==='fork'?{messageId:'4'}:{stepIndex:5,messageId:'a'.repeat(64),conversationOnly:true};
  view.freshDetail=true;view.refresh=async()=>{};
- ui.setHandler(async(url,body)=>{
-  if(body){ids.push(body.id);return ids.length===1?{status:'blocked',message:'Busy'}:{status:'ready',result:{id:'branch'}};}
-  return url.includes('/detail')?{session:{id:'a',title:'A',status:'idle',capabilities:{fork:true}},messages:[]}:{sessions:[]};
+ ui.setHandler(async(_url,request)=>{
+  ids.push(request.id);
+  return ids.length===1?{status:'blocked',id:request.id,message:'Busy'}:{status:'ready'};
  });
- assert.equal(await view.mutate('fork',{messageId:'0'},'a'),null);
+ assert.equal(await view.mutate(action,body,'a'),null);
  assert.equal(view.pending.size,0);
  view.freshDetail=true;
- const retried=await view.mutate('fork',{messageId:'0'},'a');
- assert.equal(retried.status,'ready');
- assert.equal(ids.length,2);
- assert.notEqual(ids[0],ids[1]);
+ assert.equal((await view.mutate(action,body,'a')).status,'ready');
+ assert.equal(ids.length,2);assert.notEqual(ids[0],ids[1]);
+});
+
+test('a blocked send keeps the draft and attachment and retries with a new id after reloading',async()=>{
+ const storage=new Map(),sessionStore=new Map(),ids=[];
+ const detail={session:{id:'a',title:'A',status:'idle'},capabilities:{send:true,attachments:true},draftAccountIdentity:'account-a',messages:[]};
+ async function openPage(){
+  const ui=fixture({storage,sessionStore});ui.view.bindDraftGateway('gateway-a');
+  ui.setHandler(async(url,body)=>{
+   if(!body)return url.includes('/detail')?detail:{sessions:[]};
+   ids.push(body.id);assert.deepEqual(Array.from(body.attachments),['file-a']);
+   return ids.length===1?{status:'blocked',id:body.id,message:'Busy'}:{status:'accepted'};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a');
+  ui.view.refresh=async()=>{};
+  return ui.view;
+ }
+ const first=await openPage();
+ first.input.value='keep this draft';first.input.oninput();
+ first.attachments.rows.push({id:'file-a',name:'a.txt',status:'ready'});
+ first.attachments.save(first.attachments.key,first.attachments.rows);
+ await first.submit();
+ assert.equal(ids.length,1);assert.equal(first.error.textContent,'Busy');
+ assert.equal(first.pending.size,0);assert.equal(first.composerDrafts.pending(first.draftScope),null);
+ assert.equal(first.input.value,'keep this draft');assert.deepEqual(Array.from(first.attachments.ids()),['file-a']);
+ const second=await openPage();assert.equal(second.input.value,'keep this draft');
+ await second.submit();
+ assert.equal(ids.length,2);assert.notEqual(ids[1],ids[0]);assert.equal(second.input.value,'');
+});
+
+test('a late blocked receipt leaves a newer send in another tab and the current account untouched',async()=>{
+ const storage=new Map(),ui=fixture({storage}),peer=fixture({storage}),view=ui.view;
+ view.bindDraftGateway('gateway-a');await view.choose('antigravity');await view.open('a');
+ const scopeFor=account=>({gateway:'gateway-a',provider:'antigravity',account,host:'local',session:'a'});
+ const original=scopeFor('account-a'),other=scopeFor('account-b');
+ view.bindDraftScope({draftAccountIdentity:original.account});view.refresh=async()=>{};
+ let finish,originalId;
+ ui.setHandler((_url,body)=>new Promise(resolve=>{originalId=body.id;finish=resolve;}));
+ view.input.value='submitted';const inFlight=view.submit();
+ peer.view.composerDrafts.begin(original,{text:'new on first account'},'new-id');
+ peer.view.composerDrafts.begin(other,{text:'other account pending'},'other-id');
+ view.bindDraftScope({draftAccountIdentity:other.account});view.input.value='current draft';view.input.oninput();
+ finish({status:'blocked',id:originalId,message:'Old receipt'});await inFlight;
+ assert.equal(peer.view.composerDrafts.pending(original).id,'new-id');
+ assert.equal(peer.view.composerDrafts.pending(other).id,'other-id');
+ assert.equal(view.input.value,'current draft');assert.equal(ui.notices.includes('Old receipt'),false);
+});
+
+test('an unmatched blocked send receipt preserves its request ID as an unknown outcome',async()=>{
+ const ui=await opened(),view=ui.view,ids=[];
+ view.bindDraftGateway('gateway-a');view.bindDraftScope({draftAccountIdentity:'account-a'});view.refresh=async()=>{};
+ ui.setHandler(async(_url,body)=>{ids.push(body.id);return {status:'blocked',id:'unrelated-id',message:'Unconfirmed'};});
+ view.input.value='draft';await view.submit();view.freshDetail=true;await view.submit();
+ assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
+ assert.equal(view.composerDrafts.pending(view.draftScope).id,ids[0]);assert.equal(view.manageMessages.hidden,false);
 });

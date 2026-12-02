@@ -2096,18 +2096,24 @@ class AntigravitySafetyTests(unittest.TestCase):
             db.execute('UPDATE conversation_summaries SET nesting_depth = 1, parent_conversation_id = ?', ('parent',))
         self.assertIsNone(adapter.store.resolve_session(sid))
 
-    def test_transient_sqlite_operational_error_blocks_fork_and_send_without_500(self):
+    def test_native_database_preflight_classifies_locked_and_unreadable_errors(self):
         from bridge.clients.errors import ResumePreflightBlocked
         adapter = self.adapter()
         sid = gateway_id('app', CID)
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.cli, 'source_identity', return_value={'pid': 123}), \
-                mock.patch.object(adapter.store, 'is_native_busy', side_effect=sqlite3.OperationalError('database is locked')), \
                 mock.patch.object(adapter.cli, 'fork_conversation') as fork_rpc, \
                 mock.patch.object(adapter.cli, 'send_user_message') as send_rpc:
-            with self.assertRaisesRegex(ResumePreflightBlocked, '原生状态暂时不可读'):
-                adapter.call('fork', sid, {'messageId': '0'})
-            with self.assertRaisesRegex(BridgeUnavailable, '原生状态暂时不可读'):
-                adapter.call('send', sid, {'text': 'hello'})
+            cases = [
+                (sqlite3.OperationalError('database is locked'), '暂时不可读'),
+                (sqlite3.OperationalError('no such column: status'), '检查会话数据库'),
+                (sqlite3.OperationalError('unable to open database file'), '检查会话数据库'),
+                (sqlite3.DatabaseError('file is not a database'), '检查会话数据库'),
+            ]
+            for error, message in cases:
+                with self.subTest(error=str(error)), mock.patch.object(adapter.store, 'is_native_busy', side_effect=error):
+                    for action, body in [('fork', {'messageId': '0'}), ('send', {'text': 'hello'})]:
+                        with self.assertRaisesRegex(ResumePreflightBlocked, message):
+                            adapter.call(action, sid, body)
             fork_rpc.assert_not_called()
             send_rpc.assert_not_called()

@@ -32,6 +32,15 @@ _PBTXT_SIMPLE_ESCAPES = {
 }
 
 
+def sqlite_read_error_code(error):
+    # Python 3.9 exposes the message but not the SQLite result code.
+    code = getattr(error, 'sqlite_errorcode', None)
+    if code is not None:
+        return code & 0xff
+    return {'database is locked': 5, 'database table is locked': 6,
+            'unable to open database file': 14}.get(str(error).lower())
+
+
 def _decode_pbtxt_string(raw):
     """Decode a protobuf text-format string literal (UTF-8 or octal/hex/C escapes)."""
     out = bytearray()
@@ -220,10 +229,7 @@ class AntigravityStore:
                 finally:
                     conn.close()
             except sqlite3.DatabaseError as exc:
-                code = getattr(exc, 'sqlite_errorcode', 0) & 0xff
-                transient = isinstance(exc, sqlite3.OperationalError) and (
-                    code in (5, 6, 14) or str(exc).lower() in (
-                        'database is locked', 'database table is locked', 'unable to open database file'))
+                transient = isinstance(exc, sqlite3.OperationalError) and sqlite_read_error_code(exc) in (5, 6, 14)
                 if transient and attempt < 2:
                     time.sleep(0.05 * (attempt + 1))
                     continue
