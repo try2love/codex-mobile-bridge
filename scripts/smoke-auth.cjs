@@ -70,7 +70,8 @@ async function main(){
     console.log('PASS: packaged login lifetime, durable restart, device list, revocation, IP block/relogin denial, allowlist, desktop recovery and password-change invalidation.');
   }finally{
     try{await worker('stop');}catch{}
-    await fs.rm(dataDir,{recursive:true,force:true});
+    // Shutdown is acknowledged before Windows releases the gateway log handle.
+    await fs.rm(dataDir,{recursive:true,force:true,maxRetries:20,retryDelay:100});
   }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
