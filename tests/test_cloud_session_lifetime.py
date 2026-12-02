@@ -116,7 +116,7 @@ class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.connector.accounts.access.save(self.key, self.config['gateway_id'], self.binding,
                                             {**self.access, 'allowed': allowed})
 
-    async def forward_raw(self, method='GET', path='/api/auth', body=b''):
+    async def forward_raw(self, method='GET', path='/api/auth', body=b'', headers=None):
         records, chunks = [], []
         channel = SimpleNamespace(binding=self.binding, mobile=self.mobile,
             send=AsyncMock(side_effect=records.append),
@@ -124,7 +124,7 @@ class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
             cipher=SimpleNamespace(encrypt=lambda value: value),
             send_body=AsyncMock(side_effect=chunks.append))
         await self.connector.forward_http(channel, {'method': method, 'path': path,
-            'content_type': 'application/json', 'headers': {}}, body)
+            'content_type': 'application/json', 'headers': headers or {}}, body)
         self.assertEqual(records[-1], {'kind': 'response_end'})
         return records[0], b''.join(chunks)
 
@@ -132,6 +132,34 @@ class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
         start, raw = await self.forward_raw(method, path, body)
         self.assertEqual(start['status'], 200)
         return json.loads(raw)
+
+    async def test_paired_download_retains_native_chunk_integrity_and_unicode_filename(self):
+        import hashlib
+        import io
+        from urllib.parse import quote
+        from bridge.api.httpd import Handler
+        body = bytes(range(256)) * 257
+        chunk_hash = hashlib.sha256(body).hexdigest()
+        filename = '离线附件 + résumé.bin'
+        class DownloadHandler(Handler):
+            def _handle_method(self, write):
+                self.check_request(write)
+                if not self.authorized(write): return
+                return self.download_response({'status': 206, 'length': len(body),
+                    'etag': '"sha256-' + chunk_hash + '"',
+                    'contentRange': 'bytes 0-%d/%d' % (len(body)-1, len(body)),
+                    'chunkSha256': chunk_hash, 'name': filename}, io.BytesIO(body))
+        self.server.RequestHandlerClass = DownloadHandler
+        start, received = await self.forward_raw(path='/api/download-fixture',
+            headers={'Range': 'bytes=0-%d' % (len(body)-1)})
+        self.assertEqual(start['status'], 206)
+        headers = start['headers']
+        self.assertEqual(headers.get('X-Chunk-SHA256'), hashlib.sha256(received).hexdigest())
+        self.assertEqual(headers.get('Content-Disposition'), "attachment; filename*=UTF-8''" + quote(filename, safe=''))
+        self.assertEqual(headers['ETag'], '"sha256-' + chunk_hash + '"')
+        self.assertEqual(headers['Content-Range'], 'bytes 0-%d/%d' % (len(body)-1, len(body)))
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertEqual(received, body)
 
     async def test_noise_and_p2p_http_forwarding_accept_future_api_methods_and_bodies(self):
         from forwarding_fixture import FutureHandler

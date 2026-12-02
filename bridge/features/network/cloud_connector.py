@@ -437,7 +437,12 @@ class Connector:
                                                        decode_key(self.secret['preview_private']), json.loads(raw))
                 decorated = json.dumps(snapshot, ensure_ascii=False, separators=(',', ':')).encode()
             result_headers = {'Content-Type': response.headers.get('Content-Type', 'application/octet-stream')}
-            result_headers.update(download_headers({k: response.headers[k] for k in ('ETag', 'Content-Range', 'Accept-Ranges') if k in response.headers}, response=True))
+            result_headers.update(download_headers({k: response.headers[k] for k in ('ETag', 'Content-Range', 'Accept-Ranges', 'X-Chunk-SHA256') if k in response.headers}, response=True))
+            if 'Content-Disposition' in response.headers:
+                disposition = response.headers['Content-Disposition']
+                if len(disposition) > 4096 or any(ord(char) < 32 or ord(char) > 126 for char in disposition):
+                    raise ValueError('Invalid download disposition')
+                result_headers['Content-Disposition'] = disposition
             length = len(decorated) if decorated is not None else response.content_length
             if length is not None:
                 if length > MAX_BODY:
