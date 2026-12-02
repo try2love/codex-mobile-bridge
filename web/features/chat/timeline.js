@@ -243,9 +243,12 @@ class ChatTimeline {
       }
       reset=true;
     }
+    // Retain only disclosure controls from this cached view. The renderer resets
+    // them when the fresh turn or final-answer key differs; stale rows are cleared.
+    const controls=!this.sync&&this.cached&&!cached?[...this.container.children].filter(node=>node.classList.contains('chat-turn-completion')):[];
     this.cached=cached;
     const anchor=this.capture(),bottom=this.following;
-    if(reset){this.generation++;window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.mermaidScope=window.BridgeMermaidCards?.createScope();this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
+    if(reset){this.generation++;window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.mermaidScope=window.BridgeMermaidCards?.createScope();this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.container.replaceChildren(...controls);this.epoch=page.epoch;this.retryCount=0;}
     let filesChanged=false;
     for(const file of page.files||[]){
       filesChanged||=JSON.stringify(this.files.get(file.id))!==JSON.stringify(file);

@@ -91,14 +91,16 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     if(await page.locator('#back').isVisible())await page.locator('#back').click();
     let releaseRecent;
     const recentGate=new Promise(resolve=>releaseRecent=resolve);
-    if(!legacy)await page.route(url=>url.searchParams.get('mode')==='recent'&&url.pathname.includes('/12345678-1234-4234-9234-123456789012/'),async route=>{
+    await page.route(url=>(legacy?url.pathname.endsWith('/timeline'):url.searchParams.get('mode')==='recent')&&url.pathname.includes('/12345678-1234-4234-9234-123456789012/'),async route=>{
       const response=await route.fetch();await recentGate;await route.fulfill({response});
     });
     try{
       await selected.click();await expect(page.locator('#messages')).toContainText('Answer 89');
-      if(!legacy)expect(await page.evaluate(()=>chatTimeline.cached)).toBe(true);
+      expect(await page.evaluate(()=>chatTimeline.cached)).toBe(true);
       await page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last().click();
     }finally{releaseRecent();}
+    await expect.poll(()=>page.evaluate(()=>chatTimeline.cached)).toBe(false);
+    await expect(completion).toHaveAttribute('aria-expanded','true');
     for(const row of [native,tool]){
       await expect(row).toHaveCount(1);
       if(!await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open))await row.locator('summary').click();

@@ -80,6 +80,15 @@ async function runTurnFoldBrowserChecks(){
     check(container.querySelectorAll('.chat-turn-completion').length===1&&visible('thought')&&visible('tool'),'backfill enriches the existing expanded native turn');
     apply(complete,true);
     check(!visible('tool'),'a new conversation does not inherit the old expansion');
+    for(const changed of ['same','answer','turn']){
+      timeline.apply({epoch:'cached-fold',sequence:++sequence,rows:complete,meta:{requests:[]},files:[],hasMore:false},true,false,true);
+      container.querySelector('.chat-turn-completion').click();
+      timeline.details.set('cached-body',{version:'old',text:'stale detail'});
+      const fresh=complete.map(row=>changed==='turn'?{...row,turnId:'other-turn'}:changed==='answer'&&row.key==='answer'?{...row,key:'new-answer'}:row);
+      apply(fresh,true);
+      check(visible('tool')===(changed==='same'),'cached expansion follows only the same fresh turn and answer: '+changed);
+      check(!timeline.cached&&timeline.details.size===0,'cached detail data is cleared on fresh history: '+changed);
+    }
     return {passed:checks.length,checks};
   }finally{timeline.dispose();root.remove();}
 }
