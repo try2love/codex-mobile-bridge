@@ -27,11 +27,18 @@ test('current release notes preserve both languages and exclude historical entri
   assert.throws(()=>currentReleaseNotes(text,'2.0.1'),/Missing release notes/);
   assert.throws(()=>currentReleaseNotes('## v2x0x0\nWrong','2.0.0'),/Missing release notes/);
 });
-test('a complete signed desktop/mobile release has 14 checksummed assets',t=>{
+test('a complete signed desktop/mobile release has 16 checksummed assets including HarmonyOS',t=>{
   const {directory,key}=fixture(t);
-  assert.deepEqual(verifyRelease(directory,{key}),{version,assets:14,checksums:14});
+  assert.deepEqual(verifyRelease(directory,{key}),{version,assets:16,checksums:16});
   const sums=fs.readFileSync(path.join(directory,'SHA256SUMS.txt'),'utf8');
-  for(const name of ['Android.apk','iOS-unsigned.ipa','iOS-source.zip','bridge-update.json'])assert.ok(sums.includes(name));
+  for(const name of ['Android.apk','iOS-unsigned.ipa','iOS-source.zip','HarmonyOS-unsigned.hap','HarmonyOS-source.zip','bridge-update.json'])assert.ok(sums.includes(name));
+});
+for(const suffix of ['HarmonyOS-unsigned.hap','HarmonyOS-source.zip'])test(`Harmony delivery requires intact ${suffix}`,t=>{
+  const {directory,key}=fixture(t),file=path.join(directory,`Codex-Mobile-Bridge-${version}-${suffix}`);
+  fs.appendFileSync(file,'changed');
+  assert.throws(()=>verifyRelease(directory,{key}),/Checksum mismatch/);
+  fs.unlinkSync(file);
+  assert.throws(()=>verifyRelease(directory,{key,write:true}),/incomplete/);
 });
 test('desktop-only release cannot pass final verification or replace checksums',t=>{
   const {directory,key}=fixture(t),before=fs.readFileSync(path.join(directory,'SHA256SUMS.txt'),'utf8');
@@ -45,7 +52,7 @@ test('checksum failures, missing coverage and duplicate entries are rejected',t=
   const mobile=path.join(directory,`Codex-Mobile-Bridge-${version}-Android.apk`);
   fs.appendFileSync(mobile,'modified');
   assert.throws(()=>verifyRelease(directory,{key}),/Checksum mismatch/);
-  assert.equal(verifyRelease(directory,{key,write:true}).assets,14);
+  assert.equal(verifyRelease(directory,{key,write:true}).assets,16);
   fs.writeFileSync(sumFile,fs.readFileSync(sumFile,'utf8').split('\n').slice(1).join('\n'));
   assert.throws(()=>verifyRelease(directory,{key}),/cover every/);
   fs.writeFileSync(sumFile,original+original.split('\n')[0]+'\n');
@@ -120,11 +127,11 @@ test('mobile Intel supplement keeps the same checks and the default ARM build',(
     const validation=job.steps.find(step=>step.name==='Validate frozen Intel supplement source');assert.ok(validation);
     assert.ok(validation.run.includes("re.fullmatch(r'[0-9a-f]{40}', source)"));
     assert.ok(validation.run.includes("['git', 'rev-parse', 'HEAD']"));
-    assert.ok(validation.run.includes("'2.2.2'"));
+    assert.ok(validation.run.includes("'"+version+"'"));
     const checkout=job.steps.find(step=>step.uses==='actions/checkout@v4');
     assert.ok(checkout.with.ref.includes('inputs.source_ref'));
     assert.ok(job.steps.indexOf(validation)>job.steps.indexOf(checkout));
   }
-  assert.ok(mobile.jobs.ios.steps.some(step=>step.run==='python scripts/build-mobile-ios.py'));
+  assert.ok(mobile.jobs.ios.steps.some(step=>/^python scripts\/build-mobile-ios\.py$/m.test(step.run||'')));
   assert.ok(mobile.jobs.ios.steps.some(step=>step.run?.includes('node --test mobile/tests/*.test.cjs')&&step.run.includes('test_mobile_ios_build.py')));
 });

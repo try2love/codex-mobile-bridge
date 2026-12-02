@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 PLATFORMS = {
     'android': ('Android', r'Android\.apk'),
     'ios': ('iOS', r'iOS(?:-source\.zip|(?:-unsigned)?\.ipa)'),
+    'harmonyos': ('HarmonyOS', r'HarmonyOS(?:-source\.zip|(?:-unsigned)?\.hap)'),
     'linux': ('Linux', r'Linux-[\w-]+\.(?:deb|AppImage)'),
     'macos': ('macOS', r'macOS-[\w-]+\.(?:dmg|zip)'),
     'windows': ('Windows', r'Windows-[\w-]+\.(?:exe|zip)'),

@@ -26,7 +26,12 @@ class DownloadStatsTests(unittest.TestCase):
         release = self.release(['Codex-Mobile-Bridge-2.2.0-' + n for n in names]
                                + ['bridge-update.json', 'SHA256SUMS.txt', 'latest.yml'])
         self.assertEqual(stats.totals([release]), {'android': 1, 'ios': 5, 'linux': 9,
-                                                  'macos': 13, 'windows': 17})
+                                                  'macos': 13, 'windows': 17, 'harmonyos': 0})
+
+    def test_harmony_counts_hap_and_source_but_excludes_checksums(self):
+        release = self.release(['Codex-Mobile-Bridge-2.2.3-preview.1-'+name for name in
+            ('HarmonyOS-unsigned.hap', 'HarmonyOS-source.zip', 'HarmonyOS-unsigned.hap.sha256')])
+        self.assertEqual(stats.totals([release])['harmonyos'], 3)
 
     def test_draft_unpublished_and_duplicate_assets(self):
         r = self.release(['Codex-Mobile-Bridge-2.2.0-preview.3-Android.apk'], prerelease=True)
@@ -41,7 +46,7 @@ class DownloadStatsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             output = Path(root)
             stats.write_badges([release], output)
-            self.assertEqual(len(list(output.glob('*.json'))), 6)
+            self.assertEqual(len(list(output.glob('*.json'))), 7)
             self.assertEqual(json.loads((output / 'ios.json').read_text())['message'], '1')
             self.assertNotIn('diagnostic', ''.join(p.read_text() for p in output.iterdir()))
 
