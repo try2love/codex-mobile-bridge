@@ -525,7 +525,15 @@ class Workspace:
                                     sha.update(block); chain = hashlib.sha256(chain + hashlib.sha256(block).digest()).digest()
                                 after = os.fstat(stream.fileno())
                                 stamp = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
-                                named = os.stat('data', dir_fd=stage_fd, follow_symlinks=False) if stage_fd is not None else (staging / 'data').lstat()
+                                if stage_fd is not None:
+                                    named = os.stat('data', dir_fd=stage_fd, follow_symlinks=False)
+                                else:
+                                    # Windows lstat may expose creation time where
+                                    # fstat exposes change time. Compare like handles,
+                                    # retaining identity, content and timestamp checks.
+                                    named_handle = self.open_file(staging, None, 'data', os.O_RDONLY)
+                                    try: named = os.fstat(named_handle)
+                                    finally: os.close(named_handle)
                                 if chain.hex() != digest or stamp(info) != stamp(after) or stamp(after) != stamp(named):
                                     raise ValueError('上传完整性校验失败，未保存目标文件')
                                 result['sha256'] = sha.hexdigest()

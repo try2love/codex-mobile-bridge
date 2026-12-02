@@ -83,6 +83,52 @@ class ChunkTests(unittest.TestCase):
         self.call('cancel', total=CHUNK + 3, limit=1)
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_path_based_finish_compares_change_times_through_open_handles(self):
+        # Windows Python can report creation time from lstat, but change time
+        # from fstat. Keep the real upload/hash checks on the path-based branch.
+        original_directory, original_lstat = Workspace.directory, Path.lstat
+
+        @contextlib.contextmanager
+        def path_directory(workspace, parts):
+            with original_directory(workspace, parts) as (directory, _):
+                yield directory, None
+
+        def different_path_clock(path):
+            info = original_lstat(path)
+            if path.name != 'data':
+                return info
+            values = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+            return SimpleNamespace(**{**values, 'st_ctime_ns': info.st_ctime_ns - 100000000})
+
+        with patch.object(Workspace, 'directory', path_directory), patch.object(Path, 'lstat', different_path_clock):
+            self.call('start'); self.call('append', b'abc')
+            result = self.call('finish', offset=3, digest=advance('0' * 64, b'abc'))
+        self.assertEqual(result['sha256'], hashlib.sha256(b'abc').hexdigest())
+        self.assertEqual((self.root / 'target').read_bytes(), b'abc')
+
+    def test_path_based_finish_rejects_content_changed_after_hashing(self):
+        original_directory, original_open = Workspace.directory, Workspace.open_file
+
+        @contextlib.contextmanager
+        def path_directory(workspace, parts):
+            with original_directory(workspace, parts) as (directory, _):
+                yield directory, None
+
+        def change_before_reopen(directory, fd, name, flags, mode=0o600):
+            if name == 'data' and flags == os.O_RDONLY:
+                target = directory / name
+                before = target.stat()
+                target.write_bytes(b'xyz')
+                os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns + 1000000000))
+            return original_open(directory, fd, name, flags, mode)
+
+        with patch.object(Workspace, 'directory', path_directory):
+            self.call('start'); self.call('append', b'abc')
+            with patch.object(Workspace, 'open_file', staticmethod(change_before_reopen)):
+                with self.assertRaisesRegex(ValueError, '完整性校验失败'):
+                    self.call('finish', offset=3, digest=advance('0' * 64, b'abc'))
+        self.assertFalse((self.root / 'target').exists())
+
     def test_stage_owner_parent_replacement_and_symlinks_are_rejected(self):
         self.call('start')
         with self.assertRaises(PermissionError): self.call('append', b'abc', owner='b' * 64)
