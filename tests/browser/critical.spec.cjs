@@ -67,6 +67,7 @@ test('select choices retain focus without a residual outline in every host',asyn
 test('reading density controls both chat-list modes and preserves their visible conversation',async({page})=>{
   await ready(page,'session-menu');
   await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.evaluate(()=>BridgeUpdates.suspend()); // Keep synthetic rows stable during layout measurements.
   await page.evaluate(readFileSync(path.join(__dirname,'chat-list-density.browser.js'),'utf8'));
   const measurements=[];
   for(const width of [390,844,1440]){
@@ -812,7 +813,7 @@ for(const surface of ['code','cowork','deepseek']){
  test(surface+' model settings on actual chat surface',async({page},testInfo)=>{
   await ready(page,'session-menu');await expect(page.locator('#login')).toBeHidden();
   await page.addScriptTag({url:'/__browser/agent-model-settings.browser.js'});
-  await page.evaluate(surface=>runAgentModelSettingsChecks({provider:surface==='deepseek'?'deepseek':'claude',surface,leaveOpen:true}),surface);
+  await page.evaluate(async surface=>{await runAgentModelSettingsChecks({provider:surface==='deepseek'?'deepseek':'claude',surface,leaveOpen:true});await clientNavigation.refresh({silent:true});},surface);
   await expect(page.locator('.ds-model-dialog[open]')).toBeVisible();await expect(page.locator('#app')).toHaveClass(/chat-open/);
   for(const theme of ['light','dark']){await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.screenshot({path:testInfo.outputPath(surface+'-'+theme+'-model-settings.png')});}
  });

@@ -1650,6 +1650,7 @@ class HttpTests(unittest.TestCase):
 
     def setUp(self):
         class EmptyBridge:
+            host = 'local'
             host_errors = []
             hosts = type('Hosts', (), {'hosts': lambda self: {}})()
             def for_host(self, host):

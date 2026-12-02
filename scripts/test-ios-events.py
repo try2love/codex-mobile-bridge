@@ -176,7 +176,9 @@ var routeAttempted = false
     func renderCloud(_ data: [String: Any]) {}
     var pendingEntry: (address: String, url: URL, interrupted: Bool)?
     var web: FixtureWeb?
-    func openComputer(_ address: String, _ url: URL) { pendingEntry = nil }
+    var recentAuthenticated = false
+    func rememberRecentConnection() {}
+    func openComputer(_ address: String, _ url: URL, userInitiated: Bool = true) { pendingEntry = nil }
     func rollbackPeer() {}
 
     var channelMonitor: ConnectionDiscovery?

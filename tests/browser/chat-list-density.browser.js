@@ -3,12 +3,11 @@ async function runChatListDensityChecks(){
   const checks=[],measurements=[],frame=()=>new Promise(requestAnimationFrame);
   const check=(value,label)=>{if(!value)throw Error(label);checks.push(label);};
   const root=document.getElementById('app'),control=id=>document.getElementById('appearance-'+id);
-  const original=JSON.parse(localStorage.getItem('bridge-appearance')||'{}'),wasActivityBusy=activityBusy;
+  const original=JSON.parse(localStorage.getItem('bridge-appearance')||'{}');
   const restore=async value=>{document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:value}));await frame();await frame();};
   const change=async(id,value)=>{const node=control(id);node.value=value;(node.type==='range'?node.oninput:node.onchange)();await frame();await frame();};
   const saved=()=>JSON.parse(localStorage.getItem('bridge-appearance'));
   const probe=document.createElement('p');probe.className='message';probe.style.cssText='position:fixed;left:-9999px;top:0';probe.textContent='Synthetic reading content';document.body.append(probe);
-  activityBusy=true;
   const rows=Array.from({length:72},(_,index)=>{
     const group=index%4,wsl=group===3,host=group===1?'fixture-ssh':wsl?'wsl:fixture':'local',project=['示例','api','DEMOA','/synthetic/wsl'][group];
     return {id:'density-'+index,host,hostLabel:group===1?'ssh-demo':wsl?'Ubuntu':'This computer',projectKey:host+'|'+group,projectName:project,
@@ -101,7 +100,7 @@ async function runChatListDensityChecks(){
       }
     }
     return {passed:checks.length,checks,measurements};
-  }finally{activityBusy=wasActivityBusy;probe.remove();localStorage.setItem('bridge-appearance',JSON.stringify(original));await restore(original);}
+  }finally{probe.remove();localStorage.setItem('bridge-appearance',JSON.stringify(original));await restore(original);}
 }
 
 function showProjectListPreview(){
