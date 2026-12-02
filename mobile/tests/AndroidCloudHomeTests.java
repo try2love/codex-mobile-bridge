@@ -97,9 +97,12 @@ public final class AndroidCloudHomeTests extends Instrumentation {
         reveal(view);
         android.graphics.Rect bounds=new android.graphics.Rect();
         if(!view.getGlobalVisibleRect(bounds))throw new AssertionError("Control is outside the visible viewport");
+        tap(bounds.centerX(),bounds.centerY());
+    }
+    private void tap(float x,float y) {
         long when=SystemClock.uptimeMillis();
-        MotionEvent down=MotionEvent.obtain(when,when,MotionEvent.ACTION_DOWN,bounds.centerX(),bounds.centerY(),0);
-        MotionEvent up=MotionEvent.obtain(when,when+30,MotionEvent.ACTION_UP,bounds.centerX(),bounds.centerY(),0);
+        MotionEvent down=MotionEvent.obtain(when,when,MotionEvent.ACTION_DOWN,x,y,0);
+        MotionEvent up=MotionEvent.obtain(when,when+30,MotionEvent.ACTION_UP,x,y,0);
         sendPointerSync(down);
         sendPointerSync(up);
         down.recycle();
@@ -203,10 +206,98 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             }
         });
     }
+    private void tapWeb(String selector)throws Exception {
+        WebView web=(WebView)field(app,"web");
+        String script="(()=>{const el=document.querySelector("+JSONObject.quote(selector)+");if(!el)return null;el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();return [(r.x+r.width/2)*devicePixelRatio,(r.y+r.height/2)*devicePixelRatio];})()";
+        long deadline=SystemClock.elapsedRealtime()+12000;
+        while(SystemClock.elapsedRealtime()<deadline){
+            java.util.concurrent.ArrayBlockingQueue<String> result=new java.util.concurrent.ArrayBlockingQueue<>(1);
+            runOnMainSync(()->web.evaluateJavascript(script,result::offer));
+            String value=result.poll(1,java.util.concurrent.TimeUnit.SECONDS);
+            if(value!=null&&value.startsWith("[")){
+                JSONArray point=new JSONArray(value);
+                int[] location=new int[2];
+                runOnMainSync(()->web.getLocationOnScreen(location));
+                tap(location[0]+(float)point.getDouble(0),location[1]+(float)point.getDouble(1));
+                return;
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Missing WebView control "+selector);
+    }
+    private android.view.accessibility.AccessibilityNodeInfo saveButton() {
+        android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+        if(root==null||root.getPackageName()==null||!root.getPackageName().toString().endsWith(".documentsui"))return null;
+        for(String id:new String[]{"android:id/button1",root.getPackageName()+":id/button_save"}){
+            List<android.view.accessibility.AccessibilityNodeInfo> nodes=root.findAccessibilityNodeInfosByViewId(id);
+            if(!nodes.isEmpty())return nodes.get(0);
+        }
+        return null;
+    }
+    private void cloudDownloads()throws Exception {
+        tap(label(app.getWindow().getDecorView(),"云服务"));
+        CloudComputers cloud=(CloudComputers)field(app,"cloud");
+        until(()->field(cloud,"page")!=null);
+        CloudServicePage page=(CloudServicePage)field(cloud,"page");
+        until(()->label(page.getWindow().getDecorView(),CloudNative.NAME)!=null);
+        tap(label(page.getWindow().getDecorView(),CloudNative.NAME));
+        until(()->Boolean.TRUE.equals(field(app,"pageReady")));
+        check(CloudNative.opens==1&&"binding-a".equals(CloudNative.lastBinding),"cloud directory opens the selected computer");
+        for(String mode:new String[]{"cloud","direct","web"}){
+        CloudNative.downloadFixture.mode=mode;
+        if(!mode.equals("cloud")){
+            String target=CloudNative.base()+(mode.equals("web")?"/d/22222222-2222-4222-8222-222222222222/":"/");
+            runOnMainSync(()->{CookieManager.getInstance().setCookie(CloudNative.base(),"bridge_dev_web_client="+(mode.equals("web")?"fixture":"; Max-Age=0")+"; Path=/");CookieManager.getInstance().setCookie(CloudNative.base(),"codex_mobile_session="+(mode.equals("direct")?"fixture":"; Max-Age=0")+"; Path=/");app.connect(CloudNative.base()+"/");});
+            until(()->Boolean.TRUE.equals(field(app,"pageReady")));
+            if(mode.equals("web")){
+                runOnMainSync(()->((WebView)field(app,"web")).loadUrl(target));
+                until(()->("\""+target+"\"").equals(js("location.href"))&&Boolean.TRUE.equals(field(app,"pageReady")));
+            }
+        }
+        tapWeb("#files");
+        for(String source:mode.equals("cloud")?new String[]{"workspace","chat","diagnostics"}:new String[]{"workspace","chat"}){
+            tapWeb(source.equals("workspace")?"#preview a.wb-download":source.equals("diagnostics")?"#session-diagnostics-export":"#message a");
+            if(!source.equals("diagnostics")&&!mode.equals("web"))tapWeb("dialog[open] a[data-direct-download]");
+            until(()->field(app,"downloadTask")!=null);
+            ArtifactDownload.Task task=(ArtifactDownload.Task)field(app,"downloadTask");
+            until(()->task.state==ArtifactDownload.State.COMPLETE||task.state==ArtifactDownload.State.FAILED);
+            DownloadCard panel=(DownloadCard)field(app,"downloadCard");
+            String name=CloudNative.downloadFixture.name(source);
+            check(task.state==ArtifactDownload.State.COMPLETE&&panel.isShown()&&name.equals(task.name),mode+" "+source+" native panel completed");
+            check(Arrays.equals(java.nio.file.Files.readAllBytes(task.result().file.toPath()),CloudNative.downloadFixture.bytes(source)),mode+" "+source+" native download bytes");
+            capture(mode+"-"+source+"-panel");
+            tap(label(panel,"保存"));
+            until(()->saveButton()!=null);
+            capture(mode+"-"+source+"-picker");
+            check(saveButton().performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK),mode+" "+source+" DocumentsUI accepts Save");
+            until(()->field(app,"downloadTask")==null);
+            String destination="/sdcard/Download/"+name;
+            try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(getUiAutomation().executeShellCommand("cat "+destination))){
+                check(Arrays.equals(AndroidCloudDownloadFixture.read(in),CloudNative.downloadFixture.bytes(source)),mode+" "+source+" saved bytes in Downloads");
+            }
+            getUiAutomation().executeShellCommand("rm "+destination).close();
+        }
+        if(mode.equals("web")){
+            String wrong=CloudNative.base()+"/d/33333333-3333-4333-8333-333333333333/api/sessions/11111111-1111-4111-8111-111111111111/files/"+CloudNative.repeat('a',64);
+            check(js("location.pathname").contains("/d/22222222-2222-4222-8222-222222222222/"),"account Web test is on its actual computer document");
+            check(!ArtifactDownload.accepts(wrong,ArtifactDownload.documentScope(new JSONArray("["+js("location.href")+"]").getString(0),CloudNative.base())),"account Web retains current computer destination scope");
+        }
+        }
+        result.put("requests",new JSONArray(CloudNative.requests));
+    }
+    private String js(String source){
+        try{
+            java.util.concurrent.ArrayBlockingQueue<String> result=new java.util.concurrent.ArrayBlockingQueue<>(1);
+            runOnMainSync(()->((WebView)field(app,"web")).evaluateJavascript(source,result::offer));
+            return result.poll(2,java.util.concurrent.TimeUnit.SECONDS);
+        }catch(Exception error){throw new RuntimeException(error);}
+    }
     public void onStart() {
         try {
             result.put("scope",options.getString("scope","full"));
-            check(PACKAGE.equals(getTargetContext().getPackageName()),"isolated fixture package");
+            boolean downloads="downloads".equals(options.getString("scope"));
+            check((downloads?"io.github.try2love.codexbridge.clouddownloadtests":PACKAGE).equals(getTargetContext().getPackageName()),"isolated fixture package");
+            if(downloads)CloudNative.downloadFixture=new AndroidCloudDownloadFixture(getTargetContext().getAssets());
             CloudNative.start();
 
             // Seed a historical polluted record and production offline storage.
@@ -229,6 +320,11 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             output=new File(getTargetContext().getFilesDir(),"cloud-home-"+options.getString("name","paired-light"));
             if(output.isDirectory())for(File previous:output.listFiles())if(!previous.delete())throw new IOException("Could not clear prior fixture output "+previous);
             output.mkdirs();
+            if(CloudNative.downloadFixture!=null){
+                cloudDownloads();
+                writePassed();
+                return;
+            }
             check(!prefs.getStringSet("origins",Collections.emptySet()).contains(polluted)&&!prefs.contains("active"),"legacy internal origin removed from direct storage");
             check("preserved-checkpoint".equals(prefs.getString("notificationCheckpoint:"+polluted,""))&&prefs.contains("cloud-notification-route:"+polluted)&&prefs.getStringSet("cloud-archives:fixture-profile",Collections.emptySet()).contains(polluted),"migration preserves notification and cloud archive routes");
             archive=new OfflineArchive(getTargetContext());
@@ -543,6 +639,7 @@ final class CloudNative {
     static String lastProfile,lastBinding;
     static final java.util.concurrent.ConcurrentLinkedQueue<String> requests=new java.util.concurrent.ConcurrentLinkedQueue<>();
     private static ServerSocket server;
+    static AndroidCloudDownloadFixture downloadFixture;
     CloudNative(Context context) {
     }
     static String repeat(char value,int count) {
@@ -579,7 +676,14 @@ final class CloudNative {
             if(request==null)return;
             String path=request.split(" ")[1],line;
             boolean grant=false;
-            while((line=input.readLine())!=null&&!line.isEmpty())if(line.equalsIgnoreCase("X-CMB-Cloud-View: "+repeat('9',32)))grant=true;
+            String cookie="none";
+            String range="";
+            while((line=input.readLine())!=null&&!line.isEmpty()){
+                if(line.equalsIgnoreCase("X-CMB-Cloud-View: "+repeat('9',32)))grant=true;
+                if(line.regionMatches(true,0,"Cookie:",0,7)){if(line.contains("bridge_dev_web_client=fixture"))cookie="web";else if(line.contains("codex_mobile_session=fixture"))cookie="paired";}
+                if(line.regionMatches(true,0,"Range:",0,6))range=line.substring(6).trim();
+            }
+            if(downloadFixture!=null&&downloadFixture.serve(path,grant,cookie,range,client.getOutputStream()))return;
             boolean auth=path.equals("/api/auth"),api=path.startsWith("/api/");
             int status=api?200:documentStatus;
             requests.add(path+" "+status+" grant="+grant);
