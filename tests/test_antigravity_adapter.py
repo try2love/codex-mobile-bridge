@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 import re
@@ -2071,7 +2071,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         sid = gateway_id('app', CID)
         _write_transcript(self.root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'native history'}])
         self.assertTrue(adapter.store.resolve_session(sid)['runtimeKnown'])
-        with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+        with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
             db.execute('DELETE FROM conversation_summaries WHERE conversation_id = ?', (CID,))
         for _ in range(2):
             self.assertIsNone(adapter.store.resolve_session(sid))
@@ -2084,7 +2084,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         self.assertFalse(adapter.store.resolve_session(cold_sid)['runtimeKnown'])
 
         # Native recreation of the same top-level ID clears the missing state.
-        with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+        with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
             db.execute('INSERT INTO conversation_summaries VALUES (' + ','.join('?' for _ in self.row) + ')', self.row)
         self.assertTrue(adapter.store.resolve_session(sid)['runtimeKnown'])
 
@@ -2092,7 +2092,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         adapter = self.adapter()
         sid = gateway_id('app', CID)
         _write_transcript(self.root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'child history'}])
-        with sqlite3.connect(self.root / 'conversation_summaries.db') as db:
+        with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
             db.execute('UPDATE conversation_summaries SET nesting_depth = 1, parent_conversation_id = ?', ('parent',))
         self.assertIsNone(adapter.store.resolve_session(sid))
 

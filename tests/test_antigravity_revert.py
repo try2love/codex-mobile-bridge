@@ -99,7 +99,8 @@ class AntigravityRevertTests(unittest.TestCase):
                     path = '/api/desktop-sessions/antigravity/' + action
                     body = {**content, 'sessionId': self.sid, 'id': str(uuid.uuid4())}
                     with mock.patch.object(self.adapter.store, 'is_native_busy', side_effect=check_while_locked):
-                        status, _, blocked = self.request('POST', path, body, headers)
+                        # Include the real bounded SQLite retries on loaded runners.
+                        status, _, blocked = self.request('POST', path, body, headers, timeout=10)
                     self.assertEqual(status, 200)
                     self.assertEqual((blocked['id'], blocked['status']), (body['id'], 'blocked'))
                     self.assertIn('暂时不可读', blocked['message'])

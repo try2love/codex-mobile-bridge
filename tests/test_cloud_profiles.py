@@ -268,6 +268,9 @@ class CloudProfilesTests(CloudProfilesFixture):
             self.assertNotIn('same-synthetic-code', raw)
 
     def test_toggle_and_relogin_fence_old_web_relay_status_and_401_results(self):
+        asyncio.run(self._check_toggle_and_relogin_fences())
+
+    async def _check_toggle_and_relogin_fences(self):
         first, second, _ = self.matrix()
         stale, other = self.connector(first), self.connector(second)
         context = stale.authority_context()
@@ -303,7 +306,7 @@ class CloudProfilesTests(CloudProfilesFixture):
             stale.drain_notifications = Mock(side_effect=CloudError('login_required', 401))
             await stale.recheck_access()
             stale.stop_authority.assert_not_awaited()
-        asyncio.run(old_rejection())
+        await old_rejection()
         first_secret = fresh.accounts.secret()
         self.profiles.control({'action': 'logout', 'profile_id': first['profile_id']})
         relogin = self.login()

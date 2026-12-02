@@ -1,5 +1,6 @@
 """A fresh gateway reconciles an old host window with native saved replies."""
 import copy
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -133,13 +134,13 @@ class SavedAsyncQuestionTests(unittest.TestCase):
             {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user',
                 'content': [{'type': 'input_text', 'text': 'Replacement without a reply'}]}}]
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-        with sqlite3.connect(self.root / 'state_5.sqlite') as conn:
+        with closing(sqlite3.connect(self.root / 'state_5.sqlite')) as conn, conn:
             conn.execute('UPDATE threads SET rollout_path=? WHERE id=?', (str(path), THREAD))
         self.assertEqual(self.bridge.view(THREAD)['requests'][0]['params']['questions'], questions)
 
     def index(self, path):
         database = self.root / 'thread_history_1.sqlite'
-        with sqlite3.connect(database) as conn:
+        with closing(sqlite3.connect(database)) as conn, conn:
             conn.executescript('''
                 CREATE TABLE thread_items(thread_id,turn_id,item_id,item_type,rollout_ordinal,updated_at_ordinal,item_json);
                 CREATE TABLE thread_turns(thread_id,turn_id,status,error_json,started_at,first_user_item_id);
@@ -181,7 +182,7 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         path = self.save()
         database = self.index(path)
         self.assertEqual(self.bridge.view(THREAD)['requests'][0]['params']['questions'], questions[1:])
-        with sqlite3.connect(database) as conn:
+        with closing(sqlite3.connect(database)) as conn, conn:
             conn.execute("UPDATE thread_items SET item_json=? WHERE item_id='accepted'", (json.dumps({
                 'id': 'accepted', 'type': 'steeringUserMessage', 'status': 'rejected', 'input': self.reply}),))
         self.assertEqual(self.bridge.view(THREAD)['requests'][0]['params']['questions'], questions)
@@ -198,7 +199,8 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         self.save()
         def read(alias, source, timeout):
             source = 'import os\nos.environ["CODEX_HOME"]=' + repr(str(self.root)) + '\n' + source
-            result = subprocess.run([sys.executable, '-B', '-I', '-c', source], capture_output=True, text=True, check=True)
+            result = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-I', '-'], input=source,
+                                    capture_output=True, text=True, encoding='utf-8', check=True)
             return json.loads(result.stdout)
         with patch('bridge.clients.codex.remote.ssh_read', side_effect=read):
             self.assertEqual(RemoteStore('fixture').question_replies(THREAD), self.bridge.store.question_replies(THREAD))
