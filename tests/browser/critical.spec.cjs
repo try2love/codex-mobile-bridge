@@ -813,7 +813,11 @@ for(const surface of ['code','cowork','deepseek']){
  test(surface+' model settings on actual chat surface',async({page},testInfo)=>{
   await ready(page,'session-menu');await expect(page.locator('#login')).toBeHidden();
   await page.addScriptTag({url:'/__browser/agent-model-settings.browser.js'});
-  await page.evaluate(async surface=>{await runAgentModelSettingsChecks({provider:surface==='deepseek'?'deepseek':'claude',surface,leaveOpen:true});await clientNavigation.refresh({silent:true});},surface);
+  await page.evaluate(surface=>runAgentModelSettingsChecks({provider:surface==='deepseek'?'deepseek':'claude',surface,leaveOpen:true}),surface);
+  await page.waitForFunction(()=>!clientNavigation.loading&&!clientNavigation.pending.size&&!clientNavigation.choosing&&!document.hidden);
+  const refreshed=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/clients'&&response.request().method()==='GET');
+  await page.evaluate(()=>clientNavigation.refresh({silent:true}));await refreshed;
+  await page.waitForFunction(()=>!clientNavigation.loading);
   await expect(page.locator('.ds-model-dialog[open]')).toBeVisible();await expect(page.locator('#app')).toHaveClass(/chat-open/);
   for(const theme of ['light','dark']){await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.screenshot({path:testInfo.outputPath(surface+'-'+theme+'-model-settings.png')});}
  });
