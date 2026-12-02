@@ -209,3 +209,54 @@ for(const status of [400,401,403])test(`stream rejection ${status} stops all rea
   f.updates.bind('fixture',()=>{});await f.open();
   assert.equal(reads,0);assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);f.updates.suspend();
 });
+
+function terminalSpec(index){
+  return {kind:'terminal',provider:'codex',entry:'',host:'host-'+Math.floor(index/4),
+    id:'00000000-0000-4000-8000-'+String(index).padStart(12,'0'),
+    terminal:'10000000-0000-4000-8000-'+String(index).padStart(12,'0'),mode:'pty'};
+}
+
+test('retained terminals beyond the stream limit keep updating and return to a single stream after closing',async()=>{
+  const calls=[],counts=new Map(),offs=[];
+  const f=fixture({async fetch(_path,options){
+    const specs=JSON.parse(options.body).specs;
+    if(specs.length>16)return new Response('{}',{status:400});
+    return new Response(new ReadableStream({start(controller){
+      calls.push({specs,options,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.window.BridgeSharedRelay=true;
+  for(const spec of [{kind:'clients'},...Array.from({length:16},(_,i)=>terminalSpec(i))]){
+    const key=JSON.stringify(spec);counts.set(key,0);
+    offs.push(f.updates.listen(spec,()=>counts.set(key,counts.get(key)+1)));
+  }
+  f.updates.bind('fixture',()=>assert.fail('unexpected rejection'));await f.open();
+  assert.equal(calls.length,1,'active subscriptions must not overflow the server request');
+  assert.equal(calls[0].specs.length,16);
+  calls[0].push({changed:calls[0].specs.map((_,i)=>i),unavailable:[]});await tick();
+  assert.deepEqual([...counts.values()],Array(17).fill(1));
+  const overflow=[...counts.keys()].find(key=>!calls[0].specs.some(spec=>JSON.stringify(spec)===key));
+  await runTimer(f,3000);assert.equal(counts.get(overflow),2);
+  assert.equal([...counts.values()].reduce((sum,value)=>sum+value,0),18);
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(f.timers.size,0);assert.equal(calls[0].options.signal.aborted,true);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();
+  assert.equal(counts.get(overflow),3);
+  offs[[...counts.keys()].indexOf(overflow)]();await f.open();
+  assert.equal(calls.at(-1).specs.length,16);
+  assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+for(const status of [401,403])test(`overflow topics remain stopped when the stream rejects authorization ${status}`,async()=>{
+  let reads=0;
+  const f=fixture({async fetch(_path,options){
+    assert.equal(JSON.parse(options.body).specs.length,16);
+    return new Response('{}',{status,headers:{'Content-Type':'application/json'}});
+  }});
+  f.window.BridgeSharedRelay=true;
+  f.updates.listen({kind:'clients'},()=>reads++);
+  for(let i=0;i<16;i++)f.updates.listen(terminalSpec(i),()=>reads++);
+  f.updates.bind('fixture',()=>{});await f.open();
+  assert.equal(reads,0);assert.equal(f.timers.size,0);f.updates.suspend();
+});

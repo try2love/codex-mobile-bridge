@@ -53,7 +53,9 @@ window.BridgeUpdates=(()=>{
   }
   async function open(key,allKeys){
     const current=context,stream=connection={key,abort:new AbortController()};
-    const keys=allKeys.filter(value=>current.topics.has(JSON.parse(value).kind));
+    // The gateway accepts 16 specs per stream; excess topics use the same
+    // scoped polling as undeclared topics until subscriptions are removed.
+    const keys=allKeys.filter(value=>current.topics.has(JSON.parse(value).kind)).slice(0,16);
     const legacy=allKeys.filter(value=>!keys.includes(value));
     const body=JSON.stringify({specs:keys.map(value=>JSON.parse(value))});
     const matches=()=>connection===stream&&context===current&&!stream.abort.signal.aborted;
