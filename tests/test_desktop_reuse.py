@@ -86,6 +86,37 @@ class DesktopReuseTests(unittest.TestCase):
                 self.validate()
             self.artifact[key] = old
 
+    def test_nested_package_artifact_retains_separate_corresponding_source(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            root = Path(folder)
+            archive = root/'upstream.zip'
+            names = ['Codex-Mobile-Bridge-'+reuse.prepare.VERSION+'-'+suffix
+                     for suffix in reuse.PLATFORMS[self.name][1]]
+            with zipfile.ZipFile(archive, 'w') as package:
+                for name in names:
+                    package.writestr('desktop/'+name, b'original package')
+                package.writestr('p2p/bridge-p2p-corresponding-source.tar.gz', b'original corresponding source')
+            self.artifact['digest'] = 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()
+            hashes = reuse.extract(archive, self.artifact, self.name, root/'packages')
+            self.assertEqual(set(hashes), set(names))
+            self.assertEqual({p.name for p in (root/'packages').iterdir()}, set(names))
+            self.assertEqual((root/'p2p/bridge-p2p-corresponding-source.tar.gz').read_bytes(), b'original corresponding source')
+
+    def test_nested_artifact_rejects_missing_source_or_extra_files(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            root = Path(folder)
+            for variant in ('missing-source', 'extra-file'):
+                archive = root/(variant+'.zip')
+                with zipfile.ZipFile(archive, 'w') as package:
+                    for suffix in reuse.PLATFORMS[self.name][1]:
+                        package.writestr('desktop/Codex-Mobile-Bridge-'+reuse.prepare.VERSION+'-'+suffix, b'package')
+                    if variant == 'extra-file':
+                        package.writestr('p2p/bridge-p2p-corresponding-source.tar.gz', b'source')
+                        package.writestr('../unexpected', b'unexpected')
+                self.artifact['digest'] = 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()
+                with self.assertRaisesRegex(SystemExit, 'Incomplete'):
+                    reuse.extract(archive, self.artifact, self.name, root/variant/'packages')
+
     def test_artifact_digest_and_complete_package_set_are_required(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             root = Path(folder)

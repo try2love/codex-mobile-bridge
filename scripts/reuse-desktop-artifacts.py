@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import zipfile
 
@@ -73,10 +74,21 @@ def extract(archive, artifact, name, directory):
         raise SystemExit('Upstream artifact archive digest mismatch')
     expected = {'Codex-Mobile-Bridge-' + prepare.VERSION + '-' + suffix for suffix in PLATFORMS[name][1]}
     with zipfile.ZipFile(archive) as package:
-        if set(package.namelist()) != expected or len(package.namelist()) != len(expected) or package.testzip():
+        names = package.namelist()
+        source = 'p2p/bridge-p2p-corresponding-source.tar.gz'
+        nested = {'desktop/'+filename for filename in expected} | {source}
+        if set(names) not in (expected, nested) or len(names) != len(set(names)) or package.testzip():
             raise SystemExit('Incomplete upstream platform artifact')
         directory.mkdir(parents=True, exist_ok=False)
-        package.extractall(directory)
+        prefix = 'desktop/' if set(names) == nested else ''
+        for filename in expected:
+            with package.open(prefix+filename) as stream, (directory/filename).open('xb') as output:
+                shutil.copyfileobj(stream, output)
+        if prefix:
+            target = directory.parent/source
+            target.parent.mkdir(exist_ok=True)
+            with package.open(source) as stream, target.open('xb') as output:
+                shutil.copyfileobj(stream, output)
     return {filename: sha256(directory/filename) for filename in sorted(expected)}
 
 

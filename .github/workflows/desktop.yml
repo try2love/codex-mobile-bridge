@@ -267,7 +267,11 @@ jobs:
             dist/desktop/*.dmg
             dist/desktop/*.zip
             dist/desktop/*.exe
-            dist/p2p/bridge-p2p-corresponding-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2p-source-${{ runner.os }}-${{ matrix.arch }}
+          if-no-files-found: error
+          path: dist/p2p/bridge-p2p-corresponding-source.tar.gz
 
   linux:
     if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse'
@@ -342,7 +346,11 @@ jobs:
           path: |
             dist/desktop/*.deb
             dist/desktop/*.AppImage
-            dist/p2p/bridge-p2p-corresponding-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2p-source-Linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: dist/p2p/bridge-p2p-corresponding-source.tar.gz
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -380,6 +388,11 @@ jobs:
           name: ${{ matrix.artifact }}
           if-no-files-found: error
           path: .tmp/desktop-reuse/${{ matrix.artifact }}/packages/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p2p-source-${{ matrix.artifact }}
+          if-no-files-found: ignore
+          path: .tmp/desktop-reuse/${{ matrix.artifact }}/p2p/bridge-p2p-corresponding-source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: reuse-provenance-${{ matrix.artifact }}
