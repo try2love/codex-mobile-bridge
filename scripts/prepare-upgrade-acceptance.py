@@ -17,6 +17,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'README.md', 'README_EN.md',
                     'scripts/accept-windows-codex.py', 'tests/test_windows_official_acceptance.py',
                     'scripts/smoke-macos.cjs', 'tests/macos-smoke-readiness.test.cjs',
+                    'scripts/smoke-windows.cjs', 'tests/desktop.test.cjs',
                     '.github/workflows/upgrade-acceptance.yml', '.github/workflows/desktop.yml',
                     '.github/workflows/mobile.yml', '.github/workflows/tests.yml',
                     'tests/published-upgrade.test.cjs', 'tests/test_published_upgrade.py',

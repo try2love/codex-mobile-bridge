@@ -35,6 +35,10 @@ class DesktopReuseTests(unittest.TestCase):
         self.validate(['tests/test_cloud_accounts.py', 'tests/test_desktop_reuse.py',
                        'scripts/prepare-upgrade-acceptance.py'])
 
+    def test_windows_smoke_follows_live_network_settings_without_product_changes(self):
+        self.validate(['scripts/smoke-windows.cjs', 'tests/desktop.test.cjs',
+                       'scripts/prepare-upgrade-acceptance.py', 'tests/test_desktop_reuse.py'])
+
     def test_workflow_scopes_rebuild_and_keeps_default_all(self):
         workflow = (ROOT/'.github/workflows/desktop.yml').read_text()
         self.assertIn('options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse]', workflow)

@@ -284,6 +284,49 @@ test('existing tunnels normalize addresses and expose the NAS upstream when sele
   assert.ok(editorNodes(ui).some(node=>node.dataset.connectionField==='proxyUpstream'));
 });
 
+test('Windows packaged smoke disables each connection through its live network transaction',async()=>{
+  const fs=require('node:fs'),vm=require('node:vm'),ui=await renderer();
+  ui.value.preferences.connections=[
+    {id:'smoke-server',enabled:true,accessMode:'server'},
+    {id:'smoke-nas',enabled:true,accessMode:'nas'},
+    {id:'smoke-quick',enabled:false,accessMode:'quick'}
+  ];
+  await ui.poll();
+  const requests=[];
+  ui.api.networkSettings=async edit=>{
+    requests.push(edit);
+    await new Promise(setImmediate);
+    if(edit.setting==='connection')ui.value.preferences.connections=ui.value.preferences.connections.map(row=>row.id===edit.id?edit.value:row);
+    else ui.value.preferences[edit.setting]=edit.value;
+    return {applied:true};
+  };
+  const document=ui.context.document,lookup=document.getElementById;
+  const interactive=node=>{
+    if(node?.type==='checkbox'||node===ui.nodes.get('lan')){
+      node.click=()=>{node.checked=!node.checked;return node.onchange?.();};
+      node.dispatchEvent=event=>node['on'+event.type]?.(event);
+    }
+    return node;
+  };
+  document.getElementById=id=>interactive(lookup(id)||descendants(ui.nodes.get('connections')).find(node=>node.id===id));
+  document.querySelectorAll=selector=>selector==='[data-connection-field=enabled]'?descendants(ui.nodes.get('connections')).filter(node=>node.dataset?.connectionField==='enabled').map(interactive):[];
+  const select=document.querySelector;
+  document.querySelector=selector=>selector==='[data-tab=network]'?{click(){}}:select(selector);
+  ui.nodes.get('settings').requestSubmit=()=>ui.nodes.get('settings').onsubmit({preventDefault(){}});
+  ui.context.Event=class{constructor(type){this.type=type;}};
+  const source=fs.readFileSync(path.join(__dirname,'../scripts/smoke-windows.cjs'),'utf8');
+  const start=source.indexOf('    // Only local access is started.');
+  const end=source.indexOf("    assert.equal(await client.evaluate('snapshot.preferences.lan'),false);",start);
+  assert.ok(start>=0&&end>start);
+  await vm.runInNewContext('(async()=>{'+source.slice(start,end)+'})()',{
+    client:{evaluate:async expression=>ui.run(expression)},
+    until:async(callback,label)=>{for(let n=0;n<20;n++){if(await callback())return;await new Promise(setImmediate);}throw Error(label+' timed out');}
+  });
+  assert.deepEqual(requests.map(row=>row.id||row.setting),['smoke-server','smoke-nas','lan']);
+  assert.equal(ui.value.preferences.connections.every(row=>!row.enabled),true);
+  assert.equal(ui.value.preferences.lan,false);
+});
+
 test('cancelling the restart prompt leaves the running network switch untouched',async()=>{
   const ui=await renderer();
   ui.value.runtime.running=true;await ui.poll();
