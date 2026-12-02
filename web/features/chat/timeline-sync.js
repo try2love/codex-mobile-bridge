@@ -110,8 +110,12 @@ class ChatTimelineSync {
   async mergeRecent(page,source){
     const index=page.index||[],recent=this.recent||[];
     const overlaps=(left,right)=>left.some(row=>right.some(other=>other.key===row.key));
-    let joined=false;
-    if(this.host.cached&&index.length){this.clearWindow();this.recent=[];this.recentRange=null;}
+    let joined=false,openProcesses;
+    if(this.host.cached&&index.length){
+      // Keep a disclosure made on the cached first screen, never its cursors or rows.
+      openProcesses=new Map([...this.processes].filter(([,group])=>group.open).map(([key,group])=>[key,group.turnId]));
+      this.clearWindow();this.recent=[];this.recentRange=null;
+    }
     else if(recent.length&&index.length&&!overlaps(recent,index)&&page.before){
       const bridge=await this.read('older',{before:page.before,limit:21},source);
       if(!this.active())return;
@@ -121,7 +125,7 @@ class ChatTimelineSync {
       else{this.deferred=page;this.host.syncNotice?.();return;}
     }
     if(this.recentRange&&recent.some(row=>!index.some(other=>other.key===row.key)))this.keepRange(this.recentRange);
-    this.accept(page,{joined});this.recent=index;this.recentRange=page.range;
+    this.accept(page,{joined,openProcesses});this.recent=index;this.recentRange=page.range;
   }
   clearWindow(){this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
   keepRange(range){if(range?.start&&range?.end)this.ranges.set(range.start,range);}
@@ -138,7 +142,7 @@ class ChatTimelineSync {
       if(page.reset)this.ranges.delete(key);
     }
   }
-  accept(page,{cached=false,history=false,range=false,joined=false}={}){
+  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses}={}){
     if(cached&&!history){
       const current=this.value?.session||this.value?.meta;
       if(!current||current.loadingHistory&&!current.contextUsage&&current.contextUsageStatus!=='unsupported'){
@@ -185,6 +189,7 @@ class ChatTimelineSync {
       for(const descriptor of turn.processes||[]){
         if(!activeKeys.has(descriptor.key))continue;
         const group=this.processes.get(descriptor.key)||{rows:[],turnId:turn.id};
+        if(openProcesses?.get(descriptor.key)===turn.id)group.open=true;
         // Range refresh does not supersede a process on the current recent page.
         if(!history||!group.cursor||!this.recent?.some(row=>row.key===descriptor.key)){
           group.cursor=descriptor.processCursor;

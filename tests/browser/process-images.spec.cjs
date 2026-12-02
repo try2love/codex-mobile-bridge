@@ -89,8 +89,16 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     await expect(page.locator('#messages')).toContainText('Other session answer');
     await expect(page.locator('#messages img')).toHaveCount(0);
     if(await page.locator('#back').isVisible())await page.locator('#back').click();
-    await selected.click();await expect(page.locator('#messages')).toContainText('Answer 89');
-    await page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last().click();
+    let releaseRecent;
+    const recentGate=new Promise(resolve=>releaseRecent=resolve);
+    if(!legacy)await page.route(url=>url.searchParams.get('mode')==='recent'&&url.pathname.includes('/12345678-1234-4234-9234-123456789012/'),async route=>{
+      const response=await route.fetch();await recentGate;await route.fulfill({response});
+    });
+    try{
+      await selected.click();await expect(page.locator('#messages')).toContainText('Answer 89');
+      if(!legacy)expect(await page.evaluate(()=>chatTimeline.cached)).toBe(true);
+      await page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last().click();
+    }finally{releaseRecent();}
     for(const row of [native,tool]){
       await expect(row).toHaveCount(1);
       if(!await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open))await row.locator('summary').click();

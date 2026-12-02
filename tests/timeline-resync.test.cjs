@@ -52,6 +52,25 @@ test('a visible running process drains its older pages without waiting for a dis
  assert.equal(group.open,true);assert.equal(calls.length,2);assert.deepEqual(Array.from(group.rows,row=>row.key),['earlier','recent']);assert.equal(group.previous,null);
 });
 
+for(const choice of ['open','closed','other-turn'])test(`cached process disclosure survives fresh history only for the same process: ${choice}`,async()=>{
+ const {ChatTimelineSync}=syncProjection(),calls=[];
+ const host={cached:true,renderSync(page){this.cached=page.cached;}};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),active:()=>true,refreshRunning(){},
+  read:async(mode,query)=>{calls.push({mode,...query});return {rows:[{key:'fresh-step',turnId:'turn',role:'activity',order:1}],next:null,previous:null};}});
+ const page=(turnId,cursor)=>({index:[{key:'process'}],rows:[{key:'process',kind:'processPage',turnId,order:0}],turns:[{id:turnId,status:'completed',processes:[{key:'process',processCursor:cursor,version:cursor}]}]});
+ sync.accept(page('turn','cached-cursor'),{cached:true});
+ sync.disclosure('turn',true);
+ if(choice==='closed')sync.disclosure('turn',false);
+ assert.equal(calls.length,0,'a cached screen must not read with stale cursors');
+ await sync.mergeRecent(page(choice==='other-turn'?'different-turn':'turn','fresh-cursor'),'manual');
+ await new Promise(setImmediate);
+ assert.equal(calls.length,choice==='open'?1:0);
+ if(choice==='open'){
+  assert.equal(calls[0].key,'fresh-cursor');
+  assert.equal(sync.processes.get('process').rows[0].key,'fresh-step');
+ }
+});
+
 test('native range order updates older rows without crossing the current turn',()=>{
  const {mergeChatSyncRows:merge}=syncProjection();
  const row=(key,order)=>({key,order,role:'user'});
