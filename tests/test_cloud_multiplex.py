@@ -23,6 +23,9 @@ class CloudMultiplex(unittest.IsolatedAsyncioTestCase):
             cipher=SimpleNamespace(encrypt=lambda v:v,decrypt=lambda v:v))
         session=Session(channel)
         task=asyncio.create_task(session.run())
+        async def until(predicate):
+            while not predicate():
+                await asyncio.sleep(.001)
         try:
             for batch in range(3):
                 for identity in range(batch*8+1,batch*8+9):
@@ -30,16 +33,13 @@ class CloudMultiplex(unittest.IsolatedAsyncioTestCase):
                              'path':'/api/auth','content_type':'application/json','headers':{},'length':0}
                     for value in [request,{'kind':'request_end','stream_id':identity}]:
                         await channel.queue.put(b'\0'+json.dumps(value).encode())
-                async with asyncio.timeout(3):
-                    while sum(v['kind']=='response_end' for v in received)<(batch+1)*8:
-                        await asyncio.sleep(.001)
+                await asyncio.wait_for(until(lambda: sum(v['kind']=='response_end' for v in received)>=(batch+1)*8),3)
                 self.assertLessEqual(len(session.streams),8)
             self.assertFalse(any(v['kind']=='stream_error' for v in received))
             # Retired confirmations are accepted as harmless late stream records.
             await channel.queue.put(b'\0'+json.dumps({'kind':'response_ack','stream_id':1}).encode())
             await channel.queue.put(b'\0'+json.dumps({'kind':'ping','stream_id':0,'id':'test'}).encode())
-            async with asyncio.timeout(3):
-                while not any(v['kind']=='pong' for v in received):await asyncio.sleep(.001)
+            await asyncio.wait_for(until(lambda: any(v['kind']=='pong' for v in received)),3)
         finally:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)

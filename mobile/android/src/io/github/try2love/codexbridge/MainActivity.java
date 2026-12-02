@@ -740,7 +740,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    connectionDeadline=null;showConnectionError(url,true);
   };homeHandler.postDelayed(connectionDeadline,30000);
  }
- void clear(){if(cloudDownloadGrant!=null){cloudDownloadGrant.close();cloudDownloadGrant=null;}cloudView=false;cloudProfile="";cloudArchiveOrigin="";cloudNotificationTarget=null;offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
+ void clear(){if(cloudDownloadGrant!=null){cloudDownloadGrant.close();if(downloadTask!=null&&downloadTask.requestHeaders==cloudDownloadGrant)cancelDownload();cloudDownloadGrant=null;}cloudView=false;cloudProfile="";cloudArchiveOrigin="";cloudNotificationTarget=null;offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
  void home(){userConnectionRequested=false;if(cloud!=null){if(cloudView||cloud.isOpening())cloud.rememberHome();cloud.leave();if(cloudView)cloud.closeView();}clear();header(false);status.setVisibility(View.GONE);ScrollView scroll=new ScrollView(ui.context);scroll.setFillViewport(true);LinearLayout content=column();content.setPadding(dp(20),dp(16),dp(20),dp(24));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   ImageView icon=new ImageView(ui.context);icon.setImageResource(getResources().getIdentifier("ic_computer","drawable",getPackageName()));icon.setColorFilter(textColor());icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(48),dp(44));ip.gravity=Gravity.CENTER;ip.bottomMargin=dp(12);content.addView(icon,ip);
   TextView headline=text(L("电脑上的工作，\n带在身边。"),26);headline.setTypeface(null,android.graphics.Typeface.BOLD);headline.setGravity(Gravity.CENTER);add(headline,content,8);
@@ -895,7 +895,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    private String failedMainDocument;
    private boolean failedMainNavigation;
    public void onPageStarted(WebView view,String target,android.graphics.Bitmap favicon){if(view==web){documentEpoch++;pageReady=false;recentDocumentFailed=target.equals(failedMainDocument);offlineBridge.detach();channelTicket++;rollbackPeer();navigationFailed=recentDocumentFailed&&failedMainNavigation;dismissGatewayMenu();}}
-   public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){String target=request.getUrl().toString();if(!request.isForMainFrame())return !isolatedPreviewShell(target);if(isolatedPreviewShell(target))return true;if(target.equals("codexbridge://home")&&request.hasGesture()&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)){home();return true;}if(ArtifactDownload.accepts(target,pageOrigin)&&request.hasGesture()){downloadArtifact(target);return true;}if(GatewayURL.sameOrigin(target,pageOrigin))return false;if(request.hasGesture()&&("https".equals(request.getUrl().getScheme())||"http".equals(request.getUrl().getScheme())))new AlertDialog.Builder(ui.context).setMessage(L("在浏览器打开外部链接？\n")+request.getUrl().getHost()).setPositiveButton(L("打开"),(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl()))).setNegativeButton(L("取消"),null).show();return true;}
+   public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){String target=request.getUrl().toString();if(!request.isForMainFrame())return !isolatedPreviewShell(target);if(isolatedPreviewShell(target))return true;if(target.equals("codexbridge://home")&&request.hasGesture()&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)){home();return true;}if(view==web&&ArtifactDownload.accepts(target,ArtifactDownload.documentScope(view.getUrl(),pageOrigin))&&request.hasGesture()){downloadArtifact(target);return true;}if(GatewayURL.sameOrigin(target,pageOrigin))return false;if(request.hasGesture()&&("https".equals(request.getUrl().getScheme())||"http".equals(request.getUrl().getScheme())))new AlertDialog.Builder(ui.context).setMessage(L("在浏览器打开外部链接？\n")+request.getUrl().getHost()).setPositiveButton(L("打开"),(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl()))).setNegativeButton(L("取消"),null).show();return true;}
    public void onPageCommitVisible(WebView view,String target){if(view==web&&!navigationFailed&&GatewayURL.sameOrigin(target,pageOrigin)){cancelConnectionDeadline();hideConnectionError();hideEntryProgress();syncWebTheme();status.setVisibility(View.GONE);}}
    public void onPageFinished(WebView view,String target){if(view==web&&target.equals(failedMainDocument))failedMainDocument=null;if(view==web&&!navigationFailed&&GatewayURL.sameOrigin(target,pageOrigin)){cancelConnectionDeadline();hideConnectionError();hideEntryProgress();pageReady=true;CookieManager.getInstance().flush();view.evaluateJavascript("window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true });",null);int epoch=documentEpoch;view.evaluateJavascript(appearance,ignored->{
      String loaded=view.getUrl();boolean restore=target.equals(offlineTarget);
@@ -1012,19 +1012,21 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     try{startActivityForResult(picker,31);}catch(Exception e){files.onReceiveValue(null);files=null;fileView=null;message(L("没有可用的文件选择器"));}return true;
    }});
 
-  web.setDownloadListener((target,agent,disposition,mime,length)->downloadArtifact(target));
+  WebView downloadView=web;
+  web.setDownloadListener((target,agent,disposition,mime,length)->{if(web==downloadView)downloadArtifact(target);});
   watchConnection(url,web,generation);if(cloudView)web.loadUrl(url);else loadWithRecovery(base,url,web,generation);monitor();
  }catch(Exception e){message(e.getMessage());}}
  void renderDownload(){downloadCard.render(downloadTask,savingDownload||choosingDownload!=null,openingDownload,updateSession!=null);}
  void downloadArtifact(String target){
   if(preparingUpdate!=null){message(L("电脑正在准备更新，请稍候"));return;}
   if(downloadTask!=null){downloadCard.showTask();renderDownload();message(L("已有下载任务，请先完成或取消"));return;}
-  if(web==null||!GatewayURL.sameOrigin(web.getUrl(),pageOrigin)||!ArtifactDownload.accepts(target,pageOrigin)){message(L("此下载不是当前电脑的附件，请在浏览器中打开"));return;}
-  startDownload(origin+target.substring(pageOrigin.length()),origin);
+  String scope=web==null?null:ArtifactDownload.documentScope(web.getUrl(),pageOrigin);
+  if(scope==null||!ArtifactDownload.accepts(target,scope)){message(L("此下载不是当前电脑的附件，请在浏览器中打开"));return;}
+  startDownload(origin+target.substring(pageOrigin.length()),origin,origin+scope.substring(pageOrigin.length()),cloudDownloadGrant);
  }
- void startDownload(String target,String base){
+ void startDownload(String target,String base,String scope,ArtifactDownload.RequestHeaders grant){
   if(restoringUpdate){message(L("正在恢复更新，请稍候"));return;}
-  try{downloadTask=cloudView?new ArtifactDownload.Task(target,base,getCacheDir(),cloudDownloadGrant):new ArtifactDownload.Task(target,base,getCacheDir());downloadCard.showTask();renderDownload();runDownload(downloadTask);}catch(java.io.IOException e){message(e.getMessage());}
+  try{downloadTask=new ArtifactDownload.Task(target,base,scope,getCacheDir(),grant);downloadCard.showTask();renderDownload();runDownload(downloadTask);}catch(java.io.IOException e){message(e.getMessage());}
  }
  void runDownload(ArtifactDownload.Task task){
   final UpdateInstallSession session=updateSession;task.state=ArtifactDownload.State.READY;renderDownload();
@@ -1042,7 +1044,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(task.state==ArtifactDownload.State.RUNNING){task.pause();renderDownload();}
   else if(task.state==ArtifactDownload.State.FAILED&&updateSession!=null){chooseUpdateDownload(updateSession.release,null);}
   else if(task.state==ArtifactDownload.State.PAUSED||task.state==ArtifactDownload.State.FAILED){
-   if(task.resumable()){runDownload(task);}else{MobileRelease release=updateSession==null?null:updateSession.release;String target=task.url,base=task.origin;boolean assisted=task.gatewayUpdate;cancelDownload();if(release!=null){if(assisted)startGatewayUpdate(release,base);else startUpdateDownload(release);}else startDownload(target,base);}
+   if(task.resumable()){runDownload(task);}else{MobileRelease release=updateSession==null?null:updateSession.release;String target=task.url,base=task.origin,scope=task.scope;boolean assisted=task.gatewayUpdate;cancelDownload();if(release!=null){if(assisted)startGatewayUpdate(release,base);else startUpdateDownload(release);}else startDownload(target,base,scope,task.requestHeaders);}
   }else if(task.state==ArtifactDownload.State.COMPLETE){
    Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,task.name);
    try{choosingUpdateFile=updateSession==null?null:task.result().file.getName();choosingDownload=task;renderDownload();startActivityForResult(save,32);}catch(Exception e){choosingDownload=null;choosingUpdateFile=null;renderDownload();message(L("没有可用的文件保存器"));}
@@ -1301,6 +1303,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   CheckBox erase=new CheckBox(ui.context);erase.setText(L("同时删除缓存"));erase.setChecked(false);erase.setPadding(dp(20),0,dp(20),0);
   new AlertDialog.Builder(ui.context).setTitle(L("移除这台电脑？")).setMessage(target+"\n\n"+L("清除本机保存的连接和登录状态，电脑上的聊天不受影响。")).setView(erase)
    .setNegativeButton(L("取消"),null).setPositiveButton(L("移除"),(d,w)->{
+    CookieManager cookies=CookieManager.getInstance();
+    String cloudCookie=ArtifactDownload.cloudCookie(cookies.getCookie(target+"/"),target);
     if(downloadTask!=null&&downloadTask.origin.equals(target))cancelDownload();
     if(target.equals(origin))offlineBridge.detach();
     final int ticket=generation;
@@ -1312,6 +1316,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      DeviceBinding.clear(this,target);
      runOnUiThread(()->{
       clearChannels(target);Set<String> values=saved();values.remove(target);EventClient.forget(target);
+      String expired=ArtifactDownload.expiredCloudCookie(target,cloudCookie,cookies.getCookie(target+"/"));
+      if(!expired.isEmpty()){cookies.setCookie(target+"/",expired);cookies.flush();}
       android.content.SharedPreferences.Editor edit=prefs.edit().putStringSet("origins",values).remove("notificationCheckpoint:"+target).remove("cursor:"+target).remove("stream:"+target).remove("connection:"+target).remove("name:"+target).remove("last-opened:"+target).remove("cookieName:"+target).remove("notificationsMuted:"+target).remove("notificationSourceRevision:"+target);
       if(target.equals(prefs.getString("active","")))edit.remove("active");
       edit.apply();MonitorService.bindingsChanged();if(target.equals(origin))origin="";if(ticket==generation)home();

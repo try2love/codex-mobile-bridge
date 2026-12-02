@@ -35,6 +35,12 @@ public final class CloudDownloadTests {
    exchange.sendResponseHeaders(206,last-first+1);exchange.getResponseBody().write(payload,first,last-first+1);exchange.close();
   });server.start();
   try{
+   String legacy="https://cloud.example/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+   String current="__Host-bridge_web_client=signed";
+   check("__Host-bridge_web_client=; Path=/; Max-Age=0; Secure".equals(ArtifactDownload.expiredCloudCookie("https://cloud.example",current,current)),"expire only a selected host-only root cookie");
+   check(ArtifactDownload.expiredCloudCookie("https://cloud.example",current,"__Host-bridge_web_client=new-account").isEmpty(),"late removal preserves a replacement account");
+   check(ArtifactDownload.expiredCloudCookie(legacy,current,current).isEmpty(),"removing a legacy pairing does not expire the origin's web session");
+   check(ArtifactDownload.cloudCookie("bridge_dev_web_client=dev; codex_mobile_session=paired","https://cloud.example").isEmpty(),"public cloud does not use local or pairing cookies");
    // The old Cookie-only path reaches the capability gate and fails before any bytes.
    ArtifactDownload.Task old=new ArtifactDownload.Task(base+ROUTE,base,directory.toFile());
    old.run(()->"fixture-cookie",null);check(old.state==ArtifactDownload.State.FAILED&&old.downloaded==0,"legacy cloud request denied without view header");old.cancel();

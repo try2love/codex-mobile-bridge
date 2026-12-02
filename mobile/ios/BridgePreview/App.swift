@@ -1405,10 +1405,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let self else { return }; self.downloadState = state; self.downloadPanel.render(state)
             self.view.bringSubviewToFront(self.downloadPanel)
         }
-        manager.authorizationHeaders = { [weak self] address, target, done in
-            guard let self, DownloadManager.allows(target, origin: address) else { done(nil); return }
+        manager.authorizationHeaders = { [weak self] address, scope, target, done in
+            guard let self, DownloadManager.allows(target, origin: address, scope: scope) else { done(nil); return }
             if let cloud = self.cloudConnection, address == cloud.origin {
-                guard self.connectionError == nil, let current = self.web?.url, GatewayURL.same(current, cloud.origin) else { done(nil); return }
+                guard scope == address, self.connectionError == nil, let current = self.web?.url, GatewayURL.same(current, cloud.origin) else { done(nil); return }
                 done(cloud.headers(for: target)); return
             }
             guard self.saved.contains(address) else { done(nil); return }
@@ -1416,7 +1416,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self, self.generation == ticket, self.saved.contains(address) else { done(nil); return }
                 let matching = cookies.filter { cookie in
-                    self.cookieMatches(cookie, address: address)
+                    scope == address ? self.cookieMatches(cookie, address: address) : DownloadManager.cloudCookieMatches(cookie, origin: address, scope: scope)
                 }
                 done(matching.isEmpty ? nil : HTTPCookie.requestHeaderFields(with: matching))
             }
@@ -2196,7 +2196,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         } else if !action.sourceFrame.isMainFrame { decisionHandler(.cancel); return }
         if isIsolatedShell(url) { decisionHandler(.cancel); return }
         if url.absoluteString == "codexbridge://home", action.sourceFrame.isMainFrame, action.navigationType == .linkActivated, let source = webView.url, GatewayURL.same(source, documentAddress) { decisionHandler(.cancel); home(); return }
-        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+        if webView === web, action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
            let source = webView.url, GatewayURL.same(source, documentAddress), isArtifact(url) {
             decisionHandler(.cancel); downloadArtifact(action.request); return
         }
@@ -2445,16 +2445,20 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         setNeedsStatusBarAppearanceUpdate(); navigationController?.setNeedsStatusBarAppearanceUpdate()
     }
     private func isArtifact(_ url: URL) -> Bool {
-        DownloadManager.allows(url, origin: documentAddress)
+        guard let document = web?.url, let scope = DownloadManager.documentScope(document, origin: documentAddress) else { return false }
+        return DownloadManager.allows(url, origin: documentAddress, scope: scope)
     }
     private func isIsolatedShell(_ url: URL) -> Bool {
         url.absoluteString == documentAddress + "/html-preview-shell" || url.absoluteString == documentAddress + "/mermaid-render-shell" || url.absoluteString == documentAddress + "/visualize-shell"
     }
     private func downloadArtifact(_ request: URLRequest) {
         guard !downloadState.busy else { downloadPanel.expand(); info(MobileStrings.text("已有下载进行中，请稍候")); return }
-        guard let url = request.url, isArtifact(url) else { return }
+        guard let url = request.url, let document = web?.url,
+              let scope = DownloadManager.documentScope(document, origin: documentAddress),
+              DownloadManager.allows(url, origin: documentAddress, scope: scope) else { return }
         let address = cloudConnection?.origin ?? origin
-        guard let physical=URL(string:address+url.absoluteString.dropFirst(documentAddress.count)) else{return};downloadPanel.expand(); downloads.start(physical, origin: address)
+        guard let physical=URL(string:address+url.absoluteString.dropFirst(documentAddress.count)) else{return}
+        downloadPanel.expand(); downloads.start(physical, origin: address, scope: address + scope.dropFirst(documentAddress.count))
     }
     private func openDownload() {
         guard downloadState.phase == .complete, let file = downloadState.file, presentedViewController == nil else { return }
@@ -3559,6 +3563,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         content.addArrangedSubview(button(MobileStrings.text("取消"), symbol: "xmark") { [weak page] in page?.dismiss(animated: true) })
     }
     private func removeConnection(_ target: String, eraseCache: Bool) {
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self else { return }
+            let webLogins = cookies.filter { DownloadManager.cloudCookieMatches($0, origin: target) }
+            self.removeConnection(target, eraseCache: eraseCache, webLogins: webLogins)
+        }
+    }
+    private func removeConnection(_ target: String, eraseCache: Bool, webLogins: [HTTPCookie]) {
         let revision = generation
         let addresses = [target, target == origin ? documentAddress : target]
         removingOfflineRoutes.formUnion(addresses)
@@ -3573,7 +3584,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 }
                 let retained = try archive.unlink(address: target, erase: eraseCache)
                 DispatchQueue.main.async {
-                    self.finishRemoveConnection(target, revision: revision, offlineAddresses: addresses)
+                    self.finishRemoveConnection(target, revision: revision, offlineAddresses: addresses, webLogins: webLogins)
                     if retained { self.routeNotice(MobileStrings.text("已保留离线聊天记录")) }
                 }
             } catch {
@@ -3584,7 +3595,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
     }
-    private func finishRemoveConnection(_ target: String, revision: Int, offlineAddresses: [String]) {
+    private func finishRemoveConnection(_ target: String, revision: Int, offlineAddresses: [String], webLogins: [HTTPCookie]) {
         revokeConnection(target) {
             self.clearChannels(target);DeviceBinding.clear(target)
             if target == self.origin, #available(iOS 16.2, *) { Task { await LiveActivityController.shared.stop() } }
@@ -3592,7 +3603,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if self.defaults.string(forKey: "active") == target { self.defaults.removeObject(forKey: "active") }
             self.defaults.removeObject(forKey: "notificationsMuted:" + target); self.defaults.removeObject(forKey: "connection:" + target); self.defaults.removeObject(forKey: "cursor:" + target); self.defaults.removeObject(forKey: "stream:" + target); self.defaults.removeObject(forKey: "name:" + target); self.defaults.removeObject(forKey: "last-opened:" + target)
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-                for cookie in cookies where self.cookieMatches(cookie, address: target) { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) }
+                for cookie in cookies {
+                    let removedLogin = DownloadManager.cloudCookieMatches(cookie, origin: target)
+                        && webLogins.contains { $0.name == cookie.name && $0.value == cookie.value }
+                    if removedLogin || self.cookieMatches(cookie, address: target) { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) }
+                }
             }
             if self.origin == target { self.origin = "" }
             if self.generation == revision { self.home() }

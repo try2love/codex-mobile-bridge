@@ -22,8 +22,8 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     static let chunk: Int64 = 1024 * 1024
     var onChange: ((Snapshot) -> Void)?
     // Return only current native authorization; capabilities never become cookies.
-    var authorizationHeaders: ((String, URL, @escaping ([String: String]?) -> Void) -> Void)?
-    var credentials: ((String, URL, @escaping (String?) -> Void) -> Void)?
+    var authorizationHeaders: ((String, String, URL, @escaping ([String: String]?) -> Void) -> Void)?
+    var credentials: ((String, String, URL, @escaping (String?) -> Void) -> Void)?
     private let queue = DispatchQueue(label: "bridge.download")
     private let scratch: URL
     private lazy var delegateQueue: OperationQueue = {
@@ -36,6 +36,7 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
         return URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
     }()
     private var value = Snapshot()
+    private var scope = ""
     private var url: URL?
     private var folder: URL?
     private var handle: FileHandle?
@@ -54,6 +55,35 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private var clock: DispatchSourceTimer?
 
     init(scratch: URL = FileManager.default.temporaryDirectory) { self.scratch = scratch; super.init() }
+
+    // Account-Web scope comes from the current main document, never the clicked URL.
+    static func documentScope(_ document: URL, origin: String) -> String? {
+        guard GatewayURL.same(document, origin) else { return nil }
+        let path = GatewayURL.apiPath(document, origin)
+        if origin == GatewayURL.httpOrigin(origin), path.hasPrefix("/d/") {
+            guard path.range(of: "^/d/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/?$", options: .regularExpression) != nil else { return nil }
+            return origin + (path.hasSuffix("/") ? String(path.dropLast()) : path)
+        }
+        return origin
+    }
+
+    static func allows(_ url: URL, origin: String, scope: String) -> Bool {
+        guard let document = URL(string: scope + "/"), documentScope(document, origin: origin) == scope else { return false }
+        return allows(url, origin: scope)
+    }
+
+    static func cloudCookieMatches(_ cookie: HTTPCookie, origin: String, scope: String) -> Bool {
+        guard scope != origin, let document = URL(string: scope + "/"), documentScope(document, origin: origin) == scope else { return false }
+        return cloudCookieMatches(cookie, origin: origin)
+    }
+
+    static func cloudCookieMatches(_ cookie: HTTPCookie, origin: String) -> Bool {
+        guard origin == GatewayURL.httpOrigin(origin), let target = URL(string: origin), let host = target.host, cookie.domain == host, cookie.path == "/",
+              !cookie.value.isEmpty, cookie.expiresDate == nil || cookie.expiresDate! > Date(),
+              !cookie.isSecure || target.scheme == "https" else { return false }
+        if cookie.name == "__Host-bridge_web_client" { return target.scheme == "https" && cookie.isSecure }
+        return cookie.name == "bridge_dev_web_client" && GatewayURL.local(host)
+    }
 
     static func allows(_ url: URL, origin: String) -> Bool {
         guard GatewayURL.same(url, origin), url.fragment == nil else { return false }
@@ -77,10 +107,12 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
         return query.range(of: "^thread=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", options: .regularExpression) != nil
     }
 
-    func start(_ url: URL, origin: String) {
+    func start(_ url: URL, origin: String, scope: String? = nil) {
+        let scope = scope ?? origin
         queue.async {
-            guard !self.value.busy, Self.allows(url, origin: origin) else { return }
+            guard !self.value.busy, Self.allows(url, origin: origin, scope: scope) else { return }
             self.discard(); self.epoch += 1; self.url = url; self.etag = nil; self.canContinue = true
+            self.scope = scope
             self.value = Snapshot(); self.value.origin = origin; self.value.phase = .connecting
             self.value.name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value.map { Self.filename($0) } ?? "download"
             self.prepare(); self.fetch()
@@ -90,7 +122,7 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
         queue.async {
             guard [.connecting, .downloading].contains(self.value.phase) else { return }
             self.stopTask(); self.value.phase = .paused; self.value.speed = 0
-            self.value.canResume = self.value.received == 0 || self.etag != nil && self.canContinue && !(self.url.map { Self.diagnosticReport($0, origin: self.value.origin) } ?? false)
+            self.value.canResume = self.value.received == 0 || self.etag != nil && self.canContinue && !(self.url.map { Self.diagnosticReport($0, origin: self.scope) } ?? false)
             self.value.message = self.value.canResume ? "" : "当前服务器不支持续传，请重新下载"
             self.publish()
         }
@@ -149,12 +181,12 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
     private func fail(_ message: String, restart: Bool = false) {
         stopTask(); value.phase = .failed; value.message = message; value.speed = 0
-        value.canResume = !restart && (value.received == 0 || etag != nil && canContinue && !(url.map { Self.diagnosticReport($0, origin: value.origin) } ?? false))
+        value.canResume = !restart && (value.received == 0 || etag != nil && canContinue && !(url.map { Self.diagnosticReport($0, origin: scope) } ?? false))
         publish()
     }
     private func fetch() {
         guard value.phase == .connecting || value.phase == .downloading, let url, handle != nil else { return }
-        let ticket = epoch, origin = value.origin
+        let ticket = epoch, origin = value.origin, scope = self.scope
         publish()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -169,8 +201,8 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
                     self.request(url, headers: headers)
                 }
             }
-            if let authorize = self.authorizationHeaders { authorize(origin, url, ready) }
-            else if let credentials = self.credentials { credentials(origin, url) { ready($0.map { ["Cookie": $0] }) } }
+            if let authorize = self.authorizationHeaders { authorize(origin, scope, url, ready) }
+            else if let credentials = self.credentials { credentials(origin, scope, url) { ready($0.map { ["Cookie": $0] }) } }
             else { ready(nil) }
         }
     }
@@ -221,7 +253,7 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard dataTask === task, let response = response as? HTTPURLResponse, let responseURL = response.url,
-              Self.allows(responseURL, origin: value.origin) else { completionHandler(.cancel); return }
+              Self.allows(responseURL, origin: value.origin, scope: scope) else { completionHandler(.cancel); return }
         do {
             if [401, 403].contains(response.statusCode) { throw TransferError(message: "登录已失效，请重新连接电脑") }
             if response.statusCode == 409 {
@@ -255,7 +287,7 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
                 guard tag != nil else { throw TransferError(message: "网关不支持安全续传，请更新网关后重试", restart: true) }
             } else if response.statusCode == 200 && value.received == 0 {
                 wholeResponse = true; expectedBytes = response.expectedContentLength >= 0 ? response.expectedContentLength : nil
-                value.total = expectedBytes; canContinue = tag != nil && !Self.diagnosticReport(responseURL, origin: value.origin)
+                value.total = expectedBytes; canContinue = tag != nil && !Self.diagnosticReport(responseURL, origin: scope)
                 if let total = value.total, total > Self.limit { throw TransferError(message: "下载响应格式不正确，请重新下载", restart: true) }
             } else { throw TransferError(message: value.received > 0 ? "文件已变化或服务器不支持续传，请重新下载" : "下载失败，请检查网络后重试", restart: value.received > 0) }
             etag = tag

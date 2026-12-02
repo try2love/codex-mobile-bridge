@@ -39,7 +39,8 @@ struct CloudConnectionTests {
         check(!lateCommitted, "A retired view cannot accept late auth or notification callbacks")
 
         let downloadURL = URL(string: origin + "/api/sessions/12345678-1234-1234-1234-123456789012/workspace/download?path=fixture.bin")!
-        controller.downloads.authorizationHeaders = { address, target, done in
+        controller.downloads.authorizationHeaders = { address, scope, target, done in
+            check(scope == address, "Native cloud downloads keep the listener scope")
             guard let current = controller.cloudConnection, address == current.origin else { done(nil); return }
             done(current.headers(for: target))
         }
