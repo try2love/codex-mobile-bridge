@@ -31,6 +31,10 @@ class DesktopReuseTests(unittest.TestCase):
         self.validate(['tests/test_antigravity_reading.py', 'tests/test_retained_index_history.py',
                        'tests/test_history_control_separation.py', 'tests/test_progressive_loading.py'])
 
+    def test_cloud_watcher_fixture_repair_preserves_product_packages(self):
+        self.validate(['tests/test_cloud_accounts.py', 'tests/test_desktop_reuse.py',
+                       'scripts/prepare-upgrade-acceptance.py'])
+
     def test_workflow_scopes_rebuild_and_keeps_default_all(self):
         workflow = (ROOT/'.github/workflows/desktop.yml').read_text()
         self.assertIn('options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse]', workflow)

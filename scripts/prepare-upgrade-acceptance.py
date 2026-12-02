@@ -31,7 +31,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/browser/composer-toolbar.spec.cjs', 'tests/browser/chat-list-density.browser.js',
                     'tests/browser/agent-model-settings.browser.js', 'scripts/test-ios-events.py',
                     'scripts/reuse-desktop-artifacts.py', 'tests/test_desktop_reuse.py', 'tests/test_desktop_idle.py',
-                    'tests/release-assets.test.cjs',
+                    'tests/release-assets.test.cjs', 'tests/test_cloud_accounts.py',
                     '.agents/notes/implemented/testing/2026-10-28-regression-and-dependency-gates.md',
                     '.agents/notes/implemented/testing/2026-11-18-published-package-upgrade.md'}
 
