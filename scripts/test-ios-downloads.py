@@ -61,6 +61,11 @@ class Handler(BaseHTTPRequestHandler):
             expected_cookie = 'bridge_dev_web_client=' + ('renewed' if start else 'fixture')
             if (urlsplit(self.path).path != expected_path or self.headers.get('Cookie') != expected_cookie
                     or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}'):
+                print('Cloud fixture rejected request:', {
+                    'pathMatches': urlsplit(self.path).path == expected_path,
+                    'cookieMatches': self.headers.get('Cookie') == expected_cookie,
+                    'originMatches': self.headers.get('Origin') == f'http://127.0.0.1:{self.server.server_port}',
+                }, flush=True)
                 self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
         if scenario == 'unauthorized':
             self.send_response(401); self.send_header('Content-Length', '0'); self.end_headers(); return

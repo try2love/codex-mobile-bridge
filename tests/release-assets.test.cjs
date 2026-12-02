@@ -118,9 +118,11 @@ test('mobile Intel supplement keeps the same checks and the default ARM build',(
   const yaml=require('js-yaml'),load=name=>yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/'+name),'utf8'));
   const mobile=load('mobile.yml'),ci=load('tests.yml');
   assert.equal(mobile.on.workflow_dispatch.inputs.intel_fallback.default,false);
+  assert.equal(mobile.on.workflow_dispatch.inputs.checks_only.default,false);
+  assert.equal(mobile.jobs.ios.if,'inputs.checks_only != true');
   assert.equal(mobile.jobs.ios['runs-on'],"${{ inputs.intel_fallback == true && 'macos-15-intel' || 'macos-15' }}");
   const supplement=mobile.jobs['mobile-update-tests'];
-  assert.equal(supplement.if,'inputs.intel_fallback == true');assert.equal(supplement['runs-on'],'macos-15-intel');
+  assert.equal(supplement.if,'inputs.intel_fallback == true || inputs.checks_only == true');assert.equal(supplement['runs-on'],'macos-15-intel');
   assert.deepEqual(supplement.steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('python3 scripts/')),
     ci.jobs['mobile-update-tests'].steps.filter(step=>step.uses==='actions/setup-java@v4'||step.run?.startsWith('python3 scripts/')));
   for(const job of [mobile.jobs.ios,supplement]){
