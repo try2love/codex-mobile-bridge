@@ -163,9 +163,9 @@ class InterfaceMigrationTests(unittest.TestCase):
 class WindowsAbiTests(unittest.TestCase):
     def test_sockaddr_bytes_use_real_windows_abi(self):
         # Byte offsets come from SOCKADDR_IN: family(2), port(2), IPv4(4), zero(8).
-        raw = ctypes.create_string_buffer(b'\x02\x00\x22\x53\x0a\x15\x9a\xab' + b'\0'*8)
+        raw = ctypes.create_string_buffer(b'\x02\x00\x22\x53\xc0\x00\x02\x0a' + b'\0'*8)
         address = windows.SOCKET_ADDRESS(ctypes.cast(raw, ctypes.POINTER(windows.SOCKADDR)), 16)
-        self.assertEqual(windows._ipv4(address), '10.21.154.171')
+        self.assertEqual(windows._ipv4(address), '192.0.2.10')
         address.iSockaddrLength = 8
         self.assertIsNone(windows._ipv4(address))
 
@@ -191,7 +191,7 @@ class WindowsAbiTests(unittest.TestCase):
         # Construct API-returned bytes independently, including pointed-to data.
         raw_adapter = ctypes.create_string_buffer(448)
         raw_unicast = ctypes.create_string_buffer(64)
-        raw_address = ctypes.create_string_buffer(b'\x02\x00\0\0\x0a\x15\x9a\xab' + b'\0'*8)
+        raw_address = ctypes.create_string_buffer(b'\x02\x00\0\0\xc0\x00\x02\x0a' + b'\0'*8)
         name = ctypes.create_string_buffer(b'{WIFI-GUID}')
         friendly = ctypes.create_unicode_buffer('Wi-Fi')
         struct.pack_into('<II', raw_adapter, 0, 448, 7)
@@ -212,7 +212,7 @@ class WindowsAbiTests(unittest.TestCase):
         library = SimpleNamespace(GetAdaptersAddresses=Mock(side_effect=get_adapters))
         with patch.object(windows.ctypes, 'windll', SimpleNamespace(iphlpapi=library), create=True):
             self.assertEqual(windows.enumerate_interfaces(), [{
-                'id': '{WIFI-GUID}', 'name': 'Wi-Fi', 'addresses': ['10.21.154.171'],
+                'id': '{WIFI-GUID}', 'name': 'Wi-Fi', 'addresses': ['192.0.2.10'],
                 'index': 7, 'if_type': 71,
             }])
 

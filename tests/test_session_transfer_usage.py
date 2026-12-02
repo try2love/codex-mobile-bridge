@@ -33,11 +33,11 @@ class TransferAccounts(unittest.TestCase):
             with closing(TransferUsage(tmp)) as usage:
                 self.assertEqual(usage.summary('phone')['totalBytes'], 123)
                 self.assertEqual(usage.summary('phone')['totalReusedBytes'], 0)
-                usage.record('phone', 'codex', 'ssh-id', 'thread', 'New name', 16, method='cli', host_label='88server', reused_bytes=11)
+                usage.record('phone', 'codex', 'ssh-id', 'thread', 'New name', 16, method='cli', host_label='example-ssh', reused_bytes=11)
                 usage.record('phone', 'codex', 'ssh-id', 'thread', '', 4, reused_bytes=5)
                 self.assertEqual(usage.summary('phone')['sessions'], [
                     {'provider': 'codex', 'host': 'ssh-id', 'sessionId': 'thread', 'title': 'New name',
-                     'bytes': 143, 'method': 'cli', 'hostLabel': '88server', 'reusedBytes': 16}])
+                     'bytes': 143, 'method': 'cli', 'hostLabel': 'example-ssh', 'reusedBytes': 16}])
                 self.assertEqual(usage.summary('phone')['totalReusedBytes'], 16)
                 self.assertEqual(usage.summary('browser')['sessions'], [])
 
