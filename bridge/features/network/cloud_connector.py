@@ -714,7 +714,7 @@ class Connector:
                 retry_at = time.time() + delay if failures <= 6 else None
             try:
                 await asyncio.wait_for(self.notification_wake.wait(), delay)
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 pass
 
     def drain_notifications(self, *, authority_only=False):
