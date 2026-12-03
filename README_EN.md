@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
-> **v2.2.3-preview.1:** Cloud accounts and encrypted mobile access, redesigned network settings, subscription-based updates, and an unsigned HarmonyOS HAP with source and installation instructions. See the [release notes](RELEASE_NOTES.md#v223-preview1); v2.2.2 remains the stable release.
+> **v2.2.3-preview.2:** Restore cloud connectivity after the protocol upgrade and improve connection and notification stability. Update the gateway and Android/iOS app together. See the [release notes](RELEASE_NOTES.md#v223-preview2); v2.2.2 remains the stable release.
 
 > **v2.2.2 stable:** [Download](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [Release notes](RELEASE_NOTES.md). Recommended for the latest Codex App native connection, full-history downloads, offline reading and queued messages, with Antigravity, gateway version management and one-click legacy-credential migration improvements. Install in place to retain connections and drafts.
 

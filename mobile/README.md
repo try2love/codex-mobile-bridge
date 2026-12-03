@@ -4,6 +4,12 @@
 
 **[v2.2.1 发布页](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.1)** · [完整更新说明](../RELEASE_NOTES.md) · [桌面客户端接入](../docs/deepseek-harness.md)
 
+## v2.2.3-preview.2
+
+修复云协议升级后的连接失败；请同时更新网关和 Android／iOS App。Android 为 **2.2.3-preview.2/build 112**，iOS 为 **2.2.3/build 112**，鸿蒙为 **2.2.3-preview.2/build 112**。覆盖安装时保留原应用标识、签名和数据。关联 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)。
+
+**English:** Restore cloud connectivity after the protocol upgrade. Update the gateway and Android/iOS app together. Android **2.2.3-preview.2/build 112**, iOS **2.2.3/build 112**, HarmonyOS **2.2.3-preview.2/build 112**. Retain the existing application identity, signature and data when installing in place. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)
+
 ## v2.2.3-preview.1
 
 新增云服务账号入口、云电脑分组与加密连接，修复经云网页或配对云通道下载宿主机文件的问题；聊天与通知使用共享更新订阅，并兼容旧网关。建议同时更新网关和手机 App。

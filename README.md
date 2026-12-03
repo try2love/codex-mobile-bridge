@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
-> **v2.2.3-preview.1：** 云账号与加密手机接入、重整的网络设置、订阅式状态更新，以及鸿蒙未签名 HAP、源码与安装说明。详见[更新说明](RELEASE_NOTES.md#v223-preview1)；稳定版仍为 v2.2.2。
+> **v2.2.3-preview.2：** 修复云服务协议升级后的连接失败，完善连接与通知后台稳定性。请同时更新网关和 Android／iOS App。详见[更新说明](RELEASE_NOTES.md#v223-preview2)；稳定版仍为 v2.2.2。
 
 > **v2.2.2 正式版：** [下载](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [更新说明](RELEASE_NOTES.md)。建议更新以适配最新版 Codex App 原生连接；支持完整历史下载、离线阅读与待发消息，完善 Antigravity、网关版本管理及一键迁移旧凭据。请覆盖安装，保留原连接和草稿。
 
