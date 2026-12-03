@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import unittest
 import uuid
 from unittest import mock
@@ -74,6 +75,51 @@ class AntigravityRevertTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '待确认'):
             self.manager.call('antigravity', 'revert', self.sid, self.payload())
         self.assertEqual(len(self.calls), 1)
+
+    def test_http_native_read_lock_allows_fresh_request_after_unlock(self):
+        headers = self.login()
+        original_busy = self.adapter.store.is_native_busy
+
+        def check_while_locked(root, cid):
+            locker = sqlite3.connect(self.root / 'conversation_summaries.db')
+            try:
+                locker.execute('BEGIN EXCLUSIVE')
+                return original_busy(root, cid)
+            finally:
+                locker.close()
+
+        with mock.patch.object(self.adapter.cli, 'send_user_message') as send, \
+                mock.patch.object(self.adapter.cli, 'fork_conversation', return_value=test_antigravity_fork.CHILD_CID) as fork, \
+                mock.patch.object(self.adapter.cli, 'revert_to_step', return_value={}) as revert:
+            for action, content, native, expected in (
+                    ('send', {'text': 'draft'}, send, 'accepted'),
+                    ('fork', {'messageId': '4'}, fork, 'ready'),
+                    ('revert', self.payload(), revert, 'accepted')):
+                with self.subTest(action=action):
+                    path = '/api/desktop-sessions/antigravity/' + action
+                    body = {**content, 'sessionId': self.sid, 'id': str(uuid.uuid4())}
+                    with mock.patch.object(self.adapter.store, 'is_native_busy', side_effect=check_while_locked):
+                        # Include the real bounded SQLite retries on loaded runners.
+                        status, _, blocked = self.request('POST', path, body, headers, timeout=10)
+                    self.assertEqual(status, 200)
+                    self.assertEqual((blocked['id'], blocked['status']), (body['id'], 'blocked'))
+                    self.assertIn('暂时不可读', blocked['message'])
+                    self.assertEqual(self.request('POST', path, body, headers)[2], blocked)
+                    native.assert_not_called()
+                    body['id'] = str(uuid.uuid4())
+                    result = self.request('POST', path, body, headers)[2]
+                    self.assertEqual(result['status'], expected, result)
+                    self.assertEqual(self.request('POST', path, body, headers)[2], result)
+                    native.assert_called_once()
+
+    def test_http_send_native_rpc_failure_keeps_unknown_receipt(self):
+        headers = self.login()
+        path = '/api/desktop-sessions/antigravity/send'
+        body = {'sessionId': self.sid, 'id': str(uuid.uuid4()), 'text': 'draft'}
+        with mock.patch.object(self.adapter.cli, 'send_user_message', side_effect=BridgeUnavailable('timeout')) as send:
+            self.assertEqual(self.request('POST', path, body, headers)[2]['status'], 'unknown')
+            self.assertEqual(self.request('POST', path, body, headers)[2]['status'], 'unknown')
+            send.assert_called_once()
 
     def test_changed_or_wrong_step_busy_and_queue_never_reach_write(self):
         for changes in ({'stepIndex': 1}, {'stepIndex': 99}, {'messageId': '0' * 64}):

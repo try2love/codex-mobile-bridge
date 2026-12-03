@@ -2,7 +2,7 @@
 
 Status: implemented
 
-本篇持有的共享中继与云 HTTP 分工继续有效；[云服务分支范围收窄](../simplification/2026-11-16-cloud-only-fork-scope.md)进一步要求共享中继文件完整跟随上游，云 Range 校验归 `relay/http_framing.py`，并移除开发热刷新与通用测试修复。下文保留 preview.1 的历史集成和验收证据。
+本篇持有的共享中继与云 HTTP 分工继续有效，云 Range 校验归 `relay/http_framing.py`。[历史范围清理](../../archived/simplification/2026-11-16-cloud-only-fork-scope.md)记录了恢复共享中继、移除开发热刷新和通用测试修复时的状态。下文保留 preview.1 的历史集成和验收证据。
 
 ## Problem
 

@@ -5,10 +5,11 @@ const test = require('node:test');
 const vm = require('node:vm');
 const source = fs.readFileSync(new URL('../shared/web/mobile-offline.js', `file://${__filename}`), 'utf8');
 
-function harness({android = false, frame = false, userAgent} = {}) {
+function harness({android = false, frame = false, userAgent, cloudWeb = false} = {}) {
   const listeners = new Map();
   const prompts = [];
   const window = {
+    BridgeCloudWeb: cloudWeb,
     prompt(label, payload) {
       prompts.push([label, JSON.parse(payload)]);
       return 'queued';
@@ -24,18 +25,37 @@ function harness({android = false, frame = false, userAgent} = {}) {
   const changes = [], foreground = [];
   listeners.set('codexbridge-native-offline-state', event => changes.push(event.detail));
   listeners.set('bridge-chat-foreground', event => foreground.push(event.detail.foreground));
-  vm.runInNewContext(source, {
+  const context = vm.createContext({
     window, CustomEvent, setTimeout, clearTimeout,
-    document: {addEventListener(name, handler) { listeners.set(name, handler); }},
+    URLSearchParams, document: {hidden: false, addEventListener(name, handler) { listeners.set(name, handler); }},
     localStorage: {getItem: () => '{"fontSize":24,"density":"compact"}'},
     navigator: {userAgent: userAgent || (android ? 'Mozilla/5.0 BridgeMobile/0.1-Android' : 'Mozilla/5.0 BridgeMobile/0.1-iOS')}
   });
-  return {window, listeners, prompts, changes, foreground};
+  vm.runInContext(source, context);
+  return {window, listeners, prompts, changes, foreground, context};
 }
 
 test('offline script stays out of subframes', () => {
   const {window} = harness({frame: true});
   assert.equal(window.CodexBridgeNativeOffline, undefined);
+});
+
+for (const android of [true, false]) test(`cloud Web chat reads without a native archive binding (${android ? 'Android' : 'iOS'})`, async () => {
+  const {window, context, foreground, prompts} = harness({android, cloudWeb: true});
+  vm.runInContext(fs.readFileSync(new URL('../../web/features/chat/sync-transport.js', `file://${__filename}`), 'utf8'), context);
+  const paths = [];
+  const page = {rows: [{text: 'Cloud chat loaded'}]};
+  const target = {url: '/d/12345678-1234-1234-1234-123456789abc/api/sessions/chat/sync',
+    request: async path => { paths.push(path); return page; }};
+  assert.equal(await window.BridgeChatSync.read(target, 'recent'), page);
+  assert.equal(paths.length, 1, 'the visible chat must reach the authenticated cloud API');
+  assert.ok(paths[0].startsWith(target.url + '?mode=recent'));
+  assert.equal(window.CodexBridgeNativeOffline, undefined, 'account-Web does not use a phone device archive binding');
+  assert.deepEqual(foreground, []);
+  assert.deepEqual(prompts, []);
+  context.document.hidden = true;
+  assert.equal(await window.BridgeChatSync.read(target, 'recent'), null);
+  assert.equal(paths.length, 1, 'a hidden cloud page still stops reading');
 });
 
 test('iOS offline bridge authenticates replies and publishes app foreground changes', async () => {

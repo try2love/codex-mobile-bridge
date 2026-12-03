@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from bridge.app.desktop import Desktop
@@ -25,26 +26,34 @@ class NetworkSettingsTests(unittest.TestCase):
         write_json(self.desktop.data_dir/'desktop.json', {
             'port': self.port, 'codexHome': directory.name, 'lan': False, 'connections': []})
         self.desktop.config()
-        self.processes = []
-        popen = subprocess.Popen
-        def launch(*args, **kwargs):
-            process = popen(*args, **kwargs)
-            command = args[0]
-            if 'serve' in command and '--data-dir' in command and command[command.index('--data-dir') + 1] == str(self.desktop.data_dir):
-                self.processes.append(process)
+        start_process = subprocess.Popen
+        gateways = ExitStack()
+
+        def track_gateway(args, *positional, **kwargs):
+            process = start_process(args, *positional, **kwargs)
+            if isinstance(args, (tuple, list)) and '--connection-secrets-stdin' in args:
+                gateways.callback(self.wait_for_exit, process)
             return process
-        capture = patch('bridge.app.desktop.subprocess.Popen', side_effect=launch)
-        capture.start()
-        self.addCleanup(capture.stop)
+
+        spawn = patch('bridge.app.desktop.subprocess.Popen', side_effect=track_gateway)
+        spawn.start()
+        self.addCleanup(spawn.stop)
+        self.addCleanup(gateways.close)
         self.addCleanup(self.stop)
+
+    @staticmethod
+    def wait_for_exit(process):
+        # Windows holds the inherited gateway.log handle until the child exits.
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+            raise
 
     def stop(self):
         if self.desktop.status()['running']:
             self.desktop.stop()
-        # A removed control record acknowledges shutdown before the child has
-        # finished closing its inherited gateway.log handle on Windows.
-        for process in self.processes:
-            process.wait(timeout=20)
 
     def test_offline_edit_preserves_auth_and_does_not_start(self):
         old = self.desktop.config()['auth']

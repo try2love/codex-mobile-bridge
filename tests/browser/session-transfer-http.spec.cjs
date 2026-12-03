@@ -18,7 +18,25 @@ const syncResponse=(page,mode)=>page.waitForResponse(response=>{
   return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')===mode;
 });
 
+function sessionSubscriptions(page){
+  const streams=[],polls=[];
+  // A replaced document can lose its socket-close event during navigation.
+  // Count the current document only; duplicate streams within it still fail.
+  page.on('framenavigated',frame=>{if(frame===page.mainFrame())streams.length=0;});
+  page.on('websocket',socket=>{
+    if(new URL(socket.url()).pathname!=='/api/updates')return;
+    const stream={sessions:[],closed:false,received:false};streams.push(stream);
+    socket.on('framesent',({payload})=>{if(typeof payload==='string')stream.sessions=JSON.parse(payload).specs.filter(spec=>spec.kind==='session').map(spec=>spec.id);});
+    socket.on('framereceived',()=>stream.received=true);
+    socket.on('close',()=>stream.closed=true);
+  });
+  page.on('request',request=>{if(new URL(request.url()).searchParams.get('mode')==='watch')polls.push(request.url());});
+  return {polls,selected:()=>streams.filter(stream=>!stream.closed&&stream.received).flatMap(stream=>stream.sessions)};
+}
+
 async function readCommittedSession(page,provider,id,deterministic=false){
+  // A saved list can paint before /api/auth has bound the cache owner.
+  await page.waitForFunction(()=>!!window.BridgeChatSyncCache?.owner);
   return page.evaluate(async({provider,id,deterministic})=>{
     const cache=BridgeChatSyncCache,scope=cache.scope(provider,'local',id);
     await cache.disk.open();
@@ -27,7 +45,11 @@ async function readCommittedSession(page,provider,id,deterministic=false){
       const [mode,...pairs]=JSON.parse(manifest.key);
       if(mode==='process'){
         const saved=await cache.read(scope,mode,Object.fromEntries(pairs));
-        if(!saved)throw Error('Committed process cache is unavailable');
+        if(!saved){
+          const rows=await cache.disk.get(scope,'row',manifest.value.index.map(item=>item.key));
+          throw Error('Committed process cache is unavailable: '+JSON.stringify({key:manifest.key,
+            permitted:cache.permitted(scope),missing:manifest.value.index.filter((item,i)=>rows[i]?.version!==item.version)}));
+        }
         process.push(...saved.rows);
       }
     }
@@ -255,6 +277,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       });
       await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       const pages=[];
+      const updates=sessionSubscriptions(page);
       page.on('response',response=>{
         const url=new URL(response.url());
         if(url.pathname.endsWith('/sync'))pages.push({mode:url.searchParams.get('mode'),response});
@@ -373,8 +396,8 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       expect(saved.recent.some(row=>row.text==='Answer 89')).toBe(true);
       expect(saved.process).toHaveLength(24);
       pages.length=0;
-      const watchReply=syncResponse(page,'watch');
       const warm=await recent();
+      await expect.poll(updates.selected).toEqual([await entry.getAttribute('data-id')]);
       expect(warm.page.rows).toHaveLength(0);
       for(const [index,effort] of [[87,''],[88,''],[89,' high']]){
         const row=chat.locator('.message.assistant').filter({has:page.locator('.message-body').getByText('Answer '+index,{exact:true})});
@@ -388,9 +411,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       await body();
       await longBody();
       expect(pages.filter(value=>value.mode==='body')).toHaveLength(0);
-      const watch=await payload(await watchReply);
-      expect(watch.waitSupported).toBe(true);
-      expect(watch.rows).toBeUndefined();
+      expect(updates.polls).toEqual([]);
       await expect.poll(()=>page.evaluate(codex=>{
         const timeline=codex?chatTimeline:desktopSessions.syncTimeline;
         return !!(timeline?.receivedFreshPage&&timeline.syncEnabled);
@@ -461,7 +482,7 @@ test('device usage is requested on open and signed-out users can clear selected 
   }finally{lines.close();server.kill();}
 });
 
-test('the foreground session watches external rollout turns without watching other sessions',async({page,context},info)=>{
+test('the foreground session subscribes to external rollout turns without polling other sessions',async({page,context},info)=>{
   const root=path.resolve(__dirname,'../..');
   const {appendFile}=require('node:fs/promises'),{pathToFileURL}=require('node:url');
   const server=spawn(process.platform==='win32'?'python':'python3',['-B','tests/browser/session-transfer-http-fixture.py','--live-watch'],{cwd:root});
@@ -474,15 +495,18 @@ test('the foreground session watches external rollout turns without watching oth
       server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code)));
     });
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
-    const watches=[],aborted=[];
-    function watchId(request){
-      const url=new URL(request.url());
-      return url.searchParams.get('mode')==='watch'&&url.searchParams.get('waitMs')==='8000'
-        ?url.pathname.split('/')[3]:null;
-    }
-    page.on('request',request=>{const id=watchId(request);if(id)watches.push(id);});
-    page.on('requestfailed',request=>{const id=watchId(request);if(id)aborted.push(id);});
-    const listening=id=>page.waitForRequest(request=>watchId(request)===id,{timeout:10000});
+    const subscriptions=[],polls=[];
+    page.on('websocket',socket=>{
+      if(new URL(socket.url()).pathname!=='/api/updates')return;
+      const stream={socket,sessions:[],closed:false};subscriptions.push(stream);
+      socket.on('framesent',({payload})=>{
+        if(typeof payload==='string')stream.sessions=JSON.parse(payload).specs.filter(spec=>spec.kind==='session').map(spec=>spec.id);
+      });
+      socket.on('close',()=>stream.closed=true);
+    });
+    page.on('request',request=>{const url=new URL(request.url());if(url.searchParams.get('mode')==='watch')polls.push(url.pathname);});
+    const selected=()=>subscriptions.filter(stream=>!stream.closed).flatMap(stream=>stream.sessions);
+    const listening=id=>expect.poll(selected,{timeout:10000}).toEqual([id]);
     async function append(file,...records){await appendFile(file,records.map(record=>JSON.stringify(record)+'\n').join(''));}
     const event=(type,turn_id)=>({type:'event_msg',payload:{type,turn_id}});
     const message=(role,text)=>({type:'response_item',payload:{type:'message',role,content:[{type:'text',text}]}});
@@ -490,9 +514,9 @@ test('the foreground session watches external rollout turns without watching oth
     await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
     await page.locator('#login-button').click();
     const session=id=>page.locator('#sessions .session[data-id="'+id+'"]');
-    const firstWatch=listening(main);await session(main).click();await firstWatch;
+    await session(main).click();await listening(main);
     await expect(page.locator('#messages')).toContainText('Answer 89');
-    expect(watches.every(id=>id===main)).toBe(true);
+    expect(subscriptions.flatMap(stream=>stream.sessions).every(id=>id===main)).toBe(true);
     const samples=[];
     for(let index=1;index<=3;index++){
       const label='Outside question '+index,asset='outside image '+index,turn='outside-'+index;
@@ -514,26 +538,25 @@ test('the foreground session watches external rollout turns without watching oth
       },{label,asset}).then(value=>value.jsonValue());
       samples.push(at-start);
       expect(at-start).toBeLessThan(1800);
-      const nextWatch=listening(main);
       await append(source.rollout,event('task_complete',turn));
       await expect(page.locator('#status')).toHaveText('已连接');
-      await nextWatch;
+      await listening(main);
     }
-    expect(watches.every(id=>id===main)).toBe(true);
+    expect(subscriptions.flatMap(stream=>stream.sessions).every(id=>id===main)).toBe(true);
     if(!await session(other).isVisible())await page.locator('#back').click();
-    const secondWatch=listening(other);await session(other).click();await secondWatch;
-    await expect.poll(()=>aborted.includes(main)).toBe(true);
+    await session(other).click();await listening(other);
+    expect(subscriptions.filter(stream=>stream.sessions.includes(main)).every(stream=>stream.closed)).toBe(true);
     await expect(page.locator('#messages')).toContainText('Other session answer');
-    const offset=watches.length;
     await append(source.rollout,event('task_started','unselected'),message('user','Unselected session update'));
     await page.evaluate(()=>{
       window.BridgeChatForeground=false;
       window.dispatchEvent(new CustomEvent('bridge-chat-foreground',{detail:{foreground:false}}));
     });
-    await expect.poll(()=>aborted.includes(other)).toBe(true);
+    await expect.poll(()=>subscriptions.every(stream=>stream.closed)).toBe(true);
+    const offset=subscriptions.length;
     await append(source.other,event('task_started','paused'),message('user','Paused other update'));
     await page.waitForTimeout(450);
-    expect(watches.slice(offset)).toEqual([]);
+    expect(subscriptions.slice(offset)).toEqual([]);
     await expect(page.locator('#messages')).not.toContainText('Paused other update');
     await page.evaluate(()=>{
       window.BridgeChatForeground=true;
@@ -541,13 +564,15 @@ test('the foreground session watches external rollout turns without watching oth
     });
     await expect(page.locator('#messages')).toContainText('Paused other update');
     await expect(page.locator('#messages')).not.toContainText('Unselected session update');
-    expect(watches.slice(offset).every(id=>id===other)).toBe(true);
+    await listening(other);
+    expect(subscriptions.slice(offset).flatMap(stream=>stream.sessions).every(id=>id===other)).toBe(true);
+    expect(polls).toEqual([]);
 
-    // Reload during a pending watch. Browser navigation cancels the old fetch,
+    // Reload during a subscription. Browser navigation closes the old socket,
     // but this is still the same authenticated tab and selected session.
     await append(source.other,event('task_complete','paused'));
     await expect(page.locator('#status')).toHaveText('已连接');
-    await expect.poll(()=>page.evaluate(()=>Boolean(chatTimeline.sync?.watch&&!chatTimeline.sync.watch.signal.aborted))).toBe(true);
+    await listening(other);
     await page.evaluate(async()=>{await BridgeChatSyncCache.pending.get(chatTimeline.syncTarget.scope);});
     const epoch=await page.evaluate(()=>BridgeChatSyncCache.epoch);
     await page.goto(origin+'/?phase=watch-reload');

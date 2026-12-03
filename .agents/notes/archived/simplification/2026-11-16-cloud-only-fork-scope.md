@@ -1,12 +1,15 @@
 # Agent Note: 分支只保留云服务差异，非云部分直接跟随上游
 
 Status: implemented
+Archived: 2026-11-30
 
 ## Problem
 
 此前采用“文本冲突以上游为准，其余本地改动保留”的合并方式，使开发热刷新、通用文件写入修复、直连推送校验及通用测试调整继续偏离上游。用户明确本分支的主要职责是云服务，非云服务的修复和更改都应直接采用上游代码；是否有文本冲突不再是保留差异的依据。
 
 ## Decision
+
+[云共享变化订阅](../architecture/2026-11-29-cloud-update-subscriptions.md)只增加云适配层和必要组装，复用上游来源；没有修改通用客户端或直连业务。
 
 当前上游同步点是用户指定的正式标签 `try2love/codex-mobile-bridge v2.2.2`，提交为 `4fff15109d6a67d88e42c9577a76db5f843e0ea8`。普通双亲合并保留原 `main`（`c3d810a9`）与标签的完整历史；此前 Preview 4 的固定分支提交 `173bac1f` 是本次共同祖先。本分支只保留云账号、设备授权、Noise 加密中继、EasyTier P2P、账号 Web、云通知及其必要的桌面接入、资源、构建、测试和文档。根目录 `AGENTS.md` 持有此范围约束。清理前的 `d90d939a` 保存在 `backup/main-before-cloud-scope-20261116-d90d939a`，已有提交历史不重写。
 

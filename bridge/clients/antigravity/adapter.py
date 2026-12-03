@@ -16,7 +16,7 @@ from .cli_session import AntigravityCli
 from .hook_ipc import HookIPCServer
 from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
-from .store import AntigravityStore, read_annotation_pbtxt
+from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
 _UNSET = object()
 _SLASH_PREFIX_RE = re.compile(r'^/([A-Za-z0-9_-]+)(?:$|([ \t\r\n][\s\S]*))')
@@ -438,10 +438,21 @@ class Antigravity:
             items.append({'text': text_chunk})
         return items
 
+    def _is_native_busy(self, surface_root, cid):
+        """Classify only failures of the read before any native write."""
+        try:
+            return self.store.is_native_busy(surface_root, cid)
+        except sqlite3.DatabaseError as exc:
+            if sqlite_read_error_code(exc) in (5, 6):
+                raise ResumePreflightBlocked('Antigravity 原生状态暂时不可读，请稍后再试') from None
+            raise ResumePreflightBlocked('无法读取 Antigravity 原生状态，请在电脑端检查会话数据库') from None
+        except ValueError as exc:
+            raise ResumePreflightBlocked(str(exc)) from exc
+
     def _ensure_native_idle(self, row, key, cid, surface, *, waiting_msg, busy_msg, expected_identity=None):
         if not self.cli.available(surface):
             raise BridgeUnavailable('原客户端服务未连接，请先打开 Antigravity 应用')
-        native_busy = self.store.is_native_busy(row['surfaceRoot'], cid)
+        native_busy = self._is_native_busy(row['surfaceRoot'], cid)
         waiting_by_cid, active_cids = self._waiting_state(surface, live=True, fresh=True,
                                                         **({'expected_identity': expected_identity} if expected_identity is not None else {}))
         if waiting_by_cid.get(cid) or (self.hooks and self.hooks.has_pending_approvals(key)):
@@ -849,7 +860,23 @@ class Antigravity:
                 raise ResumePreflightBlocked('请选择原会话中可分支的消息')
             new_cid = self.cli.fork_conversation(cid, step_index, cwd=row.get('cwd'), surface=surface,
                                                  expected_identity=expected_identity)
-            return {'status': 'ready', 'result': {'id': gateway_id(surface, new_cid)}}
+            new_key = gateway_id(surface, new_cid)
+            with self._lock:
+                src_settings = dict(self._settings.get(key) or {})
+            result = {'id': new_key}
+            if src_settings:
+                try:
+                    self._update_session_settings(
+                        new_key,
+                        model=src_settings.get('model', _UNSET),
+                        effort=src_settings.get('effort', _UNSET),
+                        work_mode=src_settings.get('workMode', _UNSET),
+                    )
+                except OSError:
+                    # The native fork already succeeded. Retain its receipt so
+                    # a local settings write failure cannot create another chat.
+                    result['warning'] = '分支已创建，但继承的设置未保存；请在新会话中核对模型与模式。'
+            return {'status': 'ready', 'result': result}
         if action == 'queue-action':
             if not self.hooks:
                 raise ValueError('排队连接不可用')
@@ -864,7 +891,7 @@ class Antigravity:
                 raise ValueError('排队消息已发送或移除')
             return {'status': 'accepted', **({'text': item['text']} if operation == 'edit' else {})}
         if action == 'send':
-            native_busy = self.store.is_native_busy(row['surfaceRoot'], cid)
+            native_busy = self._is_native_busy(row['surfaceRoot'], cid)
             media, _ = self._build_media(body)
             scope_items, _ = self._build_scope_items(body)
             prompt = self._prompt(body, exclude_scoped_references=True)
@@ -893,8 +920,9 @@ class Antigravity:
                 surface=surface, cid=cid, model=session['model'], effort=session['effort'], cwd=row.get('cwd'),
             )
             before_send = begin_turn if self.hooks and not waiting_by_cid.get(cid) and not self.hooks.has_pending_approvals(key) else None
-            self._send_prompt_or_items(cid, prompt, model=session['model'], effort=session['effort'], surface=surface,
-                                       items=items, media=media, turn_generation=turn_generation, before_send=before_send)
+            self._send_prompt_or_items(cid, prompt, model=session['model'] or None, effort=session['effort'] or None,
+                                       surface=surface, items=items, media=media,
+                                       turn_generation=turn_generation, before_send=before_send)
             return {'status': 'accepted', 'delivery': 'native'}
         if action == 'revert':
             step_index = body.get('stepIndex')

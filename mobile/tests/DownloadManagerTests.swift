@@ -1,10 +1,10 @@
 import Foundation
 
 @main enum DownloadManagerTests {
-    static func wait(_ message: String, seconds: Double = 12, until condition: () -> Bool) {
+    static func wait(_ message: @autoclosure () -> String, seconds: Double = 12, until condition: () -> Bool) {
         let limit = Date().addingTimeInterval(seconds)
         while !condition(), Date() < limit { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
-        precondition(condition(), message)
+        precondition(condition(), message())
     }
     static func settle(_ seconds: Double = 0.15) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
     static func cloudChecks(_ origin: String, scratch: URL) throws {
@@ -69,7 +69,7 @@ import Foundation
                 continue
             }
             if ["pause", "revoked"].contains(scenario) {
-                wait("cloud pause") { snapshot.phase == .paused }
+                wait("cloud pause \(scenario): phase=\(snapshot.phase.rawValue), received=\(snapshot.received), credentialReads=\(credentialReads), pauseRequested=\(paused), message=\(snapshot.message)") { snapshot.phase == .paused }
                 manager.cancel(origin: other); settle(); precondition(snapshot.phase == .paused)
                 revoked = scenario == "revoked"
                 manager.resume()

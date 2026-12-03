@@ -12,7 +12,7 @@ window.runAgentModelSettingsChecks=async function(options={}){
    return {sessions:[]};
   };
   try{
-   await view.choose(provider);await view.open('synthetic');
+   await clientNavigation.choose(provider,{activate:false});await view.open('synthetic');
    const opening=view.models();await Promise.resolve();
    const dialog=document.querySelector('dialog.ds-model-dialog[open]'),model=dialog.querySelector('.ds-manual-model');
    check(!!dialog&&!model.hidden,provider+' manual model is available during slow catalog discovery');

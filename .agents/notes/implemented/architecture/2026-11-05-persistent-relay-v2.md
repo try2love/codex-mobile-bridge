@@ -10,6 +10,10 @@ Status: implemented
 
 ## Decision
 
+[云共享变化订阅](2026-11-29-cloud-update-subscriptions.md)使用既有加密逻辑流发送失效信号与心跳，沿用本篇的帧、流控和取消协议。
+
+[桌面事件总线](2026-11-30-desktop-event-bus.md)在同一网关 WebSocket 上接收独立的目录失效文本帧，不改变 Noise 业务记录。
+
 [云账号 Web](../feature/2026-11-07-cloud-web-proxy.md) 新增服务器可见明文的独立出站隧道，复用有界流控原则；本篇继续持有手机 Noise v2 规则。
 
 可选直连及云断开时的权限保留由 [EasyTier P2P](2026-11-06-easytier-p2p.md) 扩展；本篇仍持有中继流控和未知写入不重放规则。

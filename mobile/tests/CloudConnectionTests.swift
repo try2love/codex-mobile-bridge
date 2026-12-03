@@ -1,0 +1,79 @@
+import Foundation
+
+@main
+struct CloudConnectionTests {
+    static func check(_ result: Bool, _ message: String) { precondition(result, message) }
+    @MainActor
+    static func main() async throws {
+        let origin = CommandLine.arguments[1], work = URL(fileURLWithPath: CommandLine.arguments[2])
+        let authority = String(repeating: "a", count: 32)
+        let scope = "https://" + String(repeating: "b", count: 64) + ".cloud.codexbridge.invalid"
+        let value: [String: Any] = ["entry": origin + "/#cmb-cloud=" + authority, "archiveOrigin": scope, "authority": authority]
+        let cloud = CloudConnection(value: value, profile: "account-a", binding: "desktop-a", name: "Fixture")!
+        let controller = Controller(work: work)
+        controller.cloudConnection = cloud; controller.origin = cloud.archiveOrigin
+        controller.cloudArchives[scope] = ["profile": cloud.profile]
+        check(cloud.headers(for: URL(string: origin + "/api/auth")!) == ["X-CMB-Cloud-View": authority], "Native grant authorizes its own API origin")
+        for target in [scope + "/api/auth", "http://127.0.0.1:1/api/auth", "https://example.invalid/api/auth", origin + "/api/auth#fragment", origin + "/index.html"] {
+            check(cloud.headers(for: URL(string: target)!) == nil, "Grant must not leave its exact loopback API origin")
+        }
+        for entry in ["https://example.invalid/#cmb-cloud=" + authority, origin + "/api/auth#cmb-cloud=" + authority, origin + "/#cmb-cloud=bad"] {
+            var changed = value; changed["entry"] = entry
+            check(CloudConnection(value: changed, profile: "a", binding: "b", name: "Fixture") == nil, "Only Rust loopback root entries may be opened")
+        }
+        var malformed = value; malformed["archiveOrigin"] = "https://arbitrary.invalid"
+        check(CloudConnection(value: malformed, profile: "a", binding: "b", name: "Fixture") == nil, "Archive scope must have the verified identity format")
+
+        let response = await withCheckedContinuation { continuation in
+            controller.fetchCloud(cloud, route: "/api/auth") { continuation.resume(returning: $0) }
+        }
+        check(try response.get()["fixture"] as? Bool == true, "Production native cloud auth uses loopback HTTP")
+        let redirected = await withCheckedContinuation { continuation in
+            controller.fetchCloud(cloud, route: "/api/redirect") { continuation.resume(returning: $0) }
+        }
+        if case .success = redirected { preconditionFailure("Native cloud requests must not follow redirects") }
+        var lateCommitted = false
+        controller.fetchCloud(cloud, route: "/api/late") { _ in lateCommitted = true }
+        controller.generation += 1
+        try await Task.sleep(nanoseconds: 600_000_000)
+        check(!lateCommitted, "A retired view cannot accept late auth or notification callbacks")
+
+        let downloadURL = URL(string: origin + "/api/sessions/12345678-1234-1234-1234-123456789012/workspace/download?path=fixture.bin")!
+        controller.downloads.authorizationHeaders = { address, scope, target, done in
+            check(scope == address, "Native cloud downloads keep the listener scope")
+            guard let current = controller.cloudConnection, address == current.origin else { done(nil); return }
+            done(current.headers(for: target))
+        }
+        let download = await withCheckedContinuation { continuation in
+            var finished = false
+            controller.downloads.onChange = { state in
+                guard !finished, state.phase == .complete || state.phase == .failed else { return }
+                finished = true; continuation.resume(returning: state)
+            }
+            controller.downloads.start(downloadURL, origin: origin)
+        }
+        check(download.phase == .complete, "Production downloader streams a cloud attachment")
+        check(try Data(contentsOf: download.file!).count == 251 * 9000, "All three authorized chunks are preserved")
+
+        let archive = OfflineArchive(url: work.appendingPathComponent("cloud-fixture.sqlite"))
+        let direct = try archive.bind(address: "https://direct.invalid", name: "Direct", gateway: "desktop", identity: "login")
+        let first = try archive.bind(address: scope, name: "Cloud A", gateway: controller.offlineGateway("desktop", address: scope), identity: "login")
+        let otherScope = "https://" + String(repeating: "c", count: 64) + ".cloud.codexbridge.invalid"
+        controller.cloudArchives[otherScope] = ["profile": "account-b"]
+        let second = try archive.bind(address: otherScope, name: "Cloud B", gateway: controller.offlineGateway("desktop", address: otherScope), identity: "login")
+        check(Set([direct.id, first.id, second.id]).count == 3, "Direct and distinct cloud accounts never merge native archive identities")
+        let session = "[\"codex\",\"local\",\"12345678-1234-1234-1234-123456789012\"]"
+        _ = try archive.composer(first, action: "composerWrite", input: ["sessionId": session, "revision": 0,
+            "value": ["draft": ["text": "Cloud A draft"], "outbox": [] as [Any]]])
+        try archive.status(first, "loggedOut")
+        check(try archive.account(id: direct.id)?.status == "valid" && archive.account(id: second.id)?.status == "valid", "Cloud logout does not revoke direct or other-account archives")
+        let savedDraft = try archive.composer(try archive.account(id: first.id)!, action: "composerRead", input: ["sessionId": session])
+        check(((savedDraft["value"] as? [String: Any])?["draft"] as? [String: Any])?["text"] as? String == "Cloud A draft", "Cloud logout preserves this account's isolated draft")
+        controller.retireCloud()
+        check(controller.cloudConnection == nil && controller.origin.isEmpty, "Closing a cloud view clears the native connection")
+        check(MobileCloud.calls.last?["op"] as? String == "close", "Closing a view tears down Rust Noise/P2P and loopback resources")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        check(download.file.map { !FileManager.default.fileExists(atPath: $0.path) } == true, "Cloud logout discards its native attachment staging file")
+        print("PASS cloud grant boundary, late-view rejection, native transfer, account archive isolation and native close")
+    }
+}

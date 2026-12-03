@@ -19,7 +19,7 @@ spec.loader.exec_module(prepare)
 
 
 class PublishedUpgradeProvenanceTests(unittest.TestCase):
-    def rejected(self, message, *, source='a'*40, head=None, version='2.2.2', changed='', conclusion='success'):
+    def rejected(self, message, *, source='a'*40, head=None, version=prepare.VERSION, changed='', conclusion='success'):
         run = {'head_sha': head or source, 'path': '.github/workflows/desktop.yml',
                'status': 'completed', 'conclusion': conclusion}
         with patch.dict(os.environ, {'SOURCE_REF': source, 'CANDIDATE_RUN_ID': '123'}), \
@@ -84,11 +84,11 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
     def test_stable_guard_uses_actual_product_version_and_full_history_acceptance_checkout(self):
         product = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))
         self.assertEqual(product['version'], prepare.VERSION)
-        self.assertEqual(prepare.VERSION, '2.2.2')
+        self.assertEqual(prepare.VERSION, '2.2.3-preview.1')
         self.assertEqual(prepare.BASELINES, (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
                                            ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
-                                           ('2.2.2-preview.4', 'preview4', True)))
-        self.assertEqual(prepare.BASE, '173bac1f583b29aaf4a3d80921218b6e3371b6bb')
+                                           ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False)))
+        self.assertEqual(prepare.BASE, '4fff15109d6a67d88e42c9577a76db5f843e0ea8')
         workflow = (ROOT/'.github/workflows/upgrade-acceptance.yml').read_text(encoding='utf-8')
         self.assertIn('fetch-depth: 0', workflow)
 
@@ -99,7 +99,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         for block in blocks:
             code = compile(textwrap.dedent(block.split('\n          PY', 1)[0]), 'intel-source-guard', 'exec')
             source = 'a'*40
-            def run(requested=source, checkout=source, version='2.2.2'):
+            def run(requested=source, checkout=source, version=prepare.VERSION):
                 with patch.dict(os.environ, {'SOURCE_REF': requested}), \
                         patch('subprocess.check_output', return_value=checkout+'\n'), \
                         patch('builtins.open', return_value=io.StringIO(json.dumps({'version': version}))):
@@ -123,7 +123,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         releases, content = {}, {}
         for version, _, prerelease in prepare.BASELINES:
             names = ['bridge-update.json', 'Codex-Mobile-Bridge-' + version + '-' + suffix]
-            if version in ('2.2.1', '2.2.2-preview.4'):
+            if version in ('2.2.1', '2.2.2-preview.4', '2.2.2'):
                 names.append('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
             prefix = 'https://github.com/' + repository + '/releases/download/v' + version + '/'
             for name in names:
@@ -148,7 +148,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
             provenance = json.loads((work/'provenance.json').read_text())
             self.assertEqual([row['version'] for row in provenance['baselines']], [row[0] for row in prepare.BASELINES])
             self.assertEqual(provenance['source'], source)
-            self.assertEqual(len(downloads.call_args_list), 17)
+            self.assertEqual(len(downloads.call_args_list), 21)
             self.assertEqual({call.args[0] for call in downloads.call_args_list}, set(content))
             for version, directory, _ in prepare.BASELINES:
                 package = 'Codex-Mobile-Bridge-' + version + '-' + suffix
@@ -157,7 +157,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                 self.assertTrue((work/directory/'release.json').exists())
             name = 'Codex-Mobile-Bridge-2.2.2-preview.4-Windows-x64.zip'
             original = (work/'preview4'/name).read_bytes()
-            self.assertEqual(provenance['baselines'][-1]['sha256'][name], hashlib.sha256(original).hexdigest())
+            self.assertEqual(next(row for row in provenance['baselines'] if row['version']=='2.2.2-preview.4')['sha256'][name], hashlib.sha256(original).hexdigest())
 
     def test_acceptance_platform_selector_preserves_all_or_selects_windows_only(self):
         workflow = (ROOT/'.github/workflows/upgrade-acceptance.yml').read_text(encoding='utf-8')

@@ -437,6 +437,32 @@ class DesktopIdle(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '操作'): self.bridge.assert_desktop_idle()
         self.assertEqual(self.calls, [])
 
+    def test_local_metadata_failure_names_the_local_index_and_retains_cause(self):
+        error = StoreUnavailable('fixture database unavailable')
+        self.bridge.store.lifecycle_threads.side_effect = error
+        with self.assertRaisesRegex(TaskStateUnavailable, '本机会话索引') as failure:
+            self.bridge.assert_desktop_idle()
+        self.assertIs(failure.exception.__cause__, error)
+        self.assertNotIn('SSH', str(failure.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_remote_metadata_failure_names_the_host_after_fresh_local_audit(self):
+        self.bridge.hosts.lifecycle_hosts.return_value = {'remote:test': {'alias': 'fixture', 'displayName': 'Fixture SSH'}}
+        for error, reason in ((TimeoutError('private transport details'), '超时'),
+                              (OSError('private transport details'), '失败')):
+            with self.subTest(reason=reason):
+                self.calls.clear()
+                self.bridge.remote_bridges['remote:test'] = SimpleNamespace(
+                    store=SimpleNamespace(lifecycle_threads=Mock(side_effect=error)))
+                with self.assertRaises(TaskStateUnavailable) as failure:
+                    self.bridge.assert_desktop_idle()
+                self.assertIn('SSH 主机“Fixture SSH”', str(failure.exception))
+                self.assertIn(reason, str(failure.exception))
+                self.assertNotIn('private transport details', str(failure.exception))
+                self.assertIs(failure.exception.__cause__, error)
+                self.assertIn(('follow', 'local', 'desktop-only', 'owner'), self.calls)
+                self.bridge.activate.assert_not_called()
+
     def test_remote_and_live_only_threads_are_checked_with_their_original_host(self):
         remote = SimpleNamespace(host='remote:test', lock=threading.RLock(), live={'remote-live': object()},
                                  store=SimpleNamespace(lifecycle_threads=Mock(return_value=[{'id': 'remote-history'}])),

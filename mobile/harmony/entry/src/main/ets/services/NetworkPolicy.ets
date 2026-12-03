@@ -15,12 +15,21 @@ export class NetworkPolicy {
     const monitor = connection.createNetConnection(); this.monitor = monitor;
     const update = (): void => { if (this.monitor === monitor) { this.refresh().catch(() => {}); } };
     monitor.on('netAvailable', update); monitor.on('netLost', update); monitor.on('netCapabilitiesChange', update);
-    try { await monitor.register(); if (this.monitor === monitor) { await this.refresh(); } }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        monitor.register(error => {
+          if (error) { reject(error); return; }
+          resolve();
+        });
+      });
+      if (this.monitor === monitor) { await this.refresh(); }
+      else { monitor.unregister(() => {}); }
+    }
     catch { if (this.monitor === monitor) { this.monitor = null; this.available = false; this.unmetered = false; this.changed(); } }
   }
   stop(): void {
     const previous = this.monitor; this.monitor = null; this.revision++;
-    if (previous) { previous.unregister().catch(() => {}); }
+    try { previous?.unregister(() => {}); } catch {}
     this.available = false; this.unmetered = false; this.fingerprint = ''; this.epoch = util.generateRandomUUID(); this.changed();
   }
   private async refresh(): Promise<void> {
@@ -29,7 +38,7 @@ export class NetworkPolicy {
       const handle = await connection.getDefaultNet();
       if (handle.netId > 0) {
         const caps = await connection.getNetCapabilities(handle); available = true;
-        unmetered = caps.networkCap.includes(connection.NetCap.NET_CAPABILITY_NOT_METERED) &&
+        unmetered = caps.networkCap?.includes(connection.NetCap.NET_CAPABILITY_NOT_METERED) === true &&
           (caps.bearerTypes.includes(connection.NetBearType.BEARER_WIFI) || caps.bearerTypes.includes(connection.NetBearType.BEARER_ETHERNET));
         fingerprint = JSON.stringify([handle.netId, caps.networkCap, caps.bearerTypes]);
       }

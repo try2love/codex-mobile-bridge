@@ -2,6 +2,7 @@
 """Run the production Foundation downloader against local bounded HTTP fixtures."""
 import re
 import json
+import os
 import subprocess
 import threading
 import time
@@ -10,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT/'.tmp/download-tests'
+WORK = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT/'.tmp/download-tests'))
 WORK.mkdir(parents=True, exist_ok=True)
 scratch = WORK/'files'
 scratch.mkdir(exist_ok=True)
@@ -60,6 +61,11 @@ class Handler(BaseHTTPRequestHandler):
             expected_cookie = 'bridge_dev_web_client=' + ('renewed' if start else 'fixture')
             if (urlsplit(self.path).path != expected_path or self.headers.get('Cookie') != expected_cookie
                     or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}'):
+                print('Cloud fixture rejected request:', {
+                    'pathMatches': urlsplit(self.path).path == expected_path,
+                    'cookieMatches': self.headers.get('Cookie') == expected_cookie,
+                    'originMatches': self.headers.get('Origin') == f'http://127.0.0.1:{self.server.server_port}',
+                }, flush=True)
                 self.send_response(403); self.send_header('Content-Length', '0'); self.end_headers(); return
         if scenario == 'unauthorized':
             self.send_response(401); self.send_header('Content-Length', '0'); self.end_headers(); return
@@ -94,13 +100,20 @@ class Handler(BaseHTTPRequestHandler):
 
 # Exercise the App's actual credential adapter without UIKit or an installed app.
 app_source = (ROOT/'mobile/ios/BridgePreview/App.swift').read_text()
-start = app_source.index('        manager.credentials = { [weak self] address,')
+start = app_source.index('        manager.authorizationHeaders = { [weak self] address,')
 end = app_source.index('        return manager', start)
 credential_adapter = app_source[start:end]
 start = app_source.index('    private func cookieName(')
 end = app_source.index('    private let page =', start)
 cookie_policy = app_source[start:end]
+account_source = (ROOT/'mobile/ios/BridgePreview/CloudAccount.swift').read_text()
+cloud_type = account_source[account_source.index('struct CloudConnection {'):account_source.index('final class CloudLoginForm:')]
+start = app_source.index('            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in', app_source.index('    private func finishRemoveConnection('))
+end = app_source.index('            if self.origin == target', start)
+cookie_cleanup = app_source[start:end]
 fixture = r'''import Foundation
+CLOUD_TYPE
+final class Document { var url: URL? }
 final class WKWebsiteDataStore {
     static let store = WKWebsiteDataStore()
     static func `default`() -> WKWebsiteDataStore { store }
@@ -110,12 +123,20 @@ final class FixtureCookieStore {
     var cookies: [HTTPCookie] = []
     var pending: (([HTTPCookie]) -> Void)?
     var delay = false
+    func delete(_ cookie: HTTPCookie) { cookies.removeAll { $0 === cookie } }
     func getAllCookies(_ done: @escaping ([HTTPCookie]) -> Void) {
         if delay { pending = done } else { done(cookies) }
     }
 }
 final class CloudCredentialController {
+    var generation = 0
     var saved: [String] = []
+    var cloudConnection: CloudConnection?
+    var web: Document?
+    var connectionError: String?
+    func removeLocalCookies(_ target: String, webLogins: [HTTPCookie]) {
+COOKIE_CLEANUP
+    }
     let defaults = UserDefaults(suiteName: "cloud-download-fixture-" + UUID().uuidString)!
 COOKIE_POLICY
     func manager() -> DownloadManager {
@@ -128,31 +149,56 @@ CREDENTIAL_ADAPTER
         let origin = "https://cloud.example", scope = origin + "/d/01234567-89ab-cdef-0123-456789abcdef"
         let url = URL(string: scope + "/api/desktop-sessions/claude/workspace/download")!
         let store = WKWebsiteDataStore.default().httpCookieStore
-        func cookie(_ name: String) -> HTTPCookie {
-            HTTPCookie(properties: [.name: name, .value: "fixture", .domain: "cloud.example", .path: "/", .secure: "TRUE"])!
+        func cookie(_ name: String, _ value: String = "fixture", domain: String = "cloud.example", path: String = "/") -> HTTPCookie {
+            HTTPCookie(properties: [.name: name, .value: value, .domain: domain, .path: path, .secure: "TRUE"])!
         }
         controller.saved = [origin]
         store.cookies = [cookie("__Host-bridge_web_client"), cookie("__Host-bridge_web_client_guest"), cookie("codex_mobile_session")]
-        var result: String?
-        manager.credentials!(origin, scope, url) { result = $0 }
-        precondition(result == "__Host-bridge_web_client=fixture", "App must select only the authenticated cloud cookie")
-        manager.credentials!(origin, origin, URL(string: origin + "/api/sessions/diagnostics")!) { result = $0 }
-        precondition(result == "codex_mobile_session=fixture", "Direct downloads keep the gateway cookie policy")
-        manager.credentials!(origin, scope, URL(string: origin + "/d/ffffffff-ffff-ffff-ffff-ffffffffffff/api/sessions/diagnostics")!) { result = $0 }
+        var result: [String: String]?
+        manager.authorizationHeaders!(origin, scope, url) { result = $0 }
+        precondition(result == ["Cookie": "__Host-bridge_web_client=fixture"], "App must select only the authenticated cloud cookie")
+        manager.authorizationHeaders!(origin, origin, URL(string: origin + "/api/sessions/diagnostics")!) { result = $0 }
+        precondition(result == ["Cookie": "codex_mobile_session=fixture"], "Direct downloads keep the gateway cookie policy")
+        manager.authorizationHeaders!(origin, scope, URL(string: origin + "/d/ffffffff-ffff-ffff-ffff-ffffffffffff/api/sessions/diagnostics")!) { result = $0 }
         precondition(result == nil, "App credential adapter rejects another computer")
         store.cookies = [cookie("__Host-bridge_web_client_guest"), cookie("codex_mobile_session")]
-        manager.credentials!(origin, scope, url) { result = $0 }
+        manager.authorizationHeaders!(origin, scope, url) { result = $0 }
         precondition(result == nil, "Guest and gateway cookies cannot authenticate account Web")
         store.cookies = [cookie("__Host-bridge_web_client")]; store.delay = true
-        manager.credentials!(origin, scope, url) { result = $0 }
+        manager.authorizationHeaders!(origin, scope, url) { result = $0 }
         controller.saved = []
         store.pending?(store.cookies)
         precondition(result == nil, "Removing the saved connection invalidates an outstanding cookie callback")
         store.pending = nil; store.delay = false; store.cookies = []
-        print("Production App credential adapter: cloud/direct isolation and connection removal passed")
+        let nativeOrigin = "http://127.0.0.1:12345", grant = String(repeating: "c", count: 32)
+        let native = CloudConnection(value: ["entry": nativeOrigin + "/#cmb-cloud=" + grant,
+            "archiveOrigin": "https://" + String(repeating: "a", count: 64) + ".cloud.codexbridge.invalid"],
+            profile: "one", binding: "first", name: "fixture")!
+        let nativeURL = URL(string: nativeOrigin + "/api/sessions/diagnostics")!
+        controller.cloudConnection = native; controller.web = Document(); controller.web?.url = native.entry
+        manager.authorizationHeaders!(nativeOrigin, nativeOrigin, nativeURL) { result = $0 }
+        precondition(result == ["X-CMB-Cloud-View": grant])
+        controller.web?.url = URL(string: "http://127.0.0.1:22345/")
+        manager.authorizationHeaders!(nativeOrigin, nativeOrigin, nativeURL) { result = $0 }
+        precondition(result == nil, "Another listener cannot use the old grant")
+
+        let webLogin = cookie("__Host-bridge_web_client"), guest = cookie("__Host-bridge_web_client_guest")
+        let otherHost = cookie("__Host-bridge_web_client", domain: "other.example")
+        let direct = cookie("codex_mobile_session_other"), legacy = cookie("codex_mobile_session", path: "/d/legacy/")
+        store.cookies = [webLogin, guest, otherHost, direct, legacy]
+        controller.removeLocalCookies(origin, webLogins: [webLogin])
+        precondition(store.cookies.count == 4 && !store.cookies.contains { $0 === webLogin })
+        let renewed = cookie("__Host-bridge_web_client", "new-login")
+        store.cookies = [renewed]
+        controller.removeLocalCookies(origin, webLogins: [webLogin])
+        precondition(store.cookies.first === renewed, "Late removal cannot log out a new account")
+        controller.removeLocalCookies(origin + "/d/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", webLogins: [renewed])
+        precondition(store.cookies.first === renewed, "Removing a legacy binding preserves the host cloud login")
+        store.cookies = []
+        print("Production App authorization and scoped cookie removal passed")
     }
 }
-'''.replace('COOKIE_POLICY', cookie_policy).replace('CREDENTIAL_ADAPTER', credential_adapter)
+'''.replace('CLOUD_TYPE', cloud_type).replace('COOKIE_POLICY', cookie_policy).replace('COOKIE_CLEANUP', cookie_cleanup).replace('CREDENTIAL_ADAPTER', credential_adapter)
 (WORK/'CloudCredentialController.swift').write_text(fixture)
 
 

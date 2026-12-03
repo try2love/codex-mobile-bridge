@@ -2,7 +2,11 @@
 
 Status: implemented
 
+后续[原生工具启动兼容与持久解除接管](../bug-fix/2026-11-29-codex-native-tool-launch-compatibility.md)补充 macOS 签名监督进程、辅助 CLI 透传及用户可撤销的普通启动环境；本篇保留首次普通启动设计与当时验收范围。
+
 后续[双端初始化与接口增量兼容](2026-11-22-codex-shared-initialization.md)补充应用管理、断线提示和 Linux 菜单入口；本篇保留 macOS 普通启动登记机制及实机边界。[Windows/Linux 后续实现](2026-11-22-codex-windows-linux-ordinary-launch.md)另行记录普通图标和菜单验收。
+
+[普通启动登记独立修复](../bug-fix/2026-12-01-persistent-codex-launch-repair.md)补充已初始化配置在当前连接不可用时的独立登记维护、诊断回执及 macOS 更新占用保护；本篇保留原分派器机制与历史验收边界。
 
 ## 问题
 
@@ -42,6 +46,23 @@ GUI 会话变量作用于该用户今后的 GUI 启动，因此分派器必须�
 - [原生连接恢复](../bug-fix/2026-11-21-desktop-connection-recovery.md)：沿用持续监视、准备事务和冻结程序不可原位覆盖；增加普通启动入口。
 - [启动准备](2026-11-12-native-runtime-startup-preparation.md)：用户此次允许为减少重复操作登记 GUI 会话环境；首次任务保护仍沿用。
 - [独立客户端实例](../architecture/2026-11-05-independent-client-instances.md)：保留其他 profile 和原 App 隔离，分派器不把默认接入套到其他实例。
+
+## 2026-12-01 Local 接入缺失调查
+
+用户在手机云网页持续看到“尚未连接原桌面会话”。本次只读调查确认，故障位于本机 Bridge 到 Codex 的执行连接：保存历史可读，但当前 App 没有加载 Bridge 适配器，旧 IPC 也没有监听者。此前隔离 Test 的普通启动验收不能作为这套 Local 配置已经登记的证据。
+
+- Codex 当日北京时间 07:58:46 的原生日志记录 `transport=stdio`，直接启动包内 `CodexCLI.app/Contents/MacOS/codex`，原生初始化成功；当前父子进程链为主 App、utility host、原 CLI，中间没有 Bridge 适配器。
+- 旧 `~/.codex/ipc/ipc.sock` 文件仍存在，但新建只读连接立即得到 `ConnectionRefusedError` / errno 61。共享运行目录只有旧配置、启动脚本、锁和完成回执，没有 `active.json`；生产 `hosted_endpoint()` 返回空。
+- 当前 GUI 会话没有 `CODEX_CLI_PATH`，共享目录没有 `ordinary-launch.json` 和 `gui/`，用户 LaunchAgents 也没有 `io.github.try2love.codexmobilebridge.codex-launch.plist`。当前安装包包含普通启动登记相关函数和原生 helper，不能把这一现场归因为安装包完全没有该功能。
+- 对正在运行的网关通过本地管理通道执行 `accounts/list`，返回 `configured=true`，但准备状态为 `waiting`，原因是“无法确认 Codex 桌面任务状态，请检查桌面后重试”，且 `taskStateUnavailable=true`。旧的 `switch.phase=complete` 只证明此前初始化事务结束，不证明当前 App 仍有执行通道或普通启动登记。
+- 网关日志当日 09:20:34 和 11:09:15 的重连请求分别约 20.32 秒、20.34 秒后返回 HTTP 409；09:23:17 的一次重连约 1.6 毫秒即返回 409。这与无可用传输时的重连等待、直接重建失败相符；日志没有记录请求体，不能仅凭耗时确认每次按钮参数。日志中的 `written=True` 描述 HTTP 响应写出，不能解释为模型消息已发送。
+
+持续出现的机制是：普通启动未接入 → 没有可用执行通道 → 自动准备无法核验原桌面任务，保留等待 → 只有成功核验现有通道或完成初始化才会执行 `ordinary_launch()`，因此缺失登记不会在这次等待中补齐。网页在 `desktopRestartRecommended` 为真时优先展示这条通用提示，覆盖更具体的连接错误；它不是独立的云服务器故障证据。
+
+反复重建 follower 不会为已经运行的原 App 补装 stdio 适配器。恢复应使用既有“初始化连接”事务，在核验任务或完成必要的显式未知任务确认后正常重启，并同时验证真实执行通道、普通启动记录、GUI 环境和登录启动项。仅重启网关、重装手机或重部署云服务器不能补上本次缺失的 App 启动接入。既有未知任务保护不应为了消除提示而放宽。
+
+本次没有激活聊天、发送模型请求、初始化、重启、修改启动环境或部署。脱敏证据保存在私有 `.tmp/desktop-connection-investigation-20261201/evidence.json`。现存日志不能确认普通启动登记最初为何缺失，也不能区分从未登记与后来被清理；本次结论不宣称恢复已经完成。09:22 另有模型/Skill 目录初始化超时，随后模型目录读取恢复，但桌面重连仍失败，不能用目录恢复代替执行通道验收。
+
 
 
 ## 2026-12-03 VNT 验收中的恢复边界

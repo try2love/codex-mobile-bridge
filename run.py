@@ -192,8 +192,8 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
                           lan_addresses=monitor.addresses())
     address_notifications = AddressNotifications(args.config.parent, notification_urls, server.instance_id)
     notifications = Notifications(bridge, args.config.parent, lambda: server.origins, lambda: config.get('publicUrl', ''), desktop_sessions=server.desktop_sessions)
-    from bridge.features.network.cloud_connector import Connector
-    cloud = Connector(args.config.parent, server)
+    from bridge.features.network.cloud_profiles import CloudConnectors
+    cloud = CloudConnectors(args.config.parent, server)
     def valid_push_session(key):
         with server.auth.lock:
             session = server.auth.sessions.get(key)

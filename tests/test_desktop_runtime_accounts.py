@@ -1,4 +1,5 @@
 """Explicit shared Desktop initialization without starting a real App."""
+import json
 import os
 import threading
 import unittest
@@ -60,6 +61,114 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
     def run_initialization(self):
         self.manager.control(self.value)
         test_accounts.wait_for_account_worker(self)
+
+    def test_manual_prepare_repairs_owned_cli_environment_only_after_exit(self):
+        events=[]
+        self.mocks['stop'].side_effect=lambda *a,**k:events.append('stop')
+        self.mocks['configure'].side_effect=lambda *a,**k:events.append('configure')
+        self.app.start.side_effect=lambda:events.append('start')
+        with patch.object(self.manager,'repair_native_cli_environment',side_effect=lambda paths:events.append('repair'),create=True) as repair:
+            self.run_initialization()
+        repair.assert_called_once()
+        self.assertEqual(events,['stop','configure','repair','start'])
+
+    def test_automatic_preparation_never_repairs_persisted_cli_environment(self):
+        self.mocks['connect'].side_effect=[None,Mock()]
+        with patch.object(self.manager,'repair_native_cli_environment',create=True) as repair:
+            self.manager.prepare_desktop_runtime(self.app)
+        repair.assert_not_called()
+
+    def test_environment_file_drift_is_not_overwritten(self):
+        config=self.home/'config.toml'
+        config.write_text('[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/owned/gateway"\n')
+        external=b'# external editor changed this file\n'
+        def changed(*args):
+            config.write_bytes(external)
+            return '[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/official/codex"\n'
+        with patch('bridge.clients.codex.desktop_runtime.remove_owned_cli_overrides',side_effect=changed), \
+             patch.object(accounts_module,'private_bytes') as write:
+            with self.assertRaisesRegex(ValueError,'正在变化'):
+                self.manager.repair_native_cli_environment(())
+        write.assert_not_called()
+        self.assertEqual(config.read_bytes(),external)
+
+    def test_environment_read_access_time_does_not_block_owned_migration(self):
+        config=self.home/'config.toml'
+        original=b'[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/owned/gateway"\nOTHER="keep"\n'
+        config.write_bytes(original)
+        read_bytes=Path.read_bytes
+        file_stat=Path.stat
+        accessed=False
+        def read_with_access(path):
+            nonlocal accessed
+            value=read_bytes(path)
+            if path==config:
+                accessed=True
+            return value
+        def stat_with_access(path,*args,**kwargs):
+            current=file_stat(path,*args,**kwargs)
+            if path!=config or not accessed:
+                return current
+            # Model NTFS's read-only access-time update even on noatime hosts.
+            # os.utime after reading would also change POSIX ctime, unlike NTFS.
+            values=list(current)
+            values[7]+=1
+            return os.stat_result(values,{'st_atime_ns':current.st_atime_ns+1_000_000_000,
+                'st_mtime_ns':current.st_mtime_ns,'st_ctime_ns':current.st_ctime_ns})
+        with patch.object(Path,'read_bytes',read_with_access), patch.object(Path,'stat',stat_with_access):
+            self.manager.repair_native_cli_environment({os.path.normcase(os.path.normpath('/owned/gateway'))})
+        self.assertEqual(config.read_bytes(),original.replace(b'CODEX_CLI_PATH="/owned/gateway"',b''))
+
+    def test_environment_same_bytes_atomic_replacement_is_not_overwritten(self):
+        config=self.home/'config.toml'
+        original=b'[mcp_servers.node_repl.env]\nCODEX_CLI_PATH="/owned/gateway"\n'
+        config.write_bytes(original)
+        original_inode=config.stat().st_ino
+        remove_owned=desktop_runtime.remove_owned_cli_overrides
+        replaced=[]
+        def replace_during_parse(text,owned):
+            current=config.stat()
+            replacement=config.with_name('replacement.toml')
+            replacement.write_bytes(original)
+            os.utime(replacement,ns=(current.st_atime_ns,current.st_mtime_ns))
+            os.replace(replacement,config)
+            replaced.append(config.stat().st_ino)
+            return remove_owned(text,owned)
+        with patch.object(desktop_runtime,'remove_owned_cli_overrides',side_effect=replace_during_parse), \
+             patch.object(accounts_module,'private_bytes') as write:
+            with self.assertRaisesRegex(ValueError,'正在变化'):
+                self.manager.repair_native_cli_environment({os.path.normcase(os.path.normpath('/owned/gateway'))})
+        self.assertEqual(len(replaced),1)
+        self.assertNotEqual(replaced[0],original_inode)
+        write.assert_not_called()
+        self.assertEqual(config.read_bytes(),original)
+
+    def test_released_takeover_never_prepares_or_restarts_at_startup(self):
+        with patch.object(desktop_runtime,'takeover_disabled',return_value=True):
+            self.assertFalse(self.manager.prepare_desktop_runtime(self.app))
+        self.assertEqual(self.manager.desktop_preparation,{'state':'disabled'})
+        self.mocks['connect'].assert_not_called();self.mocks['configure'].assert_not_called()
+        self.mocks['inspect'].assert_not_called();self.app.start.assert_not_called()
+
+    def test_release_uses_same_account_action_without_stopping_running_tasks(self):
+        self.manager.launch_registration = {'state': 'ready'}
+        with patch.object(desktop_runtime,'release_takeover',return_value={'environmentRestored':True}) as release:
+            self.manager.control({'action':'releaseDesktopRuntime','confirmed':True})
+        release.assert_called_once_with(self.home)
+        self.assertEqual(self.manager.desktop_preparation['state'],'disabled')
+        self.assertIsNone(self.manager.launch_registration)
+        self.bridge.assert_desktop_idle.assert_not_called();self.mocks['stop'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_external_release_hides_and_clears_a_previous_registration_result(self):
+        self.manager.launch_registration = {'state': 'ready'}
+        with patch.object(desktop_runtime, 'takeover_disabled', return_value=True), \
+                patch.object(desktop_runtime, 'ordinary_launch_status') as saved:
+            status = self.manager.desktop_runtime_status()
+        self.assertTrue(status['disabled'])
+        self.assertIsNone(status['launchRegistration'])
+        self.assertIsNone(self.manager.launch_registration)
+        saved.assert_not_called()
 
     def test_external_management_allows_transport_preparation_without_config_writes(self):
         self.manager.index['accessManagement'] = 'external'
@@ -178,6 +287,60 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
                 self.assertEqual(self.manager.state, original)
                 self.assertEqual(self.manager.desktop_preparation['state'], 'waiting')
                 self.assertEqual(self.manager.desktop_preparation.get('taskStateUnavailable', False), isinstance(error, (TaskStateUnavailable, TaskAuditIncomplete)))
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'macOS launch registration uses POSIX ownership')
+    @patch.object(desktop_runtime.sys, 'platform', 'darwin')
+    def test_completed_registration_is_repaired_before_unknown_task_audit(self):
+        self.mocks['settings'].return_value = {'version': 1, 'home': str(self.home.resolve()),
+            'application': str(self.app.executable), 'cli': str(Path(self.manager.runtime).resolve())}
+        desktop_runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        desktop_runtime._write(desktop_runtime.directory(self.home)/'settings.json', json.dumps(self.mocks['settings'].return_value))
+        self.mocks['connect'].return_value = None
+        self.mocks['inspect'].side_effect = [self.running]
+        self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('unknown')
+        self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
+        self.mocks['ordinary_launch'].assert_called_once()
+        self.assertEqual(self.mocks['ordinary_launch'].call_args.args, (self.home, self.app.executable))
+        status = self.manager.desktop_runtime_status()
+        self.assertEqual(status['launchRegistration']['state'], 'ready')
+        self.assertEqual(status['preparation']['state'], 'waiting')
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'macOS launch registration uses POSIX ownership')
+    @patch.object(desktop_runtime.sys, 'platform', 'darwin')
+    def test_registration_repair_does_not_wait_for_account_operation_gate(self):
+        self.mocks['settings'].return_value = {'version': 1, 'home': str(self.home.resolve()),
+            'application': str(self.app.executable), 'cli': str(Path(self.manager.runtime).resolve())}
+        desktop_runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        desktop_runtime._write(desktop_runtime.directory(self.home)/'settings.json', json.dumps(self.mocks['settings'].return_value))
+        with patch.object(self.manager, 'gate', Mock(acquire=Mock(return_value=False))):
+            self.assertTrue(self.manager.prepare_desktop_runtime(self.app))
+        self.mocks['ordinary_launch'].assert_called_once()
+        self.mocks['stop'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_registration_failure_survives_preparation_state_and_manager_restart(self):
+        self.mocks['ordinary_launch'].side_effect = ValueError('启动配置冲突')
+        self.manager.prepare_desktop_runtime(self.app)
+        self.assertEqual(self.manager.desktop_runtime_status()['launchRegistration']['state'], 'failed')
+        restored = accounts_module.Accounts(self.bridge).desktop_runtime_status()['launchRegistration']
+        self.assertEqual(restored['state'], 'unchecked')
+        self.assertIn('启动配置冲突', restored['lastError'])
+        self.mocks['stop'].assert_not_called()
+
+    def test_invalid_registration_history_does_not_discard_a_healthy_connection(self):
+        desktop_runtime.private_directory(desktop_runtime.directory(self.home))
+        desktop_runtime._write(desktop_runtime.directory(self.home)/'ordinary-launch-status.json', '[]')
+        self.assertFalse(self.manager.prepare_desktop_runtime(self.app))
+        status = self.manager.desktop_runtime_status()
+        self.assertEqual(status['preparation']['state'], 'ready')
+        self.assertEqual(status['launchRegistration']['state'], 'failed')
+        self.assertIn('记录无法核验', status['launchRegistration']['error'])
         self.mocks['stop'].assert_not_called()
         self.mocks['configure'].assert_not_called()
         self.app.start.assert_not_called()
@@ -374,6 +537,27 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.assertIs(self.manager.state.get('taskStateUnavailable'), True)
         self.assertIn('audit timeout', self.manager.state['error'])
         self.mocks['stop'].assert_not_called()
+
+    def test_initialization_does_not_replay_a_submitted_normal_quit(self):
+        self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('tasks unavailable')
+        self.run_initialization()
+        root = desktop_runtime.directory(self.home)
+        desktop_runtime.private_directory(root)
+        receipt = root / 'normal-quit.json'
+        desktop_runtime._write(receipt, json.dumps({'version': 1, 'phase': 'submitted',
+            'target': {'processes': {'41': self.identity}}}))
+        before = receipt.read_bytes()
+        self.mocks['inspect'].side_effect = [self.running, self.running, self.stopped]
+        self.value = {**self.value, 'requestId': str(uuid.uuid4()), 'acknowledgeUnavailable': True}
+        with patch.object(desktop_runtime, 'runtime_alive', return_value=True):
+            self.run_initialization()
+        self.assertEqual(self.manager.state['phase'], 'failed')
+        self.assertIn('上次 Codex 正常退出结果', self.manager.state['error'])
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+        self.assertIsNone(desktop_runtime.preparation(self.home))
+        self.assertEqual(receipt.read_bytes(), before)
 
     def test_unavailable_confirmation_requires_failed_audit_and_never_skips_busy_tasks(self):
         with self.assertRaisesRegex(ValueError, '核验'):

@@ -8,7 +8,7 @@ from pathlib import Path
 from bridge.platforms.macos.force_exit import Native
 
 
-def _environment(pid, names):
+def _launch_data(pid):
     libc = ctypes.CDLL(None, use_errno=True)
     libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint,
                             ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
@@ -16,11 +16,13 @@ def _environment(pid, names):
     libc.sysctl.restype = ctypes.c_int
     mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2, pid.
     size = ctypes.c_size_t()
-    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) or not 4 <= size.value <= 2_000_000:
-        raise OSError('Codex daemon launch data unavailable')
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0):
+        raise OSError(ctypes.get_errno(), 'Codex daemon launch data unavailable')
+    if not 4 <= size.value <= 2_000_000:
+        raise OSError('Codex daemon launch data invalid')
     data = ctypes.create_string_buffer(size.value)
     if libc.sysctl(mib, 3, data, ctypes.byref(size), None, 0):
-        raise OSError('Codex daemon launch data unavailable')
+        raise OSError(ctypes.get_errno(), 'Codex daemon launch data unavailable')
     raw = data.raw[:size.value]
     argc = struct.unpack_from('i', raw)[0]
     if not 0 <= argc <= 256:
@@ -30,10 +32,23 @@ def _environment(pid, names):
         position += 1
     if position >= len(raw):
         raise OSError('Codex daemon launch data invalid')
+    arguments = []
     for _ in range(argc):
-        position = raw.index(b'\0', position) + 1
+        end = raw.index(b'\0', position)
+        arguments.append(os.fsdecode(raw[position:end]))
+        position = end + 1
     while position < len(raw) and raw[position] == 0:
         position += 1
+    return arguments, raw, position
+
+
+def process_arguments(pid):
+    """The caller must verify process identity before and after this read."""
+    return _launch_data(pid)[0]
+
+
+def _environment(pid, names):
+    _, raw, position = _launch_data(pid)
     wanted = {name.encode(): name for name in names}
     selected = {}
     while position < len(raw):

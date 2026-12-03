@@ -1,7 +1,7 @@
 'use strict';
 // Appearance is local to this browser; no desktop or account settings are changed.
 const ChatAppearance=(()=>{
-  const defaults={theme:'system',accent:'#4664ed',fontSize:16,codeSize:13,density:'standard',showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true};
+  const defaults={theme:'system',accent:'#4664ed',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true};
   function normalize(value={}){
     if(!value||typeof value!=='object')value={};
     return {theme:['system','light','dark'].includes(value.theme)?value.theme:defaults.theme,
@@ -9,6 +9,10 @@ const ChatAppearance=(()=>{
       fontSize:Number.isInteger(value.fontSize)&&value.fontSize>=10&&value.fontSize<=32?value.fontSize:defaults.fontSize,
       codeSize:Number.isInteger(value.codeSize)&&value.codeSize>=8&&value.codeSize<=28?value.codeSize:defaults.codeSize,
       density:['compact','standard','relaxed'].includes(value.density)?value.density:defaults.density,
+      listFontSize:Number.isInteger(value.listFontSize)&&value.listFontSize>=10&&value.listFontSize<=28?value.listFontSize:defaults.listFontSize,
+      listDensity:['compact','standard','relaxed'].includes(value.listDensity)?value.listDensity:['compact','standard','relaxed'].includes(value.density)?value.density:defaults.listDensity,
+      listSessionGap:Number.isInteger(value.listSessionGap)&&value.listSessionGap>=0&&value.listSessionGap<=40?value.listSessionGap:defaults.listSessionGap,
+      listHeaderGap:Number.isInteger(value.listHeaderGap)&&value.listHeaderGap>=0&&value.listHeaderGap<=40?value.listHeaderGap:defaults.listHeaderGap,
       showReasoning:typeof value.showReasoning==='boolean'?value.showReasoning:defaults.showReasoning,
       showProcess:typeof value.showProcess==='boolean'?value.showProcess:defaults.showProcess,
       showToolImages:typeof value.showToolImages==='boolean'?value.showToolImages:defaults.showToolImages,
@@ -45,14 +49,30 @@ if(typeof document!=='undefined')(()=>{
   function preserveReading(change){
     const timeline=typeof chatTimeline==='undefined'?null:chatTimeline;
     const anchor=timeline?.capture(),bottom=timeline?.following;
+    const lists=[...document.querySelectorAll('.sessions')].filter(list=>list.clientHeight>0).map(list=>{
+      const top=list.getBoundingClientRect().top,scroll=list.scrollTop;
+      const rows=scroll>0?[...list.querySelectorAll('.session')].filter(node=>node.getBoundingClientRect().height>0):[],index=rows.findIndex(node=>node.getBoundingClientRect().bottom>top),row=rows[index];
+      return {list,scroll,row,previous:rows[index-1],offset:row?row.getBoundingClientRect().top-top:0};
+    });
     change();
-    requestAnimationFrame(()=>{if(timeline&&timeline===chatTimeline)timeline.restore(anchor,bottom);});
+    requestAnimationFrame(()=>{
+      if(timeline&&timeline===chatTimeline)timeline.restore(anchor,bottom);
+      for(const {list,scroll,row,previous,offset} of lists){
+        if(!list.isConnected||!list.clientHeight)continue;
+        if(row?.isConnected&&list.contains(row)){
+          const bounds=row.getBoundingClientRect(),gap=previous?.isConnected?bounds.top-previous.getBoundingClientRect().bottom:Infinity;
+          const visibleOffset=Math.min(Math.max(offset,1-bounds.height),gap);
+          list.scrollTop+=bounds.top-list.getBoundingClientRect().top-visibleOffset;
+        }
+        else list.scrollTop=scroll;
+      }
+    });
   }
   function save(notify=true){try{localStorage.setItem(key,JSON.stringify(settings));}catch{}if(notify)document.dispatchEvent(new CustomEvent('bridge-appearance-change',{detail:{...settings}}));}
   function apply(){
     const dark=settings.theme==='dark'||settings.theme==='system'&&(window.BridgeNativeTheme?.dark??system.matches);
     const colors=ChatAppearance.colors(settings.accent,dark);
-    root.dataset.theme=dark?'dark':'light';root.dataset.density=settings.density;
+    root.dataset.theme=dark?'dark':'light';root.dataset.density=settings.density;root.dataset.listDensity=settings.listDensity;
     root.dataset.showActivity=String(settings.showActivity);
     root.dataset.showComputer=String(settings.showComputer);get('appearance-computer').checked=settings.showComputer;
     root.dataset.showPushplus=String(settings.showPushplus);root.dataset.showAccounts=String(settings.showAccounts);
@@ -70,11 +90,23 @@ if(typeof document!=='undefined')(()=>{
     root.style.setProperty('--soft',settings.accent+(dark?'29':'12'));
     root.style.setProperty('--message-size',settings.fontSize+'px');
     root.style.setProperty('--code-size',settings.codeSize+'px');
+    for(const [name,value] of [['--session-font-size',settings.listFontSize],['--session-meta-size',settings.listFontSize===null?null:Math.max(10,settings.listFontSize-3)],['--session-source-size',settings.listFontSize===null?null:Math.max(10,settings.listFontSize-4)],['--session-gap',settings.listSessionGap]]){
+      if(value===null)root.style.removeProperty(name);else root.style.setProperty(name,value+'px');
+    }
+    root.style.setProperty('--session-header-gap',settings.listHeaderGap+'px');
     document.querySelector('meta[name="theme-color"]').content=dark?'#17181c':'#ffffff';
     for(const [id,value] of Object.entries({theme:settings.theme,accent:settings.accent,font:settings.fontSize,code:settings.codeSize,density:settings.density}))get('appearance-'+id).value=value;
     get('appearance-font-value').textContent=settings.fontSize+' px';get('appearance-code-value').textContent=settings.codeSize+' px';
+    listControls();
     get('appearance-activity').checked=settings.showActivity;get('appearance-reasoning').checked=settings.showReasoning;get('appearance-process').checked=settings.showProcess;
     document.querySelectorAll('[data-accent]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.accent===settings.accent.toLowerCase())));
+  }
+  function listControls(){
+    const font=settings.listFontSize??(BridgeLayout.isCompactViewport()?14:13),gap=settings.listSessionGap??{compact:0,standard:2,relaxed:4}[settings.listDensity];
+    for(const [id,value] of [['list-font',font],['list-session-gap',gap],['list-header-gap',settings.listHeaderGap]]){
+      get('appearance-'+id).value=value;get('appearance-'+id+'-value').textContent=value+' px';
+    }
+    get('appearance-list-density').value=settings.listDensity;
   }
   function change(values){preserveReading(()=>{settings=ChatAppearance.normalize({...settings,...values});apply();save();if(Object.hasOwn(values,'theme'))document.dispatchEvent(new CustomEvent('bridge-theme-change',{detail:{theme:settings.theme}}));});}
   function nativeTheme(){
@@ -103,6 +135,8 @@ if(typeof document!=='undefined')(()=>{
   get('appearance-font').oninput=()=>change({fontSize:Number(get('appearance-font').value)});
   get('appearance-code').oninput=()=>change({codeSize:Number(get('appearance-code').value)});
   get('appearance-density').onchange=()=>change({density:get('appearance-density').value});
+  get('appearance-list-density').onchange=()=>change({listDensity:get('appearance-list-density').value});
+  for(const [id,key] of [['list-font','listFontSize'],['list-session-gap','listSessionGap'],['list-header-gap','listHeaderGap']])get('appearance-'+id).oninput=()=>change({[key]:Number(get('appearance-'+id).value)});
   get('appearance-reasoning').onchange=()=>change({showReasoning:get('appearance-reasoning').checked});
   get('appearance-computer').onchange=()=>change({showComputer:get('appearance-computer').checked});
   get('appearance-activity').onchange=()=>change({showActivity:get('appearance-activity').checked});
@@ -114,6 +148,7 @@ if(typeof document!=='undefined')(()=>{
   get('appearance-accounts').onchange=()=>change({showAccounts:get('appearance-accounts').checked});
   get('appearance-reset').onclick=()=>change(ChatAppearance.defaults);
   system.addEventListener('change',()=>{if(settings.theme==='system')preserveReading(apply);});
+  window.addEventListener('resize',listControls);
   const revealMessage=()=>composerToolbar.setCollapsed(false);
   window.BridgePresentation={resizeMessage,openChat:()=>requestAnimationFrame(revealMessage),showError:revealMessage};
   apply();nativeTheme();resizeMessage();

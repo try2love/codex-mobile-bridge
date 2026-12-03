@@ -143,10 +143,11 @@ test('multiple native active connections are first and cannot be switched again'
   const buttons=ui.all().filter(node=>node.tag==='button'&&['当前接入','切换到此接入'].includes(node.textContent));assert.deepEqual(buttons.map(button=>button.disabled),[true,true,false]);
   ui.panel.choose(row('api'));assert.equal(ui.prompts.length,0);ui.panel.value.canSwitch=false;ui.panel.choose(row('other'));assert.equal(ui.prompts.length,0);
 });
-test('first visible visit queries automatically; manual quota query resets the five minute clock',async()=>{
+test('first visible visit reads quota; idle time never starts a quota query',async()=>{
   const ui=fixture();ui.setValue(snapshot([row('current')]));await ui.panel.resume();assert.deepEqual(ui.calls.map(call=>call.action),['list','details']);assert.equal(ui.calls[1].refresh,false);
   await ui.advance(299000);assert.equal(ui.calls.length,2);await ui.panel.perform({action:'details',id:'current',refresh:true});assert.equal(ui.calls.length,3);
-  await ui.advance(1000);assert.equal(ui.calls.length,3);await ui.advance(299000);assert.deepEqual(ui.calls.map(call=>call.action),['list','details','details','list','details']);
+  await ui.advance(300000);assert.equal(ui.calls.length,3);
+  await ui.panel.resume();assert.deepEqual(ui.calls.map(call=>call.action),['list','details','details','list','details']);
 });
 test('hidden panels do not query quota and resume when overdue',async()=>{
   const ui=fixture();ui.setValue(snapshot([row('current')]));await ui.panel.resume();ui.setVisible(false);await ui.advance(300000);assert.equal(ui.calls.length,2);assert.equal(ui.timers.size,0);
@@ -155,13 +156,13 @@ test('hidden panels do not query quota and resume when overdue',async()=>{
 for(const provider of ['zcode','deepseek'])test(`${provider} skips unsupported quota reads on open and refresh`,async()=>{
   const ui=fixture({provider});ui.setValue({...snapshot([{...row('current'),saved:false},row('saved')]),capabilities:{quota:false}});
   await ui.panel.resume();await ui.panel.refresh(true);await ui.advance(300000);
-  assert.deepEqual(ui.calls.map(call=>call.action),['list','list','list']);
+  assert.deepEqual(ui.calls.map(call=>call.action),['list','list']);
   assert.equal(ui.panel.error,'');
 });
-test('Claude list, timer, and return visits only read saved quota snapshots',async()=>{
+test('Claude list and return visits only read saved quota snapshots',async()=>{
   const ui=fixture({provider:'claude'});ui.setValue(snapshot([row('current'),row('saved')]));
   await ui.panel.resume();await ui.advance(300000);ui.setVisible(false);await ui.advance(300000);ui.setVisible(true);await ui.panel.resume();
-  assert.deepEqual(ui.calls.map(call=>call.action),['list','list','list']);
+  assert.deepEqual(ui.calls.map(call=>call.action),['list','list']);
   assert.match(ui.text(),/尚未查询/);
   ui.english();assert.match(ui.text(),/Not queried yet/);
 });
@@ -352,8 +353,7 @@ test('model quota pools and aligned windows use shared display for every provide
   assert.match(ui.text(),/Shared pool/);assert.match(ui.text(),/共用模型：Model A/);assert.match(ui.text(),/已用 100%/);
   assert.equal(ui.all().filter(node=>node.className==='quota-chip is-placeholder').length,1);
   const model=ui.all().find(node=>node.tag==='details'&&node.dataset.quotaKey===':a');assert.ok(model);
-  const pending=[...ui.timers.values()].find(row=>row.due===ui.now()+60000);assert.ok(pending);
-  let reads=0;ui.setHandler(async()=>{reads++;return {};});ui.setVisible(false);await ui.advance(60000);assert.equal(reads,0);
+  let reads=0;ui.setHandler(async()=>{reads++;return {};});await ui.advance(60000);assert.equal(reads,0);
   ui.panel.dispose();
  }
 });

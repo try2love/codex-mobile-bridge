@@ -70,6 +70,10 @@ def run(configuration, arguments):
     if value.get('version') != VERSION or config_path != directory(home) / 'settings.json':
         raise ValueError('Invalid shared Desktop runtime configuration')
     cli = value['cli']
+    os.environ['CODEX_CLI_PATH'] = cli
+    from .desktop_runtime import takeover_disabled
+    if takeover_disabled(home):
+        os.execv(cli, [cli, *arguments])
     generation = str(uuid.uuid4())
     endpoint = socket_path(home, generation)
     server_args = server_arguments(arguments, endpoint)
@@ -106,7 +110,9 @@ def run(configuration, arguments):
 
 def _passthrough(cli, arguments, first):
     """Preserve an auxiliary stdio caller after examining its first message."""
-    child = subprocess.Popen([cli, *arguments], stdin=subprocess.PIPE)
+    env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
+    env['CODEX_CLI_PATH'] = cli
+    child = subprocess.Popen([cli, *arguments], stdin=subprocess.PIPE, env=env)
     stop = threading.Event()
     def input_loop():
         try:
@@ -153,10 +159,11 @@ def _serve(config, app, arguments, endpoint, initialize, generation):
     try:
         # The native runtime inherits the App's environment and working dir.
         # Only transport changes. Its stderr belongs to the original App.
-        native = subprocess.Popen([config['cli'], *arguments], stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL)
+        from .desktop_runtime import spawn_native, bind_supervisor
+        native = spawn_native(config, arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         record['runtime'] = process_identity(native.pid)
-        if record['runtime']['parent'] != os.getpid():
+        bind_supervisor(record, native)
+        if record['runtime']['parent'] != record.get('supervisor', record['adapter'])['pid']:
             raise ValueError('Native Desktop child identity changed')
         _write(active, json.dumps(record))
         deadline = time.monotonic() + 25
@@ -181,7 +188,7 @@ def _serve(config, app, arguments, endpoint, initialize, generation):
         _write(active, json.dumps(record))
         # Bundled `bin/codex` may be a native launch script that execs CodexCLI.app.
         # Pin the actual child generation, not the spelling of the launch command.
-        if process_identity(app['pid']) != app or record['runtime']['parent'] != os.getpid():
+        if process_identity(app['pid']) != app or record['runtime']['parent'] != record.get('supervisor', record['adapter'])['pid']:
             raise ValueError('Native Desktop process identity changed')
         def emit(packet):
             with output_lock:

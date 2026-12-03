@@ -32,6 +32,8 @@ CONFIG_FILES = ('config.json', 'desktop.json', 'desktop-appearance.json', 'auth-
                 'network-adaptation.json', 'desktop-sessions/settings.json', 'desktop-sessions/settings.user.json',
                 'client-instances/entries.json', 'codex-entries/entries.json', 'cli-access/index.json',
                 'account-drafts.json', '.credential-vault/key', '.credential-vault/connections.enc',
+                '.credential-vault/cloud.enc', 'cloud-vault.json', 'cloud-account.json', 'cloud-profiles.json', 'cloud-bindings.json',
+                'cloud-access.json', 'cloud-web-access.json', 'cloud-entitlement.json', 'cloud-redemption.json',
                 'zcode-official.json', 'zcode-official-auth.enc', 'zcode-official-auth.legacy.enc')
 ACCOUNT_FILES = ('index.json', 'switch.json', 'shared-daemon-stop.json', 'reset-dynamic.json',
                  'reminders.json', 'global-reset-watch.json')
@@ -89,6 +91,17 @@ def configuration_files(data):
         if (root / '.credential-vault').is_symlink():
             raise ValueError('网关凭据目录不能使用符号链接。')
         yield from (root / name for name in CONFIG_FILES)
+        profiles = root / 'cloud-profiles'
+        if profiles.is_symlink():
+            raise ValueError('云连接目录不能使用符号链接。')
+        if profiles.is_dir():
+            for profile in profiles.iterdir():
+                if re.fullmatch(r'[0-9a-f]{64}', profile.name):
+                    if profile.is_symlink():
+                        raise ValueError('云连接目录不能使用符号链接。')
+                    if profile.is_dir():
+                        yield from (profile / name for name in ('cloud-status.json', 'cloud-entitlement.json',
+                                                               'cloud-redemption.json'))
         accounts = root / 'accounts'
         if accounts.is_symlink():
             raise ValueError('账号目录不能使用符号链接。')
@@ -193,6 +206,9 @@ def configuration_snapshot(data, *, rollback=False, transition=None):
             and any((name.endswith('/connections.enc') or name.endswith('zcode-official-auth.enc'))
                     and raw.startswith(b'CMB1') for name, raw in files.items())):
         raise ValueError('目标旧版本无法读取网关新凭据，已取消切换；请先完整备份资料并按凭据说明恢复旧凭据。')
+    if (rollback and transition and version_key(transition['to']) < version_key(transition['from'])
+            and any(name.endswith('/cloud.enc') and raw.startswith(b'CMB1') for name, raw in files.items())):
+        raise ValueError('目标旧版本尚未核验云登录新凭据兼容性，已取消切换；请先完整备份资料并按凭据说明恢复旧凭据。')
     return files
 
 
@@ -485,6 +501,9 @@ def locations(target):
 def preflight(target):
     if sys.platform == 'win32':
         from bridge.platforms.windows.updates import require_update_ready
+        require_update_ready(locations(Path(target))[1])
+    elif sys.platform == 'darwin':
+        from bridge.platforms.macos.updates import require_update_ready
         require_update_ready(locations(Path(target))[1])
     return {'ready': True}
 

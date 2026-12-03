@@ -269,6 +269,101 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
         self.web.forget(self.session)
         self.assertIsNone(self.server.auth.get(token))
 
+    async def test_updates_stream_keeps_cloud_web_scope_and_coexists_with_reads_until_access_revoked(self):
+        revision = 1
+        manager = self.server.desktop_sessions = Mock()
+        manager.clients_status.side_effect = lambda: {'clients': [], 'revision': revision}
+        queues, received, closed = {}, {}, asyncio.Event()
+
+        async def send_str(raw):
+            value = json.loads(raw)
+            if value['kind'] == 'credit':
+                return
+            await received[value['stream_id']].put(value)
+            if value['kind'] == 'response_start':
+                await queues[value['stream_id']].put({'kind': 'credit', 'count': 4})
+
+        async def send_bytes(raw):
+            self.assertEqual(raw[0], 1)
+            stream_id = int.from_bytes(raw[1:9], 'big')
+            await received[stream_id].put(raw[9:])
+            await queues[stream_id].put({'kind': 'credit', 'count': 1})
+
+        async def close():
+            self.web.ws.closed = True
+            closed.set()
+
+        self.web.ws = SimpleNamespace(closed=False, send_str=send_str, send_bytes=send_bytes, close=close)
+
+        async def start(stream_id, path, body=None):
+            request = self.request(path)
+            request['stream_id'] = stream_id
+            queues[stream_id], received[stream_id] = asyncio.Queue(), asyncio.Queue()
+            if body is not None:
+                payload = json.dumps(body).encode()
+                request.update(method='POST', length=len(payload), content_type='application/json')
+                await queues[stream_id].put(payload)
+            await queues[stream_id].put({'kind': 'request_end'})
+            task = asyncio.create_task(self.web.forward(request, queues[stream_id]))
+            self.web.tasks[stream_id] = {'task': task, 'request': request}
+            return task
+
+        buffer = bytearray()
+
+        async def next_event():
+            while True:
+                while b'\n\n' in buffer:
+                    frame, _, remaining = buffer.partition(b'\n\n')
+                    buffer[:] = remaining
+                    if frame.startswith(b'data: '):
+                        return json.loads(frame[6:])
+                part = await asyncio.wait_for(received[1].get(), 3)
+                self.assertIsInstance(part, bytes)
+                buffer.extend(part)
+
+        watcher = asyncio.create_task(self.web.watch())
+        try:
+            stream = await start(1, '/api/updates', {'specs': [{'kind': 'clients'}]})
+            response = await asyncio.wait_for(received[1].get(), 3)
+            self.assertEqual((response['kind'], response['status']), ('response_start', 200))
+            self.assertEqual(response['headers']['Content-Type'], 'text/event-stream')
+            self.assertNotIn('Content-Length', response['headers'])
+            self.assertEqual(await next_event(), {'changed': [0], 'unavailable': []})
+            revision = 2
+            self.assertEqual(await next_event(), {'changed': [0], 'unavailable': []})
+            self.assertFalse(stream.done())
+
+            ordinary = await start(2, '/api/clients')
+            response = await asyncio.wait_for(received[2].get(), 3)
+            self.assertEqual(response['status'], 200)
+            body = bytearray()
+            while True:
+                part = await asyncio.wait_for(received[2].get(), 3)
+                if isinstance(part, dict):
+                    self.assertEqual(part['kind'], 'response_end')
+                    break
+                body.extend(part)
+            await asyncio.wait_for(ordinary, 3)
+            self.assertEqual(json.loads(body), {'clients': [], 'revision': 2})
+            self.assertFalse(stream.done(), 'ordinary reads must not close the update stream')
+
+            token = self.web.sessions[self.session][0]
+            self.grant.update(allowed=False, revision=2)
+            result = await asyncio.wait_for(asyncio.gather(stream, return_exceptions=True), 3)
+            self.assertIsInstance(result[0], asyncio.CancelledError)
+            await asyncio.wait_for(closed.wait(), 3)
+            self.assertTrue(self.web.ws.closed)
+            self.assertIsNone(self.server.auth.get(token))
+            self.assertFalse(self.web.tasks)
+            with self.assertRaises(PermissionError):
+                self.web.validate_request(self.request('/api/updates'))
+            manager.toggle_client.assert_not_called()
+            self.server.bridge.create_chat.assert_not_called()
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+            await self.web.disconnect()
+
     async def test_light_and_dark_install_manifests_keep_the_account_computer_scope(self):
         base = self.request()['base']
         for path in ('/manifest.webmanifest', '/manifest-dark.webmanifest'):

@@ -89,6 +89,7 @@ jobs:
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease --latest=false); fi
           gh release create "$TAG" dist/release/* --verify-tag --draft --title "$TAG" --notes-file .tmp/release-notes.md "${flags[@]}"
           # Every release stays draft until the maintainer assembles the mobile
-          # assets, runs release-assets.cjs verify with --write-checksums, uploads
+          # assets (including HarmonyOS HAP/source), runs release-assets.cjs verify
+          # with --write-checksums, uploads
           # the complete set, then downloads and verifies it again before publish.
           echo 'Draft created. Complete and verify all desktop/mobile assets before publishing.' >> "$GITHUB_STEP_SUMMARY"

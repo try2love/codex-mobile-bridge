@@ -52,6 +52,7 @@ if CommandLine.arguments.dropFirst() == ["--register-environment"] {
     // A login job sets only the GUI default and exits. Respect another tool's
     // explicit override and do nothing after the gateway has been removed.
     guard let record = configuration, record["version"] as? Int == 1,
+          record["enabled"] as? Bool != false,
           let command = record["command"] as? [String], !command.isEmpty,
           access(command[0], X_OK) == 0 else { exit(0) }
     let read = Process(), output = Pipe()
@@ -74,12 +75,15 @@ if CommandLine.arguments.dropFirst() == ["--register-environment"] {
 }
 let arguments = Array(CommandLine.arguments.dropFirst())
 let parentPID = getppid()
-guard let parent = image(parentPID), let parentBundle = bundle(parent) else {
-    fputs("Codex launcher requires an App parent\n", stderr)
-    exit(127)
-}
-let candidates = ["Contents/Resources/codex-cli/bin/codex", "Contents/Resources/codex"]
-guard let original = candidates.map({ parentBundle + "/" + $0 }).first(where: {
+let parent = image(parentPID)
+let parentBundle = parent.flatMap { bundle($0) }
+var candidates = parentBundle.map { directory in
+    ["Contents/Resources/codex-cli/bin/codex", "Contents/Resources/codex"].map { directory + "/" + $0 }
+} ?? []
+// Built-in tools may inherit/persist this entry without an App parent. They
+// use the private record's native CLI and never enter Desktop sharing.
+if let cli = configuration?["cli"] as? String { candidates.append(cli) }
+guard let original = candidates.first(where: {
     access($0, X_OK) == 0 && canonical($0) != canonical(CommandLine.arguments[0])
 }) else {
     fputs("Codex bundled executable is unavailable\n", stderr)
@@ -87,6 +91,8 @@ guard let original = candidates.map({ parentBundle + "/" + $0 }).first(where: {
 }
 if let record = configuration,
    record["version"] as? Int == 1,
+   record["enabled"] as? Bool != false,
+   let parent = parent, let parentBundle = parentBundle,
    let application = record["application"] as? String,
    let home = record["home"] as? String,
    let cli = record["cli"] as? String,
@@ -108,4 +114,6 @@ if let record = configuration,
         execute(command, arguments)
     }
 }
+setenv("CODEX_CLI_PATH", original, 1)
+unsetenv("CMB_CODEX_DESKTOP_CONFIGURATION")
 execute([original], arguments)

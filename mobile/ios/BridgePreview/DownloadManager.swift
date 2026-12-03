@@ -21,7 +21,8 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     static let limit: Int64 = 9_007_199_254_740_991 // Gateway policy; the native transfer streams to disk.
     static let chunk: Int64 = 1024 * 1024
     var onChange: ((Snapshot) -> Void)?
-    // Return only a current, matching authenticated cookie, never a cached login.
+    // Return only current native authorization; capabilities never become cookies.
+    var authorizationHeaders: ((String, String, URL, @escaping ([String: String]?) -> Void) -> Void)?
     var credentials: ((String, String, URL, @escaping (String?) -> Void) -> Void)?
     private let queue = DispatchQueue(label: "bridge.download")
     private let scratch: URL
@@ -72,8 +73,12 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     }
 
     static func cloudCookieMatches(_ cookie: HTTPCookie, origin: String, scope: String) -> Bool {
-        guard scope != origin, let document = URL(string: scope + "/"), documentScope(document, origin: origin) == scope,
-              let target = URL(string: origin), let host = target.host, cookie.domain == host, cookie.path == "/",
+        guard scope != origin, let document = URL(string: scope + "/"), documentScope(document, origin: origin) == scope else { return false }
+        return cloudCookieMatches(cookie, origin: origin)
+    }
+
+    static func cloudCookieMatches(_ cookie: HTTPCookie, origin: String) -> Bool {
+        guard origin == GatewayURL.httpOrigin(origin), let target = URL(string: origin), let host = target.host, cookie.domain == host, cookie.path == "/",
               !cookie.value.isEmpty, cookie.expiresDate == nil || cookie.expiresDate! > Date(),
               !cookie.isSecure || target.scheme == "https" else { return false }
         if cookie.name == "__Host-bridge_web_client" { return target.scheme == "https" && cookie.isSecure }
@@ -185,18 +190,26 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
         publish()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.credentials?(origin, scope, url) { cookie in
+            let ready: ([String: String]?) -> Void = { headers in
                 self.queue.async {
                     guard ticket == self.epoch, [.connecting, .downloading].contains(self.value.phase) else { return }
-                    guard let cookie, !cookie.isEmpty else { self.fail("登录已失效，请重新连接电脑"); return }
-                    self.request(url, cookie: cookie)
+                    guard let headers, headers.count == 1, let field = headers.first,
+                          ["Cookie", "X-CMB-Cloud-View"].contains(field.key), !field.value.isEmpty,
+                          !field.value.contains("\r"), !field.value.contains("\n"),
+                          field.key != "X-CMB-Cloud-View" || field.value.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil
+                    else { self.fail("登录已失效，请重新连接电脑"); return }
+                    self.request(url, headers: headers)
                 }
             }
+            if let authorize = self.authorizationHeaders { authorize(origin, scope, url, ready) }
+            else if let credentials = self.credentials { credentials(origin, scope, url) { ready($0.map { ["Cookie": $0] }) } }
+            else { ready(nil) }
         }
     }
-    private func request(_ url: URL, cookie: String) {
+    private func request(_ url: URL, headers: [String: String]) {
         var request = URLRequest(url: url); request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue(cookie, forHTTPHeaderField: "Cookie"); request.setValue(value.origin, forHTTPHeaderField: "Origin")
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        request.setValue(GatewayURL.httpOrigin(value.origin), forHTTPHeaderField: "Origin")
         request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         requestedEnd = min(Self.limit, value.received + Self.chunk) - 1

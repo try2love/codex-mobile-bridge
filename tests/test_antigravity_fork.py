@@ -152,6 +152,29 @@ class AntigravityForkTests(unittest.TestCase):
             self.assertEqual(replayed['result']['id'], gateway_id('app', CHILD_CID))
             self.assertEqual(sum(1 for m, _, _ in calls if m == 'ForkConversation'), 1)
 
+    def test_successful_native_fork_retains_receipt_when_settings_cannot_be_saved(self):
+        settings = self.directory / 'desktop-sessions' / 'settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(self.home), 'enabled': {'antigravity': True}}))
+        manager = DesktopSessions(self.directory)
+        self.addCleanup(manager.close)
+        adapter = manager.adapters['antigravity']
+        sid = gateway_id('app', CID)
+        adapter._update_session_settings(sid, model='MODEL_TEST', effort='high', work_mode='plan')
+        request = {'id': str(uuid.uuid4()), 'messageId': '4'}
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='source'), \
+                mock.patch.object(adapter, '_ensure_native_idle'), \
+                mock.patch.object(adapter.cli, 'fork_conversation', return_value=CHILD_CID) as fork, \
+                mock.patch.object(adapter, '_update_session_settings', side_effect=OSError('disk full')):
+            first = manager.call('antigravity', 'fork', sid, request)
+            replay = manager.call('antigravity', 'fork', sid, request)
+        self.assertEqual(first['status'], 'ready')
+        self.assertEqual(first['result']['id'], gateway_id('app', CHILD_CID))
+        self.assertIn('设置未保存', first['result']['warning'])
+        self.assertEqual(replay['result'], first['result'])
+        fork.assert_called_once()
+
     def test_fork_requires_workspace_and_confirms_returned_project(self):
         adapter = Antigravity(self.directory, home=self.home)
         self.addCleanup(adapter.close)
@@ -208,6 +231,38 @@ class AntigravityForkTests(unittest.TestCase):
             self.assertFalse(detail['capabilities']['fork'])
             with self.assertRaises(BridgeUnavailable):
                 adapter.call('fork', sid, {'messageId': '4'})
+
+    def test_fork_inherits_parent_model_effort_and_work_mode_and_send_normalizes_empty_model(self):
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        child_sid = gateway_id('app', CHILD_CID)
+        adapter._update_session_settings(sid, model='MODEL_TEST', effort='high', work_mode='plan')
+        def fake_rpc(method, payload=None, *, surface='app', expected_identity=None):
+            if method == 'GetAllCascadeTrajectories':
+                return {'trajectorySummaries': {CID: {'status': 'CASCADE_RUN_STATUS_IDLE'}}}
+            if method == 'ForkConversation':
+                return {'newCascadeId': CHILD_CID, 'forkedAtStepIndex': 4,
+                        'projectEnvInfo': {'workspaceUris': [self.workspace.resolve().as_uri()]}}
+            return {}
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='source', create=True), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
+            res = adapter.call('fork', sid, {'messageId': '4'})
+            self.assertEqual(res['result']['id'], child_sid)
+        self.assertEqual(adapter._settings.get(child_sid), {
+            'model': 'MODEL_TEST', 'effort': 'high', 'workMode': 'plan',
+        })
+        sent = {}
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', return_value={}), \
+                mock.patch.object(adapter.cli, 'slash_commands', return_value=[]), \
+                mock.patch.object(adapter.cli, 'send_user_message',
+                                  side_effect=lambda cid, prompt, **kw: sent.update(kw)):
+            adapter._update_session_settings(sid, model='', effort='', work_mode='default')
+            adapter.call('send', sid, {'text': 'hello'})
+        self.assertIsNone(sent['model'])
+        self.assertNotIn('effort', sent)
 
 
 if __name__ == '__main__':

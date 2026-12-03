@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from bridge.clients.antigravity.adapter import Antigravity
+from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import gateway_id, normalize_steps
 from bridge.clients.errors import BridgeUnavailable
 
@@ -55,6 +56,31 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
             'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0, '',
         )])
 
+    def test_context_window_negative_cache_is_bounded_and_retries_after_ttl(self):
+        cli = AntigravityCli(self.directory)
+        clock = [100.0]
+        with mock.patch('bridge.clients.antigravity.cli_session.time.monotonic', side_effect=lambda: clock[0]), \
+             mock.patch.object(cli, 'call_ls_rpc', side_effect=BridgeUnavailable('fixture down')) as rpc:
+            for index in range(200):
+                with self.assertRaises(BridgeUnavailable):
+                    cli.context_window_metadata(str(index), step_count=1)
+                self.assertLessEqual(len(cli._context_window_cache), 128)
+            clock[0] = 114.9
+            self.assertIsNone(cli.context_window_metadata('199', step_count=1))
+            self.assertEqual(rpc.call_count, 200)
+            clock[0] = 115.0
+            with self.assertRaises(BridgeUnavailable):
+                cli.context_window_metadata('199', step_count=1)
+            self.assertEqual(rpc.call_count, 201)
+            with self.assertRaises(BridgeUnavailable):
+                cli.context_window_metadata('199', step_count=2)
+            self.assertEqual(rpc.call_count, 202)
+            cli._invalidate_trajectories_cache('app')
+            self.assertFalse(cli._context_window_cache)
+            with self.assertRaises(BridgeUnavailable):
+                cli.context_window_metadata('199', step_count=2)
+            self.assertEqual(rpc.call_count, 203)
+
     def test_detail_enriches_context_window_when_live_and_falls_back_gracefully(self):
         _write_transcript(self.root, CID, [
             {'step_index': 0, 'type': 'USER_INPUT', 'content': 'hello', 'created_at': '2026-11-19T10:00:00Z'},
@@ -98,13 +124,21 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
 
         # RPC failure after cache invalidation must not break detail view
         adapter.cli._invalidate_trajectories_cache('app')
+        failed_calls = []
+        def failing_rpc(m, p=None, *, surface='app'):
+            failed_calls.append(m)
+            if m == 'GetCascadeTrajectoryGeneratorMetadata':
+                raise BridgeUnavailable('down')
+            return {}
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
-                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=lambda m, p=None, *, surface='app': (
-                    (_ for _ in ()).throw(BridgeUnavailable('down'))
-                    if m == 'GetCascadeTrajectoryGeneratorMetadata' else {}
-                )):
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=failing_rpc):
             detail = adapter.call('detail', sid)
             self.assertIsNone(detail['session']['contextUsage']['contextWindow'])
+            self.assertEqual(failed_calls.count('GetCascadeTrajectoryGeneratorMetadata'), 1)
+            # Subsequent poll with unchanged stepCount reuses negative cache instead of hammering RPC
+            detail = adapter.call('detail', sid)
+            self.assertIsNone(detail['session']['contextUsage']['contextWindow'])
+            self.assertEqual(failed_calls.count('GetCascadeTrajectoryGeneratorMetadata'), 1)
 
         # Transcript without token counters still synthesizes contextUsage from estimatedTokensUsed
         adapter.cli._invalidate_trajectories_cache('app')

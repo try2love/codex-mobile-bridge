@@ -25,4 +25,6 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-The apps use the existing Codex Mobile Bridge web client. No code or prebuilt packages from the two reviewed derivative apps are included.
+The apps use the existing Codex Mobile Bridge web client. The native cloud protocol derives from Bridge Mobile by mc373906408 under its MIT license; the retained notice is in `shared/cloud/LICENSE.upstream` and its source reference is in `shared/cloud/UPSTREAM.md`. The upstream Flutter UI and chat adapters are not included.
+
+Native cloud transport uses the shared `native/bridge-vnt` implementation and the application-only VNT core from vnt-dev/vnt-remote, pinned at `aaf23b965f07b89e1c6a6a5948ea271490f57126`. The VNT core retains Apache-2.0 in `native/bridge-vnt/vendor/vnt-core/LICENSE`, bundled as `VNT-Apache-2.0.txt`. Source provenance and local adaptations are recorded in `native/bridge-vnt/upstream.json`; the iOS source archive includes that complete source tree and its lockfile. Bridge transport glue follows the repository license.

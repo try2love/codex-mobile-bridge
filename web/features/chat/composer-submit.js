@@ -302,8 +302,8 @@ class ComposerSubmitControl {
     if (this.caret.disabled !== action.choicesDisabled) {
       this.caret.disabled = action.choicesDisabled;
     }
-    this.iconLabel(this.send, offline ? '存入待发' : action.label, action.mode === 'send' ? 'send' : action.mode);
-    const modeLabel = this.choices.has(action.mode)
+    this.iconLabel(this.send, offline ? '存入待发' : action.label, action.mode === 'resume' ? 'steer' : action.mode === 'send' ? 'send' : action.mode);
+    const modeLabel = action.mode === 'resume' ? ComposerUI.t('继续任务') : this.choices.has(action.mode)
       ? ComposerUI.t(this.choices.get(action.mode).label)
       : ComposerUI.t('发送新消息');
     ComposerUI.attribute(

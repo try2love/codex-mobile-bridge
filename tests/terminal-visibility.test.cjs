@@ -5,12 +5,14 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 function fixture(kind) {
-  const listeners = new Set(), timers = new Map(), requests = [];
+  const listeners = new Set(), subscriptions = new Set(), timers = new Map(), requests = [];
   let next = 0, identity = 0;
   const node = () => ({append(){}, setAttribute(){}, classList:{add(){},toggle(){}}, textContent:'',dataset:{},style:{}});
   const document = {hidden:false, documentElement:{classList:{contains:()=>false}},
     addEventListener:(type, fn)=>listeners.add(fn), removeEventListener:(type,fn)=>listeners.delete(fn)};
-  const context = vm.createContext({document, AbortController, BridgeI18n:{t:x=>x}, uuid:()=> 'terminal-'+ ++identity,
+  const window={BridgeUpdates:{listen(spec,callback){assert.equal(spec.kind,'terminal');subscriptions.add(callback);return ()=>subscriptions.delete(callback);}}};
+  const context = vm.createContext({document, window, AbortController, BridgeI18n:{t:x=>x}, uuid:()=> 'terminal-'+ ++identity,
+    ClientIdentity:{family:provider=>provider},
     sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},
     setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id)});
   const name = kind === 'pty' ? 'TerminalPanel' : 'CommandTerminalPanel';
@@ -32,7 +34,8 @@ function fixture(kind) {
   Object.assign(panel,{running:true,id:'terminal-id',cursor:17,status:node(),send:node(),reopen:node(),
     run:node(),stop:node(),term:{dispose(){}},applied:[]});
   panel.apply = value=>{panel.cursor=value.cursor;panel.running=value.running;panel.applied.push(value);};
-  return {panel,requests,timers,listeners,
+  return {panel,requests,timers,listeners,subscriptions,
+    change(){return Promise.all([...subscriptions].map(callback=>callback()));},
     visibility(hidden){document.hidden=hidden;for(const listener of listeners)listener();}};
 }
 
@@ -47,61 +50,61 @@ test('command: stopping preserves final unread output using the existing cursor'
   assert.equal(f.timers.size,0);f.panel.dispose();
 });
 
-test('pty: slow restart never polls the old shell and resumes after open',async()=>{
+test('pty: slow restart reads no old output and subscribes to the new shell',async()=>{
   const f=fixture('pty');let finishClose;
   Object.assign(f.panel.term,{reset(){},cols:80,rows:24});f.panel.retry={};
-  const read=f.panel.poll();
+  f.panel.watchOutput();const read=f.change();
   f.panel.workbench.request=(url,body)=>{
     assert.ok(body,'no read is allowed while restarting');
     if(body.action==='close')return new Promise(resolve=>finishClose=resolve);
     assert.equal(body.action,'open');return Promise.resolve({cursor:0,running:true,output:'fresh'});
   };
   const restart=f.panel.restart();await read;
-  assert.equal(f.timers.size,0);await f.panel.poll();assert.equal(f.requests.length,1);
+  assert.equal(f.timers.size,0);await f.change();assert.equal(f.requests.length,1);
   finishClose({});await restart;
   assert.notEqual(f.panel.id,'terminal-id');assert.equal(f.panel.cursor,0);
-  assert.equal(f.panel.applied.length,1);assert.equal(f.timers.size,1);
+  assert.equal(f.panel.applied.length,1);assert.equal(f.subscriptions.size,1);assert.equal(f.timers.size,0);
   f.panel.workbench.request=()=>Promise.resolve({});f.panel.dispose();
 });
 const settle = () => new Promise(resolve=>setImmediate(resolve));
 
 for (const kind of ['pty','command']) {
-  test(`${kind}: background stops timers, aborts read, retains shell and cursor`,async()=>{
-    const f=fixture(kind);f.panel.schedule();
-    assert.equal([...f.timers.values()][0].ms,kind==='pty'?0:900);
-    const pending=f.panel.poll();assert.equal(f.requests.length,1);
+  test(`${kind}: idle and background send no reads; reconnect resumes the output cursor`,async()=>{
+    const f=fixture(kind);f.panel.watchOutput();
+    assert.equal(f.subscriptions.size,1);assert.equal(f.timers.size,0);assert.equal(f.requests.length,0);
+    const pending=f.change();assert.equal(f.requests.length,1);
     f.visibility(true);await pending;
     assert.equal(f.requests[0].signal.aborted,true);
     assert.equal(f.timers.size,0);
-    for(let i=0;i<10;i++) {await f.panel.poll();f.panel.schedule();}
+    await f.change();
     assert.equal(f.requests.length,1);assert.equal(f.panel.cursor,17);
     assert.equal(f.requests.some(x=>x.body),false);
-    f.visibility(false);assert.equal(f.requests.length,2);
-    assert.match(f.requests[1].url,kind==='pty'?/after=17&waitMs=1000$/:/after=17$/);
+    f.visibility(false);const resumed=f.change();assert.equal(f.requests.length,2);
+    assert.match(f.requests[1].url,/after=17$/);
     f.requests[1].resolve({running:true,cursor:23,output:'catch up',reset:true,truncated:true});
-    await settle();assert.equal(f.panel.applied.length,1);assert.equal(f.panel.cursor,23);
+    await resumed;assert.equal(f.panel.applied.length,1);assert.equal(f.panel.cursor,23);
     assert.equal(f.panel.applied[0].truncated,true);
-    f.panel.dispose();assert.equal(f.listeners.size,0);assert.equal(f.timers.size,0);
+    f.panel.dispose();assert.equal(f.listeners.size,0);assert.equal(f.subscriptions.size,0);
   });
-  test(`${kind}: rapid foreground/background transition resumes exactly one read`,async()=>{
-    const f=fixture(kind);const pending=f.panel.poll();
+  test(`${kind}: a resumed subscription coalesces output reads`,async()=>{
+    const f=fixture(kind);f.panel.watchOutput();const pending=f.change();
     f.visibility(true);f.visibility(false);f.visibility(false);
-    await pending;await settle();
+    await pending;const resumed=f.change();await f.change();
     assert.equal(f.requests.length,2);
-    f.requests[1].resolve({running:true,cursor:19,output:'new'});await settle();
+    f.requests[1].resolve({running:true,cursor:19,output:'new'});await resumed;
     assert.equal(f.panel.applied.length,1);
-    assert.equal(f.timers.size,1);f.panel.dispose();
+    assert.equal(f.timers.size,0);f.panel.dispose();
   });
   test(`${kind}: disposal cancels pending output and removes foreground listener`,async()=>{
-    const f=fixture(kind);const pending=f.panel.poll();f.panel.dispose();await pending;
+    const f=fixture(kind);f.panel.watchOutput();const pending=f.change();f.panel.dispose();await pending;
     f.visibility(false);assert.equal(f.panel.applied.length,0);
     assert.equal(f.requests.filter(x=>!x.body).length,1);
-    assert.equal(f.listeners.size,0);assert.equal(f.timers.size,0);
+    assert.equal(f.listeners.size,0);assert.equal(f.subscriptions.size,0);
   });
-  test(`${kind}: ordinary errors retry, terminal disappearance stops`,async()=>{
-    const f=fixture(kind);let pending=f.panel.poll();
-    f.requests[0].reject(new Error('offline'));await pending;assert.equal(f.timers.size,1);
-    pending=f.panel.poll();f.requests[1].reject(Object.assign(new Error('gone'),{status:404}));await pending;
+  test(`${kind}: transport errors await the next change, terminal disappearance unsubscribes`,async()=>{
+    const f=fixture(kind);f.panel.watchOutput();let pending=f.change();
+    f.requests[0].reject(new Error('offline'));await pending;assert.equal(f.timers.size,0);
+    pending=f.change();f.requests[1].reject(Object.assign(new Error('gone'),{status:404}));await pending;
     assert.equal(f.timers.size,0);assert.equal(f.panel.running,false);f.panel.dispose();
   });
 }

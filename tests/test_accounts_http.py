@@ -117,6 +117,23 @@ class AccountsHttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', path, value, headers)[0], 403)
         manager.control.assert_not_called()
 
+    def test_runtime_release_preserves_auth_csrf_scope_and_exact_confirmation(self):
+        manager=self.manager();manager.control=Mock(return_value={'desktopRuntime':{'disabled':True}})
+        path='/api/accounts/desktop-runtime';value={'action':'release','confirmed':True}
+        self.assertEqual(self.request('POST',path,value)[0],401)
+        headers=self.login()
+        self.assertEqual(self.request('POST',path,value,{'Cookie':headers['Cookie']})[0],403)
+        for body in ({**value,'home':'/different'},{**value,'confirmed':False},{'action':'release'}):
+            self.assertEqual(self.request('POST',path,body,headers)[0],400)
+        self.assertEqual(self.request('POST',path,value,headers)[0],200)
+        manager.control.assert_called_once_with({'action':'releaseDesktopRuntime','confirmed':True})
+        manager.control.reset_mock()
+        self.server.bridge.account_target=Mock(return_value=SimpleNamespace(accounts=manager))
+        self.assertEqual(self.request('POST',path+'?entry=codex:fixture',value,headers)[0],400)
+        self.server.auth.config['mode']='none'
+        self.assertEqual(self.request('POST',path,value,headers)[0],403)
+        manager.control.assert_not_called()
+
     def test_client_management_initialization_keeps_auth_csrf_and_password_boundaries(self):
         manager=SimpleNamespace(toggle_client=Mock(return_value={'clients':[]}))
         self.server.desktop_sessions=manager

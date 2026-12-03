@@ -23,7 +23,7 @@ test('Harmony native copy requires current origin, private token and one real to
  f.current(f.base+'/');f.guard.foreground=false;assert.equal(copy(),null);
 });
 test('Harmony native preferences use shared display replies and discard old document results',async()=>{
- const f=fixture(),command={id:'1',op:'write',key:'appearance',value:{theme:'dark',fontSize:18}};
+ const f=fixture(),command={id:'1',op:'write',key:'appearance',value:{theme:'dark',fontSize:18,listFontSize:16,listDensity:'compact',listSessionGap:5,listHeaderGap:8}};
  assert.equal(f.bridge.prompt(f.base,'codexbridge-display:fixture-secret',JSON.stringify(command)),'queued');
  await new Promise(setImmediate);assert.deepEqual(JSON.parse(f.saved.get('appearance')),command.value);assert.match(f.scripts[0],/BridgeMobileStorage/);
  f.scripts.length=0;

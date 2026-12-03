@@ -26,12 +26,14 @@ public final class MonitorService extends Service {
   }
 
   static void setVisible(boolean value) {
+    if(value&&!visible)CloudNotificationSources.retry();
     visible = value;
     ComputerNotifications.stale();
     refresh();
   }
 
   static void bindingsChanged() { ComputerNotifications.clear(); refresh(); }
+  static void retrySources() { CloudNotificationSources.retry();refresh(); }
 
   static void refresh() {
     MonitorService current = service;
@@ -54,7 +56,7 @@ public final class MonitorService extends Service {
 
   private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
     @Override public void onAvailable(Network value) {
-      main.post(() -> { if (!destroyed) { configure(); receiver.reconnect(); } });
+      main.post(() -> { if (!destroyed) { CloudNotificationSources.retry();configure(); receiver.reconnect(); } });
     }
   };
 
@@ -93,6 +95,7 @@ public final class MonitorService extends Service {
       if (foreground) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf(); }
     }
     receiver.configure(visible || foreground, background);
+    CloudNotificationSources.configure(this,visible||foreground,()->{if(!destroyed){configure();receiver.refresh();}});
   }
 
   private void promote() {
@@ -141,6 +144,7 @@ public final class MonitorService extends Service {
     if (service == this) service = null;
     network.unregisterNetworkCallback(networkCallback);
     receiver.close();
+    CloudNotificationSources.configure(this,false,()->{});
     super.onDestroy();
   }
 }

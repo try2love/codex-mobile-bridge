@@ -1,6 +1,35 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 
+test('native continuation uses the empty composer without clearing a later draft', async ({ page }) => {
+  await page.evaluate(() => {
+    currentId='00000000-0000-4000-a000-000000000281';currentHost='local';
+    state={id:currentId,connected:true,status:'idle',provider:'fixture',draftAccountIdentity:'synthetic',
+      access:{canSend:true},capabilities:{resumeTask:true},turns:[{id:'interrupted-turn'}]};
+    window.__nativeResumeCalls=[];
+    api=async(url,body)=>{
+      if(!String(url).includes('/continue-task'))throw Error('Unexpected synthetic continuation request');
+      __nativeResumeCalls.push({url,body});
+      return new Promise(resolve=>{window.__finishNativeResume=resolve;});
+    };
+    document.getElementById('message').value='';
+    document.getElementById('send').disabled=false;
+    document.getElementById('send-mode').disabled=false;
+    attachments.rows=[];codexQuotes?.reset();
+    composerToolbar.submitControl.sync();
+  });
+  await expect(page.locator('#send')).toHaveAccessibleName(/继续任务|Resume task/);
+  await page.locator('#send').click();
+  await expect.poll(()=>page.evaluate(()=>__nativeResumeCalls.length)).toBe(1);
+  await page.locator('#message').fill('保留后来输入的草稿');
+  await page.evaluate(()=>__finishNativeResume({status:'unknown'}));
+  await expect(page.locator('#send-error')).toContainText(/尚未确认|unconfirmed/);
+  await expect(page.locator('#message')).toHaveValue('保留后来输入的草稿');
+  const call=await page.evaluate(()=>__nativeResumeCalls[0]);
+  expect(Object.keys(call.body).sort()).toEqual(['id','turnId']);
+  expect(call.body.turnId).toBe('interrupted-turn');
+});
+
 test.beforeEach(async ({ page, context, baseURL }) => {
   await context.route('**/*', (route) =>
     new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort(),
@@ -669,7 +698,9 @@ test.describe('touch composer controls', () => {
       await page.keyboard.press('Escape');
       await expect(menu).toHaveCount(0);
       await expect(caret).toBeFocused();
-      await expect(caret).toHaveCSS('outline-style', 'solid');
+      await expect(caret).toHaveCSS('outline-style', 'none');
+      expect(await caret.evaluate(node=>node.matches(':focus-visible'))).toBe(true);
+      expect(await caret.evaluate(node=>getComputedStyle(node,'::after').backgroundColor)).not.toMatch(/^(?:transparent|rgba\(0, 0, 0, 0\))$/);
       await page.keyboard.press('Home');
       await expect(menu.locator('[data-send-mode=queue]')).toBeFocused();
       await page.keyboard.press('Escape');

@@ -47,6 +47,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
  const context=vm.createContext({ComposerToolbar:class{addChoices(){return [];}requestSync(){}resizeInput(){}actionMode(){return this.sendState?.().running?this.controls.sendMode.value:'send';}constructor({input,controls,sendState}){this.input=input;this.controls=controls;this.sendState=sendState;}sync(){}setCollapsed(value){this.input.closest('.ds-composer-body').hidden=value;}anchor(id){return this.controls[id];}},document,window:{addEventListener:(type,fn)=>listeners['window:'+type]=fn,removeEventListener:(type,fn)=>{if(listeners['window:'+type]===fn)delete listeners['window:'+type];},dispatchEvent:event=>listeners['window:'+event.type]?.(event)},navigator:{},location:{pathname:'/'},history:{replaceState(){}},localStorage:{get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},sessionStorage:{get length(){return sessionStore.size;},key:i=>[...sessionStore.keys()][i],getItem:k=>sessionStore.get(k),setItem:(k,v)=>sessionStore.set(k,v),removeItem:k=>sessionStore.delete(k)},crypto:{getRandomValues:array=>webcrypto.getRandomValues(array)},Uint8Array,TextEncoder,Option:class extends Node{constructor(text,value){super('option');this.textContent=text;this.value=value;this.setAttribute('value',value);}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},AbortController,URLSearchParams,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},getComputedStyle:()=>({getPropertyValue:()=>8}),setTimeout(){return 1;},clearTimeout(){},fetch:async(url,options)=>{calls.push({url,upload:options});return uploadHandler(url,options);},renderMarkdown:(node,text)=>node.textContent=text,CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8').match(/^function uuid\(\).*$/m)[0],context);
  for(const file of ['web/layouts/viewport.js','web/features/chat/activity.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ require('./fixtures/codex-entry-predicates.cjs')(context);
  const View=vm.runInContext('DesktopSessionsView',context),view=new View({root,select,request:(url,body,signal)=>{calls.push({url,body});return handler(url,body,signal);},notify:text=>notices.push(text),onSelect(){},csrf:()=>'csrf-test',onUnauthorized(){}});
  return {view,root,document,calls,notices,storage,sessionStore,setHandler:fn=>handler=fn,setUploadHandler:fn=>uploadHandler=fn,run:s=>vm.runInContext(s,context),text:n=>n.textContent};
 }
@@ -474,12 +475,27 @@ test('Claude type filter uses full inventory and returns to all when a type disa
 test('single-source Claude and DSH rows retain their type label above the date',()=>{
  const ui=fixture();
  for(const [provider,backend,label] of [['claude','code','Code'],['claude','cowork','Cowork'],['claude','cli','CLI'],['deepseek','chat','APP']]){
-  ui.view.provider=provider;ui.view.rows=[{id:'single',backend,title:'Only source',updatedAt:1}];ui.view.renderList();
+  ui.view.provider=provider;ui.view.rows=[{id:'single',backend,title:'Only source',updatedAt:1,lastUserInputAt:1795800000000}];ui.view.renderList();
   const row=ui.view.rowsRoot.querySelector('.session');
   assert.equal(ui.view.surface.hidden,true);assert.ok(row.classList.contains('ds-session-row'));
   assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[1].textContent,label);
   assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));
  }
+});
+test('project rows contain only the title while recent rows retain source and location',()=>{
+ const ui=fixture(),view=ui.view;view.provider='claude';view.listMode.value='project';view.rows=[
+  {id:'path',title:'Path group',backend:'code',cwd:'/path',updatedAt:5,lastUserInputAt:1795800000000},
+  {id:'empty',title:'No metadata',backend:'code',cwd:'/path',updatedAt:4},
+  {id:'named',title:'Named project',backend:'code',projectId:'p',projectName:'Project',cwd:'/named',updatedAt:3},
+  {id:'wsl',title:'WSL group',backend:'cli',runtime:'wsl',host:'wsl:fixture',hostLabel:'Ubuntu',cwd:'/wsl',sectionId:'s',sectionName:'Section',updatedAt:2},
+  {id:'different-label',title:'Unmatched host label',backend:'cli',runtime:'wsl',host:'wsl:fixture',hostLabel:'Other distribution',cwd:'/wsl',sectionId:'s',sectionName:'Section',updatedAt:1}
+ ];view.renderList();
+ const rows=new Map(view.rowsRoot.querySelectorAll('.session').map(node=>[node.dataset.id,node]));
+ for(const row of rows.values()){assert.equal(row.querySelector('small'),null);assert.equal(row.querySelector('.ds-session-type'),null);assert.equal(row.children.length,1);}
+ assert.match(rows.get('named').title,/\/named/);assert.match(rows.get('different-label').title,/Other distribution/);
+ view.listMode.value='recent';view.renderList();
+ assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('small').textContent,'Ubuntu · /wsl');
+ assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
 });
 test('Claude type choice survives provider switches but not loss of that type',async()=>{
  const ui=fixture();ui.setHandler(async url=>({sessions:url.includes('/claude/')?[{id:'code',title:'Code',backend:'code'},{id:'cowork',title:'Cowork',backend:'cowork'}]:[]}));await ui.view.choose('claude');ui.view.surface.value='cowork';ui.view.surface.onchange();await ui.view.choose('deepseek');assert.equal(ui.view.surface.hidden,true);await ui.view.choose('claude');assert.equal(ui.view.surface.value,'cowork');assert.deepEqual(ui.view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['cowork']);
@@ -1026,7 +1042,7 @@ test('Desktop disconnect does not disable a separately connected Claude CLI chat
 });
 
 test('Claude list identifies Code, Cowork and CLI beside each title with metadata below',async()=>{
- const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}];
+ const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}].map(row=>({...row,lastUserInputAt:1795800000000}));
  ui.view.renderList();const rows=ui.view.rowsRoot.querySelectorAll('.session');assert.deepEqual(rows.map(n=>n.dataset.id),['b','c','a']);assert.deepEqual(rows.map(n=>n.querySelector('.ds-session-type').textContent),['Cowork','CLI','Code']);for(const row of rows){assert.equal(row.children[0].tagName,'STRONG');assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));}
  ui.run("BridgeI18n.setLanguage('en')");ui.view.sid='c';ui.view.applyDetail(cliDetail());assert.match(ui.view.notice.textContent,/Read the saved history/);assert.equal(ui.view.resumeButton.textContent,'Continue chat');
 });
@@ -1177,6 +1193,13 @@ test('native branch actions require capability and canonical message identity an
  ui.setHandler(async(url,body)=>body?{status:'ready',result:{id:'child'}}:{sessions:[]});
  await ui.view.messages.querySelectorAll('button').find(b=>b.textContent==='从这里分支').click();
  const branch=ui.calls.find(c=>c.url.endsWith('/fork'));assert.equal(branch.body.sessionId,'a');assert.equal(branch.body.messageId,'native-uuid');assert.equal(Object.hasOwn(branch.body,'text'),false);assert.equal(openedChild,'child');assert.ok(saved>0);assert.equal(ui.view.input.value,'source draft');
+});
+
+test('successful native fork opens the child and reports settings persistence warning',async()=>{
+ const ui=await opened(),notices=[];ui.view.applyDetail({session:{id:'a',title:'A'},capabilities:{fork:true},messages:[]});
+ ui.view.notify=message=>notices.push(message);ui.view.refresh=async()=>{};let selected;ui.view.open=async id=>{selected=id;};
+ ui.setHandler(async(url,body)=>body?{status:'ready',result:{id:'child',warning:'分支已创建，但继承的设置未保存；请在新会话中核对模型与模式。'}}:{sessions:[]});
+ await ui.view.fork('native-uuid');assert.equal(selected,'child');assert.equal(notices.length,1);assert.match(notices[0],/设置未保存/);
 });
 
 test('uncertain branch retries keep the same receipt and a late result cannot switch chats',async()=>{
@@ -2293,4 +2316,114 @@ test('desktop account change saves the previous draft before invalidating the ma
  view.refresh=async()=>ui.run("window.offlineAccountActions.push('refresh')");
  await view.accountChanged(view.provider,{activeId:'old'},{activeId:'new'});
  assert.deepEqual(Array.from(ui.run('window.offlineAccountActions')),['save',view.provider+'|local','refresh']);
+});
+
+test('uploadBinary converts Blob payloads to ArrayBuffer and maps AbortError to retry message',async()=>{
+ const ui=await opened(),view=ui.view;
+ const buffer=new Uint8Array([1,2,3,4]).buffer;
+ ui.run('globalThis.BridgeHost={kind:()=> "harmony"};globalThis.Blob=class { constructor(buf){ this._buf=buf; } arrayBuffer(){ return Promise.resolve(this._buf); } };');
+ const blob=ui.run('new Blob(new Uint8Array([1,2,3,4]).buffer)');
+ const ok=await view.uploadBinary('/api/uploads',blob,'image/png');
+ assert.equal(ok.image,true);
+ const upload=ui.calls.find(c=>c.upload).upload;
+ assert.ok(upload.body instanceof ArrayBuffer);
+ assert.equal(upload.body.byteLength,buffer.byteLength);
+ assert.ok(upload.signal);
+ ui.setUploadHandler(async()=>{throw Object.assign(Error('aborted'),{name:'AbortError'});});
+ await assert.rejects(()=>view.uploadBinary('/api/uploads',blob,'image/png'),/附件上传中断，请重试/);
+});
+
+test('upload deadline includes a stalled Blob read and prevents a late request',async()=>{
+ const ui=await opened(),view=ui.view;
+ ui.run(`globalThis.Blob=class { arrayBuffer(){return new Promise(resolve=>{window.finishUploadRead=resolve;});} };
+  globalThis.BridgeHost={kind:()=> 'harmony'};
+  const originalTimeout=setTimeout;globalThis.setTimeout=(fn,ms)=>{if(ms===45000){window.expireUpload=fn;return 987;}return originalTimeout(fn,ms);};`);
+ const blob=ui.run('new Blob()');let outcome='pending';
+ const request=view.uploadBinary('/api/uploads',blob,'image/png').then(()=>{outcome='resolved';},error=>{outcome=error.message;});
+ ui.run('window.expireUpload()');
+ for(let i=0;i<10;i++)await Promise.resolve();
+ assert.match(outcome,/附件上传中断，请重试/);
+ ui.run('window.finishUploadRead(new Uint8Array([1]).buffer)');
+ await request;for(let i=0;i<10;i++)await Promise.resolve();
+ assert.equal(ui.calls.filter(c=>c.upload).length,0);
+});
+
+test('only fresh displayed desktop detail keeps its scoped notification bookmark',async()=>{
+ const ui=await opened(),view=ui.view,read={host:'desktop:claude',threadId:'a',streamId:'stream',cursor:2};
+ const detail={session:{id:'a',title:'A'},messages:[{id:'reply',role:'assistant',text:'Latest reply'}],notificationRead:read};
+ view.applyDetail(detail);assert.equal(view.notificationRead,read);
+ view.applyDetail(detail,true);assert.equal(view.notificationRead,null);
+ view.applyDetail({...detail,connected:false});assert.equal(view.notificationRead,null);
+ view.applyDetail({...detail,loadingHistory:true});assert.equal(view.notificationRead,null);
+ view.applyDetail(detail);view.staleDetail();assert.equal(view.notificationRead,null);
+ view.applyDetail(detail);view.prepareChat('b');assert.equal(view.notificationRead,null);
+});
+
+for(const action of ['fork','revert'])test('blocked '+action+' uses a fresh id on manual retry',async()=>{
+ const ui=await opened(),view=ui.view,ids=[];
+ const body=action==='fork'?{messageId:'4'}:{stepIndex:5,messageId:'a'.repeat(64),conversationOnly:true};
+ view.freshDetail=true;view.refresh=async()=>{};
+ ui.setHandler(async(_url,request)=>{
+  ids.push(request.id);
+  return ids.length===1?{status:'blocked',id:request.id,message:'Busy'}:{status:'ready'};
+ });
+ assert.equal(await view.mutate(action,body,'a'),null);
+ assert.equal(view.pending.size,0);
+ view.freshDetail=true;
+ assert.equal((await view.mutate(action,body,'a')).status,'ready');
+ assert.equal(ids.length,2);assert.notEqual(ids[0],ids[1]);
+});
+
+test('a blocked send keeps the draft and attachment and retries with a new id after reloading',async()=>{
+ const storage=new Map(),sessionStore=new Map(),ids=[];
+ const detail={session:{id:'a',title:'A',status:'idle'},capabilities:{send:true,attachments:true},draftAccountIdentity:'account-a',messages:[]};
+ async function openPage(){
+  const ui=fixture({storage,sessionStore});ui.view.bindDraftGateway('gateway-a');
+  ui.setHandler(async(url,body)=>{
+   if(!body)return url.includes('/detail')?detail:{sessions:[]};
+   ids.push(body.id);assert.deepEqual(Array.from(body.attachments),['file-a']);
+   return ids.length===1?{status:'blocked',id:body.id,message:'Busy'}:{status:'accepted'};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a');
+  ui.view.refresh=async()=>{};
+  return ui.view;
+ }
+ const first=await openPage();
+ first.input.value='keep this draft';first.input.oninput();
+ first.attachments.rows.push({id:'file-a',name:'a.txt',status:'ready'});
+ first.attachments.save(first.attachments.key,first.attachments.rows);
+ await first.submit();
+ assert.equal(ids.length,1);assert.equal(first.error.textContent,'Busy');
+ assert.equal(first.pending.size,0);assert.equal(first.composerDrafts.pending(first.draftScope),null);
+ assert.equal(first.input.value,'keep this draft');assert.deepEqual(Array.from(first.attachments.ids()),['file-a']);
+ const second=await openPage();assert.equal(second.input.value,'keep this draft');
+ await second.submit();
+ assert.equal(ids.length,2);assert.notEqual(ids[1],ids[0]);assert.equal(second.input.value,'');
+});
+
+test('a late blocked receipt leaves a newer send in another tab and the current account untouched',async()=>{
+ const storage=new Map(),ui=fixture({storage}),peer=fixture({storage}),view=ui.view;
+ view.bindDraftGateway('gateway-a');await view.choose('antigravity');await view.open('a');
+ const scopeFor=account=>({gateway:'gateway-a',provider:'antigravity',account,host:'local',session:'a'});
+ const original=scopeFor('account-a'),other=scopeFor('account-b');
+ view.bindDraftScope({draftAccountIdentity:original.account});view.refresh=async()=>{};
+ let finish,originalId;
+ ui.setHandler((_url,body)=>new Promise(resolve=>{originalId=body.id;finish=resolve;}));
+ view.input.value='submitted';const inFlight=view.submit();
+ peer.view.composerDrafts.begin(original,{text:'new on first account'},'new-id');
+ peer.view.composerDrafts.begin(other,{text:'other account pending'},'other-id');
+ view.bindDraftScope({draftAccountIdentity:other.account});view.input.value='current draft';view.input.oninput();
+ finish({status:'blocked',id:originalId,message:'Old receipt'});await inFlight;
+ assert.equal(peer.view.composerDrafts.pending(original).id,'new-id');
+ assert.equal(peer.view.composerDrafts.pending(other).id,'other-id');
+ assert.equal(view.input.value,'current draft');assert.equal(ui.notices.includes('Old receipt'),false);
+});
+
+test('an unmatched blocked send receipt preserves its request ID as an unknown outcome',async()=>{
+ const ui=await opened(),view=ui.view,ids=[];
+ view.bindDraftGateway('gateway-a');view.bindDraftScope({draftAccountIdentity:'account-a'});view.refresh=async()=>{};
+ ui.setHandler(async(_url,body)=>{ids.push(body.id);return {status:'blocked',id:'unrelated-id',message:'Unconfirmed'};});
+ view.input.value='draft';await view.submit();view.freshDetail=true;await view.submit();
+ assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
+ assert.equal(view.composerDrafts.pending(view.draftScope).id,ids[0]);assert.equal(view.manageMessages.hidden,false);
 });

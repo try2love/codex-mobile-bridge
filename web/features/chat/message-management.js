@@ -9,7 +9,7 @@ class MessageManagement {
     const head=this.node('div','picker-head'),title=this.node('h2');title.id='message-management-title';title.textContent=this.t('消息管理');
     this.closeButton=this.button('关闭',()=>this.dialog.close());head.append(title,this.closeButton);
     this.status=this.node('p','message-management-status');this.status.setAttribute('role','status');
-    this.content=this.node('div','message-management-content');this.content.tabIndex=-1;this.content.addEventListener('scroll',()=>{this.scrollEpoch=(this.scrollEpoch||0)+1;this.scrollingUntil=Date.now()+500;},{passive:true});
+    this.content=this.node('div','message-management-content');this.content.tabIndex=-1;this.content.addEventListener('scroll',()=>{this.scrollEpoch=(this.scrollEpoch||0)+1;this.scrollingUntil=Date.now()+500;if(this.nativeDirty)this.flushNativeRefresh();},{passive:true});
     this.refreshButton=this.button('刷新',()=>this.refresh());
     const headerActions=this.node('div','message-management-header-actions');headerActions.append(this.refreshButton,this.closeButton);head.append(headerActions);
     this.dialog.append(head,this.status,this.content);this.doc.body.append(this.dialog);
@@ -28,19 +28,30 @@ class MessageManagement {
     this.dialog.showModal();this.generation++;await this.refresh();
   }
   locked(){return this.busy||!!this.drag||!!this.editor||Date.now()<(this.scrollingUntil||0);}
-  stopNativeRefresh(){clearInterval(this.nativeTimer);this.nativeTimer=null;}
+  stopNativeRefresh(){this.unlisten?.();this.unlisten=null;this.nativeDirty=false;clearTimeout(this.nativeScrollTimer);}
+  flushNativeRefresh(){
+    clearTimeout(this.nativeScrollTimer);
+    if(!this.nativeDirty||this.refreshing||this.busy||this.drag||this.editor||this.doc.hidden||!this.dialog.open)return;
+    const remaining=(this.scrollingUntil||0)-Date.now();
+    if(remaining>0){this.nativeScrollTimer=setTimeout(()=>this.flushNativeRefresh(),remaining);return;}
+    return this.refresh(true);
+  }
   async refresh(quiet=false){
     if(this.busy||this.drag)return;
     if(quiet&&(this.refreshing||this.locked()||this.doc.hidden||!this.dialog.open))return;
     const token=this.generation,request=this.refreshGeneration=(this.refreshGeneration||0)+1,editor=this.editor,scroll=this.scrollEpoch||0;const valid=()=>this.current(token)&&request===this.refreshGeneration&&!this.busy&&!this.drag&&this.editor===editor&&(this.scrollEpoch||0)===scroll;
-    this.refreshing=request;if(!quiet)this.status.textContent=this.t('正在读取消息…');
+    this.refreshing=request;this.nativeDirty=false;if(!quiet)this.status.textContent=this.t('正在读取消息…');
     try{
       const records=await this.localRecords(this.target),ids=records.map(r=>r.id);if(this.editor?.id)ids.push(this.editor.id);
-      const data=await this.load(this.target,{ids:[...new Set(ids)]});if(!valid())return;
-      const remaining=await this.localRecords(this.target);if(!valid())return;
+      const data=await this.load(this.target,{ids:[...new Set(ids)]});if(!valid()){if(quiet&&this.current(token))this.nativeDirty=true;return;}
+      const remaining=await this.localRecords(this.target);if(!valid()){if(quiet&&this.current(token))this.nativeDirty=true;return;}
       this.status.textContent='';
       if(data.nativeQueue===undefined)this.stopNativeRefresh();
-      else if(!this.nativeTimer)this.nativeTimer=setInterval(()=>this.refresh(true),3000);
+      else if(!this.unlisten){
+        const {provider,host,session:id}=this.target;
+        this.unlisten=window.BridgeUpdates?.listen({kind:'queue',provider,host,id,entry:host?.startsWith('codex:')?host:''},
+          ()=>{this.nativeDirty=true;return this.flushNativeRefresh();},{active:()=>this.current(token)});
+      }
       if(quiet&&JSON.stringify([data,remaining])===JSON.stringify([this.data,this.local]))return;
       this.data=data;this.local=remaining;
       if(this.editor?.status==='unknown'&&this.editApplied(data,this.editor)){await this.persistEditor(null);this.editor=null;}
@@ -51,8 +62,8 @@ class MessageManagement {
         if(blockedReason!==this.editor.blockedReason||baseVersion!==this.editor.baseVersion){const updated={...this.editor,blockedReason,baseVersion};await this.persistEditor(updated);this.editor=updated;}
       }
       this.render();
-    }catch(error){if(valid())this.status.textContent=error.message||String(error);}
-    finally{if(this.refreshing===request)this.refreshing=null;}
+    }catch(error){if(valid()){this.status.textContent=error.message||String(error);return false;}}
+    finally{if(this.refreshing===request){this.refreshing=null;queueMicrotask(()=>this.flushNativeRefresh());}}
   }
   // Background state must not replace an actively edited list or its scroll position.
   update(){if(this.dialog.open&&!this.locked())return this.refresh();}
@@ -60,7 +71,7 @@ class MessageManagement {
   async action(callback){
     if(this.busy||this.drag)return;this.busy=true;this.closeButton.disabled=true;this.refreshButton.disabled=true;this.content.inert=true;this.status.textContent='';
     try{await callback();return true;}catch(error){this.status.textContent=error.message||String(error);return false;}
-    finally{this.busy=false;this.closeButton.disabled=false;this.refreshButton.disabled=false;this.content.inert=false;}
+    finally{this.busy=false;this.closeButton.disabled=false;this.refreshButton.disabled=false;this.content.inert=false;queueMicrotask(()=>this.flushNativeRefresh());}
   }
   render(){
     const scroll=this.content.scrollTop;this.content.replaceChildren();
@@ -180,7 +191,7 @@ class MessageManagement {
     // Moving a row can release its pointer capture. Keep the gesture on the document.
     this.doc.addEventListener('pointermove',move);this.doc.addEventListener('pointerup',end);this.doc.addEventListener('pointercancel',end);
   }
-  cancelDrag(){const drag=this.drag;this.drag=null;drag?.cleanup?.();}
+  cancelDrag(){const drag=this.drag;this.drag=null;drag?.cleanup?.();if(drag)queueMicrotask(()=>this.flushNativeRefresh());}
   dispose(){this.generation++;this.stopNativeRefresh();this.cancelDrag();this.dialog.remove();}
 }
 if(typeof module!=='undefined')module.exports={MessageManagement};

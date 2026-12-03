@@ -2,6 +2,7 @@
   "version": 1,
   "files": {
     "archived/bug-fix/2026-11-24-desktop-official-cloud-relogin.md": "sha256:d2306c5600688c4625318d1def93a4636a34269cc0838b0ee298e3008948b3a3",
-    "archived/feature/2026-11-05-cloud-mobile-inbox-default.md": "sha256:52ad6a4af1612a6ce2473ae50924bc517f17db852a18e4179f081a627b56b64b"
+    "archived/feature/2026-11-05-cloud-mobile-inbox-default.md": "sha256:52ad6a4af1612a6ce2473ae50924bc517f17db852a18e4179f081a627b56b64b",
+    "archived/simplification/2026-11-16-cloud-only-fork-scope.md": "sha256:bc17e024c439e84b99b70f82d21ac2b4da7af9e1cde4f9fbeb5a4c5b2f96a424"
   }
 }

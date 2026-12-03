@@ -31,6 +31,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--codex')
     parser.add_argument('--adapter')
+    parser.add_argument('--supervisor-app',help='macOS: signed Node source for the synthetic App-parent fixture')
     parser.add_argument('--response-bytes', type=int, default=0,
                         help='Additional loopback response bytes for large-history acceptance')
     args = parser.parse_args()
@@ -40,10 +41,24 @@ def main():
         config = runtime._read(Path(args.adapter))
         first = json.loads(sys.stdin.buffer.readline())
         with runtime.exclusive_lock(config['home'], 'runtime'):
+            if args.supervisor_app:
+                # Only this standalone fixture represents the App with Python.
+                # Verify the unchanged bundled signer, then provide it to both
+                # spawn and binding; production still requires the selected App.
+                from bridge.platforms.macos import codex_supervisor
+                from unittest.mock import patch
+                signer=codex_supervisor.node_runtime(args.supervisor_app)
+                with patch.object(codex_supervisor,'node_runtime',return_value=signer):
+                    return serve(config,runtime.process_identity(os.getppid()),None,['app-server'],first)
             return serve(config, runtime.process_identity(os.getppid()), None, ['app-server'], first)
     cli = Path(args.codex or '')
     if not cli.is_absolute() or not cli.is_file():
         parser.error('Provide the absolute installed --codex path')
+    if sys.platform=='darwin' and not args.supervisor_app:
+        bundle=next((path for path in cli.parents if (path/'Contents/Resources/cua_node/bin/node').is_file()),None)
+        if bundle is None:
+            parser.error('macOS synthetic parent requires --supervisor-app from the installed Codex App')
+        args.supervisor_app=str(bundle/'Contents/MacOS/Codex')
 
     calls = []
     approval_sent = False
@@ -119,7 +134,9 @@ def main():
             env.update(CODEX_HOME=str(home), HTTP_PROXY='http://127.0.0.1:' + str(upstream.server_port),
                        HTTPS_PROXY='http://127.0.0.1:' + str(upstream.server_port), NO_PROXY='127.0.0.1,localhost')
             log = (root / 'native.log').open('wb')
-            process = subprocess.Popen([sys.executable, '-B', __file__, '--adapter', str(configuration)],
+            command=[sys.executable,'-B',__file__,'--adapter',str(configuration)]
+            if args.supervisor_app:command.extend(['--supervisor-app',args.supervisor_app])
+            process = subprocess.Popen(command,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env, text=True)
             messages = queue.Queue()
             def read():
@@ -192,8 +209,13 @@ def main():
                     assert session.condition.wait_for(lambda: session.state['threadRuntimeStatus']['type'] == 'idle', 10)
                 receipt = bridge.send(thread_id, 'Synthetic hold', str(uuid.uuid4()))
                 assert entered.wait(10), 'Native turn did not reach loopback fixture'
+                while True:
+                    event=messages.get(timeout=10)
+                    if event.get('method')=='turn/started':
+                        hold_turn=event['params']['turn']['id']
+                        break
                 with session.condition:
-                    assert session.condition.wait_for(lambda: any(turn.get('status') == 'inProgress'
+                    assert session.condition.wait_for(lambda: any(turn.get('status') == 'inProgress' and turn['turnId']==hold_turn
                         for turn in session.state['turns']), 10)
                 bridge.interrupt(thread_id)
                 interrupted = completed()
