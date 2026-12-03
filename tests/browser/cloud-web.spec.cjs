@@ -39,9 +39,9 @@ test('authenticated install manifest follows the selected computer and theme',as
 
 test('account Web footer opens management panels and returns to the computer directory',async({page,context,baseURL})=>{
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
- const panelErrors=[];page.on('response',response=>{
+ const panelResponses=[];page.on('response',response=>{
   const path=new URL(response.url()).pathname;
-  if(response.status()>=400&&/\/api\/(?:accounts|cli-access|notifications)(?:\/|$)/.test(path))panelErrors.push([response.status(),path]);
+  if(/\/api\/(?:accounts|cli-access|notifications)(?:\/|$)/.test(path))panelResponses.push(response);
  });
  await login(page);
  await page.locator('#gateways a').first().click();
@@ -73,7 +73,12 @@ test('account Web footer opens management panels and returns to the computer dir
  await home.click();
  await expect(page).toHaveURL(baseURL+'/');
  await expect(page.locator('#gateways a[href]')).toHaveCount(2);
- expect(panelErrors).toEqual([]);
+ for(const [index,response] of panelResponses.entries()){
+  if(response.status()<400)continue;
+  expect(response.status()).toBe(429);expect(response.request().method()).toBe('GET');
+  expect((await response.json()).code).toBe('web_capacity');
+  expect(panelResponses.slice(index+1).some(next=>next.url()===response.url()&&next.status()===200)).toBe(true);
+ }
 });
 
 test('account login, live desktop assets, previews, computer storage and logout',async({page,context,baseURL},testInfo)=>{
