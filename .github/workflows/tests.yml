@@ -291,9 +291,20 @@ jobs:
             raise RuntimeError('Fixture startup timeout')
           try:
             start([str(binary),'--conf',str(work/'vnts.toml')],work,'vnts');wait_port(18880)
-            start([str(work/'server-fixture'),str(work/'fixture.json')],work,'server');wait_port(18879)
-            start(['python','-B','tests/browser/cloud-web-fixture.py',str(work/'fixture.json')],root,'gateway')
-            subprocess.run(['node_modules/.bin/playwright','test','-c','tests/browser/cloud-web.config.cjs'],cwd=root,env=env,check=True)
+            for project in ('chromium-wide','chromium-narrow','webkit-wide','webkit-narrow'):
+              # Fresh synthetic accounts and rate-limit state for each browser; do not relax server limits.
+              start([str(work/'server-fixture'),str(work/'fixture.json')],work,project+'-server');wait_port(18879)
+              start(['python','-B','tests/browser/cloud-web-fixture.py',str(work/'fixture.json')],root,project+'-gateway')
+              try:
+                subprocess.run(['node_modules/.bin/playwright','test','-c','tests/browser/cloud-web.config.cjs',
+                  '--project',project,'--output',str(work/('browser-'+project))],cwd=root,env=env,check=True)
+              finally:
+                for process in reversed(processes[1:]):
+                  if process.poll() is None:process.terminate()
+                  try:process.wait(timeout=10)
+                  except subprocess.TimeoutExpired:process.kill();process.wait()
+                del processes[1:]
+                (work/'fixture.json').unlink(missing_ok=True)
             (work/'result.json').write_text(json.dumps({'source':os.environ['GITHUB_SHA'],
               'server':'51fa9a60f0b121304aca2c3f7d2df7c8365149ae','vnts':pin['version'],
               'browserEngines':['chromium','webkit'],'passed':True}))
@@ -314,4 +325,4 @@ jobs:
           path: |
             .tmp/cloud-acceptance/result.json
             .tmp/cloud-acceptance/*.log
-            .tmp/cloud-web-browser/
+            .tmp/cloud-acceptance/browser-*/

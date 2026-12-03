@@ -4,7 +4,7 @@
 修复云服务升级协议后，Preview 1 网关与手机 App 无法建立云连接的问题。请同时更新网关和 Android／iOS App。关联 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)。
 
 - **云连接恢复**：网关、原生手机与账号网页统一适配 VNT 传输，保留手机加密校验、独立设备授权和网页访问控制。
-- **连接与通知稳定性**：修复 Python 3.9／3.10 的后台等待超时问题，持续检查连接授权、清理过期网页连接并处理通知变化。
+- **连接与通知稳定性**：修复 Python 3.9／3.10 的后台等待超时及初始化兼容问题，持续检查连接授权、清理过期网页连接并处理通知变化。
 - **资源与终端更新**：同步共享图标资源，完善终端输出变化的订阅唤醒。
 
 可从 Preview 1 检查更新并覆盖安装。请勿先卸载或清除数据，以保留账号、配置、电脑绑定和草稿。自部署云服务需使用支持 `vnt-v1` 的配套版本；局域网和原有直连入口继续可用。**v2.2.2 仍为最新稳定版。**
@@ -18,7 +18,7 @@
 Fix cloud connections failing in Preview 1 after the cloud service protocol upgrade. Update both the gateway and the Android/iOS app. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)
 
 - **Cloud connectivity:** Align the gateway, native mobile clients and account web access with VNT transport, preserving mobile encryption, device authorization and web access controls.
-- **Connection and notification stability:** Fix idle timeouts stopping background workers on Python 3.9/3.10, keeping authority checks, expired web-session cleanup and notification checks running.
+- **Connection and notification stability:** Fix background-worker idle timeouts and initialization compatibility on Python 3.9/3.10, keeping authority checks, expired web-session cleanup and notification checks running.
 - **Shared assets and terminal updates:** Synchronize shared icons and improve terminal-output subscription wakeups.
 
 Check for updates from Preview 1 and install in place. Do not uninstall or clear data, so accounts, settings, computer bindings and drafts are retained. Self-hosted cloud services need a matching `vnt-v1` server; LAN and existing direct connections remain available. **v2.2.2 remains the latest stable release.**

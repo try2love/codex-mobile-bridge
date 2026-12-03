@@ -78,29 +78,29 @@ test('account Web footer opens management panels and returns to the computer dir
 
 test('account login, live desktop assets, previews, computer storage and logout',async({page,context,baseURL},testInfo)=>{
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
- const errors=[],bad=[];let signingOut=false,departingEvents='';
+ const errors=[],bad=[];let signingOut=false,departingEvents=[];
  async function navigate(url){
   const previous=new URL(page.url());
-  departingEvents=previous.pathname.startsWith('/d/')?previous.pathname+'api/cloud/events':'';
-  try{await page.goto(url);}finally{departingEvents='';}
+  departingEvents=previous.pathname.startsWith('/d/')?['api/cloud/events','api/updates'].map(path=>previous.pathname+path):[];
+  try{await page.goto(url);}finally{departingEvents=[];}
  }
  page.on('pageerror',error=>{
-  if(signingOut&&error.message.includes('/api/cloud/events')&&error.message.includes('access control checks'))return;
+  if(signingOut&&/\/api\/(?:cloud\/events|updates)/.test(error.message)&&error.message.includes('access control checks'))return;
   // WebKit reports the old document's aborted fetch as a pageError while a
   // different computer is loading. Restrict this allowance to that exact URL
   // and the navigation window; active-document stream errors remain failures.
-  if(departingEvents&&error.message.endsWith(departingEvents+' due to access control checks.'))return;
+  if(departingEvents.some(path=>error.message.endsWith(path+' due to access control checks.')))return;
   errors.push(error.message);
  });
  page.on('response',r=>{
   const path=new URL(r.url()).pathname;
-  if(signingOut&&[401,502].includes(r.status())&&path.endsWith('/api/cloud/events'))return;
+  if(signingOut&&[401,502].includes(r.status())&&/\/api\/(?:cloud\/events|updates)$/.test(path))return;
   if(r.status()>=400&&path!='/favicon.ico')bad.push([r.status(),path]);
  });
  const pending=new Set(), eventStreams=new Set();
  page.on('request',request=>{
   const path=new URL(request.url()).pathname;
-  (/\/api\/(?:cloud\/)?events$/.test(path)?eventStreams:pending).add(request);
+  (/\/api\/(?:updates|(?:cloud\/)?events)$/.test(path)?eventStreams:pending).add(request);
  });
  for(const event of ['requestfinished','requestfailed'])page.on(event,request=>{pending.delete(request);eventStreams.delete(request);});
  await login(page);
