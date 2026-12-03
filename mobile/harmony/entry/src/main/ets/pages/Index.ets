@@ -90,6 +90,7 @@ struct Index {
     this.network.start().catch(() => {});
     this.bridge.offline = value => this.offline.enqueue(value);
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
+    this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
     Promise.all([this.store.init(context), this.prefs.init(context), this.notifications.init(context), archive]).then(() => {
       this.addresses = this.store.list();
       this.ready = true;
@@ -144,6 +145,29 @@ struct Index {
 
   private toast(message: string): void {
     this.getUIContext().getPromptAction().showToast({ message, duration: 2200 });
+  }
+
+  private async saveBytesWithPicker(context: common.UIAbilityContext, fileName: string, bytes: Uint8Array,
+    current: () => boolean): Promise<void> {
+    if (!current()) { return; }
+    try {
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = [fileName];
+      const uris = await new picker.DocumentViewPicker(context).save(options);
+      if (uris.length !== 1 || !current()) { return; }
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      try {
+        let offset = 0;
+        while (offset < bytes.byteLength) {
+          const written = fileIo.writeSync(file.fd, bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.byteLength));
+          if (written <= 0) { throw new Error('无法写入下载文件'); }
+          offset += written;
+        }
+      } finally { fileIo.closeSync(file); }
+      this.toast('已保存：' + fileName);
+    } catch {
+      this.toast('保存文件失败，请重试');
+    }
   }
 
   private showWebDialog(url: string, title: string, message: string, cancellable: boolean,
