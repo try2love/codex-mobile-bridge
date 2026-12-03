@@ -16,6 +16,8 @@ Status: implemented
 
 浅色和深色安装清单的 `id`、`scope`、`start_url` 及图标地址都定位当前电脑。上游 HTML 资源重写覆盖 `data-icon-light` 与 `data-icon-dark`；动态桌面聊天图标的两个主题地址也保留相同电脑前缀。主题切换沿用桌面的实现，不让安装入口或后续图标请求返回云账号根目录。同步边界见[云服务分支范围](../simplification/2026-11-16-cloud-only-fork-scope.md)。
 
+网页安装 manifest 的 link 明确使用 `crossorigin="use-credentials"`，使浏览器自身的安装清单读取携带当前账号 Cookie。亮暗主题只替换同一 link 的地址；`id`、`start_url`、`scope` 和图标仍限制在所选电脑 `/d/{id}/`。清单沿用登录、桌面网页开关及会话撤销，不因安装请求放宽为公开资源。
+
 [启动预加载限流](../bug-fix/2026-11-15-cloud-web-startup-prefetch.md)使云网页的脚本下载服从本篇每会话八路限制，保留服务器流量上限与原有执行顺序；普通宿主的全部预发现不受影响。
 
 [云网页底栏入口](../bug-fix/2026-11-30-cloud-web-footer-shortcuts.md)区分旧共享中继与账号 Web 的界面限制，并定义浏览器和 App 各自的返回目标；不改变本篇的账号信任、资源来源或会话撤销。
@@ -48,6 +50,8 @@ Android 继续从 WebView CookieManager 为实际文件 URL 读取当前凭据�
 - 只给网页加入 Blob 下载可以避免升级原生壳，但原生宿主已将下载交给平台文件管理，Blob 无法补齐 iOS 原生 Cookie 与大文件传输，因此在原项目 App 下载入口适配云范围。
 - 全局放宽 `GatewayURL` 或按目标 URL 自动接受任意 `/d/{id}/api/` 路径改动较少，但会把保存站点与当前电脑的边界混在一起；下载器单独捕获主文档范围，不改变通用导航和保存地址语义。
 
+- 将 manifest 改成公开资源可绕过浏览器缺少 Cookie 的请求，但会跳过桌面访问和账号撤销；显式 `use-credentials` 沿用原认证，不开放旁路。
+
 ## Testing
 
 2026-12-01 原项目 App 下载适配：修改前的 Java/Swift 最小用例均复现云电脑文件被保存站点根地址拒绝。`scripts/test-mobile-downloads.py` 与 `scripts/test-ios-downloads.py` 编译生产下载器并通过隔离 HTTP 传输；覆盖云文件字节一致、分段续传、当前 Cookie、撤权、取消、重试、异电脑/异站点/编码路径及重定向拒绝，并保留直连、旧中继与 Android 更新下载回归。Swift 夹具另外抽取 App 的真实凭据闭包，验证云/网关 Cookie 隔离和删除连接后的迟到回调；iOS 下载夹具同时接入现有 ARM 移动测试 CI 与 Intel 补充工作流，保持两者检查集合一致。两端各 37 项 URL 用例、iOS 13 项导航 guard、116 项 Node 用例、18 项云转发、4 项模块边界和 5 项资源布局测试通过；`App.swift` 语法解析通过。笔记格式与归档校验通过，全树链接校验仍报上游已有的 `2026-11-12-chat-media-playback.md` 行内“本机路径”示例，未改该非云记录。未构建、签名或安装手机 App，未声称真机文件保存完成。
@@ -67,6 +71,8 @@ Edge 使用用户自行登录的现有云账号打开 18787，电脑目录显示
 2026-11-10 用户登录后反馈启动报错，确认 serve 已退出，但没有捕获到其退出原因；直接使用已安装新程序启动成功，并恢复 connected。发现首次热替换仍保留旧 snapshot/management 进程：PyInstaller 延迟导入按缓存的旧目录偏移重新打开原文件名，新旧包有 118 个 Bridge 模块目录项变化，使用旧索引读取新包的 `server_connection` 可稳定复现 `incorrect header check`。核验旧控制进程 PID、路径、父进程、创建时间、账号切换空闲且只有系统 conhost 子进程后，退役这两个旧控制进程；桌面控制器会按既有退出处理逻辑重新加载。新管理进程调用 start 正常返回已连接原运行网关。正式更新应在替换程序前退出所有使用该冻结归档的控制进程，不能仅重启 serve，亦不能把单一模块变化当作在用归档可以热替换的依据。桌面 GUI 和原编码客户端均未重启。
 
 同日真实 Edge 云网页验收通过：选择截图相同的 SSH 环境与 ZLMediaKit 项目后，模型与思考强度正常加载，显式刷新完成且保留选择，“创建并打开”可用，未再出现 `gateway_request_failed`。截图保存在本机 `.tmp/cloud-web-creation-fix/cloud-models-verified.jpg`。此项覆盖真实 HTTPS/WSS 路由和模型读取；未点击创建真实会话或发送模型消息，未发布安装包。
+
+2026-12-03 安装清单回归：21 项 Python 测试通过，Chromium/WebKit 宽窄四项浏览器测试通过。Chromium 通过 `Page.getAppManifest` 触发浏览器实际安装清单请求，两个电脑、亮暗主题均返回 200，作用域正确；WebKit 核对带凭据的 HTTP 读取。清除账号 Cookie 后仍返回 401。Local 已覆盖安装并通过签名、隔离启动和 HTTPS 证书检查；1001 个安装文件与候选摘要一致，10 份账号、配对及配置文件摘要不变，原生编码进程保持原身份。已登录公网浏览器的亮暗清单通过实际 `Page.getAppManifest`，错误列表为空。此次验证不代表已经创建系统安装项。
 
 ## Consequences
 
