@@ -15,13 +15,18 @@ on:
         description: Run the frozen release mobile checks on Intel when ARM capacity is unavailable
         type: boolean
         default: false
+      checks_only:
+        description: Run native mobile regression checks without rebuilding the iOS archive
+        type: boolean
+        default: false
   push:
     branches: [release/v2.0.0]
-    paths: ['mobile/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
+    paths: ['mobile/**', 'native/bridge-vnt/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'scripts/build-mobile-cloud-prototype.py', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
 permissions:
   contents: read
 jobs:
   ios:
+    if: inputs.checks_only != true
     runs-on: ${{ inputs.intel_fallback == true && 'macos-15-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +45,7 @@ jobs:
           if subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() != source:
               raise SystemExit('Intel supplement checkout does not match the requested source.')
           with open('package.json') as package:
-              if json.load(package)['version'] != '2.2.2':
+              if json.load(package)['version'] != '2.2.3-preview.1':
                   raise SystemExit('Unexpected frozen release version.')
           PY
       - uses: actions/setup-python@v5
@@ -59,7 +64,11 @@ jobs:
           node --test mobile/tests/*.test.cjs
           python -B -m unittest discover -s tests -p test_mobile_ios_build.py -v
       - name: Build unsigned iPhone app and tracked Xcode source
-        run: python scripts/build-mobile-ios.py
+        env:
+          RUSTUP_TOOLCHAIN: '1.95.0'
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --target aarch64-apple-ios
+          python scripts/build-mobile-ios.py
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-iOS
@@ -68,7 +77,7 @@ jobs:
             dist/mobile-preview/*-iOS-unsigned.ipa
             dist/mobile-preview/*-iOS-source.zip
   mobile-update-tests:
-    if: inputs.intel_fallback == true
+    if: inputs.intel_fallback == true || inputs.checks_only == true
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -86,7 +95,7 @@ jobs:
           if subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() != source:
               raise SystemExit('Intel supplement checkout does not match the requested source.')
           with open('package.json') as package:
-              if json.load(package)['version'] != '2.2.2':
+              if json.load(package)['version'] != '2.2.3-preview.1':
                   raise SystemExit('Unexpected frozen release version.')
           PY
       - uses: actions/setup-java@v4

@@ -38,7 +38,7 @@ function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offli
       link.textContent=link.dataset.imageName;originalLinks.set(item,link);continue;
     }
     const image=document.createElement('img');image.className='attachment-image';image.alt=item.name||t('图片附件');
-    image.loading='lazy';image.decoding='async';image.src=source.preview;
+    image.loading='lazy';image.decoding='async';if(globalThis.window?.BridgeCloudImageSource)window.BridgeCloudImageSource(image,source.preview);else image.src=source.preview;
     image.onerror=()=>link.remove();link.append(image);attachments.append(link);
   }
   const label=document.createElement('small');label.className='muted';
@@ -67,6 +67,28 @@ function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offli
   if(attachments.children.length)node.append(attachments);
 }
 class ChatAttachments {
+  static async uploadBinary(url,data,type,csrf,onUnauthorized){
+    const controller=new AbortController();let expired=false,timer;
+    const interrupted=()=>Object.assign(Error(BridgeI18n.t('附件上传中断，请重试')),{name:'AbortError',retryable:false});
+    const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;controller.abort();reject(interrupted());},45000);});
+    const upload=async()=>{
+      // ArkWeb cannot reliably stream picker-backed Blobs. Other hosts retain
+      // their streaming body so large attachments do not need an extra copy.
+      const materialize=typeof BridgeHost!=='undefined'&&BridgeHost.kind()==='harmony'&&typeof Blob!=='undefined'&&data instanceof Blob;
+      const payload=materialize?await data.arrayBuffer():data;
+      if(expired)throw interrupted();
+      const response=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':type||'application/octet-stream','X-CSRF-Token':csrf},body:payload,signal:controller.signal});
+      const result=await response.json();
+      if(!response.ok){
+        if(response.status===401)onUnauthorized?.();
+        throw Object.assign(Error(result.error||BridgeI18n.t('附件上传失败，请重试')),{retryable:response.status>=500||response.status===429});
+      }
+      return result;
+    };
+    try{return await Promise.race([upload(),deadline]);}
+    catch(error){if(error?.name==='AbortError')throw interrupted();throw error;}
+    finally{clearTimeout(timer);}
+  }
   constructor({root,button,input,upload,onChange,onDraftChange,preview,paste,drop,thumbnail,chooseReference,canReference=()=>true,menuChoices=()=>[],canUpload=()=>true,anchor=()=>button}){
     Object.assign(this,{root,button,input,upload,onChange,onDraftChange,preview,thumbnail,canUpload});this.key=null;this.rows=[];this.drafts=new Map();this.locked=false;
     button.onclick=()=>{
@@ -197,8 +219,9 @@ class ChatAttachments {
       const card=node('div',null,'attachment-chip'),info=node('div',null,'attachment-info');
       if(row.image){
         const image=node('img',null,'attachment-thumb');image.alt='';image.decoding='async';
-        image.src=(row.status==='ready'&&row.thumb&&this.preview&&this.key)?this.preview(this.key,row.id):(row.objectUrl||'');
-        if(row.status==='ready'&&this.preview&&this.key){image.src=this.preview(this.key,row.id);image.dataset.imagePreview=image.src+(image.src.includes('?')?'&':'?')+'variant=original';image.dataset.imageName=row.name;image.tabIndex=0;image.setAttribute('role','button');image.setAttribute('aria-label',t('图片附件')+' '+row.name);}
+        const imageSource=(row.status==='ready'&&this.preview&&this.key)?this.preview(this.key,row.id):(row.objectUrl||'');
+        if(globalThis.window?.BridgeCloudImageSource)window.BridgeCloudImageSource(image,imageSource);else image.src=imageSource;
+        if(row.status==='ready'&&this.preview&&this.key){const preview=this.preview(this.key,row.id);image.dataset.imagePreview=preview+(preview.includes('?')?'&':'?')+'variant=original';image.dataset.imageName=row.name;image.tabIndex=0;image.setAttribute('role','button');image.setAttribute('aria-label',t('图片附件')+' '+row.name);}
         image.onerror=()=>image.remove();card.append(image);
       }
       info.append(node('strong',row.name));

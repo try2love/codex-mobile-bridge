@@ -8,9 +8,10 @@ import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from relay.protocol import MAX_BODY, MAX_FRAME, origin, validate, decode, content_type, download_headers
-from relay.protocol import SESSION_SYNC_HEADER, sync_gateway, phone_sync
+from relay.protocol import SESSION_SYNC_HEADER, UPDATES_PATH, CLOUD_UPDATES_PATH, sync_gateway, phone_sync
 from relay.stream import CHUNK, WINDOW, frame
 from bridge.features.auth.tls import client_context
 
@@ -127,7 +128,8 @@ class Connector:
         sync = getattr(auth, 'session_sync', {})
         self.sync_gateway = sync_gateway('1.' + str(sync.get('gatewayId', ''))) if sync.get('version') == 1 else None
         self.server = GatewayServer(('127.0.0.1', 0), gateway.bridge, config, gateway.web_dir,
-                                    transfer_usage=auth.usage if self.sync_gateway else None)
+                                    transfer_usage=auth.usage if self.sync_gateway else None,
+                                    updates=getattr(gateway, 'updates', None))
         # Share the live file policy while keeping relay authentication private.
         self.server.transfer_directory = getattr(gateway, 'transfer_directory', None)
         self.server.history_transfer = getattr(gateway, 'history_transfer', None)
@@ -188,13 +190,15 @@ class Connector:
                        'Content-Type': mime, 'Accept-Encoding': 'identity', **range_headers}
             async with client.request(message['method'], self.local_origin + message['path'], headers=headers,
                                       data=body if message['method'] == 'POST' else None, allow_redirects=False) as response:
-                if (stream and message.get('stream') is True and message['method'] == 'GET'
-                        and response.status in (200, 206) and response.content_length is not None
-                        and not response.headers.get('Content-Type', '').startswith('application/json')):
+                response_type = response.headers.get('Content-Type', 'application/octet-stream')
+                events = urlsplit(message['path']).path in (UPDATES_PATH, CLOUD_UPDATES_PATH) and response_type.startswith('text/event-stream')
+                if (stream and message.get('stream') is True and response.status in (200, 206)
+                        and (events or message['method'] == 'GET' and response.content_length is not None
+                             and not response_type.startswith('application/json'))):
                     ws, credit = stream
                     await ws.send_json({'type': 'start', 'id': identifier, 'status': response.status,
                                         'length': response.content_length,
-                                        'contentType': response.headers.get('Content-Type', 'application/octet-stream'),
+                                        'contentType': response_type,
                                         'disposition': response.headers.get('Content-Disposition', ''),
                                         'headers': download_headers({key: response.headers[key] for key in
                                             ('ETag', 'Content-Range', 'Accept-Ranges', 'X-Chunk-SHA256') if key in response.headers}, response=True)})
@@ -301,7 +305,8 @@ class Connector:
                                     break
                                 seen.add(identifier)
                                 task = asyncio.create_task(handle(value))
-                                streams[identifier] = (task, asyncio.BoundedSemaphore(WINDOW), value.get('stream') is True and value.get('method') == 'GET')
+                                streams[identifier] = (task, asyncio.BoundedSemaphore(WINDOW), value.get('stream') is True and
+                                                       (value.get('method') == 'GET' or urlsplit(value.get('path', '')).path in (UPDATES_PATH, CLOUD_UPDATES_PATH)))
                                 pending.add(task)
                                 def complete(task):
                                     pending.discard(task)

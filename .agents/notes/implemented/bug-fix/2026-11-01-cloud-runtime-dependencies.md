@@ -10,7 +10,7 @@ CI 同时覆盖 Python 3.9 与 3.13。同步创建 P2P 锁在 3.9 可能绑定�
 
 ## Decision
 
-源码说明要求先安装 Python requirements，再启动控制器，并说明 `CMB_PYTHON` 边界。构建在原生辅助编译或下载前检查云依赖 `noise.connection`、`aiohttp` 和 `keyring`，在上游既有模块采集之外显式收集 `noise`；发行包 `noiseprotocol` 的导入名是 `noise.connection`。工作流路径过滤覆盖全部 requirements，不以新增依赖版本掩盖环境缺包。检查范围遵循[云服务分支约束](../simplification/2026-11-16-cloud-only-fork-scope.md)。
+源码说明要求先安装 Python requirements，再启动控制器，并说明 `CMB_PYTHON` 边界。构建在原生辅助编译或下载前检查云依赖 `noise.connection`、`aiohttp` 和 `keyring`，在既有模块采集之外显式收集 `noise`；发行包 `noiseprotocol` 的导入名是 `noise.connection`。工作流路径过滤覆盖全部 requirements，不以新增依赖版本掩盖环境缺包。此处预检针对云运行依赖。
 
 云传输继续兼容 CI 中的 Python 3.9。P2P 锁在工作线程首次异步使用时创建，避免同步组装 Connector 时绑定不存在或错误的事件循环；云网页转发使用 `asyncio.wait_for` 保留到期取消与外部取消语义，不引入仅在 Python 3.11 起可用的 `asyncio.timeout`。超时释放本次请求，不重放网络写入。
 

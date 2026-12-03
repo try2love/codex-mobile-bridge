@@ -1,11 +1,15 @@
 /* Web appearance and compact conversation layout. */
 :root[data-density=compact]{--message-leading:1.6;--message-gap:16px}
+:root[data-list-density=compact]{--session-min-height:32px;--session-padding:6px;--session-meta-gap:2px;--session-gap:0px;--session-group-padding:6px;--session-group-gap:2px}
 :root[data-density=relaxed]{--message-leading:2;--message-gap:32px}
+:root[data-list-density=relaxed]{--session-padding:14px;--session-meta-gap:6px;--session-gap:4px;--session-group-padding:10px;--session-group-gap:6px}
 body,.chat-head,.composer,.picker{background:var(--page);color:var(--text)}
 button,input,textarea,select{color:inherit}
 button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline-color:var(--green)}
 [data-touch-focus]:focus{outline-style:none!important}
 input:not([type=checkbox]),textarea,.picker select,.approval select{background:var(--raised);border-color:var(--line)}
+select:focus-visible,button[aria-haspopup]:focus-visible,.tool-button:focus-visible{background-color:var(--soft)}
+button[aria-haspopup]:focus,.tool-button:focus{outline:none;box-shadow:none}
 input[type=checkbox],input[type=range]{accent-color:var(--accent)}
 .primary{background:var(--accent);color:var(--accent-ink)}
 .error{color:var(--error)}

@@ -9,10 +9,65 @@ function fixture(snapshot){
  const calls=[],timers=new Map(),notices=[];let data=snapshot,client='codex',identity='gateway-a',id=0,timerId=0,handler=async body=>data;
  const c=vm.createContext({ClientIdentity:require('../web/features/clients/client-lifecycle.js').ClientIdentity,document:{body:new Node('body'),hidden:false,createElement:tag=>new Node(tag),addEventListener(){}},setTimeout:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearTimeout:key=>timers.delete(key)});vm.runInContext(fs.readFileSync('web/features/chat/session-menu.js','utf8'),c);const Panel=vm.runInContext('CliConnectionsPanel',c);
  const panel=new Panel({request:async(_url,body,_signal,current)=>{assert.equal(_url,'/api/cli-connections');assert.equal(current(),true);calls.push(body===undefined?undefined:JSON.parse(JSON.stringify(body)));return handler(body);},notify:message=>notices.push(message),identity:()=>identity,currentClient:()=>client,newId:()=>`00000000-0000-4000-8000-${String(++id).padStart(12,'0')}`});
- return {panel,calls,timers,notices,setData:value=>data=value,setHandler:fn=>handler=fn,setClient:value=>client=value,setIdentity:value=>identity=value,settle:()=>new Promise(setImmediate),text:()=>panel.dialog?.textContent||''};
+ const click=label=>{const button=panel.dialog.querySelectorAll('button').find(node=>node.textContent===label);assert.ok(button,`Missing button: ${label}`);assert.equal(button.disabled,false,`Disabled button: ${label}`);return button.onclick();};
+ const select=key=>{const row=panel.dialog.querySelectorAll('.cli-release-row').find(node=>node.dataset.cliConnection===key),input=row?.querySelector('input');assert.ok(input,`Missing connection: ${key}`);assert.equal(input.disabled,false);input.checked=true;input.onchange();};
+ const runTimer=async ms=>{const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry,`Missing ${ms}ms timer`);timers.delete(entry[0]);await entry[1].fn();await new Promise(setImmediate);};
+ return {panel,calls,timers,notices,click,select,runTimer,setData:value=>data=value,setHandler:fn=>handler=fn,setClient:value=>client=value,setIdentity:value=>identity=value,setHidden:value=>c.document.hidden=value,settle:()=>new Promise(setImmediate),text:()=>panel.dialog?.textContent||''};
 }
 const connection=(key,host='local',scope='home-a',provider='codex')=>({key,sessionId:'session-'+key,provider,host,title:key,location:host,scopeKey:scope,scopeLabel:host+' · '+scope,sharedHome:true,canForce:true});
 const receipt=(id,row,status,extra={})=>({id,mode:'wait',results:[{...row,status,...extra}]});
+test('shared selected release uses exact-key wait even when whole-scope inspection fails and leaves its sibling alone',async()=>{
+ const a=connection('a'),b=connection('b'),data={connections:[a,b],operations:[]},ui=fixture(data),originalB=JSON.stringify(b);
+ ui.setHandler(async body=>{if(!body)return data;if(body.mode==='scopePreview')throw Error('Whole-scope inspection failed');assert.equal(body.mode,'wait');const job=receipt(body.id,a,'detached');data.operations.push(job);data.connections=[b];return job;});
+ ui.panel.open();await ui.settle();await ui.click('释放此配置全部连接…');assert.match(ui.text(),/Whole-scope inspection failed/);ui.select('a');await ui.click('释放所选连接…');assert.equal(ui.panel.confirmation?.mode,'wait');assert.equal(ui.panel.error,'');assert.match(ui.text(),/逐条等待所选 CLI 任务安全结束/);await ui.click('确认释放');
+ assert.deepEqual(ui.calls.filter(Boolean),[{mode:'scopePreview',scopeKey:'home-a',all:true},{mode:'wait',id:'00000000-0000-4000-8000-000000000001',connections:['a']}]);assert.equal(JSON.stringify(b),originalB);assert.equal(ui.panel.rows.find(row=>row.key==='b').status,'connected');assert.equal(ui.panel.rows.find(row=>row.key==='a').status,'detached');
+});
+test('a different unresolved shared connection blocks whole-scope release while selected healthy keys remain available',async()=>{
+ const a=connection('a'),b=connection('b'),data={connections:[a,b],operations:[receipt('unresolved-b',b,'unknown')]},ui=fixture(data);ui.panel.open();await ui.settle();ui.select('a');await ui.click('释放所选连接…');assert.equal(ui.panel.confirmation?.mode,'wait');ui.panel.back();
+ const all=ui.panel.dialog.querySelectorAll('button').find(button=>button.textContent==='释放此配置全部连接…');assert.equal(all.disabled,true);assert.equal(ui.panel.selected.has('b'),false);assert.equal(ui.calls.filter(Boolean).length,0);
+});
+test('an unresolved whole-scope operation keeps every connection in that shared scope protected',async()=>{
+ for(const mode of ['scopeWait','scopeForce'])for(const status of ['waiting','releasing','unknown']){
+  const a=connection('a'),b=connection('b'),data={connections:[a,b],operations:[{...receipt('scope-b',b,status),mode}]},ui=fixture(data);ui.panel.open();await ui.settle();ui.select('a');assert.equal(ui.panel.dialog.querySelectorAll('button').find(button=>button.textContent==='释放所选连接…').disabled,true);assert.equal(ui.calls.filter(Boolean).length,0);ui.panel.open({provider:'codex',sessionId:a.sessionId,host:'local'});await ui.settle();assert.equal(ui.panel.dialog.querySelectorAll('button').find(button=>button.textContent==='释放连接…').disabled,true);
+ }
+});
+test('a scope receipt superseded by a completed explicit force cannot block a healthy new connection',async()=>{
+ const a=connection('a'),b=connection('b'),data={connections:[b],operations:[{...receipt('old-scope',a,'unknown',{supersededBy:'new-force'}),mode:'scopeWait'},{...receipt('new-force',a,'released'),mode:'scopeForce'}]},ui=fixture(data);ui.panel.open();await ui.settle();ui.select('b');await ui.click('释放所选连接…');assert.equal(ui.panel.confirmation.mode,'wait');assert.equal(ui.calls.filter(Boolean).length,0);
+});
+test('selected-session entry releases its own local key without including a sibling or same-id SSH connection',async()=>{
+ const a=connection('a'),b=connection('b'),ssh={...connection('ssh','ssh:server','remote-home'),sessionId:a.sessionId},data={connections:[a,b,ssh],operations:[]},ui=fixture(data);ui.setHandler(async body=>!body?data:receipt(body.id,a,'released'));ui.panel.open({provider:'codex',sessionId:a.sessionId,host:'local'});await ui.settle();await ui.click('释放连接…');await ui.click('确认释放');assert.deepEqual(ui.calls.filter(Boolean).map(body=>({mode:body.mode,connections:body.connections})),[{mode:'wait',connections:['a']}]);
+});
+test('detached receipts receive at most four visible read-only checks with backoff across panel reopening',async()=>{
+ const row=connection('a'),data={connections:[],operations:[receipt('release-a',row,'detached')]},ui=fixture(data);ui.setHandler(async body=>{if(!body)return data;assert.equal(body.mode,'check');const job={...receipt(body.id,row,'detached'),mode:'check'};data.operations.push(job);return job;});
+ ui.panel.open();await ui.settle();assert.equal(ui.calls.filter(Boolean).length,0);
+ for(const delay of [5000,10000,20000,30000]){await ui.runTimer(delay);assert.equal(ui.panel.rows[0].status,'detached');}
+ assert.equal(ui.calls.filter(body=>body?.mode==='check').length,4);assert.equal(ui.timers.size,0);ui.panel.close();ui.panel.open();await ui.settle();assert.equal(ui.timers.size,0);assert.equal(ui.calls.filter(Boolean).length,4);await ui.click('核对结果');assert.equal(ui.calls.filter(body=>body?.mode==='check').length,5);
+});
+test('read-only verification becomes released without replay and terminal or uncertain checks stop automatic attempts',async()=>{
+ for(const status of ['released','failed','unknown']){
+  const row=connection('a'),data={connections:[],operations:[receipt('release-a',row,'detached')]},ui=fixture(data);ui.setHandler(async body=>{if(!body)return data;const job={...receipt(body.id,row,status),mode:'check'};data.operations.push(job);return job;});ui.panel.open();await ui.settle();await ui.runTimer(5000);
+  assert.deepEqual(ui.calls.filter(Boolean).map(body=>body.mode),['check']);assert.equal(ui.timers.size,0);if(status==='released')assert.equal(ui.panel.rows.length,0);else{assert.equal(ui.panel.rows[0].status,'detached');assert.ok(ui.text().includes('核对结果'));}
+ }
+});
+test('an in-progress check is only observed and a native release delayed beyond one minute still converges',async()=>{
+ const row=connection('a'),data={connections:[],operations:[receipt('release-a',row,'detached')]},ui=fixture(data);let checks=0;ui.setHandler(async body=>{if(!body)return data;assert.equal(body.mode,'check');const job={...receipt(body.id,row,++checks===1?'waiting':checks===4?'released':'detached'),mode:'check'};data.operations.push(job);return job;});ui.panel.open();await ui.settle();await ui.runTimer(5000);assert.equal(checks,1);assert.equal(ui.panel.rows[0].checking,true);await ui.runTimer(5000);assert.equal(checks,1);data.operations.at(-1).results[0].status='detached';await ui.runTimer(5000);
+ for(const delay of [10000,20000,30000])await ui.runTimer(delay);assert.equal(checks,4);assert.equal(ui.panel.rows.length,0);assert.equal(ui.timers.size,0);assert.deepEqual(ui.calls.filter(Boolean).map(body=>body.mode),['check','check','check','check']);
+});
+test('automatic checks preserve an unrelated selection and never follow it into a user confirmation',async()=>{
+ const a=connection('a'),b=connection('b'),data={connections:[b],operations:[receipt('release-a',a,'detached')]},ui=fixture(data);ui.setHandler(async body=>{if(!body)return data;const job={...receipt(body.id,a,'detached'),mode:'check'};data.operations.push(job);return job;});ui.panel.open();await ui.settle();ui.select('b');await ui.runTimer(5000);assert.equal(ui.panel.selected.has('b'),true);await ui.click('释放所选连接…');assert.equal(ui.panel.confirmation.mode,'wait');assert.equal(ui.timers.size,0);assert.deepEqual(ui.calls.filter(Boolean).map(body=>body.mode),['check']);
+});
+test('automatic checks stop at close, hidden view or changed identity and late results do not enter a new panel',async()=>{
+ for(const change of ['close','gateway','agent','hidden']){
+  const row=connection('a'),data={connections:[],operations:[receipt('release-a',row,'detached')]},ui=fixture(data);ui.panel.open();await ui.settle();if(change==='close'){ui.panel.close();assert.equal(ui.timers.size,0);continue;}if(change==='gateway')ui.setIdentity('gateway-b');else if(change==='agent')ui.setClient('claude');else ui.setHidden(true);
+  await ui.runTimer(5000);assert.equal(ui.calls.filter(Boolean).length,0);assert.equal(ui.timers.size,0);
+ }
+ for(const change of ['close','gateway','agent']){
+  const row=connection('a'),data={connections:[],operations:[receipt('release-a',row,'detached')]},ui=fixture(data);let finish;ui.setHandler(async body=>!body?data:new Promise(resolve=>finish=resolve));ui.panel.open();await ui.settle();const checking=ui.runTimer(5000);assert.equal(typeof finish,'function');ui.panel.close();if(change==='gateway')ui.setIdentity('gateway-b');if(change==='agent')ui.setClient('claude');ui.setData({connections:[],operations:[]});ui.setHandler(async()=>({connections:[],operations:[]}));ui.panel.open();await ui.settle();finish({...receipt('old-check',row,'released'),mode:'check'});await checking;assert.equal(ui.panel.rows.length,0);assert.equal(ui.panel.data.operations.length,0);assert.equal(ui.timers.size,0);
+ }
+});
+test('a late close event from the dismissed dialog cannot cancel the new panel verification timer',async()=>{
+ const row=connection('a'),ui=fixture({connections:[],operations:[receipt('release-a',row,'detached')]});ui.panel.open();await ui.settle();const old=ui.panel.dialog;ui.panel.open();await ui.settle();old.events.close();assert.equal(ui.timers.size,1);assert.ok(ui.panel.dialog?.open);ui.panel.close();assert.equal(ui.timers.size,0);
+});
 test('CLI panel filters the current Agent and groups actual host/home without guessing missing configuration',async()=>{
  const rows=[connection('a'),connection('b'),connection('other-home','local','home-b'),connection('remote','ssh:server','home-a'),connection('wsl','wsl:ubuntu','home-a')];
  const claude=(key,configurationKey)=>({key,sessionId:key,provider:'claude',host:'local',title:key,location:'same visible location',...(configurationKey?{configurationKey,configurationLabel:'Claude · '+configurationKey}:{})});rows.push(claude('c1','profile-a'),claude('c2','profile-a'),claude('c3','profile-b'),claude('unknown-1'),claude('unknown-2'));
@@ -50,7 +105,7 @@ test('independent client and selected-session views cannot include another home 
 });
 test('failed scope cancellation and malformed preview never imply native release or cancellation',async()=>{
  const row=connection('a'),job={id:'waiting-job',mode:'scopeWait',results:[{...row,status:'waiting',canCancel:true}]},data={connections:[row],operations:[job]},ui=fixture(data);ui.setHandler(async body=>!body?data:body.mode==='scopeCancel'?Promise.reject(Error('Cancellation was not accepted')):{scopeKey:'home-a',scopeLabel:'Home',canRelease:true,connections:['a'],impact:[{sessionId:'a'}]});
- ui.panel.open();await ui.settle();const cancel=ui.panel.dialog.querySelectorAll('button').find(button=>button.textContent==='取消此范围等待');await cancel.onclick();assert.match(ui.text(),/Cancellation was not accepted/);assert.equal(ui.panel.rows[0].status,'waiting');await ui.panel.previewRelease(ui.panel.groups[0],['a']);assert.equal(ui.panel.confirmation,null);assert.equal(ui.calls.some(body=>body?.mode==='scopeWait'),false);
+ ui.panel.open();await ui.settle();const cancel=ui.panel.dialog.querySelectorAll('button').find(button=>button.textContent==='取消此范围等待');await cancel.onclick();assert.match(ui.text(),/Cancellation was not accepted/);assert.equal(ui.panel.rows[0].status,'waiting');await ui.panel.previewRelease(ui.panel.groups[0],['a'],true);assert.equal(ui.panel.confirmation,null);assert.equal(ui.calls.some(body=>body?.mode==='scopeWait'),false);
 });
 test('old read-only checks cannot regress a released control or overwrite a newer connection generation',async()=>{
  const old=connection('old-key'),current={...connection('new-key'),sessionId:old.sessionId};

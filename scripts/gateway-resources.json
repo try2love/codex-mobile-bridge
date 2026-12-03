@@ -12,6 +12,7 @@
   "bridge/clients/websocket.py",
   "bridge/platforms/macos/codex_daemon_env.py",
   "bridge/platforms/macos/force_exit.py",
+  "bridge/platforms/macos/codex-supervisor.cjs",
   "bridge/platforms/windows/codex_daemon_env.py",
   "bridge/clients/codex/configuration.py",
   "bridge/features/sessions/create.py",

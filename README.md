@@ -12,14 +12,17 @@
 <p align="center">
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Android downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fandroid.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="iOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fios.json&amp;style=flat"></a>
+  <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="HarmonyOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fharmonyos.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Linux downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Flinux.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="macOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fmacos.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Windows downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fwindows.json&amp;style=flat"></a>
 </p>
 
-<p align="center"><sub>平台下载量统计所有公开正式版和预览版的安装资产（iOS 包括专用源码包与 IPA），排除更新元数据与校验文件。包含重复下载和自动更新下载；每日更新。</sub></p>
+<p align="center"><sub>平台下载量统计所有公开正式版和预览版的安装资产（iOS、HarmonyOS 包括各自的专用源码包），排除更新元数据与校验文件。包含重复下载和自动更新下载；每日更新。</sub></p>
 
 # Codex Mobile Bridge · 多客户端远程工作台
+
+> **v2.2.3-preview.1：** 云账号与加密手机接入、重整的网络设置、订阅式状态更新，以及鸿蒙未签名 HAP、源码与安装说明。详见[更新说明](RELEASE_NOTES.md#v223-preview1)；稳定版仍为 v2.2.2。
 
 > **v2.2.2 正式版：** [下载](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [更新说明](RELEASE_NOTES.md)。建议更新以适配最新版 Codex App 原生连接；支持完整历史下载、离线阅读与待发消息，完善 Antigravity、网关版本管理及一键迁移旧凭据。请覆盖安装，保留原连接和草稿。
 
@@ -943,6 +946,8 @@ python3 -B -m unittest discover -s tests -v
 欢迎提交 [Issue](https://github.com/try2love/codex-mobile-bridge/issues) 或 Pull Request。请附上系统、App/运行时版本、连接方式和脱敏后的错误信息。不要提交 API key、网关密码、完整聊天记录或私有配置文件。
 
 ## 致谢
+
+感谢 [@mc373906408](https://github.com/mc373906408) 的云接入与手机下载 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)、订阅更新 [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287) 和 Codex 普通启动修复 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)，[@heiqiu47](https://github.com/heiqiu47) 的网络设置 [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)，以及 [@ufomaker](https://github.com/ufomaker) 的 Antigravity 恢复 [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290) 和鸿蒙客户端 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)。v2.2.3 Preview 的整合与发布修订单独保留，原贡献者署名不变。
 
 感谢 [@a32556376](https://github.com/a32556376) 的 [PR #256](https://github.com/try2love/codex-mobile-bridge/pull/256) 额度恢复继续方案、[@windowmmk](https://github.com/windowmmk) 的 [PR #257](https://github.com/try2love/codex-mobile-bridge/pull/257) 额度展示与 [PR #250](https://github.com/try2love/codex-mobile-bridge/pull/250) 原生发现改进，以及 [@ufomaker](https://github.com/ufomaker) 的 [PR #245](https://github.com/try2love/codex-mobile-bridge/pull/245)、[#246](https://github.com/try2love/codex-mobile-bridge/pull/246)、[#247](https://github.com/try2love/codex-mobile-bridge/pull/247) Antigravity 改进和 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248) HarmonyOS 实验客户端。采纳范围与后续适配见 [v2.2.2 更新说明](RELEASE_NOTES.md)，相关提交保留原作者贡献署名。
 

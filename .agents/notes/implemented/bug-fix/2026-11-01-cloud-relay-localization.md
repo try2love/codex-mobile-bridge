@@ -10,7 +10,7 @@ Status: implemented
 
 面板复用 `BridgeI18n` 和 `bridge-language`，覆盖静态控件、hosted/selfhost、服务到期、本地校验和已知错误。语言重绘只读显示缓存，不翻译或重建表单值、服务器/账号 ID、公钥或授权内容。等待中的控件保持禁用，日期与数字使用选定 locale，未知错误和诊断码仍可见。认证、origin 和中继契约不因翻译改变。
 
-云设备的离线文案只在云面板按 `BridgeI18n.language()` 选择 `Offline` 或「离线」。共享词典不新增 `离线 → Offline`，避免其反向索引将上游模型目录中的原始 `Offline` 错误改成中文；在线文案继续使用上游已有词条。这一适配遵循[云服务分支范围](../simplification/2026-11-16-cloud-only-fork-scope.md)，不修改上游模型界面或断言。
+云设备的离线文案只在云面板按 `BridgeI18n.language()` 选择 `Offline` 或「离线」。共享词典不新增 `离线 → Offline`，避免其反向索引将模型目录中的原始 `Offline` 错误改成中文；在线文案继续使用已有词条。
 
 原始范围也包含云 QR 倒计时与批准/撤销提示；这些业务入口随后由[当前云契约](../simplification/2026-11-04-prerelease-cloud-contract-cleanup.md)取代，本篇继续持有语言重绘不产生操作的边界。
 

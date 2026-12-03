@@ -4,6 +4,7 @@ const path=require('node:path');
 const fs=require('node:fs');
 const {pathToFileURL}=require('node:url');
 const {runWorker,workerFor,createSnapshotWorker,createManagementWorker}=require('./shared/controller.cjs');
+const {createDesktopEvents}=require('./shared/events.cjs');
 const {pairingImage}=require('./features/connections/qr.cjs');
 const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=require('./features/connections/cloud.cjs');
 const {createTray}=require('./shell/tray.cjs');
@@ -31,9 +32,11 @@ const iconTheme=createIconTheme({app,nativeTheme,nativeImage,platform:process.pl
 let installPending,installStatus={},updater,workerWrites=0,officialRemote,updateConfirmation=false,updateStarting=false,cacheDeleting=false,startupCleanup=Promise.resolve();
 const snapshotWorker=createSnapshotWorker();
 const managementWorker=createManagementWorker();
+const desktopEvents=createDesktopEvents(publishDesktopEvents);
+let publishingSnapshot=false,snapshotInvalidated=false,profileRevision=0;
 let connectionSecrets={},setupPending=false;
 const entry=pathToFileURL(path.join(__dirname,'index.html')).href;
-function releaseTray(){iconTheme.dispose();officialRemote?.dispose();snapshotWorker.close();managementWorker.close();quitting=true;tray?.dispose();tray=null;}
+function releaseTray(){quitting=true;desktopEvents.close();iconTheme.dispose();officialRemote?.dispose();snapshotWorker.close();managementWorker.close();tray?.dispose();tray=null;}
 function officialService(){
   if(!officialRemote){
     const {OfficialRemote}=require('./features/zcode-official/controller.cjs');
@@ -104,6 +107,38 @@ function loadDataDir(){
 function authorize(event){
   if(!window||event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame||event.senderFrame.url!==entry)throw Error('不允许的界面来源');
 }
+function sendDesktopEvent(value){
+  const target=window?.webContents;
+  if(!quitting&&!updateQuitting&&target&&!target.isDestroyed?.()&&target.mainFrame?.url===entry)target.send('bridge:events',value);
+}
+function publishDesktopEvents(topics){
+  if(quitting||updateQuitting)return;
+  if(topics.includes('directory'))sendDesktopEvent({directory:true});
+  if(topics.includes('clients'))sendDesktopEvent({clients:true});
+  if(topics.includes('update'))sendDesktopEvent({update:updater?.status()});
+  if(topics.includes('cloudflared'))sendDesktopEvent({cloudflaredInstall:installStatus});
+  if(topics.includes('snapshot'))void publishSnapshot();
+}
+async function publishSnapshot(){
+  snapshotInvalidated=true;
+  if(publishingSnapshot)return;
+  publishingSnapshot=true;
+  try{
+    while(snapshotInvalidated&&!quitting&&!updateQuitting){
+      snapshotInvalidated=false;
+      const revision=profileRevision;
+      try{
+        // A status read started before the file change may contain old data.
+        await snapshotPending?.catch(()=>{});
+        if(revision!==profileRevision||quitting||updateQuitting)continue;
+        const value=await worker('snapshot');
+        if(revision!==profileRevision||quitting||updateQuitting)continue;
+        desktopEvents.snapshotReady();
+        tray?.observe(value);sendDesktopEvent({snapshot:value});
+      }catch{if(revision===profileRevision&&!quitting&&!updateQuitting){tray?.observe(undefined);desktopEvents.retrySnapshot();}}
+    }
+  }finally{publishingSnapshot=false;}
+}
 function updateResult(){try{return JSON.parse(fs.readFileSync(path.join(dataDir,'desktop-update-result.json'),'utf8'));}catch{return null;}}
 function updateManaged(){
   if(handoff){
@@ -124,8 +159,15 @@ function worker(action,payload){
   if(writes)workerWrites++;
   if(action==='snapshot'&&snapshotPending)return snapshotPending;
   const options=workerFor({packaged:app.isPackaged,resources:process.resourcesPath,root,dataDir});
+  const revision=profileRevision;
   const result=(action==='snapshot'&&!updater?.busy?snapshotWorker.read(options):['cloud','accounts','account','cli-access','desktop-sessions','start','stop','network-settings','save'].includes(action)?managementWorker.call(options,action,payload):runWorker(options,action,payload)).then(value=>['snapshot','save'].includes(action)?{...value,networkInterfaces:value.networkInterfaces??interfaces(),cloudflaredInstall:installStatus,update:updater?.status(),updateResult:updateResult(),updateManaged:updateManaged(),loginStartup:loginStartup.status()}:value).finally(()=>{if(writes)workerWrites--;});
-  if(action==='snapshot')snapshotPending=result.then(value=>{lastSnapshot=value;return value;}).finally(()=>{snapshotPending=null;});
+  if(action==='snapshot'){
+    const pending=result.then(value=>{
+      if(revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
+      lastSnapshot=value;desktopEvents.monitor(value.runtime?.pid);return value;
+    }).finally(()=>{if(snapshotPending===pending)snapshotPending=null;});
+    snapshotPending=pending;
+  }
   return action==='snapshot'?snapshotPending:result;
 }
 async function installUpdate(candidate){
@@ -164,7 +206,7 @@ async function installUpdate(candidate){
     let readyToken;
     try{readyToken=JSON.parse(fs.readFileSync(ready,'utf8')).token;}catch{}
     if(readyToken===token){
-      updateQuitting=true;snapshotPending?.catch(()=>{});snapshotWorker.close();
+      updateQuitting=true;desktopEvents.close();snapshotPending?.catch(()=>{});snapshotWorker.close();
       // The verified helper owns gateway shutdown and the bundle swap. Do not
       // let a pending snapshot or cancellable quit hook block the handoff.
       app.exit(0);
@@ -192,7 +234,7 @@ function setupUpdater(){
     fetch:cloudflared.electronFetch(net,allowedMirrorUrl),directory:updateDirectory,
     catalogueFetch:cloudflared.electronFetch(net,allowedCatalogueUrl),
     skipFile:path.join(app.getPath('userData'),'skipped-update.json'),format:process.platform==='linux'?(process.env.APPIMAGE?'AppImage':'deb'):'zip',
-    supported,installSupported,
+    supported,installSupported,onChange:()=>desktopEvents.publish('update'),
     preflight:process.platform==='win32'?async()=>{
       await startupCleanup;
       await updateTools.cleanDownloadStaging(updateDirectory);
@@ -211,21 +253,27 @@ function showWindow(){
   window.show();window.focus();
 }
 function register(){
-  let webEntry;
+  const webEntries=new Map();
   ipcMain.handle('bridge:appearance',(event,theme)=>{authorize(event);return appearance(theme);});
   ipcMain.handle('bridge:cloud',async(event,payload)=>{
     authorize(event);
-    const request=validateCloud(payload);
-    const profile=dataDir;
+    const request=validateCloud(payload),requestedDirectory=request.dataDir;
+    if(requestedDirectory!==undefined&&requestedDirectory!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
+    delete request.dataDir;
+    const profile=dataDir,revision=profileRevision;
+    const entryKey=profile+'\0'+request.origin;
     if(request.action==='open-web'){
-      const entry=webEntry,current=await worker('cloud',{action:'status'});
-      if(profile!==dataDir||entry!==webEntry||entry?.profile!==profile||!webOpenAllowed(request,current,entry))throw Error('Cloud service: web_address_unavailable');
+      const entry=webEntries.get(entryKey),current=await worker('cloud',{action:'status',...(request.profile_id?{profile_id:request.profile_id}:{})});
+      if(profile!==dataDir||revision!==profileRevision||entry!==webEntries.get(entryKey)||entry?.profile!==profile||!webOpenAllowed(request,current,entry))throw Error('Cloud service: web_address_unavailable');
       return shell.openExternal(entry.webOrigin);
     }
     const result=await worker('cloud',request);
+    if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
     if(request.action==='capabilities'){
-      if(dataDir===profile)webEntry={profile,origin:request.origin,webOrigin:advertisedWebOrigin(result)};
-      return withWebAddressQR(result);
+      const value=await withWebAddressQR(result);
+      if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
+      webEntries.set(entryKey,{profile,origin:request.origin,webOrigin:advertisedWebOrigin(result)});
+      return value;
     }
     if(request.action==='devices')for(const device of result.devices||[]){
       const code=device.pairing_code;
@@ -233,6 +281,7 @@ function register(){
         device.pairing_image=(await pairingImage({url:code})).image;
       }
     }
+    if(profile!==dataDir||revision!==profileRevision)throw Error('网关资料目录已变化，请重新打开管理页。');
     return result;
   });
   ipcMain.handle('bridge:check-update',(event,payload)=>{authorize(event);return updater.check({manual:true,channel:payload?.channel});});
@@ -361,6 +410,9 @@ function register(){
       }
       if(action==='save'&&payload?.loginStartup!==undefined){loginStartup.set(payload.loginStartup);value.loginStartup=loginStartup.status();}
       if(action==='snapshot')tray?.observe(value);
+      if(['save','start','stop','webhook-endpoint'].includes(action)||
+          action==='notification-watches'&&payload?.action!=='list'||
+          action==='network-adaptation'&&payload?.action==='set')desktopEvents.publish('snapshot');
       return value;
     }catch(error){if(error.validation)return {validationError:{message:error.message,...error.validation}};throw error;}
   });
@@ -429,8 +481,8 @@ function register(){
     authorize(event);if(updater.busy)throw Error('正在更新应用，请稍候。');if(installPending)return installPending;
     installPending=(async()=>{
       if((await worker('snapshot')).runtime.running)throw Error('请先停止网关再安装 cloudflared。');
-      return cloudflared.install({dataDir,fetch:cloudflared.electronFetch(net),onProgress:value=>{installStatus=value;}});
-    })().catch(error=>{installStatus={state:'error',message:error.message};throw error;}).finally(()=>{installPending=null;});
+      return cloudflared.install({dataDir,fetch:cloudflared.electronFetch(net),onProgress:value=>{installStatus=value;desktopEvents.publish('cloudflared');}});
+    })().catch(error=>{installStatus={state:'error',message:error.message};desktopEvents.publish('cloudflared');throw error;}).finally(()=>{installPending=null;});
     return installPending;
   });
   ipcMain.handle('bridge:check-cloudflared',async(event,value)=>{
@@ -477,7 +529,10 @@ function register(){
       const changed=selected!==dataDir;
       if(changed){officialRemote?.dispose();officialRemote=null;}
       publishLanguage(selected,language);dataDir=selected;saveDataDir(dataDir);appearance();
-      if(changed)restoreOfficialService();
+      if(changed){
+        profileRevision++;snapshotWorker.close();snapshotPending=null;lastSnapshot=null;
+        tray?.observe(undefined);desktopEvents.follow(dataDir);restoreOfficialService();
+      }
     }
     return selected;
   });
@@ -570,6 +625,7 @@ else{
       }
       startupReady=true;
       createWindow(!!tray&&loginStartup.hidden(process.argv,true));
+      desktopEvents.follow(dataDir);
       iconTheme.start();
       restoreOfficialService();
     }catch(error){

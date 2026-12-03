@@ -98,7 +98,7 @@ class Desktop:
         return bridge.accounts_control(value) if action == 'accounts' else bridge.accounts.account(value)
 
     def cloud(self, value):
-        from bridge.features.network.cloud_account import Controller
+        from bridge.features.network.cloud_profiles import CloudProfiles
         if not isinstance(value, dict):
             raise ValueError('Invalid cloud operation')
         record = read_record(self.data_dir/'gateway-control.json')
@@ -107,7 +107,7 @@ class Desktop:
                 raise ValueError('Restart the gateway to enable cloud management')
             return request_pairing(self.data_dir, {'action': 'cloud', 'value': value}, timeout=90)
         # Cloud account management must never initialize an agent/runtime service.
-        return Controller(self.data_dir).control(value)
+        return CloudProfiles(self.data_dir).control(value)
 
     def config(self):
         if not self.config_path.exists():
@@ -245,17 +245,44 @@ class Desktop:
                 'cloud': self.cloud_status(runtime)}
 
     def cloud_status(self, runtime):
-        from bridge.features.network.cloud_account import Controller
-        value = Controller(self.data_dir).status()
-        if not runtime['running'] or value['runtime'].get('pid') != runtime.get('pid'):
-            value['runtime'] = {'state': 'stopped'}
-        elif value['configured']:
+        from bridge.features.network.cloud_profiles import CloudProfiles
+        value = CloudProfiles(self.data_dir).status()
+        profiles = value.get('profiles', [])
+        pid = runtime.get('pid')
+        running = runtime['running'] and type(pid) is int and pid > 0
+        unavailable = {'allowed': False, 'revision': 0, 'error': 'web_access_unavailable'}
+        for profile in profiles:
+            if profile.get('enabled') is False:
+                profile['runtime'] = {'state': 'disabled'}
+            elif not running or profile['runtime'].get('pid') != pid:
+                profile['runtime'] = {'state': 'stopped'}
+            if runtime['running']:
+                profile['web_access'] = dict(unavailable)
+        if running and profiles:
             try:
                 current = request_pairing(self.data_dir, {'action': 'cloud', 'value': {'action': 'status'}}, timeout=2)
-                if all(current.get(key) == value.get(key) for key in ('origin', 'account_id', 'gateway_id')):
-                    value['web_access'] = current.get('web_access', {'allowed': False, 'revision': 0, 'error': 'web_access_unavailable'})
             except (OSError, ValueError, TimeoutError):
-                value['web_access'] = {'allowed': False, 'revision': 0, 'error': 'web_access_unavailable'}
+                current = {}
+            observed_profiles = current.get('profiles') if isinstance(current, dict) else None
+            if isinstance(observed_profiles, list):
+                live = {profile['profile_id']: profile for profile in observed_profiles
+                        if isinstance(profile, dict) and isinstance(profile.get('profile_id'), str)}
+                for profile in profiles:
+                    observed = live.get(profile['profile_id'], {})
+                    observed_runtime = observed.get('runtime')
+                    web = observed.get('web_access')
+                    if (profile.get('enabled') is True and observed.get('enabled') is True
+                            and profile['runtime'].get('pid') == pid
+                            and isinstance(observed_runtime, dict) and observed_runtime.get('pid') == pid
+                            and all(profile.get(key) and observed.get(key) == profile[key]
+                                    for key in ('origin', 'account_id', 'gateway_id'))
+                            and profile.get('connection_generation') is not None
+                            and observed.get('connection_generation') == profile['connection_generation']
+                            and isinstance(web, dict) and type(web.get('allowed')) is bool
+                            and type(web.get('revision')) is int and 0 <= web['revision'] <= 2**53 - 1):
+                        profile['web_access'] = web
+        if len(profiles) == 1:
+            value.update(profiles[0])
         return value
 
     def network_adaptation(self, value):

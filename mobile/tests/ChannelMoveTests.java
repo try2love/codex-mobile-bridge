@@ -5,7 +5,7 @@ import android.content.*;import android.webkit.CookieManager;import org.json.*;i
 public class ChannelMoveTests extends Context {
  static final String NAME="codex_mobile_session_"+"1".repeat(24),ID="a".repeat(32),ROOT="r".repeat(64),NEW="n".repeat(64);
  static final String SOURCE="https://10.248.248.248:8788",SAME="https://10.248.248.248:8790",HTTP="http://10.248.248.248:8790",OTHER="https://other-fixture.invalid";
- final Prefs prefs=new Prefs();final WebView web=new WebView();final Handler homeHandler=new Handler();
+ final Prefs prefs=new Prefs();final WebView web=new WebView();final Handler homeHandler=new Handler();final OfflineBridge offlineBridge=new OfflineBridge();
  int channelTicket=1;String origin,pageOrigin,arrivingVia="";boolean pageReady=true;
  final Map<String,String> channelCookieOwners=new HashMap<>();
  Peer pendingPeer;final List<String> connected=new ArrayList<>();
@@ -20,6 +20,7 @@ public class ChannelMoveTests extends Context {
  static class Settings{void setSupportMultipleWindows(boolean v){}void setJavaScriptCanOpenWindowsAutomatically(boolean v){}}
  static class NotificationCheckpoint{String stream="";static NotificationCheckpoint restore(String a,String b){return new NotificationCheckpoint();}String encode(String token){return "fixture";}}
  static class MonitorService{static void bindingsChanged(){}}
+ static class OfflineBridge{void linkRoute(String from,String to){}}
  static String L(String value){return value;}
  void connect(String address){connected.add(address);}void changedChannel(String address){}
  void endPeerWindow(){}
@@ -49,6 +50,21 @@ public class ChannelMoveTests extends Context {
    ChannelMoveTests unknown=new ChannelMoveTests(SOURCE,OTHER,false);CookieManager.seed(OTHER,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");unknown.begin(OTHER,opening);check(CookieManager.writes==0&&unknown.pendingPeer==null,"unknown cookie never overwritten");cases++;
   }
   ChannelMoveTests hidden=new ChannelMoveTests(HTTP,"http://10.248.248.248:8788",false);CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");hidden.begin("http://10.248.248.248:8788",true);check(CookieManager.writes==0,"hidden secure unknown rejected");cases++;
+  for(boolean opening:new boolean[]{true,false}){
+   ChannelMoveTests renewed=new ChannelMoveTests(SOURCE,OTHER,false);
+   String oldAlias=GatewayChannels.token(ROOT,SOURCE,OTHER);
+   renewed.prefs.putString("channels:"+OTHER,GatewayChannels.record(renewed.prefs,SOURCE).toString());
+   DeviceBinding.save(renewed,OTHER,NAME,oldAlias);
+   CookieManager.seed(OTHER,NAME+"="+oldAlias+"; Path=/; Secure; HttpOnly");
+   DeviceBinding.save(renewed,GatewayChannels.vault(ID),NAME,NEW);DeviceBinding.save(renewed,SOURCE,NAME,NEW);
+   CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");
+   renewed.begin(OTHER,opening);
+   check(opening?renewed.connected.equals(List.of(OTHER+"/#draft")):renewed.finish(),"proven rescanned root accepts retained alias cookie");
+   check(DeviceBinding.load(renewed,OTHER).token.equals(GatewayChannels.token(NEW,SOURCE,OTHER)),"rescanned alias uses new root");cases++;
+  }
+  ChannelMoveTests enrolling=new ChannelMoveTests(SOURCE,OTHER,false);
+  CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");enrolling.begin(OTHER,false);
+  check(CookieManager.writes==0&&enrolling.pendingPeer==null&&cookie(SOURCE).equals(NAME+"="+NEW),"new login awaiting root proof is not overwritten by an old channel result");cases++;
   ChannelMoveTests root=new ChannelMoveTests(SOURCE,SAME,false);CookieManager.afterSet=()->{CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");check(cookie(SOURCE).equals(NAME+"="+NEW),"new cookie accepted before root");DeviceBinding.save(root,GatewayChannels.vault(ID),NAME,NEW);};root.begin(SAME,false);check(root.pendingPeer==null&&DeviceBinding.load(root,GatewayChannels.vault(ID)).token.equals(NEW)&&cookie(SOURCE).equals(NAME+"="+NEW)&&DeviceBinding.load(root,SAME)==null&&CookieManager.writes==1,"new login during write wins");cases++;
   ChannelMoveTests rollback=new ChannelMoveTests(SOURCE,SAME,false);rollback.begin(SAME,false);rollback.pendingPeer.rollback.run();check(cookie(SOURCE).equals(NAME+"="+ROOT),"failed peer restores source");cases++;
   ChannelMoveTests later=new ChannelMoveTests(SOURCE,SAME,false);later.begin(SAME,false);CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");later.pendingPeer.rollback.run();check(cookie(SOURCE).equals(NAME+"="+NEW),"failure preserves later cookie");cases++;

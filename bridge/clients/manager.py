@@ -222,6 +222,7 @@ class DesktopSessions:
         self.cli_sync_status = {}
         self.deepseek_recovery = None
         self.claude_quit = None
+        self.codex_quit = None
         self.zcode_pipe = None
         self.directory = Path(directory)/'desktop-sessions'
         from bridge.features.workspace.history_images import HistoryImages
@@ -2867,23 +2868,43 @@ class DesktopSessions:
                     row.get('runtimeKnown') is not True for row in sessions)):
             raise TaskStateUnavailable(unknown)
 
-    def _stop_client(self, provider, descriptor, state, *, native_confirmation=False, force=False, acknowledge_unavailable=False):
+    def _stop_client(self, provider, descriptor, state, *, native_confirmation=False, force=False, acknowledge_unavailable=False,
+                     task_unavailable=None, before_stop=None):
         from bridge.clients.lifecycle import stop_client, stop_deepseek
         native_confirmation = native_confirmation and provider == 'claude' and sys.platform == 'win32'
         if not state['running'] and not force:
             if provider == 'claude':
                 self.adapters[provider].cancel()
             return
+        if provider == 'codex' and not force and before_stop is None:
+            from bridge.clients.codex import desktop_runtime
+            from bridge.clients.codex.quit_confirmation import QuitConfirmation, CHANGED
+            guard = QuitConfirmation(self.bridge.accounts.home, self.config_path)
+            if guard.receipt_path.exists() or guard.receipt_path.is_symlink():
+                with desktop_runtime.initialization_lock(guard.home):
+                    snapshot = guard.snapshot(descriptor)
+                    guard.check_submitted(snapshot)
+                    def submit():
+                        if guard.snapshot(descriptor) != snapshot:
+                            raise ValueError(CHANGED)
+                        self.bridge.accounts.idle()
+                        guard.submit(snapshot)
+                    return self._stop_client(provider, descriptor, state, native_confirmation=native_confirmation,
+                        acknowledge_unavailable=acknowledge_unavailable, before_stop=submit)
         try:
             if not force:
                 with _lifecycle_phase(provider, 'task-check'):
                     self._assert_idle(provider, state, native_confirmation=native_confirmation)
-        except TaskStateUnavailable:
+        except TaskStateUnavailable as exc:
             # Only explicitly confirmed normal quit may accept unavailable task
             # evidence. Known activity, writes and ambiguous identities still block.
-            if not (acknowledge_unavailable and provider in ('codex', 'zcode') or
+            if task_unavailable is not None:
+                task_unavailable(exc)
+            elif not (acknowledge_unavailable and provider in ('codex', 'zcode') or
                     native_confirmation and provider == 'claude' and sys.platform == 'win32'):
                 raise
+        if before_stop is not None:
+            before_stop()
         if provider == 'claude':
             # Cancel the monitor before native quit, so it cannot relaunch Claude.
             self.adapters[provider].cancel(persist=False)
@@ -3110,6 +3131,50 @@ class DesktopSessions:
             return _snapshot(descriptor)
         except (ValueError, OSError, subprocess.SubprocessError):
             raise ValueError('Claude 进程已变化，请重新检查后再确认退出') from None
+
+    def _codex_quit_operation(self, value, descriptor):
+        from bridge.clients.lifecycle import inspect_client
+        from bridge.clients.codex import desktop_runtime
+        from bridge.clients.codex.quit_confirmation import QuitConfirmation, ConfirmationRequired, CHANGED
+        if self.codex_quit is None:
+            self.codex_quit = QuitConfirmation(self.bridge.accounts.home, self.config_path)
+        confirmation = self.codex_quit
+        with desktop_runtime.initialization_lock(confirmation.home):
+            pending = confirmation.take(value['quitConfirmation']) if 'quitConfirmation' in value else None
+            if value.get('cancelQuitConfirmation') is True:
+                return self.clients(refresh=True)
+            if pending is None:
+                confirmation.pending = None
+                state = inspect_client(descriptor)
+                if not state['running'] and not state['unknown']:
+                    return None
+            snapshot = confirmation.snapshot(descriptor)
+            confirmation.check_submitted(snapshot)
+            if pending is not None and snapshot != pending['snapshot']:
+                raise ValueError(CHANGED)
+
+            def unavailable(error):
+                if pending is not None:
+                    if str(error) != pending['reason']:
+                        raise ValueError('Codex 任务核验缺口已变化，请重新检查后再确认退出') from error
+                    return
+                if confirmation.snapshot(descriptor) != snapshot:
+                    raise ValueError(CHANGED)
+                self.bridge.accounts.idle()
+                raise ConfirmationRequired(confirmation.prepare(snapshot, str(error))) from error
+
+            def before_stop():
+                if confirmation.snapshot(descriptor) != snapshot:
+                    raise ValueError(CHANGED)
+                self.bridge.accounts.idle()
+                confirmation.submit(snapshot)
+
+            try:
+                self._stop_client('codex', descriptor, snapshot['state'],
+                                  task_unavailable=unavailable, before_stop=before_stop)
+            except ConfirmationRequired as required:
+                return {**self.clients(refresh=True), 'quitConfirmation': required.value}
+        return None
 
     def _claude_native_cli_busy(self):
         adapter = self.adapters['claude']
@@ -3458,6 +3523,7 @@ class DesktopSessions:
                     row['canInitializeDesktop'] = bool(row['canInitializeDesktop'] and native and
                         native.get('unknown') is False and (not native['running'] or len(native.get('mainPids', [])) == 1))
                 if row['id'] == 'codex' and self.instance is None:
+                    row['quitConfirmationSupported'] = self.gateway_running and sys.platform in ('darwin', 'win32', 'linux')
                     accounts = getattr(self.bridge, 'accounts', None)
                     runtime_status = getattr(accounts, 'desktop_runtime_status', lambda: {})()
                     runtime_status = runtime_status if isinstance(runtime_status, dict) else {}
@@ -3661,6 +3727,29 @@ class DesktopSessions:
     def toggle_client(self, value, *, startup=False):
         self._require_client_settings()
         provider, enabled = value.get('provider'), value.get('enabled')
+        quit_fields = {'prepareQuitConfirmation', 'quitConfirmation', 'cancelQuitConfirmation'}
+        bound_quit = bool(quit_fields & set(value))
+        if bound_quit:
+            preparing = value.get('prepareQuitConfirmation') is True
+            confirming = isinstance(value.get('quitConfirmation'), str) and bool(value['quitConfirmation'])
+            cancelling = value.get('cancelQuitConfirmation') is True
+            if (provider != 'codex' or enabled is not False or value.get('quitDesktop') is not True
+                    or self.instance is not None or not self.gateway_running or startup
+                    or sys.platform not in ('darwin', 'win32', 'linux') or value.get('forceDesktop')
+                    or value.get('initializeDesktop') or preparing == confirming
+                    or preparing and set(value) & {'quitConfirmation', 'cancelQuitConfirmation', 'acknowledgeUnavailable'}
+                    or confirming and ('prepareQuitConfirmation' in value or
+                        (cancelling and 'acknowledgeUnavailable' in value) or
+                        (not cancelling and value.get('acknowledgeUnavailable') is not True))
+                    or 'cancelQuitConfirmation' in value and not cancelling):
+                raise ValueError('Codex 正常退出确认无效，请重新检查')
+            if cancelling:
+                from bridge.clients.codex.quit_confirmation import EXPIRED
+                with self.client_lock:
+                    if self.codex_quit is None:
+                        raise ValueError(EXPIRED)
+                    self.codex_quit.take(value['quitConfirmation'])
+                    return self.clients(refresh=True)
         confirmations = {'requestId', 'confirmed', 'tasksConfirmed'}
         if provider == 'codex' and value.get('initializeDesktop') is True:
             allowed = {'action', 'provider', 'enabled', 'initializeDesktop', 'acknowledgeUnavailable'} | confirmations
@@ -3753,7 +3842,7 @@ class DesktopSessions:
                 or initialize_zcode and (startup or not self.gateway_running)):
             raise ValueError('应用初始化请求无效')
         acknowledge_unavailable = value.get('acknowledgeUnavailable', False)
-        if 'acknowledgeUnavailable' in value and (acknowledge_unavailable is not True or
+        if 'acknowledgeUnavailable' in value and not bound_quit and (acknowledge_unavailable is not True or
                 provider not in ('codex', 'zcode') or not initialize_zcode and (enabled or value.get('quitDesktop') is not True) or
                 value.get('forceDesktop') or sys.platform not in ('darwin', 'win32', 'linux') or
                 sys.platform == 'linux' and provider != 'zcode' or
@@ -3903,10 +3992,15 @@ class DesktopSessions:
             else:
                 if provider == 'claude' and self._claude_native_cli_busy():
                     raise ValueError('有 Claude Code 任务运行或等待确认，请先结束任务再关闭客户端')
-                self._stop_client(provider, descriptor, inspect_client(descriptor),
-                                  native_confirmation=value.get('quitDesktop') is True,
-                                  force=value.get('forceDesktop') is True,
-                                  **({'acknowledge_unavailable': True} if acknowledge_unavailable else {}))
+                if bound_quit:
+                    result = self._codex_quit_operation(value, descriptor)
+                    if result is not None:
+                        return result
+                else:
+                    self._stop_client(provider, descriptor, inspect_client(descriptor),
+                                      native_confirmation=value.get('quitDesktop') is True,
+                                      force=value.get('forceDesktop') is True,
+                                      **({'acknowledge_unavailable': True} if acknowledge_unavailable else {}))
             # Persist only after the native lifecycle operation succeeds.
             self.config.setdefault('enabled', {})[provider] = enabled
             if provider == 'codex' and not enabled and self.bridge is not None:

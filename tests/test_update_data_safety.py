@@ -116,7 +116,7 @@ class UpdateDataSafetyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'fixture executable')
         self.payload['archive'] = str(self.root / 'not-opened.zip')
-        with self.assertRaisesRegex(ValueError, '凭据'):
+        with patch.object(updater, 'preflight'), self.assertRaisesRegex(ValueError, '凭据'):
             updater.prepare(self.data, self.payload)
         self.assertFalse((self.data / 'update-backups').exists())
         self.assertEqual(app.read_bytes(), b'fixture executable')

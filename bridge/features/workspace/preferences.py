@@ -1,4 +1,4 @@
-"""Live gateway-wide policy for ordinary file-link downloads."""
+"""Live gateway-wide policy for directory uploads and ordinary file-link downloads."""
 from pathlib import Path
 from bridge.features.notifications.channels import read_json, write_json
 

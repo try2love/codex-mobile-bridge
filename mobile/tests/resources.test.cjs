@@ -58,12 +58,12 @@ test('iOS target packages each shared script exactly once and compiles its resou
   }
   assert.equal(files('PBXSourcesBuildPhase').filter(body => field(body, 'path') === 'WebScripts.swift').length, 1);
   const ordinary = read('scripts/build-mobile-android.py'), push = read('mobile/android-push/build.gradle');
-  const shellPhase = phases.find(body => field(body, 'isa') === 'PBXShellScriptBuildPhase');
+  const shellPhase = phases.find(body => field(body, 'isa') === 'PBXShellScriptBuildPhase' && body.includes('build-offline-shell.py'));
   for (const build of [shellPhase, ordinary, push]) assert.match(build, /build-offline-shell\.py/);
 });
 
 test('packaged offline routes load the gateway shell and its public chat components', t => {
-  const scratch = path.join(root, '.tmp');
+  const scratch = process.env.BRIDGE_MOBILE_TEST_WORK || path.join(root, '.tmp');
   fs.mkdirSync(scratch, {recursive:true});
   const output = fs.mkdtempSync(path.join(scratch, 'offline-shell-test-'));
   t.after(() => fs.rmSync(output, {recursive:true, force:true}));
@@ -117,7 +117,7 @@ test('iOS missing resources stop connection visibly before replacing the current
   for (const script of ['WebScripts.fixedViewport', 'appearanceScript', 'clipboardScript', 'systemBarsScript', 'offlineScript']) {
     assert.match(connect, new RegExp(`addUserScript\\(WKUserScript\\(source: ${script.replace('.', '\\.')}\\, injectionTime: \\.atDocumentEnd, forMainFrameOnly: true\\)\\)`));
   }
-  assert.match(connect, /addUserScript\(WKUserScript\(source: "window\.BridgeMobileCapabilities = Object\.freeze\(\{ diagnosticsExport: true \}\);", injectionTime: \.atDocumentEnd, forMainFrameOnly: true\)\)/);
+  assert.match(connect, /addUserScript\(WKUserScript\(source: "window\.BridgeMobileCapabilities = Object\.freeze\(\{ diagnosticsExport: true, fileDownload: true \}\);", injectionTime: \.atDocumentEnd, forMainFrameOnly: true\)\)/);
   assert.match(connect, /\(scripts\.route\+"\\n"\+scripts\.appearance\)\.replacingOccurrences\(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken\)/);
   assert.match(connect, /scripts\.clipboard\.replacingOccurrences\(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken\)/);
   assert.doesNotMatch(app, /private static let web(Appearance|Clipboard) =/);

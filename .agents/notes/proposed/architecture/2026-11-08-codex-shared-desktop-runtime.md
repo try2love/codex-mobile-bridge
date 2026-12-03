@@ -2,6 +2,8 @@
 
 Status: proposed
 
+后续[保持原生启动链的旁路接入](2026-11-29-codex-unmodified-native-attachment.md)记录更严格的无侵入目标、三端被动观测和隔离多连接证据。两者部分重叠，本提案中的 stdio/CLI 覆盖与标签同步目标仍未由该调查解决。
+
 本提案的“必须自动关闭原 App 已打开标签”验收条件已由用户收窄；当前生产实现与数据删除验收见[共享接入的数据删除边界](../../implemented/architecture/2026-11-08-codex-shared-runtime-data-deletion.md)。本篇保留原提案和当时的界面同步证据，不表示该标签同步已实现。
 
 ## 问题

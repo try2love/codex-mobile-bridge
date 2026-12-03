@@ -41,7 +41,7 @@ EasyTier 仅承担手机直连，Bridge 业务中继与网页代理分别维护�
 - [原 EasyTier/P2P](2026-11-06-easytier-p2p.md)：取代 EasyTier 和双传输决定，保留身份、在线建连、云离线延迟撤销与未知写入理由。
 - [持久中继](2026-11-05-persistent-relay-v2.md)：取代云业务承载，保留 Noise、流控、取消和授权边界。
 - [网页代理](../feature/2026-11-07-cloud-web-proxy.md)：取代云到桌面的旧 WebSocket 承载；网页来源、权限、CSRF、资源命名空间与会话隔离继续有效。
-- [云更新订阅](2026-11-29-cloud-update-subscriptions.md)：继续提供失效通知和共享采集；VNT 不重启高频目录轮询。
+- [云更新订阅](2026-11-29-cloud-update-subscriptions.md)与[桌面事件总线](2026-11-30-desktop-event-bus.md)：继续提供失效通知和共享采集；VNT 不重启高频目录轮询。
 - [共享中继与云 HTTP 分工](2026-11-14-shared-relay-cloud-framing.md)：云业务改用 VNT，通用 HTTP framing 与权限分工保持；独立的上游共享中继功能不作为云业务回退。
 - [Test 云网络集成](../feature/2026-11-30-test-cloud-network-integration.md)：保留原合并、草稿和重启理由；原 EasyTier 资源要求由本篇替换。
 - [Local 签名](../process/2026-11-14-local-macos-signing.md)：沿用 Local 身份、原 signer、资料保全和回退要求。
@@ -75,3 +75,5 @@ Local 2.2.2 原位安装保留两条配对、账号、网页开关及配置；�
 手机、桌面和云网页共用一套自适应传输与可核对的流量来源，授权仍由 Bridge 持有。代价是同步升级和每作用域核心／helper 的资源开销；64 个本机网页作用域及服务器连接预算是现有边界，后续容量调整须以测量为依据。旧手机或其他桌面必须安装新版才能恢复云连接。
 
 本次交付的是远程桌面所需传输接口，不能声称已有远程桌面功能。公网现场验证为 VNTS 中继，强制直连和路径切换来自隔离夹具；模拟器不能证明真机跨 NAT 网络、蜂窝网络或 Android 包可用。真实历史聊天的恢复请求返回 409，保留“结果待核对”且不自动重放；本次只把历史读取计为成功。现有 HTML 的网页安装清单请求还出现 401（与更新前 HTML 字节一致），不计为已验证的 PWA 安装。Flutter 宽套件与上述业务／安装入口限制仍须分别处理。
+
+上游新增原生手机云核心复用同一 VNT 实现，保持固定服务、当前身份与代次核验；整合及验证见 [v2.2.3-preview.1 合并](../process/2026-12-03-upstream-v2.2.3-preview1-integration.md)。

@@ -21,11 +21,11 @@ export class HistoryTransfer {
     this.archive = archive; this.network = network; this.freeBytes = freeBytes; this.exportFailed = exportFailed;
   }
   cancel(): void { this.http.cancel(); }
-  private outcome(reason: string | null): ArchiveObject { return { saved: reason === null, reason: reason || '' }; }
+  private outcome(reason: string | null): ArchiveObject { return { 'saved': reason === null, 'reason': reason || '' }; }
   async stats(account: ArchiveAccount): Promise<ArchiveObject> {
     const current = await this.archive.current(account);
-    return { recordBatch: 1, freeBytes: this.freeBytes(), clearRevision: current.revision,
-      allowTransfer: this.network.available && this.network.unmetered, networkAvailable: this.network.available, networkEpoch: this.network.epoch };
+    return { 'recordBatch': 1, 'freeBytes': this.freeBytes(), 'clearRevision': current.revision,
+      'allowTransfer': this.network.available && this.network.unmetered, 'networkAvailable': this.network.available, 'networkEpoch': this.network.epoch };
   }
   private validate(event: ArchiveObject): void {
     if (!/^[a-f0-9]{64}$/.test(event['version'] as string) || typeof event['sessionId'] !== 'string' || !(event['sessionId'] as string).length ||
@@ -108,7 +108,8 @@ export class HistoryTransfer {
     } catch { return this.outcome('network'); } finally { this.fetching = false; }
   }
   private expected(event: ArchiveObject): ArchiveObject[] {
-    const records = event['records'] as ArchiveObject[] || [{ key: event['key'], recordVersion: event['recordVersion'], textLength: event['textLength'] }];
+    const records: ArchiveObject[] = event['records'] as ArchiveObject[] ||
+      [{ 'key': event['key'], 'recordVersion': event['recordVersion'], 'textLength': event['textLength'] } as ArchiveObject];
     if (!records.length || records.length > 64 || records.some(row => typeof row['key'] !== 'string' || typeof row['recordVersion'] !== 'string' || !Number.isSafeInteger(row['textLength']))) {
       throw new Error('无效传输记录索引');
     }
@@ -116,7 +117,7 @@ export class HistoryTransfer {
   }
   private async cached(account: ArchiveAccount, event: ArchiveObject): Promise<ArchiveObject> {
     const reason = await this.admission(account, event);
-    if (reason) { return { present: false, cleared: reason === 'cleared', missingBytes: reason === 'cleared' ? 0 : event['bytes'] }; }
+    if (reason) { return { 'present': false, 'cleared': reason === 'cleared', 'missingBytes': reason === 'cleared' ? 0 : event['bytes'] }; }
     const items = await this.archive.db.rows('SELECT content FROM items WHERE account=? AND version=? AND session=? AND turn=?',
       [account.id, event['version'] as string, event['sessionId'] as string, event['turnId'] as string]);
     const item = items.length ? JSON.parse(items[0][0] as string) as ArchiveObject : null;
@@ -144,13 +145,14 @@ export class HistoryTransfer {
       }
     }
     const stored = await this.archive.db.rows('SELECT COALESCE(SUM(length(data)),0) FROM chunks WHERE account=? AND version=?', [account.id, event['version'] as string]);
-    return { present, missingBytes: present ? 0 : Math.max(0, (event['bytes'] as number) - Number(stored[0][0])) };
+    return { 'present': present, 'missingBytes': present ? 0 : Math.max(0, (event['bytes'] as number) - Number(stored[0][0])) };
   }
   async command(account: ArchiveAccount, type: string, event: ArchiveObject): Promise<Object | null> {
     await this.archive.current(account);
     if (type === 'transferStats') { return this.stats(account); }
     if (type === 'transferTaskLoad') {
-      const row = await this.archive.db.rows('SELECT content FROM transfer_tasks WHERE account=?', [account.id]); return { task: row.length ? JSON.parse(row[0][0] as string) as Object : null };
+      const row = await this.archive.db.rows('SELECT content FROM transfer_tasks WHERE account=?', [account.id]);
+      return { 'task': row.length ? JSON.parse(row[0][0] as string) as Object : null } as ArchiveObject;
     }
     if (type === 'transferTaskSave') {
       if (event['task'] === null) { await this.archive.db.run('DELETE FROM transfer_tasks WHERE account=?', [account.id]); }
@@ -162,10 +164,10 @@ export class HistoryTransfer {
     }
     if (type === 'transferCached') { return this.cached(account, event); }
     if (type === 'transferAttachment') { return this.attachment(account, event); }
-    if (type === 'transferChunkHas') { return { present: await this.chunk(account, event['version'] as string, event['index'] as number) !== null }; }
+    if (type === 'transferChunkHas') { return { 'present': await this.chunk(account, event['version'] as string, event['index'] as number) !== null } as ArchiveObject; }
     if (type === 'transferChunkGet') {
       const chunk = await this.chunk(account, event['version'] as string, event['index'] as number);
-      return { data: chunk ? new util.Base64Helper().encodeToStringSync(chunk) : null };
+      return { 'data': chunk ? new util.Base64Helper().encodeToStringSync(chunk) : null } as ArchiveObject;
     }
     if (type === 'transferChunkPut') {
       const data = event['data'] as string; if (data.length > 700000) { throw new Error('传输块过大'); }
@@ -173,8 +175,9 @@ export class HistoryTransfer {
     }
     if (type === 'transferSessionComplete') {
       if (event['clearRevision'] !== (await this.archive.current(account)).revision) { return this.outcome('revision'); }
-      if (await this.archive.hasGaps(account, event['sessionId'] as string)) { return { saved: true, complete: false }; }
-      await this.archive.db.run('UPDATE sessions SET complete=1 WHERE account=? AND id=?', [account.id, event['sessionId'] as string]); return { saved: true, complete: true };
+      if (await this.archive.hasGaps(account, event['sessionId'] as string)) { return { 'saved': true, 'complete': false } as ArchiveObject; }
+      await this.archive.db.run('UPDATE sessions SET complete=1 WHERE account=? AND id=?', [account.id, event['sessionId'] as string]);
+      return { 'saved': true, 'complete': true } as ArchiveObject;
     }
     throw new Error('不支持的传输命令');
   }
@@ -202,8 +205,9 @@ export class HistoryTransfer {
         if (!current()) { throw new Error('permission'); }
         const reason = await this.admission(account, event); if (reason) { throw new Error(reason); }
         const value = JSON.parse(JSON.stringify(message)) as ArchiveObject;
-        const merge: ArchiveObject = { sessionId: event['sessionId'], title: event['title'] || '', syncedAt: event['syncedAt'], source: 'manual', clearRevision: event['clearRevision'],
-          complete: false, turns: [{ id: event['turnId'], questionTime: event['questionTime'], messages: [value] }] };
+        const turn: ArchiveObject = { 'id': event['turnId'], 'questionTime': event['questionTime'], 'messages': [value] };
+        const merge: ArchiveObject = { 'sessionId': event['sessionId'], 'title': event['title'] || '', 'syncedAt': event['syncedAt'], 'source': 'manual',
+          'clearRevision': event['clearRevision'], 'complete': false, 'turns': [turn] };
         await this.archive.merge(account, merge);
       };
       try {
@@ -267,22 +271,22 @@ export class HistoryTransfer {
     if (!item['committed'] || item['kind'] !== 'attachment') { return {}; }
     if (event['index'] !== undefined) {
       const chunk = await this.chunk(account, version, event['index'] as number);
-      return { data: chunk ? new util.Base64Helper().encodeToStringSync(chunk) : null };
+      return { 'data': chunk ? new util.Base64Helper().encodeToStringSync(chunk) : null };
     }
-    return { version, bytes: item['bytes'], mediaType: item['mediaType'], questionTime: item['questionTime'], chunkBytes: HistoryTransfer.CHUNK };
+    return { 'version': version, 'bytes': item['bytes'], 'mediaType': item['mediaType'], 'questionTime': item['questionTime'], 'chunkBytes': HistoryTransfer.CHUNK };
   }
   async exportAttachment(context: common.UIAbilityContext, account: ArchiveAccount, event: ArchiveObject, current: () => boolean): Promise<ArchiveObject> {
     const meta = await this.archive.serial(() => this.attachment(account, event)) as ArchiveObject;
-    if (!meta['version'] || !current() || this.freeBytes() < (meta['bytes'] as number) + 1048576) { return { opened: false }; }
+    if (!meta['version'] || !current() || this.freeBytes() < (meta['bytes'] as number) + 1048576) { return { 'opened': false }; }
     const path = context.cacheDir + '/bridge-offline-' + util.generateRandomUUID();
     const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
     let selecting = false;
     try {
       const md = cryptoFramework.createMd('SHA256'); let total = 0;
       for (let index = 0; total < (meta['bytes'] as number); index++) {
-        if (!current()) { return { opened: false }; }
+        if (!current()) { return { 'opened': false }; }
         const chunk = await this.archive.serial(() => this.chunk(account, meta['version'] as string, index)) as Uint8Array | null;
-        if (!chunk) { return { opened: false }; }
+        if (!chunk) { return { 'opened': false }; }
         await md.update({ data: chunk }); let offset = 0;
         while (offset < chunk.length) {
           const written = fileIo.writeSync(file.fd, chunk.buffer.slice(chunk.byteOffset + offset, chunk.byteOffset + chunk.byteLength));
@@ -290,7 +294,7 @@ export class HistoryTransfer {
         }
         total += chunk.length;
       }
-      if (total !== meta['bytes'] || Digest.hex((await md.digest()).data) !== meta['version']) { return { opened: false }; }
+      if (total !== meta['bytes'] || Digest.hex((await md.digest()).data) !== meta['version']) { return { 'opened': false }; }
       const options = new picker.DocumentSaveOptions();
       options.newFileNames = [AttachmentDownload.filename("attachment; filename*=UTF-8''" + encodeURIComponent(event['name'] as string || 'download'))];
       // A system picker can remain open indefinitely. Acknowledge opening it
@@ -304,7 +308,7 @@ export class HistoryTransfer {
         const target = fileIo.openSync(selected[0], fileIo.OpenMode.READ_WRITE);
         try { fileIo.copyFileSync(path, target.fd); } finally { fileIo.closeSync(target); }
       }).catch(() => { if (current()) { this.exportFailed(); } }).finally(() => { try { fileIo.unlinkSync(path); } catch {} });
-      return { opened: true };
+      return { 'opened': true };
     } finally { fileIo.closeSync(file); if (!selecting) { try { fileIo.unlinkSync(path); } catch {} } }
   }
 }

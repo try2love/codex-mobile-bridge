@@ -739,10 +739,14 @@ class CloudAccountsTests(unittest.TestCase):
         connector.ws = SimpleNamespace(closed=False)
         self.controller.request = Mock()
         connector.disconnect = AsyncMock()
-        async def finish(seconds):
-            connector.closed.set()
-        with patch('bridge.features.network.cloud_connector.asyncio.sleep', finish):
-            asyncio.run(connector.watch_policy())
+        async def watch_once():
+            task = asyncio.create_task(connector.watch_policy())
+            try:
+                await asyncio.sleep(0)
+            finally:
+                connector.closed.set()
+                await asyncio.wait_for(task, timeout=5)
+        asyncio.run(watch_once())
         self.controller.request.assert_not_called()
         connector.disconnect.assert_not_awaited()
 

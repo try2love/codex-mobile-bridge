@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<script>if(location.hash.startsWith("#cmb-cloud="))document.write('<script src="/cmb-cloud-host.js"><\/script>');</script>
+<script src="/host.js"></script><script src="/downloads.js"></script>
+<script src="/vendor/markdown-it.min.js"></script><script src="/vendor/katex/katex.min.js"></script>
+<script src="/vendor/texmath.js"></script><script src="/markdown.js"></script>
+<script src="/file-actions.js"></script><script src="/workbench.js"></script><script src="/timeline.js"></script>
+<style>body{padding:24px}a,button{display:block;padding:12px}dialog{max-width:85vw}</style>
+</head><body><main class="chat" id="app"><button id="files">文件</button><div id="preview"></div><div id="message"></div><a id="session-diagnostics-export" href="/api/sessions/diagnostics">导出诊断文件</a></main>
+<script>
+const BridgeI18n = {t: text => text, source: () => ''};
+const prefix = /^\/d\/[^/]+/.exec(location.pathname)?.[0] || '';
+window.BridgeRelayURL = path => prefix+path;
+const chat = document.querySelector('.chat'), preview = document.querySelector('#preview');
+const session = {id:'11111111-1111-4111-8111-111111111111',host:'local',key:'fixture',files:[]};
+const workbench = Object.assign(Object.create(Workbench.prototype), {
+  current:session, sessions:new Map([[session.key,session]]),
+  select(id) { preview.replaceChildren(session.files.find(file => file.id === id).body); },
+  async request(url) { const response=await fetch(url); if (!response.ok) throw Error(response.status); return response.json(); }
+});
+BridgeFileActions.register(chat,workbench);
+document.querySelector('#files').onclick = () => workbench.preview(session,{name:'workspace.bin',path:'workspace.bin'});
+const file = {name:'chat.bin',reference:'sandbox:/mnt/data/chat.bin',id:'a'.repeat(64)};
+const timeline = Object.assign(Object.create(ChatTimeline.prototype), {url:action=>workbench.endpoint(session,action)});
+renderMarkdown(document.querySelector('#message'),'[chat.bin](sandbox:/mnt/data/chat.bin)',[file],item=>timeline.fileUrl(item));
+</script></body></html>

@@ -220,6 +220,30 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.02)
         self.fail('Connector did not come online')
 
+    async def test_updates_stream_through_the_existing_relay_connection(self):
+        device = await self.device('Event gateway')
+        auth = await self.phone(device)
+        self.state.timeout = 3
+        await self.real_connector(device)
+        path = f'/d/{device["deviceId"]}/api/updates'
+        async with self.client.post(path, headers=auth, json={'specs': [{'kind': 'clients'}]}) as stream:
+            self.assertEqual(stream.status, 200)
+            self.assertEqual(stream.headers['Content-Type'], 'text/event-stream')
+            self.assertNotIn('Content-Length', stream.headers)
+            for _ in range(3):
+                line = await asyncio.wait_for(stream.content.readline(), 2)
+                if line.startswith(b'data: '):
+                    break
+            self.assertEqual(json.loads(line[6:]), {'changed': [0], 'unavailable': []})
+            self.assertEqual((await self.client.get(path.removesuffix('/updates') + '/sessions', headers=auth)).status, 200)
+            await self.client.post(path.removesuffix('/updates') + '/logout', headers=auth, json={})
+            for _ in range(100):
+                if not self.state.pending:
+                    break
+                await asyncio.sleep(.01)
+            self.assertFalse(self.state.pending)
+        self.assertEqual((await self.client.post(path, headers=auth, json={'specs': [{'kind': 'clients'}]})).status, 401)
+
     async def test_mobile_update_assistance_through_authenticated_connector(self):
         from test_mobile_updates import fixture_service, VALUE, PAYLOAD, completed
         service = fixture_service(Path(self.temp.name) / 'updates')

@@ -25,11 +25,14 @@ Tailscale 固定入口在先前连接成功后可能突然失效并反复恢复�
 
 HTTP 长轮询或静态响应期间客户端主动中断产生的 `ConnectionAbortedError` 视为正常断开，不再记录为网关操作失败。
 
+macOS 的官方图形版把 CLI 与 GUI 放在同一可执行文件中。`command_json` 与 Serve/Funnel 前台 `Popen` 都使用父环境的副本，并只在 macOS 子进程内设置 `TAILSCALE_BE_CLI=1`；桌面启动环境即使没有 `SHLVL` 也明确进入 CLI。该方式来自 [Tailscale 官方 CLI 说明](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)，不改父进程环境或登录状态。无法解析状态或无有效状态的非零退出仅提示检查客户端运行，不把未知错误判为需要升级或登录，也不回显 stdout/stderr 中的账号与登录 URL。
+
 ## 备选方案
 
 - 保持 10 秒固定检查：无网络事件时可更快发现规则丢失，但每分钟启动约 12 个 CLI 子进程；稳定状态改为约 2 个，异常时仍短间隔确认。
 - 只依赖网络变化事件：空闲开销更低，但无法发现用户手动删除规则或服务自身变化，因此保留低频检查。
 - 单次冲突立即停止：保护其他服务最及时，但短暂不完整结果会永久阻断入口；运行中改为连续确认，始终不覆盖冲突规则。
+- 要求用户从终端启动网关或给整个 App 注入 `TAILSCALE_BE_CLI`：临时方案能复现并绕过 GUI 误启动，但依赖用户启动方式且改变所有后代环境，故在 Tailscale 子进程边界设置。
 
 ## 影响
 
@@ -57,3 +60,7 @@ HTTP 长轮询或静态响应期间客户端主动中断产生的 `ConnectionAbo
 Windows 验收机只读执行 3 组身份与 Serve 状态查询，共 6 次均成功；单次墙钟耗时约 59–187 ms，进程 CPU 时间约 0–47 ms。全部使用 `CREATE_NO_WINDOW`。SSH 环境未观察交互桌面，不据此宣称屏幕闪窗已验收，也未做整机电池功耗测量。稳定状态减少约 83% CLI 启动次数属于调度计算，不等于整机功耗降幅。没有修改 Windows Tailscale 登录、路由或后台服务。
 
 本次不重跑原 PR 的全量测试；模型格式改动另见 [Unicode 模型 ID](2026-11-08-unicode-provider-model-ids.md)。
+
+### macOS 桌面环境回归
+
+#279 的定向反例先复现两个启动边界均未传 CLI 环境，以及未知输出错误误导升级/登录。修正后 `test_tailscale.py` 的 25 项通过，覆盖无 `SHLVL`、父环境已有 `TAILSCALE_BE_CLI=0`、状态读取和前台启动共享环境规则、Linux/Windows 环境不变及错误脱敏。测试只启动隔离的 Python 子进程夹具，没有操作真实 Tailscale 进程、Serve/Funnel 配置或账号；真实 macOS 桌面 App 的检测仍需安装后验收。

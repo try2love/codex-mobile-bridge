@@ -25,7 +25,7 @@ Status: implemented
 - [桌面二维码配对](2026-11-19-desktop-qr-pairing.md)：部分取代「扫码不授权、桌面再次确认」和扫码后的手选替换步骤；完整指纹、挑战、短码、原子替换及原验收证据继续保留，双向链接。
 - [桌面批准](2026-11-03-desktop-approved-cloud-pairing.md)、[同账号目录](2026-11-03-account-device-auto-discovery.md)：部分重叠；仅账号登录不授权、逐设备密钥、可逆开关和关闭优先栅栏仍适用，补充当前扫码同意入口。
 - [单独删除云设备](2026-11-20-desktop-cloud-device-delete.md)：部分重叠；继续持有独立的永久删除和未知删除结果处理，补充新手机不自动挑选旧授权的关联。
-- [云分支范围](../simplification/2026-11-16-cloud-only-fork-scope.md)、[旧云契约清理](../simplification/2026-11-04-prerelease-cloud-contract-cleanup.md)与[已否的兼容提案](../../rejected/simplification/2026-11-04-retire-manual-cloud-pairing.md)：已有云改动范围和旧接口退役理由不变，不修改其决定。
+- [旧云契约清理](../simplification/2026-11-04-prerelease-cloud-contract-cleanup.md)与[已否的兼容提案](../../rejected/simplification/2026-11-04-retire-manual-cloud-pairing.md)：旧接口退役理由继续适用。项目维护范围由[统一维护决定](../process/2026-11-30-unified-maintenance-scope.md)持有。
 - 云网页、赞助、其他客户端扫码、手机壳、通用资源及历史转移命中与本次手机授权入口无关，保持各自归属。
 
 ## Alternatives considered

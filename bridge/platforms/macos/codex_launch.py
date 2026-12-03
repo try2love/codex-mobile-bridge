@@ -19,10 +19,48 @@ def get_environment():
 
 
 def set_environment(launcher):
-    subprocess.run(['/bin/launchctl', 'setenv', KEY, str(launcher)], check=True,
+    command = (['/bin/launchctl', 'unsetenv', KEY] if launcher is None else
+               ['/bin/launchctl', 'setenv', KEY, str(launcher)])
+    subprocess.run(command, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-    if get_environment() != str(launcher):
+    if get_environment() != (None if launcher is None else str(launcher)):
         raise ValueError('Codex 普通启动配置尚未生效')
+
+
+def owned_launcher(path, root):
+    path, root = Path(path), Path(root)
+    return path.name == 'codex-launcher' and path.parent.parent == root/'gui'
+
+
+def capture_environment():
+    return get_environment()
+
+
+def restore_environment(expected, original):
+    if get_environment() != expected:
+        return False
+    set_environment(original)
+    return True
+
+
+def remove_login_environment(root):
+    target = Path.home()/'Library/LaunchAgents'/(LABEL+'.plist')
+    if not target.exists() and not target.is_symlink():
+        return False
+    info = target.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('Codex 登录启动配置身份已变化，已保留')
+    raw = target.read_bytes()
+    value = plistlib.loads(raw)
+    arguments = value.get('ProgramArguments') if isinstance(value, dict) else None
+    if (not isinstance(value, dict) or value.get('Label') != LABEL or not isinstance(arguments, list) or len(arguments) != 2
+            or arguments[1] != '--register-environment' or not isinstance(arguments[0], str)
+            or not owned_launcher(arguments[0], root)):
+        raise ValueError('Codex 登录启动配置已被其他程序更改，已保留')
+    if target.lstat() != info or target.read_bytes() != raw:
+        raise ValueError('Codex 登录启动配置正在变化，已保留')
+    target.unlink()
+    return True
 
 
 def install_login_environment(launcher):

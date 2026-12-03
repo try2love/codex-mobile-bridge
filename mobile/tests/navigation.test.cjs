@@ -82,7 +82,9 @@ test('iOS replaces tunnel error pages with a native way back to the computer lis
  assert.match(failed,/showConnectionError\(status: nil\)/);
  const view=swift.slice(swift.indexOf('private func showConnectionError'),swift.indexOf('didFail navigation: WKNavigation!'));
  assert.match(view,/MobileStrings\.text\("返回电脑列表"\)[^\n]*self\?\.home\(\)/);
- assert.match(view,/ticket == self\.generation, self\.saved\.contains\(address\)/);
+ assert.match(view,/guard let self, ticket == self\.generation else \{ return \}/);
+ assert.match(view,/else if self\.saved\.contains\(address\) \{ self\.openComputer\(address,route\) \}/);
+ assert.match(view,/if let cloud = self\.cloudConnection \{ self\.openCloud\(cloud\.profile, cloud\.binding, cloud\.name\) \}/);
  assert.match(view,/self\.openComputer\(address,route\)/);
  assert.match(swift,/private func clear\(\) \{[^\n]*connectionError = nil/);
  const finished=swift.slice(swift.indexOf('didFinish navigation: WKNavigation!'),swift.indexOf('didFailProvisionalNavigation'));

@@ -32,7 +32,7 @@ Status: implemented
 
 一次初始重载使用 FastCtx 任务派生后台网关，任务结束后的进程清理使该网关退出，而状态文件仍是 connected。随即通过 PID 存活、云端 online 和手机画面发现不一致，改为 PowerShell 隐藏独立进程启动，核对父启动器退出后网关仍存活；没有把状态文件当作当前在线证据。此临时部署问题与原产品响应收尾竞态分别记录。
 
-联调使用本机 PostgreSQL 独立 schema、随机回环端口和合成凭据。桌面生产 origin 限制仍是 HTTPS；仅隔离夹具替换精确回环 origin 校验，未改生产配置或关闭真实 TLS。夹具前两轮因 Dart 测试 HTTP 拦截、chunked 控制请求和遗漏的夹具 origin 校验失败，不计作产品失败或通过。有效旧链路失败保存在 `ffi-repro5.log`，修复后在 `fixed-ffi.log`。完整材料与截图位于 `D:/github/.codex-tools/cloud-relogin-20261104/`。
+联调使用本机 PostgreSQL 独立 schema、随机回环端口和合成凭据。桌面生产 origin 限制仍是 HTTPS；仅隔离夹具替换精确回环 origin 校验，未改生产配置或关闭真实 TLS。夹具前两轮因 Dart 测试 HTTP 拦截、chunked 控制请求和遗漏的夹具 origin 校验失败，不计作产品失败或通过。有效旧链路失败保存在 `ffi-repro5.log`，修复后在 `fixed-ffi.log`。完整材料与截图位于 `<local-validation-root>/cloud-relogin-20261104/`。
 
 ## Consequences
 

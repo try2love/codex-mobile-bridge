@@ -232,6 +232,9 @@ class RemoteStore:
     def history_revision(self, thread_id):
         return self.call('history_revision', {'thread_id': thread_id})
 
+    def question_replies(self, thread_id):
+        return self.call('question_replies', {'thread_id': thread_id})
+
     def history_status(self, thread_id, *, include_usage=False, known_revision=None):
         return self.call('history_status', {'thread_id': thread_id, 'include_usage': include_usage,
                                             'known_revision': known_revision})

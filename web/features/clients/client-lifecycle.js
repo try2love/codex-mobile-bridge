@@ -62,6 +62,18 @@ const ClientLifecycle=(()=>{
       try{Promise.resolve(operation(controller?.signal)).then(resolve,reject);}catch(error){reject(error);}
     }).finally(()=>clearTimeout(timer));
   }
+  async function toggleRequest(client,payload,operation,options){
+    const supported=client?.id==='codex'&&client.quitConfirmationSupported===true&&payload.enabled===false&&payload.quitDesktop===true&&!payload.forceDesktop;
+    const base={...payload};
+    if(supported)delete base.acknowledgeUnavailable;
+    const result=await request(signal=>operation(supported?{...base,prepareQuitConfirmation:true}:base,signal),options);
+    if(!supported||!result?.quitConfirmation)return result;
+    const confirmation=result.quitConfirmation;
+    if(typeof confirmation.token!=='string'||!confirmation.token||typeof confirmation.reason!=='string')throw Error('Codex 正常退出确认无效，请重新检查');
+    const choice=await confirmQuit({...client,confirmTaskState:true,quitReason:confirmation.reason},false);
+    const followup={...base,quitConfirmation:confirmation.token,...(choice==='recovery'?{acknowledgeUnavailable:true}:{cancelQuitConfirmation:true})};
+    return request(signal=>operation(followup,signal),options);
+  }
   function failure(action,error,transport='web'){
     const uncertain=!!error.uncertain||(transport==='web'?!(error.status>=400&&error.status<500):/本机操作超时|本机管理进程已退出|本机管理已关闭/.test(error.message));
     return {action,message:error.message,uncertain};
@@ -165,7 +177,7 @@ const ClientLifecycle=(()=>{
       const finish=value=>{choice=value;dialog.close();};
       const options=[
         ['仅停用手机接入','保留电脑 App 和现有任务。',false],
-        ['正常退出电脑 App',client.confirmTaskState?'通过原生方式退出；无法核验任务时需要再次确认。':client.id==='claude'?'通过 Claude 原生菜单正常退出；如有任务或保存确认，请在电脑端处理。下次开启时会尝试重新连接。':client.id==='codex'&&client.canForceQuit===true?'仅在所有任务结束且没有待确认操作时，通过 Codex 原生菜单正常退出。锁屏时可能不可用；如有退出确认，请在电脑端处理。':'仅在所有任务结束且没有待确认操作时退出。',true]
+        ['正常退出电脑 App',client.confirmTaskState||client.quitConfirmationSupported===true?'通过原生方式退出；无法核验任务时需要再次确认。':client.id==='claude'?'通过 Claude 原生菜单正常退出；如有任务或保存确认，请在电脑端处理。下次开启时会尝试重新连接。':client.id==='codex'&&client.canForceQuit===true?'仅在所有任务结束且没有待确认操作时，通过 Codex 原生菜单正常退出。锁屏时可能不可用；如有退出确认，请在电脑端处理。':'仅在所有任务结束且没有待确认操作时退出。',true]
       ];
       if(client.bindingMode==='manual'||client.canQuitDesktop===false)options.splice(1);
       if(client.canForceQuit===true)options.push(['强制关闭 App','结束应用进程，可能丢失未保存内容或中断任务。锁屏时也可使用。','force']);
@@ -180,7 +192,7 @@ const ClientLifecycle=(()=>{
       dialog.addEventListener('close',()=>{dialog.remove();resolve(choice);},{once:true});
       document.body.append(dialog);dialog.showModal();cancel.focus();
     });
-    return choice==='force'?chooseForce(client):choice===true&&(client.confirmTaskState||client.id==='claude'||client.id==='codex'&&client.desktopRestartRecommended===true)?confirmQuit(client,false):choice;
+    return choice==='force'?chooseForce(client):choice===true&&!(client.id==='codex'&&client.quitConfirmationSupported===true)&&(client.confirmTaskState||client.id==='claude'||client.id==='codex'&&client.desktopRestartRecommended===true)?confirmQuit(client,false):choice;
   }
   function chooseForce(client){
     if(client.canForceQuit!==true)return Promise.resolve(null);
@@ -197,10 +209,10 @@ const ClientLifecycle=(()=>{
       const id='client-quit-confirm-'+(++sequence);title.id=id+'-title';description.id=id+'-description';dialog.setAttribute('aria-labelledby',title.id);dialog.setAttribute('aria-describedby',description.id);
       const actions=document.createElement('div');actions.className='client-disable-options';let choice=null;
       const finish=value=>{choice=value;dialog.close();};
-      const confirm=node('button',restart?'确认重启':force?'确认强制关闭':'确认退出'),cancel=node('button','取消');confirm.type=cancel.type='button';if(force)confirm.className='client-force-confirm';confirm.onclick=()=>finish(force?'force':client.confirmTaskState||client.id==='codex'?'recovery':true);cancel.onclick=()=>finish(null);actions.append(confirm,cancel);dialog.append(title,identity,description,actions);
+      const confirm=node('button',restart?'确认重启':force?'确认强制关闭':'确认退出'),cancel=node('button','取消');confirm.type=cancel.type='button';if(force)confirm.className='client-force-confirm';confirm.onclick=()=>finish(force?'force':client.confirmTaskState||client.id==='codex'?'recovery':true);cancel.onclick=()=>finish(null);actions.append(confirm,cancel);dialog.append(title,identity,description);if(client.quitReason)dialog.append(node('p',client.quitReason));dialog.append(actions);
       dialog.addEventListener('cancel',event=>{event.preventDefault();finish(null);});dialog.addEventListener('close',()=>{dialog.remove();resolve(choice);},{once:true});document.body.append(dialog);dialog.showModal();cancel.focus();
     });
   }
-  return {chooseDisable,chooseForce,chooseInitialize,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,connectWsl,request,failure,failureMessage,retryLabel,reconcile,sessionNotice};
+  return {chooseDisable,chooseForce,chooseInitialize,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,connectWsl,request,toggleRequest,failure,failureMessage,retryLabel,reconcile,sessionNotice};
 })();
 if(typeof module!=='undefined')module.exports={...ClientLifecycle,ClientIdentity};

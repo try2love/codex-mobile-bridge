@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Compile the production iOS native-navigation guard with synthetic WebKit actions."""
 from pathlib import Path
+import os
 import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT / '.tmp/ios-native-navigation-tests'
+WORK = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT / '.tmp/ios-native-navigation-tests'))
 WORK.mkdir(parents=True, exist_ok=True)
 source = (ROOT / 'mobile/ios/BridgePreview/App.swift').read_text()
 declaration = re.search(r'^    private var nativeMainNavigation: .*$', source, re.MULTILINE).group(0)

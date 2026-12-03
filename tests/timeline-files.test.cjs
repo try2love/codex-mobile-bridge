@@ -38,7 +38,7 @@ test('summary file controls preserve literal text and only dispatch the supplied
  }
  context.document={createElement:tag=>new Node(tag)};
  const Type=vm.runInContext('ChatTimeline',context),calls=[];
- const ui=Object.assign(Object.create(Type.prototype),{onFile:path=>calls.push(path)});
+ const ui=Object.assign(Object.create(Type.prototype),{details:new Map(),onFile:path=>calls.push(path)});
  const path='<img src=x onerror=alert(1)>.py';
  const card=ui.renderRow({role:'fileChanges',fileSummary:{count:1,added:1,removed:0,files:[{path,added:1,removed:0}]}},true);
  assert.equal(card.dataset.chatActivity,undefined,'result summary must stay outside process groups');

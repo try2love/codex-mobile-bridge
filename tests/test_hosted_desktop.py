@@ -13,6 +13,7 @@ from unittest.mock import patch
 from unittest.mock import Mock
 
 from bridge.clients.codex import desktop_runtime as runtime
+from bridge.clients.codex import desktop_host
 from bridge.clients.codex.desktop_stdio import DesktopStdio
 from bridge.clients.codex.app_server import AppServerRequestNotSent, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.desktop_host import HostedSessions, CONTROL_METHODS, _Follower, MetadataClient
@@ -101,6 +102,117 @@ class HostedOwnerTests(unittest.TestCase):
             api.SetNamedPipeHandleState.side_effect = OSError('pipe mode')
             with self.assertRaises(OSError): local_service.byte_stream(connection, duplicate=True)
             api.CloseHandle.assert_called_once_with(12)
+
+
+class HostedAcceptTests(unittest.TestCase):
+    def run_serve(self, failure=None):
+        connections=[];streams={};followers=[];observed={}
+        class Stream:
+            def __init__(self,label):self.label,self.closed=label,False
+            def close(self):self.closed=True
+        class Connection:
+            def __init__(self,label):self.label,self.closed=label,False
+            def close(self):
+                self.closed=True
+                if self.label=='bad' and failure=='close':raise OSError('client already closed')
+        peers=[] if failure is None else [Connection(label) for label in ('existing','bad','later')]
+        connections.extend(peers)
+        class Listener:
+            calls=0
+            close=Mock()
+            def accept(self):
+                self.calls+=1
+                if self.calls>len(connections)+1:raise AssertionError('fatal listener failure was retried')
+                if not peers:raise OSError('listener stopped')
+                return peers.pop(0)
+        listener=Listener()
+        child=SimpleNamespace(pid=102,stdin=Mock(),stdout=Mock(),returncode=0,wait=Mock(return_value=0))
+        class Stopped:
+            stopped=False
+            def is_set(self):return self.stopped
+            def set(self):self.stopped=True
+            def wait(self):
+                observed['openBeforeAppEof']={label:not stream.closed for label,stream in streams.items()}
+                observed['nativeOpenBeforeAppEof']=not child.stdin.close.called
+                self.set()
+        class Follower:
+            closed=False
+            def __init__(self,stream,*args):
+                self.stream=stream
+                followers.append(self)
+            def read(self):pass
+            def close(self):self.closed=True;self.stream.close()
+        class Worker:
+            def __init__(self,target,**kwargs):self.target=target
+            def start(self):
+                if self.target.__name__=='accept':self.target()
+        def require_peer(connection,*,server):
+            self.assertTrue(server)
+            if connection.label=='bad' and failure=='peer':raise PermissionError('untrusted peer')
+        def byte_stream(connection,*,duplicate):
+            self.assertTrue(duplicate)
+            if connection.label=='bad' and failure=='conversion':raise BrokenPipeError('client disconnected')
+            stream=Stream(connection.label);streams[connection.label]=stream
+            return stream
+        from bridge.platforms.windows import local_service
+        temporary_root=Path(__file__).resolve().parents[1]/'.tmp'
+        temporary_root.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=temporary_root) as folder:
+            home=Path(folder);config={'home':str(home),'cli':str(home/'native-cli')}
+            runtime.private_directory(runtime.directory(home))
+            app={'pid':100,'parent':99,'image':'official-app','created':1,'session':1}
+            adapter={'pid':101,'parent':100,'image':'gateway','created':2,'session':1}
+            native={'pid':102,'parent':101,'image':config['cli'],'created':3,'session':1}
+            identities={100:app,101:adapter,102:native}
+            with patch.object(desktop_host,'os',SimpleNamespace(name='nt',getpid=lambda:101)), \
+                 patch.object(desktop_host,'threading',SimpleNamespace(Event=Stopped,Lock=threading.Lock,Thread=Worker)), \
+                 patch.object(desktop_host,'signal',SimpleNamespace(SIGTERM=15,SIGINT=2,signal=Mock())), \
+                 patch.object(desktop_host,'subprocess',SimpleNamespace(PIPE=-1,CREATE_NO_WINDOW=0,TimeoutExpired=TimeoutError)), \
+                 patch.object(desktop_host,'HostedSessions'),patch.object(desktop_host,'DesktopStdio'), \
+                 patch.object(desktop_host,'_Follower',Follower), \
+                 patch.object(runtime,'process_identity',side_effect=lambda pid:dict(identities[pid])), \
+                 patch.object(runtime,'spawn_native',return_value=child) as spawn, \
+                 patch.object(local_service,'listener',return_value=listener), \
+                 patch.object(local_service,'require_peer',side_effect=require_peer) as peer_check, \
+                 patch.object(local_service,'byte_stream',side_effect=byte_stream):
+                result=desktop_host.serve(config,app,None,['app-server'],{'id':1,'method':'initialize','params':{}})
+        return {'result':result,'listener':listener,'connections':connections,'streams':streams,'followers':followers,
+                'observed':observed,'peerCheck':peer_check,'spawn':spawn,'child':child,'unaccepted':peers}
+
+    def test_rejected_peer_does_not_block_the_next_valid_connection(self):
+        result=self.run_serve('peer')
+        self.assertEqual([f.stream.label for f in result['followers']],['existing','later'])
+        self.assertTrue(all(c.closed for c in result['connections']))
+        self.assertNotIn('bad',result['streams'])
+        self.assertEqual(result['observed']['openBeforeAppEof'],{'existing':True,'later':True})
+        self.assertTrue(result['observed']['nativeOpenBeforeAppEof'])
+        result['peerCheck'].assert_called()
+        result['spawn'].assert_called_once()
+
+    def test_disconnected_conversion_does_not_block_the_next_valid_connection(self):
+        result=self.run_serve('conversion')
+        self.assertEqual([f.stream.label for f in result['followers']],['existing','later'])
+        self.assertTrue(all(c.closed for c in result['connections']))
+        self.assertEqual(result['observed']['openBeforeAppEof'],{'existing':True,'later':True})
+        self.assertTrue(result['observed']['nativeOpenBeforeAppEof'])
+
+    def test_failed_original_close_releases_the_duplicate_without_a_follower(self):
+        result=self.run_serve('close')
+        self.assertEqual([f.stream.label for f in result['followers']],['existing','later'])
+        self.assertTrue(result['streams']['bad'].closed)
+        self.assertTrue(all(c.closed for c in result['connections']))
+        self.assertTrue(result['observed']['openBeforeAppEof']['existing'])
+        self.assertTrue(result['observed']['openBeforeAppEof']['later'])
+
+    def test_listener_failure_exits_without_retrying_or_stopping_native_early(self):
+        result=self.run_serve()
+        self.assertEqual(result['result'],0)
+        self.assertEqual(result['listener'].calls,1)
+        result['listener'].close.assert_called_once()
+        result['peerCheck'].assert_not_called()
+        self.assertTrue(result['observed']['nativeOpenBeforeAppEof'])
+        result['child'].stdin.close.assert_called_once()
+        result['child'].wait.assert_called_once_with(timeout=25)
 
 
 class HostedStdioTests(unittest.TestCase):

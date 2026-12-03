@@ -16,7 +16,10 @@ test.beforeEach(async({page,context,baseURL,request})=>{
   await page.setContent('<!doctype html><html><head></head><body><form id="desktop-settings"><section data-panel="overview" hidden><div id="addresses">Direct address fixture</div></section><section class="network-page" data-panel="network"></section></form></body></html>');
   await page.evaluate(now=>{
     window.cloudNow=now;Date.now=()=>window.cloudNow;
-    window.setInterval=callback=>{window.cloudTick=callback;return 1;};
+    const timers=new Map();let serial=0;
+    window.setTimeout=(fn,delay)=>{const id=++serial;timers.set(id,{fn,due:window.cloudNow+delay});return id;};
+    window.clearTimeout=id=>timers.delete(id);
+    window.cloudTick=async()=>{for(const [id,timer] of timers)if(timer.due<=window.cloudNow){timers.delete(id);await timer.fn();}};
     window.cloudCalls=[];window.cloudAllCalls=[];window.openedTargets=[];window.recordDirectoryCalls=false;window.cloudErrors={};window.cloudPendingAction='';
     window.cloudStatus={configured:true,enabled:true,origin:'https://relay.example.test',account_id:'account-original',login:'original-user',gateway_id:'gateway-original',entitlement:{required:true,active:true,expires_at:'2030-05-02T03:04:05Z',server_time:new Date(now).toISOString()},entitlement_error:'',runtime:{state:'connected'},bindings:[{binding_id:'pinned-original',mobile_public_key:'control-original',preview_public_key:'preview-original',device_name:'Verified phone',trusted:true,allowed:true,remote_status:'active',remote_revision:1,generation:0,safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90'}]};
     window.cloudStatus.web_access={allowed:false,revision:0,error:''};
@@ -56,8 +59,9 @@ test.beforeEach(async({page,context,baseURL,request})=>{
         }
         return result;
       }
-      const result=payload.action==='status'?window.cloudStatus:(window.cloudResponses[payload.action]||{});
-      if(payload.action==='login'&&result.configured)window.cloudStatus=result;
+      const result=payload.action==='devices'?{origin:window.cloudStatus.origin,account_id:window.cloudStatus.account_id,gateway_id:window.cloudStatus.gateway_id,...window.cloudResponses.devices}:payload.action==='status'?window.cloudStatus:(window.cloudResponses[payload.action]||{});
+      if(['login','migrate-credentials'].includes(payload.action)&&result.configured)window.cloudStatus=result;
+      if(payload.action==='entitlement')window.cloudStatus={...window.cloudStatus,enabled:result.active,entitlement:result,entitlement_error:''};
       if(payload.action==='redeem'&&result.redeemed&&result.cloud)window.cloudStatus=result.cloud;
       return result;
     }};
@@ -78,10 +82,108 @@ test.beforeEach(async({page,context,baseURL,request})=>{
   await expect(page.locator('[data-cloud-device="pinned-original"]')).toBeVisible();
   expect(await page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual([]);
   expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'}]);
-  await page.evaluate(()=>{window.cloudCalls=[];window.cloudAllCalls=[];});
+  await page.evaluate(()=>{window.cloudCalls=[];window.cloudAllCalls=[];window.cloudGroupsInitiallyClosed=[...document.querySelectorAll('[data-cloud-group]')].every(group=>!group.open);document.querySelectorAll('[data-cloud-group]').forEach(group=>group.open=true);});
+});
+
+test('directory stays idle and merges hidden and in-flight events',async({page})=>{
+  await page.evaluate(async()=>{window.cloudNow+=60000;await window.cloudTick();});
+  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
+  await page.evaluate(async()=>{
+    const panel=document.querySelector('[data-panel="network"]');panel.hidden=true;
+    for(let i=0;i<10;i++)await CloudPanel.directoryChanged();
+  });
+  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
+  await page.evaluate(()=>{
+    window.cloudPendingAction='devices';document.querySelector('[data-panel="network"]').hidden=false;
+    void CloudPanel.refreshDirectory();
+  });
+  await page.evaluate(async()=>{for(let i=0;i<10;i++)await CloudPanel.directoryChanged();});
+  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'}]);
+  await page.evaluate(()=>{window.cloudPendingAction='';window.finishCloud();});
+  await expect.poll(()=>page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'},{action:'devices'}]);
+});
+
+test('an old account directory arriving after a profile change cannot paint',async({page})=>{
+  await page.evaluate(()=>{
+    const invoke=bridgeDesktop.cloud;
+    let first=true;
+    bridgeDesktop.cloud=async value=>{
+      if(value.action!=='devices'||!first)return invoke(value);
+      first=false;const result=await invoke(value);
+      await new Promise(resolve=>window.finishOldDirectory=resolve);
+      return result;
+    };
+    void CloudPanel.directoryChanged();
+  });
+  await page.evaluate(()=>{
+    window.cloudStatus={...window.cloudStatus,account_id:'other',gateway_id:'other-gateway'};
+    window.cloudResponses.devices.devices=[];
+    CloudPanel.update(window.cloudStatus,'/other-profile');
+    window.finishOldDirectory();
+  });
+  await expect.poll(()=>page.evaluate(()=>window.cloudAllCalls.length)).toBe(2);
+  await expect(page.locator('[data-cloud-allow="pinned-original"]')).toHaveCount(0);
 });
 
 async function language(page,value){await page.evaluate(value=>BridgeI18n.setLanguage(value),value);}
+
+test('web permission switch keeps its thumb inside the track in both states',async({page},testInfo)=>{
+  const toggle=page.locator('[data-cloud-web-allow]');
+  for(const allowed of [false,true]){
+    await page.evaluate(allowed=>{
+      window.cloudStatus.web_access.allowed=allowed;
+      window.cloudStatus.web_access.revision++;
+      window.CloudPanel.update(window.cloudStatus);
+    },allowed);
+    const metrics=await toggle.evaluate(node=>{
+      const track=getComputedStyle(node),thumb=getComputedStyle(node,'::before');
+      const offset=thumb.position==='absolute'?parseFloat(thumb.left):parseFloat(track.paddingLeft);
+      const translate=thumb.transform==='none'?0:new DOMMatrix(thumb.transform).m41;
+      return {left:offset+translate,right:offset+translate+parseFloat(thumb.width),width:node.getBoundingClientRect().width};
+    });
+    await page.locator('.cloud-overview').screenshot({path:testInfo.outputPath('web-permission-'+allowed+'.png')});
+    expect(metrics.left).toBeGreaterThanOrEqual(0);
+    expect(metrics.right).toBeLessThanOrEqual(metrics.width);
+  }
+});
+
+test('redemption action stays at the right of the input in both languages',async({page},testInfo)=>{
+  await openRenewal(page);
+  for(const locale of ['zh','en']){
+    await language(page,locale);
+    const input=await page.locator('[data-cloud-code]').boundingBox();
+    const button=await page.locator('[data-cloud-action="redeem"]').boundingBox();
+    await page.locator('[data-cloud-redeem]').screenshot({path:testInfo.outputPath('redeem-'+locale+'.png')});
+    expect(Math.abs(input.y+input.height/2-button.y-button.height/2)).toBeLessThanOrEqual(1);
+    expect(button.x).toBeGreaterThan(input.x+input.width);
+    expect(button.x+button.width).toBeLessThanOrEqual(page.viewportSize().width);
+  }
+});
+
+test('saved cloud sign-in exposes an explicit migration with one request and no login reset',async({page},testInfo)=>{
+  await page.evaluate(()=>{
+    window.cloudStatus={...window.cloudStatus,credentials_migration_required:true};
+    window.cloudResponses['migrate-credentials']={...window.cloudStatus,credentials_migration_required:false};
+    window.cloudPendingAction='migrate-credentials';
+    window.CloudPanel.update(window.cloudStatus);
+    return window.cloudTick();
+  });
+  await expect(page.locator('[data-cloud-open-login]')).toBeHidden();
+  await expect(page.locator('[data-cloud-credential-migration]')).toBeVisible();
+  await expect(page.locator('[data-cloud-action="redeem"]')).toBeDisabled();
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
+  await page.locator('[data-cloud-credential-migration]').screenshot({path:testInfo.outputPath('cloud-sign-in-migration.png')});
+  await page.locator('[data-cloud-action="migrate-credentials"]').click();
+  await expect(page.locator('[data-cloud-action="migrate-credentials"]')).toBeDisabled();
+  await page.evaluate(()=>window.finishCloud());
+  await expect(page.locator('[data-cloud-credential-migration]')).toBeHidden();
+  await expect(page.locator('#cloud-account')).toBeVisible();
+  await expect(page.locator('[data-cloud-open-login]')).toBeHidden();
+  await expect(page.locator('[data-cloud-action="redeem"]')).toBeEnabled();
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([{action:'migrate-credentials'}]);
+  expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
+});
+
 async function openRenewal(page){
   const settings=page.locator('#cloud-renewal');
   if(await settings.isHidden())await page.locator('[data-cloud-open-renewal]').click();
@@ -216,7 +318,7 @@ test('the cloud card shows expiry, web switch and a one-click renewal dialog',as
   await expect(settings).toBeHidden();
   await expect(panel.locator('[data-cloud-device]')).toHaveCount(0);
   await expect(page.locator('[data-cloud-code]')).toHaveValue('');
-  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
+  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'}]);
   expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
 });
 
@@ -346,7 +448,7 @@ test('cloud login drafts switch languages without losing inputs or making reques
     else await input.fill(value);
   }
   await language(page,'en');
-  await expect(page.locator('#cloud-account h2')).toHaveText('Cloud Service');
+  await expect(page.locator('#cloud-account h2')).toHaveText('Cloud Relay');
   await expect(page.locator('[data-cloud-action="enabled"]')).toHaveCount(0);
   await expect(page.locator('[data-cloud-state]')).toHaveText('Cloud service stopped');
   await expect(page.locator('[data-cloud-qr]')).toHaveCount(0);
@@ -416,7 +518,7 @@ test('cloud errors translate while preserving diagnostic codes and unknown serve
 });
 
 test('trusted account phones have an independent switch on each row',async({page},testInfo)=>{
-  await page.evaluate(()=>{window.recordDirectoryCalls=true;window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'request-original',device_name:'Test phone',mobile_public_key:'candidate-control',preview_public_key:'candidate-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',trusted:true,proof_verified:true,allowed:false,remote_status:'disabled',remote_revision:0,generation:0,online:true}]};return window.cloudTick();});
+  await page.evaluate(()=>{window.recordDirectoryCalls=true;window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'request-original',device_name:'Test phone',mobile_public_key:'candidate-control',preview_public_key:'candidate-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',trusted:true,proof_verified:true,allowed:false,remote_status:'disabled',remote_revision:0,generation:0,online:true}]};return window.CloudPanel.directoryChanged();});
   const devices=page.locator('[data-cloud-devices]');
   await expect(devices).toContainText('Test phone');
   await expect(page.locator('#cloud-device-settings')).toBeHidden();
@@ -430,7 +532,7 @@ test('trusted account phones have an independent switch on each row',async({page
   await expect(devices).not.toContainText('12345678 ABCDEF90 12345678 ABCDEF90');
   const screenshot=testInfo.outputPath('desktop-account-devices.png');await page.locator('#cloud-account').screenshot({path:screenshot});await testInfo.attach('desktop-account-devices',{path:screenshot,contentType:'image/png'});
   await toggle.focus();
-  await page.evaluate(()=>{window.cloudNow+=365*24*60*60*1000;return window.cloudTick();});
+  await page.evaluate(()=>{window.cloudNow+=365*24*60*60*1000;return window.CloudPanel.directoryChanged();});
   await expect(page.locator('[data-cloud-devices]')).toContainText('Test phone');
   await expect(toggle).not.toBeChecked();await expect(toggle).toBeFocused();
   expect(await page.evaluate(()=>window.cloudCalls.some(call=>['approve','reject','access'].includes(call.action)))).toBe(false);
@@ -458,12 +560,12 @@ test('trusted account phones have an independent switch on each row',async({page
 });
 
 test('unverified requests stay hidden and scanned phones need no extra approval button',async({page})=>{
-  await page.evaluate(()=>{window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'unverified',device_name:'Unverified phone',mobile_public_key:'unverified-control',preview_public_key:'unverified-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',proof_verified:false,scan_verified:false,allowed:false,remote_status:'pending',remote_revision:0,generation:0}]};return window.cloudTick();});
+  await page.evaluate(()=>{window.cloudStatus.bindings=[];window.CloudPanel.update(window.cloudStatus);window.cloudResponses.devices={devices:[{binding_id:'unverified',device_name:'Unverified phone',mobile_public_key:'unverified-control',preview_public_key:'unverified-preview',safety_code:'12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90 12345678 ABCDEF90',proof_verified:false,scan_verified:false,allowed:false,remote_status:'pending',remote_revision:0,generation:0}]};return window.CloudPanel.directoryChanged();});
   await expect(page.locator('[data-cloud-device="unverified"]')).toHaveCount(0);
   await expect(page.locator('[data-cloud-devices] button')).toHaveCount(0);
   await language(page,'en');
   const image=(await pairingImage({url:'https://fixture.example.test/synthetic-pairing'})).image;
-  await page.evaluate(image=>{Object.assign(window.cloudResponses.devices.devices[0],{proof_verified:true,pairing_image:image,pairing_code:'synthetic-pairing'});return window.cloudTick();},image);
+  await page.evaluate(image=>{Object.assign(window.cloudResponses.devices.devices[0],{proof_verified:true,pairing_image:image,pairing_code:'synthetic-pairing'});return window.CloudPanel.directoryChanged();},image);
   const row=page.locator('[data-cloud-device="unverified"]');
   await expect(row).toContainText('Phone pairing pending');
   const modal=await openDevice(page,'unverified');
@@ -471,19 +573,19 @@ test('unverified requests stay hidden and scanned phones need no extra approval 
   await expect(modal.locator('[data-cloud-pairing-image]')).toHaveAttribute('src',image);
   await expect(row.locator('[data-cloud-allow]')).toBeHidden();
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>['approve','reject','access','delete-device'].includes(call.action)))).toEqual([]);
-  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{scan_verified:true,pairing_in_progress:true});return window.cloudTick();});
+  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{scan_verified:true,pairing_in_progress:true});return window.CloudPanel.directoryChanged();});
   await expect(row).toContainText('Phone verified. Connecting…');
   await expect(modal.locator('[data-cloud-pairing-image]')).not.toHaveAttribute('src',/.+/);
   await language(page,'zh');await expect(row).toContainText('手机已验证，正在连接…');
-  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});return window.cloudTick();});
+  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});return window.CloudPanel.directoryChanged();});
   await expect(row.locator('[data-cloud-allow]')).toBeVisible();
   await expect(row.locator('[data-cloud-allow]')).toBeChecked();
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
-  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:false,allowed:false,remote_status:'pending'});return window.cloudTick();});
+  await page.evaluate(()=>{Object.assign(window.cloudResponses.devices.devices[0],{trusted:false,allowed:false,remote_status:'pending'});return window.CloudPanel.directoryChanged();});
   await expect(modal).toContainText('无法确认连接结果，请刷新状态或重新配对。');
   await expect(row.locator('[data-cloud-allow]')).toBeHidden();
   await language(page,'en');await expect(modal).toContainText('Connection could not be confirmed. Refresh the status or pair again.');
-  await page.evaluate(()=>{window.cloudResponses.devices.devices[0].device_revoked=true;return window.cloudTick();});
+  await page.evaluate(()=>{window.cloudResponses.devices.devices[0].device_revoked=true;return window.CloudPanel.directoryChanged();});
   await expect(modal).toBeHidden();await expect(row).toHaveCount(0);
   await expect(page.locator('[data-cloud-open-renewal]')).toBeFocused();
   expect(await page.evaluate(()=>window.cloudCalls.filter(call=>call.action==='access'))).toEqual([]);
@@ -493,7 +595,7 @@ test('cloud device deletion confirms the selected offline phone and preserves th
   await page.evaluate(()=>{
     const phone={binding_id:'offline-phone',device_name:'iPhone',trusted:true,allowed:true,online:false,remote_status:'active',safety_code:'12345678 9ABCDEF0'};
     window.cloudResponses.devices={devices:[phone,{...phone,binding_id:'online-phone',online:true,safety_code:'12345678 ABCDEF90'}]};
-    return window.cloudTick();
+    return window.CloudPanel.directoryChanged();
   });
   const panel=page.locator('[data-cloud-devices]'),modal=await openDevice(page,'offline-phone');
   const button=modal.getByRole('button',{name:'删除 iPhone · 9ABCDEF0'});
@@ -597,7 +699,7 @@ test('sponsorship appears only for a signed-in official cloud account',async({pa
   await page.evaluate(()=>window.CloudPanel.update(window.cloudOriginalAccount));
   await openRenewal(page);
   await expect(sponsor).toBeHidden();
-  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
+  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'},{action:'devices'}]);
   await page.evaluate(()=>{
     window.cloudStatus={...window.cloudOriginalAccount,origin:'https://bridge.apijr.xyz'};
     window.CloudPanel.update(window.cloudStatus);
@@ -611,7 +713,7 @@ test('sponsorship appears only for a signed-in official cloud account',async({pa
   await language(page,'en');
   await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
   await expect(sponsor).toBeHidden();
-  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'logout'}]);
+  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([{action:'devices'},{action:'devices'},{action:'devices'},{action:'logout'}]);
 });
 
 test('sponsor purchase opens a QR dialog, preserves drafts and fits both UI languages',async({page},testInfo)=>{
@@ -648,7 +750,7 @@ test('sponsor purchase opens a QR dialog, preserves drafts and fits both UI lang
   await button.click();await page.locator('[data-cloud-close-sponsor]').click();await expect(modal).toBeHidden();
   await page.evaluate(()=>window.CloudPanel.update(window.cloudStatus));
   await expect(page.locator('[data-cloud-code]')).toHaveValue('UNSENT-TEST-CODE');
-  expect(await page.evaluate(()=>({opened:window.cloudOpened,cloud:window.cloudAllCalls,submissions:window.settingsSubmissions}))).toEqual({opened:[],cloud:Array.from({length:3},()=>({action:'sponsorship',origin:'https://bridge.apijr.xyz'})),submissions:0});
+  expect(await page.evaluate(()=>({opened:window.cloudOpened,cloud:window.cloudCalls,submissions:window.settingsSubmissions}))).toEqual({opened:[],cloud:Array.from({length:3},()=>({action:'sponsorship',origin:'https://bridge.apijr.xyz'})),submissions:0});
 });
 
 test('sponsor QR retries on reopening and closes on a custom account or logout',async({page})=>{
@@ -662,12 +764,12 @@ test('sponsor QR retries on reopening and closes on a custom account or logout',
   await button.click();await expect(modal).toBeVisible();await expect(image).toBeHidden();
   await expect(page.locator('[data-cloud-sponsor-qr-status]')).toHaveText('无法加载二维码，请关闭后重试。');
   await language(page,'en');await expect(page.locator('[data-cloud-sponsor-qr-status]')).toHaveText('Could not load the QR code. Close it and try again.');
-  expect(await page.evaluate(()=>window.cloudAllCalls.length)).toBe(1);
+  expect(await page.evaluate(()=>window.cloudCalls.length)).toBe(1);
   await page.evaluate(()=>delete window.cloudErrors.sponsorship);
   await page.locator('[data-cloud-close-sponsor]').click();await button.click();await expect(image).toBeVisible();
-  expect(await page.evaluate(()=>window.cloudAllCalls.length)).toBe(2);
+  expect(await page.evaluate(()=>window.cloudCalls.length)).toBe(2);
   await page.evaluate(()=>window.CloudPanel.update(window.cloudOriginalAccount));await expect(modal).toBeHidden();
-  expect(await page.evaluate(()=>({cloud:window.cloudAllCalls,settings:window.settingsSubmissions}))).toEqual({cloud:Array.from({length:2},()=>({action:'sponsorship',origin:'https://bridge.apijr.xyz'})),settings:0});
+  expect(await page.evaluate(()=>({cloud:window.cloudCalls,settings:window.settingsSubmissions}))).toEqual({cloud:Array.from({length:2},()=>({action:'sponsorship',origin:'https://bridge.apijr.xyz'})),settings:0});
   await page.evaluate(()=>{
     window.CloudPanel.update(window.cloudStatus);
     window.cloudPendingAction='sponsorship';
@@ -715,7 +817,7 @@ test('enabled web cloud access shows the same address and QR on both pages, with
   const overview=page.locator('[data-panel="overview"]'),scan=overview.locator('[data-cloud-overview-scan]');
   const summary=scan.getByText('Scan to sign in',{exact:true}),image=scan.locator('[data-cloud-overview-qr]');
   await expect(overview.locator('[data-cloud-overview-origin]')).toHaveText(origin);
-  await expect(overview.locator('[data-cloud-overview] + #addresses')).toBeVisible();
+  await expect(overview.locator('[data-cloud-overview] ~ #addresses')).toBeVisible();
   await overview.getByRole('button',{name:'Copy',exact:true}).click();
   expect(await page.evaluate(()=>window.cloudCopied)).toBe(origin);
   const open=overview.getByRole('button',{name:'Open',exact:true});
@@ -728,7 +830,7 @@ test('enabled web cloud access shows the same address and QR on both pages, with
   await expect(dialog).toBeHidden();
   await summary.click();await expect(image).not.toHaveAttribute('src',/.+/);
   await summary.focus();await summary.press('Enter');await expect(image).toBeVisible();
-  await page.evaluate(()=>{window.cloudStatus.web_access.allowed=false;window.CloudPanel.update(window.cloudStatus);});
+  await page.evaluate(()=>{window.cloudStatus.web_access={allowed:false,revision:2,error:''};window.CloudPanel.update(window.cloudStatus);});
   await expect(overview.locator('[data-cloud-overview]')).toBeHidden();
   await expect(scan).not.toHaveAttribute('open','');await expect(image).not.toHaveAttribute('src',/.+/);
   await expect(qr).toBeHidden();await expect(address).toHaveText('');
@@ -853,7 +955,7 @@ test('a retired official account uses the standard logout and sign-in controls',
   await expect(entry).toBeHidden();
   await expect(page.getByRole('button',{name:'重新登录',exact:true})).toHaveCount(0);
   await expect(page.locator('#cloud-renewal')).toBeHidden();
-  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([]);
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
   await language(page,'en');
   await page.locator('[data-cloud-action="logout"]').click();
   await expect(page.locator('[data-cloud-result]')).toContainText('Signed out locally.');
@@ -867,7 +969,7 @@ test('a retired official account uses the standard logout and sign-in controls',
   await expect(modal).toBeHidden();
   await expect(page.locator('[data-cloud-entitlement]')).toContainText('Active until');
   await expect(page.locator('[data-cloud-web-allow]')).not.toBeChecked();
-  expect(await page.evaluate(()=>window.cloudAllCalls)).toEqual([
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([
     {action:'logout'},
     {action:'login',origin:'https://bridge.apijr.xyz',login:'original-user',password:'synthetic-test-password'},
     {action:'status'}
@@ -1346,4 +1448,71 @@ test('a boolean verification receipt without a registration proof cannot unlock 
   await expect(page.locator('#cloud-login-dialog')).toHaveAttribute('data-view','register');
   await expect(page.locator('[data-cloud-password-field]')).toBeHidden();
   expect(await page.evaluate(()=>window.cloudCalls.length)).toBe(1);
+});
+
+
+test('cloud overview preserves its title and renewal draft without hiding pending pairing status',async({page},testInfo)=>{
+  await expect(page.locator('#cloud-connections-title')).toHaveText('云服务');
+  await expect(page.locator('.cloud-region-note')).toHaveText('国内直连最佳');
+  await expect(page.locator('[data-cloud-action="logout"]')).toBeVisible();
+  await expect(page.locator('[data-cloud-web-allow]')).toBeVisible();
+  await openRenewal(page);
+  await page.locator('[data-cloud-code]').fill('unsent-code');
+  await closeRenewal(page);
+  await language(page,'en');
+  await expect(page.locator('[data-cloud-code]')).toBeHidden();
+  expect(await page.evaluate(()=>window.cloudCalls)).toEqual([]);
+  await openRenewal(page);
+  await expect(page.locator('[data-cloud-code]')).toHaveValue('unsent-code');
+  await closeRenewal(page);
+  await page.evaluate(async()=>{window.cloudResponses.devices.devices.push({binding_id:'pending-summary',device_name:'Pairing phone',remote_status:'pending',proof_verified:true});await window.CloudPanel.directoryChanged();});
+  await expect(page.locator('[data-cloud-device="pending-summary"]')).toBeVisible();
+  await expect(page.locator('[data-cloud-device="pending-summary"] [data-cloud-allow]')).toBeHidden();
+  expect(await page.locator('#cloud-account').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  if(page.viewportSize().width>520)expect(await page.locator('[data-cloud-state]').evaluate(node=>node.getBoundingClientRect().height<=parseFloat(getComputedStyle(node).lineHeight)*2)).toBe(true);
+  const screenshot=testInfo.outputPath('cloud-overview.png');
+  await page.locator('#cloud-account').screenshot({path:screenshot});
+  await testInfo.attach('cloud-overview',{path:screenshot,contentType:'image/png'});
+});
+
+test('cloud device settings align with local and remote connection controls',async({page,baseURL},testInfo)=>{
+  const networkMarkup=readFileSync(path.join(root,'desktop/index.html'),'utf8');
+  await page.evaluate(markup=>{
+    const parsed=new DOMParser().parseFromString(markup,'text/html');
+    const panel=document.querySelector('[data-panel="network"]');
+    panel.classList.remove('network-page');
+    const network=parsed.querySelector('[data-panel="network"] .network-page').cloneNode(true);
+    panel.append(network);
+    window.snapshot={urls:[],preferences:{connections:[{id:'fixture-remote',name:'Remote fixture',enabled:false,accessMode:'external',publicUrl:''}]},runtime:{running:false}};
+    window.busyActions=new Set();window.connectionSecretDraft=new Map();window.t=source=>source;
+    window.$=id=>document.getElementById(id);
+    window.openConnectionEditor=()=>{};
+  },networkMarkup);
+  const connectionsUrl=baseURL+'/__cloud-i18n/connections.js';
+  await page.route(connectionsUrl,route=>route.fulfill({contentType:'application/javascript',body:readFileSync(path.join(root,'desktop/features/connections/connections.js'),'utf8')}));
+  await page.addScriptTag({url:connectionsUrl});
+  await page.evaluate(()=>renderConnections());
+  for(const locale of ['zh','en']){
+    await language(page,locale);
+    const controls=await page.evaluate(()=>[
+      document.querySelector('[data-cloud-device-settings="pinned-original"]'),
+      document.querySelector('[data-network-open="lan-dialog"]'),
+      document.querySelector('[data-connection-id="fixture-remote"] > .network-gear'),
+    ].map(gear=>{
+      const box=gear.getBoundingClientRect(),row=gear.parentElement,toggle=row.querySelector('.gateway-switch');
+      const toggleBox=toggle.getBoundingClientRect(),style=getComputedStyle(gear);
+      return {x:box.x,width:box.width,height:box.height,padding:style.padding,display:style.display,
+        centerY:box.y+box.height/2,toggleCenterY:toggleBox.y+toggleBox.height/2,toggleX:toggleBox.x};
+    }));
+    await testInfo.attach('settings-control-metrics-'+locale,{body:JSON.stringify(controls,null,2),contentType:'application/json'});
+    await page.locator('[data-panel="network"]').screenshot({path:testInfo.outputPath('settings-alignment-'+locale+'.png')});
+    for(const control of controls){
+      expect(control.width).toBe(32);expect(control.height).toBe(32);expect(control.padding).toBe('0px');
+      expect(Math.abs(control.centerY-control.toggleCenterY)).toBeLessThanOrEqual(1);
+      expect(control.x).toBeCloseTo(controls[0].x,0);expect(control.toggleX).toBeCloseTo(controls[0].toggleX,0);
+    }
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  }
+  await page.locator('[data-cloud-device-settings="pinned-original"]').click();
+  await expect(page.locator('#cloud-device-settings')).toBeVisible();
 });

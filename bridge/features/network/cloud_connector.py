@@ -109,9 +109,9 @@ class Channel:
 
 
 class Connector:
-    def __init__(self, directory, gateway):
+    def __init__(self, directory, gateway, profile_id=None):
         self.directory, self.gateway = Path(directory), gateway
-        self.accounts = Controller(directory)
+        self.accounts = Controller(directory, profile_id, profiles=profile_id is not None)
         self.closed = threading.Event()
         self.lock = threading.RLock()
         self.access_lock = threading.Lock()
@@ -149,19 +149,25 @@ class Connector:
         return pin if self.accounts.access.state(key, config['gateway_id'], binding)['allowed'] else None
 
     def status(self, state, code=''):
-        config = self.config or self.accounts.config()
-        path = self.directory / 'cloud-status.json'
+        current = self.accounts.config()
+        if (self.config and self.config != current
+                or self.accounts.profile_id is not None and not current):
+            return
+        config = self.config or current
+        path = self.accounts.metadata_path('cloud-status.json', config)
         value = {
             'state': state, 'code': code, 'pid': __import__('os').getpid(),
             'scope': scope(config['origin'], config['account_id']) if config else '',
-            'gateway_id': config.get('gateway_id'), **self.transport.statistics()}
+            'gateway_id': config.get('gateway_id'), **self.transport.statistics(),
+            **({'connection_generation': config['connection_generation']} if 'connection_generation' in config else {})}
         if value != self.last_status or not path.is_file():
             write_json(path, value)
             self.last_status = value
+            if self.accounts.profile_id is not None:
+                write_json(self.directory / 'cloud-status-event.json', {'revision': secrets.token_hex(12)})
 
     def transport_changed(self):
-        # Helper telemetry changes independently of the control socket. Publish
-        # the measured path without turning a live direct link into cloud health.
+        # Publish the measured path independently of control socket health.
         if self.last_status and self.relay_current():
             self.status(self.last_status['state'], self.last_status['code'])
 
@@ -172,9 +178,11 @@ class Connector:
             LOG.warning('Local cloud directory notification unavailable')
 
     def relay_current(self, config=None):
-        config = self.accounts.config() if config is None else config
+        current = self.accounts.config()
+        config = current if config is None else config
         # Entitlement is enforced by the server. Cached display data is not authority.
-        return bool(not self.closed.is_set() and config and self.config == config)
+        return bool(not self.closed.is_set() and config and self.config == config and config == current
+                    and ('connection_generation' not in config or config.get('enabled') is True))
 
     def credentials_current(self):
         return bool(self.relay_current() and self.secret and
@@ -315,7 +323,7 @@ class Connector:
         try:
             return self.accounts.control(value)
         finally:
-            if action in ('login', 'logout', 'entitlement', 'redeem') and self.loop:
+            if action in ('login', 'logout', 'entitlement', 'redeem', 'migrate-credentials') and self.loop:
                 self.policy_generation += 1
                 changed = before != self.accounts.config()
                 def reconcile():
@@ -455,7 +463,12 @@ class Connector:
                                                        decode_key(self.secret['preview_private']), json.loads(raw))
                 decorated = json.dumps(snapshot, ensure_ascii=False, separators=(',', ':')).encode()
             result_headers = {'Content-Type': response.headers.get('Content-Type', 'application/octet-stream')}
-            result_headers.update(download_headers({k: response.headers[k] for k in ('ETag', 'Content-Range', 'Accept-Ranges') if k in response.headers}, response=True))
+            result_headers.update(download_headers({k: response.headers[k] for k in ('ETag', 'Content-Range', 'Accept-Ranges', 'X-Chunk-SHA256') if k in response.headers}, response=True))
+            if 'Content-Disposition' in response.headers:
+                disposition = response.headers['Content-Disposition']
+                if len(disposition) > 4096 or any(ord(char) < 32 or ord(char) > 126 for char in disposition):
+                    raise ValueError('Invalid download disposition')
+                result_headers['Content-Disposition'] = disposition
             length = len(decorated) if decorated is not None else response.content_length
             if length is not None:
                 if length > MAX_BODY:
@@ -632,7 +645,8 @@ class Connector:
                     while not self.closed.is_set():
                         started = time.monotonic()
                         try:
-                            if not self.accounts.config():
+                            config = self.accounts.config()
+                            if not config or 'connection_generation' in config and not config['enabled']:
                                 self.status('disabled')
                                 await self.wait_for_change(1)
                                 continue

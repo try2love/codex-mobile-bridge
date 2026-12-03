@@ -17,7 +17,7 @@ class TransportLifetime(unittest.IsolatedAsyncioTestCase):
             owner = Connector(Path(directory), SimpleNamespace())
             owner.config = {'origin': 'https://server.test', 'account_id': '00000000-0000-4000-8000-000000000001',
                             'gateway_id': '00000000-0000-4000-8000-000000000002'}
-            owner.accounts = SimpleNamespace(config=lambda: owner.config)
+            owner.accounts.config = lambda: owner.config
             try:
                 owner.status('unavailable', 'connection_failed')
                 owner.transport.scopes['active'] = {'status': {'connected': True, 'path': 'p2p',

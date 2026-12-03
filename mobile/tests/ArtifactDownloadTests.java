@@ -19,6 +19,7 @@ public class ArtifactDownloadTests {
    String query=e.getRequestURI().getQuery();
    if("redirect".equals(query)){e.getResponseHeaders().set("Location",base+"/redirect-target");e.sendResponseHeaders(302,-1);e.close();return;}
    String expectedCookie=e.getRequestURI().getPath().startsWith("/d/")?"bridge_dev_web_client=fixture":"fixture=session";
+   if(e.getRequestURI().getPath().startsWith("/d/")&&!base.equals(e.getRequestHeaders().getFirst("Origin"))){e.sendResponseHeaders(403,-1);e.close();return;}
    if("unauthorized".equals(query)||!expectedCookie.equals(e.getRequestHeaders().getFirst("Cookie"))){e.sendResponseHeaders(401,-1);e.close();return;}
    if("oversize".equals(query)){e.sendResponseHeaders(200,9007199254740992L);e.close();return;}
    e.getResponseHeaders().set("Content-Disposition","attachment; filename*=UTF-8''Bridge%20Preview.apk");
@@ -54,7 +55,7 @@ public class ArtifactDownloadTests {
     check(ArtifactDownload.accepts(cloud+route,cloudScope),"cloud route accepted: "+route);
    ArtifactDownload.Task cloudTask=new ArtifactDownload.Task(cloud+path,base,cloudScope,directory.toFile());
    check(cloudTask.origin.equals(base)&&cloudTask.scope.equals(cloud),"saved connection owner is independent of the computer scope");
-   cloudTask.run(()->"bridge_dev_web_client=fixture",null);
+   cloudTask.run(()->"codex_mobile_session=paired; bridge_dev_web_client_guest=guest; bridge_dev_web_client=fixture",null);
    check(cloudTask.state==ArtifactDownload.State.COMPLETE,"cloud attachment completes");
    check(Arrays.equals(Files.readAllBytes(cloudTask.result().file.toPath()),payload),"cloud download exact bytes");cloudTask.cancel();
    for(String query:new String[]{"redirect","unauthorized"}) {

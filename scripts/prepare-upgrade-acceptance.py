@@ -8,15 +8,16 @@ import re
 import subprocess
 import urllib.request
 
-BASE = '173bac1f583b29aaf4a3d80921218b6e3371b6bb'
-VERSION = '2.2.2'
+BASE = '4fff15109d6a67d88e42c9577a76db5f843e0ea8'
+VERSION = '2.2.3-preview.1'
 BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
-             ('2.2.2-preview.4', 'preview4', True))
+             ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
                     'README.md', 'README_EN.md',
                     'scripts/accept-windows-codex.py', 'tests/test_windows_official_acceptance.py',
                     'scripts/smoke-macos.cjs', 'tests/macos-smoke-readiness.test.cjs',
+                    'scripts/smoke-windows.cjs', 'scripts/smoke-auth.cjs', 'tests/desktop.test.cjs',
                     '.github/workflows/upgrade-acceptance.yml', '.github/workflows/desktop.yml',
                     '.github/workflows/mobile.yml', '.github/workflows/tests.yml',
                     'tests/published-upgrade.test.cjs', 'tests/test_published_upgrade.py',
@@ -27,8 +28,11 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/desktop-appearance.test.cjs', 'tests/harmony-gateway-url.test.cjs',
                     'tests/test_claude_native_helper.py',
                     'tests/test_wsl_manual_profiles.py', 'tests/test_cli_network_recovery.py',
+                    'tests/test_wsl_entries.py', 'tests/browser/critical.spec.cjs',
+                    'tests/browser/composer-toolbar.spec.cjs', 'tests/browser/quota-rings.spec.cjs', 'tests/browser/chat-list-density.browser.js',
+                    'tests/browser/agent-model-settings.browser.js', 'scripts/test-ios-events.py',
                     'scripts/reuse-desktop-artifacts.py', 'tests/test_desktop_reuse.py', 'tests/test_desktop_idle.py',
-                    'tests/release-assets.test.cjs',
+                    'tests/release-assets.test.cjs', 'tests/test_cloud_accounts.py',
                     '.agents/notes/implemented/testing/2026-10-28-regression-and-dependency-gates.md',
                     '.agents/notes/implemented/testing/2026-11-18-published-package-upgrade.md'}
 
@@ -78,7 +82,7 @@ def main():
         assets = {row['name']: row for row in release['assets']}
         names = {'Codex-Mobile-Bridge-' + version + '-' + suffix}
         # Windows uses NSIS for manual bootstrap, ZIP for the genuine Updater.
-        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4'):
+        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.2'):
             names.add('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
         filenames = ['SHA256SUMS.txt', 'bridge-update.json', *sorted(names)]
         for filename in filenames:
@@ -104,7 +108,7 @@ def main():
     (work / 'provenance.json').write_text(json.dumps({'source': source, 'candidateRun': run['html_url'],
         'buildSource': build_source, 'sourceEquivalentChanges': build_changes,
         'baselines': baselines, 'acceptanceOnlyChanges': changed,
-        'mode': 'original-preview3-and-preview4-updaters-to-ci-stable-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
+        'mode': 'original-preview3-preview4-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
         'candidateManifest': 'same-run CI signature using original shipped public key; no release publication',
         'catalogue': 'fixture release directory; original official baseline manifests/packages and signed CI candidate'}, indent=2) + '\n')
     print('Verified official stable and preview1 through original preview4 packages and exact candidate build provenance')

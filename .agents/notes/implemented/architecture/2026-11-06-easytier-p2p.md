@@ -39,7 +39,7 @@ Windows 构建禁用不需要的 Windows 7 thunk 下载，以 IP Helper 替代 p
 
 ## Testing
 
-真实 EasyTier 两节点测试验证双端 ACL 收发、引导丢失后持续传输，以及关闭发送端 ACL 后仍不能访问桌面其他端口。真实 Go/Python/Rust 夹具通过线上 WSS 引导，验证 P2P 字节增长而中继业务字节不变、20 MiB 文件、未知写入只执行一次、云服务不可达后仍读取、恢复后撤销关闭。原始日志在 `D:/github/.codex-tools/easytier-p2p-20261106/`。Python 云回归、模块边界、Go/PostgreSQL、Rust 和 Flutter 验证单独保留日志；实际手机交付与 iOS CI 仍以对应产物和运行记录为准。
+真实 EasyTier 两节点测试验证双端 ACL 收发、引导丢失后持续传输，以及关闭发送端 ACL 后仍不能访问桌面其他端口。真实 Go/Python/Rust 夹具通过线上 WSS 引导，验证 P2P 字节增长而中继业务字节不变、20 MiB 文件、未知写入只执行一次、云服务不可达后仍读取、恢复后撤销关闭。原始日志在 `<local-validation-root>/easytier-p2p-20261106/`。Python 云回归、模块边界、Go/PostgreSQL、Rust 和 Flutter 验证单独保留日志；实际手机交付与 iOS CI 仍以对应产物和运行记录为准。
 
 续接验证通过 95 项 Python 云连接回归、1,368 项 Node 测试和模块边界检查。Windows NSIS 与 ZIP 构建完成，已检查包内 LGPL 对应源码及许可，并实际启动、关闭随包辅助进程。Lenovo 手机现有绑定显示 P2P 直连；这不代表跨运营商成功率或耗电已完成验收。
 

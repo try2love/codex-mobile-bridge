@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "io.github.try2love.codexbridge.harmony.experimental",
     "vendor": "Codex Mobile Bridge",
-    "versionCode": 1,
-    "versionName": "0.1.0-experimental",
+    "versionCode": 111,
+    "versionName": "2.2.3-preview.1",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

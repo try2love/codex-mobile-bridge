@@ -2,6 +2,8 @@
 
 Status: implemented
 
+后续[普通启动登记独立修复](../bug-fix/2026-12-01-persistent-codex-launch-repair.md)只维护未来启动入口，继续遵守本篇唯一 writer 和原生数据边界。
+
 后续[普通 GUI 启动自动接入](../feature/2026-11-22-codex-ordinary-launch.md)部分取代本篇仅网关启动才共享的限制；原 App 持有、身份与事务规则保留。
 
 ## 问题

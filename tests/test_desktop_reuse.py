@@ -31,6 +31,14 @@ class DesktopReuseTests(unittest.TestCase):
         self.validate(['tests/test_antigravity_reading.py', 'tests/test_retained_index_history.py',
                        'tests/test_history_control_separation.py', 'tests/test_progressive_loading.py'])
 
+    def test_cloud_watcher_fixture_repair_preserves_product_packages(self):
+        self.validate(['tests/test_cloud_accounts.py', 'tests/test_desktop_reuse.py',
+                       'scripts/prepare-upgrade-acceptance.py'])
+
+    def test_windows_smoke_follows_live_network_settings_without_product_changes(self):
+        self.validate(['scripts/smoke-windows.cjs', 'tests/desktop.test.cjs',
+                       'scripts/prepare-upgrade-acceptance.py', 'tests/test_desktop_reuse.py'])
+
     def test_workflow_scopes_rebuild_and_keeps_default_all(self):
         workflow = (ROOT/'.github/workflows/desktop.yml').read_text()
         self.assertIn('options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse]', workflow)
@@ -78,6 +86,37 @@ class DesktopReuseTests(unittest.TestCase):
                 self.validate()
             self.artifact[key] = old
 
+    def test_nested_package_artifact_retains_separate_corresponding_source(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            root = Path(folder)
+            archive = root/'upstream.zip'
+            names = ['Codex-Mobile-Bridge-'+reuse.prepare.VERSION+'-'+suffix
+                     for suffix in reuse.PLATFORMS[self.name][1]]
+            with zipfile.ZipFile(archive, 'w') as package:
+                for name in names:
+                    package.writestr('desktop/'+name, b'original package')
+                package.writestr('vnt/bridge-vnt-source.tar.gz', b'original corresponding source')
+            self.artifact['digest'] = 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()
+            hashes = reuse.extract(archive, self.artifact, self.name, root/'packages')
+            self.assertEqual(set(hashes), set(names))
+            self.assertEqual({p.name for p in (root/'packages').iterdir()}, set(names))
+            self.assertEqual((root/'vnt/bridge-vnt-source.tar.gz').read_bytes(), b'original corresponding source')
+
+    def test_nested_artifact_rejects_missing_source_or_extra_files(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            root = Path(folder)
+            for variant in ('missing-source', 'extra-file'):
+                archive = root/(variant+'.zip')
+                with zipfile.ZipFile(archive, 'w') as package:
+                    for suffix in reuse.PLATFORMS[self.name][1]:
+                        package.writestr('desktop/Codex-Mobile-Bridge-'+reuse.prepare.VERSION+'-'+suffix, b'package')
+                    if variant == 'extra-file':
+                        package.writestr('vnt/bridge-vnt-source.tar.gz', b'source')
+                        package.writestr('../unexpected', b'unexpected')
+                self.artifact['digest'] = 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()
+                with self.assertRaisesRegex(SystemExit, 'Incomplete'):
+                    reuse.extract(archive, self.artifact, self.name, root/variant/'packages')
+
     def test_artifact_digest_and_complete_package_set_are_required(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             root = Path(folder)
@@ -95,3 +134,27 @@ class DesktopReuseTests(unittest.TestCase):
             self.artifact['digest'] = 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()
             with self.assertRaisesRegex(SystemExit, 'Incomplete'):
                 reuse.extract(archive, self.artifact, self.name, root/'incomplete')
+
+    def test_separate_vnt_source_requires_same_run_and_exact_contents(self):
+        name = 'vnt-source-Linux-x64'
+        artifact = {**self.artifact, 'name': name}
+        self.assertIs(reuse.select_artifact(self.run, self.source, [artifact], name), artifact)
+        for run in ({'id': 124, 'head_sha': self.source}, {'id': 123, 'head_sha': 'c'*40}):
+            with self.assertRaisesRegex(SystemExit, 'Invalid or expired'):
+                reuse.select_artifact(self.run, self.source, [{**artifact, 'workflow_run': run}], name)
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            root = Path(folder)
+            archive = root/'source.zip'
+            with zipfile.ZipFile(archive, 'w') as package:
+                package.writestr('bridge-vnt-source.tar.gz', b'verified source')
+            artifact['digest'] = 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()
+            target = root/'vnt/bridge-vnt-source.tar.gz'
+            reuse.extract_source(archive, artifact, target)
+            self.assertEqual(target.read_bytes(), b'verified source')
+            with self.assertRaisesRegex(SystemExit, 'digest mismatch'):
+                reuse.extract_source(archive, {**artifact, 'digest': 'sha256:'+'0'*64}, root/'bad')
+            with zipfile.ZipFile(archive, 'w') as package:
+                package.writestr('../bridge-vnt-source.tar.gz', b'untrusted source')
+            artifact['digest'] = 'sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(SystemExit, 'Incomplete'):
+                reuse.extract_source(archive, artifact, root/'rejected')

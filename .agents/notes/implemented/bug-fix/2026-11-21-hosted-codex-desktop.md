@@ -2,6 +2,8 @@
 
 Status: implemented
 
+后续[原生工具启动兼容](2026-11-29-codex-native-tool-launch-compatibility.md)在 macOS adapter 与原生进程之间增加受信任的原生 Node 监督身份；同一 stdin、控制路由和未知写入规则保留。
+
 后续的账号独立准备、持续恢复、有界实时同步与编辑支持见[原生连接恢复](2026-11-21-desktop-connection-recovery.md)；本篇保留原决定及其约束。
 
 ## 问题

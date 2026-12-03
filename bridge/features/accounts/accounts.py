@@ -199,6 +199,7 @@ class Accounts:
         self.login_cancel = threading.Event()
         self.thread = None
         self.desktop_preparation = {'state': 'idle'}
+        self.launch_registration = None
 
     @property
     def independent(self):
@@ -351,11 +352,22 @@ class Accounts:
             supported = bool(application and supported_layout(application))
         result = {'supported': supported, 'configured': False, 'preparation': dict(self.desktop_preparation)}
         if supported:
-            from bridge.clients.codex.desktop_runtime import settings
+            from bridge.clients.codex.desktop_runtime import settings, takeover_disabled
             try:
+                result['disabled'] = takeover_disabled(self.home)
                 result['configured'] = settings(self.home) is not None
+                result['releaseSupported'] = sys.platform in ('darwin','win32')
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
+            if sys.platform == 'darwin':
+                from bridge.clients.codex.desktop_runtime import ordinary_launch_status
+                try:
+                    if result.get('disabled'):
+                        self.launch_registration = None
+                    result['launchRegistration'] = (None if result.get('disabled') else
+                        self.launch_registration or ordinary_launch_status(self.home))
+                except (OSError, ValueError, TypeError, KeyError):
+                    result['launchRegistration'] = {'state': 'failed', 'error': '普通启动登记记录无法核验'}
         return result
 
     @staticmethod
@@ -834,10 +846,12 @@ class Accounts:
 
     def control(self, value):
         action = value.get('action', 'list')
-        if self.independent and action in ('retrySsh', 'checkDesktopUpdate', 'requestDesktopUpdate', 'scanDesktop', 'configure', 'recover', 'initializeDesktopRuntime'):
+        if self.independent and action in ('retrySsh', 'checkDesktopUpdate', 'requestDesktopUpdate', 'scanDesktop', 'configure', 'recover', 'initializeDesktopRuntime', 'releaseDesktopRuntime'):
             raise ValueError('独立配置不管理默认 Codex Desktop')
         if action == 'initializeDesktopRuntime':
             return self.initialize_desktop_runtime(value)
+        if action == 'releaseDesktopRuntime':
+            return self.release_desktop_runtime(value)
         if action == 'retrySsh':
             if set(value) != {'action', 'host'}:
                 raise ValueError('SSH 重试请求包含不支持的字段')
@@ -1051,6 +1065,20 @@ class Accounts:
             self.thread.start()
             return self.public()
 
+    def release_desktop_runtime(self, value):
+        if (sys.platform not in ('darwin','win32') or getattr(self.bridge,'host','local') != 'local'
+                or set(value) != {'action','confirmed'} or value.get('confirmed') is not True):
+            raise ValueError('请确认解除本机 Codex 桌面 App 接管')
+        from bridge.clients.codex.desktop_runtime import release_takeover
+        with self.gate, self.bridge.account.lock, self.lock:
+            self.assert_editable()
+            result = release_takeover(self.home)
+            self.launch_registration = None
+            self.desktop_preparation = {'state':'disabled', **result}
+            self.state = {'operation':'desktopRuntimeRelease','phase':'complete','error':None}
+            self.invalidate()
+            return self.public()
+
     def initialize_desktop_runtime(self, value):
         if sys.platform not in ('darwin', 'win32', 'linux') or getattr(self.bridge, 'host', 'local') != 'local':
             raise ValueError('此入口不支持 Codex 原生连接初始化')
@@ -1101,6 +1129,25 @@ class Accounts:
         """
         if sys.platform not in ('darwin', 'win32', 'linux') or getattr(self.bridge, 'host', 'local') != 'local':
             return False
+        if self.bridge.closed.is_set() or cancelled():
+            return False
+        from bridge.clients.codex.desktop_runtime import takeover_disabled
+        if takeover_disabled(self.home):
+            self.launch_registration = None
+            self.desktop_preparation = {'state':'disabled'}
+            return False
+        if sys.platform == 'darwin':
+            from bridge.clients.codex.desktop_runtime import repair_ordinary_launch, DesktopRuntimeBusy
+            try:
+                # Future launches do not touch the current writer. In particular,
+                # an account operation or unknown task must not block registration.
+                registration = repair_ordinary_launch(self.home, app.executable, self.runtime,
+                    cancelled=lambda: self.bridge.closed.is_set() or cancelled())
+                self.launch_registration = registration
+            except DesktopRuntimeBusy:
+                self.launch_registration = {'state': 'waiting'}
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                self.launch_registration = {'state': 'failed', 'error': str(exc)}
         if not self.gate.acquire(timeout=0):
             self.desktop_preparation = {'state': 'waiting', 'reason': '等待当前操作结束后自动准备原生侧聊'}
             return True
@@ -1121,6 +1168,7 @@ class Accounts:
         from bridge.clients.codex.desktop_runtime import configure, connect, initialization_lock, process_identity, DesktopRuntimeBusy
         from bridge.clients.codex.desktop_runtime import preparation, record_preparation, settings
         from bridge.clients.codex.app_server import AppServerUnavailable
+        from bridge.clients.codex.quit_confirmation import assert_no_pending_quit
         from bridge.clients.lifecycle import inspect_client, stop_client
         if sys.platform == 'win32':
             from bridge.platforms.windows.codex_daemon_env import read_process_environment
@@ -1134,12 +1182,22 @@ class Accounts:
         descriptor = {'id': 'codex', 'installed': True, 'executable': str(app.executable), 'dataDirectory': str(self.home)}
 
         def ordinary_launch():
-            from bridge.clients.codex.desktop_runtime import enable_ordinary_launch
+            from bridge.clients.codex.desktop_runtime import enable_ordinary_launch, record_ordinary_launch_status
             try:
-                return {'ordinaryLaunch': enable_ordinary_launch(self.home, app.executable)}
+                ready = enable_ordinary_launch(self.home, app.executable)
+                if sys.platform == 'darwin':
+                    self.launch_registration = record_ordinary_launch_status(self.home, ready=ready,
+                        error=None if ready else '普通启动自动接入尚未登记')
+                return {'ordinaryLaunch': ready}
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 # A launch-environment conflict must not discard a healthy
                 # connection or cause another desktop restart.
+                if sys.platform == 'darwin':
+                    self.launch_registration = {'state': 'failed', 'error': str(exc)}
+                    try:
+                        self.launch_registration = record_ordinary_launch_status(self.home, error=str(exc))
+                    except (OSError, ValueError, TypeError):
+                        pass  # Keep the current channel usable even if the receipt cannot be saved.
                 return {'ordinaryLaunch': False, 'ordinaryLaunchError': str(exc)}
 
         def observed():
@@ -1171,8 +1229,13 @@ class Accounts:
 
         try:
             with self.gate, self.bridge.account.lock, initialization_lock(self.home):
+                assert_no_pending_quit(self.home)
                 preparation_error = None
                 if automatic:
+                    from bridge.clients.codex.desktop_runtime import takeover_disabled
+                    if takeover_disabled(self.home):
+                        self.desktop_preparation = {'state':'disabled'}
+                        return False
                     self.desktop_preparation = {'state': 'checking'}
                     # Recheck under the shared initialization lock: another
                     # gateway may have prepared this same App in the meantime.
@@ -1231,6 +1294,8 @@ class Accounts:
                 current, current_identities = observed()
                 if identities != current_identities or set(state['pids']) != set(current['pids']):
                     raise ValueError('Codex 桌面进程已变化，请重新初始化连接')
+                from bridge.clients.codex.desktop_runtime import legacy_cli_paths
+                prior_cli_paths = legacy_cli_paths(self.home, app.executable) if not automatic else ()
                 if automatic:
                     if self.bridge.closed.is_set() or cancelled():
                         return False
@@ -1253,6 +1318,8 @@ class Accounts:
                 if not preparation_error:
                     self.phase('applying')
                     configure(self.home, app.executable, self.runtime)
+                    if not automatic:
+                        self.repair_native_cli_environment(prior_cli_paths)
                 if automatic and (self.bridge.closed.is_set() or cancelled()):
                     raise ValueError('网关已停止准备，尚未启动 Codex；请在账号管理中重新准备')
                 self.phase('starting')
@@ -1274,6 +1341,25 @@ class Accounts:
                 self.phase('failed', error=str(exc))
             self.desktop_preparation = {'state': 'failed', 'reason': str(exc)}
             return False
+
+    def repair_native_cli_environment(self, prior_paths):
+        from bridge.clients.codex.desktop_runtime import remove_owned_cli_overrides, owned_cli_override
+        path = self.home/'config.toml'
+        if not path.exists():
+            return
+        if path.is_symlink():
+            raise ValueError('原生工具配置不能是符号链接，已保留原文件')
+        identity = path.stat()
+        original = path.read_bytes()
+        updated = remove_owned_cli_overrides(original.decode('utf-8'),
+            lambda value: owned_cli_override(self.home, value, prior_paths)).encode('utf-8')
+        if updated != original:
+            current = path.stat()
+            # Reading this file can update NTFS access time without an edit.
+            fields = ('st_dev','st_ino','st_mode','st_nlink','st_uid','st_gid','st_size','st_mtime_ns','st_ctime_ns')
+            if any(getattr(current,key) != getattr(identity,key) for key in fields) or path.read_bytes() != original:
+                raise ValueError('原生工具配置正在变化，已保留外部修改')
+            private_bytes(path, updated)
 
     def snapshot_files(self):
         result = {}

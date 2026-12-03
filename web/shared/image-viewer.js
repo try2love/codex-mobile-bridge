@@ -28,7 +28,7 @@
   function cleanup() {
     if (frame) cancelAnimationFrame(frame); frame = 0;
     observer?.disconnect(); clearPointers();
-    if (image) { image.onload = null; image.onerror = null; }
+    if (image) { window.BridgeCloudImageSource?.release(image); image.onload = null; image.onerror = null; }
     releaseOffline?.(); releaseOffline=null;
     image = null; reuseValue = null; reuseScope = null; zoom = 1; x = y = width = height = 0;
   }
@@ -165,7 +165,8 @@
     const current = image = document.createElement('img'); current.alt = title.textContent; current.draggable = false;
     current.onload = () => { if (image === current && current.isConnected && dialog.open) { status.textContent = ''; measure(); } };
     current.onerror = () => { if (image === current && current.isConnected) { current.hidden = true; status.textContent = t('图片加载失败，请关闭后重试。'); } };
-    content.replaceChildren(current); if (!dialog.open) dialog.showModal(); observer.observe(content); current.src = value.url;
+    content.replaceChildren(current); if (!dialog.open) dialog.showModal(); observer.observe(content);
+    if(window.BridgeCloudImageSource)window.BridgeCloudImageSource(current,value.url);else current.src = value.url;
   }
   window.BridgeImageViewer = {
     configureComposer(value) { composer=value; },

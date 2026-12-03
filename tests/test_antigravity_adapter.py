@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 import re
@@ -1012,7 +1012,9 @@ class AntigravitySafetyTests(unittest.TestCase):
         from bridge.clients.antigravity.hook_client import _send_and_recv
         from bridge.clients.antigravity.hook_ipc import _verify_peer_uid
         import socket
-        base = self.directory.parent
+        short = tempfile.TemporaryDirectory(dir='/tmp' if os.name != 'nt' else None)
+        self.addCleanup(short.cleanup)
+        base = Path(short.name)
         count = max(1, (100 - len(os.fsencode(base/'hook.sock')) + 2) // 3)
         state = base/('中'*count)
         self.assertLess(len(str(state/'hook.sock')), 100)
@@ -2015,3 +2017,105 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertEqual(legacy_detail['session']['model'], 'gemini-4-hydrogen')
             self.assertEqual(legacy_detail['session']['effort'], 'xhigh')
             self.assertEqual(legacy_detail['session']['modelDisplayName'], 'Gemini 4 Hydrogen')
+
+    def test_resolve_session_uses_indexed_lookup_and_invalidates_stale_entries(self):
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        listed = adapter.store.list_sessions()
+        self.assertEqual([item['id'] for item in listed], [sid])
+
+        # Subsequent resolve_session hits the O(1) index without rescanning all sessions.
+        with mock.patch.object(adapter.store, 'list_sessions', side_effect=AssertionError('unexpected full list scan')):
+            resolved = adapter.store.resolve_session(sid)
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved['nativeId'], CID)
+            self.assertEqual(resolved['title'], 'Task')
+
+        # Cold brain session is indexed on first fallback lookup and later picks up DB rows.
+        cold_cid = str(uuid.uuid4())
+        cold_sid = gateway_id('app', cold_cid)
+        _write_transcript(self.root, cold_cid, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'cold start'}])
+        cold_resolved = adapter.store.resolve_session(cold_sid)
+        self.assertIsNotNone(cold_resolved)
+        self.assertFalse(cold_resolved['runtimeKnown'])
+        with mock.patch.object(adapter.store, 'list_sessions', side_effect=AssertionError('unexpected full list scan')):
+            self.assertEqual(adapter.store.resolve_session(cold_sid)['nativeId'], cold_cid)
+
+        (self.root / 'conversation_summaries.db').unlink(missing_ok=True)
+        _create_surface_db(self.root, [
+            self.row,
+            (cold_cid, 'Flushed Task', '', 1, '2026-11-08T03:00:00Z', '[]',
+             'CASCADE_RUN_STATUS_IDLE', 'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
+             '', '', 0, 0, 0, ''),
+        ])
+        with mock.patch.object(adapter.store, 'list_sessions', side_effect=AssertionError('unexpected full list scan')):
+            flushed = adapter.store.resolve_session(cold_sid)
+            self.assertTrue(flushed['runtimeKnown'])
+            self.assertEqual(flushed['title'], 'Flushed Task')
+
+        # Subagent rows are excluded from top-level indexed resolution, and deleted rows invalidate the cache.
+        child_cid = str(uuid.uuid4())
+        child_sid = gateway_id('app', child_cid)
+        _write_transcript(self.root, child_cid, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'child history'}])
+        adapter.store._remember_sids({child_sid: ('app', self.root, child_cid)})
+        (self.root / 'conversation_summaries.db').unlink(missing_ok=True)
+        _create_surface_db(self.root, [
+            (child_cid, 'Child Task', '', 1, '2026-11-08T04:00:00Z', '[]',
+             'CASCADE_RUN_STATUS_IDLE', 'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
+             '', CID, 1, 0, 0, ''),
+        ])
+        self.assertIsNone(adapter.store.resolve_session(child_sid))
+        self.assertIsNone(adapter.store.resolve_session(sid))
+        self.assertNotIn(sid, adapter.store._sid_index)
+
+    def test_residual_brain_history_does_not_resurrect_deleted_native_session(self):
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        _write_transcript(self.root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'native history'}])
+        self.assertTrue(adapter.store.resolve_session(sid)['runtimeKnown'])
+        with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
+            db.execute('DELETE FROM conversation_summaries WHERE conversation_id = ?', (CID,))
+        for _ in range(2):
+            self.assertIsNone(adapter.store.resolve_session(sid))
+        self.assertNotIn(sid, adapter.store._sid_index)
+
+        # A newly created, never-flushed conversation remains readable.
+        cold_cid = str(uuid.uuid4())
+        _write_transcript(self.root, cold_cid, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'new history'}])
+        cold_sid = gateway_id('app', cold_cid)
+        self.assertFalse(adapter.store.resolve_session(cold_sid)['runtimeKnown'])
+
+        # Native recreation of the same top-level ID clears the missing state.
+        with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
+            db.execute('INSERT INTO conversation_summaries VALUES (' + ','.join('?' for _ in self.row) + ')', self.row)
+        self.assertTrue(adapter.store.resolve_session(sid)['runtimeKnown'])
+
+    def test_cold_brain_fallback_rejects_nested_row_without_prior_index(self):
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        _write_transcript(self.root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'child history'}])
+        with closing(sqlite3.connect(self.root / 'conversation_summaries.db')) as db, db:
+            db.execute('UPDATE conversation_summaries SET nesting_depth = 1, parent_conversation_id = ?', ('parent',))
+        self.assertIsNone(adapter.store.resolve_session(sid))
+
+    def test_native_database_preflight_classifies_locked_and_unreadable_errors(self):
+        from bridge.clients.errors import ResumePreflightBlocked
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value={'pid': 123}), \
+                mock.patch.object(adapter.cli, 'fork_conversation') as fork_rpc, \
+                mock.patch.object(adapter.cli, 'send_user_message') as send_rpc:
+            cases = [
+                (sqlite3.OperationalError('database is locked'), '暂时不可读'),
+                (sqlite3.OperationalError('no such column: status'), '检查会话数据库'),
+                (sqlite3.OperationalError('unable to open database file'), '检查会话数据库'),
+                (sqlite3.DatabaseError('file is not a database'), '检查会话数据库'),
+            ]
+            for error, message in cases:
+                with self.subTest(error=str(error)), mock.patch.object(adapter.store, 'is_native_busy', side_effect=error):
+                    for action, body in [('fork', {'messageId': '0'}), ('send', {'text': 'hello'})]:
+                        with self.assertRaisesRegex(ResumePreflightBlocked, message):
+                            adapter.call(action, sid, body)
+            fork_rpc.assert_not_called()
+            send_rpc.assert_not_called()

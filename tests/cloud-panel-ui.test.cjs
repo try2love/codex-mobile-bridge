@@ -26,7 +26,7 @@ function fixture(){
         if(!['input','img','br','hr','meta','link'].includes(tag))stack.push(node);
       }
     }
-    append(...nodes){for(const node of nodes){node.parentElement=this;this.childNodes.push(node);if(this.tagName==='SELECT'&&node.tagName==='OPTION'&&this.children.length===1)this.value=node.value;}}
+    append(...nodes){for(const node of nodes){if(node.parentElement)node.parentElement.childNodes=node.parentElement.childNodes.filter(child=>child!==node);node.parentElement=this;this.childNodes.push(node);if(this.tagName==='SELECT'&&node.tagName==='OPTION'&&this.children.length===1)this.value=node.value;}}
     prepend(node){node.parentElement=this;this.childNodes.unshift(node);}
     replaceChildren(...nodes){this._text='';this.childNodes=[];this.append(...nodes);}
     setAttribute(name,value){this.attributes[name]=String(value);if(name.startsWith('data-'))this.dataset[name.slice(5).replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase())]=String(value);if(['type','value','id'].includes(name))this[name]=String(value);if(['required','hidden','disabled'].includes(name))this[name]=true;}
@@ -34,6 +34,7 @@ function fixture(){
     removeAttribute(name){delete this.attributes[name];}
     hasAttribute(name){return Object.hasOwn(this.attributes,name);}
     matches(selector){const attr=selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);return attr?this.hasAttribute(attr[1])&&(attr[2]===undefined||this.getAttribute(attr[1])===attr[2]):selector.startsWith('#')?this.id===selector.slice(1):this.tagName===selector.toUpperCase();}
+    closest(selector){return this.matches(selector)?this:this.parentElement?.closest(selector)||null;}
     querySelectorAll(selector){return this.children.flatMap(node=>[...(node.matches(selector)?[node]:[]),...node.querySelectorAll(selector)]);}
     querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
     addEventListener(name,fn){this.listeners.set(name,fn);}
@@ -76,14 +77,55 @@ function fixture(){
   }
   let request=respond;
   class Clock extends Date{static now(){return now;}}
-  const context=vm.createContext({document,Date:Clock,URL,TextEncoder,CustomEvent:class{constructor(type){this.type=type;}},localStorage:{getItem(){return null;},setItem(){}},setInterval:fn=>{timers.push(fn);return timers.length;},window:{confirm:()=>false,bridgeDesktop:{cloud:async payload=>{calls.push(copy(payload));return request(payload);}}}});
+  const context=vm.createContext({document,Date:Clock,URL,TextEncoder,CustomEvent:class{constructor(type){this.type=type;}},localStorage:{getItem(){return null;},setItem(){}},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:id=>{if(id)timers[id-1]=null;},window:{confirm:()=>false,bridgeDesktop:{cloud:async payload=>{calls.push(copy(payload));const scope=copy(status.profiles?.find(row=>row.profile_id===payload.profile_id)||status);const value=await request(payload);return payload.action==='devices'?{origin:scope.origin,account_id:scope.account_id,gateway_id:scope.gateway_id,connection_generation:scope.connection_generation,...value}:value;}}}});
   for(const file of ['web/shared/i18n.js','desktop/features/connections/cloud.js'])vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
   const node=key=>document.querySelector('[data-cloud-'+key+']');
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
-  return {calls,responses,respond,node,context,flush,setRequest:fn=>request=fn,setStatus:value=>status=copy(value),update(value){status=copy(value);context.window.CloudPanel.update(copy(value));},language:value=>vm.runInContext('BridgeI18n.setLanguage('+JSON.stringify(value)+')',context),async action(name){await document.querySelector('[data-cloud-action="'+name+'"]').onclick();await flush();},async tick(ms){now+=ms;for(const timer of timers)await timer();await flush();},root:()=>document.querySelector('#cloud-account'),dialog:()=>document.querySelector('#cloud-login-dialog'),renewal:()=>document.querySelector('#cloud-renewal'),device:()=>document.querySelector('#cloud-device-settings'),openDevice(binding){document.querySelector('[data-cloud-device-settings="'+binding+'"]').onclick();},async login(){node('open-login').onclick();node('server').value='custom';node('origin').value=account.origin;node('login').value=account.login;node('password').value='synthetic-password';node('login-form').onsubmit({preventDefault(){},stopPropagation(){}});await flush();}};
+  return {calls,responses,respond,node,context,flush,setRequest:fn=>request=fn,setStatus:value=>status=copy(value),update(value,directory){status=copy(value);context.window.CloudPanel.update(copy(value),directory);},language:value=>vm.runInContext('BridgeI18n.setLanguage('+JSON.stringify(value)+')',context),async action(name){await document.querySelector('[data-cloud-action="'+name+'"]').onclick();await flush();},async directoryChanged(){await context.window.CloudPanel.directoryChanged();await flush();},async tick(ms){now+=ms;for(const timer of timers.splice(0))if(timer)await timer();await flush();},root:()=>document.querySelector('#cloud-account'),dialog:()=>document.querySelector('#cloud-login-dialog'),renewal:()=>document.querySelector('#cloud-renewal'),device:()=>document.querySelector('#cloud-device-settings'),openDevice(binding){document.querySelector('[data-cloud-device-settings="'+binding+'"]').onclick();},async login(){node('open-login').onclick();node('server').value='custom';node('origin').value=account.origin;node('login').value=account.login;node('password').value='synthetic-password';node('login-form').onsubmit({preventDefault(){},stopPropagation(){}});await flush();}};
 }
 
 async function signedIn(ui,value=account){ui.update(value);await ui.flush();ui.calls.length=0;}
+
+test('legacy cloud sign-in stays configured and migration only runs after its button is pressed',async()=>{
+  const ui=fixture();ui.language('en');
+  const legacy={...account,credentials_migration_required:true};
+  await signedIn(ui,legacy);
+  await ui.tick(6000);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
+  assert.equal(ui.root().hidden,false);
+  assert.equal(ui.node('open-login').hidden,true);
+  assert.equal(ui.node('credential-migration').hidden,false);
+  assert.equal(ui.node('state').textContent,'Cloud sign-in migration needed');
+  assert.equal(ui.node('state').hidden,false);
+  assert.equal(ui.renewal().querySelector('[data-cloud-action="redeem"]').disabled,true);
+  ui.setRequest(payload=>{
+    if(payload.action==='migrate-credentials'){
+      const restored={...account,credentials_migration_required:false};
+      ui.setStatus(restored);return restored;
+    }
+    return ui.respond(payload);
+  });
+  await ui.action('migrate-credentials');
+  assert.deepEqual(ui.calls.filter(call=>call.action==='migrate-credentials'),[{action:'migrate-credentials'}]);
+  assert.equal(ui.node('credential-migration').hidden,true);
+  assert.equal(ui.node('result').textContent,'Cloud sign-in migrated. Paired phones are unchanged.');
+  assert.equal(ui.node('open-login').hidden,true);
+  assert.equal(ui.renewal().querySelector('[data-cloud-action="redeem"]').disabled,false);
+  assert.ok(ui.calls.some(call=>call.action==='devices'));
+});
+
+test('a cancelled credential migration retains the saved account and does not retry on a timer',async()=>{
+  const ui=fixture();ui.language('en');
+  await signedIn(ui,{...account,credentials_migration_required:true});
+  ui.setRequest(payload=>{if(payload.action==='migrate-credentials')throw Error('Cloud service: native_vault_unavailable');return ui.respond(payload);});
+  await ui.action('migrate-credentials');
+  await ui.tick(6000);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'migrate-credentials'}]);
+  assert.equal(ui.node('credential-migration').hidden,false);
+  assert.equal(ui.node('open-login').hidden,true);
+  assert.match(ui.node('result').textContent,/native_vault_unavailable/);
+  assert.equal(ui.root().querySelector('[data-cloud-action="migrate-credentials"]').disabled,false);
+});
 
 const retiredAccount={...account,origin:'https://bridge.waken.cloudns.be:8787'};
 const officialAccount={...account,origin:'https://bridge.apijr.xyz',gateway_id:'gateway-official'};
@@ -103,12 +145,12 @@ test('a retired account uses the standard logout and sign-in controls even when 
   assert.equal(ui.node('retired-logout'),null);
   ui.node('open-login').onclick();
   assert.equal(ui.dialog().open,false);
-  assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
   assert.equal(ui.respond({action:'status'}).origin,retiredAccount.origin);
 
   ui.responses.logout={remote_logout_confirmed:false,logout_error:'network_or_certificate_error'};
   await ui.action('logout');
-  assert.deepEqual(ui.calls,[{action:'logout'}]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'logout'}]);
   assert.equal(ui.node('open-login').hidden,false);
   assert.match(ui.node('result').textContent,/Signed out locally/);
   ui.responses.login=officialAccount;
@@ -118,7 +160,7 @@ test('a retired account uses the standard logout and sign-in controls even when 
   assert.equal(ui.node('password').value,'');
   await submitLogin(ui);
   const login={action:'login',origin:officialAccount.origin,login:retiredAccount.login,password:'synthetic-password'};
-  assert.deepEqual(ui.calls,[{action:'logout'},login,{action:'status'}]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'logout'},login,{action:'status'}]);
   assert.equal(ui.dialog().open,false);
   assert.equal(ui.node('open-login').hidden,true);
   assert.equal(ui.node('web-allow').checked,false);
@@ -137,7 +179,7 @@ test('late login receipts and status reads cannot repaint a different selected a
     assert.equal(ui.node('open-login').hidden,true);
     assert.equal(ui.respond({action:'status'}).login,'different-user');
     assert.equal(ui.node('result').textContent,'');
-    assert.deepEqual(ui.calls.map(call=>call.action),action==='login'?['login']:['login','status']);
+    assert.deepEqual(ui.calls.filter(call=>call.action!=='devices').map(call=>call.action),action==='login'?['login']:['login','status']);
   }
 });
 
@@ -149,7 +191,7 @@ test('a sign-in receipt that disagrees with the current gateway is not accepted'
   assert.equal(ui.node('open-login').hidden,false);
   assert.equal(ui.node('password').value,'');
   assert.match(ui.node('login-result').textContent,/could not be confirmed/);
-  assert.deepEqual(ui.calls.map(call=>call.action),['login','status']);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices').map(call=>call.action),['login','status']);
 });
 
 test('cloud device presence uses the selected language for both states',async()=>{
@@ -158,7 +200,7 @@ test('cloud device presence uses the selected language for both states',async()=
     binding_id:online?'online-id':'offline-id',device_name:'iPhone',trusted:true,allowed:true,
     remote_status:'active',online,
   }))};
-  await ui.tick(2000);
+  await ui.directoryChanged();
   ui.language('zh');
   assert.match(ui.node('devices').textContent,/在线/);
   assert.match(ui.node('devices').textContent,/离线/);
@@ -172,7 +214,7 @@ test('web access starts off and writes only explicit account-scoped permission',
   const ui=fixture();await signedIn(ui);ui.language('en');
   const input=ui.node('web-allow');assert.equal(input.checked,false);assert.equal(input.disabled,false);
   input.checked=true;await input.onchange();
-  assert.deepEqual(ui.calls,[{action:'web-access',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,allowed:true,expected_revision:0},{action:'capabilities',origin:account.origin}]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'web-access',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,allowed:true,expected_revision:0},{action:'capabilities',origin:account.origin}]);
   assert.equal(input.checked,true);assert.match(ui.node('result').textContent,/allowed/);
   input.checked=false;await input.onchange();
   assert.equal(input.checked,false);assert.equal(ui.calls[2].expected_revision,1);assert.match(ui.node('result').textContent,/disconnected/);
@@ -205,11 +247,12 @@ test('web address uses the selected server capability once per enabled account a
   const ui=fixture();ui.responses.capabilities={web_client:{enabled:true,origin:'https://web.example.test:9443'}};
   const enabled={...account,web_access:{allowed:true,revision:1,error:''}};
   ui.update(enabled);await ui.flush();
-  assert.deepEqual(ui.calls,[{action:'capabilities',origin:account.origin}]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'capabilities',origin:account.origin}]);
   assert.equal(ui.node('web-address').textContent,'https://web.example.test:9443');assert.equal(ui.node('web-address-panel').hidden,false);
   ui.node('code').value='KEEP-THIS-CODE';ui.language('en');ui.language('zh');ui.update(enabled);await ui.flush();
-  assert.equal(ui.calls.length,1);assert.equal(ui.node('code').value,'KEEP-THIS-CODE');
-  ui.update(account);assert.equal(ui.node('web-address-panel').hidden,true);assert.equal(ui.node('web-address').textContent,'');
+  assert.equal(ui.calls.filter(call=>call.action!=='devices').length,1);assert.equal(ui.node('code').value,'KEEP-THIS-CODE');
+  ui.update({...account,web_access:{allowed:false,revision:2,error:''}});
+  assert.equal(ui.node('web-address-panel').hidden,true);assert.equal(ui.node('web-address').textContent,'');
 });
 
 test('web address rejects invalid server origins and only retries after an explicit refresh',async()=>{
@@ -219,7 +262,7 @@ test('web address rejects invalid server origins and only retries after an expli
     ui.update(enabled);await ui.flush();
     assert.equal(ui.node('web-address').textContent,'',origin);assert.equal(ui.node('web-address-field').hidden,true);
     assert.equal(ui.node('web-address-refresh').hidden,false);
-    ui.language('en');ui.update(enabled);await ui.flush();assert.equal(ui.calls.length,1);
+    ui.language('en');ui.update(enabled);await ui.flush();assert.equal(ui.calls.filter(call=>call.action!=='devices').length,1);
     ui.responses.capabilities={web_client:{enabled:true,origin:'https://bridge.apijr.xyz'}};
     await ui.node('web-address-refresh').onclick();assert.equal(ui.node('web-address').textContent,'https://bridge.apijr.xyz');
   }
@@ -234,7 +277,7 @@ test('late web address reads cannot cross accounts or restore a disabled entry',
   pending[1]({web_client:{enabled:true,origin:'https://other-web.example.test'}});await ui.flush();
   pending[0]({web_client:{enabled:true,origin:'https://old-web.example.test'}});await ui.flush();
   assert.equal(ui.node('web-address').textContent,'https://other-web.example.test');
-  ui.update(enabled);ui.update(account);
+  ui.update(enabled);ui.update({...account,web_access:{allowed:false,revision:2,error:''}});
   pending[2]({web_client:{enabled:true,origin:'https://late-web.example.test'}});await ui.flush();
   assert.equal(ui.node('web-address').textContent,'');assert.equal(ui.node('web-address-panel').hidden,true);
 });
@@ -256,7 +299,7 @@ test('logged-in cloud accounts hide the sign-in entry and have no manual relay s
   assert.equal(ui.root().querySelector('[data-cloud-action="enabled"]'),null);
   assert.equal(ui.root().querySelector('[data-cloud-action="pairing"]'),null);
   ui.node('open-login').onclick();assert.equal(ui.dialog().open,false);
-  assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
 });
 
 test('successful login closes the modal and describes automatic relay eligibility',async()=>{
@@ -279,7 +322,7 @@ test('eligible service with a stopped gateway has translated automatic-enable gu
   assert.equal(ui.node('state').textContent,'Cloud service enabled automatically. Start the gateway to connect.');
   ui.language('zh');assert.equal(ui.node('state').textContent,'云服务已自动启用，启动网关后即可连接。');
   assert.equal(ui.root().querySelector('[data-cloud-action="pairing"]'),null);
-  assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
 });
 
 test('service mode, expiry dates and pairing readiness come from the current server state',async()=>{
@@ -346,7 +389,7 @@ test('late redemption receipts cannot cross server, account or gateway identity'
     finish({redeemed:true,entitlement:grant,cloud:account});await pending;ui.language('en');
     assert.equal(ui.node('entitlement').textContent,'Active (selfhost)');assert.equal(ui.node('redeem').hidden,true);
     assert.equal(ui.node('result').textContent,'');
-    assert.deepEqual(ui.calls.map(call=>call.action),['redeem']);
+    assert.deepEqual(ui.calls.filter(call=>call.action!=='devices').map(call=>call.action),['redeem']);
   }
 });
 
@@ -446,7 +489,7 @@ test('pairing explains scan consent and shows gateway progress without another a
   const old={binding_id:'old-phone',device_name:'Old phone',trusted:true,allowed:true,remote_status:'active',remote_revision:1};
   const other={...old,binding_id:'other-phone',device_name:'Other phone'};
   ui.responses.devices={devices:[candidate,old,other]};
-  await ui.tick(2000);
+  await ui.directoryChanged();
   const row=()=>ui.node('devices').querySelector('[data-cloud-device="request-one"]');
   assert.equal(ui.device().open,false);
   assert.match(row().textContent,/Phone pairing pending/);
@@ -457,13 +500,13 @@ test('pairing explains scan consent and shows gateway progress without another a
   assert.equal(ui.node('device-controls').hidden,true);
   assert.equal(ui.calls.some(call=>call.action==='access'),false);
   candidate.scan_verified=true;candidate.pairing_in_progress=true;
-  await ui.tick(2000);
+  await ui.directoryChanged();
   assert.equal(ui.node('pairing-image').hidden,true);
   assert.equal(ui.node('copy-pairing').hidden,true);
   assert.match(row().textContent,/Phone verified\. Connecting/);
   ui.language('zh');assert.match(row().textContent,/手机已验证，正在连接/);
   Object.assign(candidate,{trusted:true,allowed:true,remote_status:'active',remote_revision:1,pairing_in_progress:false});
-  await ui.tick(2000);
+  await ui.directoryChanged();
   assert.deepEqual(ui.calls.filter(call=>call.action==='access'),[]);
   assert.equal(ui.node('device-controls').hidden,false);
   assert.equal(row().querySelector('[data-cloud-allow]').checked,true);
@@ -476,11 +519,11 @@ test('pairing shows the required replacement before scan and never retries an un
   const candidate={binding_id:'request-one',device_name:'Phone',proof_verified:true,remote_status:'pending',
     pairing_image:'data:image/png;base64,AAAA',replaces_binding_id:'old-phone'};
   ui.responses.devices={devices:[candidate,{binding_id:'old-phone',device_name:'Old phone',trusted:true,remote_status:'disabled'}]};
-  await ui.tick(2000);
+  await ui.directoryChanged();
   ui.openDevice('request-one');
   assert.match(ui.node('device-replaces').textContent,/Replaces Old phone/);
   candidate.scan_verified=true;
-  await ui.tick(2000);
+  await ui.directoryChanged();
   assert.match(ui.node('device-state').textContent,/Connection could not be confirmed/);
   assert.equal(ui.node('copy-pairing').hidden,true);
   await ui.tick(60000);ui.language('zh');
@@ -492,7 +535,7 @@ test('deleting a paired phone confirms its identity and never removes another ro
   const ui=fixture();await signedIn(ui);
   const target={binding_id:'target-phone',device_name:'iPhone',trusted:true,allowed:false,online:false,remote_status:'disabled',safety_code:'12345678 9ABCDEF0'};
   const other={...target,binding_id:'other-phone',allowed:true,online:true,remote_status:'active',safety_code:'12345678 ABCDEF90'};
-  ui.responses.devices={devices:[copy(target),other]};await ui.tick(2000);ui.calls.length=0;
+  ui.responses.devices={devices:[copy(target),other]};await ui.directoryChanged();ui.calls.length=0;
   ui.openDevice(target.binding_id);
   const button=()=>ui.node('delete');
   let prompt;
@@ -500,7 +543,7 @@ test('deleting a paired phone confirms its identity and never removes another ro
   ui.context.window.confirm=message=>{prompt=message;return false;};
   await button().onclick();
   assert.match(prompt,/从本电脑删除 iPhone · 9ABCDEF0.*重新配对/);
-  assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
 
   let read,complete;
   ui.setRequest(payload=>{
@@ -508,11 +551,11 @@ test('deleting a paired phone confirms its identity and never removes another ro
     if(payload.action==='delete-device')return new Promise(resolve=>complete=resolve);
     return ui.respond(payload);
   });
-  const polling=ui.tick(2000);
+  const polling=ui.directoryChanged();
   ui.context.window.confirm=()=>true;
   const deleting=button().onclick();
   ui.language('en');assert.equal(button().textContent,'Delete');assert.equal(button().disabled,true);
-  assert.deepEqual(ui.calls,[{action:'devices'},{action:'delete-device',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,binding_id:target.binding_id}]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'delete-device',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,binding_id:target.binding_id}]);
   complete({deleted_binding_id:target.binding_id});await deleting;
   read({devices:[target,other]});await polling;
   assert.equal(ui.device().open,false);
@@ -524,13 +567,13 @@ test('deleting a paired phone confirms its identity and never removes another ro
 test('an unconfirmed deletion keeps the row and does not retry on refresh or language change',async()=>{
   const ui=fixture();await signedIn(ui);ui.language('en');
   const phone={binding_id:'target-phone',device_name:'iPhone',trusted:true,allowed:true,remote_status:'active'};
-  ui.responses.devices={devices:[phone]};await ui.tick(2000);
+  ui.responses.devices={devices:[phone]};await ui.directoryChanged();
   ui.openDevice(phone.binding_id);
   ui.context.window.confirm=()=>true;
   ui.responses['delete-device']={deleted_binding_id:'someone-else'};
   await ui.node('delete').onclick();
   assert.equal(ui.node('result').textContent,'Could not confirm device deletion. Check the device list before trying again.');
-  ui.language('zh');await ui.tick(2000);
+  ui.language('zh');await ui.directoryChanged();
   assert.match(ui.node('result').textContent,/无法确认设备是否已删除/);
   assert.equal(ui.device().open,true);
   assert.equal(ui.calls.filter(call=>call.action==='delete-device').length,1);
@@ -539,12 +582,13 @@ test('an unconfirmed deletion keeps the row and does not retry on refresh or lan
 test('a late deletion result cannot change a different account directory',async()=>{
   const ui=fixture();await signedIn(ui);ui.language('en');
   const phone={binding_id:'target-phone',device_name:'First phone',trusted:true,allowed:true,remote_status:'active'};
-  ui.responses.devices={devices:[phone]};await ui.tick(2000);
+  ui.responses.devices={devices:[phone]};await ui.directoryChanged();
   ui.openDevice(phone.binding_id);
   let complete;
   ui.context.window.confirm=()=>true;
   ui.setRequest(payload=>payload.action==='delete-device'?new Promise(resolve=>complete=resolve):ui.respond(payload));
   const deleting=ui.node('delete').onclick();
+  ui.responses.devices={devices:[]};
   ui.update({...account,account_id:'other-account'});
   complete({deleted_binding_id:phone.binding_id});await deleting;
   assert.equal(ui.node('result').textContent,'');
@@ -555,7 +599,7 @@ test('a late deletion result cannot change a different account directory',async(
 test('a discovered phone without encrypted proof cannot be enabled or deleted',async()=>{
   const ui=fixture();await signedIn(ui);
   ui.responses.devices={devices:[{binding_id:'unverified',device_name:'Unknown phone',proof_verified:false,mobile_public_key:'unknown',allowed:false,remote_status:'pending'}]};
-  await ui.tick(2000);
+  await ui.directoryChanged();
   assert.equal(ui.node('devices').querySelector('[data-cloud-device]'),null);
   assert.equal(ui.context.document.querySelector('#cloud-pairing-dialog'),null);
   assert.equal(ui.node('devices').querySelector('button'),null);
@@ -565,9 +609,9 @@ test('a discovered phone without encrypted proof cannot be enabled or deleted',a
 test('a late directory response cannot undo a confirmed permission change',async()=>{
   const ui=fixture();await signedIn(ui);
   const candidate={binding_id:'late-request',device_name:'Test phone',trusted:true,allowed:false,remote_status:'disabled',remote_revision:0,generation:0};
-  ui.responses.devices={devices:[copy(candidate)]};await ui.tick(2000);let finish,first=true;
+  ui.responses.devices={devices:[copy(candidate)]};await ui.directoryChanged();let finish,first=true;
   ui.setRequest(payload=>payload.action==='devices'&&first?(first=false,new Promise(resolve=>finish=resolve)):ui.respond(payload));
-  const pending=ui.tick(2000);
+  const pending=ui.directoryChanged();
   const toggle=ui.node('allow');toggle.checked=true;await toggle.onchange();await ui.flush();
   finish({devices:[candidate]});await pending;
   assert.equal(toggle.checked,true);
@@ -576,7 +620,7 @@ test('a late directory response cannot undo a confirmed permission change',async
 test('a trusted phone can be disabled while offline and remote uncertainty stays explicit',async()=>{
   const ui=fixture();
   ui.responses.devices={devices:[{binding_id:'offline-phone',device_name:'Offline phone',trusted:true,allowed:true,remote_status:'active',remote_revision:7,generation:1,safety_code:'verified'}]};
-  await signedIn(ui,{...account,runtime:{state:'unavailable'}});await ui.tick(2000);
+  await signedIn(ui,{...account,runtime:{state:'unavailable'}});await ui.directoryChanged();
   const toggle=ui.node('allow');assert.equal(toggle.disabled,false);assert.equal(toggle.checked,true);
   ui.responses.access={allowed:false,remote_access_confirmed:false,access_error:'network_or_certificate_error'};
   toggle.checked=false;await toggle.onchange();await ui.flush();ui.language('en');
@@ -589,11 +633,285 @@ test('a trusted phone can be disabled while offline and remote uncertainty stays
 test('a replaced device row cannot change permission after switching cloud accounts',async()=>{
   const ui=fixture();await signedIn(ui);
   const phone={binding_id:'same-id',device_name:'Phone',trusted:true,allowed:false,remote_status:'disabled',remote_revision:3};
-  ui.responses.devices={devices:[phone]};await ui.tick(2000);
+  ui.responses.devices={devices:[phone]};await ui.directoryChanged();
   const old=ui.node('allow');
   ui.update({...account,account_id:'new-account'});
-  ui.responses.devices={devices:[{...phone,remote_revision:4}]};await ui.tick(2000);
+  ui.responses.devices={devices:[{...phone,remote_revision:4}]};await ui.directoryChanged();
   assert.notEqual(ui.node('allow'),old);ui.calls.length=0;
   old.checked=true;await old.onchange();
-  assert.deepEqual(ui.calls,[]);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
+});
+
+function multipleAccounts(){
+  const ui=fixture(),a={...copy(account),profile_id:'a'.repeat(64),connection_generation:1};
+  const b={...copy(a),profile_id:'b'.repeat(64),account_id:'second-account',login:'second-user'};
+  const c={...copy(a),profile_id:'c'.repeat(64),origin:'https://custom.example.test',login:'custom-user'};
+  let profiles=[a,b,c],generation=1;
+  const aggregate=()=>({configured:false,enabled:profiles.some(item=>item.enabled),runtime:{state:'stopped'},profiles_generation:generation,profiles:copy(profiles)});
+  const respond=payload=>{
+    const profile=profiles.find(item=>item.profile_id===payload.profile_id);
+    if(payload.action==='status')return payload.profile_id?copy({...profile,profiles_generation:generation}):aggregate();
+    if(payload.action==='set-enabled'){
+      profile.enabled=payload.enabled;profile.connection_generation++;profile.runtime={state:payload.enabled?'connecting':'disabled'};
+      generation++;return copy({...profile,profiles_generation:generation});
+    }
+    if(payload.action==='logout'){
+      profiles=profiles.filter(item=>item.profile_id!==payload.profile_id);
+      generation++;return {configured:false,profile_id:payload.profile_id,remote_logout_confirmed:true,profiles_generation:generation};
+    }
+    if(payload.action==='devices')return {...copy(profile),devices:[{binding_id:'same-binding',device_name:profile.login,trusted:true,allowed:true,remote_status:'active',online:true,remote_revision:1}]};
+    if(payload.action==='web-access'){
+      profile.web_access={allowed:payload.allowed,revision:payload.expected_revision+1,error:''};return copy(profile);
+    }
+    return ui.respond(payload);
+  };
+  ui.setRequest(respond);ui.update(aggregate());ui.language('en');
+  const selector=(key,id)=>ui.context.document.querySelector('[data-cloud-'+key+'="'+id+'"]');
+  return {ui,a,b,c,aggregate,respond,selector,
+    async open(id){await selector('profile-settings',id).onclick();await ui.flush();},
+    async toggle(id,enabled){const node=selector('profile-enabled',id);node.checked=enabled;await node.onchange();await ui.flush();}
+  };
+}
+
+test('multiple saved accounts keep the add entry and toggle only the selected connection',async()=>{
+  const {ui,a,b,c,selector,toggle}=multipleAccounts();
+  assert.equal(ui.node('open-login').hidden,false);
+  assert.equal(ui.node('open-login').textContent,'Add cloud service');
+  assert.equal(ui.node('profiles').children.length,3);
+  ui.node('open-login').onclick();
+  assert.equal(ui.dialog().open,true);
+  assert.equal(ui.node('server').value,'official');
+  assert.equal(ui.node('login').value,'');
+  ui.node('close-login').onclick();
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
+  await toggle(a.profile_id,false);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',c.profile_id).checked,true);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'set-enabled',profile_id:a.profile_id,enabled:false}]);
+});
+
+test('account settings route web permission and logout by profile even when account IDs or origins match',async()=>{
+  const {ui,a,b,c,open,selector}=multipleAccounts();
+  await open(c.profile_id);
+  assert.equal(ui.node('profile-title').textContent,c.login);
+  assert.equal(ui.node('profile-origin').textContent,c.origin);
+  assert.equal(ui.node('devices').textContent.includes(c.login),true);
+  const toggle=ui.node('web-allow');toggle.checked=true;await toggle.onchange();
+  const writes=ui.calls.filter(item=>item.action==='web-access');
+  assert.equal(writes.length,1);assert.equal(writes[0].profile_id,c.profile_id);
+  assert.equal(writes[0].account_id,a.account_id);assert.equal(writes[0].origin,c.origin);
+  await ui.action('logout');
+  assert.equal(ui.node('profiles').children.length,2);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',c.profile_id),null);
+  assert.equal(ui.context.document.querySelector('#cloud-profile-settings').open,false);
+  assert.deepEqual(ui.calls.filter(item=>item.action==='logout'),[{action:'logout',profile_id:c.profile_id}]);
+});
+
+test('late device data cannot populate a different cloud account settings dialog',async()=>{
+  const {ui,a,b,open,respond}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='devices'&&payload.profile_id===a.profile_id?new Promise(resolve=>finish=resolve):respond(payload));
+  const pending=open(a.profile_id);await ui.flush();
+  ui.node('close-profile').onclick();await open(b.profile_id);
+  finish({devices:[{binding_id:'same-binding',device_name:'Old account phone',trusted:true,allowed:true,remote_status:'active'}]});
+  await pending;await ui.tick(2000);
+  assert.equal(ui.node('profile-title').textContent,b.login);
+  assert.equal(ui.node('devices').textContent.includes(b.login),true);
+  assert.equal(ui.node('devices').textContent.includes('Old account phone'),false);
+  assert.ok(ui.calls.some(item=>item.action==='devices'&&item.profile_id===b.profile_id));
+});
+
+test('a delayed disable receipt cannot overwrite a newer enabled connection generation',async()=>{
+  const {ui,a,b,c,aggregate,selector,toggle}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='set-enabled'?new Promise(resolve=>finish=resolve):{});
+  const pending=toggle(a.profile_id,false);await ui.flush();
+  const newer={...a,enabled:true,connection_generation:3,runtime:{state:'connected'}};
+  ui.update({...aggregate(),profiles:[newer,b,c]});
+  finish({...a,enabled:false,connection_generation:2});await pending;
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+});
+
+test('a failed cloud toggle restores the switch and leaves other account controls usable',async()=>{
+  const {ui,a,b,selector,toggle}=multipleAccounts();
+  ui.setRequest(()=>{throw Error('Cloud service: network_or_certificate_error');});
+  await toggle(a.profile_id,false);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+  assert.equal(selector('profile-enabled',b.profile_id).disabled,false);
+  assert.match(selector('profile',a.profile_id).textContent,/network_or_certificate_error/);
+  assert.equal(ui.calls.filter(call=>call.action!=='devices').length,1);
+});
+
+test('a stopped cloud account exposes settings without polling its devices',async()=>{
+  const {ui,a,toggle,open}=multipleAccounts();
+  await toggle(a.profile_id,false);ui.calls.length=0;await open(a.profile_id);await ui.tick(6000);
+  assert.equal(ui.node('web-allow').disabled,true);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
+  assert.equal(ui.node('logout').hidden,false);
+});
+
+test('an older desktop snapshot cannot restore a stopped or removed cloud profile',async()=>{
+  const {ui,a,b,aggregate,toggle,open,selector}=multipleAccounts();
+  const prior=aggregate();
+  await toggle(a.profile_id,false);
+  ui.update(prior);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
+  const beforeLogout=aggregate();
+  await open(a.profile_id);await ui.action('logout');
+  ui.update(beforeLogout);
+  assert.equal(selector('profile-enabled',a.profile_id),null);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+});
+
+test('a new login survives an older desktop snapshot that omitted it',async()=>{
+  const {ui,aggregate,respond,selector}=multipleAccounts(),prior=aggregate();
+  const added={...copy(account),profile_id:'d'.repeat(64),connection_generation:2,profiles_generation:2};
+  ui.setRequest(payload=>{
+    if(payload.action==='login'||payload.action==='status'&&payload.profile_id===added.profile_id)return copy(added);
+    return respond(payload);
+  });
+  await ui.login();
+  assert.equal(ui.dialog().open,false);
+  assert.ok(selector('profile-enabled',added.profile_id));
+  ui.update(prior);
+  assert.ok(selector('profile-enabled',added.profile_id));
+  assert.equal(ui.node('profiles').children.length,4);
+});
+
+test('changing gateway directories resets snapshot generations and ignores the old toggle receipt',async()=>{
+  const {ui,a,b,aggregate,respond,selector,toggle}=multipleAccounts();
+  ui.update({...aggregate(),profiles_generation:9},'first-gateway');
+  let finish;
+  ui.setRequest(payload=>payload.action==='set-enabled'?new Promise(resolve=>finish=resolve):respond(payload));
+  const pending=toggle(a.profile_id,false);await ui.flush();
+  ui.update({...aggregate(),profiles_generation:1,profiles:[a,b]},'second-gateway');
+  finish({...a,enabled:false,connection_generation:10,profiles_generation:10});await pending;
+  assert.equal(ui.node('profiles').children.length,2);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,true);
+  ui.update({...aggregate(),profiles_generation:2,profiles:[b]},'second-gateway');
+  assert.equal(ui.node('profiles').children.length,1);
+});
+
+test('late logout completion cannot remove the same profile after it signs in again',async()=>{
+  const {ui,a,b,c,aggregate,respond,open,selector}=multipleAccounts();
+  await open(a.profile_id);
+  let finish;
+  ui.setRequest(payload=>payload.action==='logout'?new Promise(resolve=>finish=resolve):respond(payload));
+  const pending=ui.action('logout'),removed=respond({action:'logout',profile_id:a.profile_id});
+  ui.update(aggregate());
+  const renewed={...a,connection_generation:4};
+  ui.update({...aggregate(),profiles_generation:4,profiles:[renewed,b,c]});
+  finish(removed);await pending;
+  assert.ok(selector('profile-enabled',a.profile_id));
+  assert.equal(ui.node('profiles').children.length,3);
+  assert.doesNotMatch(ui.node('result').textContent,/Signed out/);
+  assert.equal(ui.calls.filter(item=>item.action==='logout').length,1);
+});
+
+test('late logout reconciliation cannot clear or report an error on a new connection',async()=>{
+  for(const statusFails of [false,true]){
+    const {ui,a,b,c,aggregate,respond,open,selector}=multipleAccounts();
+    await open(a.profile_id);
+    let finish;
+    ui.setRequest(payload=>{
+      if(payload.action==='logout')throw Error('Cloud service: login_required');
+      if(payload.action==='status')return new Promise((resolve,reject)=>finish=()=>statusFails?reject(Error('Old status failed')):resolve({configured:false,profile_id:a.profile_id}));
+      return respond(payload);
+    });
+    const pending=ui.action('logout');await ui.flush();
+    assert.equal(typeof finish,'function');
+    respond({action:'logout',profile_id:a.profile_id});ui.update(aggregate());
+    ui.update({...aggregate(),profiles_generation:4,profiles:[{...a,connection_generation:4},b,c]});
+    finish();await pending;
+    assert.ok(selector('profile-enabled',a.profile_id));
+    assert.equal(ui.node('profiles').children.length,3);
+    assert.equal(ui.node('result').textContent,'');
+  }
+});
+
+test('logout recovery stops when the displayed gateway directory changes',async()=>{
+  const {ui,a,b,aggregate,respond,open,selector}=multipleAccounts();
+  ui.update(aggregate(),'/synthetic/first-gateway');await open(a.profile_id);
+  let fail;
+  ui.setRequest(payload=>payload.action==='logout'?new Promise((resolve,reject)=>fail=reject):respond(payload));
+  const pending=ui.action('logout');await ui.flush();
+  ui.update({...aggregate(),profiles:[a,b]},'/synthetic/second-gateway');
+  fail(Error('Old gateway reply failed'));await pending;
+  assert.equal(ui.calls.some(item=>item.action==='status'),false);
+  assert.ok(selector('profile-enabled',a.profile_id));
+  assert.equal(ui.node('result').textContent,'');
+});
+
+test('cloud controls send the gateway directory represented by their displayed state',async()=>{
+  const {ui,a,b,aggregate,toggle,open}=multipleAccounts();
+  ui.update(aggregate(),'/synthetic/first-gateway');
+  await toggle(a.profile_id,false);await open(b.profile_id);
+  const web=ui.node('web-allow');web.checked=true;await web.onchange();await ui.action('logout');
+  assert.ok(ui.calls.some(item=>item.action==='set-enabled'));
+  assert.ok(ui.calls.some(item=>item.action==='devices'));
+  assert.ok(ui.calls.some(item=>item.action==='capabilities'));
+  assert.ok(ui.calls.some(item=>item.action==='web-access'));
+  assert.ok(ui.calls.some(item=>item.action==='logout'));
+  assert.ok(ui.calls.every(item=>item.dataDir==='/synthetic/first-gateway'));
+  ui.update(aggregate(),'/synthetic/second-gateway');ui.calls.length=0;
+  await toggle(a.profile_id,true);
+  assert.equal(ui.calls[0].dataDir,'/synthetic/second-gateway');
+});
+
+test('a profile receipt remains valid after a different account advances the registry generation',async()=>{
+  const {ui,a,b,c,aggregate,selector,toggle}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='set-enabled'?new Promise(resolve=>finish=resolve):{});
+  const pending=toggle(a.profile_id,false);await ui.flush();
+  ui.update({...aggregate(),profiles_generation:7,profiles:[a,{...b,connection_generation:7},c]});
+  finish({...a,enabled:false,connection_generation:2,profiles_generation:2});await pending;
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
+  assert.equal(selector('profile-enabled',b.profile_id).checked,true);
+});
+
+test('equal-generation snapshots cannot roll back a newer confirmed web permission revision',async()=>{
+  const {ui,a,aggregate,open}=multipleAccounts();
+  a.web_access={allowed:true,revision:1,error:''};
+  ui.update(aggregate());const previous=aggregate();await open(a.profile_id);
+  const web=ui.node('web-allow');web.checked=false;await web.onchange();
+  assert.equal(web.checked,false);assert.equal(a.web_access.revision,2);
+  ui.update(previous);
+  assert.equal(web.checked,false);assert.equal(ui.node('web-address-panel').hidden,true);
+  ui.update(previous.profiles[0]);
+  assert.equal(web.checked,false);
+});
+
+test('unavailable incoming web permission remains closed despite a newer saved allowance',async()=>{
+  for(const web_access of [undefined,{allowed:false,revision:0,error:'web_access_unavailable'},{allowed:false,revision:1,error:'web_access_storage_error'}]){
+    const {ui,a,b,c,aggregate,open}=multipleAccounts();
+    a.web_access={allowed:true,revision:5,error:''};ui.update(aggregate());await open(a.profile_id);
+    const incoming={...a,web_access};
+    ui.update({...aggregate(),profiles:[incoming,b,c]});
+    assert.equal(ui.node('web-allow').checked,false);
+    assert.equal(ui.node('web-allow').disabled,true);
+    assert.equal(ui.node('web-address-panel').hidden,true);
+  }
+});
+
+test('web revision history resets for a new connection or gateway directory',async()=>{
+  for(const change of ['connection','directory']){
+    const {ui,a,b,c,aggregate,open}=multipleAccounts();
+    a.web_access={allowed:true,revision:5,error:''};ui.update(aggregate(),'/synthetic/first-gateway');await open(a.profile_id);
+    const incoming={...a,connection_generation:change==='connection'?2:1,web_access:{allowed:false,revision:0,error:''}};
+    ui.update({...aggregate(),profiles_generation:2,profiles:[incoming,b,c]},change==='directory'?'/synthetic/second-gateway':'/synthetic/first-gateway');
+    if(change==='directory')await open(a.profile_id);
+    assert.equal(ui.node('web-allow').checked,false);
+    assert.equal(ui.node('web-address-panel').hidden,true);
+  }
+});
+
+
+test('directory events refresh devices while idle timers do not poll',async()=>{
+  const ui=fixture();await signedIn(ui);await ui.tick(60000);
+  assert.equal(ui.calls.filter(call=>call.action==='devices').length,0);
+  await ui.directoryChanged();
+  assert.equal(ui.calls.filter(call=>call.action==='devices').length,1);
 });

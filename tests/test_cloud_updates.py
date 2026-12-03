@@ -12,34 +12,37 @@ from unittest.mock import Mock
 
 from bridge.app.cloud import create_cloud_server
 from bridge.api.httpd import GatewayServer
-from bridge.api.updates import PATH, parse_spec
+from bridge.api.cloud_updates import PATH, parse_spec
 from bridge.features.network.updates import UpdateBroker
 from bridge.features.notifications.events import MobileEvents
 
 
 class CloudUpdatesTests(unittest.TestCase):
     def test_shared_source_coalesces_and_releases(self):
-        broker = UpdateBroker(limit=2)
+        broker = UpdateBroker(streams=2, sources=2)
         value = [0]
         wake = threading.Event()
         factory = Mock(return_value=(lambda: value[0], lambda old, delay: wake.wait(delay), .01))
         first_event, second_event = threading.Event(), threading.Event()
         specs = [{'kind': 'notifications'}]
-        first_ref = broker.acquire(specs, factory, first_event)
-        second_ref = broker.acquire(specs, factory, second_event)
+        first_ref = broker.acquire(specs, factory, first_event, owner=None)
+        second_ref = broker.acquire(specs, factory, second_event, owner=None)
         first, second = first_ref[0][1], second_ref[0][1]
         self.assertIs(first, second)
         factory.assert_called_once()
-        with self.assertRaises(OverflowError):
-            broker.acquire(specs, factory, threading.Event())
+        self.assertTrue(broker.streams.acquire(blocking=False))
+        self.assertTrue(broker.streams.acquire(blocking=False))
+        self.assertFalse(broker.streams.acquire(blocking=False))
+        broker.streams.release()
+        broker.streams.release()
         time.sleep(.04)
-        self.assertEqual(first.revision, 0)
+        self.assertEqual(first.state, (1, False))
         value[0] = 20
         wake.set()
         deadline = time.monotonic() + 1
-        while first.revision == 0 and time.monotonic() < deadline:
+        while first.state[0] == 1 and time.monotonic() < deadline:
             time.sleep(.005)
-        self.assertEqual(first.revision, 1)
+        self.assertEqual(first.state, (2, False))
         broker.release(first_ref, first_event)
         self.assertFalse(first.stop.is_set())
         broker.release(second_ref, second_event)
@@ -92,9 +95,9 @@ class CloudUpdatesTests(unittest.TestCase):
                 response.close()
                 connection.close()
                 deadline = time.monotonic() + 2
-                while server.updates.count and time.monotonic() < deadline:
+                while len(server.updates.sources) and time.monotonic() < deadline:
                     time.sleep(.02)
-                self.assertEqual(server.updates.count, 0)
+                self.assertEqual(len(server.updates.sources), 0)
                 connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
                 connection.request('GET', path, headers={'Cookie': server.auth.cookie_name + '=' + token})
                 response = connection.getresponse()
@@ -102,7 +105,7 @@ class CloudUpdatesTests(unittest.TestCase):
                 self.assertEqual(response.fp.readline(), b'\n')
                 server.auth.logout(token)
                 self.assertEqual(response.read(), b'')
-                self.assertEqual(server.updates.count, 0)
+                self.assertEqual(len(server.updates.sources), 0)
                 response.close()
             finally:
                 connection.close()

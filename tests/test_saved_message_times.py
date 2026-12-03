@@ -133,6 +133,48 @@ class SavedMessageTimeJoinTests(unittest.TestCase):
             self.assertEqual(bridge._saved_history.call_count, 5)
             self.assertEqual(session.view()['turns'][0]['messages'][0].get('timestamp'), STAMP)
 
+    def test_terminal_clock_refresh_is_independent_of_complete_message_metadata(self):
+        live = self.state(timestamp=STAMP + 124000, model='recorded-model')
+        live['turns'][0].update(turnStartedAtMs=STAMP, model='recorded-model')
+        stale, saved = copy.deepcopy(live), copy.deepcopy(live)
+        stale['turns'][0]['status'] = 'inProgress'
+        saved['turns'][0]['turnCompletedAtMs'] = STAMP + 125000
+        session = LiveSession('thread')
+        with session.condition:
+            session.set_history(stale)
+            session.state, session.connected = copy.deepcopy(live), True
+        bridge = object.__new__(Bridge)
+        bridge.store = SimpleNamespace(); bridge.closed = threading.Event()
+        bridge._saved_history = Mock(return_value=saved); bridge._reconcile_submissions = Mock()
+        worker = lambda *, target, daemon: SimpleNamespace(start=target)
+        with patch('bridge.app.service.threading.Thread', side_effect=worker):
+            bridge._refresh_saved_async(session)
+            self.assertEqual(session.timeline_view()['turns'][0]['completedAt'], STAMP + 125000)
+            bridge._refresh_saved_async(session)
+        self.assertEqual(bridge._saved_history.call_count, 1)
+        self.assertEqual(session.state, live)
+        self.assertTrue(session.connected)
+
+    def test_terminal_clock_only_refresh_remains_bounded_and_requires_native_completion(self):
+        for identity, status, calls in (('turn', 'completed', 4), ('turn', 'inProgress', 0), ('history', 'completed', 0)):
+            with self.subTest(identity=identity, status=status):
+                state = self.state(turn_id=identity, timestamp=STAMP, model='recorded-model')
+                state['turns'][0].update(status=status, model='recorded-model', turnStartedAtMs=STAMP)
+                session = LiveSession('thread')
+                with session.condition:
+                    session.set_history(state)
+                    session.state, session.connected = copy.deepcopy(state), True
+                bridge = object.__new__(Bridge)
+                bridge.store = SimpleNamespace(); bridge.closed = threading.Event()
+                bridge._saved_history = Mock(return_value=state); bridge._reconcile_submissions = Mock()
+                worker = lambda *, target, daemon: SimpleNamespace(start=target)
+                with patch('bridge.app.service.threading.Thread', side_effect=worker):
+                    for _ in range(8):
+                        session.history_retry_at = 0
+                        bridge._refresh_saved_async(session)
+                self.assertEqual(bridge._saved_history.call_count, calls)
+                self.assertIsNone(session.view()['turns'][0]['completedAt'])
+
     def test_recorded_running_model_can_arrive_after_its_message_clock(self):
         live = self.state(timestamp=STAMP); live['turns'][0]['status'] = 'inProgress'
         saved = copy.deepcopy(live)
@@ -362,6 +404,52 @@ class RolloutMessageTimeTests(unittest.TestCase):
                     self.assertEqual(delta['rows'][0]['key'], previous['rows'][0]['key'])
                     self.assertEqual(delta['rows'][0]['version'], previous['rows'][0]['version'])
                 previous = page
+
+    def test_native_index_end_survives_bounded_rollout_tail_in_rows_and_metadata(self):
+        from bridge.features.sessions.model import normalize_state
+        from bridge.features.sessions.timeline import Timeline
+        completion = STAMP + 125000
+        self.write(self.records() + [
+            {'type': 'event_msg', 'timestamp': completion, 'payload': {'type': 'task_complete', 'turn_id': 'turn'}},
+            {'type': 'irrelevant', 'payload': {'content': 'x' * 4096}}])
+        self.make_index([{'id': 'native-reply', 'type': 'agentMessage', 'text': 'same reply'}])
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as conn, conn:
+            conn.execute('ALTER TABLE thread_turns ADD COLUMN completed_at')
+            conn.execute('UPDATE thread_turns SET started_at=?,completed_at=?', (STAMP // 1000, completion // 1000))
+        with patch('bridge.features.sessions.store.ROLLOUT_TIME_BYTES', 128), \
+                patch.object(self.store, '_recent_lines', side_effect=AssertionError('unbounded rollout read')):
+            for _ in range(2):
+                state = self.store._indexed_history('thread', self.meta, 1)
+                self.assertEqual(state['historyReadSource'], 'native-index')
+                self.assertEqual(state['_historyMetadata']['turns'][0]['completedAt'], completion)
+                timeline = Timeline()
+                timeline.update({**normalize_state(state), 'sequence': 1})
+                row = timeline.page(1)['rows'][0]
+                self.assertEqual((row['turnStartedAt'], row['turnCompletedAt']), (STAMP, completion))
+
+    def test_index_end_requires_terminal_native_evidence_and_retains_precise_rollout_clock(self):
+        self.write(self.records())
+        self.make_index([{'id': 'native-reply', 'type': 'agentMessage', 'text': 'same reply'}])
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as conn, conn:
+            conn.execute('ALTER TABLE thread_turns ADD COLUMN completed_at')
+        for status, ended, expected in (('completed', None, None), ('completed', 0, None),
+                                       ('inProgress', STAMP // 1000, None),
+                                       ('interrupted', STAMP // 1000, STAMP), ('failed', STAMP // 1000, STAMP)):
+            with self.subTest(status=status, ended=ended):
+                with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as conn, conn:
+                    conn.execute('UPDATE thread_turns SET status=?,completed_at=?', (status, ended))
+                state = self.store._indexed_history('thread', self.meta, 1)
+                self.assertEqual(state['turns'][0].get('completedAt'), expected)
+                self.assertEqual(state['_historyMetadata']['turns'][0].get('completedAt'), expected)
+        precise = '2026-11-10T00:02:05.250Z'
+        self.write(self.records() + [{'type': 'event_msg', 'timestamp': precise,
+                                     'payload': {'type': 'task_complete', 'turn_id': 'turn'}}])
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as conn, conn:
+            conn.execute('UPDATE thread_turns SET status=?,completed_at=?', ('completed', STAMP // 1000 + 125))
+            conn.execute('UPDATE thread_history_projection_state SET next_rollout_byte_offset=?', (self.path.stat().st_size,))
+        state = self.store._indexed_history('thread', self.meta, 1)
+        self.assertEqual(state['turns'][0]['completedAt'], precise)
+        self.assertEqual(state['_historyMetadata']['turns'][0]['completedAt'], precise)
 
     def test_terminal_event_joins_only_its_native_turn_and_thread(self):
         from bridge.features.sessions.store import rollout_message_times

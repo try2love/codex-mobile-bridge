@@ -56,7 +56,7 @@ test('every Codex row identifies its source even with a single-source inventory'
   const {ctx,$}=fixture();$('list-mode').value='recent';
   for(const source of ['desktop','cli','ide','unknown',undefined]){
     ctx.availableSources=source?[source]:[];ctx.listRenderStamp='';
-    ctx.listRows=[{id:'a',host:'local',title:'Saved thread',projectName:'Project',projectKey:'p',recency:1,...(source?{access:{source}}:{})}];ctx.renderList();
+    ctx.listRows=[{id:'a',host:'local',title:'Saved thread',projectName:'Project',projectKey:'p',recency:1,lastUserInputAt:1795800000000,...(source?{access:{source}}:{})}];ctx.renderList();
     const row=$('sessions').children[0];
     assert.equal(row.children[1].cls,'session-source');
     assert.equal(row.children[1].textContent,({desktop:'APP',cli:'CLI',ide:'VS Code',unknown:'Other source'})[source]||'APP');

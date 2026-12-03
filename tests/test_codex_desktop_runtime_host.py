@@ -41,6 +41,12 @@ class AdapterLifecycleTests(unittest.TestCase):
         self.native.wait.side_effect = subprocess.TimeoutExpired('native', 25)
         self.proxy = Mock(stdout=io.BytesIO(), stdin=io.BytesIO())
         self.proxy.poll.return_value = 0
+        # These fixtures exercise the router after platform-native spawn.
+        spawn = patch.object(runtime, 'spawn_native', side_effect=lambda config, arguments, **options:
+                             host.subprocess.Popen([config['cli'], *arguments], **options))
+        spawn.start(); self.addCleanup(spawn.stop)
+        bind = patch.object(runtime, 'bind_supervisor')
+        bind.start(); self.addCleanup(bind.stop)
 
     def identity(self, pid):
         return dict({11: self.app, os.getpid(): self.adapter, 22: self.child}[pid])

@@ -53,20 +53,28 @@ final class OfflineBridge {
 
  private static final class Link {
   final WebMessagePort port;
-  final String address,name;
+  final String address,name,archiveAddress;
+  final CloudDownloadGrant grant;
   final BooleanSupplier current;
   boolean ready;
   String verifiedCookie="",legacyLogin="";
   OfflineArchive.Account account;
-  Link(WebMessagePort port,String address,String name,BooleanSupplier current){
-   this.port=port;this.address=address;this.name=name;this.current=current;
+  Link(WebMessagePort port,String address,String name,String archiveAddress,CloudDownloadGrant grant,BooleanSupplier current){
+   this.port=port;this.address=address;this.name=name;this.archiveAddress=archiveAddress;this.grant=grant;this.current=current;
   }
  }
  OfflineBridge(MainActivity owner){this.owner=owner;archive=new OfflineArchive(owner.getApplicationContext());}
  void attach(WebView view,String address,String name,String token,BooleanSupplier current) {
+  attach(view,address,name,token,address,null,current);
+ }
+ void attachCloud(WebView view,String address,String name,String token,String archiveAddress,CloudDownloadGrant grant,BooleanSupplier current) {
+  if(grant==null||!archiveAddress.matches("https://[a-f0-9]{64}\\.cloud\\.codexbridge\\.invalid"))return;
+  attach(view,address,name,token,archiveAddress,grant,current);
+ }
+ private void attach(WebView view,String address,String name,String token,String archiveAddress,CloudDownloadGrant grant,BooleanSupplier current) {
   if(link!=null||!current.getAsBoolean())return;
   WebMessagePort[] channel=view.createWebMessageChannel();
-  Link local=new Link(channel[0],address,name,current);
+  Link local=new Link(channel[0],address,name,archiveAddress,grant,current);
   link=local;
   channel[0].setWebMessageCallback(new WebMessagePort.WebMessageCallback(){
    @Override public void onMessage(WebMessagePort port,WebMessage message) {
@@ -147,7 +155,7 @@ final class OfflineBridge {
    if("auth".equals(type)&&!"valid".equals(command.optString("status"))) {
     String status=command.getString("status");
     if(!status.equals("expired")&&!status.equals("loggedOut")&&!status.equals("revoked")&&!status.equals("unknownRejected"))throw new IllegalArgumentException();
-    OfflineArchive.Account account=archive.forAddress(local.address);
+    OfflineArchive.Account account=archive.forAddress(local.archiveAddress);
     if(same(account,gateway,identity)||(gateway.isEmpty()&&identity.isEmpty()))setStatus(account,status);
     local.verifiedCookie="";local.account=null;result=state(null,"");
    }else{
@@ -257,7 +265,7 @@ final class OfflineBridge {
   if(!GatewayURL.sameOrigin(target,local.address)||!"/api/history-transfer/content".equals(GatewayURL.apiPath(target,local.address)))
    throw new IllegalArgumentException("Invalid transfer URL");
   String cookie=local.verifiedCookie;
-  if(cookie.isEmpty())throw new IllegalArgumentException("Login required");
+  if(local.grant==null&&cookie.isEmpty())throw new IllegalArgumentException("Login required");
   int expected=(int)Math.min(chunk,total-offset);
   String range="bytes "+offset+"-"+(offset+expected-1)+"/"+total;
   transferActive=true;
@@ -270,7 +278,8 @@ final class OfflineBridge {
     connection.setInstanceFollowRedirects(false);
     connection.setConnectTimeout(15_000);connection.setReadTimeout(20_000);
     connection.setUseCaches(false);
-    connection.setRequestProperty("Cookie",cookie);
+    if(local.grant!=null){for(java.util.Map.Entry<String,String> header:local.grant.authorize(target).entrySet())connection.setRequestProperty(header.getKey(),header.getValue());}
+    else connection.setRequestProperty("Cookie",cookie);
     connection.setRequestProperty("Origin",GatewayURL.httpOrigin(local.address));
     connection.setRequestProperty("User-Agent","BridgeMobile/0.1-Android");
     connection.setRequestProperty("Accept-Encoding","identity");
@@ -302,9 +311,10 @@ final class OfflineBridge {
    final String verifiedHash=hash,result=failure;
    work.execute(()->{
     try{
-     OfflineArchive.Account linked=archive.forAddress(local.address);
+     OfflineArchive.Account linked=archive.forAddress(local.archiveAddress);
      String problem=result;
      if(problem==null&&(linked==null||linked.id!=account.id))problem="permission";
+     if(problem==null&&local.grant!=null){try{local.grant.authorize(target);if(link!=local||!"valid".equals(linked.status))problem="permission";}catch(Exception closed){problem="permission";}}
      transferReply(local,id,problem==null?archive.putTransferChunk(account,command,received,verifiedHash):OfflineArchive.transferOutcome(problem));
     }catch(Exception error){transferReply(local,id,null);}
     finally{
@@ -322,6 +332,7 @@ final class OfflineBridge {
  }
 
  private OfflineArchive.Account authorize(Link local,String gateway,String identity,boolean refresh)throws Exception {
+  if(local.grant!=null)return authorizeCloud(local,gateway,identity,refresh);
   CookieManager cookies=CookieManager.getInstance();
   String header=cookies.getCookie(local.address+"/");
   String before=EventClient.sessionCookie(header,local.address);
@@ -345,6 +356,22 @@ final class OfflineBridge {
   local.account=archive.bind(local.address,local.name,gateway,identity);
   local.verifiedCookie=after;
   local.legacyLogin=auth.optString("listCacheIdentity");
+  return local.account;
+ }
+
+ private OfflineArchive.Account authorizeCloud(Link local,String gateway,String identity,boolean refresh)throws Exception {
+  local.grant.authorize(local.address+"/api/auth");
+  if(!refresh&&same(local.account,gateway,identity)){
+   OfflineArchive.Account current=archive.account(local.account.id);
+   return current!=null&&"valid".equals(current.status)?current:null;
+  }
+  EventClient.OfflineVerification verified=EventClient.verifyOffline(local.address,"/api/auth",null,local.grant::authorize);
+  local.grant.authorize(local.address+"/api/auth");
+  if(link!=local||!foreground||!local.current.getAsBoolean())throw new IllegalStateException("Changed cloud view");
+  if(verified.rejection!=null){setStatus(archive.forAddress(local.archiveAddress),verified.rejection);throw new IllegalStateException("Login rejected");}
+  JSONObject auth=verified.value,scope=auth.optJSONObject("sessionSync");
+  if(!auth.optBoolean("authenticated")||scope==null||scope.optInt("version")!=1||!gateway.equals(scope.optString("gatewayId"))||!identity.equals(scope.optString("identity")))throw new IllegalStateException("Wrong login scope");
+  local.account=archive.bind(local.archiveAddress,local.name,gateway,identity);
   return local.account;
  }
 

@@ -21,7 +21,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from bridge.features.workspace.uploads import MAX_FILE
-from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace
+from bridge.features.workspace.workspace import MAX_TRANSFER, UPLOAD_CHUNK, Workspace
 from bridge.features.workspace.preferences import transfer_settings
 from bridge.features.workspace.files import workspace_relative_path, media_type
 from bridge.features.notifications.channels import settings as notification_settings, save_settings as save_notification_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
@@ -51,7 +51,7 @@ from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_cs
 LOG = logging.getLogger(__name__)
 from bridge.features.endpoints.registry import codex_list_hosts
 from bridge.api.assets import STATIC, FONT_ROUTE, PDF_CMAP_ROUTE, PDF_FONT_ROUTE, VERSION_KEY, served_asset_bytes
-from bridge.api import updates as update_api
+from bridge.api import updates as update_api, cloud_updates
 from bridge.features.network.updates import UpdateBroker
 
 
@@ -72,7 +72,7 @@ from bridge.features.sessions.sync import parse_query as sync_query, wait_for_wa
 from bridge.features.sessions.offline_delivery import DeliveryBlocked, request as delivery_request
 from bridge.features.sessions.history_transfer import HistoryTransfer, HistorySources, CHUNK_BYTES as HISTORY_CHUNK_BYTES
 
-THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|compact))?$")
+THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|continue-task|delivery|stop|history|respond|reconnect|cli-network|queue|catalog|settings|permissions|poll|timeline|conversation|process|changes|sync|detail|notifications|uploads|message-action|message-management|rename|pin|archive|delete|organization|compact))?$")
 UPLOAD_PREVIEW_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/preview$")
 UPLOAD_THUMB_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/thumb$")
 DESKTOP_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/desktop-images/([0-9a-f]{64})$")
@@ -105,7 +105,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.updates_owner = borrowed_updates is None
         self.updates = UpdateBroker() if self.updates_owner else borrowed_updates
         self.updates_closed = threading.Event()
-        self.admission = threading.local()
+        self.request_slot = threading.local()
         self.local_access = config.get('localAccess', True)
         if shared is None:
             self.bridge = bridge
@@ -184,15 +184,15 @@ class GatewayServer(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, client_address):
-        self.admission.held = True
+        self.request_slot.held = True
         try:
             super().process_request_thread(request, client_address)
         finally:
             self.release_request_slot()
 
     def release_request_slot(self):
-        if getattr(self.admission, 'held', False):
-            self.admission.held = False
+        if getattr(self.request_slot, 'held', False):
+            self.request_slot.held = False
             self.slots.release()
 
     def handle_error(self, request, client_address):
@@ -219,6 +219,21 @@ class GatewayServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def notification_page(self, read, host, thread_id):
+        # Capture before the history read: a notification arriving during it
+        # has not necessarily been displayed and must stay unread.
+        mobile = self.server.notifications.mobile if self.server.notifications else None
+        checkpoint = mobile.checkpoint() if mobile else None
+        result = read()
+        if checkpoint is None or not thread_id or not isinstance(result, dict) or result.get('pending'):
+            return result
+        bookmark = {**checkpoint, 'host': host, 'threadId': thread_id}
+        if isinstance(result.get('session'), dict):
+            return {**result, 'notificationRead': bookmark}
+        if isinstance(result.get('meta'), dict):
+            return {**result, 'meta': {**result['meta'], 'notificationRead': bookmark}}
+        return result
+
     def desktop_context(self, provider, query, *, require_enabled=True):
         """Resolve explicit entries once; unknown entries never use defaults."""
         manager = self.server.desktop_sessions
@@ -574,6 +589,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "loginStatus": self.server.auth.login_status(self.client()["ip"]),
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
+                                         **({'updateTopics': sorted(update_api.KINDS)} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
                                          **({"computer": {"name": socket.gethostname(), "platform": platform.system()}} if session else {}),
@@ -612,8 +628,10 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            if path == cloud_updates.PATH:
+                return cloud_updates.serve(self, parse_qs(urlsplit(self.path).query, keep_blank_values=True), write, auth)
             if path == update_api.PATH:
-                return update_api.serve(self, parse_qs(urlsplit(self.path).query, keep_blank_values=True), write)
+                return update_api.serve(self, write, auth)
             if path.startswith('/api/history-transfer/'):
                 return self.history_transfer(path, write, auth)
             if not write and path == '/api/session-transfers':
@@ -741,7 +759,8 @@ class Handler(BaseHTTPRequestHandler):
                     value = self.read_json()
                     if value == {'action': 'scan-wsl'}:
                         return self.output(200, manager.scan_wsl())
-                    allowed = {'provider', 'enabled', 'quitDesktop', 'initializeDesktop', 'connectionMode', 'forceDesktop', 'forceConfirmed', 'acknowledgeUnavailable'}
+                    allowed = {'provider', 'enabled', 'quitDesktop', 'initializeDesktop', 'connectionMode', 'forceDesktop', 'forceConfirmed', 'acknowledgeUnavailable',
+                               'prepareQuitConfirmation', 'quitConfirmation', 'cancelQuitConfirmation'}
                     if isinstance(value, dict) and value.get('provider') == 'codex' and value.get('initializeDesktop') is True:
                         allowed |= {'requestId', 'confirmed', 'tasksConfirmed'}
                         if (not {'requestId', 'confirmed', 'tasksConfirmed'} <= set(value)
@@ -860,7 +879,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.output(503, {'error': '桌面会话接入不可用'})
                 if len(parts) != 4 or parts[2] not in ('deepseek', 'claude', 'zcode', 'antigravity') or parts[3] not in ({'delivery'} | (WRITES if write else READS | {'sync'})):
                     return self.output(404, {'error': '接口不存在'})
-                manager, uploads, _ = self.desktop_context(parts[2], query)
+                manager, uploads, notification_host = self.desktop_context(parts[2], query)
                 if parts[3] == 'delivery':
                     sid = query.get('sessionId', [None])[0]
                     if len(query.get('sessionId', [])) != 1 or len(query.get('entry', [])) > 1:
@@ -878,7 +897,8 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: manager.history_sync(parts[2], sid, mode, options),
                                                lambda: manager.sync_watch_source(parts[2], sid), options)
-                    return self.output(200, manager.history_sync(parts[2], sid, mode, options))
+                    read = lambda: manager.history_sync(parts[2], sid, mode, options)
+                    return self.output(200, self.notification_page(read, notification_host, sid) if mode == 'recent' else read())
                 body = self.read_json() if write else ({'section': query.get('section', ['all'])[0],
                                                          'refresh': query.get('refresh') == ['true']}
                                                         if parts[3] == 'catalog' else
@@ -908,7 +928,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.output(503, {'error': '桌面会话接入不可用'})
                     self.resolve_desktop_send(manager, uploads, parts[2], sid, body)
                 feed = self.server.notifications.mobile.checkpoint() if parts[3] == 'list' and self.server.notifications else None
-                result = manager.list_with_activity(parts[2]) if parts[3] == 'list' else manager.call(parts[2], parts[3], sid, body)
+                if not write and parts[3] == 'detail':
+                    result = self.notification_page(
+                        lambda: manager.call(parts[2], parts[3], sid, body), notification_host, sid)
+                else:
+                    result = manager.list_with_activity(parts[2]) if parts[3] == 'list' else manager.call(parts[2], parts[3], sid, body)
                 if feed is not None:
                     result['notificationRead'] = {key: feed[key] for key in ('streamId', 'cursor')}
                 return self.output(200, result)
@@ -931,9 +955,12 @@ class Handler(BaseHTTPRequestHandler):
                 if manager is None:
                     return self.output(503, {'error': '手机通知暂不可用'})
                 body = self.read_json()
-                if set(body) != {'provider', 'streamId', 'through'}:
+                if set(body) not in ({'provider', 'streamId', 'through'},
+                                     {'provider', 'streamId', 'through', 'host', 'threadId'}):
                     raise ValueError('通知已读参数无效')
-                manager.mobile.acknowledge(body['provider'], body['streamId'], body['through'])
+                manager.mobile.acknowledge(body['provider'], body['streamId'], body['through'],
+                                           **({'host': body['host'], 'thread_id': body['threadId']}
+                                              if 'host' in body else {}))
                 return self.output(200, manager.mobile_snapshot(manager.mobile.checkpoint()['cursor']))
             if not write and path == '/api/mobile/events':
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -1071,6 +1098,10 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.auth.config.get('mode') == 'none':
                     raise PermissionError('免密访问不能初始化桌面连接，请在桌面端操作')
                 body = self.read_json()
+                if isinstance(body, dict) and body.get('action') == 'release':
+                    if set(body) != {'action','confirmed'} or body.get('confirmed') is not True:
+                        raise ValueError('解除接管请求包含不支持的字段')
+                    return self.output(200,account_bridge.accounts.control({'action':'releaseDesktopRuntime','confirmed':True}))
                 if (not isinstance(body, dict)
                         or set(body) - {'acknowledgeUnavailable'} != {'requestId', 'confirmed', 'tasksConfirmed'}
                         or 'acknowledgeUnavailable' in body and body['acknowledgeUnavailable'] is not True):
@@ -1425,12 +1456,34 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError('Git 操作请求无效')
                         return self.output(200, bridge.workspace(thread_id, operation, body))
                     if operation != 'upload': return self.output(405, {'error': '不支持此文件操作'})
+                    policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
+                    chunked = 'uploadId' in query
+                    upload = {}
+                    if chunked:
+                        for field in ('uploadId', 'uploadAction', 'offset', 'total', 'digest'):
+                            if len(query.get(field, [])) != 1: raise ValueError('分块上传参数无效')
+                        if any(not query[field][0].isdigit() or len(query[field][0]) > 16 for field in ('offset', 'total')):
+                            raise ValueError('分块上传大小无效')
+                        upload = {'upload_id': query['uploadId'][0], 'action': query['uploadAction'][0],
+                                  'offset': int(query['offset'][0]), 'total': int(query['total'][0]), 'digest': query['digest'][0]}
+                        identity = [self.server.auth.key(self.token()), thread_id,
+                                    query.get('host', ['local']), query.get('entry', []),
+                                    query.get('sessionId', []), desktop_workspace[1] if desktop_workspace else 'codex', scope,
+                                    getattr(bridge, 'epoch', None), getattr(bridge, 'row', {}).get('origin')]
+                        upload['owner'] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
                     sizes = self.headers.get_all('Content-Length', [])
-                    if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 <= int(sizes[0]) <= MAX_TRANSFER:
-                        raise ValueError('每个文件不能超过 20 MB')
+                    body_limit = UPLOAD_CHUNK if chunked else min(MAX_TRANSFER, policy_limit)
+                    if self.headers.get('Transfer-Encoding') or len(sizes) != 1 or not sizes[0].isdigit() or not 0 <= int(sizes[0]) <= body_limit:
+                        raise ValueError('上传分块或文件超过大小限制')
                     content = self.rfile.read(int(sizes[0]))
                     if len(content) != int(sizes[0]): raise ValueError('上传中断，请重试')
-                    return self.output(200, bridge.workspace(thread_id, 'upload', {**scope, 'path': relative, 'encoded': base64.b64encode(content).decode()}))
+                    if not self.session_transfer_allowed(): return
+                    # Consume at most one bounded block before rejecting a changed
+                    # total policy, so cloud forwarders can receive the real error.
+                    # Re-read before the original provider/entry gate and target payload.
+                    policy_limit = transfer_settings(self.server.transfer_directory)['clickDownloadMiB'] * 1024 * 1024
+                    return self.output(200, bridge.workspace(thread_id, 'upload', {**scope, **upload, 'path': relative,
+                        'encoded': base64.b64encode(content).decode(), 'limit': policy_limit}))
                 if operation == 'upload': return self.output(405, {'error': '请使用上传操作'})
                 if operation == 'git-action': return self.output(405, {'error': 'Git 操作需要 POST 请求'})
                 if operation == 'git-history':
@@ -1569,10 +1622,12 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options),
                                                lambda: bridge.sync_watch_source(thread_id), options)
-                    return self.output(200, bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options))
+                    read = lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options)
+                    return self.output(200, self.notification_page(read, bridge.host, thread_id) if mode == 'recent' else read())
                 if action in ('timeline', 'conversation'):
-                    return self.output(200, bridge.timeline_read(thread_id, limit=int(query.get('limit', ['20'])[0]), before=query.get('before', [None])[0],
-                                                               **({'projection': 'conversation'} if action == 'conversation' else {})))
+                    return self.output(200, self.notification_page(
+                        lambda: bridge.timeline_read(thread_id, limit=int(query.get('limit', ['20'])[0]), before=query.get('before', [None])[0],
+                                                    **({'projection': 'conversation'} if action == 'conversation' else {})), bridge.host, thread_id))
                 if action == 'process':
                     return self.output(200, bridge.timeline_read(thread_id, 'process', cursor=query.get('cursor', [''])[0],
                                                                after=query.get('after', [None])[0], limit=int(query.get('limit', ['20'])[0])))
@@ -1613,6 +1668,10 @@ class Handler(BaseHTTPRequestHandler):
                 result = bridge.send(thread_id, body.get("text"), body.get("id", ""), body.get("mode", "send"),
                                      body.get("skills", []), work_mode=body.get("workMode"),
                                      attachments=body.get('attachments'), references=body.get('references'), ui_locale=body.get("uiLocale"))
+            elif action == 'continue-task':
+                if set(body) != {'id', 'turnId'} or not hasattr(bridge, 'resume_task'):
+                    raise ValueError('此接入暂不支持继续原生任务')
+                result = bridge.resume_task(thread_id, body['id'], body['turnId'])
             elif action == "archive":
                 if set(body) not in ({'archived', 'id'}, {'archived', 'id', 'disconnect'}):
                     raise ValueError('聊天归档设置无效')

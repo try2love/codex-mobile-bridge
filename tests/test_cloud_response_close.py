@@ -8,6 +8,28 @@ from bridge.features.network.cloud_connector import Connector
 
 
 class CloudResponseClose(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_download_metadata_never_reaches_the_mobile_response(self):
+        for extra in ({'X-Chunk-SHA256': 'invalid'},
+                      {'Content-Disposition': 'attachment\r\nSet-Cookie: injected'},
+                      {'Content-Disposition': 'x' * 4097},
+                      {'Content-Disposition': 'attachment; filename="未编码.bin"'}):
+            with self.subTest(headers=extra):
+                response = SimpleNamespace(status=206, content_length=0,
+                    headers={'Content-Type': 'application/octet-stream', **extra})
+                context = AsyncMock(); context.__aenter__.return_value = response
+                connector = object.__new__(Connector)
+                connector.pin = Mock(return_value={'mobile_public_key': 'AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='})
+                connector.sessions = {'binding': ('synthetic-token', {'csrf': 'synthetic-csrf'})}
+                connector.server = SimpleNamespace(auth=SimpleNamespace(
+                    get=Mock(return_value=True), permitted=Mock(return_value=True), cookie_name='synthetic_cookie'))
+                connector.local_origin = 'http://127.0.0.1:12345'
+                connector.local = SimpleNamespace(request=Mock(return_value=context))
+                channel = SimpleNamespace(binding='binding', mobile=b'\x01' + b'\0' * 31, send=AsyncMock())
+                with self.assertRaises(ValueError):
+                    await connector.forward_http(channel, {'method': 'GET', 'path': '/api/download-fixture',
+                        'content_type': 'application/octet-stream', 'headers': {}}, b'')
+                channel.send.assert_not_awaited()
+
     async def test_response_waits_for_peer_close_after_tail_credit(self):
         queue = asyncio.Queue()
         channel = AsyncMock()

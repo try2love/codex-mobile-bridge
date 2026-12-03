@@ -17,7 +17,7 @@ python -B scripts/test-backend.py --source-only -p 'test_resource_layout.py'
 
 HTTP、中继、IPC、mailbox 等测试使用本机隔离监听和合成数据，需要允许测试进程绑定 loopback/Unix socket。受限执行环境的 EPERM 不是功能通过，也不能隐藏为产品跳过。共享中继测试需要现有 `requirements-relay.txt` 环境；测试脚本自身不安装依赖。
 
-云中继与预览加密测试还需要其中的 `noiseprotocol`；云账号凭据库使用 `requirements-desktop.txt` 中的 `keyring`。云回归使用合成账号和隔离回环监听，不访问真实云账号。
+云中继与预览加密测试还需要其中的 `noiseprotocol`；macOS 云账号复用已有 `cryptography` 私有容器，其他系统及 macOS 显式旧登录迁移使用 `requirements-desktop.txt` 中的 `keyring`。`test_cloud_credentials.py` 从生产桌面入口覆盖新登录与恢复零钥匙串调用、显式旧登录迁移、未知刷新请求、损坏与权限保护，以及成套更新备份恢复。云回归使用合成账号和隔离回环监听，不访问真实云账号或真实钥匙串。
 
 | 修改范围 | 主要测试文件前缀 |
 | --- | --- |

@@ -98,6 +98,16 @@ test('native initialization remains unavailable for passwordless remote access',
  const ui=fixture();ui.panel.accept({...ui.value(),canSwitch:false,canManageDesktop:false,desktopRuntime:{supported:true,configured:false}});assert.equal(ui.panel.initializeRuntime.disabled,true);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:false}});assert.equal(ui.panel.desktopRuntime.hidden,true);
 });
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} releases takeover with confirmation and exposes explicit re-enable`,async()=>{
+ const ui=fixture(desktop);ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,releaseSupported:true}});
+ assert.equal(ui.panel.releaseRuntime.hidden,false);
+ ui.confirm(false);await ui.panel.releaseRuntime.onclick();assert.equal(ui.requests.length,0);
+ ui.confirm(true);await ui.panel.releaseRuntime.onclick();assert.deepEqual({...ui.requests[0]},{action:'releaseDesktopRuntime',confirmed:true});
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,releaseSupported:true,disabled:true,launchRegistration:{state:'ready'}}});
+ assert.equal(ui.panel.releaseRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.textContent,'重新启用原生连接');
+ assert.match(ui.panel.runtimeStatus.textContent,/不会自动重新准备/);
+ assert.equal(ui.panel.runtimeRegistration.hidden,true);assert.equal(ui.panel.runtimeRegistration.textContent,'');
+});
 test('automatic native preparation stays passive and offers unknown-task recovery',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'checking'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/自动检查/);assert.equal(ui.requests.length,0);
@@ -106,6 +116,29 @@ test('automatic native preparation stays passive and offers unknown-task recover
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
  assert.equal(ui.requests.length,0);
+});
+
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates current connection from persistent launch registration`,()=>{
+ const ui=fixture(desktop),base={...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'},launchRegistration:{state:'failed',error:'fixture registration conflict'}},switch:{operation:'desktopRuntime',phase:'complete'}};
+ ui.panel.accept(base);
+ assert.match(ui.panel.runtimeStatus.textContent,/准备好/);
+ assert.match(ui.panel.runtimeRegistration.textContent,/当前连接可用.*自动接入尚未就绪/);
+ assert.match(ui.panel.runtimeRegistration.textContent,/fixture registration conflict/);
+ assert.equal(ui.panel.runtimeRegistration.hidden,false);
+ ui.language();assert.match(ui.panel.runtimeRegistration.textContent,/current connection works.*not ready/);
+ ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
+ assert.match(ui.panel.runtimeRegistration.textContent,/next time Codex starts/);
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
+ ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,launchRegistration:{state:'unchecked',lastError:'previous failure'}}});
+ assert.match(ui.panel.runtimeRegistration.textContent,/previous failure/);
+ assert.equal(ui.requests.length,0);
+});
+
+test('old runtime registration errors remain visible without the new status object',()=>{
+ const ui=fixture();ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'ready',ordinaryLaunch:false,ordinaryLaunchError:'legacy registration failure'}}});
+ assert.equal(ui.panel.runtimeRegistration.hidden,false);assert.match(ui.panel.runtimeRegistration.textContent,/legacy registration failure/);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'ready'}}});
+ assert.equal(ui.panel.runtimeRegistration.hidden,true);
 });
 
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} offers a confirmed retry only for unavailable native task state`,async()=>{
@@ -272,11 +305,11 @@ test('viewed quotas refresh at five minutes only while the account page is visib
  await ui.all().find(n=>n.attributes['aria-label']==='查看剩余额度').onclick();assert.equal(ui.requests.length,2);assert.equal(ui.requests[1].refresh,true);
 });
 
-test('desktop Codex configuration stops polling while hidden and resumes on return',async()=>{
- const ui=fixture(true);await ui.panel.refresh();assert.ok(ui.timers.some(row=>row.ms===300000&&!row.cancelled));
+test('desktop Codex configuration reads on return and stays idle between visits',async()=>{
+ const ui=fixture(true);await ui.panel.refresh();assert.equal(ui.timers.some(row=>!row.cancelled),false);
  ui.configHidden(true);assert.equal(ui.panel.visible(),false);assert.equal(ui.timers.some(row=>!row.cancelled),false);
  const before=ui.readCalls();ui.configHidden(false);await new Promise(setImmediate);
- assert.equal(ui.readCalls(),before+1);assert.ok(ui.timers.some(row=>row.ms===300000&&!row.cancelled));
+ assert.equal(ui.readCalls(),before+1);assert.equal(ui.timers.some(row=>!row.cancelled),false);
 });
 
 test('leaving during a quota batch drops its response and skips later accounts',async()=>{
@@ -322,11 +355,11 @@ test('returning during an account write refreshes the panel after the write sett
  assert.equal(ui.readCalls(),before+1);assert.equal(ui.panel.value.accounts[0].name,'new');
 });
 
-test('first account read failure stays visible and retries after ten seconds',async()=>{
+test('first account read failure stays visible until explicit refresh',async()=>{
  const ui=fixture();ui.setRead(async()=>{throw Error('offline');});await ui.panel.refresh();
  assert.match(ui.panel.error.textContent,/offline/);assert.equal(ui.panel.value,null);
- assert.ok(ui.timers.some(row=>row.ms===10000&&!row.cancelled));
- ui.setRead(async()=>structuredClone(ui.value()));await ui.fireTimer(10000);
+ assert.equal(ui.timers.some(row=>!row.cancelled),false);
+ ui.setRead(async()=>structuredClone(ui.value()));await ui.panel.refresh();
  assert.equal(ui.readCalls(),2);assert.ok(ui.panel.value);assert.equal(ui.panel.error.textContent,'');
 });
 
@@ -447,16 +480,16 @@ test('account models retain cached names and efforts when explicit refresh fails
  await ui.all().find(node=>node.tag==='button'&&node.textContent==='刷新模型').onclick();assert.equal(ui.requests.at(-1).refresh,true);assert.equal(ui.requests.at(-1).section,'models');
 });
 
-test('idle account reads do not poll every two seconds; pending account work does',async()=>{
+test('only pending account work schedules a follow-up read',async()=>{
  const ui=fixture(true),delay=()=>ui.timers[ui.panel.timer-1]?.ms;
- await ui.panel.refresh();assert.equal(delay(),300000);const idle=ui.timers[ui.panel.timer-1];assert.equal(ui.readCalls(),1);
+ await ui.panel.refresh();assert.equal(delay(),undefined);assert.equal(ui.readCalls(),1);
  ui.advance(2000);assert.equal(ui.readCalls(),1);
- ui.setValue({...ui.value(),enrollment:{phase:'waiting'}});await idle.fn();assert.equal(ui.readCalls(),2);assert.equal(delay(),2000);
- const pending=ui.timers[ui.panel.timer-1];ui.setValue({...ui.value(),enrollment:{phase:'complete'}});await pending.fn();assert.equal(ui.readCalls(),3);assert.equal(delay(),300000);
+ ui.setValue({...ui.value(),enrollment:{phase:'waiting'}});await ui.panel.refresh();assert.equal(ui.readCalls(),2);assert.equal(delay(),2000);
+ const pending=ui.timers[ui.panel.timer-1];ui.setValue({...ui.value(),enrollment:{phase:'complete'}});await pending.fn();assert.equal(ui.readCalls(),3);assert.equal(delay(),undefined);
  ui.setValue({...ui.value(),enrollment:{phase:'complete'},switch:{phase:'verifying'}});await ui.panel.refresh();assert.equal(delay(),2000);
  ui.setValue({...ui.value(),switch:{phase:'idle'},accounts:[{...ui.value().accounts[0],details:{models:{status:'loading'}}}]});await ui.panel.refresh();assert.equal(delay(),2000);
  ui.setValue({...ui.value(),accounts:[{...ui.value().accounts[0],details:{models:{status:'ready',models:[]}}}]});await ui.panel.refresh();assert.notEqual(delay(),2000);
- ui.setValue({...ui.value(),switch:{phase:'interrupted'}});await ui.panel.refresh();assert.equal(delay(),300000);
+ ui.setValue({...ui.value(),switch:{phase:'interrupted'}});await ui.panel.refresh();assert.equal(delay(),undefined);
 });
 
 test('Codex model scroller survives status reads and model timestamp changes',async()=>{

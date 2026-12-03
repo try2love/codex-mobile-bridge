@@ -4,6 +4,7 @@ import java.net.URLEncoder;
 
 /** Origins are explicit user choices; credentials never move to another origin. */
 public final class GatewayURL {
+    static boolean cloudArchive(String value){return value!=null&&value.matches("https://[a-f0-9]{64}\\.cloud\\.codexbridge\\.invalid");}
     public static String origin(String value) throws Exception {
         URI u=new URI(value.trim());String host=u.getHost();
         if(host==null||u.getRawUserInfo()!=null||u.getRawQuery()!=null||u.getPort()>65535||u.getPort()==0)throw new Exception("请填写完整网关地址，不含账号或参数");

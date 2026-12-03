@@ -27,6 +27,8 @@ enum DshMobileStore {
 final class DshMobileController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     private let entry: URL
     private var web: WKWebView!
+    private var documentFailed = false
+    var onConnected: (() -> Void)?
     init(_ url: URL) { entry = url; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidLoad() {
@@ -45,6 +47,20 @@ final class DshMobileController: UIViewController, WKNavigationDelegate, WKUIDel
     }
     @objc private func close() { dismiss(animated: true) }
     @objc private func refresh() { web.reload() }
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if webView === web, response.isForMainFrame {
+            let status = (response.response as? HTTPURLResponse)?.statusCode ?? 0
+            documentFailed = status < 200 || status >= 400
+        }
+        decisionHandler(.allow)
+    }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === web { documentFailed = false }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === web, !documentFailed, let url = webView.url, DshMobileURL.same(url, entry) else { return }
+        let connected = onConnected; onConnected = nil; connected?()
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         if DshMobileURL.same(url, entry), action.targetFrame != nil { decisionHandler(.allow); return }

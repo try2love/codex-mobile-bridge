@@ -330,3 +330,42 @@ test('Antigravity shares desktop identity and only disables phone access',async(
  assert.equal(buttons.length,2);assert.doesNotMatch(ui.dialog().textContent,/正常退出电脑 App|强制关闭 App/);
  buttons[0].onclick();assert.equal(await result,false);
 });
+
+test('Codex normal quit waits for this failed audit before a target-bound second confirmation',async()=>{
+ for(const accept of [true,false]){
+  const ui=fixture(),lifecycle=vm.runInContext('ClientLifecycle',ui.context),calls=[];
+  const client={id:'codex',name:'Codex',enabled:true,quitConfirmationSupported:true};
+  const before={clients:[client]},token='a'.repeat(48),reason='读取 SSH 主机“Fixture SSH”的会话索引超时，请检查该主机的 SSH 连接后重试';
+  const operation=async body=>{calls.push({...body});return calls.length===1?{...before,quitConfirmation:{token,reason,expiresAt:Date.now()/1000+300}}:body.cancelQuitConfirmation?before:{clients:[{...client,enabled:false}]};};
+  const pending=lifecycle.toggleRequest(client,{provider:'codex',enabled:false,quitDesktop:true},operation);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,1);assert.equal(calls[0].prepareQuitConfirmation,true);assert.ok(!Object.hasOwn(calls[0],'acknowledgeUnavailable'));
+  assert.match(ui.dialog().textContent,/Fixture SSH.*超时/);assert.match(ui.dialog().textContent,/正常退出可能中断/);
+  assert.equal(ui.document.activeElement,ui.dialog().children.at(-1).children[1]);
+  ui.dialog().children.at(-1).children[accept?0:1].onclick();
+  const value=await pending;
+  assert.equal(calls.length,2);assert.equal(calls[1].quitConfirmation,token);assert.ok(!Object.hasOwn(calls[1],'prepareQuitConfirmation'));
+  assert.equal(calls[1].acknowledgeUnavailable,accept?true:undefined);assert.equal(calls[1].cancelQuitConfirmation,accept?undefined:true);
+  assert.equal(value.clients[0].enabled,!accept);
+ }
+});
+test('old gateways and healthy Codex exits use one request without invented acknowledgements',async()=>{
+ for(const supported of [undefined,false,true]){
+  const lifecycle=require('../web/features/clients/client-lifecycle.js'),calls=[],client={id:'codex',quitConfirmationSupported:supported};
+  const payload={provider:'codex',enabled:false,quitDesktop:true};
+  await lifecycle.toggleRequest(client,payload,async value=>{calls.push(value);return {clients:[]};});
+  assert.equal(calls.length,1);assert.equal(calls[0].prepareQuitConfirmation,supported===true?true:undefined);
+  assert.ok(!Object.hasOwn(calls[0],'quitConfirmation'));assert.ok(!Object.hasOwn(calls[0],'acknowledgeUnavailable'));
+  if(supported!==true)assert.deepEqual(calls[0],payload);
+ }
+});
+test('unknown quit responses are never replayed and never create a second prompt',async()=>{
+ const ui=fixture(),lifecycle=vm.runInContext('ClientLifecycle',ui.context);let calls=0;
+ const error=Object.assign(Error('native quit result unknown'),{uncertain:true});
+ const pending=lifecycle.toggleRequest({id:'codex',quitConfirmationSupported:true},{provider:'codex',enabled:false,quitDesktop:true},async()=>{
+  if(++calls===1)return {quitConfirmation:{token:'b'.repeat(48),reason:'SSH unavailable',expiresAt:Date.now()/1000+300}};
+  throw error;
+ });
+ await new Promise(resolve=>setImmediate(resolve));ui.dialog().children.at(-1).children[0].onclick();
+ await assert.rejects(pending,error);assert.equal(calls,2);assert.equal(ui.document.body.children.length,0);
+});

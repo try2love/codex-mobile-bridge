@@ -10,8 +10,9 @@ function deriveComposerAction(state, preferred = 'queue') {
     composerFollowUpModes.includes(preferred) && availableModes.includes(preferred)
       ? preferred
       : composerFollowUpModes.find((candidate) => availableModes.includes(candidate));
-  const mode = state.running ? followUpMode || 'queue' : 'send';
-  let label = '发送';
+  const resume = !state.running && !state.hasDraft && state.resumeAvailable === true;
+  const mode = state.running ? followUpMode || 'queue' : resume ? 'resume' : 'send';
+  let label = resume ? '继续任务' : '发送';
   if (state.sending) {
     label = '正在发送…';
   } else if (state.running && mode === 'queue') {
@@ -29,9 +30,9 @@ function deriveComposerAction(state, preferred = 'queue') {
     sendDisabled:
       !!state.pending ||
       state.sendEnabled === false ||
-      !state.hasDraft ||
+      (!state.hasDraft && !resume) ||
       stop ||
-      !availableModes.includes(mode),
+      (mode !== 'resume' && !availableModes.includes(mode)),
     stopDisabled: !state.running || (!!state.pending && state.stopEnabled !== true) || state.stopEnabled === false,
     choicesDisabled: !!state.pending || state.modeEnabled === false,
   };

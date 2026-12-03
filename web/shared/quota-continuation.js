@@ -39,15 +39,20 @@ class QuotaContinuationToggle {
     }
   }
   async refresh(){
-    if(this.busy||this.reading||!this.visible())return;
-    this.reading=true;const revision=this.revision;
-    try{
-      const value=await this.read();
-      if(revision!==this.revision||!this.visible())return;
-      this.paint(value);this.input.disabled=false;
-    }catch(error){
-      if(revision===this.revision&&this.visible()){this.input.disabled=true;this.error.textContent=error.message;}
-    }finally{this.reading=false;}
+    if(this.busy||!this.visible())return;
+    // A write's follow-up refresh must not wait for the read it invalidated.
+    if(this.reading)return this.readRevision===this.revision?this.readPromise:undefined;
+    this.reading=true;const revision=this.readRevision=this.revision;
+    return this.readPromise=(async()=>{
+      try{
+        const value=await this.read();
+        if(revision!==this.revision||!this.visible())return;
+        this.paint(value);this.input.disabled=false;
+      }catch(error){
+        if(revision===this.revision&&this.visible()){this.input.disabled=true;this.error.textContent=error.message;}
+        if(![400,401,403,404,405,410,422].includes(error?.status))return false;
+      }finally{this.reading=false;}
+    })();
   }
   async change(){
     if(this.busy)return;

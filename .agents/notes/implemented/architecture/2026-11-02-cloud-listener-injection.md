@@ -2,11 +2,15 @@
 
 Status: implemented
 
-## Problem
+## 问题
 
 `cloud_connector` 导入 `bridge.api.httpd.GatewayServer` 违反 `implementation-upward` 依赖边界，用户要求修复。
 
-## Decision
+## 决策
+
+[多账号同时连接](../feature/2026-12-01-desktop-cloud-profiles.md)由 `CloudConnectors` 为各账号分别调用下述工厂，单个 Connector 的监听器与认证边界继续成立。
+
+[云共享变化订阅](2026-11-29-cloud-update-subscriptions.md)通过共用 Handler、契约适配器和引用计数来源接入，本组装点注入共享管理器，监听器关闭释放自己的订阅；直连认证隔离与应用层组装边界继续适用。
 
 `bridge.app.cloud.create_cloud_server` 创建并配置云专用监听器，运行入口把惰性工厂传给 `Connector.start`。连接器先检查 `aiohttp` 和 `noise.connection`，再分配监听器；继续管理出站传输、证明/转发策略和监听线程生命周期，不导入 HTTP 或应用层，不扩大检查规则或依赖例外。
 
@@ -16,7 +20,7 @@ Status: implemented
 
 关闭时先设置线程停止标记，再向工作线程投递普通回调；只有回调实际执行才创建断连协程。工作线程可能已经关闭事件循环但尚未退出，投递遇到这一确定状态时仍继续等待线程和关闭 HTTP 监听器、通知存储。已启动而尚未创建事件循环的工作线程同样必须等待，启动后由停止标记退出；等待继续沿用原有超时，不改变账号、会话或写入回执。
 
-## Alternatives considered
+## 备选方案
 
 最初的监听器注入没有保存独立备选方案。桌面审查发现，原 12 小时内部会话与 Connector 的连接级缓存生命周期不一致；下面只记录这次会话修复实际比较的方案。
 
@@ -24,13 +28,13 @@ Status: implemented
 - 伪造 `BridgeMobile/...` User-Agent 可触发已有移动端永久会话规则，但内部转发并非原生客户端，不应靠伪造客户端类型改变认证语义；使用云监听器的显式独立配置。
 - 关闭前检查 `loop.is_closed()` 容易实现，但检查与投递之间仍能发生关闭；捕获整个退出流程的异常则会掩盖其他清理失败。只容忍投递时确认循环已关闭的异常，并在所属循环内创建协程，避免遗留未等待的协程。
 
-## Consequences
+## 影响
 
 云响应发送结束仍等待手机关闭通道，避免尾部 credit 与桌面外层 Close 交错使成功列表读取被打断；收尾限制和三端验证见[云响应关闭顺序](../bug-fix/2026-11-04-cloud-response-peer-close.md)。
 
 应用组装与传输职责分离，原有授权隔离和线程生命周期继续成立；运行入口需要提供工厂，相关失败必须在线程启动前处理。本篇取代[自动启用记录](../feature/2026-11-02-cloud-service-auto-enable.md)中的上层导入缺口，不改变其历史测试结果。持续连接不再被独立的 12 小时内部 Cookie 截断；代价是后续增加退出路径时必须继续清理连接所有的内存令牌，不能依赖浏览器超时兜底。[桌面审查收尾](../simplification/2026-11-04-prerelease-cloud-contract-cleanup.md#桌面审查收尾)记录同批兼容残留清理。
 
-## Testing
+## 验证
 
 2026-11-02 的合成测试覆盖工厂注入、依赖/工厂失败、服务与权限隔离及生命周期。回环 HTTP 检查直连 Cookie 拒绝、Host/Origin、CSRF、本地退出和关闭，不访问真实云账号或编码会话。模块边界沿用 22 条例外；52 项云 Python（含 8 项组装）、4 项边界、66 项网络/旧中继/资源和 26 项 Node UI/IPC/i18n 回归通过，无跳过，语法和空白检查通过。当次未重启真实应用、控制浏览器、构建或部署；运行中的网关需要操作者重启以加载修改。
 
