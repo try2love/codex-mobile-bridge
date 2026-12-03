@@ -486,7 +486,7 @@ class Controller:
                                 'replaces_binding_id': record.get('replaces_binding_id', ''),
                                 'trusted': bool(pin) and matches, 'online': record.get('mobile_online') is True,
                                 'device_revoked': record.get('device_revoked') is True, **access})
-            return {'devices': devices}
+            return {'devices': devices, **{key: config[key] for key in ('origin', 'account_id', 'gateway_id')}}
 
     def set_binding_access(self, value, block=None, *, expected_authority=None):
         binding = str(uuid.UUID(value['binding_id']))

@@ -46,3 +46,7 @@ Windows 构建禁用不需要的 Windows 7 thunk 下载，以 IP Helper 替代 p
 ## Consequences
 
 直连减少云端业务带宽，业务仍受本地信任和 Noise 保护。代价是每绑定增加用户态网络实例及独立连接管理；NAT 穿透并非总能成功，失败继续中继。iOS 挂起后不能保证连接存活，离线远程撤销没有固定期限。LGPL 许可和完整对应源码随分发；打包体积、广泛真实网络成功率和耗电仍需持续测量。
+
+## 后续替换
+
+[VNT 统一云传输](../../implemented/architecture/2026-12-02-vnt-cloud-transport.md)已取代旧云业务承载；本篇保留原决定的理由及仍有效的身份、流控和撤销约束。

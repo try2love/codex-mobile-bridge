@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import sqlite3
@@ -6,9 +7,47 @@ import unittest
 import uuid
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from bridge.features.network.cloud_connector import Connector
 from bridge.features.network.cloud_crypto import decrypt_preview, new_key, public_key
 from bridge.features.notifications.cloud import CloudNotifications
+
+
+class CloudNotificationWakeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_idle_link_reads_only_after_invalidation_or_local_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            probes, reads = asyncio.Queue(), asyncio.Queue()
+
+            def version():
+                probes.put_nowait(None)
+                return 0
+
+            manager = SimpleNamespace(data_dir=directory, mobile=SimpleNamespace(version=version))
+            connector = Connector(directory, SimpleNamespace(notifications=manager))
+            connector.ws = SimpleNamespace(closed=False)
+            connector.relay_current = lambda: True
+
+            async def read():
+                reads.put_nowait(None)
+
+            connector.recheck_access = read
+            with patch('bridge.features.network.cloud_connector.NOTIFICATION_LOCAL_SCAN', .01):
+                pump = asyncio.create_task(connector.notification_pump())
+                try:
+                    await asyncio.wait_for(reads.get(), 2)
+                    for _ in range(3):
+                        await asyncio.wait_for(probes.get(), 2)
+                    self.assertTrue(reads.empty())
+                    connector.notification_wake.set()
+                    await asyncio.wait_for(reads.get(), 2)
+                    (Path(directory) / 'notification-policies.json').touch()
+                    await asyncio.wait_for(reads.get(), 2)
+                finally:
+                    pump.cancel()
+                    await asyncio.gather(pump, return_exceptions=True)
+                    connector.notifications.close()
 
 
 class CloudNotificationsTests(unittest.TestCase):
@@ -36,11 +75,11 @@ class CloudNotificationsTests(unittest.TestCase):
                 'title': 'Test completion', 'body': 'A private task completed'}
 
     def drain(self, send=None, current=lambda: True):
-        self.outbox.drain(self.config, [self.binding], lambda _: self.pin, self.desktop, self.snapshot,
-                          send or (lambda path, value: self.calls.append((path, value))), current)
+        return self.outbox.drain(self.config, [self.binding], lambda _: self.pin, self.desktop, self.snapshot,
+                                 send or (lambda path, value: self.calls.append((path, value))), current)
 
     def baseline(self):
-        self.drain()
+        self.assertIsNone(self.drain())
         self.assertEqual(self.calls, [])
 
     def advance(self, sequence):
@@ -91,12 +130,12 @@ class CloudNotificationsTests(unittest.TestCase):
             self.calls.append((path, value))
             raise TimeoutError('local test lost response')
 
-        self.drain(lost)
+        self.assertEqual(self.drain(lost), self.now + 5)
         self.restart()
-        self.drain(lost)
+        self.assertEqual(self.drain(lost), self.now + 5)
         self.assertEqual(len(self.calls), 1)
         self.now += 5
-        self.drain()
+        self.assertIsNone(self.drain())
         self.assertEqual(self.calls[0], self.calls[1])
         self.assertEqual(self.row(self.calls[0][1]['envelope']['notification_id'])['status'], 'accepted')
 

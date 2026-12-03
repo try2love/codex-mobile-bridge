@@ -198,7 +198,7 @@ class CloudAutomaticDiscovery(unittest.TestCase):
         self.assertIsNotNone(restored.accounts.trusted_pin(self.config, self.binding))
         self.assertIsNone(restored.pin(self.binding))
         self.assertEqual(restored.accounts.status()['bindings'][0]['sync_state'], 'unconfirmed')
-        self.assertEqual(restored.control({'action': 'devices'}), {'devices': []})
+        self.assertEqual(restored.control({'action': 'devices'})['devices'], [])
         self.assertIsNone(restored.accounts.trusted_pin(self.config, self.binding))
         self.assertFalse(any(call.args[2:3] == ('DELETE',) for call in restored.accounts.request.call_args_list))
 

@@ -48,8 +48,31 @@ test('account Web footer opens management panels and returns to the computer dir
 
 test('account login, live desktop assets, previews, computer storage and logout',async({page,context,baseURL},testInfo)=>{
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
- const errors=[],bad=[];page.on('pageerror',error=>errors.push(error.message));page.on('response',r=>{if(r.status()>=400&&!r.url().endsWith('/favicon.ico'))bad.push([r.status(),r.url()]);});
- const pending=new Set();page.on('request',request=>pending.add(request));for(const event of ['requestfinished','requestfailed'])page.on(event,request=>pending.delete(request));
+ const errors=[],bad=[];let signingOut=false,departingEvents='';
+ async function navigate(url){
+  const previous=new URL(page.url());
+  departingEvents=previous.pathname.startsWith('/d/')?previous.pathname+'api/cloud/events':'';
+  try{await page.goto(url);}finally{departingEvents='';}
+ }
+ page.on('pageerror',error=>{
+  if(signingOut&&error.message.includes('/api/cloud/events')&&error.message.includes('access control checks'))return;
+  // WebKit reports the old document's aborted fetch as a pageError while a
+  // different computer is loading. Restrict this allowance to that exact URL
+  // and the navigation window; active-document stream errors remain failures.
+  if(departingEvents&&error.message.endsWith(departingEvents+' due to access control checks.'))return;
+  errors.push(error.message);
+ });
+ page.on('response',r=>{
+  const path=new URL(r.url()).pathname;
+  if(signingOut&&[401,502].includes(r.status())&&path.endsWith('/api/cloud/events'))return;
+  if(r.status()>=400&&path!='/favicon.ico')bad.push([r.status(),path]);
+ });
+ const pending=new Set(), eventStreams=new Set();
+ page.on('request',request=>{
+  const path=new URL(request.url()).pathname;
+  (/\/api\/(?:cloud\/)?events$/.test(path)?eventStreams:pending).add(request);
+ });
+ for(const event of ['requestfinished','requestfailed'])page.on(event,request=>{pending.delete(request);eventStreams.delete(request);});
  await login(page);
  const links=await page.locator('#gateways a').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('href')));
  await page.goto(links[0]);await expect(page.locator('#app')).toBeVisible({timeout:40000});await expect(page.locator('#bootstrap-status')).toBeHidden();
@@ -67,11 +90,11 @@ test('account login, live desktop assets, previews, computer storage and logout'
 	 await same.evaluate(()=>{window.fixtureEvents=[];window.addEventListener('storage',event=>fixtureEvents.push(event.key));});
 	 await page.evaluate(()=>localStorage.setItem('fixture-sync','same computer'));
 	 await expect.poll(()=>same.evaluate(()=>fixtureEvents.includes('fixture-sync'))).toBe(true);
- await page.goto(links[1]);await expect(page.locator('#app')).toBeVisible({timeout:40000});
+ await navigate(links[1]);await expect(page.locator('#app')).toBeVisible({timeout:40000});
  expect(await page.evaluate(()=>localStorage.getItem('fixture-draft'))).toBe(null);
  await page.evaluate(()=>localStorage.setItem('fixture-draft','second computer'));
 	 await page.evaluate(()=>localStorage.setItem('fixture-cross','different computer'));
- await page.goto(links[0]);await expect(page.locator('#app')).toBeVisible({timeout:40000});
+ await navigate(links[0]);await expect(page.locator('#app')).toBeVisible({timeout:40000});
  expect(await page.evaluate(()=>localStorage.getItem('fixture-draft'))).toBe('first computer');
 	 await page.evaluate(()=>localStorage.setItem('fixture-barrier','same computer'));
 	 await expect.poll(()=>same.evaluate(()=>fixtureEvents.includes('fixture-barrier'))).toBe(true);
@@ -80,6 +103,13 @@ test('account login, live desktop assets, previews, computer storage and logout'
  // Revocation cancels reads in flight. Finish the final list refresh before
  // checking the independent successful-logout path under injected latency.
  await expect.poll(()=>pending.size).toBe(0);
- await page.evaluate(async()=>{await api('/api/logout',{});showLogin();});await expect(page).toHaveURL(baseURL+'/');await expect(page.locator('#login')).toBeVisible();
+ await expect.poll(()=>eventStreams.size).toBeGreaterThan(0);
+ const logout=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/api/logout'));
+ signingOut=true;
+ await page.evaluate(()=>document.getElementById('logout').click());
+ expect((await logout).status()).toBe(200);
+ await expect(page).toHaveURL(baseURL+'/');await expect(page.locator('#login')).toBeVisible();
+ const revoked=await context.request.get(links[0]+'api/clients',{maxRedirects:0});
+ expect(revoked.status()).toBe(401);
  expect(errors).toEqual([]);expect(bad).toEqual([]);
 });

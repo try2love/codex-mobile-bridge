@@ -190,10 +190,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native/bridge-p2p
-      - name: Install P2P protobuf compiler on macOS
-        if: runner.os == 'macOS'
-        run: command -v protoc || brew install protobuf
+          workspaces: native/bridge-vnt
       - name: Build self-contained Intel macOS cryptography
         if: runner.os == 'macOS' && matrix.arch == 'x64'
         run: OPENSSL_STATIC=1 python -m pip install --no-cache-dir --no-binary cryptography cryptography==50.0.2
@@ -267,7 +264,7 @@ jobs:
             dist/desktop/*.dmg
             dist/desktop/*.zip
             dist/desktop/*.exe
-            dist/p2p/bridge-p2p-corresponding-source.tar.gz
+            dist/vnt/bridge-vnt-source.tar.gz
 
   linux:
     if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse'
@@ -298,7 +295,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native/bridge-p2p
+          workspaces: native/bridge-vnt
       - name: Install Linux build and display dependencies
         run: |
           sudo apt-get update
@@ -342,7 +339,7 @@ jobs:
           path: |
             dist/desktop/*.deb
             dist/desktop/*.AppImage
-            dist/p2p/bridge-p2p-corresponding-source.tar.gz
+            dist/vnt/bridge-vnt-source.tar.gz
       - uses: actions/upload-artifact@v4
         if: always()
         with:

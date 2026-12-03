@@ -29,3 +29,7 @@ Status: implemented
 依赖 #132 的 Rust P2P wrapper、固定源码与第三方许可须实际入包，不能用未匹配源码的 EasyTier 通用程序代替。网络设置的交互及回滚规则沿用 [网络设置重启说明](2026-11-29-network-settings-restart.md)。
 
 云界面及必要网络依赖移入 fork `main` 的范围与验证见 [PR #132 源分支整合](../process/2026-12-01-pr132-cloud-ui-integration.md)，本篇保留原 Test 集成记录。
+
+## VNT 传输归属
+
+云连接的承载、固定入口、作用域和生命周期由 [VNT 统一云传输](../architecture/2026-12-02-vnt-cloud-transport.md)持有。本篇保留仍有效的业务、权限、事件或安装约束与原阶段验证；旧传输及其产物不再代表现行云连接。

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +18,7 @@ import aiohttp
 from bridge.api import assets
 from bridge.api.cloud_web import adapt_response, is_resource
 from bridge.api.httpd import GatewayServer
-from bridge.features.network.cloud_web import CloudWeb, CHUNK
+from bridge.features.network.cloud_web import CloudWeb, WebScope, CHUNK
 from bridge.features.network.cloud_account import Controller
 from bridge.features.network.cloud_connector import Connector
 from bridge.features.notifications.channels import write_json
@@ -41,7 +42,7 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
                                    web_access_state=lambda _: dict(self.grant))
         self.owner = SimpleNamespace(server=self.server, local_origin=self.origin, local=self.local,
             closed=threading.Event(), accounts=accounts, relay_current=lambda _: True)
-        self.web = CloudWeb(self.owner)
+        self.web = WebScope(self.owner)
         self.web.config, self.web.token, self.web.origin = dict(self.config), 'synthetic', 'https://cloud.test:18787'
         self.web.revision = 1
         self.session = str(uuid.uuid4())
@@ -280,12 +281,14 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
                 for icon in manifest['icons']:
                     self.assertTrue(icon['src'].startswith(base + '/'), icon['src'])
 
-    async def test_disabled_gate_never_looks_up_capabilities_or_opens_socket(self):
+    async def test_disabled_gate_never_looks_up_transport_or_starts_helper(self):
         self.grant['allowed'] = False
-        self.owner.accounts.request = Mock(side_effect=AssertionError('cloud network used'))
-        remote = Mock()
-        await self.web.connect(remote)
-        remote.ws_connect.assert_not_called()
+        self.owner.accounts.device_request = Mock(side_effect=AssertionError('cloud network used'))
+        web = CloudWeb(self.owner)
+        with patch('asyncio.create_subprocess_exec', new_callable=AsyncMock) as start:
+            await web.prepare(str(uuid.uuid4()))
+        self.owner.accounts.device_request.assert_not_called()
+        start.assert_not_awaited()
         with self.assertRaises(PermissionError):
             self.web.validate_request(self.request())
         self.assertEqual(self.web.sessions, {})
@@ -307,14 +310,20 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
         self.grant.update(allowed=True, revision=3)
         self.assertFalse(self.web.current(), 're-enabling must not restore an old connection')
 
-    async def test_disable_during_capability_lookup_cannot_finish_stale_connection(self):
-        def capabilities(*_):
+    async def test_disable_during_transport_lookup_cannot_start_a_stale_helper(self):
+        scope = str(uuid.uuid4())
+        def transport(*_):
             self.grant.update(allowed=True, revision=3)
-            return {'web_client': {'enabled': True, 'protocol': 'bridge-web-proxy-v1', 'origin': self.web.origin}}
-        self.owner.accounts.request = capabilities
-        remote = Mock()
-        await self.web.connect(remote)
-        remote.ws_connect.assert_not_called()
+            return {**self.config, 'device_id': self.config['gateway_id'], 'protocol': 'vnt-v1',
+                    'web_origin': self.web.origin, 'web_session_id': self.session,
+                    'settings': {'scope_id': scope, 'role': 'gateway', 'service': 'bridge.web.v1', 'generation': 1}}
+        self.owner.accounts.device_request = transport
+        web = CloudWeb(self.owner)
+        with patch('asyncio.create_subprocess_exec', new_callable=AsyncMock) as start:
+            with self.assertRaises(PermissionError):
+                await web.prepare(scope)
+        start.assert_not_awaited()
+        self.assertEqual(web.scopes, {})
 
     async def test_permission_is_checked_again_after_body_before_local_dispatch(self):
         queue = asyncio.Queue()
@@ -325,6 +334,56 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
                 await self.web.forward_request(self.request(), queue)
             local_request.assert_not_called()
         self.assertEqual(self.web.sessions, {})
+
+    async def check_transport_retirement(self, trigger):
+        from aiohttp import web
+        self.web.scope_id = str(uuid.uuid4())
+        self.web.web_session_id, self.web.generation = self.session, 1
+        self.owner.accounts.device_request = Mock(return_value={
+            'settings': {'generation': 1}, 'web_session_id': self.session})
+        app = web.Application()
+        app.router.add_get('/bridge-web-vnt', self.web.accept)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, '127.0.0.1', 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        process = await asyncio.create_subprocess_exec(sys.executable, '-c',
+            'import sys; sys.stdin.buffer.read()', stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE)
+        manager = CloudWeb(self.owner)
+        manager.scopes[self.web.scope_id] = {'scope': self.web, 'runner': runner,
+            'process': process, 'drain': asyncio.create_task(process.stdout.read()), 'settings': {}}
+        watcher = asyncio.create_task(manager.run(None))
+        try:
+            if trigger == 'timeout':
+                self.web.connect_deadline = time.monotonic() - 1
+            else:
+                headers = {'X-Bridge-Local': self.web.local_credential, 'X-Bridge-Scope': self.web.scope_id,
+                           'X-Bridge-Generation': '1'}
+                async with self.local.ws_connect(f'http://127.0.0.1:{port}/bridge-web-vnt',
+                        protocols=('bridge-web-proxy-v1',), headers=headers) as ws:
+                    if trigger == 'logout':
+                        await ws.send_json({'kind': 'close_session', 'session_id': self.session})
+                        await asyncio.wait_for(ws.receive(), 3)
+            await asyncio.wait_for(process.wait(), 3)
+            self.assertEqual(process.returncode, 0, 'helper must exit through stdin EOF')
+            self.assertFalse(self.web.current())
+            self.assertNotIn(self.web.scope_id, manager.scopes)
+            with self.assertRaises(OSError):
+                await asyncio.open_connection('127.0.0.1', port)
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+
+    async def test_web_disconnect_releases_helper_and_private_listener(self):
+        await self.check_transport_retirement('disconnect')
+
+    async def test_web_logout_releases_helper_and_private_listener(self):
+        await self.check_transport_retirement('logout')
+
+    async def test_web_unconnected_scope_expires_and_releases_helper(self):
+        await self.check_transport_retirement('timeout')
 
     async def test_desktop_control_disconnects_real_web_sessions_only(self):
         with tempfile.TemporaryDirectory() as directory:
