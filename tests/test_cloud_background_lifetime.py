@@ -67,3 +67,35 @@ class CloudBackgroundLifetimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         web.disconnect.assert_awaited_once()
+
+
+class CloudRuntimeConstructionTests(unittest.TestCase):
+    def test_connector_constructs_without_a_loop_and_binds_waiters_to_worker(self):
+        import concurrent.futures
+        import tempfile
+        from pathlib import Path
+
+        def worker(directory):
+            connector = Connector(directory, None)
+            async def exercise():
+                wake = connector.notification_wake
+                waiting = asyncio.create_task(wake.wait())
+                asyncio.get_running_loop().call_soon(wake.set)
+                await asyncio.wait_for(waiting, 1)
+                lock = connector.transport.lock
+                await lock.acquire()
+                queued = asyncio.create_task(lock.acquire())
+                await asyncio.sleep(0)
+                self.assertFalse(queued.done())
+                lock.release()
+                await asyncio.wait_for(queued, 1)
+                lock.release()
+            try:
+                asyncio.run(exercise())
+            finally:
+                connector.notifications.close()
+
+        parent = Path(__file__).resolve().parents[1] / '.tmp'
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent) as directory, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(worker, directory).result(timeout=5)

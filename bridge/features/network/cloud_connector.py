@@ -126,12 +126,19 @@ class Connector:
         self.config = self.secret = None
         self.sessions = {}
         self.notifications = CloudNotifications(directory)
-        self.notification_wake = asyncio.Event()
+        self._notification_wake = None
         self.wake = None
         from bridge.features.network.cloud_transport import Transport
         self.transport = Transport(self)
         self.policy_generation = 0
         self.last_status = None
+
+    @property
+    def notification_wake(self):
+        # Python 3.9 binds primitives at creation; the worker owns this loop.
+        if self._notification_wake is None:
+            self._notification_wake = asyncio.Event()
+        return self._notification_wake
 
     def preview_public_key(self):
         return base64.b64encode(public_key(base64.b64decode(self.secret['preview_private'], validate=True))).decode('ascii')
