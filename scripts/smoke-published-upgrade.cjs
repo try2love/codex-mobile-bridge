@@ -9,6 +9,7 @@ const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function baselinePolicy(version,platform=process.platform){
   if(version===previousStableVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
+  if(version===previousPreviewVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
   assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version),'Unknown official baseline');
   if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
   return {state:platform==='linux'?'unsupported':'current',includeCandidate:platform!=='linux'&&version===oldVersion,
@@ -587,8 +588,9 @@ async function main(){
           if(policy.channelDiscoveryTested){
             assert.equal(value.currentChannel,'preview');assert.equal(value.channel,'preview');
             await ui.evaluate("document.getElementById('update-channel').value='stable';document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));");
-            const stable=await until(async()=>{const value=await ui.evaluate('snapshot.update');if(value.state==='error')throw Error(value.message);return value.state==='available'&&value;},baseline+' signed stable discovery');
-            assert.equal(stable.version,oldVersion);assert.equal(stable.intent,'return-stable');assert.equal(stable.requiresConfirmation,true);assert.ok(stable.candidateId);
+            const stable=await until(async()=>{const value=await ui.evaluate('snapshot.update');if(value.state==='error'&&!policy.stableChannelRejected)throw Error(value.message);return value.state===(policy.stableChannelRejected?'error':'available')&&value;},baseline+' signed stable discovery');
+            if(policy.stableChannelRejected)assert.match(stable.message,/不适用于/);
+            else {assert.equal(stable.version,oldVersion);assert.equal(stable.intent,'return-stable');assert.equal(stable.requiresConfirmation,true);assert.ok(stable.candidateId);}
             await ui.evaluate("document.getElementById('update-channel').value='preview';document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));");
             await until(async()=>{const value=await ui.evaluate('snapshot.update');return value.channel==='preview'&&value.state==='current';},baseline+' channel restored');
           }
