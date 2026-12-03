@@ -5,11 +5,14 @@ terminal-and-phone mark. `tray-template.svg` is its monochrome macOS menu-bar
 adaptation. Do not edit the exported PNG/ICO files by hand.
 
 Run `npm ci` and then `npm run icons:desktop` to export the desktop, web, and
-website assets. The command uses the project's Electron renderer in a hidden
-window, writes both appearances at the existing sizes, creates multi-size
-Windows ICOs, and generates the macOS template images. No gateway or user
-account is opened. The website copy of `brand-icons.js` is also generated from
-`web/shared/brand-icons.js`.
+website assets, including the static light icons for both interactive demos.
+After refreshing the desktop assets, run `npm run icons:desktop -- --mobile-only`
+to export the Android, iOS, and HarmonyOS assets. HarmonyOS uses the light
+artwork with separate launcher layers and reuses the desktop PNG at launch.
+Both commands use the project's hidden
+Electron renderer without opening the gateway or a user account. The desktop
+export also writes both Windows ICOs, the macOS template images, and the website
+copy of `web/shared/brand-icons.js`.
 
 - Windows running window/taskbar and tray icons follow the Windows **system**
   appearance, which may differ from its app appearance. Desktop page branding

@@ -23,7 +23,7 @@ class TerminalSessionMissing(KeyError):
 
 class CommandJob:
     def __init__(self, root, command):
-        self.lock = threading.RLock()
+        self.lock = threading.RLock(); self.changed = threading.Event()
         self.text = ''; self.end = 0; self.code = None; self.reason = ''
         self.done = threading.Event(); self.created = time.monotonic()
         self.command = command; self.root = str(root)
@@ -42,6 +42,13 @@ class CommandJob:
     def append(self, text):
         with self.lock:
             self.end += len(text); self.text = (self.text + text)[-MAX_OUTPUT:]
+            if text: self.changed.set()
+
+    def wait_for_output(self, previous, delay):
+        with self.lock:
+            if previous != (self.end, self.done.is_set()): return
+            self.changed.clear()
+        self.changed.wait(delay)
 
     def _read(self):
         decoder = codecs.getincrementaldecoder('utf-8')('replace')
@@ -53,7 +60,7 @@ class CommandJob:
             self.append(decoder.decode(b'', final=True))
             self.code = self.process.wait()
         finally:
-            self.process.stdout.close(); self.done.set()
+            self.process.stdout.close(); self.done.set(); self.changed.set()
 
     def _timeout(self):
         if not self.done.wait(MAX_SECONDS): self.stop('命令已达到 30 分钟运行上限')
@@ -117,7 +124,7 @@ class RemoteCommandJob(CommandJob):
     def __init__(self, alias, root, command):
         if not alias or alias.startswith('-') or any(c.isspace() for c in alias):
             raise ValueError('SSH 别名无效')
-        self.lock = threading.RLock(); self.text = ''; self.end = 0; self.code = None; self.reason = ''
+        self.lock = threading.RLock(); self.changed = threading.Event(); self.text = ''; self.end = 0; self.code = None; self.reason = ''
         self.done = threading.Event(); self.created = time.monotonic(); self.command = command; self.root = str(root)
         source = Path(__file__).read_text(encoding='utf-8')
         source += '\nserve_remote(' + repr(str(root)) + ', ' + repr(command) + ')\n'
@@ -141,7 +148,7 @@ class RemoteCommandJob(CommandJob):
             for line in self.process.stdout:
                 event = json.loads(line)
                 if event['reset']:
-                    with self.lock: self.text = event['output'][-MAX_OUTPUT:]; self.end = event['cursor']
+                    with self.lock: self.text = event['output'][-MAX_OUTPUT:]; self.end = event['cursor']; self.changed.set()
                 else: self.append(event['output'])
                 if not event['running']:
                     self.code = event['exitCode']; self.reason = event['message']; finished = True
@@ -151,7 +158,7 @@ class RemoteCommandJob(CommandJob):
         finally:
             self.process.stdout.close()
             if not finished: self.process.kill()
-            self.process.wait(); self.process.stdin.close(); self.done.set()
+            self.process.wait(); self.process.stdin.close(); self.done.set(); self.changed.set()
 
     def stop(self, reason='已停止'):
         if self.done.is_set(): return
