@@ -202,6 +202,26 @@ test('Linux package discovery remains in the installed channel and cannot imply 
     assert.throws(()=>verifyUpdateDiscovery({...update,channel:channel==='stable'?'preview':'stable',state:'idle'},current));
   }
 });
+test('channel acceptance waits for the real renderer to settle before and after changing channels',async()=>{
+  const {changeUpdateChannel}=require('../scripts/smoke-published-upgrade.cjs');
+  const source=sync.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
+  const handler=source.slice(source.indexOf('async function checkUpdateChannel(){'),source.indexOf("$('check-update').onclick"));
+  const calls=[],channel={value:'preview'},context=vm.createContext({
+    updateBusy:false,updateCacheState:{deleting:false},updateChannel:'preview',snapshot:{update:{state:'current',channel:'preview'}},
+    $:()=>channel,document:{getElementById:()=>channel},Event:class{},renderUpdate(){},feedback(){},
+    api:{checkUpdate:async({channel})=>{calls.push(channel);context.snapshot.update={state:channel==='stable'?'error':'current',channel};}},
+    refresh:()=>new Promise(resolve=>setTimeout(resolve,25))
+  });
+  vm.runInContext(handler,context);
+  channel.dispatchEvent=()=>{assert.equal(context.updateBusy,false,'channel changes must wait for the prior refresh');void context.checkUpdateChannel();};
+  const previous=context.checkUpdateChannel();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(context.snapshot.update.state,'current');assert.equal(context.updateBusy,true);
+  const ui={evaluate:expression=>vm.runInContext(expression,context)};
+  const stable=await changeUpdateChannel(ui,'stable');await previous;
+  assert.equal(stable.state,'error');assert.equal(stable.channel,'stable');assert.equal(context.updateBusy,false);
+  const preview=await changeUpdateChannel(ui,'preview');assert.equal(preview.state,'current');assert.equal(preview.channel,'preview');
+  assert.deepEqual(calls,['preview','stable','preview']);
+});
 test('baseline expectations respect old Linux support and published preview manifest availability',()=>{
   for(const platform of ['darwin','win32']){
     assert.deepEqual(baselinePolicy('2.2.1',platform),{state:'current',includeCandidate:true,previewDiscoveryTested:true});
