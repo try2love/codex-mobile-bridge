@@ -254,6 +254,7 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn((base + '/cloud-web.js?v=').encode(), html)
         self.assertIn((base + '/bootstrap.js?v=').encode(), html)
         self.assertNotIn(b'src="/bootstrap.js', html)
+        self.assertRegex(html, rb'<link rel="manifest" crossorigin="use-credentials" href="' + re.escape(base.encode()) + rb'/manifest.webmanifest')
         theme_urls = re.findall(rb'data-icon-(?:light|dark)="([^"]+)"', html)
         self.assertTrue(theme_urls)
         self.assertTrue(all(url.startswith((base + '/').encode()) for url in theme_urls), theme_urls)

@@ -7,6 +7,36 @@ async function login(page){
  await expect(page.locator('#gateways a[href]')).toHaveCount(2);
 }
 
+test('authenticated install manifest follows the selected computer and theme',async({page,context,browserName})=>{
+ await login(page);
+ const links=await page.locator('#gateways a').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('href')));
+ const cdp=browserName==='chromium'?await context.newCDPSession(page):null;
+ for(const computer of links){
+  await page.goto(computer);await expect(page.locator('#app')).toBeVisible({timeout:40000});
+  const link=page.locator('link[rel="manifest"]');
+  await expect(link).toHaveAttribute('crossorigin','use-credentials');
+  for(const theme of ['light','dark']){
+   const response=page.waitForResponse(r=>new URL(r.url()).pathname===computer+`manifest${theme==='dark'?'-dark':''}.webmanifest`);
+   await link.evaluate((node,theme)=>{node.href=node.getAttribute(`data-icon-${theme}`);},theme);
+   if(cdp){
+    const result=await cdp.send('Page.getAppManifest');
+    expect(result.errors).toEqual([]);
+    const manifest=JSON.parse(result.data);
+    for(const key of ['id','scope','start_url'])expect(manifest[key]).toBe(computer);
+    for(const icon of manifest.icons)expect(icon.src.startsWith(computer)).toBe(true);
+   }else{
+    // WebKit does not expose the browser installation fetch via CDP. Exercise
+    // the same credential mode and scoped manifest resource over HTTP.
+    await link.evaluate(async node=>{await fetch(node.href,{credentials:'include'});});
+   }
+   expect((await response).status()).toBe(200);
+  }
+ }
+ if(cdp)await cdp.detach();
+ await context.clearCookies();
+ expect((await page.request.get(links[0]+'manifest.webmanifest')).status()).toBe(401);
+});
+
 test('account Web footer opens management panels and returns to the computer directory',async({page,context,baseURL})=>{
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
  const panelErrors=[];page.on('response',response=>{
