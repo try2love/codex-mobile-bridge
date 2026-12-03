@@ -37,6 +37,8 @@ Continue **Codex, Claude Code / Cowork, DeepSeek Harness and ZCode** sessions fr
 
 Tasks run on the original computer, or the original SSH host for Codex remote sessions. Bridge reuses the desktop session, authentication and execution environment. Your phone does not need the same model-service account: use gateway login or revocable QR pairing.
 
+Cloud connections use VNT application channels with automatic direct or VNTS relay routing. Phones retain Noise encryption and desktop approval; cloud Web access has a separate transport scope. Upgrade the server, desktop and mobile app together: older cloud protocols require an upgrade. Remote desktop interfaces are reserved and disabled; screen streaming and input control are not implemented. See the [VNT architecture record](.agents/notes/implemented/architecture/2026-12-02-vnt-cloud-transport.md).
+
 ## v2.2.0 updates
 
 - **ZCode joins the workbench:** continue native chats, send attachments, answer questions and approvals, select models and Skills, and manage API connections and reported quota. Local connections are included on macOS, Windows and Linux; configured official remote access is also supported.

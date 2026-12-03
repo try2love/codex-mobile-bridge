@@ -133,6 +133,7 @@ class CloudNotifications:
     def drain(self, config, bindings, pins, private, snapshot, send, current=lambda: True):
         """Only bounded, same-ID idempotent notification retries are permitted."""
         account = self._account(config)
+        retry_at = None
         for binding in bindings[:200]:
             identifier = binding.get('id')
             pin = pins(identifier)
@@ -177,10 +178,8 @@ class CloudNotifications:
                         for row in cancelling:
                             db.execute("UPDATE events SET status='discarded' WHERE account=? AND binding=? AND notification=? AND status='cancelling'",
                                        (account, identifier, row['notification']))
-            if not enabled:
-                continue
             with self.lock:
-                pending = list(db.execute("SELECT * FROM events WHERE account=? AND binding=? AND status='pending' AND attempts<6 AND next<=? ORDER BY expires LIMIT 10", (account, identifier, self.clock())))
+                pending = list(db.execute("SELECT * FROM events WHERE account=? AND binding=? AND status='pending' AND attempts<6 AND next<=? ORDER BY expires LIMIT 10", (account, identifier, self.clock()))) if enabled else ()
             for row in pending:
                 if not current():
                     return
@@ -198,6 +197,15 @@ class CloudNotifications:
                     continue
                 with self.lock, db:
                     db.execute("UPDATE events SET status='accepted' WHERE account=? AND binding=? AND notification=? AND status='pending'", (account, identifier, row['notification']))
+            with self.lock:
+                due = db.execute("""SELECT min(CASE
+                    WHEN status='pending' AND attempts<6 AND ? AND next<expires THEN next
+                    WHEN status='cancelling' AND cancel_attempts<6 AND cancel_next<expires THEN cancel_next END)
+                    FROM events WHERE account=? AND binding=? AND expires>?""",
+                                 (enabled, account, identifier, self.clock())).fetchone()[0]
+            if due is not None:
+                retry_at = due if retry_at is None else min(retry_at, due)
+        return retry_at
 
     def close(self):
         with self.lock:

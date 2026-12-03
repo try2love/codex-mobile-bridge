@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from bridge.features.network.cloud_account import CloudError, Controller, gateway_name, scope, verified_entitlement
-from bridge.features.network.cloud_connector import Connector, validate_request
+from bridge.features.network.cloud_connector import Channel, Connector, validate_request
 from bridge.features.network.cloud_crypto import exact_origin, new_key, public_key
 from bridge.features.notifications.channels import read_json, save_settings, settings, write_json
 
@@ -749,18 +749,19 @@ class CloudAccountsTests(unittest.TestCase):
     def test_logout_fences_frames_waiting_for_the_send_lock(self):
         connector = self.connector()
         connector.config = self.config
-        connector.ws = SimpleNamespace(closed=False, send_bytes=AsyncMock())
+        context = connector.authority_context()
+        ws = SimpleNamespace(closed=False, send_bytes=AsyncMock())
         async def send():
-            connector.send_lock = asyncio.Lock()
-            await connector.send_lock.acquire()
-            queued = asyncio.create_task(connector.send_frame(2, str(uuid.uuid4()), str(uuid.uuid4()), b'synthetic-record'))
-            await asyncio.sleep(0)
-            write_json(self.controller.path, {})
-            connector.send_lock.release()
+            channel = Channel(connector, str(uuid.uuid4()), str(uuid.uuid4()), bytes(32), ws,
+                              lambda: connector.authority_matches(context))
+            async with channel.send_lock:
+                queued = asyncio.create_task(channel.record(b'synthetic-record'))
+                await asyncio.sleep(0)
+                write_json(self.controller.path, {})
             await queued
-        with self.assertRaises(CloudError):
+        with self.assertRaises(ConnectionError):
             asyncio.run(send())
-        connector.ws.send_bytes.assert_not_awaited()
+        ws.send_bytes.assert_not_awaited()
 
     def test_forwarding_checks_framing_without_api_permissions(self):
         value = {'kind': 'request', 'id': str(uuid.uuid4()), 'method': 'GET',

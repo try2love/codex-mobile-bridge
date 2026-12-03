@@ -91,3 +91,7 @@ Local 的 package name 使用 `codex-mobile-bridge-local`，由现有更新器�
 ## Consequences
 
 自用编译不再依赖正式发布者的私钥，同时保留组件身份边界。本地版没有 Apple Developer ID 或公证，跨机器分发仍可能触发 Gatekeeper。官方应用内更新不适用于此包，后续更新需要重新本地编译。丢失本地私钥会改变下一次构建的组件身份，不能视为同签名构建的无缝接续。打包及身份验收不代替真实 ZCode 聊天或手机连接验收。
+
+## VNT 传输归属
+
+云连接的承载、固定入口、作用域和生命周期由 [VNT 统一云传输](../architecture/2026-12-02-vnt-cloud-transport.md)持有。本篇保留仍有效的业务、权限、事件或安装约束与原阶段验证；旧传输及其产物不再代表现行云连接。

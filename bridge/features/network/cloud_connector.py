@@ -16,14 +16,16 @@ from relay.http_framing import validate_http_request, request_headers
 from bridge.features.auth.tls import client_context
 from bridge.features.auth.auth import session_file_lock
 from bridge.features.network.cloud_account import Controller, CloudError, scope
-from bridge.features.network.cloud_crypto import (ControlCipher, control_prologue, decode_frame,
+from bridge.features.network.cloud_crypto import (ControlCipher, control_prologue,
                                                  decode_key, encode_frame, encode_message, public_key,
                                                  pairing_safety_code)
+from bridge.features.network.updates import notification_revision
 from bridge.features.notifications.channels import read_json, write_json
 from bridge.features.notifications.cloud import CloudNotifications
 
 MAX_CHANNELS = 16
 WINDOW = 4
+NOTIFICATION_LOCAL_SCAN = 5
 LOG = logging.getLogger(__name__)
 
 
@@ -40,15 +42,21 @@ def validate_request(value):
 
 
 class Channel:
-    def __init__(self, owner, binding, channel, mobile):
+    def __init__(self, owner, binding, channel, mobile, socket=None, current=None):
         self.owner, self.binding, self.channel, self.mobile = owner, binding, channel, mobile
+        self.socket, self.current = socket, current
+        self.send_lock = asyncio.Lock()
         self.queue = asyncio.Queue(128)
         self.cipher = None
         self.task = None
-        self.p2p = False
+        self.vnt = True
+        self.pairing_only = False
 
     async def record(self, data):
-        await self.owner.send_frame(2, self.binding, self.channel, data)
+        async with self.send_lock:
+            if not self.socket or self.socket.closed or not self.current():
+                raise ConnectionError('transport authority changed')
+            await asyncio.wait_for(self.socket.send_bytes(encode_frame(2, self.binding, self.channel, data)), 5)
 
     async def send(self, value):
         await self.record(self.cipher.encrypt(b'\0' + encode_message(value)))
@@ -88,13 +96,14 @@ class Channel:
             return
         elif set(authorize) != {'kind', 'preview_public_key'} or authorize.get('kind') != 'authorize':
             raise PermissionError('local desktop approval required')
+        if self.pairing_only:
+            raise PermissionError('pairing only')
         pin = o.pin(self.binding)
         if not pin or not hmac.compare_digest(decode_key(pin['mobile_public_key']), self.mobile):
             raise PermissionError('unapproved mobile identity')
         if authorize.get('preview_public_key') != pin['preview_public_key']:
             raise PermissionError('preview key replacement requires re-pairing')
-        await self.send({'kind': 'authorized', 'desktop_preview_public_key': o.preview_public_key(),
-                         'p2p': bool(not self.p2p and o.p2p.enabled)})
+        await self.send({'kind': 'authorized', 'desktop_preview_public_key': o.preview_public_key()})
         from bridge.features.network.cloud_session import Session
         await Session(self).run()
 
@@ -117,11 +126,12 @@ class Connector:
         self.config = self.secret = None
         self.sessions = {}
         self.notifications = CloudNotifications(directory)
+        self.notification_wake = asyncio.Event()
         self.wake = None
-        from bridge.features.network.cloud_p2p import P2P
-        self.p2p = P2P(self)
-        self.p2p_tx = self.p2p_rx = 0
+        from bridge.features.network.cloud_transport import Transport
+        self.transport = Transport(self)
         self.policy_generation = 0
+        self.last_status = None
 
     def preview_public_key(self):
         return base64.b64encode(public_key(base64.b64decode(self.secret['preview_private'], validate=True))).decode('ascii')
@@ -140,11 +150,26 @@ class Connector:
 
     def status(self, state, code=''):
         config = self.config or self.accounts.config()
-        write_json(self.directory / 'cloud-status.json', {
+        path = self.directory / 'cloud-status.json'
+        value = {
             'state': state, 'code': code, 'pid': __import__('os').getpid(),
             'scope': scope(config['origin'], config['account_id']) if config else '',
-            'gateway_id': config.get('gateway_id'), 'p2p_tx': self.p2p_tx, 'p2p_rx': self.p2p_rx,
-            'p2p_active': self.p2p.active()})
+            'gateway_id': config.get('gateway_id'), **self.transport.statistics()}
+        if value != self.last_status or not path.is_file():
+            write_json(path, value)
+            self.last_status = value
+
+    def transport_changed(self):
+        # Helper telemetry changes independently of the control socket. Publish
+        # the measured path without turning a live direct link into cloud health.
+        if self.last_status and self.relay_current():
+            self.status(self.last_status['state'], self.last_status['code'])
+
+    def desktop_directory_changed(self):
+        try:
+            write_json(self.directory / 'cloud-directory-event.json', {'revision': secrets.token_hex(12)})
+        except OSError:
+            LOG.warning('Local cloud directory notification unavailable')
 
     def relay_current(self, config=None):
         config = self.accounts.config() if config is None else config
@@ -165,12 +190,14 @@ class Connector:
                 and generation == self.policy_generation
                 and token == self.accounts.secret(config)['device_token'])
 
-    async def recheck_access(self):
+    async def recheck_access(self, *, authority_only=False):
         context = self.authority_context()
         try:
-            await asyncio.to_thread(self.drain_notifications)
+            return await asyncio.to_thread(self.drain_notifications, authority_only=authority_only)
         except CloudError as error:
-            if error.status in (401, 402, 403) and self.authority_matches(context):
+            if error.status not in (401, 402, 403):
+                raise
+            if self.authority_matches(context):
                 await self.stop_authority()
 
     async def block_if_current(self, binding, context, generation):
@@ -230,6 +257,7 @@ class Connector:
                 if hasattr(self, 'web'):
                     if self.loop and not self.loop.is_closed():
                         self.loop.call_soon_threadsafe(self.web.wake.set)
+                        asyncio.run_coroutine_threadsafe(self.disconnect(), self.loop)
                 return result
         if action == 'status' and self.account_identity(self.accounts.config()) in self.blocked_web_scopes:
             result = self.accounts.status()
@@ -238,7 +266,7 @@ class Connector:
             return result
         if action == 'devices':
             result = self.accounts.device_directory()
-            identity = self.account_identity(self.accounts.config())
+            identity = self.account_identity(result)
             for device in result['devices']:
                 device['pairing_in_progress'] = (identity, device['binding_id']) in self.pairing_confirmations
                 if (identity, device['binding_id']) in self.blocked_bindings:
@@ -313,7 +341,10 @@ class Connector:
                 # The grant outlives the short proof channel, including a lost scan receipt.
                 task = asyncio.create_task(self.confirm_scanned_pairing(context, access))
                 self.pairing_confirmations[identity] = task
-                task.add_done_callback(lambda done: self.pairing_confirmations.pop(identity, None))
+                def finished(_):
+                    self.pairing_confirmations.pop(identity, None)
+                    self.desktop_directory_changed()
+                task.add_done_callback(finished)
 
     async def confirm_scanned_pairing(self, context, access):
         try:
@@ -390,12 +421,6 @@ class Connector:
             saved[binding] = candidate
             self.save_proofs(saved)
             return {**candidate, **({'_confirmation': (context, confirmation)} if confirmation else {})}
-
-    async def send_frame(self, kind, binding, channel, payload=b''):
-        async with self.send_lock:
-            if not self.ws or self.ws.closed or not self.relay_current():
-                raise CloudError('gateway_not_connected')
-            await asyncio.wait_for(self.ws.send_bytes(encode_frame(kind, binding, channel, payload)), 5)
 
     async def forward_http(self, channel, value, body):
         pin = self.pin(channel.binding)
@@ -508,14 +533,14 @@ class Connector:
             self.server.auth.logout(token)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        await self.p2p.block(binding)
+        await self.transport.block(binding)
 
     async def stop_authority(self):
         if getattr(self, 'web', None):
             await self.web.disconnect()
         await asyncio.gather(*(self.block_binding(binding) for binding in
             {channel.binding for channel in list(self.channels.values())}), return_exceptions=True)
-        await self.p2p.close()
+        await self.transport.close()
         self.clear_authority()
 
     def clear_authority(self):
@@ -532,38 +557,49 @@ class Connector:
         if not self.relay_current():
             raise CloudError('entitlement_required')
         self.secret = self.accounts.secret(self.config)
-        try:
-            capabilities = await asyncio.to_thread(self.accounts.request, self.config['origin'], '/v1/capabilities')
-            from bridge.features.network.cloud_p2p import helper_path
-            self.p2p.enabled = bool(capabilities.get('p2p', {}).get('enabled') and helper_path())
-            if capabilities.get('p2p', {}).get('enabled') is False:
-                for binding in {c.binding for c in list(self.channels.values()) if c.p2p}:
-                    await self.block_binding(binding)
-        except Exception:
-            self.p2p.enabled = False
+        capabilities = await asyncio.to_thread(self.accounts.request, self.config['origin'], '/v1/capabilities')
+        from bridge.features.network.cloud_transport import helper_path
+        if capabilities.get('transport', {}).get('protocol') != 'vnt-v1' or not helper_path():
+            raise CloudError('protocol_upgrade_required')
         self.server.auth.cookie_name = 'codex_cloud_' + scope(self.config['origin'], self.config['account_id']) + '_' + self.config['gateway_id']
-        self.send_lock = asyncio.Lock()
         url = self.config['origin'].replace('https://', 'wss://', 1) + '/v1/ws/gateway'
         async with remote.ws_connect(url, headers={'Authorization': 'Bearer ' + self.secret['device_token'],
-                                                  'X-Bridge-Control': 'access-v1'},
+                                                  'X-Bridge-Control': 'access-v1', 'X-Bridge-Events': 'directory-v1',
+                                                  'X-Bridge-Web': 'enabled' if self.accounts.web_access_state(self.config)['allowed'] else 'disabled'},
                                      # aiohttp rejects >= max_msg_size; wire decoder still enforces <=32818.
-                                     protocols=('bridge-relay-v2',), compress=0, max_msg_size=32819,
+                                     protocols=('bridge-control-v1',), compress=0, max_msg_size=32819,
                                      heartbeat=20, autoping=True) as ws:
             self.ws = ws
             if not self.relay_current():
                 raise CloudError('entitlement_required')
-            if ws.protocol != 'bridge-relay-v2':
+            if ws.protocol != 'bridge-control-v1':
                 raise ValueError('relay protocol downgrade')
             self.status('connected')
+            await self.transport.reconcile()
+            self.desktop_directory_changed()
+            self.notification_wake.set()
             async for message in ws:
                 if message.type == aiohttp.WSMsgType.TEXT:
                     signal = json.loads(message.data)
-                    if (signal.get('kind') != 'access_changed' or signal.get('origin') != self.config['origin']
+                    if signal == {'kind': 'directory_changed'}:
+                        if self.relay_current():
+                            self.desktop_directory_changed()
+                            self.notification_wake.set()
+                            await self.transport.reconcile()
+                        continue
+                    if (signal.get('kind') == 'transport_ready' and signal.get('origin') == self.config['origin']
+                            and signal.get('account_id') == self.config['account_id'] and signal.get('device_id') == self.config['gateway_id']):
+                        if signal.get('service') == 'bridge.mobile.v1':
+                            await self.transport.prepare(signal['scope_id'])
+                        elif signal.get('service') == 'bridge.web.v1':
+                            await self.web.prepare(signal['scope_id'])
+                        continue
+                    if (not isinstance(signal, dict) or signal.get('kind') != 'access_changed' or signal.get('origin') != self.config['origin']
                             or signal.get('account_id') != self.config['account_id']
                             or signal.get('device_id') != self.config['gateway_id']):
                         raise ValueError('invalid authority signal')
                     # Recheck protects a newer local opening/renewal from a delayed notice.
-                    await self.recheck_access()
+                    await self.recheck_access(authority_only=True)
                     continue
                 if message.type != aiohttp.WSMsgType.BINARY:
                     if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED):
@@ -571,36 +607,7 @@ class Connector:
                                     type(ws.exception()).__name__ if ws.exception() else 'peer_close')
                         break
                     raise ValueError('binary records required')
-                kind, binding, channel_id, data = decode_frame(message.data)
-                if kind == 1:
-                    if channel_id in self.channels or len(self.channels) >= MAX_CHANNELS:
-                        await self.send_frame(3, binding, channel_id)
-                        continue
-                    channel = Channel(self, binding, channel_id, data)
-                    self.channels[channel_id] = channel
-                    async def worker(channel=channel):
-                        try:
-                            await channel.run()
-                        except asyncio.CancelledError:
-                            pass
-                        except Exception as error:
-                            LOG.warning('relay_session_end channel=%s reason=%s', channel.channel, type(error).__name__)
-                        finally:
-                            self.channels.pop(channel.channel, None)
-                            if self.ws and not self.ws.closed:
-                                try:
-                                    await self.send_frame(3, channel.binding, channel.channel)
-                                except Exception:
-                                    pass
-                    channel.task = asyncio.create_task(worker())
-                else:
-                    channel = self.channels.get(channel_id)
-                    if not channel or channel.binding != binding:
-                        continue
-                    if kind == 3 or channel.queue.full():
-                        channel.task.cancel()
-                    else:
-                        channel.queue.put_nowait(data)
+                raise ValueError('business data forbidden on control socket')
 
     async def run(self):
         import aiohttp
@@ -645,13 +652,14 @@ class Connector:
                                 await self.stop_authority()
                             LOG.warning('relay_connect_failed reason=%s', code)
                         finally:
-                            tasks = [c.task for c in self.channels.values() if not c.p2p]
+                            tasks = [c.task for c in self.channels.values() if not c.vnt]
                             for task in tasks:
                                 task.cancel()
                             await asyncio.gather(*tasks, return_exceptions=True)
-                            self.channels = {key: c for key, c in self.channels.items() if c.p2p}
+                            self.channels = {key: c for key, c in self.channels.items() if c.vnt}
                             self.ws = None
-                            if not self.p2p.active():
+                            self.notification_wake.set()
+                            if not self.transport.active():
                                 self.clear_authority()
                         # Only the outbound link reconnects. In-flight HTTP operations are never replayed.
                         failures = 0 if time.monotonic() - started >= 60 else min(failures + 1, 5)
@@ -664,15 +672,38 @@ class Connector:
                     await asyncio.gather(pump, policy, web, return_exceptions=True)
 
     async def notification_pump(self):
+        revision, retry_at, failures = None, None, 0
         while not self.closed.is_set():
+            invalidated = self.notification_wake.is_set()
+            self.notification_wake.clear()
+            delay = None
             try:
-                if self.relay_current() and ((self.ws and not self.ws.closed) or self.p2p.active()):
-                    await self.recheck_access()
+                connected = bool(self.ws and not self.ws.closed)
+                if self.relay_current() and (connected or self.transport.active()):
+                    manager = self.gateway.notifications
+                    current = notification_revision(manager) if manager else ()
+                    if current != revision or invalidated:
+                        revision, retry_at, failures = current, time.time(), 0
+                    # Detached P2P still needs a periodic authority check.
+                    if not connected or retry_at is not None and retry_at <= time.time():
+                        retry_at = await self.recheck_access()
+                        failures = 0
+                    delay = NOTIFICATION_LOCAL_SCAN if manager or not connected else None
+                    if retry_at is not None:
+                        due = max(.1, retry_at - time.time())
+                        delay = due if delay is None else min(delay, due)
+                else:
+                    revision, retry_at, failures = None, None, 0
             except Exception:
-                pass  # Neither notification content nor provider errors enter public status/logs.
-            await asyncio.sleep(5)
+                failures += 1
+                delay = min(30, 2 ** min(failures, 5)) if failures <= 6 else 5
+                retry_at = time.time() + delay if failures <= 6 else None
+            try:
+                await asyncio.wait_for(self.notification_wake.wait(), delay)
+            except TimeoutError:
+                pass
 
-    def drain_notifications(self):
+    def drain_notifications(self, *, authority_only=False):
         config = dict(self.config)
         policy_generation = self.policy_generation
         generations = dict(self.access_generations)
@@ -698,7 +729,7 @@ class Connector:
                     asyncio.run_coroutine_threadsafe(self.block_if_current(
                         binding['id'], (config, token, policy_generation),
                         generations.get((self.account_identity(config), binding['id']), 0)), self.loop).result(timeout=10)
-        if manager is None:
+        if authority_only or manager is None:
             return
         def current():
             return not self.closed.is_set() and config == self.accounts.config() and self.relay_current(config)
@@ -709,8 +740,8 @@ class Connector:
             if path == '/v1/push/jobs' and not self.pin(binding):
                 raise PermissionError('phone access disabled')
             return self.accounts.device_request(path, 'POST', body)
-        self.notifications.drain(config, bindings, self.pin, decode_key(self.secret['preview_private']),
-                                 manager.mobile_snapshot(0), send, current)
+        return self.notifications.drain(config, bindings, self.pin, decode_key(self.secret['preview_private']),
+                                        manager.mobile_snapshot(0), send, current)
 
     def start(self, server_factory):
         import aiohttp  # Fail before starting any runtime if dependencies are unavailable.

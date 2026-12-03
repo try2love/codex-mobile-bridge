@@ -59,7 +59,7 @@ class CloudAssemblyTests(unittest.TestCase):
         factory.assert_called_once_with(
             ('127.0.0.1', 0), self.gateway.bridge,
             {'auth': {'mode': 'password', 'sessionHours': 0}, 'origins': [], 'localAccess': True},
-            self.gateway.web_dir)
+            self.gateway.web_dir, updates=None)
         self.assertIs(result, listener)
         for name in SERVICES:
             self.assertIs(getattr(listener, name), getattr(self.gateway, name), name)
@@ -103,10 +103,11 @@ class CloudAssemblyTests(unittest.TestCase):
                     raise RuntimeError('synthetic assembly failure')
                 return getattr(gateway, name)
         listener = self.fake_listener()
+        close_listener = listener.server_close
         with patch.object(assembly, 'GatewayServer', return_value=listener):
             with self.assertRaisesRegex(RuntimeError, 'synthetic assembly failure'):
                 assembly.create_cloud_server(BrokenGateway())
-        listener.server_close.assert_called_once_with()
+        close_listener.assert_called_once_with()
         listener.serve_forever.assert_not_called()
         gateway.mobile_updates.close.assert_not_called()
         gateway.harness.close.assert_not_called()
