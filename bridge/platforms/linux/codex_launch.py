@@ -65,11 +65,11 @@ def install(application, home, launcher):
     import io
     content = io.StringIO();config.write(content, space_around_delimiters=False)
     content = content.getvalue()
-    if target.exists() and target.read_text() == content:
+    if target.exists() and target.read_text(encoding='utf-8') == content:
         return
     fd, temporary = tempfile.mkstemp(dir=directory, prefix='cmb-codex-')
     try:
-        with os.fdopen(fd, 'w') as stream:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             stream.write(content);stream.flush();os.fsync(stream.fileno())
         os.replace(temporary, target)
     finally:
