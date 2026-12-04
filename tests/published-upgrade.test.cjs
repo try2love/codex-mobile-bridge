@@ -222,6 +222,27 @@ test('channel acceptance waits for the real renderer to settle before and after 
   const preview=await changeUpdateChannel(ui,'preview');assert.equal(preview.state,'current');assert.equal(preview.channel,'preview');
   assert.deepEqual(calls,['preview','stable','preview']);
 });
+test('baseline fixture waits for an in-flight production update check before requiring its own directory read',async()=>{
+  const {Updater}=require('../desktop/features/updates/updater.cjs');
+  const {checkFixtureUpdate,acceptanceBaselines}=require('../scripts/smoke-published-upgrade.cjs');
+  let release,context;const requests=[];
+  const updater=new Updater({current:'2.2.1',platform:'win32',arch:'x64',fetch:()=>new Promise(resolve=>release=resolve),onChange:()=>{if(context)context.snapshot.update=updater.status();}});
+  const pending=updater.check();
+  const element={hidden:false,disabled:false,scrollIntoView(){},getBoundingClientRect:()=>({x:0,y:0,width:100,height:30}),contains:node=>node===element};
+  context=vm.createContext({innerWidth:1000,innerHeight:800,updateBusy:false,snapshot:{update:updater.status()},acceptance:{updater,requests},
+    document:{getElementById:()=>element,elementFromPoint:()=>element}});
+  const evaluate=expression=>vm.runInContext(expression,context);
+  const ui={evaluate,call:async(method,event)=>{if(event.type==='mouseReleased'){
+    context.updateBusy=true;updater.fetch=async url=>{requests.push(url);return new Response('[]');};
+    void updater.check({manual:true}).then(value=>{context.snapshot.update=value;context.updateBusy=false;});
+  }}};
+  setTimeout(()=>release(new Response('[]')),25);
+  assert.equal((await checkFixtureUpdate(ui,{evaluate})).state,'current');await pending;
+  assert.equal(requests.length,1,'the concurrent original check cannot count as fixture verification');
+  assert.equal(acceptanceBaselines().length,7);
+  assert.deepEqual(acceptanceBaselines('previous-preview'),[['2.2.3-preview.1','previous-preview']]);
+  assert.throws(()=>acceptanceBaselines('unknown'),/baseline scope/);
+});
 test('baseline expectations respect old Linux support and published preview manifest availability',()=>{
   for(const platform of ['darwin','win32']){
     assert.deepEqual(baselinePolicy('2.2.1',platform),{state:'current',includeCandidate:true,previewDiscoveryTested:true});

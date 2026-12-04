@@ -11,6 +11,9 @@ on:
       candidate_run_id:
         required: true
         type: string
+      baseline_scope:
+        type: string
+        default: all
       target_os:
         type: string
         default: all
@@ -24,10 +27,15 @@ on:
         description: Successful Desktop builds run for the frozen source
         required: true
         type: string
+      baseline_scope:
+        description: Baselines to verify (reuse completed evidence when selecting one)
+        type: choice
+        options: [all, previous-preview]
+        default: all
       target_os:
         description: Acceptance platforms
         type: choice
-        options: [all, Windows]
+        options: [all, Windows, remaining]
         default: all
 permissions:
   contents: read
@@ -85,7 +93,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           target = os.environ['TARGET_OS']
-          if target not in ('all', 'Windows'):
+          if target not in ('all', 'Windows', 'remaining'):
               raise SystemExit('Unsupported acceptance platform')
           rows = [
               {'os': 'macos-15', 'arch': 'arm64', 'artifact': 'desktop-macOS-arm64', 'suffix': 'macOS-arm64.zip'},
@@ -96,12 +104,19 @@ jobs:
           ]
           if target == 'Windows':
               rows = [row for row in rows if row['os'] == 'windows-latest']
+          elif target == 'remaining':
+              rows = [row for row in rows if row['os'] in ('windows-latest', 'macos-15')]
+              for row in rows:
+                  if row['os'] == 'macos-15':
+                      row['os'] = 'macos-26'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('matrix=' + json.dumps({'include': rows}) + '\n')
           PY
   upgrade:
     needs: [select, sign-candidate]
     timeout-minutes: 60
+    env:
+      CMB_UPGRADE_BASELINE: ${{ inputs.baseline_scope || 'all' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
