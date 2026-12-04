@@ -558,6 +558,11 @@ def _split_model_variant(model_id, label):
     return (slug or model_id), base_name, effort
 
 
+_DEFAULT_RPC_MAX_BYTES = 8 * 1024 * 1024
+_GENERATOR_METADATA_MAX_BYTES = 64 * 1024 * 1024
+_USER_STATUS_CACHE_TTL = 30.0
+
+
 class AntigravityCli:
     _ALLOWED_METHODS = (
         'GetUserStatus',
@@ -584,6 +589,7 @@ class AntigravityCli:
         self._lock = threading.RLock()
         self._stop_lock = threading.RLock()
         self._turn_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
         self._stop_generations = {}
         self._stop_generation = 0
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
@@ -594,6 +600,7 @@ class AntigravityCli:
         self._variant_cache = {}
         self._base_cache = {}
         self._quota_cache = {}
+        self._user_status_cache = {}
 
     def available(self, surface='app'):
         try:
@@ -627,9 +634,14 @@ class AntigravityCli:
                     data=json.dumps(payload or {}).encode('utf-8'),
                     headers={'Content-Type': 'application/json', 'x-codeium-csrf-token': target['token']})
                 timeout = 30 if method in ('StartCascade', 'SendUserCascadeMessage') else 8
+                max_bytes = (
+                    _GENERATOR_METADATA_MAX_BYTES
+                    if method == 'GetCascadeTrajectoryGeneratorMetadata'
+                    else _DEFAULT_RPC_MAX_BYTES
+                )
                 with self._opener.open(request, timeout=timeout) as response:
-                    raw = response.read(8 * 1024 * 1024 + 1)
-                if len(raw) > 8 * 1024 * 1024:
+                    raw = response.read(max_bytes + 1)
+                if len(raw) > max_bytes:
                     raise ValueError('Antigravity 原生回复过大')
                 if method == 'GetAllCascadeTrajectories' and not raw:
                     raise ValueError('Antigravity 任务状态回复为空')
@@ -639,40 +651,76 @@ class AntigravityCli:
                 verify_endpoint(target)
                 return (result, target['identity']) if return_identity else result
             except urllib.error.HTTPError as exc:
-                logging.getLogger(__name__).warning('Antigravity RPC %s failed: HTTP %s', method, exc.code)
-                if method == 'ForkConversation':
-                    try:
-                        detail = exc.read(4096).decode('utf-8', errors='replace').lower()
-                    except OSError:
-                        detail = ''
-                    if 'invoked subagents' in detail:
-                        raise ResumePreflightBlocked('该对话已调用子代理，Antigravity 原生暂不支持从此处分支') from None
-                    if 'cannot fork a subagent' in detail:
-                        raise ResumePreflightBlocked('不支持对子代理会话创建分支') from None
-                    if 'end of a turn' in detail:
-                        raise ResumePreflightBlocked('只能从已完成回复的轮次末尾创建分支') from None
-                # Do not expose native error bodies, tokens or retry a write.
-                raise BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作') from None
+                try:
+                    if method == 'GetCascadeTrajectoryGeneratorMetadata' and exc.code == 404:
+                        logging.getLogger(__name__).debug('Antigravity RPC %s failed: HTTP %s', method, exc.code)
+                        err = BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作')
+                        err._sticky_for_step = True
+                        raise err from None
+                    logging.getLogger(__name__).warning('Antigravity RPC %s failed: HTTP %s', method, exc.code)
+                    if method == 'ForkConversation':
+                        try:
+                            detail = exc.read(4096).decode('utf-8', errors='replace').lower()
+                        except OSError:
+                            detail = ''
+                        if 'invoked subagents' in detail:
+                            raise ResumePreflightBlocked('该对话已调用子代理，Antigravity 原生暂不支持从此处分支') from None
+                        if 'cannot fork a subagent' in detail:
+                            raise ResumePreflightBlocked('不支持对子代理会话创建分支') from None
+                        if 'end of a turn' in detail:
+                            raise ResumePreflightBlocked('只能从已完成回复的轮次末尾创建分支') from None
+                    # Do not expose native error bodies, tokens or retry a write.
+                    raise BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作') from None
+                finally:
+                    exc.close()
             except (OSError, ValueError, urllib.error.URLError) as exc:
                 logging.getLogger(__name__).warning('Antigravity RPC %s failed: %s', method, type(exc).__name__)
                 # Do not expose native error bodies, tokens or retry a write.
-                raise BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作') from None
+                err = BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作')
+                if method == 'GetCascadeTrajectoryGeneratorMetadata' and isinstance(exc, ValueError) and str(exc) == 'Antigravity 原生回复过大':
+                    err._sticky_for_step = True
+                raise err from None
+
+    def invalidate_user_status_cache(self, surface=None):
+        with self._cache_lock:
+            if surface is None:
+                self._user_status_cache.clear()
+            else:
+                self._user_status_cache.pop(surface, None)
 
     def _invalidate_trajectories_cache(self, surface=None):
-        with self._lock:
+        with self._cache_lock:
             if surface is None:
                 self._trajectories_cache.clear()
                 self._annotations_cache.clear()
                 self._context_window_cache.clear()
+                self._waiting_cache.clear()
+                self._variant_cache.clear()
+                self._base_cache.clear()
+                self._quota_cache.clear()
+                self._user_status_cache.clear()
             else:
                 self._trajectories_cache.pop(surface, None)
                 self._annotations_cache.pop(surface, None)
+                self._variant_cache.pop(surface, None)
+                self._base_cache.pop(surface, None)
+                self._quota_cache.pop(surface, None)
+                self._user_status_cache.pop(surface, None)
                 for key in [k for k in self._context_window_cache if k[0] == surface]:
                     self._context_window_cache.pop(key, None)
+                self._waiting_cache = {
+                    k: v for k, v in self._waiting_cache.items()
+                    if not isinstance(v, dict) or v.get('surface') != surface
+                }
 
-    def _collect_step_fallback(self, cascade_id, step_index, *, surface='app'):
+    def _collect_step_fallback(self, cascade_id, step_index, *, surface='app', expected_identity=None):
         try:
-            res = self.call_ls_rpc('GetCascadeTrajectory', {'cascadeId': cascade_id}, surface=surface)
+            res = self.call_ls_rpc(
+                'GetCascadeTrajectory',
+                {'cascadeId': cascade_id},
+                surface=surface,
+                **({'expected_identity': expected_identity} if expected_identity is not None else {}),
+            )
         except BridgeUnavailable:
             return None
         steps = ((res.get('trajectory') or {}).get('steps')) if isinstance(res.get('trajectory'), dict) else None
@@ -688,9 +736,14 @@ class AntigravityCli:
             return int(value.strip())
         return None
 
-    def _cache_context_window(self, cache_key, step_count, value):
-        with self._lock:
-            self._context_window_cache[cache_key] = (time.monotonic(), step_count, dict(value) if value else None)
+    def _cache_context_window(self, cache_key, step_count, value, *, sticky=False):
+        with self._cache_lock:
+            self._context_window_cache[cache_key] = (
+                time.monotonic(),
+                step_count,
+                dict(value) if value else None,
+                bool(sticky),
+            )
             if len(self._context_window_cache) > 128:
                 for stale in list(self._context_window_cache.keys())[:-64]:
                     if stale != cache_key:
@@ -702,18 +755,23 @@ class AntigravityCli:
             return None
         cache_key = (surface, conversation_id)
         now = time.monotonic()
-        with self._lock:
+        with self._cache_lock:
             cached = self._context_window_cache.get(cache_key)
-            if max_age > 0 and cached and cached[1] == step_count and (now - cached[0]) < max_age:
-                return dict(cached[2]) if isinstance(cached[2], dict) else None
+            if max_age > 0 and cached and cached[1] == step_count:
+                is_sticky = bool(cached[3]) if len(cached) > 3 else False
+                if (is_sticky and step_count is not None) or (now - cached[0]) < max_age:
+                    return dict(cached[2]) if isinstance(cached[2], dict) else None
         try:
             res = self.call_ls_rpc(
                 'GetCascadeTrajectoryGeneratorMetadata',
                 {'cascadeId': conversation_id},
                 surface=surface,
             )
-        except BridgeUnavailable:
-            self._cache_context_window(cache_key, step_count, None)
+        except BridgeUnavailable as exc:
+            self._cache_context_window(
+                cache_key, step_count, None,
+                sticky=bool(getattr(exc, '_sticky_for_step', False)),
+            )
             raise
         entries = res.get('generatorMetadata') or res.get('generator_metadata')
         found = None
@@ -738,14 +796,14 @@ class AntigravityCli:
                 if used is not None:
                     found['estimatedTokensUsed'] = used
                 break
-        self._cache_context_window(cache_key, step_count, found)
+        self._cache_context_window(cache_key, step_count, found, sticky=(step_count is not None and found is not None))
         return found
 
     def waiting_state_by_cid(self, *, surface='app', max_age=2.0, expected_identity=None):
         """Return (waiting_requests_by_cid, active_cids) for a surface."""
         with self._lock:
             now = time.monotonic()
-            with self._lock:
+            with self._cache_lock:
                 cached = self._trajectories_cache.get(surface)
                 if expected_identity is None and max_age > 0 and cached and (now - cached[0]) < max_age:
                     return {k: [dict(r) for r in v] for k, v in cached[1].items()}, set(cached[2])
@@ -768,10 +826,9 @@ class AntigravityCli:
                     ann = {}
                     if isinstance(raw_ann.get('title'), str) and raw_ann['title'].strip():
                         ann['title'] = raw_ann['title'].strip()
-                    if isinstance(raw_ann.get('archived'), bool):
-                        ann['archived'] = raw_ann['archived']
-                    if ann:
-                        annotations_by_cid[traj_cid] = ann
+                    # Proto3 omits default archived: false inside a present annotations message.
+                    ann['archived'] = bool(raw_ann.get('archived')) if isinstance(raw_ann.get('archived'), bool) else False
+                    annotations_by_cid[traj_cid] = ann
                 status = str(summary.get('status') or '')
                 meta = summary.get('trajectoryMetadata') if isinstance(summary.get('trajectoryMetadata'), dict) else {}
                 root_cid = str(meta.get('rootCascadeId') or meta.get('rootConversationId') or '').strip()
@@ -806,7 +863,10 @@ class AntigravityCli:
                         root_cid=root_cid or traj_cid, parent_cid=parent_cid,
                     )
                     if public is None:
-                        full_step = self._collect_step_fallback(cascade_id, int(step_index), surface=surface)
+                        full_step = self._collect_step_fallback(
+                            cascade_id, int(step_index), surface=surface,
+                            **({'expected_identity': expected_identity} if expected_identity is not None else {}),
+                        )
                         if isinstance(full_step, dict):
                             public, item_meta = _normalize_waiting_step(
                                 req_id, surface, cascade_id, trajectory_id, step_index, full_step,
@@ -822,7 +882,7 @@ class AntigravityCli:
                         if not any(item['id'] == req_id for item in requests):
                             requests.append(dict(public))
 
-            with self._lock:
+            with self._cache_lock:
                 self._trajectories_cache[surface] = (time.monotonic(), {k: [dict(r) for r in v] for k, v in waiting_by_cid.items()}, set(active_cids))
                 self._annotations_cache[surface] = {k: dict(v) for k, v in annotations_by_cid.items()}
                 self._waiting_cache = {key: value for key, value in self._waiting_cache.items() if value.get('surface') != surface}
@@ -840,7 +900,7 @@ class AntigravityCli:
             return {}
         if fresh:
             self.waiting_state_by_cid(surface=surface, max_age=0.0)
-        with self._lock:
+        with self._cache_lock:
             return dict((self._annotations_cache.get(surface) or {}).get(conversation_id) or {})
 
     def update_annotations(self, conversation_id, *, title=None, archived=None, surface='app', expected_identity=None):
@@ -871,14 +931,18 @@ class AntigravityCli:
         waiting_by_cid, _ = self.waiting_state_by_cid(surface=surface)
         return bool(waiting_by_cid.get(conversation_id))
 
-    def _resolve_waiting_meta(self, expected_cid, request_id, *, surface='app'):
+    def _resolve_waiting_meta(self, expected_cid, request_id, *, surface='app', expected_identity=None):
         parsed = parse_waiting_request_id(request_id)
         if not parsed or (parsed[0] and parsed[0] != surface):
             raise ValueError('该互动请求来源不匹配')
         # Display caches cannot authorize a response: a question may have been
         # answered, or moved to another parent, since it was shown.
-        self.waiting_state_by_cid(surface=surface, max_age=0.0)
-        with self._lock:
+        self.waiting_state_by_cid(
+            surface=surface,
+            max_age=0.0,
+            **({'expected_identity': expected_identity} if expected_identity is not None else {}),
+        )
+        with self._cache_lock:
             meta = self._waiting_cache.get(request_id)
         if meta is None:
             raise ValueError('该互动请求已过期或已在桌面端处理')
@@ -889,10 +953,14 @@ class AntigravityCli:
             raise ValueError('该请求不属于当前会话')
         return meta
 
-    def respond_interaction(self, conversation_id, request_id, decision, answers=None, *, surface='app'):
+    def respond_interaction(self, conversation_id, request_id, decision, answers=None, *, surface='app', expected_identity=None):
         """Submit user answers or approval decisions via HandleCascadeUserInteraction."""
         with self._lock:
-            meta = self._resolve_waiting_meta(conversation_id, request_id, surface=surface)
+            if expected_identity is None:
+                expected_identity = self.source_identity(surface)
+            meta = self._resolve_waiting_meta(
+                conversation_id, request_id, surface=surface, expected_identity=expected_identity,
+            )
             interaction_field = _build_interaction_response(meta, decision, answers=answers)
             payload = {
                 'cascadeId': meta['cascadeId'],
@@ -902,19 +970,43 @@ class AntigravityCli:
                     **interaction_field,
                 },
             }
-            self.call_ls_rpc('HandleCascadeUserInteraction', payload, surface=surface)
+            self.call_ls_rpc(
+                'HandleCascadeUserInteraction', payload, surface=surface,
+                expected_identity=expected_identity,
+            )
             self._invalidate_trajectories_cache(surface)
-            with self._lock:
+            with self._cache_lock:
                 self._waiting_cache.pop(request_id, None)
             return True
 
-    def user_status(self, surface='app'):
-        return self.call_ls_rpc('GetUserStatus', surface=surface).get('userStatus') or {}
+    def user_status(self, surface='app', *, refresh=False):
+        identity = None
+        try:
+            identity = self.source_identity(surface)
+        except (OSError, ValueError, BridgeUnavailable):
+            identity = None
+        if not refresh and identity is not None:
+            now = time.monotonic()
+            with self._cache_lock:
+                cached = self._user_status_cache.get(surface)
+                if cached and cached[0] == identity and (now - cached[1]) < _USER_STATUS_CACHE_TTL:
+                    return copy.deepcopy(cached[2])
+        status = self.call_ls_rpc(
+            'GetUserStatus',
+            surface=surface,
+            **({'expected_identity': identity} if identity is not None else {}),
+        ).get('userStatus') or {}
+        if identity is not None and isinstance(status, dict):
+            with self._cache_lock:
+                self._user_status_cache[surface] = (identity, time.monotonic(), copy.deepcopy(status))
+        return status
 
     def quota_snapshot(self, surface='app', *, refresh=False):
         """Bounded, account/process-scoped display reads; never used to authorize writes."""
-        def scope():
+        def scope(*, fresh_user=False):
             identity = self.source_identity(surface)
+            if fresh_user:
+                self.invalidate_user_status_cache(surface)
             user = self.user_status(surface)
             account = user.get('email') or user.get('userId')
             if not isinstance(account, str) or not account:
@@ -923,16 +1015,18 @@ class AntigravityCli:
 
         with self._lock:
             try:
-                identity = scope()
+                identity = scope(fresh_user=refresh)
             except (OSError, ValueError, BridgeUnavailable):
-                self._quota_cache.pop(surface, None)
+                with self._cache_lock:
+                    self._quota_cache.pop(surface, None)
                 return {'groups': [], 'status': 'unavailable'}
-            cached = self._quota_cache.get(surface)
-            if cached and cached[0] != identity:
-                self._quota_cache.pop(surface, None)
-                cached = None
-            if cached and not refresh and time.monotonic() - cached[1] < 60:
-                return copy.deepcopy(cached[2])
+            with self._cache_lock:
+                cached = self._quota_cache.get(surface)
+                if cached and cached[0] != identity:
+                    self._quota_cache.pop(surface, None)
+                    cached = None
+                if cached and not refresh and time.monotonic() - cached[1] < 60:
+                    return copy.deepcopy(cached[2])
             try:
                 response = self.call_ls_rpc('RetrieveUserQuotaSummary', {'forceRefresh': refresh},
                                             surface=surface, expected_identity=identity[0])
@@ -943,18 +1037,43 @@ class AntigravityCli:
             except (OSError, ValueError, BridgeUnavailable):
                 value = {**copy.deepcopy(cached[2]), 'status': 'stale'} if cached and cached[2].get('groups') else {'groups': [], 'status': 'unavailable'}
             try:
-                if scope() != identity:
+                if scope(fresh_user=True) != identity:
                     raise BridgeUnavailable('Antigravity 账号或进程已变化')
             except (OSError, ValueError, BridgeUnavailable):
-                self._quota_cache.pop(surface, None)
+                with self._cache_lock:
+                    self._quota_cache.pop(surface, None)
                 return {'groups': [], 'status': 'unavailable'}
-            self._quota_cache[surface] = (identity, time.monotonic(), value)
+            with self._cache_lock:
+                self._quota_cache[surface] = (identity, time.monotonic(), value)
             return copy.deepcopy(value)
 
     def current_model_quota(self, surface, model_id, model_name=''):
         snapshot = self.quota_snapshot(surface)
-        return {'quotaWindows': model_windows(snapshot['groups'], model_id, model_name),
-                'quotaStatus': snapshot['status'], 'quotaUpdatedAt': snapshot.get('checkedAt')}
+        has_groups = bool(snapshot.get('groups'))
+        has_legacy = False
+        if not has_groups:
+            with self._cache_lock:
+                cached_user = self._user_status_cache.get(surface)
+            user = cached_user[2] if cached_user and isinstance(cached_user[2], dict) else None
+            if user is not None:
+                if isinstance(user.get('planStatus'), dict):
+                    has_legacy = True
+                else:
+                    model_data = user.get('cascadeModelConfigData')
+                    configs = model_data.get('clientModelConfigs') if isinstance(model_data, dict) else None
+                    if isinstance(configs, list):
+                        for row in configs:
+                            if self._is_enabled_model_row(row):
+                                q = self._quota_info(row)
+                                if q and q.get('quotaTag'):
+                                    has_legacy = True
+                                    break
+        return {
+            'quotaWindows': model_windows(snapshot['groups'], model_id, model_name),
+            'quotaStatus': snapshot['status'],
+            'quotaUpdatedAt': snapshot.get('checkedAt'),
+            'quotaAvailable': bool(has_groups or has_legacy),
+        }
 
     def overlay_live_quota(self, surface, catalog):
         if surface is not None:
@@ -1136,7 +1255,7 @@ class AntigravityCli:
                     })
             models.append(entry)
 
-        with self._lock:
+        with self._cache_lock:
             self._variant_cache[surface] = variant_cache
             self._base_cache[surface] = base_cache
 
@@ -1206,7 +1325,7 @@ class AntigravityCli:
             for eff, variant in variants.items():
                 if isinstance(variant, dict) and variant.get('id'):
                     variant_cache[variant['id']] = (rid, eff, name)
-        with self._lock:
+        with self._cache_lock:
             self._variant_cache[surface] = variant_cache
             self._base_cache[surface] = base_cache
 
@@ -1218,13 +1337,13 @@ class AntigravityCli:
         explicit = _explicit_native_model(model)
         if explicit:
             return explicit, '', explicit
-        with self._lock:
+        with self._cache_lock:
             variants = dict(self._variant_cache.get(surface, {}))
             bases = dict(self._base_cache.get(surface, {}))
         if refresh_if_unknown and model not in bases and model not in variants:
             catalog = self.model_catalog(surface) if self.model_catalog else self.catalog_models(surface=surface)
             self._index_catalog_display(surface, catalog)
-            with self._lock:
+            with self._cache_lock:
                 variants = dict(self._variant_cache.get(surface, {}))
                 bases = dict(self._base_cache.get(surface, {}))
         if model in variants and (not effort or effort in ('auto', variants[model][1])):
@@ -1267,6 +1386,8 @@ class AntigravityCli:
 
 
     def catalog_models(self, *, refresh=False, surface='app'):
+        if refresh:
+            self.invalidate_user_status_cache(surface)
         status = self.user_status(surface)
         catalog = self._build_catalog_from_status(status, surface=surface)
         return overlay_quota(catalog, self.quota_snapshot(surface, refresh=refresh)) if catalog['models'] else catalog
@@ -1614,6 +1735,7 @@ class AntigravityCli:
                 label = '[常驻] ' + label
             tasks.append({
                 'id': task_id,
+                'kind': 'background',
                 'title': label[:120],
                 'status': 'running',
                 'cancellable': has_step,

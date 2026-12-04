@@ -12,6 +12,12 @@ _SYSTEM_TAGS_RE = re.compile(
     r'</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EPHEMERAL_MESSAGE)>',
     re.DOTALL,
 )
+_SYSTEM_OPEN_TAG_RE = re.compile(r'(?:^|\n)<SYSTEM_MESSAGE>\s*\n?')
+_MOBILE_FOLLOWUP_PREFIX_RE = re.compile(
+    r'^\s*(?:Stop hook blocked termination:\s*)?'
+    r'(?:手机端发来新追问，请直接继续处理并回复用户：|手機端發來新追問，請直接接續處理並回覆使用者：)\s*\n+(.+)$',
+    re.DOTALL,
+)
 
 SURFACE_LABELS = {
     'app': 'Antigravity 2.0',
@@ -47,6 +53,51 @@ def extract_user_text(raw):
         return match.group(1).strip()
     cleaned = _SYSTEM_TAGS_RE.sub('', raw)
     return cleaned.strip()
+
+
+def _system_message_content(step):
+    """Extract text payload from a SYSTEM_MESSAGE transcript step."""
+    if not isinstance(step, dict):
+        return ''
+    content = step.get('content')
+    if not isinstance(content, str) or not content.strip():
+        raw_sys = step.get('system_message')
+        if isinstance(raw_sys, dict):
+            content = raw_sys.get('systemMessage') or raw_sys.get('system_message') or ''
+        elif isinstance(raw_sys, str):
+            content = raw_sys
+        else:
+            content = ''
+    return content if isinstance(content, str) else ''
+
+
+def extract_hook_followup_text(step):
+    """Extract clean user follow-up text when a SYSTEM_MESSAGE was injected by CMB Stop hook."""
+    if not isinstance(step, dict) or str(step.get('type') or '') != 'SYSTEM_MESSAGE':
+        return None
+    raw = _system_message_content(step)
+    if not raw.strip():
+        return None
+    open_match = _SYSTEM_OPEN_TAG_RE.search(raw)
+    if open_match:
+        body = raw[open_match.end():]
+        stripped_end = body.rstrip()
+        if stripped_end.endswith('</SYSTEM_MESSAGE>'):
+            body = stripped_end[:-len('</SYSTEM_MESSAGE>')]
+    else:
+        body = raw
+    match = _MOBILE_FOLLOWUP_PREFIX_RE.match(body)
+    if not match:
+        return None
+    text = match.group(1).strip()
+    return text or None
+
+
+def is_user_turn_step(step):
+    """Return True if a transcript step starts a user turn (native input or CMB hook follow-up)."""
+    if not isinstance(step, dict):
+        return False
+    return str(step.get('type') or '') == 'USER_INPUT' or extract_hook_followup_text(step) is not None
 
 
 def _unquote_arg(val):
@@ -209,10 +260,14 @@ def _parse_iso_seconds(ts):
 
 
 def compute_turn_fork_points(steps, *, session_active=False):
-    """Map each USER_INPUT step_index (or initial turn start) to its valid native fork step index."""
+    """Map each completed native turn's final display turn start to its valid native fork step index."""
     if not isinstance(steps, list) or not steps:
         return {}
-    user_positions = [i for i, st in enumerate(steps) if isinstance(st, dict) and str(st.get('type') or '') == 'USER_INPUT']
+    native_user_positions = [
+        i for i, st in enumerate(steps)
+        if isinstance(st, dict) and str(st.get('type') or '') == 'USER_INPUT'
+    ]
+    all_turn_positions = [i for i, st in enumerate(steps) if is_user_turn_step(st)]
     last_step_index = None
     for st in reversed(steps):
         if isinstance(st, dict) and isinstance(st.get('step_index'), int):
@@ -221,22 +276,33 @@ def compute_turn_fork_points(steps, *, session_active=False):
     if last_step_index is None:
         return {}
     points = {}
-    if not user_positions:
+    if not native_user_positions:
         if not session_active:
-            first_idx = next((st.get('step_index') for st in steps if isinstance(st, dict) and isinstance(st.get('step_index'), int)), None)
-            if first_idx is not None and last_step_index >= first_idx:
-                points[first_idx] = last_step_index
+            if all_turn_positions:
+                tail_start = steps[all_turn_positions[-1]].get('step_index')
+                if isinstance(tail_start, int) and last_step_index >= tail_start:
+                    points[tail_start] = last_step_index
+            else:
+                first_idx = next((st.get('step_index') for st in steps if isinstance(st, dict) and isinstance(st.get('step_index'), int)), None)
+                if first_idx is not None and last_step_index >= first_idx:
+                    points[first_idx] = last_step_index
         return points
-    for pos_i, pos in enumerate(user_positions):
-        start_idx = steps[pos].get('step_index')
-        if not isinstance(start_idx, int):
+    for pos_i, pos in enumerate(native_user_positions):
+        next_pos = native_user_positions[pos_i + 1] if pos_i + 1 < len(native_user_positions) else len(steps)
+        # Only the final display turn within a native USER_INPUT span ends at a
+        # real native turn boundary eligible for ForkConversation.
+        span_starts = [p for p in all_turn_positions if pos <= p < next_pos]
+        if not span_starts:
             continue
-        if pos_i + 1 < len(user_positions):
-            next_user_idx = steps[user_positions[pos_i + 1]].get('step_index')
-            if isinstance(next_user_idx, int) and next_user_idx > start_idx:
-                points[start_idx] = next_user_idx - 1
-        elif not session_active and last_step_index >= start_idx:
-            points[start_idx] = last_step_index
+        anchor_turn_start = steps[span_starts[-1]].get('step_index')
+        if not isinstance(anchor_turn_start, int):
+            continue
+        if pos_i + 1 < len(native_user_positions):
+            next_user_idx = steps[next_pos].get('step_index')
+            if isinstance(next_user_idx, int) and next_user_idx > anchor_turn_start:
+                points[anchor_turn_start] = next_user_idx - 1
+        elif not session_active and last_step_index >= anchor_turn_start:
+            points[anchor_turn_start] = last_step_index
     return points
 
 
@@ -272,12 +338,16 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
             step_ts *= 1000
         is_last = idx == len(steps) - 1
 
-        if step_type == 'USER_INPUT':
+        followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
+        if step_type == 'USER_INPUT' or followup_text is not None:
             pending_tool_msgs.clear()
-            text = extract_user_text(step.get('content') or '')
-            attachments = _media_attachments(step_index, step.get('media'))
-            msg = {'id': f'step-{step_index}-user', 'role': 'user', 'text': text, 'timestamp': step_ts,
-                   'revertStepIndex': step_index, 'revertMessageId': revert_message_id({**step, 'step_index': step_index})}
+            is_native_user = step_type == 'USER_INPUT'
+            text = extract_user_text(step.get('content') or '') if is_native_user else followup_text
+            attachments = _media_attachments(step_index, step.get('media')) if is_native_user else []
+            msg = {'id': f'step-{step_index}-user', 'role': 'user', 'text': text, 'timestamp': step_ts}
+            if is_native_user:
+                msg['revertStepIndex'] = step_index
+                msg['revertMessageId'] = revert_message_id({**step, 'step_index': step_index})
             if attachments:
                 msg['attachments'] = attachments
             current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed', 'messages': [msg], '_startStep': step_index}
@@ -409,13 +479,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
                 turn['messages'].append(msg)
 
         elif step_type == 'SYSTEM_MESSAGE':
-            content = step.get('content')
-            if not isinstance(content, str) or not content.strip():
-                raw_sys = step.get('system_message')
-                if isinstance(raw_sys, dict):
-                    content = raw_sys.get('systemMessage') or raw_sys.get('system_message') or ''
-                elif isinstance(raw_sys, str):
-                    content = raw_sys
+            content = _system_message_content(step)
             if isinstance(content, str) and content.strip():
                 text = content.strip()
                 if len(text) > 4000:

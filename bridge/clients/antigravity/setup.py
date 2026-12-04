@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
 
@@ -13,38 +12,6 @@ PRE_TOOL_MATCHER = (
     'run_command|send_command_input|edit_file|write_file|replace_file_content|'
     'multi_replace_file_content|write_to_file|call_mcp_tool|browser_.*|computer_act|script_run'
 )
-
-
-def discover_agy_binary(home=None):
-    """Locate the local agy CLI binary across PATH and standard installation roots."""
-    env_bin = os.environ.get('AGY_BIN', '').strip()
-    if env_bin and Path(env_bin).is_file():
-        return str(Path(env_bin).resolve())
-    which_bin = shutil.which('agy')
-    if which_bin:
-        return str(Path(which_bin).resolve())
-    base_home = Path(home).expanduser().resolve() if home else Path.home().resolve()
-    candidates = [
-        base_home / '.antigravity/antigravity/bin/agy',
-        base_home / '.local/bin/agy',
-        Path('/usr/local/bin/agy'),
-        Path('/usr/bin/agy'),
-    ]
-    if os.name == 'nt':
-        local_app = Path(os.environ.get('LOCALAPPDATA', str(base_home / 'AppData/Local')))
-        candidates.extend([
-            local_app / 'Programs/Antigravity/bin/agy.cmd',
-            local_app / 'Programs/Antigravity/bin/agy.exe',
-        ])
-    elif sys.platform == 'darwin':
-        candidates.extend([
-            Path('/Applications/Antigravity.app/Contents/Resources/app/bin/agy'),
-            base_home / 'Applications/Antigravity.app/Contents/Resources/app/bin/agy',
-        ])
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate.resolve())
-    return ''
 
 
 def _build_hook_command(python_executable, hook_client_path, event, state_dir):

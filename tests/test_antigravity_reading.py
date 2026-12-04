@@ -192,3 +192,21 @@ class AntigravityReadingTest(unittest.TestCase):
             self.assertIn('TimeoutError', logs.output[0])
             self.assertNotIn('secret-token', logs.output[0])
             self.assertNotIn('private-text', logs.output[0])
+
+    def test_full_transcript_hydration_applies_branch_reconciliation_stack(self):
+        compact = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'prompt'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'rewound branch preview', 'truncated_fields': ['content']},
+            {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'new step 2 truncated', 'truncated_fields': ['content']},
+        ]
+        # transcript_full.jsonl has an abandoned branch at step 1 & 2, then rewound to step 1 (without rewriting step 2)
+        full = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'prompt'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'ABANDONED STEP 1'},
+            {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'ABANDONED STEP 2'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'FRESH REWOUND STEP 1'},
+        ]
+        _write_transcript(self.root, CID, compact, full)
+        page = self.store.read_transcript_page(self.root, CID)
+        texts = [m['text'] for m in page['messages'] if m['role'] == 'assistant']
+        self.assertEqual(texts, ['FRESH REWOUND STEP 1', 'new step 2 truncated'])

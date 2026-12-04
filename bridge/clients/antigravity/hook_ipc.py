@@ -11,7 +11,7 @@ import uuid
 
 from .model import format_tool_call
 
-HEARTBEAT_TTL = 90.0
+HEARTBEAT_TTL = 300.0
 APPROVAL_TIMEOUT = 285.0
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 
@@ -366,11 +366,13 @@ class HookIPCServer:
                     popped.append(text)
             else:
                 remaining.append(item)
+        next_queues = dict(self._queues)
         if remaining:
-            self._queues[cid] = remaining
+            next_queues[cid] = remaining
         else:
-            self._queues.pop(cid, None)
-        self._save_json(self.queues_file, self._queues)
+            next_queues.pop(cid, None)
+        self._save_json(self.queues_file, next_queues)
+        self._queues = next_queues
         return popped
 
     def _handle_post_invocation(self, cid, payload=None):
@@ -424,10 +426,32 @@ class HookIPCServer:
                 return True
             return any(p.conversation_id == conversation_id for p in self._pending.values())
 
-    def assert_account_idle(self):
+    def assert_account_idle(self, *, session_label=None):
         with self._lock:
-            if self._pending or any(self._queues.values()):
-                raise ValueError('Antigravity 有待确认或排队消息，请先处理后再切换账号')
+            pending_count = len(self._pending)
+            queued_rows = [(sid, len(items)) for sid, items in self._queues.items() if items]
+            if not pending_count and not queued_rows:
+                return
+            parts = []
+            if pending_count:
+                parts.append(f'待确认审批 {pending_count} 项')
+            if queued_rows:
+                shown = []
+                for sid, count in queued_rows[:3]:
+                    label = ''
+                    if callable(session_label):
+                        try:
+                            label = str(session_label(sid) or '').strip()
+                        except Exception:
+                            label = ''
+                    if label:
+                        label = label[:24] + ('…' if len(label) > 24 else '')
+                    else:
+                        label = str(sid)[:8]
+                    shown.append(f'{label}({count}条)')
+                suffix = f' 等 {len(queued_rows)} 个聊天' if len(queued_rows) > 3 else ''
+                parts.append('排队消息：' + '、'.join(shown) + suffix)
+            raise ValueError(f'Antigravity 有待确认或排队消息（{"；".join(parts)}），请先在对应聊天中处理或取消后再切换账号')
 
     def pending_approvals_for(self, conversation_id):
         with self._lock:
@@ -467,9 +491,10 @@ class HookIPCServer:
         with self._lock:
             bucket = list(self._queues.get(conversation_id) or [])
             bucket.append(entry)
-            self._queues[conversation_id] = bucket
-            self._save_json(self.queues_file, self._queues)
-        return entry
+            next_queues = {**self._queues, conversation_id: bucket}
+            self._save_json(self.queues_file, next_queues)
+            self._queues = next_queues
+        return dict(entry)
 
     def queued_messages_for(self, conversation_id):
         with self._lock:
@@ -522,11 +547,13 @@ class HookIPCServer:
             if not items:
                 return None
             first = items.pop(0)
+            next_queues = dict(self._queues)
             if items:
-                self._queues[conversation_id] = items
+                next_queues[conversation_id] = items
             else:
-                self._queues.pop(conversation_id, None)
-            self._save_json(self.queues_file, self._queues)
+                next_queues.pop(conversation_id, None)
+            self._save_json(self.queues_file, next_queues)
+            self._queues = next_queues
             return first
 
     def reinsert_queued_item(self, conversation_id, item):
@@ -536,24 +563,31 @@ class HookIPCServer:
             items = list(self._queues.get(conversation_id) or [])
             item_id = str(item.get('id') or '')
             if not any(str(x.get('id') or '') == item_id for x in items if isinstance(x, dict)):
-                items.insert(0, item)
-                self._queues[conversation_id] = items
-                self._save_json(self.queues_file, self._queues)
+                items.insert(0, dict(item))
+                next_queues = {**self._queues, conversation_id: items}
+                self._save_json(self.queues_file, next_queues)
+                self._queues = next_queues
 
     def update_queue_mode(self, conversation_id, queue_id, mode):
         normalized_mode = 'steer' if str(mode or '').strip() == 'steer' else 'queue'
         with self._lock:
             items = list(self._queues.get(conversation_id) or [])
+            updated = []
             target = None
-            for item in items:
-                if str(item.get('id')) == str(queue_id):
-                    item['mode'] = normalized_mode
-                    target = item
-                    break
-            if target:
-                self._queues[conversation_id] = items
-                self._save_json(self.queues_file, self._queues)
-                return target
+            for idx, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get('id') or f'q-{idx}')
+                if target is None and item_id == str(queue_id):
+                    target = {**item, 'id': item_id, 'mode': normalized_mode}
+                    updated.append(target)
+                else:
+                    updated.append(item)
+            if target is not None:
+                next_queues = {**self._queues, conversation_id: updated}
+                self._save_json(self.queues_file, next_queues)
+                self._queues = next_queues
+                return dict(target)
         return None
 
     def remove_queued_item(self, conversation_id, queue_id):
@@ -561,17 +595,22 @@ class HookIPCServer:
             items = list(self._queues.get(conversation_id) or [])
             remaining = []
             removed = None
-            for item in items:
-                if str(item.get('id')) == str(queue_id):
-                    removed = item
+            for idx, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get('id') or f'q-{idx}')
+                if removed is None and item_id == str(queue_id):
+                    removed = {**item, 'id': item_id}
                 else:
                     remaining.append(item)
-            if removed:
+            if removed is not None:
+                next_queues = dict(self._queues)
                 if remaining:
-                    self._queues[conversation_id] = remaining
+                    next_queues[conversation_id] = remaining
                 else:
-                    self._queues.pop(conversation_id, None)
-                self._save_json(self.queues_file, self._queues)
+                    next_queues.pop(conversation_id, None)
+                self._save_json(self.queues_file, next_queues)
+                self._queues = next_queues
                 return removed
         return None
 
@@ -604,6 +643,7 @@ class HookIPCServer:
         if mode not in ('desktop', 'mobile-ask', 'auto-allow'):
             raise ValueError('不支持的审批模式')
         with self._lock:
-            self._permissions[conversation_id] = mode
-            self._save_json(self.permissions_file, self._permissions)
+            next_permissions = {**self._permissions, conversation_id: mode}
+            self._save_json(self.permissions_file, next_permissions)
+            self._permissions = next_permissions
         return mode

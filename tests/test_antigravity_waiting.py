@@ -27,11 +27,12 @@ class WaitingTests(unittest.TestCase):
         self.writes = []
         self.fail_read = False
         self.available = mock.patch.object(self.adapter.cli, 'available', return_value=True)
+        self.identity = mock.patch.object(self.adapter.cli, 'source_identity', return_value='source-app')
         self.rpc = mock.patch.object(self.adapter.cli, 'call_ls_rpc', side_effect=self.call_rpc)
-        self.available.start(); self.rpc.start()
-        self.addCleanup(self.available.stop); self.addCleanup(self.rpc.stop)
+        self.available.start(); self.identity.start(); self.rpc.start()
+        self.addCleanup(self.available.stop); self.addCleanup(self.identity.stop); self.addCleanup(self.rpc.stop)
 
-    def call_rpc(self, method, body=None, *, surface='app'):
+    def call_rpc(self, method, body=None, *, surface='app', expected_identity=None):
         if method == 'GetAllCascadeTrajectories':
             if self.fail_read:
                 raise BridgeUnavailable('temporary read failure')
@@ -184,3 +185,22 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIsInstance(errors[0], ValueError)
         self.assertEqual(self.writes, [])
+
+    def test_respond_interaction_and_step_fallback_bind_expected_identity(self):
+        rid = self.wait()
+        full_step = self.summary['waitingSteps'][0].pop('step')
+        seen = []
+
+        def tracked_rpc(method, body=None, *, surface='app', expected_identity=None):
+            seen.append((method, expected_identity))
+            if method == 'GetCascadeTrajectory':
+                return {'trajectory': {'steps': [{}, {}, full_step]}}
+            return self.call_rpc(method, body, surface=surface, expected_identity=expected_identity)
+
+        with mock.patch.object(self.adapter.cli, 'call_ls_rpc', side_effect=tracked_rpc):
+            self.adapter.cli.respond_interaction(CID, rid, 'accept')
+        self.assertEqual(seen, [
+            ('GetAllCascadeTrajectories', 'source-app'),
+            ('GetCascadeTrajectory', 'source-app'),
+            ('HandleCascadeUserInteraction', 'source-app'),
+        ])
