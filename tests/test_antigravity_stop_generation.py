@@ -171,3 +171,35 @@ class AntigravityStopGenerationTests(unittest.TestCase):
             self.assertTrue(entered.wait(2))
             self.assertEqual(self.adapter.call('stop', SID), {'status': 'accepted'})
             self.assertEqual(sending.result(2), {})
+
+    def test_stop_and_stop_task_invalidate_caches_without_blocking_on_inflight_send_lock(self):
+        cli = self.adapter.cli
+        cli._trajectories_cache['app'] = (1.0, {}, set())
+        cli._user_status_cache['app'] = ('id', 1.0, {'email': 'a@b'})
+        entered, release_send = threading.Event(), threading.Event()
+        self.addCleanup(release_send.set)
+
+        def rpc(method, payload=None, *, surface='app', expected_identity=None):
+            if method == 'SendUserCascadeMessage':
+                entered.set()
+                if not release_send.wait(3):
+                    raise AssertionError('send was not released')
+            return {}
+
+        cli.call_ls_rpc.side_effect = rpc
+        with ThreadPoolExecutor(2) as pool:
+            sending = pool.submit(cli.send_user_message, CID, 'slow send')
+            self.assertTrue(entered.wait(2))
+            # While another thread holds cli._lock inside SendUserCascadeMessage,
+            # stop / stop_background_step / stop_child_cascade must complete immediately without blocking!
+            for fn in (
+                lambda: cli.stop(CID, surface='app'),
+                lambda: cli.stop_background_step(CID, 12, surface='app', expected_identity='src'),
+                lambda: cli.stop_child_cascade('22222222-3333-4444-8555-666666666666', surface='app', expected_identity='src'),
+            ):
+                cli._trajectories_cache['app'] = (1.0, {}, set())
+                fut = pool.submit(fn)
+                fut.result(1.0)
+                self.assertNotIn('app', cli._trajectories_cache)
+            release_send.set()
+            sending.result(2)

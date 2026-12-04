@@ -225,6 +225,147 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
             self.assertEqual(message['turnStatus'], 'failed')
             self.assertNotEqual(message.get('phase'), 'final_answer')
 
+    def test_generator_metadata_allows_large_64mib_cap_logs_404_at_debug_and_sticky_caches(self):
+        import io
+        import urllib.error
+        cli = AntigravityCli(self.home)
+        target = {'address': 'http://127.0.0.1:12345', 'token': 'tok', 'identity': 'id-1'}
+        # >8 MiB payload succeeds for GetCascadeTrajectoryGeneratorMetadata but fails for other RPCs
+        padding = 'x' * (9 * 1024 * 1024)
+        large_payload = json.dumps({
+            'generatorMetadata': [
+                {'pad': padding},
+                {'chatModel': {'chatStartMetadata': {'contextWindowMetadata': {'maxContextTokens': 1000000, 'estimatedTokensUsed': 42000}}}},
+            ]
+        }).encode('utf-8')
+        self.assertGreater(len(large_payload), 8 * 1024 * 1024)
+
+        def fake_open(req, timeout=8):
+            return io.BytesIO(large_payload)
+
+        with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
+                mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                mock.patch.object(cli._opener, 'open', side_effect=fake_open):
+            meta = cli.context_window_metadata(CID, step_count=10)
+            self.assertEqual(meta, {'contextWindow': 1000000, 'estimatedTokensUsed': 42000})
+            with self.assertRaises(BridgeUnavailable):
+                cli.call_ls_rpc('GetUserStatus')
+
+        # Expected cold-trajectory HTTP 404 logs at DEBUG (not WARNING) and sticky-negative-caches until step_count changes
+        cli._invalidate_trajectories_cache('app')
+        clock = [100.0]
+
+        def raise_404(req, timeout=8):
+            raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, io.BytesIO(b'not_found'))
+
+        with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
+                mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                mock.patch('bridge.clients.antigravity.cli_session.time.monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(cli._opener, 'open', side_effect=raise_404) as opened:
+            with self.assertLogs('bridge.clients.antigravity.cli_session', level='DEBUG') as logs:
+                with self.assertRaises(BridgeUnavailable):
+                    cli.context_window_metadata(CID, step_count=10)
+            self.assertTrue(any('DEBUG' in line and 'HTTP 404' in line for line in logs.output))
+            self.assertFalse(any('WARNING' in line for line in logs.output))
+            self.assertEqual(opened.call_count, 1)
+            # Even well past 15s, unchanged step_count does not spam RPC
+            clock[0] = 500.0
+            self.assertIsNone(cli.context_window_metadata(CID, step_count=10))
+            self.assertEqual(opened.call_count, 1)
+            # Advancing step_count retries
+            with self.assertRaises(BridgeUnavailable):
+                cli.context_window_metadata(CID, step_count=11)
+            self.assertEqual(opened.call_count, 2)
+
+    def test_stop_hook_followup_promotes_to_user_turn_without_revert_and_respects_native_fork_points(self):
+        boilerplate = (
+            'The following is a <SYSTEM_MESSAGE> not actually sent by the user. '
+            'It is provided by the system as important information to pay attention to.\n\n'
+            '<SYSTEM_MESSAGE>\n'
+        )
+        steps = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Initial prompt', 'created_at': '2026-11-26T13:00:00Z'},
+            {
+                'step_index': 1,
+                'type': 'SYSTEM_MESSAGE',
+                'content': f'{boilerplate}Stop hook blocked termination: [board] new messages arrived\n</SYSTEM_MESSAGE>',
+                'created_at': '2026-11-26T13:01:00Z',
+            },
+            {'step_index': 3, 'type': 'PLANNER_RESPONSE', 'content': 'First final answer', 'created_at': '2026-11-26T13:02:00Z'},
+            {
+                'step_index': 4,
+                'type': 'SYSTEM_MESSAGE',
+                'content': (
+                    f'{boilerplate}Stop hook blocked termination: '
+                    '手机端发来新追问，请直接继续处理并回复用户：\n\n'
+                    '如果我接入富途會好一些嗎？\n保留 </SYSTEM_MESSAGE> 範例段落\n</SYSTEM_MESSAGE>'
+                ),
+                'created_at': '2026-11-26T13:12:12Z',
+            },
+            {'step_index': 5, 'type': 'PLANNER_RESPONSE', 'content': 'Checking Futu...', 'created_at': '2026-11-26T13:13:00Z'},
+            {'step_index': 6, 'type': 'USER_INPUT', 'content': 'Native second turn', 'created_at': '2026-11-26T13:20:00Z'},
+            {'step_index': 7, 'type': 'PLANNER_RESPONSE', 'content': 'Native second answer', 'created_at': '2026-11-26T13:21:00Z'},
+        ]
+        messages, turns, _ = normalize_steps(steps, session_active=False)
+        self.assertEqual([t['turnId'] for t in turns], ['turn-0', 'turn-4', 'turn-6'])
+
+        users = [m for m in messages if m['role'] == 'user']
+        self.assertEqual([u['id'] for u in users], ['step-0-user', 'step-4-user', 'step-6-user'])
+        self.assertEqual(users[1]['text'], '如果我接入富途會好一些嗎？\n保留 </SYSTEM_MESSAGE> 範例段落')
+        # Native USER_INPUT keeps revert metadata; promoted SYSTEM_MESSAGE MUST omit revert metadata
+        self.assertEqual(users[0].get('revertStepIndex'), 0)
+        self.assertTrue(users[0].get('revertMessageId'))
+        self.assertNotIn('revertStepIndex', users[1])
+        self.assertNotIn('revertMessageId', users[1])
+        self.assertEqual(users[2].get('revertStepIndex'), 6)
+
+        # Non-followup SYSTEM_MESSAGE stays an activity context item
+        board_msg = next(m for m in messages if m['id'] == 'step-1-system')
+        self.assertEqual((board_msg['role'], board_msg['kind'], board_msg['turnId']), ('activity', 'context', 'turn-0'))
+
+        # Fork points align strictly to native USER_INPUT turn boundaries (step 5 before USER_INPUT 6, and idle end step 7)
+        assistants = [m for m in messages if m['role'] == 'assistant']
+        self.assertEqual([a['phase'] for a in assistants], ['final_answer', 'final_answer', 'final_answer'])
+        self.assertEqual([a.get('forkMessageId') for a in assistants], [None, '5', '7'])
+
+        # valid_fork_steps matches emitted forkMessageId values
+        _write_transcript(self.root, CID, steps)
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        self.assertEqual(adapter.store.valid_fork_steps(self.root, CID), {5, 7})
+
+        # Reverse pagination snaps to promoted Stop-hook followup turns and hydrates full text
+        compact_steps = []
+        full_steps = []
+        followup_body = '追蹤問題第一段\n\n完整第二段內容（未截斷）'
+        prefix = f'{boilerplate}Stop hook blocked termination: 手机端发来新追问，请直接继续处理并回复用户：\n\n'
+        for idx in range(150):
+            if idx == 0:
+                row = {'step_index': idx, 'type': 'USER_INPUT', 'content': 'Turn 0'}
+                compact_steps.append(row); full_steps.append(row)
+            elif idx == 20:
+                compact_steps.append({'step_index': idx, 'type': 'SYSTEM_MESSAGE', 'content': f'{prefix}追蹤問題第一段…', 'truncated_fields': ['content']})
+                full_steps.append({'step_index': idx, 'type': 'SYSTEM_MESSAGE', 'content': f'{prefix}{followup_body}\n</SYSTEM_MESSAGE>'})
+            elif idx in (130, 134, 138, 142, 146):
+                row = {'step_index': idx, 'type': 'USER_INPUT', 'content': f'Turn {idx}'}
+                compact_steps.append(row); full_steps.append(row)
+            else:
+                row = {'step_index': idx, 'type': 'PLANNER_RESPONSE', 'content': f'Reply {idx}'}
+                compact_steps.append(row); full_steps.append(row)
+        logs_dir = self.root / 'brain' / CID / '.system_generated' / 'logs'
+        with (logs_dir / 'transcript.jsonl').open('w', encoding='utf-8') as stream:
+            for row in compact_steps:
+                stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+        with (logs_dir / 'transcript_full.jsonl').open('w', encoding='utf-8') as stream:
+            for row in full_steps:
+                stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+        page = adapter.store.read_transcript_page(self.root, CID, session_active=False)
+        self.assertTrue(page['history']['hasMore'])
+        self.assertEqual(page['history']['before'], '20')
+        first_msg = page['messages'][0]
+        self.assertEqual((first_msg['id'], first_msg['role'], first_msg['text']), ('step-20-user', 'user', followup_body))
+        self.assertNotIn('revertStepIndex', first_msg)
+
 
 if __name__ == '__main__':
     unittest.main()

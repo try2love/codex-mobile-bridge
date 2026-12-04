@@ -305,6 +305,78 @@ class AntigravityAnnotationTests(unittest.TestCase):
                 })
             start_mock.assert_not_called()
 
+    def test_pbtxt_parser_handles_single_line_nested_titles_escapes_and_proto3_unarchive(self):
+        ann_dir = self.root / 'annotations'
+        ann_dir.mkdir(parents=True, exist_ok=True)
+        # Real Antigravity 2.37.0 single-line pbtxt format
+        single_line = (
+            'title:"\\344\\270\\255\\346\\226\\207 {braces} \\"Quote\\" \\\\slash"  '
+            'last_user_view_time:{seconds:1795000000 nanos:123456000 title:"nested" archived:false} '
+            'archived:true'
+        )
+        (ann_dir / f'{CID}.pbtxt').write_text(single_line, encoding='utf-8')
+        self.assertEqual(
+            read_annotation_pbtxt(self.root, CID),
+            {'title': '中文 {braces} "Quote" \\slash', 'archived': True},
+        )
+
+        # Nested submessage before top-level title on single line
+        cid2 = '44444444-5555-4666-8777-888888888888'
+        (ann_dir / f'{cid2}.pbtxt').write_text(
+            'last_user_view_time:{seconds:1 title:"ignore"} title:"Part 1 " \'Part 2\' archived:false',
+            encoding='utf-8',
+        )
+        self.assertEqual(read_annotation_pbtxt(self.root, cid2), {'title': 'Part 1 Part 2', 'archived': False})
+
+        # Proto3 default archived: false omitted in .pbtxt overrides stale FTS archived=1
+        (self.root / 'conversation_summaries.db').unlink()
+        _create_db(self.root, [self.row], fts_archived=(CID,))
+        (ann_dir / f'{CID}.pbtxt').write_text(
+            'title:"Unarchived Single Line"  last_user_view_time:{seconds:1795000000}',
+            encoding='utf-8',
+        )
+        store = AntigravityStore(self.directory / 'scratch', home=self.home)
+        listed = store.list_sessions()
+        self.assertEqual(listed[0]['title'], 'Unarchived Single Line')
+        self.assertFalse(listed[0]['archived'])
+
+        # Live GetAllCascadeTrajectories omitting proto3 default archived: false inside annotations dict
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        (ann_dir / f'{CID}.pbtxt').unlink()
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', return_value={
+                    'trajectorySummaries': {CID: {'status': 'CASCADE_RUN_STATUS_IDLE', 'annotations': {'title': 'Live Title'}}},
+                }):
+            state = adapter.call('archive-state', sid)
+            self.assertEqual(state['title'], 'Live Title')
+            self.assertFalse(state['archived'])
+
+    def test_archive_state_and_archive_catch_sqlite_database_errors(self):
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        for err in (sqlite3.OperationalError('database is locked'), sqlite3.DatabaseError('corrupt')):
+            with self.subTest(err=str(err)), \
+                    mock.patch.object(adapter.cli, 'available', return_value=True), \
+                    mock.patch.object(adapter, '_waiting_state', return_value=({}, set())), \
+                    mock.patch.object(adapter.store, 'is_native_busy', side_effect=err):
+                state = adapter.call('archive-state', sid)
+                self.assertFalse(state['archiveSafe'])
+                with self.assertRaises(ArchiveNotSent):
+                    adapter.call('archive', sid, {'archived': True})
+            with self.subTest(disconnect_err=str(err)), \
+                    mock.patch.object(adapter.cli, 'available', return_value=True), \
+                    mock.patch.object(adapter, '_waiting_state', return_value=({}, set())), \
+                    mock.patch.object(adapter.store, 'is_native_busy', side_effect=[True, err]), \
+                    mock.patch.object(adapter.cli, 'stop') as stop, \
+                    mock.patch.object(adapter.cli, 'update_annotations') as update:
+                with self.assertRaises(ArchiveNotSent):
+                    adapter.call('archive', sid, {'archived': True, 'disconnect': True})
+                stop.assert_called_once()
+                update.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

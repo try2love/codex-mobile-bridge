@@ -102,3 +102,47 @@ class SharedQuotaTests(unittest.TestCase):
         self.assertNotIn('quotaWindows', catalog['models'][0])
         directory = ModelStore.directory({'groups': [{'surface': 'app', **value}]})
         self.assertEqual(directory['groups'][0]['usageSummary']['checkedAt'], 200)
+
+    def test_default_model_exposes_quota_available_without_guessing_windows_and_uses_cached_user_status(self):
+        cli = AntigravityCli()
+        rpc_calls = []
+
+        def fake_rpc(method, payload=None, *, surface='app', expected_identity=None):
+            rpc_calls.append((method, payload))
+            if method == 'GetUserStatus':
+                return {'userStatus': {'email': 'one@example.test'}}
+            if method == 'RetrieveUserQuotaSummary':
+                return {'response': self.raw()}
+            raise AssertionError(method)
+
+        with mock.patch.object(cli, 'source_identity', return_value='process-1'), \
+                mock.patch.object(cli, 'call_ls_rpc', side_effect=fake_rpc):
+            # Default-model session (model_id == '') keeps quotaWindows == [] (no family guessing)
+            # while marking quotaAvailable == True so the UI keeps the Quota Details button visible.
+            first = cli.current_model_quota('app', '', '')
+            self.assertEqual(first['quotaWindows'], [])
+            self.assertTrue(first['quotaAvailable'])
+            self.assertEqual(first['quotaStatus'], 'ready')
+
+            # Warm poll hits both _user_status_cache and _quota_cache -> ZERO additional RPCs
+            rpc_calls.clear()
+            second = cli.current_model_quota('app', '', '')
+            self.assertEqual(rpc_calls, [])
+            self.assertEqual(second['quotaWindows'], [])
+            self.assertTrue(second['quotaAvailable'])
+
+            # Explicit refresh bypasses _user_status_cache and sends forceRefresh=True
+            cli.quota_snapshot('app', refresh=True)
+            self.assertIn(('GetUserStatus', None), rpc_calls)
+            self.assertIn(('RetrieveUserQuotaSummary', {'forceRefresh': True}), rpc_calls)
+
+        # Unavailable RPC with legacy planStatus in cached user_status still marks quotaAvailable=True
+        cli2 = AntigravityCli()
+        with mock.patch.object(cli2, 'source_identity', return_value='process-2'), \
+                mock.patch.object(cli2, 'call_ls_rpc', side_effect=lambda m, p=None, **kw: (
+                    {'userStatus': {'email': 'legacy@example.test', 'planStatus': {'availablePromptCredits': 10}}}
+                    if m == 'GetUserStatus' else {}
+                )):
+            legacy = cli2.current_model_quota('app', '', '')
+            self.assertEqual(legacy['quotaWindows'], [])
+            self.assertTrue(legacy['quotaAvailable'])
