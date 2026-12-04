@@ -311,7 +311,8 @@ class Controller:
                     code = 'unavailable'
                 raise CloudError(code, exc.code) from None
             finally:
-                exc.close()
+                if getattr(exc, 'fp', None) is not None:
+                    exc.close()
         except (urllib.error.URLError, OSError):
             raise CloudError('network_or_certificate_error') from None
 

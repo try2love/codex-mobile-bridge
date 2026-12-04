@@ -175,7 +175,7 @@ class ResetForecast:
                         self.retry_until = self.next_check
                     self.value.update(state='error')
             finally:
-                if isinstance(error, HTTPError):
+                if isinstance(error, HTTPError) and getattr(error, 'fp', None) is not None:
                     error.close()
         finally:
             with self.lock:
@@ -215,7 +215,7 @@ class ResetForecast:
                         self.retry_until = max(self.retry_until, time.time() + retry_after(error.headers.get('Retry-After'), time.time()))
                         self.next_check = max(self.next_check, self.retry_until)
             finally:
-                if isinstance(error, HTTPError):
+                if isinstance(error, HTTPError) and getattr(error, 'fp', None) is not None:
                     error.close()
 
     def close(self):

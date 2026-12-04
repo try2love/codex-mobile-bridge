@@ -229,7 +229,8 @@ class DeepSeek:
                 message = 'Harness 拒绝了操作'
                 internal = exc.code >= 500
             finally:
-                exc.close()
+                if getattr(exc, 'fp', None) is not None:
+                    exc.close()
             if internal:
                 raise DesktopInternalError(message) from exc
             raise BridgeUnavailable(message) from exc

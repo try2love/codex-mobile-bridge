@@ -64,7 +64,8 @@ class Controller:
             try:
                 raise RelayError('中继拒绝请求，请检查邀请码、授权或服务地址（HTTP %s）。' % exc.code, exc.code) from None
             finally:
-                exc.close()
+                if getattr(exc, 'fp', None) is not None:
+                    exc.close()
         except (OSError, ValueError):
             raise ValueError('无法连接中继，请检查 HTTPS 地址、证书和网络。') from None
 

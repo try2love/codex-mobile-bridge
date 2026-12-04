@@ -332,6 +332,14 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
                 ds.call('list')
         self.assertTrue(err500.closed)
 
+        # DeepSeek accounts._request handles fp=None HTTPError cleanly (Python 3.9 compat)
+        from bridge.clients.deepseek import accounts as ds_accounts
+        err_none_fp = urllib.error.HTTPError('http://127.0.0.1:9/api/v0/users/get_user_summary', 401, 'unauth', {}, None)
+        with patch('bridge.clients.deepseek.accounts.urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect = err_none_fp
+            with self.assertRaisesRegex(ValueError, '登录已失效'):
+                ds_accounts._request('/api/v0/users/get_user_summary', 'tok')
+
         # shared_relay Controller
         from bridge.features.network.shared_relay import Controller, RelayError
         err403 = _FakeHTTPError(403)
@@ -381,6 +389,7 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
         server.hosts.add(f'127.0.0.1:{port}')
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
+        self.addCleanup(server.desktop_sessions.close)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
