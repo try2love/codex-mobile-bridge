@@ -39,13 +39,19 @@ def default_route():
                             capture_output=True, text=True, check=False, timeout=3)
     if output.returncode:
         return {}
-    fields = output.stdout.split()
-    route = {'type': 'default'}
-    if 'dev' in fields:
-        route['interface'] = fields[fields.index('dev') + 1]
-    if 'via' in fields:
-        route['gateway'] = fields[fields.index('via') + 1]
-    return route
+    for line in output.stdout.splitlines():
+        fields = line.split()
+        if not fields or fields[0] != 'default':
+            continue
+        route = {'type': 'default'}
+        for index, token in enumerate(fields):
+            if token == 'dev' and index + 1 < len(fields) and 'interface' not in route:
+                route['interface'] = fields[index + 1]
+            elif token == 'via' and index + 1 < len(fields) and 'gateway' not in route:
+                route['gateway'] = fields[index + 1]
+        if 'interface' in route or 'gateway' in route:
+            return route
+    return {'type': 'default'}
 
 
 def _network_event(data):

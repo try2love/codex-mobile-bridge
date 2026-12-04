@@ -451,6 +451,11 @@ class AntigravityDiscoveryTests(unittest.TestCase):
                 self.assertTrue(native._trusted_image(f'{fuse_dir}/resources/bin/language_server', pid=14))
                 self.assertFalse(native._trusted_image(f'{fuse_dir}/resources/bin/language_server', pid=13))
 
+            # Real APPIMAGE_EXTRACT_AND_RUN deletes /tmp/appimage_extracted_* after launch while keeping (deleted) inodes and live AppImage metadata
+            shutil.rmtree(extracted)
+            self.assertTrue(native._trusted_image(f'{extract_dir}/resources/bin/language_server (deleted)', pid=12))
+            self.assertEqual(native.endpoint('app', self.home)['identity']['pid'], 12)
+
     @unittest.skipUnless(os.name == 'posix', 'synthetic POSIX /proc ownership and symlinks')
     @mock.patch('bridge.platforms.antigravity.sys.platform', 'linux')
     def test_extract_and_run_without_unsquashfs_requires_bound_image_and_verified_payload(self):
@@ -550,6 +555,41 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             self.assertIn('antigravity', discover_clients(platform='linux', home=self.home, env={'PATH': ''}))
             endpoint = native.endpoint('app', self.home)
             self.assertEqual(endpoint['identity']['pid'], 33)
+
+            # P0-1 regression: an arbitrary Type 2 decoy AppImage MUST NEVER inherit trust from the live Antigravity process.
+            decoy = self.home/'Applications/DecoyEvil.AppImage'
+            decoy.write_bytes(b'\x7fELF\x02\x01\x01\x00AI\x02decoy-evil')
+            decoy.chmod(0o755)
+            self.assertIsNone(native.installation(decoy, platform='linux'))
+
+            # Even if a process spoofs APPIMAGE=decoy while its ancestor is still the real image, decoy MUST be rejected.
+            (proc/'35'/'environ').write_bytes(f'APPIMAGE={decoy}\0APPDIR={appdir}\0'.encode())
+            self.assertIsNone(native.installation(decoy, platform='linux'))
+
+            # Non-deleted live extract-and-run GUI (/tmp/appimage_extracted_*/antigravity) succeeds for real image and rejects decoy.
+            live_proc = Path(self.temp.name)/'live-extract-proc'
+            for pid, parent, exe_target, env_bytes in (
+                (40, 1, str(image), b'APPIMAGE_EXTRACT_AND_RUN=1\0'),
+                (41, 40, str(binary), f'APPIMAGE={image}\0APPDIR={appdir}\0'.encode()),
+            ):
+                pdir = live_proc/str(pid)
+                pdir.mkdir(parents=True)
+                (pdir/'stat').write_text(f'{pid} (fixture) S {parent} ' + ' '.join(['0'] * 17) + f' {pid}0 0')
+                (pdir/'exe').symlink_to(exe_target)
+                (pdir/'environ').write_bytes(env_bytes)
+            def map_live_proc(value):
+                value = str(value)
+                if value == '/proc':
+                    return live_proc
+                if value.startswith('/proc/'):
+                    return live_proc/value[len('/proc/'):]
+                return Path(value)
+            with mock.patch.object(native, 'Path', side_effect=map_live_proc):
+                live_info = native.installation(image, platform='linux')
+                self.assertIsNotNone(live_info)
+                self.assertEqual(live_info['surface'], 'app')
+                self.assertEqual(live_info['packageType'], 'appimage')
+                self.assertIsNone(native.installation(decoy, platform='linux'))
 
     @mock.patch('bridge.platforms.antigravity.sys.platform', 'linux')
     def test_linux_unpacked_asar_and_fuse_without_unsquashfs_and_desktop_autodiscovery(self):

@@ -232,3 +232,18 @@ class PtyTests(unittest.TestCase):
         s.stop();self.assertTrue(s.done.wait(5));self.assertFalse(m.open_session('a','thread',identifier,self.root,80,24)['running'])
         for pair in ((0,24),(80,999),(True,20)):
             with self.assertRaises(ValueError):dimensions(*pair)
+
+    def test_current_cwd_acquires_input_lock_and_rejects_closed_master(self):
+        s = self.session()
+        self.wait_output(s, 'fixture')
+        # Hold input_lock while simulating _read() closing master and setting done.
+        called = []
+        with patch('bridge.platforms.posix.terminal.os.tcgetpgrp', side_effect=lambda fd: (called.append(fd), s.process.pid)[1]):
+            s.input_lock.acquire()
+            try:
+                s.done.set()
+            finally:
+                s.input_lock.release()
+            with self.assertRaisesRegex(ValueError, '已关闭'):
+                s.current_cwd()
+        self.assertEqual(called, [])
