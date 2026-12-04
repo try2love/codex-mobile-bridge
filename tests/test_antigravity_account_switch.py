@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -301,6 +302,7 @@ class LinuxAndWindowsSwitchCompatibilityTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name).resolve()
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux /proc AppImage lifecycle fixture')
     def test_linux_appimage_wayland_extract_lifecycle_and_sidecars(self):
         import signal
         from bridge.platforms import antigravity as agy_mod
