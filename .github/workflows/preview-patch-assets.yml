@@ -1,0 +1,110 @@
+name: Assemble verified preview patch assets
+on:
+  workflow_dispatch:
+  push:
+    branches: [try2love/review-pr132-vnt]
+    paths:
+      - .github/workflows/preview-patch-assets.yml
+      - .github/release-assets/pr132-preview-patch.json
+permissions:
+  contents: read
+  actions: read
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify frozen builds and draft identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node - <<'JS'
+          const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict');
+          const plan=require('./.github/release-assets/pr132-preview-patch.json');
+          assert.equal(process.env.GITHUB_REPOSITORY,'try2love/codex-mobile-bridge');
+          const api=route=>JSON.parse(cp.execFileSync('gh',['api','repos/'+process.env.GITHUB_REPOSITORY+route],{encoding:'utf8'}));
+          for(const id of [plan.desktopRun,plan.mobileRun]){
+            const run=api('/actions/runs/'+id);assert.equal(run.head_sha,plan.productSource);assert.equal(run.conclusion,'success');
+          }
+          const release=api('/releases/'+plan.releaseId);
+          assert.equal(release.tag_name,plan.tag);assert.equal(release.draft,true);assert.equal(release.prerelease,true);
+          assert.equal(api('/git/ref/heads/main').object.sha,plan.main);
+          assert.equal(api('/releases/latest').tag_name,plan.stableTag);
+          fs.mkdirSync('.tmp/preview-draft',{recursive:true});
+          fs.writeFileSync('.tmp/preview-draft/identity.json',JSON.stringify({releaseId:release.id,tag:release.tag_name,productSource:plan.productSource}));
+          JS
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: .tmp/preview-draft/assets
+          run-id: 47124352720
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-iOS
+          path: .tmp/preview-draft/assets
+          run-id: 47124314499
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: upgrade-candidate-signature
+          path: .tmp/preview-draft/assets
+          run-id: 47134282848
+          github-token: ${{ github.token }}
+      - name: Assemble, upload missing files and verify draft readback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node - <<'JS'
+          const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
+          const plan=require('./.github/release-assets/pr132-preview-patch.json'),{verifyRelease}=require('./scripts/release-assets.cjs');
+          const repo=process.env.GITHUB_REPOSITORY,root='.tmp/preview-draft',stage=path.join(root,'assets');
+          const gh=args=>cp.execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:4*1024*1024});
+          const api=route=>JSON.parse(gh(['api','repos/'+repo+route]));
+          const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+          let release=api('/releases/'+plan.releaseId);
+          const identity=()=>{assert.equal(release.id,plan.releaseId);assert.equal(release.tag_name,plan.tag);assert.equal(release.draft,true);assert.equal(release.prerelease,true);};
+          identity();assert.equal(hash(Buffer.from(release.body)),plan.notesSha256,'approved bilingual release notes');
+          const expected=new Map(plan.assets.map(a=>[a.name,a]));
+          for(const a of release.assets)assert.ok(expected.has(a.name),'Unexpected draft asset: '+a.name);
+          // Only these locally built mobile files are reused from the draft.
+          for(const suffix of ['Android.apk','HarmonyOS-source.zip','HarmonyOS-unsigned.hap']){
+            const name='Codex-Mobile-Bridge-2.2.3-preview.2-'+suffix,a=release.assets.find(a=>a.name===name),want=expected.get(name);
+            assert.ok(a);assert.equal(a.state,'uploaded');assert.equal(a.size,want.size);assert.equal(a.digest,'sha256:'+want.sha256);
+            gh(['release','download',plan.tag,'--repo',repo,'--pattern',name,'--dir',stage]);
+          }
+          verifyRelease(stage,{write:true});
+          for(const a of plan.assets){const bytes=fs.readFileSync(path.join(stage,a.name));assert.equal(bytes.length,a.size);assert.equal(hash(bytes),a.sha256,a.name);}
+          for(const want of plan.assets){
+            const old=release.assets.find(a=>a.name===want.name);
+            if(old?.state==='uploaded'){assert.equal(old.size,want.size);assert.equal(old.digest,'sha256:'+want.sha256);continue;}
+            if(old){assert.equal(old.state,'starter');gh(['api','--method','DELETE','repos/'+repo+'/releases/assets/'+old.id]);}
+            gh(['release','upload',plan.tag,path.join(stage,want.name),'--repo',repo]);
+          }
+          release=api('/releases/'+plan.releaseId);identity();assert.equal(release.assets.length,plan.assets.length);
+          for(const a of release.assets){const want=expected.get(a.name);assert.ok(want);assert.equal(a.state,'uploaded');assert.equal(a.size,want.size);assert.equal(a.digest,'sha256:'+want.sha256);}
+          const readback=path.join(root,'readback');fs.mkdirSync(readback);
+          gh(['release','download',plan.tag,'--repo',repo,'--dir',readback]);
+          const verified=verifyRelease(readback);
+          for(const a of plan.assets)assert.equal(hash(fs.readFileSync(path.join(readback,a.name))),a.sha256);
+          assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
+          fs.writeFileSync(path.join(root,'verification.json'),JSON.stringify({ok:true,releaseId:release.id,tag:release.tag_name,draft:true,productSource:plan.productSource,
+            desktopRun:plan.desktopRun,mobileRun:plan.mobileRun,signatureRun:plan.signatureRun,verifiedFiles:plan.assets.length,
+            fullRemoteReadback:true,signatureVerified:true,localPackageTransfers:false,mainUnchanged:true,stableUnchanged:true,assets:plan.assets},null,2)+'\n');
+          console.log(JSON.stringify({...verified,fullRemoteReadback:true,draft:true}));
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-draft-verification
+          path: .tmp/preview-draft/verification.json
+          if-no-files-found: error

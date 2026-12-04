@@ -20,6 +20,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'scripts/smoke-macos.cjs', 'tests/macos-smoke-readiness.test.cjs',
                     'scripts/smoke-windows.cjs', 'scripts/smoke-auth.cjs', 'tests/desktop.test.cjs',
                     '.github/workflows/upgrade-acceptance.yml', '.github/workflows/desktop.yml',
+                    '.github/workflows/preview-patch-assets.yml', '.github/release-assets/pr132-preview-patch.json',
                     '.github/workflows/mobile.yml', '.github/workflows/tests.yml',
                     'mobile/ios/BridgeActivity/Info.plist',  # iOS-only metadata is absent from desktop packages.
                     'tests/published-upgrade.test.cjs', 'tests/test_published_upgrade.py',

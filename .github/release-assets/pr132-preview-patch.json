@@ -1,0 +1,98 @@
+{
+  "tag": "v2.2.3-preview.2",
+  "productSource": "8765eb18153985458000faecf0c48b179c67ff3e",
+  "desktopRun": 47124352720,
+  "assets": [
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-Android.apk",
+      "size": 15716713,
+      "sha256": "3065881f779856d6fc438b504416559d358160bbe006fb2f01b56265dfc8857b"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-HarmonyOS-source.zip",
+      "size": 6573880,
+      "sha256": "d191b7d412dd8d4fbd518cf31c7bf31bc0ce970c1a6eb66b7ee08acedd70436f"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-HarmonyOS-unsigned.hap",
+      "size": 12596774,
+      "sha256": "90a65a78910cca595111625743d44fee9a54e617e63db6ca2abc632bfb66bfcb"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-Linux-amd64.deb",
+      "size": 161554812,
+      "sha256": "667a95e500cf6bf25c009596cae587e2555c93ba38b530e47a544a889efc7227"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-Linux-arm64.AppImage",
+      "size": 198987869,
+      "sha256": "b7daf25a9cc24a563bd2c27e2243659f0d18937c5746c043734cb85f573551bf"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-Linux-arm64.deb",
+      "size": 152954172,
+      "sha256": "abeafd2b37df98fb4794c0b33729892f05422572f6afdfd5031822e302d679da"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-Linux-x86_64.AppImage",
+      "size": 200844567,
+      "sha256": "77d05fb52d49433c632e671e1986cc6c73bb48c97ad840843e18421109c40854"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-Windows-x64-Setup.exe",
+      "size": 156530927,
+      "sha256": "fbff84c53a2c8f105d82746551e29de98644cefdcc65210a26661025d652c8c0"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-Windows-x64.zip",
+      "size": 195322156,
+      "sha256": "fc28ceeae61d2503e16f6682528894ffd27e95b967639ffe4469cfc61a3ada8a"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-iOS-source.zip",
+      "size": 6912390,
+      "sha256": "6358fe874e597709abf6bff1939fff16cf5a5de643fc62736cf8c33ec51fad1c"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-iOS-unsigned.ipa",
+      "size": 16138563,
+      "sha256": "f0b7f20194e80f96a7463c331e9b4579114e7a5673a44213860a90ff7e1207ae"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-macOS-arm64.dmg",
+      "size": 183223244,
+      "sha256": "66ba14e1769cf0d65d1d0653917b8813fd823541ca917f0f7acb64acc492831b"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-macOS-arm64.zip",
+      "size": 184006845,
+      "sha256": "1c58bd59e9e748052696f53f885a9dcf5889f6f821abf3ecd685385612bcb801"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-macOS-x64.dmg",
+      "size": 190726351,
+      "sha256": "fc91d7cb007f0d0c487f48d0ad2da6fbdcb69ae6d4392ee7e21ece112b433db0"
+    },
+    {
+      "name": "Codex-Mobile-Bridge-2.2.3-preview.2-macOS-x64.zip",
+      "size": 191582353,
+      "sha256": "7157f09c04027c9767711f2ce18734d4fb738a107a6fa9847e54420e3c54df99"
+    },
+    {
+      "name": "bridge-update.json",
+      "size": 5606,
+      "sha256": "dc3a808e45dd392cc16953469a58e5dd48072ef5561cde41b787c3351882aab4"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "size": 1876,
+      "sha256": "6b9dfd6a21c48cc01f65851fd5454602776a3aef39bdba46c99a8659951ad082"
+    }
+  ],
+  "releaseId": 467958489,
+  "mobileRun": 47124314499,
+  "signatureRun": 47134282848,
+  "main": "4fff15109d6a67d88e42c9577a76db5f843e0ea8",
+  "stableTag": "v2.2.2",
+  "notesSha256": "ea77cfbc29b565a4a7e36bcd6ffb345ec7fa8a9a0949bb9f70b5dfa24cf3cffd"
+}
