@@ -721,3 +721,11 @@ test('a list generation keeps its captured mode for delayed remote host reads',a
   resolveLocal(ui.response({sessions:[],remoteHosts:['ssh:fixture'],availableSources:[],complete:true}));await pending;
   assert.equal(ui.listRequests.length,2);assert.ok(ui.listRequests.every(url=>new URL(url,'http://fixture').searchParams.get('order')==='recent'));
 });
+
+test('notificationCommonControls disables and enables notification-include-answer alongside other common controls',async()=>{
+  const ui=await fixture();
+  ui.run('notificationCommonControls(false)');
+  assert.equal(ui.nodes.get('notification-include-answer').disabled,true);
+  ui.run('notificationCommonControls(true)');
+  assert.equal(ui.nodes.get('notification-include-answer').disabled,false);
+});

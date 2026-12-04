@@ -197,3 +197,28 @@ test('receipt cannot clear an edit made while the send waits for storage coordin
  ui.drafts.coordinate=coordinate;ui.response.receipts=[{id:'id',status:'accepted'}];await ui.binding.reconcile();
  assert.equal(ui.drafts.load(ui.scope)?.text,'edited before storage lock');assert.equal(ui.drafts.pendingSend(ui.scope),null);
 });
+
+test('antigravity desktop-queue target loads detail.queued and dispatches queue-action mutations',async()=>{
+ const loaded=[];
+ const ui=fixture({request:async(url,value)=>{
+  if(!value)return {queued:[{id:'q-1',text:'follow up',mode:'queue',createdAt:100},{id:'q-2',text:'urgent',mode:'steer',createdAt:200}],draftAccountIdentity:baseScope.account};
+  if(value.operation==='edit')return {status:'accepted',text:'follow up'};
+  return {status:'accepted'};
+ }});
+ ui.target={scope:{...baseScope,provider:'antigravity'},drafts:ui.drafts,uuid:()=>'op-uuid',kind:'desktop-queue',
+  detailUrl:'/api/desktop-sessions/antigravity/detail?sessionId=agy-1',
+  queueActionUrl:'/api/desktop-sessions/antigravity/queue-action',sessionId:'agy-1',
+  loadToComposer:text=>loaded.push(text)};
+ const data=await ui.binding.load(ui.target.scope);
+ assert.equal(data.reason,undefined);assert.equal(data.desktopQueue,true);assert.equal(data.nativeQueue,undefined);
+ assert.deepEqual(data.capabilities,{reorder:false,withdraw:true,edit:true,modeSwitch:true,composerEdit:true});
+ assert.deepEqual(data.queue.map(r=>[r.id,r.mode,r.text]),[['q-1','queue','follow up'],['q-2','steer','urgent']]);
+ await ui.binding.panel.options.switchMode(ui.target.scope,{id:'q-1',mode:'steer'});
+ assert.deepEqual(ui.calls.at(-1),{url:'/api/desktop-sessions/antigravity/queue-action',value:{id:'op-uuid',sessionId:'agy-1',queueId:'q-1',operation:'steer'}});
+ await ui.binding.panel.options.edit(ui.target.scope,{id:'q-1'});
+ assert.deepEqual(ui.calls.at(-1),{url:'/api/desktop-sessions/antigravity/queue-action',value:{id:'op-uuid',sessionId:'agy-1',queueId:'q-1',operation:'edit'}});
+ assert.deepEqual(loaded,['follow up']);
+ await ui.binding.panel.options.withdraw(ui.target.scope,{id:'q-2'});
+ assert.deepEqual(ui.calls.at(-1),{url:'/api/desktop-sessions/antigravity/queue-action',value:{id:'op-uuid',sessionId:'agy-1',queueId:'q-2',operation:'cancel'}});
+ assert.equal(ui.changed,3);
+});

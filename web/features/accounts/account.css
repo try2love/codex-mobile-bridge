@@ -3,8 +3,6 @@
 .account-muted{font-size:13px;color:#73756c;line-height:1.6}.account-quota,.account-cards{margin:18px 0}
 .account-quota h3,.account-cards h3{font-size:15px;margin:0 0 12px}.account-quota progress{width:100%;height:9px;accent-color:#677c45}
 .account-window{font-size:14px;margin-bottom:8px}.account-card{padding:14px 0;border-top:1px solid #dedfd5}
-#account-dialog{width:min(480px,calc(100vw - 32px));max-height:85dvh;overflow:auto}
-#account-status{font-size:11px;text-align:center}
 
 .accounts-panel label{display:grid;gap:6px;margin:12px 0}.accounts-panel input,.accounts-panel select{width:100%;min-width:0;box-sizing:border-box}.accounts-panel .account-bucket{overflow-wrap:anywhere}.accounts-panel .account-bucket button{margin:4px 6px 4px 0}.accounts-panel details{margin-top:18px}.accounts-panel summary{cursor:pointer;font-weight:600}.accounts-panel form{margin-top:12px}
 
@@ -104,7 +102,6 @@
 .cli-access-panel .cli-access-form-actions>button{margin:0;min-height:42px;padding:10px 16px}
 .cli-access-panel .cli-access-form-actions>.primary,.api-access-editor .cli-access-form-actions>.primary{background:var(--accent,#4664ed);border-color:var(--accent,#4664ed);color:var(--accent-ink,#fff);font-weight:600}
 .account-compact>.cli-access-panel>.account-muted{margin-top:12px}
-.account-compact>#cli-access-article{padding:0;border:0;background:transparent;margin:12px 0 0}
 @media(max-width:480px){.cli-access-form-actions{flex-wrap:wrap}.cli-access-form-actions>button{flex:1}}
 
 .accounts-model-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.accounts-model-controls>small{flex:1;min-width:0}.accounts-model-controls>button{flex:none}

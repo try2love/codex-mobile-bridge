@@ -80,3 +80,30 @@ test('message pages keep first screen bounded and fetch process/body pages on de
  const body=await f.request('body',{key:'epoch.answer',version:'v',offset:0});assert.equal(body.text,'Full answer');
  const older=await f.request('older',{before:'older'});assert(older.rows[0].order<page.rows[0].order);
 });
+
+test('offlineReader.capture handles both Codex Map timelines and non-Codex sync timelines without crashing',()=>{
+ const app=fs.readFileSync('web/shell/app.js','utf8');
+ assert.equal(app.includes('syncProcesses'),false,'removed hallucinated syncProcesses property');
+ const start=app.indexOf('  offlineReader.capture=()=>{\n'),end=app.indexOf('\n  };\n}',start)+6;
+ assert.ok(start>0&&end>start);
+ const offlineReader={};
+ const codexRow={key:'codex-a',turnId:'turn-c',role:'assistant'};
+ const codexUser={key:'codex-q',turnId:'turn-c',role:'user'};
+ const desktopUser={key:'agy-q',id:'agy-q',turnId:'turn-a',role:'user'};
+ const desktopReply={key:'agy-a',id:'agy-a',turnId:'turn-a',role:'assistant'};
+ const desktopStep={key:'agy-step',id:'agy-step',turnId:'turn-a',role:'activity'};
+ let desktopAnchor={key:'agy-a',offset:12};
+ const context=vm.createContext({
+   offlineReader,
+   isCodexClient:provider=>provider==='codex',
+   clientNavigation:{provider:'antigravity'},
+   chatTimeline:{capture:()=>({key:'codex-a',offset:5}),rows:new Map([['codex-q',{row:codexUser}],['codex-a',{row:codexRow}]])},
+   desktopSessions:{syncTimeline:{capture:()=>desktopAnchor,sync:{rows:[desktopUser,desktopReply],processes:new Map([['proc-1',{rows:[desktopStep]}]])}}},
+ });
+ vm.runInContext(app.slice(start,end),context);
+ assert.deepEqual({...offlineReader.capture()},{key:'agy-a',offset:12,turnId:'turn-a',questionKey:'agy-q'});
+ desktopAnchor={key:'agy-step',offset:4};
+ assert.deepEqual({...offlineReader.capture()},{key:'agy-step',offset:4,turnId:'turn-a',questionKey:'agy-q'});
+ context.clientNavigation.provider='codex';
+ assert.deepEqual({...offlineReader.capture()},{key:'codex-a',offset:5,turnId:'turn-c',questionKey:'codex-q'});
+});
