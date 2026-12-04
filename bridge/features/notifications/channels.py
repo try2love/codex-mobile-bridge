@@ -424,7 +424,8 @@ def publish(config, title, body, click=''):
                 raise RuntimeError('ntfy 未接受通知')
             response.read(65536)
     except HTTPError as error:
-        error.close()
+        if getattr(error, 'fp', None) is not None:
+            error.close()
         raise
 
 
