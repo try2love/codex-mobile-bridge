@@ -300,15 +300,18 @@ class Controller:
                     raise CloudError('response_too_large')
                 return json.loads(raw)
         except urllib.error.HTTPError as exc:
-            if 300 <= exc.code < 400:
-                raise CloudError('redirect_forbidden', exc.code) from None
             try:
-                code = json.loads(exc.read(65536)).get('code', 'unavailable')
-            except (ValueError, OSError):
-                code = 'unavailable'
-            if not isinstance(code, str) or not code.replace('_', '').isalnum() or len(code) > 80:
-                code = 'unavailable'
-            raise CloudError(code, exc.code) from None
+                if 300 <= exc.code < 400:
+                    raise CloudError('redirect_forbidden', exc.code) from None
+                try:
+                    code = json.loads(exc.read(65536)).get('code', 'unavailable')
+                except (ValueError, OSError):
+                    code = 'unavailable'
+                if not isinstance(code, str) or not code.replace('_', '').isalnum() or len(code) > 80:
+                    code = 'unavailable'
+                raise CloudError(code, exc.code) from None
+            finally:
+                exc.close()
         except (urllib.error.URLError, OSError):
             raise CloudError('network_or_certificate_error') from None
 

@@ -91,6 +91,9 @@ class OrdinaryLaunchTests(unittest.TestCase):
         launcher = self.root/'gui'/'generation'/'codex-launcher'
         # Exercise the real writer under an isolated user Library.
         self.login_patch.stop()
+        launch_agents = self.home/'Library/LaunchAgents'
+        launch_agents.mkdir(parents=True, exist_ok=True)
+        launch_agents.chmod(0o700)
         with patch.object(codex_launch.Path, 'home', return_value=self.home):
             codex_launch.install_login_environment(launcher)
             target = self.home/'Library/LaunchAgents'/(codex_launch.LABEL+'.plist')

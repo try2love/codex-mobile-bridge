@@ -397,7 +397,7 @@ export async function apply(ctx,config){
     res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'});
     // Flush acceptance before native teardown disposes this connector's server.
     res.end(JSON.stringify(result),action==='quit'?finishQuit:undefined);
-  }catch(error){res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({error:String(error.message||error)}));}});
+  }catch(error){const internal=error instanceof TypeError||error instanceof ReferenceError||error instanceof RangeError;res.writeHead(internal?500:400,{'content-type':'application/json'});res.end(JSON.stringify({error:internal?'Harness 内部处理异常，请稍后重试':String(error?.message||error),...(internal?{internal:true}:{})}));}});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   const port=server.address().port,generation=randomUUID();await writeFile(endpoint+'.tmp',JSON.stringify({port,pid:process.pid,generation}),{mode:0o600});await rename(endpoint+'.tmp',endpoint);
   ctx.effect(()=>async()=>{

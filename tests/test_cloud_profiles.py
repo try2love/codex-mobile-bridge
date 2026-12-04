@@ -426,6 +426,13 @@ class CloudProfilesTests(CloudProfilesFixture):
 
 
 class CloudRuntimeProfilesTests(CloudProfilesFixture):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import noise.connection  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("requires requirements-relay.txt")
+
     def gateway(self):
         auth = Auth({'mode': 'none'})
         origins = set()

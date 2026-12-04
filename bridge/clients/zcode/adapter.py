@@ -730,7 +730,7 @@ class ZCodePrototype(ZCodeDesktop):
             return result
         if not isinstance(sid, str) or not sid.startswith('sess_'):
             raise ValueError('ZCode 会话标识无效')
-        if action not in ('attach', 'detach', 'resume', 'history', 'detail', 'receipt', 'send', 'stop', 'respond', 'catalog', 'settings', 'access', 'work-mode', 'goal', 'compact', 'tasks', 'stop-task', 'fork', 'edit-message', 'rename'):
+        if action not in ('attach', 'detach', 'resume', 'history', 'detail', 'receipt', 'send', 'stop', 'respond', 'catalog', 'settings', 'access', 'work-mode', 'goal', 'compact', 'tasks', 'stop-task', 'fork', 'edit-message'):
             raise ValueError('尚未验证的 ZCode 操作')
         body = dict(body or {})
         if action == 'access':
@@ -744,8 +744,6 @@ class ZCodePrototype(ZCodeDesktop):
             if body.get('mode') not in ACCESS or set(body) - {'id', 'mode', 'confirmed'} or (
                     body['mode'] == 'yolo' and body.get('confirmed') is not True):
                 raise ResumePreflightBlocked('请确认本次权限切换')
-        if action == 'rename':
-            body.setdefault('id', str(uuid.uuid4()))  # Outer RenameCommands owns durable deduplication.
         if sid not in self.workspaces:
             self.workspaces[sid] = self.transport({'action': 'target', 'workspace': self.workspace,
                                                   'sessionId': sid})['workspace']
@@ -753,7 +751,7 @@ class ZCodePrototype(ZCodeDesktop):
         request = {'action': action, 'workspace': workspace, 'sessionId': sid,
                    'anchorSessionId': self.sid,
                    'binding': None if action == 'attach' else self.bindings.get(workspace)}
-        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message', 'rename'):
+        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message'):
             uuid.UUID(body.get('id', ''))
             if not request['binding']:
                 raise BridgeUnavailable('必须先显式接入原生测试会话')
@@ -873,7 +871,7 @@ class ZCodePrototype(ZCodeDesktop):
                         value['history'].update(hasMore=True, before=SAVED_SYNC_CURSOR + boundary)
                         value['notice'] = '更早内容和可用的执行过程来自 ZCode 已保存的记录。'
             return value
-        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message', 'rename'):
+        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message'):
             status = result['status']
             # 原生回执的 result 字段可能显式为 null；若直接 .get('result', {}).get(...) 会抛出 AttributeError，
             # 导致已被原 App 接受的 send 被 requests.sqlite 误记为 status='unknown' 并阻塞后续归档。

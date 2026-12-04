@@ -66,6 +66,9 @@ class TakeoverReleaseTests(unittest.TestCase):
 
     def test_login_removal_checks_ownership_and_preserves_external_replacement(self):
         launcher=Path(self.launcher)
+        launch_agents=self.home/'Library/LaunchAgents'
+        launch_agents.mkdir(parents=True, exist_ok=True)
+        launch_agents.chmod(0o700)
         with patch.object(macos.Path,'home',return_value=self.home):
             macos.install_login_environment(launcher)
             self.assertTrue(macos.remove_login_environment(self.root))
