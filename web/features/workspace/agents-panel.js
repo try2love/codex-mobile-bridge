@@ -9,7 +9,7 @@ class AgentsPanel {
     });
     this.load();
   }
-  url(id=''){return this.session.provider?ClientIdentity.path(this.session.provider,'tasks',this.session.id):'/api/sessions/'+this.session.id+'/subagents?host='+encodeURIComponent(this.session.host)+(id?'&id='+encodeURIComponent(id):'');}
+  url(id=''){return this.session.provider?ClientIdentity.path(this.session.provider,'tasks',this.session.id,id?{id}:{}):'/api/sessions/'+this.session.id+'/subagents?host='+encodeURIComponent(this.session.host)+(id?'&id='+encodeURIComponent(id):'');}
   async load(){
     this.controller?.abort();const controller=this.controller=new AbortController();
     if(!this.list){
@@ -19,7 +19,7 @@ class AgentsPanel {
     }
     try{
       const result=await this.workbench.request(this.url(),undefined,controller.signal);if(controller.signal.aborted)return;
-      if(Array.isArray(result.tasks)){this.renderTasks(result.tasks);return;}
+      if(Array.isArray(result.tasks)){this.renderTasks(result.tasks);if(this.selectedTask)return await this.readTaskDetail();return;}
       this.status.textContent=BridgeI18n.t('当前聊天派生的任务 · 已保存记录')+(result.limited?BridgeI18n.t(' · 显示前 128 项'):'');
       const stamp=JSON.stringify(result);if(stamp!==this.stamp){
         this.stamp=stamp;const scroll=this.list.scrollTop;this.list.replaceChildren();
@@ -34,12 +34,22 @@ class AgentsPanel {
       if(this.selected)return await this.readDetail();
     }catch(e){if(!controller.signal.aborted){this.status.textContent=BridgeI18n.t(e.message);return false;}}
   }
-  renderTasks(tasks){
-    this.status.textContent=BridgeI18n.t('当前会话的后台任务');const stamp=JSON.stringify(tasks);if(stamp===this.stamp)return;this.stamp=stamp;
-    const scroll=this.list.scrollTop;this.list.replaceChildren();
+  taskStatusLabel(status){
     const labels={running:'运行中',stopping:'正在停止',completed:'已完成',resultPending:'等待交付结果',failed:'失败',cancelled:'已取消',killed:'已停止',idle:'空闲',unknown:'状态未知'};
+    return BridgeI18n.t(labels[status]||'状态未知');
+  }
+  renderTasks(tasks){
+    this.status.textContent=BridgeI18n.t('当前会话的后台任务');const stamp=JSON.stringify([tasks,BridgeI18n.language()]);if(stamp===this.stamp)return;this.stamp=stamp;
+    const scroll=this.list.scrollTop;this.list.replaceChildren();
     for(const task of tasks){
-      const row=this.node('div','wb-agent-card');row.append(this.node('strong','',task.title),this.node('small','',BridgeI18n.t(labels[task.status]||'状态未知')));
+      const expandable=task.expandable===true||task.kind==='swarm';
+      const row=this.node('div','wb-agent-card'+(expandable?' wb-task-expandable':''));row.dataset.task=task.id;
+      const title=this.workbench.raw(this.node('strong','',task.title||task.id));
+      const meta=this.node('small','',[this.taskStatusLabel(task.status),task.kind==='swarm'?BridgeI18n.t('协作面板'):''].filter(Boolean).join(' · '));
+      if(expandable){
+        const trigger=this.button('',()=>this.showTask(task));trigger.className='wb-task-trigger';
+        trigger.append(title,meta);row.append(trigger);
+      }else row.append(title,meta);
       if(task.cancellable&&this.workbench.stopTask){const stop=this.button(BridgeI18n.t('停止此任务'),async()=>{
         if(this.stopping||this.disposed)return;this.stopping=true;stop.disabled=true;
         try{const result=await this.workbench.stopTask(this.session,task.id);if(result)this.workbench.notify(BridgeI18n.t('已提交停止请求'));}
@@ -48,8 +58,47 @@ class AgentsPanel {
     }
     if(!tasks.length)this.list.append(this.node('p','wb-empty',BridgeI18n.t('当前会话没有后台任务。')));this.list.scrollTop=scroll;
   }
+  showTask(task){
+    this.window?.destroy();this.detailController?.abort();this.selected=null;this.selectedTask=task;this.detailStamp=null;
+    this.detail=this.node('div','wb-agent-detail');this.detail.textContent=BridgeI18n.t('正在读取任务记录…');
+    this.window=new FloatingPanel({host:this.tab.body,content:this.detail,title:task.title||task.id,state:this.windowState,node:this.node,button:this.button,close:()=>{this.detailController?.abort();this.selectedTask=null;this.window=null;}});
+    this.readTaskDetail();
+  }
+  async readTaskDetail(){
+    this.detailController?.abort();const controller=this.detailController=new AbortController(),task=this.selectedTask;
+    if(!task)return;
+    try{
+      const result=await this.workbench.request(this.url(task.id),undefined,controller.signal);if(controller.signal.aborted)return;
+      const stamp=JSON.stringify([result,BridgeI18n.language()]);if(stamp===this.detailStamp)return;this.detailStamp=stamp;
+      const scroll=this.detail.scrollTop,follow=this.detail.scrollHeight-this.detail.clientHeight-scroll<60;this.detail.replaceChildren();
+      const summary=result.task||task,detail=result.detail||{};
+      this.detail.append(this.node('p','wb-status',this.taskStatusLabel(summary.status)));
+      if(detail.truncated)this.detail.append(this.node('p','wb-status',BridgeI18n.t('内容较长，仅展示最新部分。')));
+      if(Array.isArray(detail.entries)&&detail.entries.length){
+        for(const entry of detail.entries){
+          const body=this.node('div','wb-agent-message');
+          const header=[entry.seq!=null?'#'+entry.seq:'',entry.agent||entry.sender||entry.role||'',entry.kind||'',entry.time||entry.timestamp||''].filter(Boolean).join(' · ');
+          if(header)body.append(this.workbench.raw(this.node('small','',header)));
+          const content=String(entry.text??entry.message??entry.content??'');
+          if(content){
+            const text=this.workbench.raw(this.node('div','message-body'));
+            if(typeof renderMarkdown==='function')renderMarkdown(text,content,[],()=>'');else text.textContent=content;
+            body.append(text);
+            const actions=this.node('div','message-actions'),copy=this.button(BridgeI18n.t('复制'),()=>window.BridgeClipboard?.copy(()=>content,copy));copy.className='plain message-copy';
+            actions.append(copy);body.append(actions);
+          }
+          this.detail.append(body);
+        }
+      }else if(typeof detail.text==='string'&&detail.text){
+        this.detail.append(this.workbench.raw(this.node('pre','wb-task-log',detail.text)));
+      }else{
+        this.detail.append(this.node('p','wb-empty',BridgeI18n.t('暂无可展示的任务详情。')));
+      }
+      this.detail.scrollTop=follow?this.detail.scrollHeight:scroll;
+    }catch(e){if(!controller.signal.aborted){this.detail.textContent=BridgeI18n.t(e.message);return false;}}
+  }
   show(agent){
-    this.window?.destroy();this.detailController?.abort();this.selected=agent;this.detailStamp=null;
+    this.window?.destroy();this.detailController?.abort();this.selectedTask=null;this.selected=agent;this.detailStamp=null;
     this.detail=this.node('div','wb-agent-detail');this.detail.textContent=BridgeI18n.t('正在读取任务记录…');
     this.window=new FloatingPanel({host:this.tab.body,content:this.detail,title:agent.nickname||agent.title,state:this.windowState,node:this.node,button:this.button,close:()=>{this.detailController?.abort();this.selected=null;this.window=null;}});this.readDetail();
   }

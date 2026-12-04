@@ -7,7 +7,7 @@ const BridgeDownload = (() => {
   function eligible(value, base) {
     try {
       const url = new URL(value, base);
-      const scope = /^\/d\/[a-f0-9]{32}(?=\/)/.exec(new URL(base).pathname)?.[0] || "";
+      const scope = /^\/d\/(?:[a-f0-9]{32}|[0-9a-f-]{36})(?=\/|$)/.exec(new URL(base).pathname)?.[0] || "";
       const pathname = scope ? (url.pathname.startsWith(scope+"/") ? url.pathname.slice(scope.length) : "") : url.pathname;
       const image = url.searchParams.getAll('download').length === 1 && url.searchParams.get('download') === '1' &&
         (/^\/api\/sessions\/[0-9a-f-]{36}\/(?:uploads\/[0-9a-f-]{36}\/preview|desktop-images\/[a-f0-9]{64})$/.test(pathname) ||

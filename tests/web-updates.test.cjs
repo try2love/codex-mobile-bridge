@@ -260,3 +260,63 @@ for(const status of [401,403])test(`overflow topics remain stopped when the stre
   f.updates.bind('fixture',()=>{});await f.open();
   assert.equal(reads,0);assert.equal(f.timers.size,0);f.updates.suspend();
 });
+
+test('HTTP 400 for one rejected topic isolates it without halting healthy subscriptions',async()=>{
+  const streams=[],counts={clients:0,list:0,session:0,bad:0},failures={clients:0,list:0,session:0,bad:0};
+  const f=fixture({async fetch(_path,options){
+    const specs=JSON.parse(options.body).specs;
+    if(specs.some(spec=>spec.kind==='terminal'&&spec.provider==='zcode'))return new Response('{}',{status:400,headers:{'Content-Type':'application/json'}});
+    return new Response(new ReadableStream({start(controller){
+      streams.push({specs,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+      options.signal.addEventListener('abort',()=>{try{controller.close();}catch{}},{once:true});
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.window.BridgeSharedRelay=true;
+  f.updates.listen({kind:'clients'},()=>counts.clients++,{failed:()=>failures.clients++});
+  f.updates.listen({kind:'list',provider:'antigravity',entry:''},()=>counts.list++,{failed:()=>failures.list++});
+  f.updates.listen({kind:'session',provider:'antigravity',entry:'',host:'local',id:'chat-1'},()=>counts.session++,{failed:()=>failures.session++});
+  f.updates.listen({kind:'terminal',provider:'zcode',entry:'',host:'local',id:'chat-1',terminal:'00000000-0000-4000-8000-000000000001',mode:'command'},()=>counts.bad++,{failed:()=>failures.bad++});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));
+  await f.open();
+  for(let i=0;i<10;i++)await tick();
+  const active=streams.at(-1);
+  assert.ok(active,'healthy stream should reopen after isolating rejected topic');
+  assert.deepEqual(active.specs.map(spec=>spec.kind).sort(),['clients','list','session']);
+  assert.equal(failures.bad,1);assert.equal(failures.clients,0);assert.equal(failures.list,0);assert.equal(failures.session,0);
+  active.push({changed:[0,1,2],unavailable:[]});await tick();
+  assert.deepEqual(counts,{clients:1,list:1,session:1,bad:0});
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('WebSocket 1008 for one rejected topic isolates it and keeps healthy topics on WebSocket',async()=>{
+  const sockets=[],counts={clients:0,list:0,bad:0},failures={clients:0,list:0,bad:0};
+  class WebSocket {
+    constructor(url,protocols){sockets.push(this);this.url=url;this.protocols=protocols;queueMicrotask(()=>this.onopen?.());}
+    send(data){
+      this.data=JSON.parse(data);
+      const hasBad=this.data.specs.some(spec=>spec.kind==='terminal'&&spec.provider==='zcode');
+      queueMicrotask(()=>{
+        if(this.closed)return;
+        if(hasBad)this.onclose?.({code:1008});
+        else this.onmessage?.({data:JSON.stringify({changed:this.data.specs.map((_,i)=>i),unavailable:[]})});
+      });
+    }
+    close(){this.closed=true;}
+    push(value){if(!this.closed)this.onmessage?.({data:JSON.stringify(value)});}
+  }
+  const f=fixture({WebSocket,fetch(){assert.fail('should stay on WebSocket without falling back to HTTP');}});
+  f.updates.listen({kind:'clients'},()=>counts.clients++,{failed:()=>failures.clients++});
+  f.updates.listen({kind:'list',provider:'antigravity',entry:''},()=>counts.list++,{failed:()=>failures.list++});
+  f.updates.listen({kind:'terminal',provider:'zcode',entry:'',host:'local',id:'chat-1',terminal:'00000000-0000-4000-8000-000000000001',mode:'command'},()=>counts.bad++,{failed:()=>failures.bad++});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));
+  await f.open();
+  for(let i=0;i<15;i++)await tick();
+  const active=sockets.at(-1);
+  assert.equal(active.closed,undefined);
+  assert.deepEqual(active.data.specs.map(spec=>spec.kind).sort(),['clients','list']);
+  assert.equal(failures.bad,1);assert.equal(failures.clients,0);assert.equal(failures.list,0);
+  assert.equal(counts.clients>=1&&counts.list>=1,true);assert.equal(counts.bad,0);
+  active.push({changed:[0,1],unavailable:[]});await tick();
+  assert.equal(counts.clients>=2&&counts.list>=2,true);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});

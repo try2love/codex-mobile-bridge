@@ -249,7 +249,7 @@
     const fields=attachmentFields(item,turnId);
     const name=item.offlineName||item.name||item.path?.split(/[\\/]/).pop()||'';
     const t=value=>typeof BridgeI18n==='undefined'?value:BridgeI18n.t(value);
-    const unavailable=()=>Error(t('此附件未保存到本机，请联网上看。'));
+    const unavailable=()=>Error(t('此附件未保存到本机，请联网查看。'));
     const stillHere=()=>fields&&fields.sessionId===selected&&(cold||hot)&&target.isConnected;
     const fallback=()=>item.offlineImage&&window.BridgeImageViewer?.openOffline(target,{url:item.offlineImage,name});
     if(!fields){if(fallback())return;throw unavailable();}

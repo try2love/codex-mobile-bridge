@@ -81,14 +81,17 @@ class MessageManagement {
     const canReorder=this.data.capabilities?.reorder!==false;
     for(const [index,row] of this.queue.entries()){
       const item=this.node('li','message-management-row');item.dataset.id=row.id;
-      const handle=this.button('拖动排序',()=>{});handle.className='message-management-handle';handle.textContent='⠿';handle.setAttribute('aria-label',this.t('拖动排序'));handle.disabled=!canReorder||!!this.editor;
+      const handle=this.button('拖动排序',()=>{});handle.className='message-management-handle';handle.textContent='⠿';handle.setAttribute('aria-label',this.t('拖动排序'));handle.disabled=!canReorder||!!this.editor;if(!canReorder&&this.data.desktopQueue)handle.hidden=true;
       handle.addEventListener('pointerdown',event=>this.startDrag(event,row.id));
-      const copy=this.node('div','message-management-copy'),text=this.node('div','message-management-text');text.textContent=row.text||'';copy.append(text);
+      const copy=this.node('div','message-management-copy'),text=this.node('div','message-management-text');text.textContent=row.text||'';
+      if(this.data.capabilities?.modeSwitch){const mode=this.node('small','message-management-mode');mode.textContent=this.t(row.mode==='steer'?'插话':'排队');copy.append(mode);}
+      copy.append(text);
       if(row.attachments?.length){const files=this.node('small');files.textContent=row.attachments.map(f=>typeof f==='string'?f:f.name).join(' · ');copy.append(files);}
       const controls=this.node('div','message-management-actions');
       if(canReorder){const up=this.button('上移',()=>this.move(row.id,-1)),down=this.button('下移',()=>this.move(row.id,1));up.disabled=!!this.editor||index===0;down.disabled=!!this.editor||index===this.queue.length-1;controls.append(up,down);}
-      if(this.data.capabilities?.edit!==false)controls.append(this.button('编辑',()=>this.editRow(row)));
-      if(this.data.capabilities?.withdraw!==false)controls.append(this.button('撤回',()=>this.withdrawRow(row)));
+      if(this.data.capabilities?.modeSwitch){const nextMode=row.mode==='steer'?'queue':'steer';controls.append(this.button(nextMode==='steer'?'改为插话':'改为排队',()=>this.switchModeRow(row,nextMode)));}
+      if(this.data.capabilities?.edit!==false)controls.append(this.button('编辑',()=>this.data.capabilities?.composerEdit?this.editToComposerRow(row):this.editRow(row)));
+      if(this.data.capabilities?.withdraw!==false)controls.append(this.button(this.data.desktopQueue?'取消':'撤回',()=>this.withdrawRow(row)));
       item.append(handle,copy,controls);this.list.append(item);
     }
     if((this.data.reason||this.data.capabilities?.reason)){const reason=this.node('p','muted');reason.textContent=this.t(this.data.reason||this.data.capabilities.reason);queueSection.append(reason);}
@@ -126,6 +129,12 @@ class MessageManagement {
   async ignoreBrowser(records){if(!await this.confirm(this.t('消息可能已经送达。忽略仅移除此记录，不会撤销或重新发送消息。')))return;const ok=await this.action(async()=>{for(const row of records)await this.ignoreLocal(this.target,row);});if(ok)await this.refresh();}
   async withdrawRow(row){
     const ok=await this.action(async()=>{await this.withdraw(this.target,{version:this.data.version,expectedAccount:this.data.draftAccountIdentity,id:row.id});this.onChanged(this.target);});if(ok)await this.refresh();
+  }
+  async switchModeRow(row,mode){
+    const ok=await this.action(async()=>{await this.switchMode(this.target,{id:row.id,mode});this.onChanged(this.target);});if(ok)await this.refresh();
+  }
+  async editToComposerRow(row){
+    const ok=await this.action(async()=>{await this.edit(this.target,{id:row.id});this.onChanged(this.target);});if(ok)this.dialog.close();
   }
   async editRow(row){
     if(this.editor){this.status.textContent=this.t('请先完成或放弃当前编辑');return;}
