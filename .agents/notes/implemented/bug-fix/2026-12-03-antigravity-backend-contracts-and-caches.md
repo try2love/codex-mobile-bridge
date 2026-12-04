@@ -20,3 +20,11 @@ Status: implemented
 ## 验证
 
 在独立 PR 分支执行 `scripts/check-boundaries.py`、`test_antigravity_*.py`、`test_desktop_interrupts.py` 与 `test_module_boundaries.py`。
+
+## 备选方案
+
+本轮集成保留本 PR 的主体方案，没有重新选择平台或接入路线；缓存、Hook 和队列恢复的实际备选与取舍见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。
+
+## 影响
+
+显示缓存不再参与写前身份判断；严格 Hook 路径和完整日志回退保留原归属与读取边界。 后续修正与验证范围见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。

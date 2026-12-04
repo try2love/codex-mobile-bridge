@@ -1077,11 +1077,17 @@ class AntigravityStore:
         compact_path = self._confined_sys_path(surface_root, task_id, 'logs', 'transcript.jsonl')
         if compact_path is None:
             raise ValueError('子代理记录路径无效')
+        # The native client can emit only the full log. Keep the same path and byte bounds.
+        transcript_path = compact_path
+        if not transcript_path.is_file():
+            transcript_path = self._confined_sys_path(surface_root, task_id, 'logs', 'transcript_full.jsonl')
+            if transcript_path is None:
+                raise ValueError('子代理记录路径无效')
         truncated = False
         entries = []
-        if compact_path.is_file():
+        if transcript_path.is_file():
             try:
-                raw, truncated = self._read_bounded_tail(compact_path, _MAX_TASK_DETAIL_BYTES)
+                raw, truncated = self._read_bounded_tail(transcript_path, _MAX_TASK_DETAIL_BYTES)
                 text_data = raw.decode('utf-8', errors='replace')
                 if truncated:
                     nl = text_data.find('\n')
@@ -1132,7 +1138,7 @@ class AntigravityStore:
             'title': str(target_row.get('title') or member_name or f'子代理 {task_id[:8]}').strip(),
             'status': 'running' if is_active else ('killed' if is_killed else ('failed' if ('ERROR' in raw_status or 'FAIL' in raw_status) else 'completed')),
             'cancellable': bool(live and is_active),
-            'expandable': bool(compact_path.is_file() or member),
+            'expandable': bool(transcript_path.is_file() or member),
         }
         return {
             'task': task_summary,

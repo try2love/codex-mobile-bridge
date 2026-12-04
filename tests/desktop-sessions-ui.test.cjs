@@ -2430,13 +2430,17 @@ test('an unmatched blocked send receipt preserves its request ID as an unknown o
 
 test('Antigravity queued strip shows pending items and loadQueuedDraft restores text safely',async()=>{
  const ui=fixture(),view=ui.view;let managed=0;view.onManageMessages=()=>managed++;
+ view.bindDraftGateway('gateway-a');
  await view.choose('antigravity');await view.open('a');
- view.applyDetail({session:{id:'a',title:'AGY',status:'active'},capabilities:{send:true,queue:true,steer:true},queued:[{id:'q1',text:'Follow up prompt',mode:'steer'}],messages:[]});
+ view.applyDetail({draftAccountIdentity:'account-a',session:{id:'a',title:'AGY',status:'active'},capabilities:{send:true,queue:true,steer:true},queued:[{id:'q1',text:'Follow up prompt',mode:'steer'}],messages:[]});
  assert.equal(view.queued.length,1);assert.equal(view.queuedStrip.hidden,false);
  assert.match(view.queuedStrip.textContent,/待发送队列（1）/);assert.match(view.queuedStrip.textContent,/插话 · Follow up prompt/);
  await view.queuedStrip.querySelector('button').click();assert.equal(managed,1);
  view.loadQueuedDraft('Follow up prompt');assert.equal(view.input.value,'Follow up prompt');
  view.loadQueuedDraft('Second item');assert.equal(view.input.value,'Follow up prompt\n\nSecond item');
+ assert.equal(view.composerDrafts.load(view.draftScope).text,view.input.value);
+ view.composerDrafts.save=()=>null;assert.equal(view.loadQueuedDraft('not saved'),false);
+ assert.equal(view.input.value,'Follow up prompt\n\nSecond item');
  view.applyDetail({session:{id:'a',title:'AGY',status:'idle'},capabilities:{send:true},queued:[],messages:[]});
  assert.equal(view.queuedStrip.hidden,true);
 });

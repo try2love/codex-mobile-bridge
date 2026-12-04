@@ -113,10 +113,9 @@ for _url, (_name, _mime) in list(STATIC.items()):
 
 
 @lru_cache(maxsize=64)
-def _assembled(paths, signatures):
-    # Preserve declared CSS cascade order. Cache changes with source metadata,
-    # so serving a split stylesheet adds no repeated content reads or HTTP calls.
-    return b''.join(Path(path).read_bytes() for path in paths)
+def _assembled(paths, contents):
+    # Cache assembly by the bytes actually read: file metadata may not change.
+    return b''.join(contents)
 
 
 def asset_bytes(web_dir, public_path):
@@ -124,9 +123,8 @@ def asset_bytes(web_dir, public_path):
     if isinstance(sources, str):
         return (Path(web_dir) / sources).read_bytes()
     paths = tuple(str((Path(web_dir) / relative).resolve()) for relative in sources)
-    signatures = tuple((stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
-                       for stat in (Path(path).stat() for path in paths))
-    return _assembled(paths, signatures)
+    contents = tuple(Path(path).read_bytes() for path in paths)
+    return _assembled(paths, contents)
 
 
 VERSION_KEY = 'v'
@@ -147,10 +145,7 @@ def clear_asset_caches():
 
 def _file_sig(file_path):
     try:
-        raw = Path(file_path)
-        lst = raw.lstat()
-        st = raw.stat()
-        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, lst.st_mtime_ns, lst.st_ino)
+        return hashlib.sha256(Path(file_path).read_bytes()).digest()
     except OSError:
         return None
 

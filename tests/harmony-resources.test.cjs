@@ -10,7 +10,7 @@ test('Harmony prepares the shared phone scripts and serves the complete offline 
   assert.equal(fs.existsSync(path.join(temporary,'mobile-session.js')),false);
   const manifest=JSON.parse(fs.readFileSync(path.join(temporary,'offline-shell/manifest.json')));
   assert(Object.keys(manifest).length>100);for(const value of Object.values(manifest))assert(fs.statSync(path.join(temporary,'offline-shell',value)).size>0);
-  const resources={resourceManager:{getRawFileContentSync:key=>new Uint8Array(fs.readFileSync(path.join(temporary,key.replace(/^generated\//,''))))}};
+  const resources={resourceManager:{getRawFileContentSync:key=>new Uint8Array(fs.readFileSync(key.startsWith('generated/')?path.join(temporary,key.slice('generated/'.length)):path.join('mobile/harmony/entry/src/main/resources/rawfile',key)))}};
   const context=vm.createContext({Uint8Array,util:{TextDecoder:{create:()=>({decodeToString:bytes=>new TextDecoder().decode(bytes)})}},WebResourceResponse:class{
    setResponseCode(value){this.status=value;}setReasonMessage(){}setResponseEncoding(){}setResponseMimeType(value){this.mime=value;}
    setResponseHeader(value){this.headers=value;}setResponseData(value){this.bytes=value;}

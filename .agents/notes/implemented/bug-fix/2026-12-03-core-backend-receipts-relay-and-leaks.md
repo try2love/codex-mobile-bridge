@@ -18,3 +18,11 @@ Status: implemented
 ## 验证
 
 在独立 PR 分支执行 `scripts/check-boundaries.py`、`node --check bridge/clients/deepseek/host.mjs` 及桌面核心／中继／云端／Codex／模块边界单测，并同步校验 `test_antigravity_adapter.py` 与 Antigravity 后端 PR 的跨分支合并兼容性。
+
+## 备选方案
+
+本轮集成保留本 PR 的主体方案，没有重新选择平台或接入路线；缓存、Hook 和队列恢复的实际备选与取舍见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。
+
+## 影响
+
+新收据可按归属隔离；历史无归属未知收据继续保留保护。静态资源按内容核验以消除元数据相同的陈旧版本，代价是增加内容读取。 后续修正与验证范围见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。

@@ -1002,9 +1002,9 @@ class AntigravitySafetyTests(unittest.TestCase):
 
     def test_model_scope_requires_current_selected_source_account(self):
         adapter = self.adapter()
-        with mock.patch.object(adapter.cli, 'user_status', side_effect=lambda surface: {'email': 'account-a'} if surface == 'app' else {}) as read:
+        with mock.patch.object(adapter.cli, 'user_status', side_effect=lambda surface, **kwargs: {'email': 'account-a'} if surface == 'app' else {}) as read:
             self.assertTrue(adapter.account_scope('app'))
-            read.assert_called_once_with('app')
+            read.assert_called_once_with('app', refresh=True)
             with self.assertRaisesRegex(BridgeUnavailable, '登录'):
                 adapter.account_scope('ide')
 
@@ -2187,9 +2187,8 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertEqual(adapter._hook_session({'conversationId': CID, 'artifactDirectoryPath': str(artifact_dir)}), app_sid)
             self.assertEqual(adapter._hook_session({'conversationId': CID, 'transcriptPath': str(pb_file)}), app_sid)
             self.assertEqual(adapter._hook_session({'conversationId': CID, 'transcriptPath': ''}), app_sid)
-            self.assertEqual(
+            self.assertIsNone(
                 adapter._hook_session({'conversationId': CID, 'transcriptPath': '/workspace/demo/.gemini/antigravity/transcript.jsonl'}),
-                app_sid,
             )
             self.assertIsNone(
                 adapter._hook_session({'conversationId': CID, 'transcriptPath': '/workspace/demo/.gemini/antigravity-ide/transcript.jsonl'}),
@@ -2210,9 +2209,8 @@ class AntigravitySafetyTests(unittest.TestCase):
         _create_surface_db(ide_root, [self.row])
         ide_sid = gateway_id('ide', CID)
         self.assertIsNone(adapter._hook_session({'conversationId': CID, 'transcriptPath': ''}))
-        self.assertEqual(
+        self.assertIsNone(
             adapter._hook_session({'conversationId': CID, 'transcriptPath': '/workspace/demo/.gemini/antigravity-ide/transcript.jsonl'}),
-            ide_sid,
         )
 
         # Unreadable other surface DB fails closed on pathless lookup
@@ -2278,7 +2276,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         res = manager.call('antigravity', 'queue-action', sid, {'id': str(uuid.uuid4()), 'operation': 'cancel', 'queueId': 'missing-id'})
         self.assertEqual(res['status'], 'blocked')
 
-    def test_account_scope_skips_unavailable_surfaces_and_caches_user_status(self):
+    def test_account_scope_skips_unavailable_surfaces_and_refreshes_identity(self):
         adapter = self.adapter()
         with mock.patch.object(adapter.cli, 'available', side_effect=lambda s: s == 'app'), \
                 mock.patch.object(adapter.cli, 'source_identity', return_value='proc-1'), \
@@ -2287,11 +2285,11 @@ class AntigravitySafetyTests(unittest.TestCase):
             scope2 = adapter.account_scope()
             self.assertTrue(scope1)
             self.assertEqual(scope1, scope2)
-            self.assertEqual(rpc.call_count, 1)
+            self.assertEqual(rpc.call_count, 2)
             adapter.cli._invalidate_trajectories_cache()
             self.assertFalse(adapter.cli._user_status_cache)
             adapter.account_scope()
-            self.assertEqual(rpc.call_count, 2)
+            self.assertEqual(rpc.call_count, 3)
 
     def test_catalog_preserves_false_effort_capability_and_send_queue_respects_pending_approvals(self):
         from bridge.clients.errors import ResumePreflightBlocked

@@ -58,18 +58,6 @@ class Antigravity:
             self._settings = {}
 
     @staticmethod
-    def _infer_surface_hint(raw_path):
-        norm = '/' + str(raw_path or '').replace('\\', '/').lstrip('/').lower()
-        for segment, key in (
-            ('/.gemini/antigravity-ide/', 'ide'),
-            ('/.gemini/antigravity-cli/', 'cli'),
-            ('/.gemini/antigravity/', 'app'),
-        ):
-            if segment in norm or norm.endswith(segment.rstrip('/')):
-                return key
-        return None
-
-    @staticmethod
     def _path_matches_surface(surface_root, cid, raw_paths):
         root_path = Path(surface_root)
         brain_dir = root_path / 'brain'
@@ -169,18 +157,6 @@ class Antigravity:
                     except ValueError:
                         pass
 
-            hints = {h for h in (self._infer_surface_hint(r) for r in raw_paths) if h}
-            if len(hints) == 1:
-                hint = next(iter(hints))
-                for surface in db_surfaces:
-                    if surface['key'] == hint:
-                        return gateway_id(hint, cid)
-                if not db_surfaces and valid_uuid:
-                    for surface in all_surfaces:
-                        if surface['key'] == hint:
-                            conv_dir = Path(surface['root']) / 'brain' / cid
-                            if conv_dir.exists() and not conv_dir.is_symlink():
-                                return gateway_id(hint, cid)
             logging.getLogger(__name__).debug(
                 'Antigravity hook session unresolved: cid=%s basenames=%s',
                 cid[:8], [Path(r).name for r in raw_paths],
@@ -247,7 +223,7 @@ class Antigravity:
         if surface is not None:
             if surface not in SURFACE_LABELS:
                 raise ValueError('Antigravity 来源无效')
-            status = self.cli.user_status(surface)
+            status = self.cli.user_status(surface, refresh=True)
             identity = status.get('email') or status.get('userId')
             if not isinstance(identity, str) or not identity:
                 raise BridgeUnavailable('请先在对应 Antigravity 原客户端登录')
@@ -257,7 +233,7 @@ class Antigravity:
             if not self.cli.available(surface):
                 continue
             try:
-                status = self.cli.user_status(surface)
+                status = self.cli.user_status(surface, refresh=True)
             except (OSError, ValueError, BridgeUnavailable):
                 continue
             identity = status.get('email') or status.get('userId')

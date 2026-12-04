@@ -20,3 +20,11 @@ Status: implemented
 ## 验证
 
 在独立 PR 分支执行 `scripts/check-boundaries.py` 与平台／PTY／Antigravity 发现及账号切换定向单测，另通过只读实机探针验证运行中 Linux AppImage 的只读 `login_processes -> prepare -> bind_server -> verify` 流程；macOS / Windows 真机未在本机执行。
+
+## 备选方案
+
+本轮集成保留本 PR 的主体方案，没有重新选择平台或接入路线；缓存、Hook 和队列恢复的实际备选与取舍见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。
+
+## 影响
+
+本地集成沿用原平台实现，未扩大退出权限或修改真实平台配置；macOS 上的平台模拟不能代替 Windows/Linux 实机验证。 后续修正与验证范围见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。

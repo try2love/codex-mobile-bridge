@@ -18,3 +18,11 @@ Status: implemented
 ## 验证
 
 在独立 PR 分支执行全部 150 份可运行 Web / Mobile Node 测试及 `test_web_assets.py` / `test_resource_layout.py`；不含可选 `node_modules` 或 Node 22+ 专属的 21 份测试文件未在本机执行。
+
+## 备选方案
+
+本轮集成保留本 PR 的主体方案，没有重新选择平台或接入路线；缓存、Hook 和队列恢复的实际备选与取舍见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。
+
+## 影响
+
+队列编辑增加独立持久记录，断线和页面切换后仍可恢复；存储不可用时不删除原队列项。 后续修正与验证范围见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。

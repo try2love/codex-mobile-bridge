@@ -134,7 +134,12 @@ class MessageManagement {
     const ok=await this.action(async()=>{await this.switchMode(this.target,{id:row.id,mode});this.onChanged(this.target);});if(ok)await this.refresh();
   }
   async editToComposerRow(row){
-    const ok=await this.action(async()=>{await this.edit(this.target,{id:row.id});this.onChanged(this.target);});if(ok)this.dialog.close();
+    const token=this.generation;
+    const ok=await this.action(async()=>{await this.edit(this.target,{id:row.id});this.onChanged(this.target);});
+    if(!this.current(token))return;
+    if(ok){this.dialog.close();return;}
+    try{this.editor=await this.loadEditor(this.target);this.persistedEditor=this.cloneValue(this.editor);this.render();}
+    catch(error){this.status.textContent=error.message||String(error);}
   }
   async editRow(row){
     if(this.editor){this.status.textContent=this.t('请先完成或放弃当前编辑');return;}
@@ -149,6 +154,7 @@ class MessageManagement {
     return (data.queue||[]).some(matches)||(data.receipts||[]).some(row=>row.id===editor.sourceId&&row.edit?.status==='applied'&&row.edit.id===editor.attempt&&row.edit.text===editor.body.text);
   }
   renderEditor(){
+    if(this.editor.operation==='desktop-edit'){this.renderDesktopEditor();return;}
     const section=this.section('编辑待发送消息'),help=this.node('p','muted');help.textContent=this.t('保存后原位更新消息，原附件、Skill 和发送设置保持不变。');section.append(help);
     if(this.editor.status==='unknown'||this.editor.operation!=='edit'){
       this.empty(section,'这次保存的结果尚未确认，请刷新检查；不会自动再次保存。');
@@ -163,6 +169,16 @@ class MessageManagement {
     this.editInput.addEventListener('input',()=>{this.editor.body.text=this.editInput.value;this.persistEditor(this.editor).catch(error=>{this.status.textContent=error.message||String(error);});});
     const save=this.button('保存',()=>this.submitEditor());save.disabled=unavailable;
     section.append(this.editInput,save,this.button('放弃编辑',()=>this.discardEditor()));
+  }
+  renderDesktopEditor(){
+    const section=this.section('编辑待发送消息');
+    this.empty(section,this.editor.status==='ready'?'编辑内容已保留，可移入输入框继续编辑。':'这次操作的结果尚未确认，原消息内容已保留。请先核对队列和聊天记录，避免重复发送。');
+    const text=this.node('div','message-management-text');text.textContent=this.editor.body.text;section.append(text);
+    section.append(this.button('移入输入框',async()=>{
+      if(this.editor.status!=='ready'&&!await this.confirm(this.t('原消息可能已经送达。确定将保留的内容移入输入框？')))return;
+      const ok=await this.action(async()=>{await this.restoreDesktopEditor(this.target,this.editor);this.editor=null;this.persistedEditor=null;});
+      if(ok)this.dialog.close();
+    }),this.button('结束编辑',()=>this.endUnknownEditor()));
   }
   async endUnknownEditor(){
     if(!this.editor||(this.editor.status!=='unknown'&&this.editor.operation==='edit')||!await this.confirm(this.t('消息可能已经送达。忽略仅移除此记录，不会撤销或重新发送消息。')))return;

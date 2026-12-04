@@ -151,4 +151,17 @@ test('desktop-queue renders mode badge, mode switch, composer edit and cancel wi
  assert.deepEqual(calls.at(-1)[0],'cancel');assert.equal(m.refreshes,2);
  await buttons.find(b=>b.textContent==='编辑').click();
  assert.deepEqual(calls.at(-1),['edit',{id:'q1'}]);assert.equal(closed,1);
+ m.dialog.open=true;m.editor={id:'recovery',operation:'desktop-edit',status:'unknown',body:{text:'retained after disconnect'}};
+ let restored=0;m.confirm=async()=>false;m.restoreDesktopEditor=async(_scope,editor)=>{assert.equal(editor.body.text,'retained after disconnect');restored++;};
+ MessageManagement.prototype.render.call(m);
+ assert.ok(m.content.querySelectorAll(n=>n.textContent==='retained after disconnect').length);
+ const restore=m.content.querySelectorAll(n=>n.tagName==='BUTTON'&&n.textContent==='移入输入框')[0];
+ await restore.click();assert.equal(restored,0);assert.ok(m.editor);
+ m.confirm=async()=>true;await restore.click();assert.equal(restored,1);assert.equal(m.editor,null);assert.equal(closed,2);
+});
+
+test('desktop edit scope change reports failure without rejecting while reloading recovery',async()=>{
+ const {m}=fixture();m.edit=async()=>{throw Error('聊天或账号已切换');};m.loadEditor=()=>{throw Error('聊天或账号已切换');};
+ await m.editToComposerRow({id:'queue-id'});
+ assert.match(m.status.textContent,/已切换/);assert.equal(m.renders,undefined);
 });

@@ -703,11 +703,14 @@ class DesktopSessionsView {
     this.queuedStrip.replaceChildren(info,manage);
   }
   loadQueuedDraft(text){
-    if(typeof text!=='string'||!text)return;
-    this.restoringDraft=true;
-    this.input.value=this.input.value.trim()?this.input.value+'\n\n'+text:text;
-    this.restoringDraft=false;
-    this.draftTouched=true;this.saveDraft();this.toolbar?.setCollapsed(false);this.resizeInput();this.updateComposer();this.input.focus();
+    if(typeof text!=='string'||!text||!this.draftScope||!this.composerDrafts)return false;
+    const next=this.input.value.trim()?this.input.value+'\n\n'+text:text;
+    if(next.length>100000)return false;
+    const saved=this.composerDrafts.save(this.draftScope,{...this.draftFields(),text:next,selectionStart:next.length,selectionEnd:next.length});
+    if(!saved)return false;
+    this.restoringDraft=true;this.input.value=next;this.restoringDraft=false;
+    this.draftTouched=true;this.toolbar?.setCollapsed(false);this.resizeInput();this.updateComposer();this.input.focus();
+    return true;
   }
   renderSendFeedback(){
     const preview=this.sendingHere()?this.sendingPreview:null;
