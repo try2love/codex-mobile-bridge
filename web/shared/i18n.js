@@ -2,6 +2,12 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"打开系统设置":"Open System Settings",
+"稍后":"Later",
+"设置宿主机文件访问":"Set up host file access",
+"文件访问权限…":"File Access Permissions…",
+"浏览文件和选择新会话目录需要访问宿主机文件。你可以按需授权文件夹；如需跨目录访问，可在“隐私与安全性 → 完整磁盘访问权限”中添加并启用下方应用。授权后请在菜单栏选择“停止网关并退出”，再重新打开此应用。稍后也可从菜单栏的“文件访问权限…”重新打开。":"Browsing files and choosing a folder for new chats requires host file access. You can grant access to individual folders as needed. For access across folders, add and enable the app below in Privacy & Security → Full Disk Access. After granting access, choose Stop Gateway and Quit in the menu bar, then reopen this app. You can reopen this guide from File Access Permissions… in the menu bar.",
+
 "保存文件大小阈值":"Save file size limit",
 "上传与点击下载阈值（MiB）":"Upload and click-to-download limit (MiB)",
 "目录上传和普通点击下载使用此阈值；文件标签页中长按或右键下载不限此大小。聊天附件限制保持独立。":"Directory uploads and ordinary click downloads use this limit. Long-press or right-click downloads in Files are exempt. Chat attachment limits are separate.",

@@ -29,3 +29,5 @@ App 全局设置优先从 `.codex-global-state.sqlite` 的 `settings` 表以只�
 双斜杠回归分别模拟 Mac、Linux 和 Windows，覆盖旧注册表与原生 SQLite 根匹配，并执行实际 SSH 源码载荷验证目标平台随同列表返回。Windows 网关连接 Linux 目标及反向组合分别核对，不修改原始 cwd；这些是隔离平台模拟，不代替远端实机验收。
 
 SQLite 全局设置回归覆盖显式归属解除同目录歧义、明确移出、主机隔离、删除键不回退旧 JSON、其他 scope 不混入及 WAL 更新；真实原会话通过只读生产归类函数解析为“想法”，原生数据没有改写。
+
+安装后的独立 Review Test 通过真实 HTTP 会话列表核验当前续接会话与原会话均归入“想法”，包括工作目录位于隔离 worktree 的原会话；此次不改写原生归属。详见[成品验收](../feature/2026-12-04-macos-file-access-onboarding.md)。
