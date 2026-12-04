@@ -3,6 +3,7 @@ import base64
 import copy
 from contextlib import contextmanager
 import json
+import sqlite3
 import os
 import re
 import shlex
@@ -525,8 +526,22 @@ class AppHosts:
         self._hosts_cache = None
 
     def state(self):
+        database = self.home / '.codex-global-state.sqlite'
+        if database.exists():
+            # Codex migrated global settings to SQLite; removed keys must not be
+            # resurrected from the old JSON snapshot. Read one consistent snapshot.
+            try:
+                connection = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+                try:
+                    return {key: json.loads(value) for key, value in connection.execute(
+                        "SELECT key, value FROM settings WHERE scope='global'")}
+                finally:
+                    connection.close()
+            except (OSError, ValueError, sqlite3.Error):
+                return {}
         try:
-            return json.loads((self.home / '.codex-global-state.json').read_text(encoding='utf-8'))
+            value = json.loads((self.home / '.codex-global-state.json').read_text(encoding='utf-8'))
+            return value if isinstance(value, dict) else {}
         except (OSError, ValueError):
             return {}
 
@@ -540,11 +555,17 @@ class AppHosts:
                 and not h['alias'].startswith('-') and not any(c.isspace() for c in h['alias'])}
 
     def _signature(self):
-        try:
-            stat = (self.home / '.codex-global-state.json').stat()
-            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-        except OSError:
-            return None
+        database = self.home / '.codex-global-state.sqlite'
+        paths = (database, database.with_name(database.name + '-wal')) if database.exists() else (
+            self.home / '.codex-global-state.json',)
+        values = []
+        for path in paths:
+            try:
+                info = path.stat()
+                values.append((str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            except OSError:
+                values.append(None)
+        return tuple(values) if any(value is not None for value in values) else None
 
     def _observed_hosts(self):
         with self._hosts_lock:
