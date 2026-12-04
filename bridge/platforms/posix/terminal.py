@@ -116,14 +116,15 @@ class TerminalSession:
             with self.input_lock:
                 self.done.set(); self.changed.set(); os.close(self.master)
 
+    def wait_for_output(self, previous, delay):
+        with self.lock:
+            if previous != (self.end, self.done.is_set()): return
+            self.changed.clear()
+        self.changed.wait(delay)
+
     def read(self, after=0, wait_ms=0):
         if wait_ms:
-            with self.lock:
-                if after == self.end and not self.done.is_set():
-                    self.changed.clear()
-                    waiting = True
-                else: waiting = False
-            if waiting: self.changed.wait(wait_ms / 1000)
+            self.wait_for_output((after, False), wait_ms / 1000)
         with self.lock:
             start = self.end - len(self.text); reset = after < start or after > self.end
             return {'output': self.text if reset else self.text[after-start:], 'cursor': self.end,
