@@ -11,6 +11,7 @@
 
 ## 修改边界
 
+- 开始任务时读取 `.agents/skills/` 中适用的项目 Skill。非平凡行为、架构、跨文件契约、流程工具链、测试策略或数据格式改动，按 [Write Notes Like DeepSeek](.agents/skills/write-notes-like-deepseek/SKILL.md) 同步决策笔记；Apple 平台和跨平台界面设计工作按 [Apple Design](.agents/skills/apple-design/SKILL.md) 评审。
 - 平台模块只处理系统操作，不导入上层业务、客户端、HTTP 或应用组装模块。
 - 客户端协议差异留在对应 provider 内；共享业务规则不要复制成三个平台版本。
 - [历史依赖例外](docs/architecture/dependency-exceptions.json) 精确到文件和符号，不是新代码的通用许可。新增例外必须有单独的设计与回归说明；移除旧依赖时同时删除例外。
@@ -20,6 +21,8 @@
 ## 验收
 
 先运行与改动直接相关的用例，再运行必要的共同回归。入口和局限见 [tests/README.md](tests/README.md)。
+
+- `npm run verify-notes` 检查决策笔记目录、格式与归档封印；每个 PR 都会自动运行。
 
 - Python/Node 源码测试自动发现新增用例；模块边界检查包含在 Python discovery 中。
 - 浏览器回归实际运行生产资源与合成请求，覆盖 Chromium/WebKit 宽窄视口；只加载脚本不算通过。
