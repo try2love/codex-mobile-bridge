@@ -53,10 +53,36 @@ def utf8_terminal_environment(env):
     return env
 
 
+def _session_process_groups(session_id):
+    groups = set()
+    if sys.platform != 'linux' or session_id <= 0:
+        return groups
+    try:
+        uid = os.getuid()
+        entries = list(Path('/proc').iterdir())
+    except OSError:
+        return groups
+    for entry in entries:
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            fields = (entry/'stat').read_text().rsplit(')', 1)[1].split()
+            if len(fields) > 3 and fields[0] not in ('Z', 'X') and int(fields[3]) == session_id:
+                pgrp = int(fields[2])
+                if pgrp > 0:
+                    groups.add(pgrp)
+        except (OSError, ValueError, IndexError):
+            continue
+    return groups
+
+
 def child_main(shell):
     # Executed in a fresh process, never preexec_fn inside the threaded gateway.
     import fcntl
     import termios
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
     os.setsid()
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
     os.execve(shell, [shell, '-l', '-i'], {**os.environ, 'SHELL': shell})
@@ -75,7 +101,7 @@ class TerminalSession:
         try:
             self.resize(cols, rows)
             args = ([sys.executable, '--terminal-child', self.shell] if getattr(sys, 'frozen', False) else
-                    [sys.executable, '-c', 'import os,fcntl,termios;os.setsid();fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execve('+repr(self.shell)+', ['+repr(self.shell)+',"-l","-i"], os.environ)'])
+                    [sys.executable, '-c', 'import os,fcntl,signal,termios;signal.signal(signal.SIGHUP,signal.SIG_DFL);os.setsid();fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execve('+repr(self.shell)+', ['+repr(self.shell)+',"-l","-i"], os.environ)'])
             env = {**os.environ, 'TERM': 'xterm-256color', 'COLORTERM': 'truecolor', 'SHELL': self.shell}
             # BSD ls (including ll aliases) needs this to enable automatic colors.
             # Unlike CLICOLOR_FORCE, it keeps redirected output free of escapes.
@@ -130,10 +156,16 @@ class TerminalSession:
                     'reset': reset, 'truncated': start > 0, 'running': not self.done.is_set(),
                     'exitCode': self.code, 'message': self.reason, 'shell': self.shell, 'cwd': self.root}
 
+    def _foreground_pgrp(self):
+        with self.input_lock:
+            if self.done.is_set():
+                raise ValueError('终端已关闭，请重新打开')
+            return os.tcgetpgrp(self.master)
+
     def current_cwd(self):
         if self.done.is_set(): raise ValueError('终端已关闭，请重新打开')
         try:
-            if os.tcgetpgrp(self.master) != self.process.pid:
+            if self._foreground_pgrp() != self.process.pid:
                 raise ValueError('前台程序运行时无法确认 shell 当前目录')
             if sys.platform == 'linux':
                 cwd = os.readlink('/proc/' + str(self.process.pid) + '/cwd')
@@ -145,7 +177,7 @@ class TerminalSession:
                 cwd = next((row[1:] for row in rows if row.startswith('n/')), '')
             else:
                 raise ValueError('此系统无法只读确认终端当前目录')
-            if not cwd or os.tcgetpgrp(self.master) != self.process.pid:
+            if not cwd or self._foreground_pgrp() != self.process.pid:
                 raise ValueError('无法确认终端当前目录')
             return cwd
         except (OSError, subprocess.SubprocessError, UnicodeError):
@@ -187,14 +219,22 @@ class TerminalSession:
             if self.done.is_set(): return
             try: groups = {self.process.pid, os.tcgetpgrp(self.master)}
             except OSError: groups = {self.process.pid}
-        def send(sig):
-            for group in groups:
+            groups.update(_session_process_groups(self.process.pid))
+        def send(sig, target_groups):
+            for group in target_groups:
                 if group <= 0: continue
                 try: os.killpg(group, sig)
-                except ProcessLookupError: pass
-        send(signal.SIGHUP)
+                except (ProcessLookupError, PermissionError): pass
+        send(signal.SIGHUP, groups)
+        if hasattr(signal, 'SIGCONT'):
+            send(signal.SIGCONT, groups)
         def finish():
-            if not self.done.wait(1): send(signal.SIGKILL)
+            if not self.done.wait(1):
+                remaining = set(groups)
+                with self.input_lock:
+                    if not self.done.is_set():
+                        remaining.update(_session_process_groups(self.process.pid))
+                send(signal.SIGKILL, remaining)
         threading.Thread(target=finish, daemon=True).start()
 
     def _idle(self):

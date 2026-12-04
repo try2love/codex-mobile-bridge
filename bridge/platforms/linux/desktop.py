@@ -49,7 +49,7 @@ def commands(pids):
     result = {}
     for pid in pids:
         try:
-            result[pid] = (Path('/proc')/str(pid)/'cmdline').read_bytes().decode().replace('\0', ' ').strip()
-        except FileNotFoundError:
+            result[pid] = (Path('/proc')/str(pid)/'cmdline').read_bytes().decode('utf-8').replace('\0', ' ').strip()
+        except (OSError, UnicodeError):
             pass
     return result
