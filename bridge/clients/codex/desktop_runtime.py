@@ -202,7 +202,7 @@ def owned_cli_override(home, value, prior_paths):
             configured = settings(home)
             return bool(configured and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                         and not info.st_mode & 0o077
-                        and path.read_text() == _shell_launcher_script(home, configured['cli']))
+                        and path.read_text() == _shell_launcher_script(home, configured['cli'], command=configured.get('command')))
         except (OSError, ValueError):
             return False
     if path.parent.parent != root/'gui' or path.name not in ('codex-launcher','codex-launcher.exe'):
@@ -379,13 +379,26 @@ def _configure(home, application, cli):
         _write(root / 'settings.json', json.dumps(value))
         return
     launcher = root / 'codex-cli'
-    _write(launcher, _shell_launcher_script(home, value['cli']), 0o700)
+    value['command'] = _runtime_command(home)
+    _write(launcher, _shell_launcher_script(home, value['cli'], command=value['command']), 0o700)
     _write(root / 'settings.json', json.dumps(value))
 
 
-def _shell_launcher_script(home, cli):
-    command = ([sys.executable] if getattr(sys, 'frozen', False) else
-               [sys.executable, str(project_root() / 'desktop.py')])
+def _runtime_command(home):
+    if not getattr(sys, 'frozen', False):
+        return [sys.executable, str(project_root() / 'desktop.py')]
+    if sys.platform != 'darwin':
+        return [sys.executable]
+    from .desktop_runtime_bundle import install
+    with exclusive_lock(home, 'gateway-bundle', timeout=35):
+        root = private_directory(directory(home) / 'bundles')
+        return [str(install(root, sys.executable))]
+
+
+def _shell_launcher_script(home, cli, *, command=None):
+    command = list(command) if command is not None else (
+        [sys.executable] if getattr(sys, 'frozen', False) else
+        [sys.executable, str(project_root() / 'desktop.py')])
     command += ['codex-desktop-runtime', '--configuration', str(directory(home) / 'settings.json'), '--']
     script = '#!/bin/sh\n'
     if sys.platform == 'linux':
@@ -535,8 +548,7 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
             launcher.chmod(0o700)
         elif launcher.is_symlink() or hashlib.sha256(launcher.read_bytes()).hexdigest() != digest:
             raise ValueError('普通启动接入组件身份已变化')
-        command = ([sys.executable] if getattr(sys, 'frozen', False) else
-                   [sys.executable, str(project_root() / 'desktop.py')])
+        command = _runtime_command(home)
         command += ['codex-desktop-runtime', '--configuration', str(root / 'settings.json'), '--']
         record = {**value, 'command': command}
         target = root / 'ordinary-launch.json'
