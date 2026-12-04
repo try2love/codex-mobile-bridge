@@ -91,10 +91,13 @@ class AntigravityStopHookTests(unittest.TestCase):
                     adapter.cli.send_user_message.assert_not_called()
 
     def test_waiting_queue_request_does_not_clear_stop_marker(self):
+        from bridge.clients.errors import ResumePreflightBlocked
         adapter = self.adapter()
         adapter._waiting_state.return_value = ({'native-cid': [{}]}, set())
         self.server.request_stop(CID)
-        adapter.call('send', CID, {'text': 'queued followup', 'mode': 'queue'})
+        with self.assertRaises(ResumePreflightBlocked):
+            adapter.call('send', CID, {'text': 'queued followup', 'mode': 'queue'})
+        adapter.cli.send_user_message.assert_not_called()
         self.assertIn(CID, self.server._stop_requests)
 
     def test_late_tool_is_denied_in_every_permission_mode_without_heartbeat(self):
