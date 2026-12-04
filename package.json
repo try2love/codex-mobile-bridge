@@ -21,7 +21,8 @@
     "test:updater": "node --test tests/updater.test.cjs tests/update-handoff.test.cjs tests/update-controller.test.cjs",
     "test:update-controller": "node scripts/smoke-update-controller.cjs",
     "test:boundaries": "python3 -B scripts/check-boundaries.py",
-    "test:browser": "playwright test -c tests/browser/playwright.config.cjs"
+    "test:browser": "playwright test -c tests/browser/playwright.config.cjs",
+    "verify-notes": "npx --yes tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts && npx --yes tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts && npx --yes tsx .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
