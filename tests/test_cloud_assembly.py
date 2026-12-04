@@ -20,6 +20,11 @@ from bridge.features.network.cloud_connector import Connector
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ('transfer_directory', 'mobile_updates', 'notifications', 'desktop_sessions',
             'desktop_uploads', 'harness', 'ui_language_path', 'slots', 'terminal_sockets')
+try:
+    import noise.connection  # noqa: F401
+    _HAS_NOISE = True
+except ImportError:
+    _HAS_NOISE = False
 
 
 class CloudAssemblyTests(unittest.TestCase):
@@ -130,6 +135,7 @@ class CloudAssemblyTests(unittest.TestCase):
                 self.assertIsNone(connector.http_thread)
                 self.assertIsNone(connector.thread)
 
+    @unittest.skipUnless(_HAS_NOISE, "requires requirements-relay.txt")
     def test_failed_listener_factory_does_not_start_any_runtime(self):
         connector = self.connector()
         factory = Mock(side_effect=OSError('synthetic listener failure'))
@@ -140,6 +146,7 @@ class CloudAssemblyTests(unittest.TestCase):
         thread.assert_not_called()
         self.assertFalse(hasattr(connector, 'server'))
 
+    @unittest.skipUnless(_HAS_NOISE, "requires requirements-relay.txt")
     def test_connector_uses_the_injected_listener_and_keeps_its_lifecycle(self):
         connector, listener = self.connector(), self.fake_listener()
         factory = Mock(return_value=listener)
@@ -217,6 +224,7 @@ class CloudAssemblyTests(unittest.TestCase):
         self.assertTrue(connector.closed.is_set())
         connector.thread.join.assert_called_once_with(timeout=10)
 
+    @unittest.skipUnless(_HAS_NOISE, "requires requirements-relay.txt")
     def test_loopback_http_preserves_auth_origin_csrf_and_listener_shutdown(self):
         connector = self.connector()
         started = threading.Event()

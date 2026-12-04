@@ -64,7 +64,7 @@ def parse_specs(body):
                 (kind == 'queue' and provider != 'codex') or
                 (kind == 'agents' and provider not in ('codex', 'antigravity'))):
             raise ValueError('Invalid update session scope')
-        if kind == 'terminal' and (provider == 'zcode' or spec['mode'] not in ('pty', 'command') or
+        if kind == 'terminal' and (spec['mode'] not in ('pty', 'command') or
                 not isinstance(spec['terminal'], str) or not UUID.fullmatch(spec['terminal'])):
             raise ValueError('Invalid update terminal scope')
     return values
@@ -161,24 +161,46 @@ def serve(handler, write, auth):
             elif now >= heartbeat:
                 handler.wfile.write(websocket.frame(1, b'{"heartbeat":true}') if ws else b': heartbeat\n\n')
                 heartbeat = now + 12
-            wake.wait(.5)
-            if select.select([handler.connection], [], [], 0)[0]:
+            if not _has_input(handler):
+                wake.wait(.5)
+            closing = False
+            while _has_input(handler):
                 if not ws:
+                    closing = True
                     break
                 opcode, payload = websocket.read_frame(handler.rfile, 125)
                 if opcode == 9:
                     handler.wfile.write(websocket.frame(10, payload))
                 elif opcode == 8:
                     handler.wfile.write(websocket.frame(8, payload))
+                    closing = True
                     break
                 elif opcode != 10:
                     _ws_close(handler, 1008)
+                    closing = True
                     break
+            if closing:
+                break
     except (OSError, EOFError, ValueError):
         pass
     finally:
         server.updates.release(sources, wake)
         server.updates.streams.release()
+
+
+def _has_input(handler):
+    if select.select([handler.connection], [], [], 0)[0]:
+        return True
+    if not hasattr(handler.rfile, 'peek'):
+        return False
+    timeout = handler.connection.gettimeout()
+    try:
+        handler.connection.setblocking(False)
+        return bool(handler.rfile.peek(1))
+    except (BlockingIOError, OSError):
+        return False
+    finally:
+        handler.connection.settimeout(timeout)
 
 
 def _ws_close(handler, code):

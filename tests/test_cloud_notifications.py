@@ -12,6 +12,13 @@ from bridge.features.notifications.cloud import CloudNotifications
 
 
 class CloudNotificationsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import noise.connection  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("requires requirements-relay.txt")
+
     def setUp(self):
         root = Path(__file__).resolve().parents[1] / '.tmp'
         root.mkdir(exist_ok=True)

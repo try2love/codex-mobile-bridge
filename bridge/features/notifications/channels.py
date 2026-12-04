@@ -203,9 +203,16 @@ def write_json(path, value):
         return
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+        os.chmod(temporary, 0o600)
+        temporary.replace(path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def valid_url(value, allow_path=False):
@@ -411,10 +418,14 @@ def publish(config, title, body, click=''):
     if config.get('token'):
         headers['Authorization'] = 'Bearer ' + config['token']
     request = Request(server + '/', data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers)
-    with build_opener(NoRedirect(), HTTPSHandler(context=client_context())).open(request, timeout=8) as response:
-        if not 200 <= response.status < 300:
-            raise RuntimeError('ntfy 未接受通知')
-        response.read(65536)
+    try:
+        with build_opener(NoRedirect(), HTTPSHandler(context=client_context())).open(request, timeout=8) as response:
+            if not 200 <= response.status < 300:
+                raise RuntimeError('ntfy 未接受通知')
+            response.read(65536)
+    except HTTPError as error:
+        error.close()
+        raise
 
 
 def publish_bark(config, title, body, click=''):
@@ -613,6 +624,7 @@ class Notifications:
         self.delivery_wakeup = threading.Event()
         self.delivery_queue = {}
         self.delivery_worker = None
+        self.push_worker = None
         self.closed = threading.Event()
         self.ledger = read_json(self.data_dir/'notification-delivery.json', {})
         self.completions = read_json(self.data_dir/'notification-completions.json', {})
@@ -696,7 +708,7 @@ class Notifications:
             return policy['notifyOnCompletion' if event['kind'] == 'completion' else 'notifyOnRequest']
         snapshot = self.mobile.read(after, allowed)
         return {**snapshot, 'enabled': enabled, 'clients': [
-            {**row, 'unread': snapshot['unread'][row['id']]} for row in clients]}
+            {**row, 'unread': snapshot['unread'].get(row['id'], 0)} for row in clients]}
 
     def start(self):
         self.delivery_worker = threading.Thread(target=self._delivery_run, daemon=True)
@@ -715,6 +727,8 @@ class Notifications:
             self.worker.join(timeout=2)
         if self.delivery_worker:
             self.delivery_worker.join(timeout=2)
+        if self.push_worker:
+            self.push_worker.join(timeout=2)
         for session in self.attached.values():
             session.watched = False
 

@@ -41,55 +41,58 @@ class FixtureProcess:
         self.responses.flush()
 
     def serve(self):
-        header = bytearray()
-        while not header.endswith(b'\r\n\r\n'):
-            byte = self.requests.read(1)
-            if not byte:
-                return
-            header.extend(byte)
-        key = next(line.split(':', 1)[1].strip() for line in header.decode().split('\r\n')
-                   if line.lower().startswith('sec-websocket-key:'))
-        accept = base64.b64encode(hashlib.sha1(
-            (key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
-        self.responses.write(('HTTP/1.1 101 Switching Protocols\r\n'
-                              'connection: Upgrade\r\nupgrade: websocket\r\n'
-                              f'sec-websocket-accept: {accept}\r\n\r\n').encode())
-        self.responses.flush()
-        self.handshake.set()
-        while True:
-            head = self.requests.read(2)
-            if len(head) != 2:
-                break
-            length = head[1] & 127
-            if length == 126:
-                length = struct.unpack('!H', self.requests.read(2))[0]
-            elif length == 127:
-                length = struct.unpack('!Q', self.requests.read(8))[0]
-            mask = self.requests.read(4)
-            payload = self.requests.read(length)
-            message = json.loads(bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload)))
-            self.seen.append(message)
-            if 'id' not in message or 'method' not in message:
-                continue
-            method = message['method']
-            if method in self.drop:
-                continue
-            if method in self.errors:
-                self.send({'id': message['id'], 'error': self.errors[method]})
-                continue
-            if method == 'initialize':
-                result = {'codexHome': '/fixture/.codex', 'platformFamily': 'unix',
-                          'platformOs': 'macos', 'userAgent': 'test'}
-            elif method == 'thread/loaded/list':
-                cursor = message['params']['cursor']
-                result = {'data': ['thread-a'] if cursor is None else ['thread-b'],
-                          'nextCursor': 'page-2' if cursor is None else None}
-            else:
-                result = {'ok': True}
-            result = self.results.get(method, result)
-            self.send({'id': message['id'], 'result': result(message['params']) if callable(result) else result})
-        self.ended = True
-        self.responses.close()
+        try:
+            header = bytearray()
+            while not header.endswith(b'\r\n\r\n'):
+                byte = self.requests.read(1)
+                if not byte:
+                    return
+                header.extend(byte)
+            key = next(line.split(':', 1)[1].strip() for line in header.decode().split('\r\n')
+                       if line.lower().startswith('sec-websocket-key:'))
+            accept = base64.b64encode(hashlib.sha1(
+                (key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+            self.responses.write(('HTTP/1.1 101 Switching Protocols\r\n'
+                                  'connection: Upgrade\r\nupgrade: websocket\r\n'
+                                  f'sec-websocket-accept: {accept}\r\n\r\n').encode())
+            self.responses.flush()
+            self.handshake.set()
+            while True:
+                head = self.requests.read(2)
+                if len(head) != 2:
+                    break
+                length = head[1] & 127
+                if length == 126:
+                    length = struct.unpack('!H', self.requests.read(2))[0]
+                elif length == 127:
+                    length = struct.unpack('!Q', self.requests.read(8))[0]
+                mask = self.requests.read(4)
+                payload = self.requests.read(length)
+                message = json.loads(bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload)))
+                self.seen.append(message)
+                if 'id' not in message or 'method' not in message:
+                    continue
+                method = message['method']
+                if method in self.drop:
+                    continue
+                if method in self.errors:
+                    self.send({'id': message['id'], 'error': self.errors[method]})
+                    continue
+                if method == 'initialize':
+                    result = {'codexHome': '/fixture/.codex', 'platformFamily': 'unix',
+                              'platformOs': 'macos', 'userAgent': 'test'}
+                elif method == 'thread/loaded/list':
+                    cursor = message['params']['cursor']
+                    result = {'data': ['thread-a'] if cursor is None else ['thread-b'],
+                              'nextCursor': 'page-2' if cursor is None else None}
+                else:
+                    result = {'ok': True}
+                result = self.results.get(method, result)
+                self.send({'id': message['id'], 'result': result(message['params']) if callable(result) else result})
+        finally:
+            self.ended = True
+            self.requests.close()
+            self.responses.close()
 
     def poll(self):
         return 0 if self.ended else None
