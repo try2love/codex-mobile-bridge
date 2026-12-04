@@ -131,9 +131,12 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 validate('GET', '/api/desktop-sessions/'+provider+'/send')
         for method, action in [('GET', 'create-models'), ('GET', 'tasks'), ('GET', 'catalog?section=commands&sessionId=native-session'),
-                               ('POST', 'resume'), ('POST', 'compact'), ('POST', 'goal'), ('POST', 'queue-action')]:
+                               ('GET', 'organization'), ('POST', 'organization'),
+                               ('POST', 'resume'), ('POST', 'compact'), ('POST', 'goal'), ('POST', 'queue-action'),
+                               ('POST', 'revert'), ('POST', 'fork'), ('POST', 'rename'), ('POST', 'stop-task')]:
             validate(method, '/api/desktop-sessions/antigravity/' + action)
-        for method, action in [('POST', 'work-mode'), ('GET', 'compact'), ('POST', 'eval')]:
+        for method, action in [('POST', 'work-mode'), ('GET', 'compact'), ('GET', 'revert'), ('GET', 'fork'),
+                               ('GET', 'rename'), ('GET', 'stop-task'), ('POST', 'eval')]:
             with self.assertRaises(PermissionError):
                 validate(method, '/api/desktop-sessions/antigravity/' + action)
         for path in ('/api/clients/scan', '/api/desktop-sessions/codex/list', '/api/desktop-sessions/arbitrary/list'):

@@ -165,14 +165,18 @@ class ResetForecast:
                     value['checkedAt'] = time.time()
                     self.value = value
         except Exception as error:
-            limited = isinstance(error, HTTPError) and error.code == 429
-            now = time.time()
-            delay = retry_after(error.headers.get('Retry-After'), now) if limited else OPEN_COOLDOWN
-            with self.lock:
-                self.next_check = max(self.next_check, now + delay) if limited else now + delay
-                if limited:
-                    self.retry_until = self.next_check
-                self.value.update(state='error')
+            try:
+                limited = isinstance(error, HTTPError) and error.code == 429
+                now = time.time()
+                delay = retry_after(error.headers.get('Retry-After'), now) if limited else OPEN_COOLDOWN
+                with self.lock:
+                    self.next_check = max(self.next_check, now + delay) if limited else now + delay
+                    if limited:
+                        self.retry_until = self.next_check
+                    self.value.update(state='error')
+            finally:
+                if isinstance(error, HTTPError) and getattr(error, 'fp', None) is not None:
+                    error.close()
         finally:
             with self.lock:
                 self.finished_at = time.time()
@@ -205,10 +209,14 @@ class ResetForecast:
                 return
         except Exception as error:
             # An optional post read must preserve the valid forecast and its labelled source summary.
-            if isinstance(error, HTTPError) and error.code == 429:
-                with self.lock:
-                    self.retry_until = max(self.retry_until, time.time() + retry_after(error.headers.get('Retry-After'), time.time()))
-                    self.next_check = max(self.next_check, self.retry_until)
+            try:
+                if isinstance(error, HTTPError) and error.code == 429:
+                    with self.lock:
+                        self.retry_until = max(self.retry_until, time.time() + retry_after(error.headers.get('Retry-After'), time.time()))
+                        self.next_check = max(self.next_check, self.retry_until)
+            finally:
+                if isinstance(error, HTTPError) and getattr(error, 'fp', None) is not None:
+                    error.close()
 
     def close(self):
         self.closed.set()

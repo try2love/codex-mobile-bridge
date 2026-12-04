@@ -127,9 +127,13 @@ def _web_json(path, cookies, organization):
             raise ValueError()
         return value
     except error.HTTPError as exc:
-        if exc.code in (401, 403):
-            raise ValueError('Claude 登录已失效或需要在客户端完成验证') from None
-        raise ValueError('Claude 暂时无法查询剩余额度，请稍后重试') from None
+        try:
+            if exc.code in (401, 403):
+                raise ValueError('Claude 登录已失效或需要在客户端完成验证') from None
+            raise ValueError('Claude 暂时无法查询剩余额度，请稍后重试') from None
+        finally:
+            if getattr(exc, 'fp', None) is not None:
+                exc.close()
     except Exception:
         raise ValueError('Claude 暂时无法查询剩余额度，请稍后重试') from None
 

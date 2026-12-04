@@ -158,9 +158,13 @@ def _request(path, token):
             raise ValueError()
         return data.get('biz_data')
     except urllib.error.HTTPError as exc:
-        if exc.code == 401:
-            raise ValueError('Harness 登录已失效，请在客户端重新登录') from None
-        raise ValueError('Harness 余额查询失败，请稍后重试') from None
+        try:
+            if exc.code == 401:
+                raise ValueError('Harness 登录已失效，请在客户端重新登录') from None
+            raise ValueError('Harness 余额查询失败，请稍后重试') from None
+        finally:
+            if getattr(exc, 'fp', None) is not None:
+                exc.close()
     except PermissionError:
         raise ValueError('Harness 登录已失效，请在客户端重新登录') from None
     except (OSError, ValueError, TypeError, AttributeError):

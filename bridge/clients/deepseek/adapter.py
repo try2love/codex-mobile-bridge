@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from bridge.features.accounts.models import NoRedirect
 from bridge.app.lifecycle import private_json
-from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.deepseek.setup import MARKER, insertion, verified_directory, legacy_account_configured, without_empty_array
@@ -224,8 +224,15 @@ class DeepSeek:
             try:
                 payload = json.loads(exc.read(4096))
                 message = payload.get('error', 'Harness 拒绝了操作') if isinstance(payload, dict) else 'Harness 拒绝了操作'
+                internal = exc.code >= 500 or (isinstance(payload, dict) and payload.get('internal') is True)
             except (OSError, http.client.HTTPException, ValueError):
                 message = 'Harness 拒绝了操作'
+                internal = exc.code >= 500
+            finally:
+                if getattr(exc, 'fp', None) is not None:
+                    exc.close()
+            if internal:
+                raise DesktopInternalError(message) from exc
             raise BridgeUnavailable(message) from exc
         except (OSError, KeyError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError) as exc:
             # 捕获 HTTPException（如 IncompleteRead）及响应体解码异常，避免泄漏 500 或原始英文错误，

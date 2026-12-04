@@ -421,7 +421,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         adapter = manager.adapters['antigravity']
         with mock.patch.object(manager, '_account_model_identity', return_value='a'*64), \
                 mock.patch.object(manager, '_schedule_account_model_refresh'), \
-                mock.patch.object(manager, '_read', side_effect=lambda provider, action: adapter.call(action)), \
+                mock.patch.object(manager, '_read', side_effect=lambda provider, action, sid=None, body=None: adapter.call(action, sid, body)), \
                 mock.patch.object(adapter.cli, 'available', side_effect=lambda surface: surface != 'ide'), \
                 mock.patch.object(adapter, '_account', return_value={'models': [{'id': 'known'}]}) as read:
             good = manager._account_models('antigravity', refresh=True)
@@ -1414,7 +1414,7 @@ class AntigravitySafetyTests(unittest.TestCase):
     def test_task_read_only_boundary_and_hook_queue_reliability(self):
         from relay.protocol import validate as validate_relay
         with self.assertRaises(PermissionError):
-            validate_relay('POST', f'/api/desktop-sessions/antigravity/stop-task?sessionId={gateway_id("app", CID)}', 10)
+            validate_relay('POST', f'/api/desktop-sessions/antigravity/eval?sessionId={gateway_id("app", CID)}', 10)
         self.assertTrue(re.fullmatch(PRE_TOOL_MATCHER, 'call_mcp_tool'))
         self.assertTrue(re.fullmatch(PRE_TOOL_MATCHER, 'send_command_input'))
         self.assertTrue(re.fullmatch(PRE_TOOL_MATCHER, 'browser_click'))
