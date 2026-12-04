@@ -45,8 +45,6 @@
 .picker-head{gap:12px}.picker h2{font-size:19px}.picker .picker-head .icon-button{min-width:36px;min-height:36px}
 .account-card{border-color:var(--line)}.account-quota progress{accent-color:var(--accent)}
 .chat-detail-meta{display:grid;gap:12px;border-top:1px solid var(--line);padding-top:16px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-#details-title{font-size:16px;line-height:1.65;color:var(--text);overflow-wrap:anywhere}
-#chat-meta{overflow-wrap:anywhere}
 .appearance-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
 .appearance-grid label{min-width:0;margin:10px 0}
 .appearance-grid select{font-size:13px;padding:10px;margin-top:8px}
@@ -71,7 +69,7 @@
 .appearance-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:18px}
 .appearance-actions .primary{width:auto;min-width:92px}
 
-.chat-detail-execution{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.chat-detail-execution #copy-session-link{flex:none}
+.chat-detail-execution{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 
 .ds-history-newer{position:sticky;bottom:.5em;display:block;margin:.5em 0 .5em auto;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:.45em .8em}
 

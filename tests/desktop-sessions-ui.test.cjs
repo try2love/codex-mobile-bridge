@@ -2427,3 +2427,99 @@ test('an unmatched blocked send receipt preserves its request ID as an unknown o
  assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
  assert.equal(view.composerDrafts.pending(view.draftScope).id,ids[0]);assert.equal(view.manageMessages.hidden,false);
 });
+
+test('Antigravity queued strip shows pending items and loadQueuedDraft restores text safely',async()=>{
+ const ui=fixture(),view=ui.view;let managed=0;view.onManageMessages=()=>managed++;
+ await view.choose('antigravity');await view.open('a');
+ view.applyDetail({session:{id:'a',title:'AGY',status:'active'},capabilities:{send:true,queue:true,steer:true},queued:[{id:'q1',text:'Follow up prompt',mode:'steer'}],messages:[]});
+ assert.equal(view.queued.length,1);assert.equal(view.queuedStrip.hidden,false);
+ assert.match(view.queuedStrip.textContent,/待发送队列（1）/);assert.match(view.queuedStrip.textContent,/插话 · Follow up prompt/);
+ await view.queuedStrip.querySelector('button').click();assert.equal(managed,1);
+ view.loadQueuedDraft('Follow up prompt');assert.equal(view.input.value,'Follow up prompt');
+ view.loadQueuedDraft('Second item');assert.equal(view.input.value,'Follow up prompt\n\nSecond item');
+ view.applyDetail({session:{id:'a',title:'AGY',status:'idle'},capabilities:{send:true},queued:[],messages:[]});
+ assert.equal(view.queuedStrip.hidden,true);
+});
+
+test('stop-task runs concurrently while a send is in flight and when parent session is idle',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ view.applyDetail({session:{id:'a',title:'AGY',status:'idle'},capabilities:{send:true,stop:true,tasks:true},messages:[]});
+ view.refresh=async()=>{};
+ let finishSend;const stopCalls=[];
+ ui.setHandler(async(url,body)=>{
+  if(url.endsWith('/send'))return new Promise(resolve=>finishSend=resolve);
+  if(url.endsWith('/stop-task')){stopCalls.push(body);return {status:'accepted'};}
+  return {status:'accepted'};
+ });
+ const idleStop=await view.workbench.stopTask({provider:'antigravity',id:'a'},'bg-idle');
+ assert.equal(idleStop.status,'accepted');assert.equal(stopCalls.at(-1).taskId,'bg-idle');
+ view.freshDetail=true;view.input.value='hello';const sending=view.submit();
+ assert.equal(view.busy,true);
+ const concurrentStop=await view.workbench.stopTask({provider:'antigravity',id:'a'},'subagent-1');
+ assert.equal(concurrentStop.status,'accepted');assert.equal(stopCalls.at(-1).taskId,'subagent-1');
+ finishSend({status:'accepted'});await sending;assert.equal(view.busy,false);
+});
+
+test('truncated editMessage and revert fetch full body via syncMessageText instead of truncated preview',async()=>{
+ const ui=await opened(),view=ui.view;
+ const fullBody='FULL-UNTRUNCATED-USER-MESSAGE';
+ const message={id:'u1',key:'u1',version:'v1',role:'user',text:'TRUNCATED...',truncated:true,detailCursor:'cursor-1',editMessageId:'edit-1',revertStepIndex:2,revertMessageId:'b'.repeat(64)};
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{editMessage:true,revert:true},messages:[message]});
+ view.syncTimeline={sync:{read:async(_mode,params)=>{assert.equal(params.key,'cursor-1');return {key:'u1',version:'v1',offset:0,text:fullBody,next:null};}}};
+ let openPromise,openedText='';
+ view.messageActions={open:(_action,_row,timeline)=>{openPromise=timeline.fullText().then(text=>{openedText=text;});}};
+ view.editMessage(message,()=>view.syncMessageText(message));
+ await openPromise;
+ assert.equal(openedText,fullBody);
+ let revertOrder=[];
+ view.syncTimeline={sync:{read:async()=>{revertOrder.push('read');return {key:'u1',version:'v1',offset:0,text:fullBody,next:null};}}};
+ view.mutate=async(action)=>{revertOrder.push(action);return {status:'accepted'};};
+ view.input.value='';view.revert(message);
+ const dialog=ui.document.body.querySelector('dialog');
+ await dialog.querySelector('form').onsubmit({preventDefault(){}});
+ assert.deepEqual(revertOrder,['read','revert']);
+ assert.equal(view.input.value,fullBody);
+});
+
+test('create surfaces unconfirmed title notice and default-model quotaAvailable keeps quotaButton visible',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');
+ ui.setHandler(async(url,body)=>{
+  if(url.includes('/projects'))return {environments:[{key:'app',surface:'app',name:'APP',createRequiresMessage:false}],projects:[{key:'p1',name:'Proj',cwd:'/p',environment:'app'}]};
+  if(url.endsWith('/create'))return {status:'accepted',result:{id:'agy:new'},titleStatus:'unconfirmed',notice:'会话已创建，标题结果待核对；请在原客户端检查'};
+  if(url.includes('/detail'))return {session:{id:'agy:new',title:'New',model:'',quotaWindows:[],quotaAvailable:true,status:'idle'},capabilities:{send:true},messages:[]};
+  return {sessions:[]};
+ });
+ await view.create();
+ const dialog=ui.document.body.querySelector('dialog');
+ await dialog.querySelector('form').onsubmit({preventDefault(){}});
+ assert.ok(ui.notices.includes('会话已创建，标题结果待核对；请在原客户端检查'));
+ assert.equal(view.sid,'agy:new');
+ assert.equal(view.quotaButton.hidden,false);assert.equal(view.quotaButton.disabled,false);
+});
+
+test('bindListCache preloads antigravity snapshots, renderMessages updates mutable buttons on busy/canMutate, and relabel translates status/workMode',async()=>{
+ const storage=new Map();
+ storage.set('desktop-list-v1:id-1:host-1:antigravity',JSON.stringify({rows:[{id:'cached-agy',title:'Cached AGY'}]}));
+ const ui=fixture({storage}),view=ui.view;
+ view.bindListCache('id-1','host-1');
+ assert.equal(view.providerViews.get('antigravity')?.rows?.[0]?.id,'cached-agy');
+ await view.choose('antigravity');await view.open('a');
+ const msg={id:'m1',role:'user',text:'hi',revertStepIndex:0,revertMessageId:'c'.repeat(64)};
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:[msg]});
+ assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,false);
+ view.busy=true;view.renderMessages([msg]);
+ assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,true);
+ view.busy=false;view.setStatus('重新连接中');
+ ui.run("BridgeI18n.setLanguage('en')");view.relabel();
+ assert.equal(view.status.textContent,'Reconnecting');
+ assert.deepEqual(view.workMode.options.map(o=>o.textContent),['Default mode','Plan mode','Goal mode']);
+});
+
+test('cold CreationModelPicker outage shows truthful refresh guidance instead of misleading manual-submit hint',async()=>{
+ const ui=fixture(),Picker=ui.run('window.BridgeCreationModelPicker');
+ const picker=new Picker({root:ui.document.createElement('section')});
+ await picker.load('cold-outage',async()=>{throw Error('目录暂不可用');});
+ assert.doesNotMatch(picker.feedback.textContent,/可手动填写模型/);
+ assert.match(picker.feedback.textContent,/刷新模型确认账号后方可创建/);
+ picker.dispose();
+});

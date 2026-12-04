@@ -15,7 +15,14 @@ test('image saving requires an explicit same-gateway download and preserves rela
     const scope='/d/'+'a'.repeat(32);
     assert.equal(eligible(base+scope+route+'?download=1',base+scope+'/'),true);
     assert.equal(eligible(base+'/d/'+'b'.repeat(32)+route+'?download=1',base+scope+'/'),false);
+    const cloudScope='/d/11111111-2222-3333-4444-555555555555';
+    assert.equal(eligible(base+cloudScope+route+'?download=1',base+cloudScope+'/'),true);
+    assert.equal(eligible(base+cloudScope+route+'?download=1',base+cloudScope),true);
+    assert.equal(eligible(base+'/d/99999999-2222-3333-4444-555555555555'+route+'?download=1',base+cloudScope+'/'),false);
+    assert.equal(eligible(base+route+'?download=1',base+cloudScope+'/'),false);
   }
+  const cloudScope='/d/11111111-2222-3333-4444-555555555555';
+  assert.equal(eligible(base+cloudScope+'/api/desktop-sessions/antigravity/workspace/download?sessionId=s&path=a.txt',base+cloudScope+'/'),true);
   assert.equal(eligible(base+'/api/auth?download=1',base),false);
 });
 function source(bytes = payload, options = {}) {

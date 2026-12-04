@@ -53,10 +53,11 @@ window.BridgeUpdates=(()=>{
   }
   async function open(key,allKeys){
     const current=context,stream=connection={key,abort:new AbortController()};
+    const activeKeys=allKeys.filter(value=>!current.rejectedSpecs.has(value));
     // The gateway accepts 16 specs per stream; excess topics use the same
     // scoped polling as undeclared topics until subscriptions are removed.
-    const keys=allKeys.filter(value=>current.topics.has(JSON.parse(value).kind)).slice(0,16);
-    const legacy=allKeys.filter(value=>!keys.includes(value));
+    const keys=activeKeys.filter(value=>current.topics.has(JSON.parse(value).kind)).slice(0,16);
+    const legacy=activeKeys.filter(value=>!keys.includes(value));
     const body=JSON.stringify({specs:keys.map(value=>JSON.parse(value))});
     const matches=()=>connection===stream&&context===current&&!stream.abort.signal.aborted;
     const poll=pollKeys=>{
@@ -66,8 +67,9 @@ window.BridgeUpdates=(()=>{
       stream.pollTimer=setTimeout(()=>poll(pollKeys),3000);
     };
     const pollLegacy=()=>{if(legacy.length&&!stream.pollTimer)poll(legacy);};
-    if(unsupported||!keys.length){poll(allKeys);return;}
-    let watchdog,reader,terminal=false,fallbackOnly=false;
+    if(unsupported){if(activeKeys.length)poll(activeKeys);return;}
+    if(!keys.length){if(legacy.length)poll(legacy);return;}
+    let watchdog,reader,terminal=false,fallbackOnly=false,reopen=false;
     stream.abort.signal.addEventListener('abort',()=>clearTimeout(watchdog),{once:true});
     const watch=()=>{clearTimeout(watchdog);watchdog=setTimeout(()=>{
       stream.abort.abort('timeout');stream.socket?.close();
@@ -86,6 +88,62 @@ window.BridgeUpdates=(()=>{
       for(const index of changed)visit(index,dispatch);
       for(const index of unavailable)visit(index,item=>item.failed?.(Object.assign(Error('Update source unavailable'),{code:'source_unavailable'})));
       pollLegacy();
+    };
+    const isolate=async(subset,probe)=>{
+      const rejected=[],healthy=[];
+      const split=async list=>{
+        if(!matches()||!list.length)return true;
+        const outcome=await probe(list);
+        if(!matches())return false;
+        if(outcome==='ok'){healthy.push(...list);return true;}
+        if(outcome==='rejected'){
+          if(list.length===1){rejected.push(list[0]);return true;}
+          const mid=Math.ceil(list.length/2);
+          return await split(list.slice(0,mid))&&await split(list.slice(mid));
+        }
+        return false;
+      };
+      const mid=Math.ceil(subset.length/2);
+      if(!await split(subset.slice(0,mid))||!await split(subset.slice(mid)))return null;
+      return {rejected,healthy};
+    };
+    const probeWs=subset=>new Promise(resolve=>{
+      let settled=false;
+      const done=(outcome,socket)=>{if(settled)return;settled=true;clearTimeout(probeTimer);socket?.close();resolve(outcome);};
+      const address=new URL(path,location.href);
+      address.protocol=address.protocol==='https:'?'wss:':'ws:';
+      const socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
+      const probeTimer=setTimeout(()=>done('error',socket),10000);
+      stream.abort.signal.addEventListener('abort',()=>done('abort',socket),{once:true});
+      socket.onopen=()=>{if(matches()&&!settled)socket.send(JSON.stringify({specs:subset.map(value=>JSON.parse(value))}));else done('abort',socket);};
+      socket.onmessage=()=>done('ok',socket);
+      socket.onclose=event=>done(event.code===1008?'rejected':'error',socket);
+      socket.onerror=()=>done('error',socket);
+    });
+    const probeHttp=async subset=>{
+      const controller=new AbortController(),onAbort=()=>controller.abort();
+      stream.abort.signal.addEventListener('abort',onAbort,{once:true});
+      try{
+        const res=await fetch(window.BridgeRelayURL?.(path)||path,{
+          method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal:controller.signal,
+          headers:{'Content-Type':'application/json','X-CSRF-Token':current.csrf},
+          body:JSON.stringify({specs:subset.map(value=>JSON.parse(value))}),
+        });
+        if(res.status===400)return 'rejected';
+        if(res.ok&&res.body&&res.headers.get('Content-Type')?.startsWith('text/event-stream')){
+          controller.abort();void res.body.cancel().catch(()=>{});return 'ok';
+        }
+        return 'error';
+      }catch{return 'error';}
+      finally{stream.abort.signal.removeEventListener('abort',onAbort);controller.abort();}
+    };
+    const rejectIsolated=(isolated,error)=>{
+      for(const bad of isolated.rejected){
+        if(current.rejectedSpecs.size>=64)current.rejectedSpecs.delete(current.rejectedSpecs.values().next().value);
+        current.rejectedSpecs.add(bad);
+        for(const item of listeners)if(item.key===bad&&item.active())item.failed?.(error);
+      }
+      reopen=true;
     };
     try{
       if(!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
@@ -111,6 +169,17 @@ window.BridgeUpdates=(()=>{
         }catch(error){
           if(!matches())return;
           if(received&&error.code!==4401)throw error;
+          if(!received&&error.code===1008){
+            clearTimeout(watchdog);stream.socket?.close();stream.socket=null;
+            if(keys.length>1){
+              const isolated=await isolate(keys,probeWs);
+              if(!matches())return;
+              if(isolated&&isolated.rejected.length&&isolated.healthy.length){rejectIsolated(isolated,error);return;}
+              if(isolated&&isolated.rejected.length&&!isolated.healthy.length){terminal=true;throw error;}
+            }else{
+              terminal=true;throw error;
+            }
+          }
           preferStream=true;
         }finally{
           if(!received&&stream.abort.signal.reason==='timeout')preferStream=true;
@@ -125,12 +194,21 @@ window.BridgeUpdates=(()=>{
       });
       if(!matches())return;
       if([404,405,501].includes(response.status)){
-        unsupported=true;terminal=true;fallbackOnly=true;clearTimeout(watchdog);poll(allKeys);return;
+        unsupported=true;terminal=true;fallbackOnly=true;clearTimeout(watchdog);poll(activeKeys);return;
       }
       if(response.status===401||response.status===403){
         terminal=true;
         const value=await response.json().catch(()=>null);
         if(matches()&&(response.status===401||value?.authStatus==='revoked'))current.rejected(value?.authStatus);
+      }
+      if(response.status===400&&keys.length>1){
+        clearTimeout(watchdog);
+        const isolated=await isolate(keys,probeHttp);
+        if(!matches())return;
+        if(isolated&&isolated.rejected.length&&isolated.healthy.length){
+          rejectIsolated(isolated,Object.assign(Error('Update stream unavailable'),{status:400}));
+          return;
+        }
       }
       if(!response.ok||!response.body||!response.headers.get('Content-Type')?.startsWith('text/event-stream')){
         terminal||=[400,404,405,501].includes(response.status)||response.ok;
@@ -156,12 +234,15 @@ window.BridgeUpdates=(()=>{
       }
     }catch(error){
       if(connection===stream&&context===current&&(!stream.abort.signal.aborted||stream.abort.signal.reason==='timeout')){
-        for(const item of listeners)if(allKeys.includes(item.key)&&item.active())item.failed?.(error);
+        for(const item of listeners)if(activeKeys.includes(item.key)&&item.active())item.failed?.(error);
       }
     }finally{
       clearTimeout(watchdog);if(reader)void reader.cancel().catch(()=>{});
       if(!fallbackOnly)clearTimeout(stream.pollTimer);
-      if(connection===stream&&!terminal){
+      if(connection===stream&&reopen){
+        connection=null;
+        if(context===current&&visible())void open(key,allKeys);
+      }else if(connection===stream&&!terminal){
         connection=null;
         if(visible()&&!timer)timer=setTimeout(()=>{timer=null;sync();},Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);
       }
@@ -176,6 +257,6 @@ window.BridgeUpdates=(()=>{
   }
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
-  return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics)};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
+  return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
     suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
 })();

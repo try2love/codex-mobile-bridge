@@ -822,3 +822,21 @@ test('Antigravity cached source keeps manual entry when its next directory read 
  await ui.panel.manageClient(client);await new Promise(setImmediate);const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]'),source=root.querySelector('[aria-label="会话来源"]'),model=root.querySelector('[aria-label="模型"]');
  source.value='ide';await source.onchange();fail=true;source.value='app';await source.onchange();assert.ok(model.children.some(row=>row.value==='__manual__'));model.value='__manual__';model.onchange();const manual=root.querySelector('[aria-label="手动输入模型"]');assert.equal(manual.disabled,false);assert.equal(manual.hidden,false);assert.equal(root.querySelector('[aria-label="思考强度"]').parent.hidden,true);
 });
+
+test('Antigravity management preserves currentEffort and enables saving effort-only changes',async()=>{
+ const ui=fixture(),client={id:'antigravity',name:'Antigravity',enabled:true,capabilities:{management:true}};ui.panel.clients=[client];
+ const state={enabled:true,surfaces:[{id:'app',name:'APP',connected:true,historyAvailable:true,sessions:[{id:'chat',model:'gemini-pro',effort:'low'}]}],permissionOptions:[]};
+ ui.setHandler(async body=>{
+  if(body.operation==='settings'){state.surfaces[0].sessions[0].effort=body.effort;return {status:'accepted'};}
+  if(body.operation!=='catalog')return state;
+  return {models:[{id:'gemini-pro',name:'Gemini Pro',efforts:['low','medium','high'],defaultEffort:'medium'}],cache:{identity:'verified-account',updatedAt:100},capabilities:{models:true,effort:true,manualModels:true,manualEffort:false}};
+ });
+ await ui.panel.manageClient(client);await new Promise(setImmediate);
+ const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');
+ const effort=root.querySelector('[aria-label="思考强度"]'),save=root.querySelectorAll('button').find(b=>b.textContent==='应用模型');
+ assert.equal(effort.value,'low');assert.equal(save.disabled,true);
+ effort.value='high';effort.onchange();assert.equal(save.disabled,false);
+ await save.onclick();
+ const write=ui.calls.find(body=>body.operation==='settings');
+ assert.equal(write.model,'gemini-pro');assert.equal(write.effort,'high');
+});
