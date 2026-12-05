@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -709,6 +710,13 @@ class Connector:
                     await asyncio.gather(pump, policy, web, return_exceptions=True)
 
     async def notification_pump(self):
+        manager = self.gateway.notifications
+        loop = asyncio.get_running_loop()
+        wake = self.notification_wake.set
+        with manager.mobile.wake_on_append(lambda: loop.call_soon_threadsafe(wake)) if manager else nullcontext():
+            await self.wait_for_notifications()
+
+    async def wait_for_notifications(self):
         revision, retry_at, failures = None, None, 0
         while not self.closed.is_set():
             invalidated = self.notification_wake.is_set()

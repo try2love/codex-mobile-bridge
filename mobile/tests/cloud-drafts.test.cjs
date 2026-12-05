@@ -4,11 +4,12 @@ const root=path.resolve(__dirname,'../..');
 const host=fs.readFileSync(path.join(root,'mobile/shared/cloud/src/host.js'),'utf8');
 const activity=fs.readFileSync(path.join(root,'web/features/chat/activity.js'),'utf8');
 const composer=fs.readFileSync(path.join(root,'web/features/chat/composer-drafts.js'),'utf8');
+const grant='a'.repeat(32);
 function page(origin,disk){
  const local=new Map(),session=new Map();
  const storage=map=>({getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)});
- class XHR{open(method,url,async){assert.equal(async,false);this.method=method;this.url=url;}setRequestHeader(k,v){this.header=[k,v];}send(raw){assert.deepEqual(this.header,['X-CMB-Cloud-View','test-grant']);this.status=200;const op=raw?JSON.parse(raw):{};if(this.method==='POST'){if(op.value===null)disk.delete(op.key);else disk.set(op.key,op.value);}this.responseText=JSON.stringify(this.method==='GET'?Object.fromEntries(disk):{});}}
- const context=vm.createContext({location:{origin,hash:'#cmb-cloud=test-grant'},history:{replaceState(){}},sessionStorage:storage(session),localStorage:storage(local),XMLHttpRequest:XHR,Request,Headers,URL,fetch:()=>{},console});
+ class XHR{open(method,url,async){assert.equal(async,false);this.method=method;this.url=url;}setRequestHeader(k,v){this.header=[k,v];}send(raw){assert.deepEqual(this.header,['X-CMB-Cloud-View',grant]);this.status=200;const op=raw?JSON.parse(raw):{};if(this.method==='POST'){if(op.value===null)disk.delete(op.key);else disk.set(op.key,op.value);}this.responseText=JSON.stringify(this.method==='GET'?Object.fromEntries(disk):{});}}
+ const context=vm.createContext({location:{origin,hash:'#cmb-cloud='+grant},history:{replaceState(){}},sessionStorage:storage(session),localStorage:storage(local),XMLHttpRequest:XHR,Request,Headers,URL,fetch:()=>{},console});
  context.window=context;vm.runInContext(host+'\n'+composer+'\n'+activity+'\nglobalThis.Drafts=ComposerDrafts;globalThis.Activity=SessionActivity;',context);
  return {drafts:new context.Drafts(),context};
 }

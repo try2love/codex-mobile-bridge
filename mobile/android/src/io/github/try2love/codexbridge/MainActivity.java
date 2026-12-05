@@ -20,7 +20,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private boolean recentDocumentFailed;
  private int documentEpoch;
  private LinearLayout homeComputers;
- private String cloudProfile="",cloudArchiveOrigin="",cloudNotificationTarget;
+ private String cloudProfile="",cloudBinding="",cloudArchiveOrigin="",cloudNotificationTarget;
  private CloudDownloadGrant cloudDownloadGrant;
  private java.util.function.Consumer<String> cloudScanner;
  private OfflineBridge offlineBridge;
@@ -867,8 +867,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   openDocument(url,targetUrl,base,null,null,null,null);
  }
  Set<String> notificationAddresses(){Set<String> addresses=new TreeSet<>(saved());for(CloudNotificationSources.Source source:CloudNotificationSources.all())addresses.add(source.address);return addresses;}
- void cloudNotificationChat(String thread,String host){try{if(!cloudView)return;cloudNotificationTarget=GatewayURL.chat(origin,thread,host==null?"local":host);if(pageReady&&web!=null){String target=cloudNotificationTarget;cloudNotificationTarget=null;web.loadUrl(target);}}catch(Exception invalid){message(L("聊天链接无效"));}}
- void cloudNotificationClient(String provider){if(cloudView&&provider!=null&&provider.matches("codex|claude|deepseek|zcode|antigravity")){cloudNotificationTarget=origin+"/?client="+provider;if(pageReady&&web!=null){String target=cloudNotificationTarget;cloudNotificationTarget=null;web.loadUrl(target);}}}
+ private void cloudNotificationClient(String provider){if(cloudView&&provider!=null&&provider.matches("codex|claude|deepseek|zcode|antigravity")){cloudNotificationTarget=origin+"/?client="+provider;if(pageReady&&web!=null){String target=cloudNotificationTarget;cloudNotificationTarget=null;web.loadUrl(target);}}}
  boolean openCloudNotification(String address,String thread,String host){
   return openCloudNotification(address,thread,host,null);
  }
@@ -876,15 +875,37 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(cloud==null)return false;
   String raw=prefs.getString("cloud-notification-route:"+address,null);CloudNotificationSources.Source source=CloudNotificationSources.get(address);
   try{JSONObject route=raw==null?null:new JSONObject(raw);if(route==null&&source==null)return false;
-   cloud.open(source==null?route.getString("profile"):source.profile,source==null?route.getString("binding"):source.binding,source==null?route.optString("name"):source.name,thread,host,provider);return true;
+   String profile=source==null?route.getString("profile"):source.profile,binding=source==null?route.getString("binding"):source.binding,name=source==null?route.optString("name"):source.name;
+   int request=++navigationRequest;
+   if(thread==null||thread.isEmpty()||!reuseCloudChat(address,profile,binding,name,thread,host,request))cloud.open(profile,binding,name,thread,host,provider);
+   return true;
   }catch(Exception invalid){message(L("通知链接无效"));return true;}
  }
+ private boolean currentCloudWorkbench(String address,String profile,String binding){
+  return cloud!=null&&cloud.enabled()&&cloudView&&cloudDownloadGrant!=null&&web!=null&&pageReady&&!navigationFailed&&connectionError==null
+      &&address.equals(cloudArchiveOrigin)&&profile.equals(cloudProfile)&&binding.equals(cloudBinding)&&GatewayURL.isChatPage(web.getUrl(),pageOrigin);
+ }
+ private boolean reuseCloudChat(String address,String profile,String binding,String name,String thread,String host,int request)throws Exception {
+  if(!currentCloudWorkbench(address,profile,binding))return false;
+  String hash=new java.net.URI(GatewayURL.chat(origin,thread,host==null?"local":host)).getRawFragment();
+  final WebView current=web;final int ticket=generation,epoch=documentEpoch;
+  current.evaluateJavascript("(()=>typeof window.BridgeOpenChatLink==='function'&&window.BridgeOpenChatLink("+JSONObject.quote("#"+hash)+"))()",accepted->{
+   if(web!=current||ticket!=generation||epoch!=documentEpoch||request!=navigationRequest||!currentCloudWorkbench(address,profile,binding))return;
+   if(!"true".equals(accepted))cloud.open(profile,binding,name,thread,host,null);
+   else rememberConnection();
+  });
+  return true;
+ }
  private boolean notificationCurrent(String address,CloudNotificationSources.Source source,String binding){return source==null?saved().contains(address)&&binding.equals(EventClient.sessionCookie(CookieManager.getInstance().getCookie(address+"/"),address)):CloudNotificationSources.get(address)==source;}
- void connectCloud(String entry,String name,String profile,String archiveOrigin,String authority){try{
+ void connectCloud(String entry,String name,String profile,String binding,String archiveOrigin,String authority,String thread,String host,String provider){try{
   CloudDownloadGrant grant=new CloudDownloadGrant(entry);
   if(!grant.matches(authority)||!archiveOrigin.matches("https://[a-f0-9]{64}\\.cloud\\.codexbridge\\.invalid"))throw new java.io.IOException("云连接无效，请重新连接电脑");
+  String base=GatewayURL.targetBase(entry);
+  boolean chat=thread!=null&&!thread.isEmpty();
+  String target=chat?entry+"&chat="+new java.net.URI(GatewayURL.chat(base,thread,host==null?"local":host)).getRawFragment():entry;
   String key="cloud-archives:"+profile;Set<String> archives=new HashSet<>(prefs.getStringSet(key,Collections.emptySet()));archives.add(archiveOrigin);prefs.edit().putStringSet(key,archives).apply();
-  openDocument(entry,entry,GatewayURL.targetBase(entry),name,profile,archiveOrigin,grant);
+  openDocument(target,target,base,name,profile,archiveOrigin,grant);
+  if(cloudDownloadGrant==grant){cloudBinding=binding;if(!chat)cloudNotificationClient(provider);}
  }catch(Exception invalid){if(cloud!=null)cloud.closeView();home();message(invalid.getMessage());}}
  private void openDocument(String url,String targetUrl,String base,String cloudName,String profile,String archiveOrigin,CloudDownloadGrant grant){try{String offlineTarget=url.equals(targetUrl)?null:url;clear();header(true);status.setVisibility(View.VISIBLE);origin=base;pageOrigin=base;cloudView=grant!=null;cloudProfile=cloudView?profile:"";cloudArchiveOrigin=cloudView?archiveOrigin:"";cloudDownloadGrant=grant;if(!cloudView){Set<String> saved=saved();saved.add(origin);prefs.edit().putStringSet("origins",saved).putString("active",origin).apply();}status.setText(L("正在连接 · ")+(cloudView?cloudName:computerName(origin)));
   FrameLayout viewport=new FrameLayout(this);root.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));web=new WebView(ui.context);web.setBackgroundColor(pageColor());viewport.addView(web,new FrameLayout.LayoutParams(-1,-1));ImageButton menu=icon("ic_more",L("电脑与聊天选项"),()->{});chatMenu=menu;menu.setOnClickListener(v->gatewayMenu(v));FrameLayout.LayoutParams menuPosition=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.END);menuPosition.topMargin=dp(4);menuPosition.setMarginEnd(dp(8));viewport.addView(menu,menuPosition);final String clipboardToken=UUID.randomUUID().toString();final String appearance=MobileWebScripts.appearance(getAssets()).replace("__BRIDGE_CLIPBOARD_TOKEN__",clipboardToken).replace("__BRIDGE_ROUTE_BOUND__",GatewayChannels.record(prefs,origin)==null?"no":"yes").replace("'__BRIDGE_CONNECTION_NAME__'",JSONObject.quote(cloudView?cloudName:computerName(origin))).replace("'__BRIDGE_NATIVE_LANGUAGE__'",JSONObject.quote(prefs.getString("language",java.util.Locale.getDefault().getLanguage()).startsWith("en")?"en":"zh"));WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setSupportMultipleWindows(false);s.setUserAgentString(s.getUserAgentString()+" "+mobileUserAgent());CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);

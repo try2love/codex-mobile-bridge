@@ -6,9 +6,10 @@
   const prefix='#cmb-cloud=';
   let grant='';
   if(location.hash.startsWith(prefix)){
-    grant=location.hash.slice(prefix.length);
-    history.replaceState(null,'','/');
-    sessionStorage.setItem('cmb-cloud-view',grant);
+    const entry=/^([a-f0-9]{32})(?:&chat=([A-Za-z0-9%._*-]{1,4608}~[A-Za-z0-9%._*-]{1,2304}))?$/.exec(location.hash.slice(prefix.length));
+    history.replaceState(null,'',entry?.[2]?'/#'+entry[2]:'/');
+    if(entry){grant=entry[1];sessionStorage.setItem('cmb-cloud-view',grant);}
+    else sessionStorage.removeItem('cmb-cloud-view');
   }else grant=sessionStorage.getItem('cmb-cloud-view')||'';
   // The loopback port changes on every entry. Persist drafts and read markers in
   // the app sandbox, scoped by the verified cloud account and desktop identity.

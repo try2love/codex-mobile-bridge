@@ -18,15 +18,22 @@ final class CloudNative {
     private static final java.util.concurrent.ExecutorService queue=java.util.concurrent.Executors.newSingleThreadExecutor();
     private static CloudNative client;
     static void call(Context context,JSONObject command,java.util.function.Consumer<JSONObject> done,java.util.function.Consumer<String> failed){
+        long queued=System.nanoTime();
         queue.execute(()->{
+            long started=System.nanoTime();
+            boolean open="open".equals(command.optString("op")),success=false;
             try{
                 if(client==null&&"close".equals(command.optString("op"))){new android.os.Handler(android.os.Looper.getMainLooper()).post(()->done.accept(new JSONObject()));return;}
                 if(client==null)client=new CloudNative(context.getApplicationContext());
                 JSONObject result=client.run(command);
+                success=result.has("entry");
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(()->done.accept(result));
             }catch(Exception|LinkageError error){
                 String message=error.getMessage()==null?"云服务不可用":error.getMessage();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(()->failed.accept(message));
+            }finally{
+                if(open)android.util.Log.i("BridgeCloudOpen","stage=workbench queueMs="+(started-queued)/1000000
+                    +" nativeMs="+(System.nanoTime()-started)/1000000+" ready="+success);
             }
         });
     }

@@ -13,18 +13,48 @@ from unittest.mock import patch
 from bridge.features.network.cloud_connector import Connector
 from bridge.features.network.cloud_crypto import decrypt_preview, new_key, public_key
 from bridge.features.notifications.cloud import CloudNotifications
+from bridge.features.notifications.events import MobileEvents
 
 
 class CloudNotificationWakeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_committed_inbox_wakes_cloud_before_periodic_scan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mobile = MobileEvents(directory)
+            manager = SimpleNamespace(data_dir=directory, mobile=mobile)
+            connector = Connector(directory, SimpleNamespace(notifications=manager))
+            connector.ws = SimpleNamespace(closed=False)
+            connector.relay_current = lambda: True
+            reads = asyncio.Queue()
+
+            async def read():
+                reads.put_nowait(mobile.read()['cursor'])
+
+            connector.recheck_access = read
+            with patch('bridge.features.network.cloud_connector.NOTIFICATION_LOCAL_SCAN', 30):
+                pump = asyncio.create_task(connector.notification_pump())
+                try:
+                    self.assertEqual(await asyncio.wait_for(reads.get(), 2), 0)
+                    await asyncio.to_thread(mobile.append, ['completion'], {'id': 'fixture-chat', 'host': 'local'},
+                                            'Completed', 'Fixture event', True)
+                    self.assertEqual(await asyncio.wait_for(reads.get(), 2), 1)
+                    self.assertEqual(json.loads(mobile.path.read_text())['cursor'], 1)
+                finally:
+                    pump.cancel()
+                    await asyncio.gather(pump, return_exceptions=True)
+                    connector.notifications.close()
+
     async def test_idle_link_reads_only_after_invalidation_or_local_change(self):
         with tempfile.TemporaryDirectory() as directory:
             probes, reads = asyncio.Queue(), asyncio.Queue()
+            mobile = MobileEvents(directory)
+            read_version = mobile.version
 
             def version():
                 probes.put_nowait(None)
-                return 0
+                return read_version()
 
-            manager = SimpleNamespace(data_dir=directory, mobile=SimpleNamespace(version=version))
+            mobile.version = version
+            manager = SimpleNamespace(data_dir=directory, mobile=mobile)
             connector = Connector(directory, SimpleNamespace(notifications=manager))
             connector.ws = SimpleNamespace(closed=False)
             connector.relay_current = lambda: True
