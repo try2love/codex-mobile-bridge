@@ -176,7 +176,7 @@ async fn action(
                     Ok(directory) => directory,
                     Err(error) => { errors.push(format!("{}: {error}", vault.label())); continue; }
                 };
-                let mut current = std::collections::BTreeSet::new();
+                let mut current = BTreeMap::new();
                 // Current access selects the binding; local proof still pins the peer.
                 // Offline computers stay registered for later subscription recovery.
                 for device in directory {
@@ -185,9 +185,9 @@ async fn action(
                     let Some((peer, _)) = vault.bindings.get(binding) else { continue; };
                     if peer.gateway_id != device.gateway.id || peer.desktop_public_key != device.gateway.control_public_key || peer.origin != device.gateway.origin { continue; }
                     let Some((client, _)) = verified_client(&vault, binding)? else { continue; };
-                    current.insert(binding.clone());
                     let archive = local_state::archive_origin(&id, peer);
                     let fingerprint = format!("{:x}", Sha256::digest(client.export()?.as_bytes()));
+                    current.insert(binding.clone(), fingerprint.clone());
                     let entry = web::notification_source(id.clone(), binding.clone(), fingerprint, client).await?;
                     keys.insert((id.clone(), binding.clone()));
                     sources.push(json!({"profile":id,"binding":binding,"archiveOrigin":archive,

@@ -149,9 +149,30 @@ pub struct PunchState {
 #[derive(Clone, Default)]
 pub struct PunchBackoff {
     inner: Arc<RwLock<HashMap<Ipv4Addr, PunchState>>>,
+    scans: Arc<std::sync::atomic::AtomicUsize>,
+    negotiations: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl PunchBackoff {
+    const MAX_SCANS: usize = 2;
+    const MAX_NEGOTIATIONS: usize = 3;
+
+    fn reserve(counter: &std::sync::atomic::AtomicUsize, limit: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut used = counter.load(Relaxed);
+        while used < limit {
+            match counter.compare_exchange_weak(used, used + 1, Relaxed, Relaxed) {
+                Ok(_) => return true,
+                Err(current) => used = current,
+            }
+        }
+        false
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.scans.load(std::sync::atomic::Ordering::Relaxed) >= Self::MAX_SCANS
+    }
+
     const PUNCH_COOLDOWN: Duration = Duration::from_secs(5);
     const NAT_CHANGE_CAP: Duration = Duration::from_secs(600); // NAT 变化后最多等待 10 分钟
     const RETRY_BACKOFF: [Duration; 7] = [
@@ -191,6 +212,9 @@ impl PunchBackoff {
         if now < entry.backoff_until || now < entry.punch_cooldown_until {
             return false;
         }
+        if self.exhausted() || !Self::reserve(&self.negotiations, Self::MAX_NEGOTIATIONS) {
+            return false;
+        }
         Self::record_entry(entry, now);
         true
     }
@@ -211,6 +235,9 @@ impl PunchBackoff {
         if now < entry.punch_cooldown_until {
             return false;
         }
+        if !Self::reserve(&self.scans, Self::MAX_SCANS) {
+            return false;
+        }
         entry.punch_cooldown_until = now + Self::PUNCH_COOLDOWN;
         true
     }
@@ -222,6 +249,12 @@ impl PunchBackoff {
     }
 
     pub fn should_punch(&self, ip: Ipv4Addr) -> bool {
+        if self.exhausted()
+            || self.negotiations.load(std::sync::atomic::Ordering::Relaxed)
+                >= Self::MAX_NEGOTIATIONS
+        {
+            return false;
+        }
         let now = Instant::now();
         let map = self.inner.read();
         map.get(&ip)
@@ -397,7 +430,14 @@ mod tests {
             .get_mut(&first_ip)
             .unwrap()
             .punch_cooldown_until = Instant::now() - Duration::from_secs(1);
-        assert!(backoff.try_begin_punch(first_ip));
+        assert!(!backoff.try_begin_punch(first_ip));
+        backoff.reset(first_ip);
+        backoff.cap_all();
+        backoff.clear();
+        assert!(
+            !clone.try_begin_punch(first_ip),
+            "reconnect events cannot replenish the scan budget"
+        );
     }
 
     #[test]

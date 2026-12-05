@@ -250,12 +250,22 @@ Direct browser session lifetimes are unchanged.
 Native Android and iOS notification readers use separate loopback grants for
 saved, cryptographically proven bindings. Their scope permits only notification
 subscription, inbox reads, authentication metadata and marking that inbox read;
-it cannot serve workbench pages, drafts, chat history or commands. Returning home
+it cannot serve workbench pages, drafts, chat history or commands. Flutter and
+these native grants fetch cloud inbox snapshots through authenticated HTTPS and
+receive binding-scoped SSE invalidations, without starting VNT. The desktop
+answers fixed requests after checking the active binding and local pin; the
+inbox and read marker are encrypted with the paired control keys. Returning home
 closes the workbench without retiring these sources. Notification cursors use
 the stable cloud account/computer identity rather than the temporary port.
 Android retains the existing opt-in foreground-service limits; iOS retains
 foreground-only reception. This source integration does not configure APNs or
 vendor background push.
+
+Cloud workbench traffic still uses VNT. While an authorized phone session is
+using VNTS, the phone can request a probe round and the desktop can answer once.
+The cloud saves the binding's next deadline across reconnects and restarts. Waits
+grow from 1 minute to 60 minutes; the existing relay stream stays open while it
+waits or tries a direct route. See the [probe backoff decision](../.agents/notes/implemented/architecture/2026-12-05-vnt-probe-backoff.md).
 
 After `response_end`, the desktop leaves the per-request channel open for the
 phone to close, draining at most four trailing credits for at most five seconds.

@@ -199,6 +199,7 @@ impl NetworkManager {
                 tunnel_addr: config.tunnel_addr.clone(),
                 tunnel_port: config.tunnel_port,
                 automatic_punch: true,
+                probe_control: config.probe_control.clone(),
                 policy: runtime_policy.clone(),
                 default_interface: default_interface.clone(),
                 identity: node_identity.clone(),
@@ -214,6 +215,9 @@ impl NetworkManager {
             packet_crypto.clone(),
             runtime_policy.clone(),
             node_identity.get(),
+            app_state.route_table.clone(),
+            task_group.clone(),
+            config.probe_control.clone(),
         );
 
         let basic_outbound = BasicOutbound::new(
@@ -231,7 +235,7 @@ impl NetworkManager {
                 node_identity.clone(),
             ));
         }
-        {
+        if config.probe_control.is_none() {
             let punch_state = app_state.clone();
             let punch_ctx = PunchTaskContext {
                 network: app_state.network.clone(),
@@ -242,6 +246,7 @@ impl NetworkManager {
                 }),
                 policy: runtime_policy.clone(),
                 node_info_map: app_state.node_info_map.clone(),
+                probe_control: None,
             };
             task_group.spawn(gossip_punch_task(
                 basic_outbound.clone(),

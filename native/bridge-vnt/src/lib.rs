@@ -1,6 +1,9 @@
 //! One application-only VNT transport per Bridge authority scope.
 //! Authentication and permission decisions remain with Bridge above this layer.
+pub mod notice;
+mod probe;
 use anyhow::{Context, Result, bail, ensure};
+pub use probe::{PROBE_POLICY, ProbeRole};
 use serde::{Deserialize, Serialize};
 use std::{
     net::Ipv4Addr,
@@ -11,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use vnt_core::{
     api::VntApi,
     application::{ApplicationConnection, ApplicationEndpoint, Incoming, RecvStream, SendStream},
-    context::config::Config,
+    context::config::{Config, ProbeControl},
     log_manager::InstanceLog,
     network_info::RuntimeChangeManager,
     tls::verifier::CertValidationMode,
@@ -140,6 +143,7 @@ struct Inner {
     peer: Ipv4Addr,
     cancel: CancellationToken,
     connection: Mutex<Option<ApplicationConnection>>,
+    probe_control: Option<ProbeControl>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
@@ -152,7 +156,19 @@ impl Drop for Inner {
 pub struct Runtime(Arc<Inner>);
 impl Runtime {
     pub async fn start(settings: Settings) -> Result<Self> {
-        Self::start_verified(settings, CertValidationMode::Standard, |_| Ok(())).await
+        Self::start_verified(settings, CertValidationMode::Standard, |config| {
+            config.no_punch = true;
+            Ok(())
+        })
+        .await
+    }
+    pub async fn start_with_probe(settings: Settings, role: ProbeRole) -> Result<Self> {
+        let control = probe::control(&settings, role)?;
+        Self::start_verified(settings, CertValidationMode::Standard, move |config| {
+            config.probe_control = Some(control);
+            Ok(())
+        })
+        .await
     }
     #[cfg(feature = "test-fixture")]
     pub async fn start_fixture(settings: Settings, fingerprint: &str) -> Result<Self> {
@@ -224,6 +240,7 @@ impl Runtime {
         Self::with_config(settings, config).await
     }
     async fn with_config(settings: Settings, config: Config) -> Result<Self> {
+        let probe_control = config.probe_control.clone();
         let mut manager =
             RuntimeChangeManager::new(config, None, Arc::new(InstanceLog::new("bridge-vnt")))
                 .await?;
@@ -247,7 +264,14 @@ impl Runtime {
             peer,
             cancel,
             connection: Mutex::new(None),
+            probe_control,
         })))
+    }
+    /// Only an authorized phone business session may activate an initiator.
+    pub fn enable_probes(&self, activity: CancellationToken) {
+        if let Some(control) = &self.0.probe_control {
+            control.enable(activity);
+        }
     }
     pub fn close(&self) {
         self.0.endpoint.close();

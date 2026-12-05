@@ -512,7 +512,7 @@ impl P2pInboundHandler {
                 );
             }
             MsgType::PunchStart1 => {
-                if !allow_punch(&self.policy.load().turn, &ctx.src_ip) {
+                if self.puncher.server_coordinated() || !allow_punch(&self.policy.load().turn, &ctx.src_ip) {
                     return Ok(());
                 }
                 let peer_info = PunchInfo::from_slice(net_packet.payload())?;
@@ -543,7 +543,7 @@ impl P2pInboundHandler {
                 }
             }
             MsgType::PunchStart2 => {
-                if !allow_punch(&self.policy.load().turn, &ctx.src_ip) {
+                if self.puncher.server_coordinated() || !allow_punch(&self.policy.load().turn, &ctx.src_ip) {
                     return Ok(());
                 }
                 let peer_info = PunchInfo::from_slice(net_packet.payload())?;

@@ -279,6 +279,136 @@ async fn established_stream_moves_from_vnts_to_direct_and_back_without_reconnect
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the verified VNTS v2.0.9 fixture"]
+async fn scheduled_probe_upgrades_an_established_relay_stream_in_place() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_util::sync::CancellationToken;
+    use vnt_core::connection_id::ConnectionId;
+    use vnt_core::context::config::{ProbeControl, ProbeDecision};
+
+    async fn wait_for(ready: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(18), async {
+            while !ready() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    // Only synthetic loopback addresses enter NAT discovery in this fixture.
+    let stun = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let stun_addr = stun.local_addr().unwrap().to_string();
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
+        let mut buf = [0; 256];
+        while let Ok((size, peer)) = stun.recv_from(&mut buf).await {
+            if size < 20 || !peer.ip().is_loopback() {
+                continue;
+            }
+            let mut response = buf[..20].to_vec();
+            response[..4].copy_from_slice(&[1, 1, 0, 12]); // BindingResponse, one MAPPED-ADDRESS
+            response.extend_from_slice(&[0, 1, 0, 8, 0, 1]);
+            response.extend_from_slice(&peer.port().to_be_bytes());
+            response.extend_from_slice(&Ipv4Addr::LOCALHOST.octets());
+            let _ = stun.send_to(&response, peer).await;
+        }
+    });
+    let mobile_ip = "002".parse::<ConnectionId>().unwrap().transport_key();
+    let desktop_ip = "001".parse::<ConnectionId>().unwrap().transport_key();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counted = checks.clone();
+    let initiator = ProbeControl::initiate(desktop_ip, move || {
+        let allowed = counted.fetch_add(1, Ordering::SeqCst) != 0;
+        Box::pin(async move {
+            ProbeDecision {
+                allowed,
+                retry_after: Duration::from_secs(if allowed { 3600 } else { 3 }),
+            }
+        })
+    });
+    let mut managers = Vec::new();
+    for (i, port) in ports().into_iter().enumerate() {
+        let config = Config {
+            network_code: format!("bridge-probe-{}", std::process::id()),
+            device_id: format!("node-{i}"),
+            connection_id: Some(format!("00{}", i + 1).parse().unwrap()),
+            password: Some("synthetic-scheduled-probe-password".into()),
+            tunnel_addr: vec![(Ipv4Addr::LOCALHOST, port).into()],
+            server_addr: vec![std::env::var("VNT_TEST_SERVER").unwrap().parse().unwrap()],
+            cert_mode: std::env::var("VNT_TEST_CERT").unwrap().parse().unwrap(),
+            udp_stun: vec![stun_addr.clone()],
+            tcp_stun: vec!["127.0.0.1:1".into()],
+            punch_model: vec![format!("00{},IPv4Udp", 2 - i).parse().unwrap()],
+            probe_control: Some(if i == 0 {
+                ProbeControl::respond(mobile_ip)
+            } else {
+                initiator.clone()
+            }),
+            ..Default::default()
+        };
+        let manager =
+            RuntimeChangeManager::new(config, None, Arc::new(InstanceLog::new("probe-fixture")))
+                .await
+                .unwrap();
+        manager.wait_network_ready().await.unwrap();
+        managers.push(manager);
+    }
+    let desktop = managers[0].api().unwrap();
+    let mobile = managers[1].api().unwrap();
+    wait_for(|| {
+        mobile
+            .server_node_list()
+            .iter()
+            .any(|s| s.connected && s.client_map.contains_key(&desktop_ip))
+    })
+    .await;
+    assert!(!mobile.is_direct(&desktop_ip));
+    let me = mobile.application_endpoint().unwrap();
+    let de = desktop.application_endpoint().unwrap();
+    let (phone, host) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(me.connect(desktop_ip), de.accept())
+    })
+    .await
+    .unwrap();
+    let phone = phone.unwrap();
+    let host = host.unwrap().unwrap();
+    let (mut send, _) = phone.open_bi().await.unwrap();
+    send.write_all(b"relay").await.unwrap();
+    let (_, mut receive) = host.accept_bi().await.unwrap();
+    let mut bytes = [0; 5];
+    receive.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(&bytes, b"relay");
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    assert_eq!(
+        checks.load(Ordering::SeqCst),
+        0,
+        "an inactive phone requested a round"
+    );
+
+    let active = CancellationToken::new();
+    initiator.enable(active.clone());
+    wait_for(|| checks.load(Ordering::SeqCst) == 1).await;
+    assert!(!mobile.is_direct(&desktop_ip));
+    send.write_all(b"still").await.unwrap();
+    receive.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(&bytes, b"still");
+    wait_for(|| mobile.is_direct(&desktop_ip) && desktop.is_direct(&mobile_ip)).await;
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
+    send.write_all(b"works").await.unwrap();
+    receive.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(&bytes, b"works");
+    assert!(mobile.traffic_info(&desktop_ip).unwrap().direct_tx_bytes > 0);
+    assert!(phone.close_reason().is_none());
+    active.cancel();
+    for mut manager in managers {
+        manager.stop().await;
+    }
+}
+
 #[test]
 fn insecure_tls_is_disabled() {
     assert_eq!(CertValidationMode::default(), CertValidationMode::Standard);

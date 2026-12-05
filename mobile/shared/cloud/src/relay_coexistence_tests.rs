@@ -27,15 +27,26 @@ struct MockRelay {
     current: Mutex<Option<Uuid>>,
     online: AtomicBool,
     directory_available: AtomicBool,
+    notice_changed: tokio::sync::Notify,
     stop: CancellationToken,
 }
 impl MockRelay {
     async fn start() -> Arc<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let mock = Arc::new(Self { origin: format!("http://{}", listener.local_addr().unwrap()),
-            gateway: Uuid::new_v4(), account: Uuid::new_v4().to_string(), installation: Uuid::new_v4().to_string(),
-            accepts: AtomicUsize::new(0), replaced: AtomicUsize::new(0), active: Mutex::new(BTreeMap::new()), current: Mutex::new(None),
-            online: AtomicBool::new(true), directory_available: AtomicBool::new(true), stop: CancellationToken::new() });
+        let mock = Arc::new(Self {
+            origin: format!("http://{}", listener.local_addr().unwrap()),
+            gateway: Uuid::new_v4(),
+            account: Uuid::new_v4().to_string(),
+            installation: Uuid::new_v4().to_string(),
+            accepts: AtomicUsize::new(0),
+            replaced: AtomicUsize::new(0),
+            active: Mutex::new(BTreeMap::new()),
+            current: Mutex::new(None),
+            online: AtomicBool::new(true),
+            directory_available: AtomicBool::new(true),
+            notice_changed: tokio::sync::Notify::new(),
+            stop: CancellationToken::new(),
+        });
         let server = mock.clone();
         tokio::spawn(async move {
             loop {
@@ -82,12 +93,52 @@ impl MockRelay {
         if path != "/bridge-vnt" {
             let current = self.current.lock().unwrap().unwrap();
             let desktop = STANDARD.encode(cloud_crypto::public_key(&[9;32])?);
+            if path == format!("/v1/notifications/{current}/events") {
+                stream.write_all(b"HTTP/1.1 200 Synthetic\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: changed\n\n").await?;
+                loop {
+                    tokio::select! { _ = self.stop.cancelled() => return Ok(()), _ = self.notice_changed.notified() => {} }
+                    stream.write_all(b"data: changed\n\n").await?;
+                }
+            }
+            if path == format!("/v1/notifications/{current}/snapshot")
+                || path == format!("/v1/notifications/{current}/read")
+            {
+                let read = path.ends_with("/read");
+                let header_size = headers.find("\r\n\r\n").unwrap() + 4;
+                let size = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(": ")
+                            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, size)| size.parse::<usize>().ok())
+                    })
+                    .unwrap();
+                let mut consumed = vec![0; header_size + size];
+                stream.read_exact(&mut consumed).await?;
+                let body: Value = serde_json::from_slice(&consumed[header_size..])?;
+                assert_eq!(body.get("ciphertext").is_some(), read);
+                assert!(body.get("through").is_none());
+                let request = bridge_vnt::notice::Request {
+                    origin: &self.origin,
+                    binding: current,
+                    id: body["request_id"].as_str().unwrap().parse()?,
+                    private: &[9; 32],
+                    remote: &cloud_crypto::public_key(&[7; 32])?,
+                };
+                let payload = json!({"enabled":true,"streamId":"synthetic","cursor":1,"events":[],"clients":[]});
+                let value =
+                    json!({"ciphertext": request.seal_fixture_reply(&payload, read)?}).to_string();
+                stream.write_all(format!("HTTP/1.1 200 Synthetic\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{value}",value.len()).as_bytes()).await?;
+                return Ok(());
+            }
             let value = match path {
                 "/v1/capabilities" => json!({"transport":{"protocol":"vnt-v1","control":"bridge-control-v1"},"control_noise":"Noise_KK_25519_ChaChaPoly_BLAKE2s", "preview_noise":"Noise_K_25519_ChaChaPoly_BLAKE2s", "device_discovery":"account_directory_v2", "pairing_method":"desktop_qr_v1"}),
                 "/v1/mobile/bindings" => json!({"access":{"version":1,"origin":self.origin,"account_id":self.account,"device_id":self.installation},
                     "bindings":[{"id":current,"gateway_id":self.gateway,"installation_id":self.installation,"gateway_name":"Synthetic","gateway_public_key":desktop,"gateway_online":self.online.load(Ordering::SeqCst),
                         "mobile_public_key":STANDARD.encode(cloud_crypto::public_key(&[7;32])?),"status":"active","access_revision":1,"access_allowed":true}],
                     "gateways":[{"id":self.gateway,"name":"Synthetic","control_public_key":desktop,"online":self.online.load(Ordering::SeqCst)}]}),
+                path if path == format!("/v1/bindings/{current}") => json!({"id":current,"gateway_id":self.gateway,"installation_id":self.installation,
+                    "gateway_public_key":desktop,"mobile_public_key":STANDARD.encode(cloud_crypto::public_key(&[7;32])?),"status":"active","gateway_online":true}),
                 path if path == format!("/v1/transport/mobile/{current}") => {
                     let group = current.simple().to_string();
                     BUSINESS.lock().unwrap().insert(group.clone(), self.origin.trim_start_matches("http://").into());
@@ -172,24 +223,88 @@ async fn call(op:&str,profile:&str,binding:Uuid,vault:Vault,root:&str)->Value{ac
 async fn get(client:&reqwest::Client,entry:&Value,path:&str)->reqwest::Response{let base=entry["entry"].as_str().unwrap().split('#').next().unwrap();client.get(format!("{}{path}",base.trim_end_matches('/'))).header("X-CMB-Cloud-View",entry["authority"].as_str().unwrap()).send().await.unwrap()}
 
 #[tokio::test]
-async fn notifications_and_workbench_share_the_single_upstream_binding_transport() {
-    let _scope=web::fixture_scope().lock().await;
-    let upstream=MockRelay::start().await;let binding=Uuid::new_v4();let profile="coexistence-fixture";
-    *upstream.current.lock().unwrap()=Some(binding);
-    let root=fixture_root().join(format!("coexistence-{}",Uuid::new_v4()));std::fs::create_dir_all(&root).unwrap();let root=root.to_str().unwrap();
-    let client=reqwest::Client::builder().no_proxy().build().unwrap();
-    let sources=call("notificationSources",profile,binding,upstream.vault(binding,'d'),root).await;
-    let notice=&sources["sources"][0];
-    let mut events=get(&client,notice,"/api/updates").await.bytes_stream();
-    assert_eq!(events.next().await.unwrap().unwrap(),"data: changed\n\n");
-    let workbench=call("open",profile,binding,upstream.vault(binding,'d'),root).await;
-    assert_eq!(get(&client,&workbench,"/api/auth").await.status(),200);
-    assert_eq!(get(&client,notice,"/api/sessions").await.status(),403,"A shared transport does not widen the notification grant");
-    assert_eq!(get(&client,&workbench,"/api/sessions").await.status(),200);
-    let workbench_url=workbench["entry"].as_str().unwrap().split('#').next().unwrap();
-    assert_eq!(client.get(format!("{workbench_url}api/auth")).header("X-CMB-Cloud-View",notice["authority"].as_str().unwrap()).send().await.unwrap().status(),403,"The notification grant cannot authorize a workbench listener");
-    assert_eq!(upstream.accepts.load(Ordering::SeqCst),1,"Opening the workbench must reuse the live notification Noise transport rather than replace it");
-    assert_eq!(events.next().await.unwrap().unwrap(),"data: changed\n\n","The original notification subscription must survive opening the workbench");
+async fn notifications_use_https_without_opening_a_business_transport() {
+    let _scope = web::fixture_scope().lock().await;
+    let upstream = MockRelay::start().await;
+    let binding = Uuid::new_v4();
+    let profile = "coexistence-fixture";
+    *upstream.current.lock().unwrap() = Some(binding);
+    let root = fixture_root().join(format!("coexistence-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.to_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sources = call(
+        "notificationSources",
+        profile,
+        binding,
+        upstream.vault(binding, 'd'),
+        root,
+    )
+    .await;
+    let notice = &sources["sources"][0];
+    let mut events = get(&client, notice, "/api/updates").await.bytes_stream();
+    assert_eq!(events.next().await.unwrap().unwrap(), "data: changed\n\n");
+    let auth: Value = get(&client, notice, "/api/auth")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(auth["authenticated"], true);
+    assert_eq!(
+        get(&client, notice, "/api/mobile/events").await.status(),
+        200
+    );
+    let notice_url = notice["entry"].as_str().unwrap().split('#').next().unwrap();
+    let mark = client
+        .post(format!("{notice_url}api/mobile/events/read"))
+        .header("X-CMB-Cloud-View", notice["authority"].as_str().unwrap())
+        .header("X-CSRF-Token", auth["csrf"].as_str().unwrap())
+        .json(&json!({"streamId":"synthetic","through":1,"provider":"all"}));
+    assert_eq!(mark.send().await.unwrap().status(), 200);
+    assert_eq!(
+        upstream.accepts.load(Ordering::SeqCst),
+        0,
+        "Notification requests and subscriptions never open VNT"
+    );
+    let workbench = call("open", profile, binding, upstream.vault(binding, 'd'), root).await;
+    assert_eq!(get(&client, &workbench, "/api/auth").await.status(), 200);
+    assert_eq!(
+        get(&client, notice, "/api/sessions").await.status(),
+        403,
+        "The notification grant cannot access business data"
+    );
+    assert_eq!(
+        get(&client, &workbench, "/api/sessions").await.status(),
+        200
+    );
+    let workbench_url = workbench["entry"]
+        .as_str()
+        .unwrap()
+        .split('#')
+        .next()
+        .unwrap();
+    assert_eq!(
+        client
+            .get(format!("{workbench_url}api/auth"))
+            .header("X-CMB-Cloud-View", notice["authority"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403,
+        "The notification grant cannot authorize a workbench listener"
+    );
+    assert_eq!(
+        upstream.accepts.load(Ordering::SeqCst),
+        1,
+        "Only the workbench opens a business connection"
+    );
+    upstream.notice_changed.notify_one();
+    assert_eq!(
+        events.next().await.unwrap().unwrap(),
+        "data: changed\n\n",
+        "The original notification subscription must survive opening the workbench"
+    );
     web::close().await;
     assert_eq!(get(&client,notice,"/api/mobile/events").await.status(),200);
     assert_eq!(upstream.accepts.load(Ordering::SeqCst),1,"Returning home cannot redial the notification binding");
@@ -208,21 +323,49 @@ async fn gone(client:&reqwest::Client,entry:&Value)->bool {
 
 #[tokio::test]
 async fn shared_binding_scopes_replace_credentials_pairing_and_logout_without_crossing_profiles() {
-    let _scope=web::fixture_scope().lock().await;
-    let first=MockRelay::start().await;let second=MockRelay::start().await;
-    let binding=Uuid::new_v4();let other=Uuid::new_v4();
-    *first.current.lock().unwrap()=Some(binding);*second.current.lock().unwrap()=Some(other);
-    let profile="scope-fixture-a";let other_profile="scope-fixture-b";
-    let mut profiles=BTreeMap::from([(profile.into(),first.vault(binding,'d')),(other_profile.into(),second.vault(other,'d'))]);
-    let root=fixture_root().join(format!("scopes-{}",Uuid::new_v4()));std::fs::create_dir_all(&root).unwrap();let root=root.to_str().unwrap();
-    let client=reqwest::Client::builder().no_proxy().build().unwrap();
-    let initial=snapshot(&profiles,true).await;let initial_a=source(&initial,profile);let initial_b=source(&initial,other_profile);
-    assert_eq!(get(&client,&initial_a,"/api/mobile/events").await.status(),200);
-    assert_eq!(get(&client,&initial_b,"/api/mobile/events").await.status(),200);
-    let view=call("open",profile,binding,profiles[profile].clone(),root).await;
-    let (a,b)=tokio::join!(get(&client,&view,"/api/auth"),get(&client,&initial_a,"/api/mobile/events"));
-    assert_eq!((a.status().as_u16(),b.status().as_u16()),(200,200));
-    assert_eq!(first.accepts.load(Ordering::SeqCst),1,"Parallel workbench and inbox requests share the authenticated transport");
+    let _scope = web::fixture_scope().lock().await;
+    let first = MockRelay::start().await;
+    let second = MockRelay::start().await;
+    let binding = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    *first.current.lock().unwrap() = Some(binding);
+    *second.current.lock().unwrap() = Some(other);
+    let profile = "scope-fixture-a";
+    let other_profile = "scope-fixture-b";
+    let mut profiles = BTreeMap::from([
+        (profile.into(), first.vault(binding, 'd')),
+        (other_profile.into(), second.vault(other, 'd')),
+    ]);
+    let root = fixture_root().join(format!("scopes-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.to_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let initial = snapshot(&profiles, true).await;
+    let initial_a = source(&initial, profile);
+    let initial_b = source(&initial, other_profile);
+    assert_eq!(
+        get(&client, &initial_a, "/api/mobile/events")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        get(&client, &initial_b, "/api/mobile/events")
+            .await
+            .status(),
+        200
+    );
+    let view = call("open", profile, binding, profiles[profile].clone(), root).await;
+    let (a, b) = tokio::join!(
+        get(&client, &view, "/api/auth"),
+        get(&client, &initial_a, "/api/mobile/events")
+    );
+    assert_eq!((a.status().as_u16(), b.status().as_u16()), (200, 200));
+    assert_eq!(
+        first.accepts.load(Ordering::SeqCst),
+        1,
+        "The inbox does not add a business connection"
+    );
 
     snapshot(&profiles,false).await;
     assert!(gone(&client,&initial_a).await&&gone(&client,&initial_b).await,"Disabling notifications revokes their grants");
@@ -242,15 +385,38 @@ async fn shared_binding_scopes_replace_credentials_pairing_and_logout_without_cr
     assert_eq!(source(&offline,profile)["binding"],binding.to_string(),"An offline computer retains its approved notification source");
     first.online.store(true,Ordering::SeqCst);
 
-    profiles.insert(profile.into(),first.vault(binding,'e'));
-    let renewed=snapshot(&profiles,true).await;let renewed_a=source(&renewed,profile);let renewed_b=source(&renewed,other_profile);
-    assert!(gone(&client,&view).await&&gone(&client,&restored_a).await,"Credential replacement invalidates previous grants");
-    assert_eq!(get(&client,&renewed_a,"/api/mobile/events").await.status(),200);
-    assert_eq!(get(&client,&renewed_b,"/api/mobile/events").await.status(),200);
-    assert_eq!(second.accepts.load(Ordering::SeqCst),other_accepts,"Another profile does not reconnect during credential replacement");
-    let renewed_view=call("open",profile,binding,profiles[profile].clone(),root).await;
-    assert_eq!(get(&client,&renewed_view,"/api/auth").await.status(),200);
-    assert_eq!(first.accepts.load(Ordering::SeqCst),2,"Renewed workbench reuses the renewed notification connection");
+    profiles.insert(profile.into(), first.vault(binding, 'e'));
+    let renewed = snapshot(&profiles, true).await;
+    let renewed_a = source(&renewed, profile);
+    let renewed_b = source(&renewed, other_profile);
+    assert!(
+        gone(&client, &view).await && gone(&client, &restored_a).await,
+        "Credential replacement invalidates previous grants"
+    );
+    assert_eq!(
+        get(&client, &renewed_a, "/api/mobile/events")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        get(&client, &renewed_b, "/api/mobile/events")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        second.accepts.load(Ordering::SeqCst),
+        other_accepts,
+        "Another profile does not reconnect during credential replacement"
+    );
+    let renewed_view = call("open", profile, binding, profiles[profile].clone(), root).await;
+    assert_eq!(get(&client, &renewed_view, "/api/auth").await.status(), 200);
+    assert_eq!(
+        first.accepts.load(Ordering::SeqCst),
+        2,
+        "Only opening the renewed workbench starts a business connection"
+    );
 
     let paired=Uuid::new_v4();*first.current.lock().unwrap()=Some(paired);
     let mut repaired=first.vault(paired,'e');repaired.bindings.extend(profiles[profile].bindings.clone());profiles.insert(profile.into(),repaired);

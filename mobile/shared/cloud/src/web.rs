@@ -25,15 +25,18 @@ struct View {
     lease: RelayLease,
     shutdown: CancellationToken,
 }
-#[derive(Clone, Copy)]
-enum Scope { Workbench, Notifications }
 struct SharedRelay {
-    relay: Arc<Relay>, fingerprint: String, generation: uuid::Uuid,
-    revoked: CancellationToken, workbench: bool, notifications: bool,
+    relay: Arc<Relay>,
+    fingerprint: String,
+    generation: uuid::Uuid,
+    revoked: CancellationToken,
+    workbench: bool,
 }
 struct RelayLease {
-    key: (String, String), generation: uuid::Uuid, scope: Scope,
-    relay: Arc<Relay>, revoked: CancellationToken,
+    key: (String, String),
+    generation: uuid::Uuid,
+    relay: Arc<Relay>,
+    revoked: CancellationToken,
 }
 static RELAYS: OnceLock<Mutex<BTreeMap<(String, String), SharedRelay>>> = OnceLock::new();
 fn relays() -> &'static Mutex<BTreeMap<(String, String), SharedRelay>> { RELAYS.get_or_init(|| Mutex::new(BTreeMap::new())) }
@@ -46,25 +49,52 @@ pub(crate) async fn prepare_transport(profile: &str, binding: &str, fingerprint:
             if shared.fingerprint == fingerprint { return shared.relay.clone(); }
         }
         retired = pool.remove(&key);
-        pool.insert(key.clone(), SharedRelay { relay: candidate.clone(), fingerprint: fingerprint.into(),
-            generation: uuid::Uuid::new_v4(), revoked: CancellationToken::new(), workbench: false, notifications: false });
+        pool.insert(
+            key.clone(),
+            SharedRelay {
+                relay: candidate.clone(),
+                fingerprint: fingerprint.into(),
+                generation: uuid::Uuid::new_v4(),
+                revoked: CancellationToken::new(),
+                workbench: false,
+            },
+        );
         candidate
     };
     if let Some(retired) = retired { retired.revoked.cancel(); retired.relay.revoke().await; }
     relay
 }
-async fn acquire(profile: String, binding: String, fingerprint: String, candidate: Arc<Relay>, scope: Scope) -> RelayLease {
+async fn acquire(
+    profile: String,
+    binding: String,
+    fingerprint: String,
+    candidate: Arc<Relay>,
+) -> Result<RelayLease> {
     let relay = prepare_transport(&profile, &binding, &fingerprint, candidate).await;
-    let key = (profile, binding); let mut pool = relays().lock().await; let shared = pool.get_mut(&key).unwrap();
-    match scope { Scope::Workbench => shared.workbench = true, Scope::Notifications => shared.notifications = true }
-    RelayLease { key, generation: shared.generation, scope, relay, revoked: shared.revoked.clone() }
+    let key = (profile, binding);
+    let mut pool = relays().lock().await;
+    let shared = pool
+        .get_mut(&key)
+        .filter(|shared| Arc::ptr_eq(&shared.relay, &relay))
+        .ok_or(crate::error::BridgeError::Cancelled)?;
+    shared.workbench = true;
+    Ok(RelayLease {
+        key,
+        generation: shared.generation,
+        relay,
+        revoked: shared.revoked.clone(),
+    })
 }
 async fn release(lease: &RelayLease) {
     let retired = {
         let mut pool = relays().lock().await;
-        let Some(shared) = pool.get_mut(&lease.key).filter(|shared| shared.generation == lease.generation) else { return; };
-        match lease.scope { Scope::Workbench => shared.workbench = false, Scope::Notifications => shared.notifications = false }
-        if !shared.workbench && !shared.notifications { pool.remove(&lease.key) } else { None }
+        if !pool
+            .get(&lease.key)
+            .is_some_and(|shared| shared.generation == lease.generation)
+        {
+            return;
+        }
+        pool.remove(&lease.key)
     };
     if let Some(retired) = retired { retired.revoked.cancel(); retired.relay.pause().await; }
 }
@@ -72,15 +102,30 @@ pub(crate) async fn retire_unused_transport(profile: &str, binding: &str, finger
     let key = (profile.into(), binding.into());
     let retired = {
         let mut pool = relays().lock().await;
-        if pool.get(&key).is_some_and(|shared| shared.fingerprint == fingerprint && !shared.workbench && !shared.notifications) { pool.remove(&key) } else { None }
+        if pool
+            .get(&key)
+            .is_some_and(|shared| shared.fingerprint == fingerprint && !shared.workbench)
+        {
+            pool.remove(&key)
+        } else {
+            None
+        }
     };
     if let Some(retired) = retired { retired.revoked.cancel(); retired.relay.pause().await; }
 }
-pub(crate) async fn retain_profile_transports(profile: &str, bindings: &BTreeSet<String>) {
+pub(crate) async fn retain_profile_transports(profile: &str, bindings: &BTreeMap<String, String>) {
     let retired = {
         let mut pool = relays().lock().await;
-        let keys = pool.keys().filter(|key| key.0 == profile && !bindings.contains(&key.1)).cloned().collect::<Vec<_>>();
-        keys.into_iter().filter_map(|key| pool.remove(&key)).collect::<Vec<_>>()
+        let keys = pool
+            .iter()
+            .filter(|(key, shared)| {
+                key.0 == profile && bindings.get(&key.1) != Some(&shared.fingerprint)
+            })
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        keys.into_iter()
+            .filter_map(|key| pool.remove(&key))
+            .collect::<Vec<_>>()
     };
     for retired in retired { retired.revoked.cancel(); retired.relay.revoke().await; }
 }
@@ -91,8 +136,13 @@ pub(crate) fn fixture_scope() -> &'static Mutex<()> {
     static SCOPE: OnceLock<Mutex<()>> = OnceLock::new();
     SCOPE.get_or_init(|| Mutex::new(()))
 }
-struct NotificationView { fingerprint: String, entry: Entry, view: View }
-static NOTIFICATIONS: OnceLock<Mutex<BTreeMap<(String, String), NotificationView>>> = OnceLock::new();
+struct NotificationView {
+    fingerprint: String,
+    entry: Entry,
+    shutdown: CancellationToken,
+}
+static NOTIFICATIONS: OnceLock<Mutex<BTreeMap<(String, String), NotificationView>>> =
+    OnceLock::new();
 fn notifications() -> &'static Mutex<BTreeMap<(String, String), NotificationView>> {
     NOTIFICATIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
@@ -117,14 +167,26 @@ pub(crate) async fn close_profile(profile: &str) {
     if let Some(view) = view {
         close_view(view).await;
     }
-    retain_profile_transports(profile, &BTreeSet::new()).await;
+    retain_profile_transports(profile, &BTreeMap::new()).await;
 }
 #[derive(Clone)]
 pub(crate) struct Entry { pub url: String, pub authority: String }
 pub(crate) async fn open(profile: String, binding: String, fingerprint: String, relay: Arc<Relay>, drafts: crate::local_state::Store) -> Result<Entry> {
     close().await;
-    let lease = acquire(profile.clone(), binding, fingerprint, relay, Scope::Workbench).await;
-    let (entry, view) = listen(profile, lease, Some(drafts)).await?;
+    let lease = acquire(profile.clone(), binding, fingerprint, relay).await?;
+    let (entry, shutdown) =
+        match listen(lease.relay.clone(), Some(drafts), lease.revoked.clone()).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                release(&lease).await;
+                return Err(error);
+            }
+        };
+    let view = View {
+        profile,
+        lease,
+        shutdown,
+    };
     *current().lock().await = Some(view);
     Ok(entry)
 }
@@ -132,14 +194,22 @@ pub(crate) async fn notification_source(profile: String, binding: String, finger
     let key = (profile.clone(), binding.clone());
     let mut sources = notifications().lock().await;
     if let Some(source) = sources.get(&key) {
-        if source.fingerprint == fingerprint && !source.view.lease.revoked.is_cancelled() { return Ok(source.entry.clone()); }
+        if source.fingerprint == fingerprint && !source.shutdown.is_cancelled() {
+            return Ok(source.entry.clone());
+        }
     }
     if let Some(source) = sources.remove(&key) {
-        close_view(source.view).await;
+        source.shutdown.cancel();
     }
-    let lease = acquire(profile.clone(), binding, fingerprint.clone(), relay, Scope::Notifications).await;
-    let (entry, view) = listen(profile, lease, None).await?;
-    sources.insert(key, NotificationView { fingerprint, entry: entry.clone(), view });
+    let (entry, shutdown) = listen(relay, None, CancellationToken::new()).await?;
+    sources.insert(
+        key,
+        NotificationView {
+            fingerprint,
+            entry: entry.clone(),
+            shutdown,
+        },
+    );
     Ok(entry)
 }
 async fn retain_notifications(keep: impl Fn(&(String, String)) -> bool) {
@@ -148,27 +218,28 @@ async fn retain_notifications(keep: impl Fn(&(String, String)) -> bool) {
         let keys = sources.keys().filter(|key| !keep(key)).cloned().collect::<Vec<_>>();
         keys.into_iter().filter_map(|key| sources.remove(&key)).collect::<Vec<_>>()
     };
-    for source in removed { close_view(source.view).await; }
+    for source in removed {
+        source.shutdown.cancel();
+    }
 }
 pub(crate) async fn retain_notification_sources(keys: &BTreeSet<(String, String)>) {
     retain_notifications(|key| keys.contains(key)).await;
 }
-async fn listen(profile: String, lease: RelayLease, drafts: Option<crate::local_state::Store>) -> Result<(Entry, View)> {
+async fn listen(
+    relay: Arc<Relay>,
+    drafts: Option<crate::local_state::Store>,
+    revoked: CancellationToken,
+) -> Result<(Entry, CancellationToken)> {
     // Workbench and notification listeners use separate grants for proven bindings.
     // A notification listener cannot serve pages, drafts or chat commands.
-    let socket = match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await { Ok(socket) => socket, Err(error) => { release(&lease).await; return Err(error.into()); } };
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = socket.local_addr()?.to_string();
     let capability = uuid::Uuid::new_v4().simple().to_string();
     let entry = format!("http://{addr}/#cmb-cloud={capability}");
     let authority = capability.clone();
-    let grant = Arc::new((addr, capability, lease.relay.clone(), drafts));
-    let revoked = lease.revoked.clone();
+    let grant = Arc::new((addr, capability, relay, drafts));
     let stop = CancellationToken::new();
-    let view = View {
-        profile,
-        lease,
-        shutdown: stop.clone(),
-    };
+    let shutdown = stop.clone();
     tokio::spawn(async move {
         let slots = Arc::new(tokio::sync::Semaphore::new(32));
         loop {
@@ -193,7 +264,13 @@ async fn listen(profile: String, lease: RelayLease, drafts: Option<crate::local_
             });
         }
     });
-    Ok((Entry { url: entry, authority }, view))
+    Ok((
+        Entry {
+            url: entry,
+            authority,
+        },
+        shutdown,
+    ))
 }
 fn bytes(status: u16, mime: &str, data: Bytes) -> Response<Body> {
     Response::builder().status(status).header("Content-Type",mime).header("Cache-Control","no-store")
@@ -211,6 +288,11 @@ fn failure(code: u16, reason: &str) -> Response<Body> {
 fn relay_failure(error: crate::error::BridgeError) -> Response<Body> {
     let status = match &error {
         crate::error::BridgeError::Relay(code) if code == "access_denied" => 403,
+        crate::error::BridgeError::Unauthenticated => 401,
+        crate::error::BridgeError::Http {
+            status: status @ (401..=403 | 409 | 429),
+            ..
+        } => *status,
         _ => 503,
     };
     failure(status, &error.to_string())
@@ -261,6 +343,9 @@ async fn serve(
     let method = req.method().clone();
     if !matches!(method, Method::GET | Method::POST) {
         return Ok(failure(405, "Unsupported method"));
+    }
+    if notification_route(&method, path) && (drafts.is_none() || path != "/api/auth") {
+        return Ok(serve_notification(relay, cap, drafts.is_none(), req).await);
     }
     if path == "/cmb-cloud-state" {
         let drafts = drafts.as_ref().unwrap();
@@ -317,6 +402,89 @@ async fn serve(
         .header("Cache-Control", "no-store")
         .body(StreamBody::new(stream).boxed_unsync())
         .unwrap())
+}
+
+async fn serve_notification(
+    relay: &Relay,
+    cap: &str,
+    notification_only: bool,
+    req: Request<Incoming>,
+) -> Response<Body> {
+    match req.uri().path() {
+        "/api/auth" => match relay.notification_auth().await {
+            Ok(()) => bytes(
+                200,
+                "application/json",
+                Bytes::from(
+                    serde_json::json!({"authenticated":true,"notifications":true,"csrf":cap})
+                        .to_string(),
+                ),
+            ),
+            Err(error) => relay_failure(error),
+        },
+        "/api/updates" => match relay.notification_events().await {
+            Err(error) => relay_failure(error),
+            Ok(response) => {
+                let stream = response
+                    .bytes_stream()
+                    .map_ok(Frame::data)
+                    .map(|res| res.map_err(std::io::Error::other));
+                Response::builder()
+                    .status(200)
+                    .header("Content-Type", "text/event-stream")
+                    .header("Cache-Control", "no-store")
+                    .body(StreamBody::new(stream).boxed_unsync())
+                    .unwrap()
+            }
+        },
+        "/api/mobile/events" => {
+            let after = req
+                .uri()
+                .query()
+                .and_then(|query| {
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .find(|(key, _)| key == "after")
+                        .and_then(|(_, value)| value.parse::<u64>().ok())
+                })
+                .unwrap_or(0);
+            match relay.notification_snapshot(None).await {
+                Ok(mut value) => {
+                    if let Some(events) = value["events"].as_array_mut() {
+                        events.retain(|event| {
+                            event["sequence"]
+                                .as_u64()
+                                .is_some_and(|sequence| sequence > after)
+                        });
+                    }
+                    bytes(200, "application/json", Bytes::from(value.to_string()))
+                }
+                Err(error) => relay_failure(error),
+            }
+        }
+        "/api/mobile/events/read" => {
+            if notification_only
+                && req
+                    .headers()
+                    .get("X-CSRF-Token")
+                    .and_then(|value| value.to_str().ok())
+                    != Some(cap)
+            {
+                return failure(403, "Invalid notification grant");
+            }
+            let marker = match Limited::new(req.into_body(), bridge_vnt::notice::MAX_READ)
+                .collect()
+                .await
+            {
+                Ok(body) => body.to_bytes(),
+                Err(_) => return failure(413, "Request too large"),
+            };
+            match relay.notification_snapshot(Some(&marker)).await {
+                Ok(value) => bytes(200, "application/json", Bytes::from(value.to_string())),
+                Err(error) => relay_failure(error),
+            }
+        }
+        _ => failure(403, "Notification source only"),
+    }
 }
 
 fn notification_route(method: &Method, path: &str) -> bool {

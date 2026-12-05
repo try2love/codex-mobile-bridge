@@ -127,6 +127,8 @@ class Connector:
         self.sessions = {}
         self.notifications = CloudNotifications(directory)
         self.notification_wake = asyncio.Event()
+        self.notification_feed = False
+        self.notification_revision_sent = None
         self.wake = None
         from bridge.features.network.cloud_transport import Transport
         self.transport = Transport(self)
@@ -571,13 +573,14 @@ class Connector:
             raise CloudError('entitlement_required')
         self.secret = self.accounts.secret(self.config)
         capabilities = await asyncio.to_thread(self.accounts.request, self.config['origin'], '/v1/capabilities')
-        from bridge.features.network.cloud_transport import helper_path
-        if capabilities.get('transport', {}).get('protocol') != 'vnt-v1' or not helper_path():
+        self.notification_feed = capabilities.get('notification_feed') == 'bridge-notifications-v1'
+        if capabilities.get('transport', {}).get('protocol') != 'vnt-v1':
             raise CloudError('protocol_upgrade_required')
         self.server.auth.cookie_name = 'codex_cloud_' + scope(self.config['origin'], self.config['account_id']) + '_' + self.config['gateway_id']
         url = self.config['origin'].replace('https://', 'wss://', 1) + '/v1/ws/gateway'
         async with remote.ws_connect(url, headers={'Authorization': 'Bearer ' + self.secret['device_token'],
                                                   'X-Bridge-Control': 'access-v1', 'X-Bridge-Events': 'directory-v1',
+                                                  'X-Bridge-Notifications': 'bridge-notifications-v1',
                                                   'X-Bridge-Web': 'enabled' if self.accounts.web_access_state(self.config)['allowed'] else 'disabled'},
                                      # aiohttp rejects >= max_msg_size; wire decoder still enforces <=32818.
                                      protocols=('bridge-control-v1',), compress=0, max_msg_size=32819,
@@ -590,37 +593,57 @@ class Connector:
             self.status('connected')
             await self.transport.reconcile()
             self.desktop_directory_changed()
+            self.notification_revision_sent = None
             self.notification_wake.set()
-            async for message in ws:
-                if message.type == aiohttp.WSMsgType.TEXT:
-                    signal = json.loads(message.data)
-                    if signal == {'kind': 'directory_changed'}:
-                        if self.relay_current():
-                            self.desktop_directory_changed()
-                            self.notification_wake.set()
-                            await self.transport.reconcile()
-                        continue
-                    if (signal.get('kind') == 'transport_ready' and signal.get('origin') == self.config['origin']
-                            and signal.get('account_id') == self.config['account_id'] and signal.get('device_id') == self.config['gateway_id']):
+            notices = set()
+            try:
+                await self.receive_control(ws, aiohttp, notices)
+            finally:
+                for task in notices:
+                    task.cancel()
+                await asyncio.gather(*notices, return_exceptions=True)
+
+    async def receive_control(self, ws, aiohttp, notices):
+        async for message in ws:
+            if message.type == aiohttp.WSMsgType.TEXT:
+                signal = json.loads(message.data)
+                if not isinstance(signal, dict):
+                    raise ValueError('invalid control signal')
+                if signal.get('kind') == 'notification_request':
+                    if self.notification_feed and len(notices) < 8:
+                        from bridge.features.network.cloud_notices import reply
+                        task = asyncio.create_task(reply(self, ws, signal))
+                        notices.add(task)
+                        task.add_done_callback(notices.discard)
+                    continue
+                if signal == {'kind': 'directory_changed'}:
+                    if self.relay_current():
+                        self.desktop_directory_changed()
+                        self.notification_wake.set()
+                        await self.transport.reconcile()
+                    continue
+                if (signal.get('origin') != self.config['origin'] or signal.get('account_id') != self.config['account_id']
+                        or signal.get('device_id') != self.config['gateway_id']):
+                    raise ValueError('invalid authority signal')
+                if signal.get('kind') == 'transport_ready':
+                    try:
                         if signal.get('service') == 'bridge.mobile.v1':
                             await self.transport.prepare(signal['scope_id'])
                         elif signal.get('service') == 'bridge.web.v1':
                             await self.web.prepare(signal['scope_id'])
-                        continue
-                    if (not isinstance(signal, dict) or signal.get('kind') != 'access_changed' or signal.get('origin') != self.config['origin']
-                            or signal.get('account_id') != self.config['account_id']
-                            or signal.get('device_id') != self.config['gateway_id']):
-                        raise ValueError('invalid authority signal')
-                    # Recheck protects a newer local opening/renewal from a delayed notice.
-                    await self.recheck_access(authority_only=True)
+                    except Exception:
+                        LOG.warning('cloud transport preparation unavailable')
                     continue
-                if message.type != aiohttp.WSMsgType.BINARY:
-                    if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED):
-                        LOG.warning('relay_socket_end close_code=%s reason=%s', ws.close_code,
-                                    type(ws.exception()).__name__ if ws.exception() else 'peer_close')
-                        break
-                    raise ValueError('binary records required')
-                raise ValueError('business data forbidden on control socket')
+                if signal.get('kind') != 'access_changed':
+                    raise ValueError('invalid authority signal')
+                # Recheck protects a newer local opening/renewal from a delayed notice.
+                await self.recheck_access(authority_only=True)
+                continue
+            if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED):
+                LOG.warning('relay_socket_end close_code=%s reason=%s', ws.close_code,
+                            type(ws.exception()).__name__ if ws.exception() else 'peer_close')
+                break
+            raise ValueError('business data forbidden on control socket')
 
     async def run(self):
         import aiohttp
@@ -746,7 +769,7 @@ class Connector:
         if authority_only or manager is None:
             return
         def current():
-            return not self.closed.is_set() and config == self.accounts.config() and self.relay_current(config)
+            return self.authority_matches((config, token, policy_generation))
         def send(path, body):
             if not current():
                 raise PermissionError('cloud account changed')
@@ -754,8 +777,21 @@ class Connector:
             if path == '/v1/push/jobs' and not self.pin(binding):
                 raise PermissionError('phone access disabled')
             return self.accounts.device_request(path, 'POST', body)
-        return self.notifications.drain(config, bindings, self.pin, decode_key(self.secret['preview_private']),
-                                        manager.mobile_snapshot(0), send, current)
+        revision = notification_revision(manager)
+        notice_retry = None
+        if self.notification_feed and self.notification_revision_sent != revision:
+            ids = [row['id'] for row in bindings[:200] if row.get('status') == 'active' and self.pin(row['id'])]
+            try:
+                if ids:
+                    send('/v1/gateway/notifications/changed', {'binding_ids': ids})
+                if current():
+                    self.notification_revision_sent = revision
+            except (CloudError, OSError):
+                # A failed live invalidation must not hold up the vendor push outbox.
+                notice_retry = time.time() + 5
+        push_retry = self.notifications.drain(config, bindings, self.pin, decode_key(self.secret['preview_private']),
+                                              manager.mobile_snapshot(0), send, current)
+        return min((due for due in (notice_retry, push_retry) if due is not None), default=None)
 
     def start(self, server_factory):
         import aiohttp  # Fail before starting any runtime if dependencies are unavailable.

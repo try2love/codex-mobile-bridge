@@ -12,22 +12,109 @@ use crate::tunnel_core::outbound::BasicOutbound;
 use crate::tunnel_core::p2p::node_info::NodeInfoMap;
 use crate::tunnel_core::p2p::route_table::RouteTable;
 use crate::tunnel_core::server::outbound::ServerOutbound;
+use crate::utils::task_control::TaskGroup;
 use anyhow::bail;
+use futures::future::BoxFuture;
 use log::error;
+use parking_lot::Mutex;
 use rand::seq::SliceRandom;
 use rustp2p_core::punch::{PunchModel, PunchPolicy, PunchPolicySet, Puncher};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
-const MAX_CONCURRENT_PUNCHES: usize = 4;
+const MAX_CONCURRENT_PUNCHES: usize = 1;
+const MAX_PUNCH_DURATION: Duration = Duration::from_secs(10);
+const PROBE_REPLY_WINDOW: Duration = Duration::from_secs(20);
+const PROBE_READINESS_CHECK: Duration = Duration::from_secs(2);
 const PUNCH_POLICIES: [PunchPolicy; 4] = [
     PunchPolicy::IPv4Tcp,
     PunchPolicy::IPv4Udp,
     PunchPolicy::IPv6Tcp,
     PunchPolicy::IPv6Udp,
 ];
+
+pub struct ProbeDecision {
+    pub allowed: bool,
+    pub retry_after: Duration,
+}
+
+type ReserveProbe = dyn Fn() -> BoxFuture<'static, ProbeDecision> + Send + Sync;
+
+#[derive(Clone)]
+pub struct ProbeControl(Arc<ProbeState>);
+
+struct ProbeState {
+    peer: Ipv4Addr,
+    reserve: Option<Box<ReserveProbe>>,
+    active: Mutex<Option<CancellationToken>>,
+    reply_until: Mutex<Option<Instant>>,
+}
+
+impl std::fmt::Debug for ProbeControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProbeControl")
+    }
+}
+
+impl ProbeControl {
+    fn new(peer: Ipv4Addr, reserve: Option<Box<ReserveProbe>>) -> Self {
+        Self(Arc::new(ProbeState {
+            peer,
+            reserve,
+            active: Mutex::new(None),
+            reply_until: Mutex::new(None),
+        }))
+    }
+
+    pub fn initiate(
+        peer: Ipv4Addr,
+        reserve: impl Fn() -> BoxFuture<'static, ProbeDecision> + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(peer, Some(Box::new(reserve)))
+    }
+
+    pub fn respond(peer: Ipv4Addr) -> Self {
+        Self::new(peer, None)
+    }
+
+    pub fn enable(&self, active: CancellationToken) {
+        if self.0.reserve.is_some() {
+            *self.0.reply_until.lock() = None;
+            *self.0.active.lock() = Some(active);
+        }
+    }
+
+    fn active(&self) -> Option<CancellationToken> {
+        self.0
+            .active
+            .lock()
+            .clone()
+            .filter(|token| !token.is_cancelled())
+    }
+
+    fn arm_reply(&self) {
+        *self.0.reply_until.lock() = Some(Instant::now() + PROBE_REPLY_WINDOW);
+    }
+
+    fn accept_reply(&self, peer: Ipv4Addr) -> bool {
+        peer == self.0.peer
+            && self.active().is_some()
+            && self
+                .0
+                .reply_until
+                .lock()
+                .take()
+                .is_some_and(|until| until > Instant::now())
+    }
+
+    fn accept_request(&self, peer: Ipv4Addr) -> bool {
+        self.0.reserve.is_none() && peer == self.0.peer
+    }
+}
 
 #[derive(Clone)]
 struct PunchLimiter {
@@ -55,6 +142,7 @@ pub struct PunchTaskContext {
     pub punch_info_getter: PunchInfoGetter,
     pub policy: RuntimePolicyStore,
     pub node_info_map: NodeInfoMap,
+    pub probe_control: Option<ProbeControl>,
 }
 
 pub type PunchInfoGetter = std::sync::Arc<dyn Fn(Ipv4Addr) -> Option<PunchInfo> + Send + Sync>;
@@ -68,17 +156,21 @@ pub async fn punch_task(
     route_table: RouteTable,
     ctx: PunchTaskContext,
 ) -> anyhow::Result<()> {
+    if let Some(control) = &ctx.probe_control {
+        return scheduled_punch_task(&tunnel_to_server, &route_table, &ctx, control).await;
+    }
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         let Some(src_ip) = ctx.network.ip() else {
             continue;
         };
-        if !ctx.server_info.is_any_server_connected(None) {
+        if ctx.policy.load().no_punch || !ctx.server_info.is_any_server_connected(None) {
             continue;
         }
         let mut list = ctx.server_info.client_online_ips();
         list.retain(|dest_ip| {
             is_other_peer(src_ip, *dest_ip)
+                && route_table.p2p_num(dest_ip) == 0
                 && allow_punch(&ctx.policy.load().turn, dest_ip)
                 && ctx.punch_backoff.should_punch(*dest_ip)
         });
@@ -104,22 +196,84 @@ pub async fn punch_task(
             }
             log::info!("punching {dest_ip}");
 
-            let data = punch_info.encode();
-            let mut net_packet = NetPacket::new(TransmissionBytes::zeroed_size(
-                HEAD_LENGTH + data.len(),
-                tunnel_to_server.encrypt_reserve(),
-            ))?;
-            net_packet.set_msg_type(MsgType::PunchStart1);
-            net_packet.set_ttl(2);
-            net_packet.set_src_id(src_ip.into());
-            net_packet.set_dest_id(dest_ip.into());
-            net_packet.set_payload(data.as_ref())?;
-            if let Err(e) = tunnel_to_server.send(dest_ip, net_packet).await {
+            if let Err(e) = request_punch(&tunnel_to_server, src_ip, dest_ip, punch_info).await {
                 error!("punch send error {:?}", e);
             }
         }
     }
 }
+
+async fn request_punch(
+    server: &ServerOutbound,
+    src: Ipv4Addr,
+    peer: Ipv4Addr,
+    info: PunchInfo,
+) -> anyhow::Result<()> {
+    let data = info.encode();
+    let mut frame = NetPacket::new(TransmissionBytes::zeroed_size(
+        HEAD_LENGTH + data.len(),
+        server.encrypt_reserve(),
+    ))?;
+    frame.set_msg_type(MsgType::PunchStart1);
+    frame.set_ttl(2);
+    frame.set_src_id(src.into());
+    frame.set_dest_id(peer.into());
+    frame.set_payload(data.as_ref())?;
+    server.send(peer, frame).await
+}
+
+async fn scheduled_punch_task(
+    server: &ServerOutbound,
+    routes: &RouteTable,
+    ctx: &PunchTaskContext,
+    control: &ProbeControl,
+) -> anyhow::Result<()> {
+    let Some(reserve) = &control.0.reserve else {
+        return Ok(());
+    };
+    let peer = control.0.peer;
+    let ready = || {
+        let policy = ctx.policy.load();
+        !policy.no_punch
+            && routes.p2p_num(&peer) == 0
+            && allow_punch(&policy.turn, &peer)
+            && ctx.server_info.is_any_server_connected(None)
+            && ctx.server_info.client_online_ips().contains(&peer)
+    };
+    let mut next = Instant::now();
+    loop {
+        tokio::time::sleep_until(next).await;
+        next = Instant::now() + PROBE_READINESS_CHECK;
+        let (Some(active), Some(src)) = (control.active(), ctx.network.ip()) else {
+            continue;
+        };
+        if !ready() {
+            continue;
+        }
+        let Some(info) = (ctx.punch_info_getter)(peer) else {
+            continue;
+        };
+        if !has_any_punch_policy(&info.punch_model) {
+            continue;
+        }
+        let decision = tokio::select! {
+            biased;
+            _ = active.cancelled() => continue,
+            decision = reserve() => decision,
+        };
+        next = Instant::now()
+            + decision
+                .retry_after
+                .clamp(Duration::from_secs(1), Duration::from_secs(3600));
+        if decision.allowed && !active.is_cancelled() && ready() {
+            control.arm_reply();
+            if let Err(error) = request_punch(server, src, peer, info).await {
+                log::debug!("scheduled punch unavailable: {error}");
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct NatPuncher {
     network: SharedNetworkAddr,
@@ -129,6 +283,9 @@ pub struct NatPuncher {
     limiter: PunchLimiter,
     policy: RuntimePolicyStore,
     network_code_hash: [u8; NETWORK_CODE_HASH_LEN],
+    route_table: RouteTable,
+    tasks: TaskGroup,
+    probe_control: Option<ProbeControl>,
 }
 
 impl NatPuncher {
@@ -139,6 +296,9 @@ impl NatPuncher {
         packet_crypto: PacketCrypto,
         policy: RuntimePolicyStore,
         identity: NodeIdentityTemplate,
+        route_table: RouteTable,
+        tasks: TaskGroup,
+        probe_control: Option<ProbeControl>,
     ) -> Self {
         Self {
             network,
@@ -148,7 +308,13 @@ impl NatPuncher {
             limiter: PunchLimiter::default(),
             policy,
             network_code_hash: network_code_hash(&identity.network_code),
+            route_table,
+            tasks,
+            probe_control,
         }
+    }
+    pub(crate) fn server_coordinated(&self) -> bool {
+        self.probe_control.is_some()
     }
     pub fn punch(
         &self,
@@ -158,7 +324,7 @@ impl NatPuncher {
         let Some(puncher) = self.puncher.clone() else {
             return Ok(None);
         };
-        if self.policy.load().no_punch {
+        if self.policy.load().no_punch || self.route_table.p2p_num(&dest_ip) != 0 {
             return Ok(None);
         }
         let Some((punch_model, effective_policies)) =
@@ -171,8 +337,11 @@ impl NatPuncher {
             log::debug!("skip punch to {dest_ip}: concurrent punch limit reached");
             return Ok(None);
         };
-        if !self.punch_backoff.try_begin_punch(dest_ip) {
-            log::debug!("skip punch to {dest_ip}: punched within the last 5 seconds");
+        if !self.probe_control.as_ref().map_or_else(
+            || self.punch_backoff.try_begin_punch(dest_ip),
+            |probe| probe.accept_request(dest_ip),
+        ) {
+            log::debug!("skip punch to {dest_ip}: no current probe or cooldown active");
             return Ok(None);
         }
         self.spawn_punch(
@@ -197,7 +366,7 @@ impl NatPuncher {
         let Some(puncher) = self.puncher.clone() else {
             return Ok(());
         };
-        if self.policy.load().no_punch {
+        if self.policy.load().no_punch || self.route_table.p2p_num(&dest_ip) != 0 {
             return Ok(());
         }
         let Some((punch_model, _)) = self.effective_punch_model(dest_ip, &punch_info) else {
@@ -208,8 +377,11 @@ impl NatPuncher {
             log::debug!("skip punch to {dest_ip}: concurrent punch limit reached");
             return Ok(());
         };
-        if !self.punch_backoff.try_begin_punch(dest_ip) {
-            log::debug!("skip punch to {dest_ip}: punched within the last 5 seconds");
+        if !self.probe_control.as_ref().map_or_else(
+            || self.punch_backoff.try_begin_punch(dest_ip),
+            |probe| probe.accept_reply(dest_ip),
+        ) {
+            log::debug!("skip punch to {dest_ip}: no current probe or cooldown active");
             return Ok(());
         }
         self.spawn_punch(puncher, dest_ip, punch_info, punch_model, time, permit)
@@ -236,12 +408,24 @@ impl NatPuncher {
         };
         let packet_crypto = self.packet_crypto.clone();
         let network_code_hash = self.network_code_hash;
-        tokio::spawn(async move {
+        let routes = self.route_table.clone();
+        let policy = self.policy.clone();
+        let control = self.probe_control.clone();
+        self.tasks.spawn(async move {
             let _permit = permit;
             if let Some(time) = time {
                 tokio::time::sleep(time).await;
             }
-            if let Err(e) = punch_now(
+            let stop = async {
+                loop {
+                    if policy.load().no_punch || routes.p2p_num(&dest_ip) != 0
+                        || control.as_ref().is_some_and(|probe| probe.0.reserve.is_some() && probe.active().is_none()) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let scan = punch_now(
                 puncher,
                 src_ip,
                 dest_ip,
@@ -249,10 +433,12 @@ impl NatPuncher {
                 punch_model,
                 packet_crypto,
                 network_code_hash,
-            )
-            .await
-            {
-                log::warn!("punch send error {:?}", e);
+            );
+            tokio::select! {
+                biased;
+                _ = stop => {},
+                _ = tokio::time::sleep(MAX_PUNCH_DURATION) => {},
+                result = scan => if let Err(error) = result { log::warn!("punch send error {error:?}"); },
             }
         });
         Ok(())
@@ -310,12 +496,16 @@ pub async fn gossip_punch_task(
         let Some(net) = ctx.network.get() else {
             continue;
         };
+        if ctx.policy.load().no_punch {
+            continue;
+        }
         let mut candidates = ctx.node_info_map.list();
         candidates.shuffle(&mut rand::rng());
         candidates.truncate(5);
         for node in candidates {
             let dest_ip = node.ip;
             if !is_other_peer(src_ip, dest_ip)
+                || route_table.p2p_num(&dest_ip) != 0
                 || !allow_punch(&ctx.policy.load().turn, &dest_ip)
                 || !ctx.punch_backoff.should_punch(dest_ip)
             {

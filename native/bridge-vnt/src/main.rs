@@ -1,6 +1,6 @@
 //! Private process adapter. Configuration arrives on stdin; stdout contains no credentials.
 use anyhow::{Context, Result, ensure};
-use bridge_vnt::{MOBILE_SERVICE, Runtime, Settings};
+use bridge_vnt::{MOBILE_SERVICE, ProbeRole, Runtime, Settings};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::{net::Ipv4Addr, sync::Arc, time::Duration};
@@ -28,6 +28,8 @@ struct Input {
     #[serde(default)]
     service_port: Option<u16>,
     local_credential: String,
+    #[serde(default)]
+    probe_responder: bool,
 }
 #[tokio::main]
 async fn main() {
@@ -66,7 +68,7 @@ async fn run() -> Result<()> {
     let scope = config.settings.scope_id.clone();
     let generation = config.settings.generation.to_string();
     let local_credential: Arc<str> = Arc::from(config.local_credential);
-    let runtime = start(config.settings).await?;
+    let runtime = start(config.settings, config.probe_responder).await?;
     let cancel = runtime.closed();
     let listener = if config.service_port.is_none() {
         Some(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?)
@@ -173,12 +175,16 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
-async fn start(settings: Settings) -> Result<Runtime> {
+async fn start(settings: Settings, responder: bool) -> Result<Runtime> {
     #[cfg(feature = "test-fixture")]
     if let Ok(fingerprint) = std::env::var("BRIDGE_VNT_TEST_CERT_SHA256") {
         return Runtime::start_fixture(settings, &fingerprint).await;
     }
-    Runtime::start(settings).await
+    if responder {
+        Runtime::start_with_probe(settings, ProbeRole::Responder).await
+    } else {
+        Runtime::start(settings).await
+    }
 }
 
 fn socket_config() -> WebSocketConfig {

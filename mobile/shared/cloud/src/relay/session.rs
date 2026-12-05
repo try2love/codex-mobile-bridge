@@ -122,6 +122,9 @@ impl Session {
         let (tx, rx) = mpsc::channel(8);
         let (cancel, cancelled) = mpsc::channel(16);
         let quiesce = CancellationToken::new();
+        if let Some(runtime) = &channel._runtime {
+            runtime.enable_probes(quiesce.clone());
+        }
         let writes = Arc::new(AtomicUsize::new(0));
         let session = Arc::new(Self {
             register: tx,
