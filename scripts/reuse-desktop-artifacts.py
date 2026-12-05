@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import zipfile
 
@@ -33,6 +34,10 @@ def validate(run, source, jobs, artifacts, name, changed):
     job = max(matching, key=lambda row: row['id']) if matching else {}
     if job.get('status') != 'completed' or job.get('conclusion') != 'success' or job.get('head_sha') != source:
         raise SystemExit('Upstream platform job did not succeed: ' + job_name)
+    return select_artifact(run, source, artifacts, name), job
+
+
+def select_artifact(run, source, artifacts, name):
     matching = [row for row in artifacts if row['name'] == name]
     if len(matching) != 1:
         raise SystemExit('Expected exactly one upstream artifact: ' + name)
@@ -42,7 +47,18 @@ def validate(run, source, jobs, artifacts, name, changed):
             artifact.get('workflow_run', {}).get('id') != run['id'] or
             not re.fullmatch('sha256:[0-9a-f]{64}', artifact.get('digest', ''))):
         raise SystemExit('Invalid or expired upstream artifact')
-    return artifact, job
+    return artifact
+
+
+def extract_source(archive, artifact, target):
+    if 'sha256:' + sha256(archive) != artifact['digest']:
+        raise SystemExit('Corresponding source archive digest mismatch')
+    with zipfile.ZipFile(archive) as package:
+        if package.namelist() != ['bridge-vnt-source.tar.gz'] or package.testzip():
+            raise SystemExit('Incomplete VNT corresponding source artifact')
+        target.parent.mkdir(exist_ok=True)
+        with package.open('bridge-vnt-source.tar.gz') as stream, target.open('xb') as output:
+            shutil.copyfileobj(stream, output)
 
 
 def api(route):
@@ -73,10 +89,21 @@ def extract(archive, artifact, name, directory):
         raise SystemExit('Upstream artifact archive digest mismatch')
     expected = {'Codex-Mobile-Bridge-' + prepare.VERSION + '-' + suffix for suffix in PLATFORMS[name][1]}
     with zipfile.ZipFile(archive) as package:
-        if set(package.namelist()) != expected or len(package.namelist()) != len(expected) or package.testzip():
+        names = package.namelist()
+        source = 'vnt/bridge-vnt-source.tar.gz'
+        nested = {'desktop/'+filename for filename in expected} | {source}
+        if set(names) not in (expected, nested) or len(names) != len(set(names)) or package.testzip():
             raise SystemExit('Incomplete upstream platform artifact')
         directory.mkdir(parents=True, exist_ok=False)
-        package.extractall(directory)
+        prefix = 'desktop/' if set(names) == nested else ''
+        for filename in expected:
+            with package.open(prefix+filename) as stream, (directory/filename).open('xb') as output:
+                shutil.copyfileobj(stream, output)
+        if prefix:
+            target = directory.parent/source
+            target.parent.mkdir(exist_ok=True)
+            with package.open(source) as stream, target.open('xb') as output:
+                shutil.copyfileobj(stream, output)
     return {filename: sha256(directory/filename) for filename in sorted(expected)}
 
 
@@ -100,17 +127,27 @@ def main():
     run_id = int(selected_run)
     changed = subprocess.check_output(['git', 'diff', '--name-only', source, checkout], text=True).splitlines()
     run = api(f'/actions/runs/{run_id}')
+    artifacts = pages(f'/actions/runs/{run_id}/artifacts', 'artifacts')
     artifact, job = validate(run, source, pages(f'/actions/runs/{run_id}/jobs?filter=all', 'jobs'),
-                             pages(f'/actions/runs/{run_id}/artifacts', 'artifacts'), name, changed)
+                             artifacts, name, changed)
     root = Path('.tmp/desktop-reuse')/name
     root.mkdir(parents=True, exist_ok=False)
     archive = root/'artifact.zip'
     with archive.open('wb') as output:
         subprocess.run(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions/artifacts/{artifact["id"]}/zip'], stdout=output, check=True)
     hashes = extract(archive, artifact, name, root/'packages')
+    corresponding = root/'vnt/bridge-vnt-source.tar.gz'
+    source_artifact = None
+    if not corresponding.is_file():
+        source_artifact = select_artifact(run, source, artifacts, 'vnt-source-' + name.removeprefix('desktop-'))
+        source_zip = root/'source.zip'
+        with source_zip.open('wb') as output:
+            subprocess.run(['gh', 'api', f'repos/{os.environ["GITHUB_REPOSITORY"]}/actions/artifacts/{source_artifact["id"]}/zip'], stdout=output, check=True)
+        extract_source(source_zip, source_artifact, corresponding)
     (root/'provenance.json').write_text(json.dumps({'productSource': source, 'buildSource': checkout,
         'upstreamRun': run['html_url'], 'upstreamJob': job['id'], 'artifact': artifact,
-        'sourceEquivalentChanges': changed, 'packages': hashes}, indent=2)+'\n')
+        'sourceEquivalentChanges': changed, 'packages': hashes,
+        'correspondingSource': {'sha256': sha256(corresponding), 'artifact': source_artifact}}, indent=2)+'\n')
 
 
 if __name__ == '__main__':

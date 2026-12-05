@@ -31,7 +31,7 @@ const TerminalFont=(()=>{
 class CommandTerminalPanel {
   constructor(workbench, session, tab) {
     Object.assign(this, {workbench, session, tab}); this.disposed=false; this.cursor=0; this.output='';
-    this.visibility=()=>{clearTimeout(this.timer);if(document.hidden)this.readController?.abort();else if(this.running){if(this.polling)this.resumeRead=true;else this.poll();}};
+    this.visibility=()=>{if(document.hidden)this.readController?.abort();};
     document.addEventListener('visibilitychange',this.visibility);
     this.key='terminal:'+session.key;
     try { this.id=sessionStorage.getItem(this.key); } catch {}
@@ -62,7 +62,7 @@ class CommandTerminalPanel {
       this.location.textContent=(info.host==='local'?BridgeI18n.t('此电脑'):info.host)+' · '+info.cwd+' · '+info.shell;
       this.cwd=info.cwd;this.run.disabled=false;
       this.prompt.textContent=/cmd(?:\.exe)?$/i.test(info.shell)?'>':'$';
-      if(this.id){this.running=true;this.run.disabled=true;await this.poll();}
+      if(this.id){this.running=true;this.run.disabled=true;await this.readOutput();this.watchOutput();}
     } catch(e){if(!this.disposed)this.status.textContent=e.message;}
   }
   remember(){try{if(this.id)sessionStorage.setItem(this.key,this.id);else sessionStorage.removeItem(this.key);}catch{}}
@@ -72,8 +72,9 @@ class CommandTerminalPanel {
     this.output='';this.commandText=this.prompt.textContent+' '+command+'\n';this.screen.textContent=this.commandText;this.status.textContent=BridgeI18n.t('正在启动…');
     try {
       const result=await this.workbench.request(this.url(),{action:'start',id:this.id,command});
-      if(this.disposed)return;this.command.value='';this.apply(result);if(this.running)this.schedule();
-    } catch(e){if(!this.disposed){this.status.textContent=e.message+BridgeI18n.t(' · 正在查询执行状态，不会重复执行。');this.schedule();}}
+      if(this.disposed)return;this.command.value='';this.apply(result);
+    } catch(e){if(!this.disposed)this.status.textContent=e.message+BridgeI18n.t(' · 正在查询执行状态，不会重复执行。');}
+    finally{this.watchOutput();}
   }
   apply(result) {
     const follow=this.screen.scrollHeight-this.screen.clientHeight-this.screen.scrollTop<48;
@@ -82,30 +83,43 @@ class CommandTerminalPanel {
     this.output=((result.reset?'':this.output)+text).slice(-262144);this.cursor=result.cursor;
     this.screen.textContent=(this.commandText||'')+this.output;if(follow)this.screen.scrollTop=this.screen.scrollHeight;
     this.running=result.running;this.run.disabled=this.running;this.stop.disabled=!this.running;
+    if(!this.running)this.watchOutput();
     this.status.textContent=(result.running?BridgeI18n.t('运行中'):result.message||BridgeI18n.t('已结束 · 退出码 ')+result.exitCode)+(result.truncated?BridgeI18n.t(' · 仅保留最近输出'):'');
   }
-  schedule(){clearTimeout(this.timer);if(!this.disposed&&!document.hidden&&!this.canceling)this.timer=setTimeout(()=>this.poll(),900);}
-  async poll() {
-    if(this.disposed||document.hidden||this.polling||!this.running||this.canceling)return;
-    this.polling=true;clearTimeout(this.timer);const id=this.id,controller=this.readController=new AbortController();
+  watchOutput(){
+    this.unlisten?.();this.unlisten=null;
+    if(this.disposed||!this.running||!this.id||this.canceling)return;
+    this.unlisten=window.BridgeUpdates?.listen(terminalUpdateSpec(this.session,this.id,'command'),()=>this.readOutput(),{
+      failed:error=>{if(error.code==='source_unavailable')void this.readOutput();},
+    });
+  }
+  async readOutput() {
+    if(this.disposed||document.hidden||this.readController||!this.running||this.canceling)return;
+    const id=this.id,controller=this.readController=new AbortController();
     try {
       const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor),undefined,controller.signal);
       if(this.disposed||controller.signal.aborted||this.id!==id)return;this.apply(result);
     } catch(e){
       if(this.disposed||controller.signal.aborted||this.id!==id)return;
       this.status.textContent=e.message;
-      if(e.status===404){this.running=false;this.run.disabled=false;this.stop.disabled=true;this.id=null;this.remember();}
+      if(e.status===404){this.running=false;this.run.disabled=false;this.stop.disabled=true;this.id=null;this.remember();this.watchOutput();}
+      else if(![401,403].includes(e.status))return false;
     } finally {
-      this.polling=false;this.readController=null;
-      const resume=this.resumeRead;this.resumeRead=false;
-      if(resume&&!this.disposed&&!document.hidden&&!this.canceling)this.poll();else if(this.running)this.schedule();
+      this.readController=null;
     }
   }
   async cancel() {
-    if(!this.id||this.canceling)return;this.canceling=true;this.stop.disabled=true;this.readController?.abort();clearTimeout(this.timer);
+    if(!this.id||this.canceling)return;this.canceling=true;this.stop.disabled=true;this.readController?.abort();this.watchOutput();
     try {const result=await this.workbench.request(this.url(),{action:'stop',id:this.id,after:this.cursor});if(!this.disposed)this.apply(result);}
     catch(e){if(!this.disposed){this.status.textContent=e.message;this.stop.disabled=false;}}
-    finally{this.canceling=false;if(this.running)this.schedule();}
+    finally{this.canceling=false;this.watchOutput();}
   }
-  dispose(){this.disposed=true;TerminalFont.unregister(this);document.removeEventListener('visibilitychange',this.visibility);this.readController?.abort();clearTimeout(this.timer);}
+  dispose(){this.disposed=true;TerminalFont.unregister(this);document.removeEventListener('visibilitychange',this.visibility);this.readController?.abort();this.watchOutput();}
+}
+
+function terminalUpdateSpec(session,terminal,mode){
+  const provider=ClientIdentity.family(session.provider||'codex');
+  const host=provider==='codex'?session.host||'local':'local';
+  const entry=provider==='codex'?(host.startsWith('codex:')?host:''):(session.provider===provider?'':session.provider);
+  return {kind:'terminal',provider,entry,host,id:session.chatId||session.id,terminal,mode};
 }

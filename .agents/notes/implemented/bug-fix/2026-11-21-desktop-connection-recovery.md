@@ -2,6 +2,8 @@
 
 Status: implemented
 
+后续[普通启动登记独立修复](2026-12-01-persistent-codex-launch-repair.md)复用本篇维护调度，并增加 macOS 适配器运行期间的更新占用预检；原任务和运行时身份保护继续有效。
+
 后续[普通 GUI 启动自动接入](../feature/2026-11-22-codex-ordinary-launch.md)为 macOS 初始化登记启动分派器，补齐普通打开原 App 时的环境缺口；本篇的执行归属、任务保护和恢复事务继续适用。
 
 ## 问题

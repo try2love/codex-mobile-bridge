@@ -14,19 +14,22 @@ final class NotificationReceiver implements AutoCloseable {
 
   private static final class Computer {
     final String origin, binding;
+    final CloudNotificationSources.Source cloud;
     final long sourceRevision;
     final boolean notificationsEnabled;
     NotificationCheckpoint checkpoint;
     EventClient.Read read;
     ScheduledFuture<?> next;
     int failures;
-    String revision;
     boolean reconnect;
+    boolean legacyInbox;
+    String revision;
     Status status = Status.RETRYING;
 
     Computer(String origin, String binding, NotificationCheckpoint checkpoint, SharedPreferences prefs) {
       this.origin = origin;
       this.binding = binding;
+      cloud = CloudNotificationSources.get(origin);
       this.checkpoint = checkpoint;
       sourceRevision = NotificationSources.revision(prefs, origin);
       notificationsEnabled = NotificationSources.enabled(prefs, origin);
@@ -51,16 +54,19 @@ final class NotificationReceiver implements AutoCloseable {
     if (closed) return;
     Map<String, String> bindings = new HashMap<>();
     if (active) for (String origin : new HashSet<>(prefs.getStringSet("origins", Collections.emptySet()))) {
+      if(GatewayURL.cloudArchive(origin))continue;
       if(!GatewayChannels.enabled(prefs,origin,origin))continue;
       EventClient.setName(origin, prefs.getString("cookieName:" + origin, null));
       String binding = binding(origin);
       if (!binding.isEmpty()) bindings.put(origin, binding);
     }
+    if(active)for(CloudNotificationSources.Source source:CloudNotificationSources.all())bindings.put(source.address,source.identity());
     workers.setCorePoolSize(Math.max(1, bindings.size()));
     Iterator<Computer> iterator = computers.values().iterator();
     while (iterator.hasNext()) {
       Computer computer = iterator.next();
       if (!computer.binding.equals(bindings.get(computer.origin))
+          || computer.cloud != CloudNotificationSources.get(computer.origin)
           || computer.sourceRevision != NotificationSources.revision(prefs, computer.origin)) {
         iterator.remove();
         retire(computer);
@@ -118,10 +124,13 @@ final class NotificationReceiver implements AutoCloseable {
 
   private boolean current(Computer computer) {
     return !closed && computers.get(computer.origin) == computer
-        && GatewayChannels.enabled(prefs,computer.origin,computer.origin)
+        && (computer.cloud != null
+            ? computer.cloud == CloudNotificationSources.get(computer.origin)
+            : GatewayChannels.enabled(prefs,computer.origin,computer.origin)
+              && prefs.getStringSet("origins", Collections.emptySet()).contains(computer.origin)
+              && computer.binding.equals(binding(computer.origin)))
         && computer.sourceRevision == NotificationSources.revision(prefs, computer.origin)
-        && prefs.getStringSet("origins", Collections.emptySet()).contains(computer.origin)
-        && computer.binding.equals(binding(computer.origin));
+        ;
   }
 
   private static String binding(String origin) {
@@ -136,22 +145,52 @@ final class NotificationReceiver implements AutoCloseable {
       computer.read = read;
     }
     try {
-      JSONObject data = EventClient.read(computer.origin, computer.checkpoint.cursor, read,
-          computer.checkpoint.stream, computer.revision);
+      if (!computer.legacyInbox) {
+        try { EventClient.subscribe(computer.cloud==null?computer.origin:computer.cloud.origin, read, () -> readInbox(computer, read),computer.cloud); }
+        catch (EventClient.SubscriptionUnavailable unavailable) { computer.legacyInbox = true; }
+      }
+      if (computer.legacyInbox) readInbox(computer, read);
+    } catch (Exception unavailable) {
+      synchronized (this) {
+        if (current(computer) && !computer.reconnect) {
+          computer.revision = null;
+          computer.failures = Math.min(4, computer.failures + 1);
+          boolean rejected = unavailable instanceof EventClient.AuthenticationRequired
+              || unavailable instanceof EventClient.HttpFailure && (((EventClient.HttpFailure) unavailable).status == 401 || ((EventClient.HttpFailure) unavailable).status == 403);
+          updateStatus(computer, rejected
+              ? Status.SIGN_IN_REQUIRED : Status.RETRYING);
+          android.util.Log.w("BridgeNotifications", "Inbox stream closed host=" + GatewayURL.httpOrigin(computer.origin)
+              + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+              + " type=" + unavailable.getClass().getSimpleName()
+              + (unavailable instanceof EventClient.HttpFailure ? " http=" + ((EventClient.HttpFailure) unavailable).status : ""));
+          ComputerNotifications.forget(computer.origin);
+        }
+      }
+    } finally {
+      synchronized (this) {
+        computer.read = null;
+        if (current(computer) && (computer.reconnect || computer.status != Status.SIGN_IN_REQUIRED)) {
+          long delay = computer.reconnect || (computer.legacyInbox && computer.failures == 0 && computer.revision != null)
+              ? 0 : Math.min(120, (computer.legacyInbox ? 15L : 2L) << computer.failures);
+          computer.reconnect = false;
+          schedule(computer, delay);
+        }
+      }
+    }
+  }
+
+  private void readInbox(Computer computer, EventClient.Read read) throws Exception {
+      synchronized (this) { if (!current(computer)) return; }
+      JSONObject data = EventClient.read(computer.cloud==null?computer.origin:computer.cloud.origin, computer.checkpoint.cursor, read,
+          computer.legacyInbox ? computer.checkpoint.stream : null, computer.legacyInbox ? computer.revision : null,computer.cloud);
       long received = System.nanoTime();
-      long requestMs = TimeUnit.NANOSECONDS.toMillis(received - started);
-      JSONObject timing = data.optJSONObject("timing");
-      long waitMs = timing == null ? -1 : timing.optLong("waitMs", -1);
-      android.util.Log.i("BridgeNotifications", "Inbox timing host=" + GatewayURL.httpOrigin(computer.origin)
-          + " requestMs=" + requestMs + " serverWaitMs=" + waitMs
-          + " overheadMs=" + (waitMs < 0 ? -1 : Math.max(0, requestMs - waitMs)));
       NotificationCheckpoint checkpoint = NotificationCheckpoint.read(data);
       synchronized (this) {
         // Removal and Cookie renewal share EventClient's binding lock.
         synchronized (EventClient.class) {
           if (!current(computer)) return;
-          ComputerNotifications.update(computer.origin, EventClient.sessionCookie(
-              CookieManager.getInstance().getCookie(computer.origin + "/"), computer.origin), data);
+          ComputerNotifications.update(computer.origin, computer.cloud==null?EventClient.sessionCookie(
+              CookieManager.getInstance().getCookie(computer.origin + "/"), computer.origin):computer.cloud.identity(), data);
         }
       }
       if (data.optBoolean("enabled")) receive(computer, checkpoint, data, received);
@@ -164,34 +203,6 @@ final class NotificationReceiver implements AutoCloseable {
           updateStatus(computer, data.optBoolean("enabled") ? Status.RECEIVING : Status.RETRYING);
         }
       }
-    } catch (Exception unavailable) {
-      synchronized (this) {
-        if (current(computer) && !computer.reconnect) {
-          computer.revision = null;
-          computer.failures = Math.min(4, computer.failures + 1);
-          updateStatus(computer, unavailable instanceof EventClient.AuthenticationRequired
-              ? Status.SIGN_IN_REQUIRED : Status.RETRYING);
-          // Log the endpoint and code location while keeping credentials and notification content private.
-          StackTraceElement[] trace = unavailable.getStackTrace();
-          android.util.Log.w("BridgeNotifications", "Inbox failure host=" + GatewayURL.httpOrigin(computer.origin)
-              + " requestMs=" + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
-              + " type=" + unavailable.getClass().getSimpleName()
-              + (unavailable instanceof EventClient.HttpFailure ? " http=" + ((EventClient.HttpFailure) unavailable).status : "")
-              + " at=" + (trace.length == 0 ? "unknown" : trace[0]));
-          ComputerNotifications.forget(computer.origin);
-        }
-      }
-    } finally {
-      synchronized (this) {
-        computer.read = null;
-        if (current(computer)) {
-          long delay = computer.reconnect || (computer.failures == 0 && computer.revision != null)
-              ? 0 : Math.min(120, 15L << computer.failures);
-          computer.reconnect = false;
-          schedule(computer, delay);
-        }
-      }
-    }
   }
 
   private void receive(Computer computer, NotificationCheckpoint checkpoint, JSONObject data, long received) throws Exception {

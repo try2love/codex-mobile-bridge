@@ -1,7 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
-import { picker, statvfs } from '@kit.CoreFileKit';
+import { fileIo, picker, statfs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { ComputerStore } from '../services/ComputerStore';
 import { GatewayUrl } from '../services/GatewayUrl';
@@ -21,6 +21,11 @@ import { NetworkPolicy } from '../services/NetworkPolicy';
 import { HistoryTransfer } from '../services/HistoryTransfer';
 import { SystemBars } from '../services/SystemBars';
 import { TaskNotifications } from '../services/TaskNotifications';
+
+interface StagedUploads {
+  chosen: string[];
+  copied: string[];
+}
 
 @Entry
 @Component
@@ -55,7 +60,7 @@ struct Index {
   private offline: OfflineBridge = new OfflineBridge(this.archive, this.guard, this.controller, this.token);
   private network: NetworkPolicy = new NetworkPolicy(() => { if (this.controllerAttached) { this.offline.publish(); } });
   private transfer: HistoryTransfer = new HistoryTransfer(this.archive, this.network,
-    () => statvfs.getFreeSizeSync((getContext(this) as common.UIAbilityContext).filesDir), () => { this.toast('无法保存附件，请重试'); });
+    () => statfs.getFreeSizeSync((getContext(this) as common.UIAbilityContext).filesDir), () => { this.toast('无法保存附件，请重试'); });
   private downloads: AttachmentDownload = new AttachmentDownload(state => {
     const copy = new DownloadState();
     copy.phase = state.phase; copy.name = state.name; copy.bytes = state.bytes;
@@ -63,13 +68,14 @@ struct Index {
   });
   private controllerAttached: boolean = false;
   private appForeground: boolean = true;
+  private stagedUploads: string[] = [];
   private foregroundChanged = (foreground: boolean): void => {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
     if (foreground) { this.network.start().catch(() => {}); } else { this.network.stop(); }
-    this.visibility();
+    this.updateForeground();
   };
-  private visibility(): void {
+  private updateForeground(): void {
     this.guard.foreground = this.appForeground && this.inWeb && !this.offlineAccount && !this.recordsOpen;
     if (this.controllerAttached) { this.offline.publish(); }
   }
@@ -93,10 +99,78 @@ struct Index {
   aboutToDisappear(): void {
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
     this.guard.foreground = false; this.downloads.cancel(); this.offline.detach(); this.network.stop(); this.notifications.detach();
+    this.cleanupStagedUploads();
+  }
+
+  private cleanupStagedUploads(paths?: string[]): void {
+    const targets = paths ?? this.stagedUploads;
+    for (let i = 0; i < targets.length; i++) {
+      try { fileIo.unlinkSync(targets[i]); } catch {}
+      try { fileIo.rmdirSync(targets[i].slice(0, targets[i].lastIndexOf('/'))); } catch {}
+    }
+    if (!paths) { this.stagedUploads = []; }
+  }
+
+  private async stageSelectedUploads(context: common.UIAbilityContext, uris: string[]): Promise<StagedUploads> {
+    const chosen: string[] = [];
+    const copied: string[] = [];
+    try {
+      for (const uri of uris.slice(0, 10)) {
+        let name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1));
+        if (!name || name === '.' || name === '..' || /[\\/\u0000-\u001f]/.test(name)) { name = 'attachment'; }
+        const directory = context.cacheDir + '/bridge-upload-' + util.generateRandomUUID();
+        const destPath = directory + '/' + name;
+        const src = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+        try {
+          const stat = await fileIo.stat(src.fd);
+          // This chooser also serves directory uploads. Business size limits
+          // belong to the shared upload UI and its authenticated HTTP handler.
+          if (!stat.isFile() || !Number.isSafeInteger(stat.size) || stat.size < 0 ||
+            stat.size > statfs.getFreeSizeSync(context.cacheDir)) {
+            throw new Error('无法暂存所选文件');
+          }
+          await fileIo.mkdir(directory);
+          copied.push(destPath);
+          await fileIo.copyFile(src.fd, destPath);
+          chosen.push(destPath);
+        } finally { await fileIo.close(src); }
+      }
+      return { chosen, copied };
+    } catch {
+      this.cleanupStagedUploads(copied);
+      throw new Error('无法读取附件，请检查文件大小和访问权限');
+    }
   }
 
   private toast(message: string): void {
     this.getUIContext().getPromptAction().showToast({ message, duration: 2200 });
+  }
+
+  private showWebDialog(url: string, title: string, message: string, cancellable: boolean,
+    confirm: () => void, cancel: () => void): boolean {
+    if (!this.guard.accepts(url, this.controller.getUrl())) { cancel(); return true; }
+    const generation = this.guard.generation;
+    const text = (message || '').slice(0, 500);
+    let settled = false;
+    const finish = (accepted: boolean): void => {
+      if (settled) { return; }
+      settled = true;
+      if (accepted) { confirm(); } else { cancel(); }
+    };
+    try {
+      const prompt = cancellable
+      ? this.getUIContext().getPromptAction().showDialog({
+          title, message: text, buttons: [{ text: '取消', color: '#64748B' }, { text: '确定', color: '#2563EB' }]
+        })
+      : this.getUIContext().getPromptAction().showDialog({
+          title, message: text, buttons: [{ text: '确定', color: '#2563EB' }]
+        });
+      prompt.then(result => {
+        const current = this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation);
+        finish(current && (!cancellable || result.index === 1));
+      }).catch(() => { finish(false); });
+    } catch { finish(false); }
+    return true;
   }
 
   private async connect(raw: string): Promise<void> {
@@ -120,7 +194,7 @@ struct Index {
       this.addresses = next;
       this.input = '';
       if (this.webUrl && origin === this.activeOrigin && !target.includes('#pair=')) {
-        this.inWeb = true; this.visibility();
+        this.inWeb = true; this.updateForeground();
         return;
       }
       const previousOrigin = this.activeOrigin;
@@ -129,6 +203,7 @@ struct Index {
       this.scripts = [{ script, scriptRules: ['*'] }];
       this.activeOrigin = origin;
       this.guard.navigate(origin);
+      this.cleanupStagedUploads();
       try {
         if (!target.includes('#pair=')) { await DeviceBinding.restore(origin, () => this.appForeground && this.activeOrigin === origin); }
         if (this.controllerAttached) { this.controller.loadUrl(target); }
@@ -136,10 +211,10 @@ struct Index {
       } catch (error) {
         this.activeOrigin = previousOrigin;
         if (previousOrigin) { this.guard.navigate(previousOrigin); }
-        throw error;
+        throw error as Error;
       }
       this.errorText = '';
-      this.inWeb = true; this.visibility();
+      this.inWeb = true; this.updateForeground();
     } catch { this.toast('无法打开地址，请检查网关地址和本机存储'); }
     finally { this.opening = false; }
   }
@@ -168,25 +243,25 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.offlineAccount) { this.offlineAccount = null; this.visibility(); return true; }
-    if (this.recordsOpen) { this.recordsOpen = false; this.visibility(); return true; }
+    if (this.offlineAccount) { this.offlineAccount = null; this.updateForeground(); return true; }
+    if (this.recordsOpen) { this.recordsOpen = false; this.updateForeground(); return true; }
     if (this.settingsOpen) { this.settingsOpen = false; return true; }
     if (this.renaming) { this.renaming = ''; return true; }
     if (this.opening || this.scanning) { return true; }
-    if (this.inWeb) { this.inWeb = false; this.visibility(); return true; }
+    if (this.inWeb) { this.inWeb = false; this.updateForeground(); return true; }
     return false;
   }
 
   private async records(): Promise<void> {
     if (!this.ready) { return; }
     this.offlineAccounts = await this.archive.serial(() => this.archive.available()) as ArchiveAccount[];
-    this.settingsOpen = false; this.recordsOpen = true; this.visibility();
+    this.settingsOpen = false; this.recordsOpen = true; this.updateForeground();
   }
   private async browse(account: ArchiveAccount): Promise<void> {
     if (['revoked', 'unknownRejected'].includes(account.status)) { this.toast('登录状态需要验证，请使用原账号重新连接'); return; }
     if (account.status !== 'valid' && !await DeviceAuthentication.verify()) { this.toast('身份验证未完成，请使用设备屏幕锁验证'); return; }
     const current = await this.archive.serial(() => this.archive.current(account, false)) as ArchiveAccount;
-    this.offlineAccount = current; this.visibility();
+    this.offlineAccount = current; this.updateForeground();
   }
   private async clearRecords(account: ArchiveAccount): Promise<void> {
     const result = await this.getUIContext().getPromptAction().showDialog({ title: '清除离线缓存？',
@@ -203,7 +278,7 @@ struct Index {
     const address = addresses.includes(this.activeOrigin) ? this.activeOrigin : addresses[0];
     if (!address) { this.toast('请先扫码或输入原电脑地址'); return; }
     await this.connect(address);
-    if (this.activeOrigin === address && this.inWeb) { this.offlineAccount = null; this.recordsOpen = false; this.visibility(); }
+    if (this.activeOrigin === address && this.inWeb) { this.offlineAccount = null; this.recordsOpen = false; this.updateForeground(); }
   }
 
   build() {
@@ -240,7 +315,7 @@ struct Index {
       if (this.webUrl) {
         Column() {
           Row() {
-            Button('电脑列表').onClick(() => { this.inWeb = false; this.visibility(); })
+            Button('电脑列表').onClick(() => { this.inWeb = false; this.updateForeground(); })
             Text(this.activeOrigin).fontSize(12).maxLines(1).layoutWeight(1)
             Button('更多').onClick(() => { this.settingsOpen = true; })
           }.width('100%').padding(8)
@@ -255,7 +330,7 @@ struct Index {
               this.controller.setCustomUserAgent(this.controller.getUserAgent() + ' ' + MobileIdentity.userAgent());
             })
             .onTouch((event) => { if (event.type === TouchType.Up) { this.guard.touch(); } })
-            .onPageBegin(() => { this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false; this.guard.navigate(this.activeOrigin); })
+            .onPageBegin(() => { this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false; this.guard.navigate(this.activeOrigin); this.cleanupStagedUploads(); })
             .onPrompt((event) => {
               if (!event) { return false; }
               try {
@@ -263,6 +338,16 @@ struct Index {
                 if (result === null) { event.result.handleCancel(); } else { event.result.handlePromptConfirm(result); }
               } catch { event.result.handleCancel(); }
               return true;
+            })
+            .onConfirm((event) => {
+              if (!event) { return false; }
+              return this.showWebDialog(event.url, '确认操作', event.message, true,
+                () => { event.result.handleConfirm(); }, () => { event.result.handleCancel(); });
+            })
+            .onAlert((event) => {
+              if (!event) { return false; }
+              return this.showWebDialog(event.url, '提示', event.message, false,
+                () => { event.result.handleConfirm(); }, () => { event.result.handleCancel(); });
             })
             .onLoadIntercept((event) => {
               if (!event) { return true; }
@@ -295,9 +380,19 @@ struct Index {
               const generation = this.guard.generation;
               const options = new picker.DocumentSelectOptions();
               options.maxSelectNumber = event.fileSelector.getMode() === FileSelectorMode.FileOpenMultipleMode ? 10 : 1;
-              new picker.DocumentViewPicker(getContext(this) as common.UIAbilityContext).select(options).then(files => {
-                event.result.handleFileList(this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation) ? files : []);
-              }).catch(() => { event.result.handleFileList([]); });
+              const context = getContext(this) as common.UIAbilityContext;
+              new picker.DocumentViewPicker(context).select(options).then(async files => {
+                if (!files || !files.length || !this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation)) {
+                  event.result.handleFileList([]); return;
+                }
+                const staged = await this.stageSelectedUploads(context, files);
+                if (!this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation)) {
+                  this.cleanupStagedUploads(staged.copied);
+                  event.result.handleFileList([]); return;
+                }
+                this.stagedUploads.push(...staged.copied);
+                event.result.handleFileList(staged.chosen);
+              }).catch(() => { event.result.handleFileList([]); this.toast('无法读取附件，请检查文件大小和访问权限'); });
               return true;
             })
             .onDownloadStart((event) => {
@@ -336,7 +431,7 @@ struct Index {
             this.notifications.enable(!this.alertsEnabled).then(() => { this.alertsEnabled = this.notifications.enabled(); })
               .catch(() => { this.toast('请先登录电脑，并允许系统通知'); });
           })
-          Button('返回电脑列表').onClick(() => { this.settingsOpen = false; this.inWeb = false; this.visibility(); })
+          Button('返回电脑列表').onClick(() => { this.settingsOpen = false; this.inWeb = false; this.updateForeground(); })
           Text('HarmonyOS 实验版 · 0.1.0').fontSize(13)
           Button('关闭').onClick(() => { this.settingsOpen = false; })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
@@ -351,12 +446,12 @@ struct Index {
               Button('清除').onClick(() => { this.clearRecords(account).catch(() => { this.toast('无法清除离线缓存'); }); })
             }
           }, (account: ArchiveAccount) => String(account.id))
-          Button('关闭').onClick(() => { this.recordsOpen = false; this.visibility(); })
+          Button('关闭').onClick(() => { this.recordsOpen = false; this.updateForeground(); })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
       }
       if (this.offlineAccount) {
         OfflinePage({ archive: this.archive, account: this.offlineAccount, transfers: this.transfer, prefs: this.prefs,
-          onClose: () => { this.offlineAccount = null; this.visibility(); },
+          onClose: () => { this.offlineAccount = null; this.updateForeground(); },
           onReconnect: () => { this.reconnectOffline().catch(() => { this.toast('无法重新连接电脑'); }); }
         })
       }

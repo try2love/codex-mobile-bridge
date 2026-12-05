@@ -2,6 +2,8 @@
 
 Status: implemented
 
+现行接收触发见[网关业务更新订阅](../architecture/2026-11-30-gateway-update-subscriptions.md)。本篇保留原方案及当时长轮询的实测记录。
+
 ## 问题
 
 原 Android 通知接收随前台状态停止，离开 App 后不能持续收到任务消息。通知跳转也会重建当前聊天，重复读取列表、模型和 Skill；在旧版上运行同组 243 项定向用例，有 16 项涉及导航、状态保留和读取顺序的失败。用户希望先在本地评审并体验 PR #85，保留贡献者历史，通过后再纳入 main，远程推送另行授权。
@@ -57,6 +59,8 @@ Java 接收器真实回环 HTTP/JSON 检查通过，覆盖流重置、游标、�
 后续 [iOS 全局主题与前台通知](../feature/2026-10-28-ios-theme-and-foreground-notifications.md) 将统一主题契约扩展到 iOS，并共用主题回传脚本；本篇原有平台范围保留为当时决定，其他安卓行为不变。
 
 后续由[手机按连接地址选择通知来源](2026-10-28-mobile-notification-sources.md)补充本机逐地址开关；本篇原有权限、接收及平台边界继续适用。
+
+[上游 v2.2.0 集成](../process/2026-11-08-upstream-v2.2.0-integration.md)删除云服务单独的收件箱初始化，使用通知模块的统一默认值；默认开启收件箱不代用户开启本篇的手机后台服务或系统通知权限。
 
 
 后续 [DSH 双路线接入](2026-10-29-dsh-mobile-and-plugin-compatibility.md) 增加独立 Mobile 浏览容器与插件协议校验；本篇 Bridge 路径的既有约束保持。

@@ -1,5 +1,7 @@
 (() => {
-  if (window !== window.top || window.CodexBridgeNativeOffline) return;
+  // Account-Web uses its scoped browser session, not a phone device archive.
+  // No native port is attached there to resume the foreground state.
+  if (window !== window.top || window.BridgeCloudWeb || window.CodexBridgeNativeOffline) return;
   const prompt = window.prompt.bind(window);
   const token = '__BRIDGE_CLIPBOARD_TOKEN__';
   const pending = new Map();

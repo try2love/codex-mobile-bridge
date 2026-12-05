@@ -115,13 +115,19 @@ async function main(){
     assert.equal(await client.evaluate("Boolean(document.getElementById('test-bark'))"),true);
     assert.equal(await client.evaluate("document.querySelectorAll('.connection-card').length"),3);
     // Only local access is started. The synthetic SSH/NAS entries never connect.
-    await client.evaluate("document.querySelector('[data-tab=network]').click();for(const node of document.querySelectorAll('[data-connection-field=enabled]')){node.checked=false;node.dispatchEvent(new Event('input',{bubbles:true}));}document.getElementById('lan').checked=false;document.getElementById('lan').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('settings').requestSubmit()");
-    await until(()=>client.evaluate('!dirty&&snapshot.preferences.connections.every(row=>!row.enabled)'),'Parallel connection settings');
+    await client.evaluate("document.querySelector('[data-tab=network]').click()");
+    const enabledConnections=await client.evaluate('snapshot.preferences.connections.filter(row=>row.enabled).map(row=>row.id)');
+    for(const id of enabledConnections){
+      await client.evaluate(`document.getElementById(${JSON.stringify('connection-'+id+'-enabled')}).click()`);
+      await until(()=>client.evaluate(`!networkApplying&&snapshot.preferences.connections.find(row=>row.id===${JSON.stringify(id)})?.enabled===false`),'Connection disabled: '+id);
+    }
+    await client.evaluate("document.getElementById('lan').click()");
+    await until(()=>client.evaluate('!networkApplying&&snapshot.preferences.lan===false'),'LAN disabled');
     assert.equal(await client.evaluate('snapshot.preferences.lan'),false);
     await client.evaluate("tab('overview')");
     await client.evaluate("document.getElementById('start').click()");started=true;
     await until(()=>client.evaluate('snapshot.runtime.running'),'Bundled gateway startup',90000);
-    assert.equal(await client.evaluate("document.getElementById('port').disabled"),true);
+    assert.equal(await client.evaluate("document.getElementById('port-trigger').disabled"),false);
     const base='http://127.0.0.1:'+port;
     assert.equal((await get(base+'/api/sessions')).status,401);
     for(const route of ['/','/app.js','/i18n.js','/markdown.js','/timeline.js','/vendor/katex/katex.min.js'])assert.equal((await get(base+route)).status,200,route);
@@ -148,6 +154,13 @@ async function main(){
       await client.evaluate(`tab('${panel}')`);
       assert.equal(await client.evaluate('document.documentElement.scrollWidth>innerWidth'),false,panel);
       screenshots.push(await screenshot('english-'+panel));
+      if(panel==='network'){
+        // Purchase content is supplied by the server; ordinary packaging smoke stays offline.
+        assert.equal(await client.evaluate("document.querySelector('[data-cloud-open-sponsor]').getAttribute('aria-controls')"),'cloud-sponsor-dialog');
+        assert.equal(await client.evaluate("document.querySelector('#cloud-sponsor-dialog').open"),false);
+        assert.equal(await client.evaluate("document.querySelector('[data-cloud-show-sponsor-qr]')===null"),true);
+        assert.equal(await client.evaluate("document.querySelector('[data-cloud-web-allow]').hidden"),true);
+      }
     }
     await client.evaluate("document.getElementById('language').value='zh';document.getElementById('language').dispatchEvent(new Event('change'))");
     await until(()=>client.evaluate("document.documentElement.lang==='zh-CN'&&!document.getElementById('language').disabled"),'Chinese switch');

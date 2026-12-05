@@ -688,6 +688,14 @@ class AntigravityCli:
             return int(value.strip())
         return None
 
+    def _cache_context_window(self, cache_key, step_count, value):
+        with self._lock:
+            self._context_window_cache[cache_key] = (time.monotonic(), step_count, dict(value) if value else None)
+            if len(self._context_window_cache) > 128:
+                for stale in list(self._context_window_cache.keys())[:-64]:
+                    if stale != cache_key:
+                        self._context_window_cache.pop(stale, None)
+
     def context_window_metadata(self, conversation_id, *, surface='app', step_count=None, max_age=15.0):
         """Read latest native context window size (and estimated tokens) from generator metadata."""
         if not isinstance(conversation_id, str) or not conversation_id.strip():
@@ -698,11 +706,15 @@ class AntigravityCli:
             cached = self._context_window_cache.get(cache_key)
             if max_age > 0 and cached and cached[1] == step_count and (now - cached[0]) < max_age:
                 return dict(cached[2]) if isinstance(cached[2], dict) else None
-        res = self.call_ls_rpc(
-            'GetCascadeTrajectoryGeneratorMetadata',
-            {'cascadeId': conversation_id},
-            surface=surface,
-        )
+        try:
+            res = self.call_ls_rpc(
+                'GetCascadeTrajectoryGeneratorMetadata',
+                {'cascadeId': conversation_id},
+                surface=surface,
+            )
+        except BridgeUnavailable:
+            self._cache_context_window(cache_key, step_count, None)
+            raise
         entries = res.get('generatorMetadata') or res.get('generator_metadata')
         found = None
         if isinstance(entries, list):
@@ -726,12 +738,7 @@ class AntigravityCli:
                 if used is not None:
                     found['estimatedTokensUsed'] = used
                 break
-        with self._lock:
-            self._context_window_cache[cache_key] = (time.monotonic(), step_count, dict(found) if found else None)
-            if len(self._context_window_cache) > 128:
-                for stale in list(self._context_window_cache.keys())[:-64]:
-                    if stale != cache_key:
-                        self._context_window_cache.pop(stale, None)
+        self._cache_context_window(cache_key, step_count, found)
         return found
 
     def waiting_state_by_cid(self, *, surface='app', max_age=2.0, expected_identity=None):

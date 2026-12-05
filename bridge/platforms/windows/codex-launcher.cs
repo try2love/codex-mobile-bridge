@@ -47,10 +47,11 @@ class CodexLauncher {
         } finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    static int Run(string executable, IEnumerable<string> arguments) {
+    static int Run(string executable, IEnumerable<string> arguments, bool native = false) {
         var info = new ProcessStartInfo(executable, String.Join(" ", arguments.Select(Quote)));
         info.UseShellExecute = false; info.CreateNoWindow = true;
         info.EnvironmentVariables.Remove("CMB_CODEX_DESKTOP_CONFIGURATION");
+        if (native) info.EnvironmentVariables["CODEX_CLI_PATH"] = executable;
         // .NET Framework only sets STARTF_USESTDHANDLES when a stream is
         // redirected. Without it, a no-window child can lose the App's pipes.
         // Keep stdin/stdout on their original byte handles; drain stderr as
@@ -73,6 +74,22 @@ class CodexLauncher {
         return null;
     }
 
+    static string RegisteredCli(Dictionary<string, object> record) {
+        if (record == null || !record.ContainsKey("cli") || !(record["cli"] is string)) return null;
+        string cli = Path.GetFullPath((string)record["cli"]);
+        string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OpenAI\Codex\bin");
+        var parent = Directory.GetParent(Path.GetDirectoryName(cli));
+        if (String.Equals(Path.GetFileName(cli), "codex.exe", StringComparison.OrdinalIgnoreCase) &&
+                parent != null && String.Equals(parent.FullName, cache, StringComparison.OrdinalIgnoreCase) && Directory.Exists(cache)) {
+            // Match the native downloaded-runtime policy; never substitute a
+            // different outside CLI or guess a version/hash directory.
+            string latest = Directory.GetDirectories(cache).Select(folder => Path.Combine(folder, "codex.exe"))
+                .Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+            if (latest != null) return latest;
+        }
+        return File.Exists(cli) ? cli : null;
+    }
+
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--self-check") {
             Console.WriteLine("Codex ordinary launch dispatcher ready"); return 0;
@@ -81,7 +98,24 @@ class CodexLauncher {
             string own = Process.GetCurrentProcess().MainModule.FileName;
             string root = Directory.GetParent(Directory.GetParent(Directory.GetParent(own).FullName).FullName).FullName;
             var record = Configuration(root);
-            if (record != null && Convert.ToInt32(record["version"]) == 1) {
+            using (var caller = Parent()) {
+                if (String.Equals(Path.GetFileName(caller.MainModule.FileName), "wsl.exe", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The original WSL Linux CLI is not bound; refusing to substitute the Windows CLI. Use the original WSL CLI directly.");
+            }
+            if (record != null && Convert.ToInt32(record["version"]) == 1 &&
+                    (!record.ContainsKey("enabled") || !Object.Equals(record["enabled"], false))) {
+                // Helpers and standalone CLI callers need no Desktop ownership
+                // or active graphical session. Only App image candidates enter
+                // the gateway, which still verifies the full owner identity.
+                using (var parent = Parent()) {
+                    string application = record.ContainsKey("application") ? record["application"] as string : null;
+                    if (application != null && !String.Equals(Path.GetFileName(parent.MainModule.FileName),
+                            Path.GetFileName(application), StringComparison.OrdinalIgnoreCase)) {
+                        string native = RegisteredCli(record);
+                        if (native != null && !String.Equals(native, own, StringComparison.OrdinalIgnoreCase))
+                            return Run(native, args, true);
+                    }
+                }
                 var command = ((System.Collections.IEnumerable)record["command"]).Cast<object>().Select(v => (string)v).ToArray();
                 if (command.Length > 0 && File.Exists(command[0]))
                     return Run(command[0], command.Skip(1).Concat(args));
@@ -93,9 +127,12 @@ class CodexLauncher {
                 foreach (string relative in new[] { @"resources\codex.exe", @"resources\codex-cli\bin\codex.exe" }) {
                     string native = Path.Combine(folder, relative);
                     if (File.Exists(native) && !String.Equals(native, own, StringComparison.OrdinalIgnoreCase))
-                        return Run(native, args);
+                        return Run(native, args, true);
                 }
             }
+            string registered = RegisteredCli(record);
+            if (registered != null && !String.Equals(registered, own, StringComparison.OrdinalIgnoreCase))
+                return Run(registered, args, true);
             throw new IOException("Codex bundled executable is unavailable");
         } catch (Exception error) {
             Console.Error.WriteLine("Codex launcher: " + error.Message); return 127;

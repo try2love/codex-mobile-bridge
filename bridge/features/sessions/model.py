@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 import ntpath
 from bridge.clients.codex.ipc_json import StoredString, join_text, json_body
-from bridge.features.sessions.tool_images import extract_tool_images
+from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
 
 
@@ -167,6 +167,14 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
         row['_syntheticId'] = True
     if kind == 'reasoning':
         row.update({field: item[field] for field in ('model', 'effort') if field in item})
+    if kind == 'imageGeneration':
+        row.update(role='activity', title='图片预览', text='')
+        if item.get('status') == 'completed' and (content := generated_image_content(item.get('result'))):
+            extract = image_cache.extract if image_cache is not None else extract_tool_images
+            _, images = extract(content)
+            if images:
+                row['attachments'] = images
+        return row
     if not include_body and kind not in ('userMessage', 'steeringUserMessage', 'agentMessage', 'assistantMessage', 'error', 'planImplementation'):
         titles = {'reasoning': '思考摘要', 'commandExecution': '执行命令', 'fileChange': '文件变更',
                   'FileChange': '文件变更', 'ImageView': '图片预览', 'imageView': '图片预览'}
@@ -298,6 +306,29 @@ def permission_mode(state, *, legacy_reviewer=False):
     return 'custom'
 
 
+def resumable_turn(state):
+    """Match the native composer's interrupted/transient-error continuation."""
+    turns = ordered_turns(state)
+    if (not turns or (state.get('threadRuntimeStatus') or {}).get('type') not in ('idle', 'systemError') or
+            state.get('threadGoal') or state.get('completedThreadGoal') or pending_requests(state) or
+            any(turn.get('status') == 'inProgress' for turn in turns)):
+        return None
+    turn = turns[-1]
+    if turn.get('status') == 'interrupted':
+        return turn.get('turnId')
+    error = turn.get('error') or {}
+    if turn.get('status') != 'failed' or not isinstance(error, dict):
+        return None
+    info, message = error.get('codexErrorInfo'), error.get('message', '')
+    transient = (isinstance(info, str) and info in ('serverOverloaded', 'policyCapacityUnavailable', 'internalServerError') or
+                 isinstance(info, dict) and bool(set(info) & {'httpConnectionFailed', 'responseStreamConnectionFailed',
+                    'responseStreamDisconnected', 'responseTooManyFailedAttempts'}))
+    if info == 'other' and isinstance(message, str):
+        transient = not re.search(r'\b(?:usage|quota|rate[\s_-]+limit(?:s|ed|ing)?|billing|credits?)\b', message, re.I) and bool(
+            re.search(r"\bmodel\s+is\s+temporarily\s+unavailable\b|^stream\s+disconnected\s+before\s+completion:\s*we['’]re\s+currently\s+processing\s+too\s+many\s+requests\b", message, re.I))
+    return turn.get('turnId') if transient else None
+
+
 def context_usage(state):
     """Last request occupancy, never the cumulative thread billing counter."""
     info = state.get('latestTokenUsageInfo')
@@ -380,7 +411,7 @@ def prepend_saved_process(live_turns, saved_turns):
 
 
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
-                    retain_transfer_attachments=False):
+                    retain_transfer_attachments=False, question_answers=()):
     turns = ordered_turns(state)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
@@ -514,11 +545,11 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             "collaborationMode": (state.get("latestCollaborationMode") or {}).get("mode"),
             **({'serviceTier': tier['serviceTier']} if 'serviceTier' in tier else {}),
             "goal": copy.deepcopy(state.get("threadGoal") or state.get("completedThreadGoal")),
-            "turns": result, "requests": pending_requests(state), "historyWindowMore": window_more,
+            "turns": result, "requests": pending_requests(state, question_answers=question_answers), "historyWindowMore": window_more,
             "historyComplete": history.get("isComplete", state.get("turnsPagination", {}).get("hasLoadedOldest", True))}
 
 
-def pending_requests(state):
+def pending_requests(state, *, question_answers=()):
     turns = ordered_turns(state)
     requests = []
     for request in state.get("requests", []):
@@ -531,7 +562,7 @@ def pending_requests(state):
             elif request.get("method") == "item/commandExecution/requestApproval" and not normalized["params"].get("command"):
                 normalized["params"]["command"] = related.get("command", "")
         requests.append(normalized)
-    return requests + async_requests(state)
+    return requests + async_requests(state, question_answers=question_answers)
 
 
 def computer_use_approval(params):
@@ -603,18 +634,50 @@ def question_replies(text):
         return []
 
 
-def async_requests(state):
+def _async_question_id(item_id, index):
+    return json.dumps(["request_user_input_async", item_id, index], ensure_ascii=False, separators=(",", ":"))
+
+
+def async_question_answers(turn):
+    answered = set()
+    text = text_content((turn.get("params") or {}).get("input", []))
+    answered.update(r.get("questionItemId") for r in question_replies(text))
+    for item in items_array(turn.get("items")):
+        if item.get("type") == "userMessage" or (item.get("type") == "steeringUserMessage" and item.get("status") == "accepted"):
+            text = text_content(item.get("content", item.get("input", [])))
+            answered.update(r.get("questionItemId") for r in question_replies(text))
+    return answered
+
+
+def retain_async_question_answers(state, previous=None, *, replace_complete=False):
+    """Keep compact reply evidence while hosted item bodies leave the window."""
+    turns = ordered_turns(state)
+    previous = {turn.get('turnId'): turn.get('_asyncQuestionAnswers', [])
+                for turn in ordered_turns(state if previous is None else previous)}
+    questions = {_async_question_id(item['id'], index) for turn in turns
+                 for item in items_array(turn.get('items'))
+                 if item.get('type') == 'agentMessage' and item.get('questions')
+                 for index in range(len(item['questions']))}
+    for turn in turns:
+        answered = async_question_answers(turn)
+        if not replace_complete or turn.get('_itemsComplete') is False:
+            answered.update(previous.get(turn.get('turnId'), []))
+        answered &= questions
+        if answered:
+            turn['_asyncQuestionAnswers'] = sorted(answered)
+        else:
+            turn.pop('_asyncQuestionAnswers', None)
+
+
+def async_requests(state, *, question_answers=()):
     result = []
     turns = ordered_turns(state)
-    # An answer can start a new turn while other cards remain pending.
-    answered = set()
+    # An answer can start a new turn while other cards remain pending, and its
+    # body can later leave the hosted window while the question stays visible.
+    answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
+    answered.update(question_answers)
     for turn in turns:
-        text = text_content((turn.get("params") or {}).get("input", []))
-        answered.update(r.get("questionItemId") for r in question_replies(text))
-        for item in items_array(turn.get("items")):
-            if item.get("type") == "userMessage" or (item.get("type") == "steeringUserMessage" and item.get("status") == "accepted"):
-                text = text_content(item.get("content", item.get("input", [])))
-                answered.update(r.get("questionItemId") for r in question_replies(text))
+        answered.update(async_question_answers(turn))
     for turn in turns:
         if turn.get("status") not in ("inProgress", "completed"):
             continue
@@ -623,7 +686,7 @@ def async_requests(state):
                 continue
             questions = []
             for index, question in enumerate(item["questions"]):
-                key = json.dumps(["request_user_input_async", item["id"], index], ensure_ascii=False, separators=(",", ":"))
+                key = _async_question_id(item["id"], index)
                 if key not in answered:
                     questions.append({"id": key, "question": question["title"], "options": [{"label": o} for o in (question.get("options") or [])]})
             if questions:

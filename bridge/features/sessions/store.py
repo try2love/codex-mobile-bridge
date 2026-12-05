@@ -305,6 +305,8 @@ class SessionStore:
         self.source = source
         self.home = Path(codex_home).resolve()
         self.history_cache = OrderedDict()
+        self.question_cache = OrderedDict()
+        self.question_lock = threading.Lock()
         self.input_time_cache = OrderedDict()
         self.history_lock = threading.Lock()
         self.cli_inputs_lock = threading.Lock()
@@ -887,16 +889,21 @@ class SessionStore:
                     matches.append(path)
         return matches[0] if len(matches) == 1 else None
 
-    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False):
+    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False, questions=False):
         # Newer rollouts can be branches: their filename supplies the physical
         # index key, while every segment's header identifies the logical chat.
         columns = {row[1] for row in conn.execute('PRAGMA table_info(thread_items)')}
         extras = [name for name in ('item_id', 'item_type', 'started_at_ms', 'completed_at_ms') if name in columns]
         if metadata and not {'item_id', 'item_type'} <= columns:
             return []
+        if questions and 'item_type' not in columns:
+            return None
         fields = ['thread_id', 'turn_id', *([] if metadata else ['item_json']), *extras]
         message_filter = ("AND item_type IN ('AgentMessage','agentMessage','assistantMessage','UserMessage','userMessage','steeringUserMessage') "
                           if metadata else '')
+        if questions:
+            message_filter = ("AND item_type IN ('UserMessage','userMessage','steeringUserMessage') "
+                              "AND instr(item_json, 'send_user_message_question_reply') > 0 ")
         segment = thread_id
         header = self._segment_header(rollout)
         if header.get('history_base'):
@@ -926,8 +933,8 @@ class SessionStore:
             args = (segment,) if end is None else (segment, end, end)
             rows.extend(conn.execute('SELECT ' + ', '.join(fields) + ' FROM thread_items WHERE thread_id=? '
                                      + clause + message_filter + 'ORDER BY rollout_ordinal DESC LIMIT ?',
-                                     (*args, limit - len(rows))))
-            if len(rows) >= limit or not header.get('history_base'):
+                                     (*args, limit - len(rows) if limit is not None else -1)))
+            if (limit is not None and len(rows) >= limit) or not header.get('history_base'):
                 return rows
             base = header['history_base']
             if not isinstance(base, dict):
@@ -946,6 +953,133 @@ class SessionStore:
                     return None
                 header = self._segment_header(path)
         return None
+
+    def question_replies(self, thread_id):
+        """Read only persisted reply candidates, independently of the live item window.
+
+        Native history is the durable source. This bounded LRU is disposable and
+        keyed by the exact physical segments, including edit/truncation identity.
+        The caller still validates the reply wrapper and current native turn IDs.
+        """
+        try:
+            snapshot = self.transfer_snapshot(thread_id)
+        except sqlite3.Error as exc:
+            raise StoreUnavailable('Native question reply index is unavailable') from exc
+        segments = snapshot.get('segments', [])
+        retained = snapshot.get('nativeIndex')
+        if not segments:
+            if retained is None:
+                return []
+            index = _retained_index_module()
+            try:
+                with index.connection(self.home) as conn:
+                    index.verify(self.home, conn, retained)
+                    rows = conn.execute('SELECT turn_id,item_json FROM thread_items WHERE thread_id=? '
+                                        'AND rollout_ordinal<=? AND instr(item_json, ?) > 0',
+                                        (thread_id, retained['end'], 'send_user_message_question_reply'))
+                    turns = self._question_reply_rows(rows)
+                    index.verify(self.home, conn, retained)
+            except sqlite3.Error as exc:
+                raise StoreUnavailable('Native question reply index is unavailable') from exc
+            return turns
+        stamps = tuple(Path(segment[0]).stat().st_ctime_ns for segment in segments)
+        index_stamps = self._question_index_stamp()
+        key = (thread_id, tuple(tuple(segment) for segment in segments), stamps, index_stamps)
+        with self.question_lock:
+            # On supported Windows Python versions ctime is creation time, not
+            # content-change time. Re-read candidates there after an edit.
+            cacheable = sys.platform != 'win32'
+            if cacheable and key in self.question_cache:
+                self.question_cache.move_to_end(key)
+                return copy.deepcopy(self.question_cache[key])
+            turns = self._indexed_question_replies(thread_id, segments[-1])
+            if turns is None:
+                turns = self._rollout_question_replies(thread_id, segments)
+            # A changed source cannot publish answers from an abandoned branch.
+            try:
+                current = self.transfer_snapshot(thread_id)
+            except sqlite3.Error as exc:
+                raise StoreUnavailable('Native question reply index is unavailable') from exc
+            if (current.get('segments') != segments or
+                    tuple(Path(segment[0]).stat().st_ctime_ns for segment in segments) != stamps or
+                    self._question_index_stamp() != index_stamps):
+                raise ValueError('Question reply source changed during read')
+            if cacheable:
+                self.question_cache[key] = turns
+            while len(self.question_cache) > 8:
+                self.question_cache.popitem(last=False)
+            return copy.deepcopy(turns)
+
+    def _question_index_stamp(self):
+        result = []
+        for suffix in ('', '-wal'):
+            path = self.home / ('thread_history_1.sqlite' + suffix)
+            try:
+                st = path.stat()
+                result.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+            except FileNotFoundError:
+                result.append(None)
+        return tuple(result)
+
+    @staticmethod
+    def _question_reply_rows(rows):
+        turns = {}
+        for row in rows:
+            item = json.loads(row['item_json'])
+            if not isinstance(item, dict):
+                raise ValueError('Invalid native reply item')
+            if item.get('type') not in ('userMessage', 'steeringUserMessage'):
+                continue
+            turn = turns.setdefault(row['turn_id'], {'turnId': row['turn_id'], 'items': []})
+            turn['items'].append(item)
+        return list(turns.values())
+
+    def _indexed_question_replies(self, thread_id, segment):
+        database = self.home / 'thread_history_1.sqlite'
+        try:
+            with database.open('rb') as stream:
+                wal_mode = stream.read(20)[18:20] == b'\x02\x02'
+            if wal_mode and not all(Path(str(database) + suffix).exists() for suffix in ('-wal', '-shm')):
+                return None
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.2)) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute('BEGIN')
+                rows = self._index_tail(conn, Path(segment[0]), thread_id, segment[3], None, questions=True)
+                if rows is None:
+                    return None
+                return self._question_reply_rows(rows)
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+            return None
+
+    @staticmethod
+    def _rollout_question_replies(thread_id, segments):
+        turns, current = {}, None
+        for name, dev, ino, size, modified, end in segments:
+            current = None
+            with Path(name).open('rb') as stream:
+                stamp = os.fstat(stream.fileno())
+                if (stamp.st_dev, stamp.st_ino) != (dev, ino) or stamp.st_size < size:
+                    raise ValueError('Question reply source changed during read')
+                while stream.tell() < end:
+                    line = stream.readline(min(end - stream.tell(), 1024 * 1024))
+                    if not line.endswith(b'\n'):
+                        # Large tool outputs are irrelevant to accepted replies.
+                        while line and not line.endswith(b'\n') and stream.tell() < end:
+                            line = stream.readline(min(end - stream.tell(), 1024 * 1024))
+                        continue
+                    if b'"task_started"' not in line and b'send_user_message_question_reply' not in line:
+                        continue
+                    record = next(_records([line]), {})
+                    payload = record.get('payload') or {}
+                    if not isinstance(payload, dict):
+                        continue
+                    if record.get('type') == 'event_msg' and payload.get('type') == 'task_started':
+                        current = payload.get('turn_id') if payload.get('thread_id', thread_id) == thread_id else None
+                    elif (current and record.get('type') == 'response_item' and payload.get('type') == 'message'
+                          and payload.get('role') == 'user'):
+                        turn = turns.setdefault(current, {'turnId': current, 'items': []})
+                        turn['items'].append({'type': 'userMessage', 'content': payload.get('content', [])})
+        return list(turns.values())
 
     def history_revision(self, thread_id):
         return self.history_status(thread_id)['revision']
@@ -1109,6 +1243,7 @@ class SessionStore:
                 def header_for(row):
                     if row['turn_id'] not in headers:
                         header = conn.execute('SELECT turn_id, status, error_json, started_at, first_user_item_id, '
+                                              + ('completed_at, ' if 'completed_at' in columns else 'NULL AS completed_at, ')
                                               + ('rollout_byte_offset ' if has_offsets else 'NULL AS rollout_byte_offset ')
                                               + 'FROM thread_turns WHERE thread_id=? AND turn_id=?',
                                               (row['thread_id'], row['turn_id'])).fetchone()
@@ -1124,6 +1259,11 @@ class SessionStore:
                                                 '_firstUserItemId': header['first_user_item_id'],
                                                 'error': json.loads(header['error_json']) if header['error_json'] else None,
                                                 'items': []}
+                        ended = header['completed_at']
+                        if header['status'] in ('completed', 'interrupted', 'failed') and type(ended) in (int, float) and ended > 0:
+                            # Older or inherited turns may be outside the bounded
+                            # rollout tail; their native index still owns the end.
+                            headers[row['turn_id']]['completedAt'] = ended * 1000
                     return headers[row['turn_id']]
 
                 for row in selected:
@@ -1205,6 +1345,8 @@ class SessionStore:
                 turn['_recordedReplyLabel'] = labels.get(turn['turnId'], {})
             for turn in metadata_turns.values():
                 turn['_recordedReplyLabel'] = labels.get(turn['id'], {})
+                if headers[turn['id']].get('completedAt') is not None:
+                    turn['completedAt'] = headers[turn['id']]['completedAt']
                 if turn['id'] in completed_turns:
                     turn['completedAt'] = completed_turns[turn['id']]
                 for item in turn['messages']:
@@ -1353,7 +1495,12 @@ class SessionStore:
                     # The response_item supplies display text; this separate
                     # persisted event supplies the native acceptance identity.
                     persisted_user_ids.append(item.get('client_id'))
-                if isinstance(item, dict) and item.get("type") in ("ImageView", "imageView"):
+                if (isinstance(item, dict) and item.get('type') == 'Extension' and
+                        item.get('kind') == 'image_gen.generation' and current is not None and
+                        payload.get('thread_id') == thread_id and payload.get('turn_id') == current['turnId']):
+                    items.append({**{key: item.get(key) for key in ('id', 'status', 'result')},
+                                  'type': 'imageGeneration'})
+                elif isinstance(item, dict) and item.get("type") in ("ImageView", "imageView"):
                     # ImageView evidence only exists in event records. Preserve it
                     # so saved history can still render the image after restart.
                     if current is None:

@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -25,6 +26,59 @@ OWNED_CONFIG = {
 
 
 class TailscaleTests(unittest.TestCase):
+    def test_macos_status_uses_cli_child_environment_without_changing_parent(self):
+        result = subprocess.CompletedProcess([], 0, json.dumps(STATUS), '')
+        environment = {'PATH': '/fixture/bin', 'TAILSCALE_BE_CLI': '0'}
+        with patch.dict(os.environ, environment, clear=True), \
+             patch.object(tailscale.sys, 'platform', 'darwin'), \
+             patch.object(tailscale.subprocess, 'run', return_value=result) as run:
+            self.assertEqual(tailscale.command_json('/fixture/Tailscale', ['status', '--json']), STATUS)
+            self.assertEqual(run.call_args.kwargs['env'], {**environment, 'TAILSCALE_BE_CLI': '1'})
+            self.assertEqual(dict(os.environ), environment)
+
+    def test_macos_foreground_uses_the_same_cli_child_environment(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            tunnel = tailscale.TailscaleTunnel(ENTRY, 8787, folder)
+            process = MagicMock()
+            process.stdout = io.StringIO('')
+            def monitored(*args):
+                tunnel.stopped.set()
+                return 'stopped'
+            environment = {'PATH': '/fixture/bin'}
+            with patch.dict(os.environ, environment, clear=True), \
+                 patch.object(tailscale.sys, 'platform', 'darwin'), \
+                 patch.object(tailscale, 'require_identity'), \
+                 patch.object(tailscale, 'executable', return_value='/fixture/Tailscale'), \
+                 patch.object(tailscale, 'command_json', return_value={}), \
+                 patch.object(tailscale.subprocess, 'Popen', return_value=process) as spawn, \
+                 patch.object(tunnel, '_monitor_process', side_effect=monitored), \
+                 patch.object(tunnel, '_terminate'):
+                tunnel._run()
+                self.assertEqual(spawn.call_args.kwargs['env'], {**environment, 'TAILSCALE_BE_CLI': '1'})
+                self.assertEqual(dict(os.environ), environment)
+
+    def test_other_platforms_preserve_the_original_child_environment(self):
+        result = subprocess.CompletedProcess([], 0, json.dumps(STATUS), '')
+        environment = {'PATH': '/fixture/bin', 'TAILSCALE_BE_CLI': '0'}
+        for platform in ('linux', 'win32'):
+            with self.subTest(platform=platform), patch.dict(os.environ, environment, clear=True), \
+                 patch.object(tailscale.sys, 'platform', platform), \
+                 patch.object(tailscale.subprocess, 'run', return_value=result) as run:
+                tailscale.command_json('/fixture/tailscale', ['status', '--json'])
+                self.assertEqual(run.call_args.kwargs['env'], environment)
+                self.assertEqual(dict(os.environ), environment)
+
+    def test_status_failure_is_sanitized_without_assuming_login_or_upgrade(self):
+        for output, code in (('private@example.test secret-token', 0), ('{}', 1)):
+            result = subprocess.CompletedProcess([], code, output, 'private login URL')
+            with self.subTest(output=output), \
+                 patch.object(tailscale.subprocess, 'run', return_value=result), \
+                 self.assertRaises(ValueError) as raised:
+                tailscale.command_json('/fixture/Tailscale', ['status', '--json'])
+            self.assertNotIn('private', str(raised.exception))
+            self.assertNotIn('更新', str(raised.exception))
+            self.assertNotIn('登录', str(raised.exception))
+
     def test_running_route_requires_consecutive_conflicts_before_blocking(self):
         for owned in (False, True):
             with self.subTest(owned=owned), tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
@@ -304,6 +358,18 @@ class TailscaleTests(unittest.TestCase):
             value['preferences']['connections'] = [{**ENTRY, 'enabled': False}]
             desktop.save(value)
             self.assertNotIn(ENTRY['publicUrl'], desktop.config()['origins'])
+
+    def test_read_draft_address_before_creating_connection(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            desktop = Desktop(folder)
+            before = desktop.preferences()
+            with patch.object(tailscale, 'inspect', return_value={'state': 'ready'}) as inspect:
+                desktop.tailscale_setup({'draftPort': 8443})
+                self.assertEqual(inspect.call_args.args[0]['tailscalePort'], 8443)
+                with self.assertRaisesRegex(ValueError, 'HTTPS 端口'):
+                    desktop.tailscale_setup({'draftPort': 80})
+                self.assertEqual(inspect.call_count, 1)
+            self.assertEqual(desktop.preferences(), before)
 
     def test_address_notifications_only_offer_connected_tailscale_entry(self):
         preferences = {'connections': [ENTRY]}

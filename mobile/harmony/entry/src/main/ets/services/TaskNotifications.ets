@@ -12,6 +12,7 @@ export class TaskNotifications {
   private prefs: preferences.Preferences | null = null;
   private context: common.UIAbilityContext | null = null;
   private http: GatewayHttp = new GatewayHttp(75000);
+  private changes: GatewayHttp = new GatewayHttp(3600000);
   private generation: number = 0;
   private timer: number = -1;
   private foreground: boolean = true;
@@ -34,13 +35,13 @@ export class TaskNotifications {
   }
   detach(): void { this.stop(); this.base = ''; this.cookie = ''; this.identity = ''; }
   visibility(foreground: boolean): void { this.foreground = foreground; this.restart(); }
-  private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); }
+  private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel(); }
   private current(generation: number): boolean {
     return generation === this.generation && this.foreground && this.enabled() && DeviceBinding.cookies(this.base) === this.cookie;
   }
   private restart(): void {
     this.stop(); const generation = this.generation;
-    if (this.current(generation)) { this.receive(generation, true).catch(() => {}); }
+    if (this.current(generation)) { this.subscribe(generation, 1).catch(() => {}); }
   }
   private async checkpoint(binding: string): Promise<ArchiveObject> {
     try {
@@ -49,7 +50,7 @@ export class TaskNotifications {
       if (saved['binding'] === binding && typeof saved['streamId'] === 'string' && (saved['streamId'] as string).length <= 128 &&
         Number.isSafeInteger(saved['cursor']) && (saved['cursor'] as number) >= 0) { return saved; }
     } catch {}
-    return { binding, streamId: '', cursor: 0 };
+    return { 'binding': binding, 'streamId': '', 'cursor': 0 };
   }
   private async save(checkpoint: ArchiveObject, generation: number): Promise<void> {
     if (!this.current(generation) || !this.prefs) { throw new Error('通知连接已变化'); }
@@ -67,24 +68,69 @@ export class TaskNotifications {
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: { title: String(event['title'] || '任务提醒').slice(0, 160), text: String(event['body'] || '电脑任务有新进展').slice(0, 600) } } });
   }
-  private async receive(generation: number, verify: boolean): Promise<void> {
-    let delay = 3000;
+  private async subscribe(generation: number, backoff: number): Promise<void> {
+    if (!this.current(generation)) { return; }
+    let dirty = false, reading = false, line = '', bodyFailed = false, invalid = false;
+    const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+    const refresh = async (): Promise<void> => {
+      dirty = true;
+      if (reading) { return; }
+      reading = true;
+      try {
+        while (dirty && this.current(generation)) {
+          dirty = false; await this.receive(generation); backoff = 1;
+        }
+      } catch { bodyFailed = true; this.changes.cancel(); }
+      finally { reading = false; }
+    };
     try {
-      if (!this.current(generation)) { return; }
-      if (verify) {
-        const proof = await this.http.json(this.base, '/api/auth', this.cookie) as ArchiveObject;
-        const sync = proof['sessionSync'] as ArchiveObject;
-        if (!this.current(generation) || proof['authenticated'] !== true || sync?.['version'] !== 1 || sync['gatewayId'] !== this.gateway || sync['identity'] !== this.identity) { return; }
-      }
+      const proof = await this.http.json(this.base, '/api/auth', this.cookie) as ArchiveObject;
+      const sync = proof['sessionSync'] as ArchiveObject;
+      if (!this.current(generation) || proof['authenticated'] !== true || sync?.['version'] !== 1 || sync['gatewayId'] !== this.gateway || sync['identity'] !== this.identity) { return; }
+      const result = await this.changes.request(this.base, '/api/updates', this.cookie, 1024 * 1024, chunk => {
+        if (!this.current(generation) || bodyFailed) { throw new Error('通知连接已变化'); }
+        // RCP supplies body chunks before the final HTTP status. Error pages
+        // must not hide a definite capability or authentication response.
+        if (invalid) { return; }
+        for (const char of decoder.decodeToString(new Uint8Array(chunk))) {
+          if (char !== '\n') {
+            if (line.length >= 128) { invalid = true; return; }
+            line += char;
+          } else {
+            if (line === 'data: changed') { refresh().catch(() => {}); }
+            else if (line && !line.startsWith(':')) { invalid = true; return; }
+            line = '';
+          }
+        }
+      });
+      if ([401, 403].includes(result.status)) { return; }
+      if ([404, 405, 501].includes(result.status)) { this.poll(generation).catch(() => {}); return; }
+    } catch (error) { if (error instanceof Error && /^网关请求失败 (401|403)$/.test(error.message)) { return; } }
+    if (this.current(generation)) {
+      this.timer = setTimeout(() => { this.subscribe(generation, Math.min(30, backoff * 2)).catch(() => {}); }, backoff * 1000);
+    }
+  }
+
+  private async poll(generation: number): Promise<void> {
+    if (!this.current(generation)) { return; }
+    let delay = 3000;
+    try { delay = await this.receive(generation, true); }
+    catch (error) { if (error instanceof Error && /^网关请求失败 (401|403)$/.test(error.message)) { return; } }
+    if (this.current(generation)) {
+      this.timer = setTimeout(() => { this.poll(generation).catch(() => {}); }, delay);
+    }
+  }
+
+  private async receive(generation: number, legacy: boolean = false): Promise<number> {
       const binding = await Digest.sha256(new util.TextEncoder().encodeInto(this.cookie));
-      if (!this.current(generation)) { return; }
+      if (!this.current(generation)) { return 0; }
       const checkpoint = await this.checkpoint(binding), stream = checkpoint['streamId'] as string;
-      if (!this.current(generation)) { return; }
+      if (!this.current(generation)) { return 0; }
       const revision = checkpoint['revision'] as string;
-      const waiting = !!stream && /^[a-f0-9]{32}$/.test(revision || '');
+      const waiting = legacy && !!stream && /^[a-f0-9]{32}$/.test(revision || '');
       const query = '?after=' + checkpoint['cursor'] + (waiting ? '&wait=60&streamId=' + encodeURIComponent(stream) + '&revision=' + revision : '');
       const started = Date.now(), data = await this.http.json(this.base, '/api/mobile/events' + query, this.cookie) as ArchiveObject;
-      if (!this.current(generation)) { return; }
+      if (!this.current(generation)) { return 0; }
       if (typeof data['streamId'] !== 'string' || !(data['streamId'] as string).length || (data['streamId'] as string).length > 128 ||
         !Number.isSafeInteger(data['cursor']) || (data['cursor'] as number) < 0 || !Array.isArray(data['events'])) { throw new Error('无效通知快照'); }
       const same = stream === data['streamId']; let previous = checkpoint['cursor'] as number;
@@ -94,14 +140,12 @@ export class TaskNotifications {
           const sequence = event['sequence'] as number;
           if (!Number.isSafeInteger(sequence) || sequence <= previous || sequence > (data['cursor'] as number)) { throw new Error('无效通知顺序'); }
           if (event['unread'] !== false) { await this.post(stream, event, generation); }
-          previous = sequence; await this.save({ binding, streamId: stream, cursor: sequence }, generation);
+          previous = sequence; await this.save({ 'binding': binding, 'streamId': stream, 'cursor': sequence }, generation);
         }
       }
       // First use and stream replacement establish a baseline, never replay old alerts.
-      await this.save({ binding, streamId: data['streamId'], cursor: data['cursor'],
-        revision: data['enabled'] === true && data['longPoll'] === 60 ? data['revision'] || '' : '' }, generation);
-      delay = waiting ? Math.max(250, 1000 - (Date.now() - started)) : 3000;
-    } catch {}
-    if (this.current(generation)) { this.timer = setTimeout(() => { this.receive(generation, false).catch(() => {}); }, delay); }
+      await this.save({ 'binding': binding, 'streamId': data['streamId'], 'cursor': data['cursor'],
+        'revision': data['enabled'] === true && data['longPoll'] === 60 ? data['revision'] || '' : '' }, generation);
+      return waiting ? Math.max(250, 1000 - (Date.now() - started)) : 3000;
   }
 }

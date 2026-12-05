@@ -73,7 +73,7 @@ export struct OfflinePage {
             const raw = this.prefs.read('appearance') || (saved.length ? saved[0][0] as string : '');
             if (raw) { listing['appearance'] = JSON.parse(raw) as Object; }
             listing['lang'] = this.prefs.read('language') || 'zh';
-            listing['nativeTheme'] = { theme: this.prefs.read('theme') || 'system' }; return listing;
+            listing['nativeTheme'] = { 'theme': this.prefs.read('theme') || 'system' } as ArchiveObject; return listing;
           }
           if (action === 'session') { return archive.page(account, event['sessionId'] as string, event); }
           if (action === 'attachment' && this.transfers) { return this.transfers.attachment(account, event); }
@@ -105,7 +105,12 @@ export struct OfflinePage {
           .onControllerAttached(() => { this.controller.setCustomUserAgent(this.controller.getUserAgent() + ' ' + MobileIdentity.userAgent()); })
           .onTouch(event => { if (event.type === TouchType.Up) { this.guard.touch(); } })
           .onLoadIntercept(event => !event || !OfflineShell.contains(event.data.getRequestUrl()))
-          .onInterceptRequest(event => this.shell?.response(event?.request.getRequestUrl() || '', event?.request.getRequestMethod() || '') || null)
+          .onInterceptRequest(event => {
+            if (this.shell) { return this.shell.response(event?.request.getRequestUrl() || '', event?.request.getRequestMethod() || ''); }
+            const response = new WebResourceResponse();
+            response.setResponseCode(403); response.setReasonMessage('Forbidden'); response.setResponseData('');
+            return response;
+          })
           .onPageBegin(() => { this.generation++; this.guard.navigate(OfflineShell.ORIGIN); })
           .onPrompt(event => {
             if (!event) { return false; }

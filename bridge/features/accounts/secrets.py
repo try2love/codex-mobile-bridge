@@ -61,14 +61,21 @@ def migrate(data_dir, connection_id):
         changes = json.loads(value or '{}')
         if not isinstance(changes, dict) or not changes or set(changes) - set(FIELDS):
             raise ValueError('未找到可确认的旧连接凭据，原记录已保留')
+        validate_changes(changes)
         _save_local(data_dir, connection_id, changes, vault)
 
 
-def _save_local(data_dir, connection_id, changes, vault):
-    if not isinstance(changes, dict) or set(changes) - set(FIELDS) - {'clear'} or any(
-            not isinstance(changes.get(key, ''), str) or len(changes.get(key, '')) > 16384
-            or '\x00' in changes.get(key, '') for key in FIELDS):
+def validate_changes(changes, *, allow_clear=False):
+    allowed = (*FIELDS, 'clear') if allow_clear else FIELDS
+    if not isinstance(changes, dict) or any(key not in allowed for key in changes):
         raise ValueError('连接凭据格式不正确')
+    for key in FIELDS:
+        value = changes.get(key, '')
+        if not isinstance(value, str) or len(value) > 16384 or '\x00' in value:
+            raise ValueError('连接凭据格式不正确')
+
+
+def _save_local(data_dir, connection_id, changes, vault):
     stored = local_values(data_dir, vault)
     index_path = Path(data_dir)/'connection-vault.json'
     index = read_json(index_path, {})
@@ -133,12 +140,7 @@ def read(data_dir, connection_id):
 
 
 def save(data_dir, connection_id, changes):
-    if not isinstance(changes, dict) or set(changes) - set(FIELDS) - {'clear'}:
-        raise ValueError('连接凭据格式不正确')
-    for key in FIELDS:
-        value = changes.get(key, '')
-        if not isinstance(value, str) or len(value) > 16384 or '\x00' in value:
-            raise ValueError('连接凭据格式不正确')
+    validate_changes(changes, allow_clear=True)
     clear = changes.get('clear', False)
     if not isinstance(clear, bool):
         raise ValueError('清除凭据开关格式不正确')

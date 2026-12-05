@@ -1,14 +1,95 @@
 import Foundation
 
 @main enum DownloadManagerTests {
-    static func wait(_ message: String, seconds: Double = 12, until condition: () -> Bool) {
+    static func wait(_ message: @autoclosure () -> String, seconds: Double = 12, until condition: () -> Bool) {
         let limit = Date().addingTimeInterval(seconds)
         while !condition(), Date() < limit { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
-        precondition(condition(), message)
+        precondition(condition(), message())
     }
     static func settle(_ seconds: Double = 0.15) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+    static func cloudChecks(_ origin: String, scratch: URL) throws {
+        let gateway = "/d/01234567-89ab-cdef-0123-456789abcdef", scope = origin + "/d/01234567-89ab-cdef-0123-456789abcdef"
+        let path = "/api/desktop-sessions/claude/workspace/download"
+        let document = URL(string: scope + "/?client=claude#chat")!
+        precondition(DownloadManager.documentScope(document, origin: origin) == scope)
+        precondition(DownloadManager.documentScope(URL(string: origin + "/#chat")!, origin: origin) == origin)
+        let legacy = origin + "/d/" + String(repeating: "a", count: 32)
+        precondition(DownloadManager.documentScope(URL(string: legacy + "/#chat")!, origin: legacy) == legacy)
+        precondition(!DownloadManager.allows(URL(string: scope + path)!, origin: origin))
+        for badDocument in ["https://other.invalid/", scope + "/html-preview-shell", scope + "/../", scope + "/%2e%2e/", scope.replacingOccurrences(of: "01234567-", with: "0123456-") + "/", legacy + "/"] {
+            precondition(DownloadManager.documentScope(URL(string: badDocument)!, origin: origin) == nil, badDocument)
+        }
+        let other = origin + "/d/ffffffff-ffff-ffff-ffff-ffffffffffff"
+        for target in [other + path, origin + path, scope + "/api/auth", scope + "/../" + path, scope + "/%2e%2e/" + path, scope.replacingOccurrences(of: "http://", with: "http://user@") + path, "https://evil.invalid" + gateway + path] {
+            precondition(!DownloadManager.allows(URL(string: target)!, origin: origin, scope: scope), target)
+        }
+        for badScope in [other, "https://evil.invalid", scope + "/html-preview-shell"] {
+            precondition(!DownloadManager.allows(URL(string: scope + path)!, origin: origin, scope: badScope))
+        }
+        let thread = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        for route in [path, "/api/sessions/diagnostics", "/api/sessions/\(thread)/files/" + String(repeating: "a", count: 64), "/api/sessions/\(thread)/desktop-images/" + String(repeating: "a", count: 64) + "?download=1"] {
+            precondition(DownloadManager.allows(URL(string: scope + route)!, origin: origin, scope: scope))
+        }
+        func cookie(_ name: String = "__Host-bridge_web_client", domain: String = "cloud.example", path: String = "/", secure: Bool = true, expired: Bool = false) -> HTTPCookie {
+            var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: "fixture", .domain: domain, .path: path, .expires: Date().addingTimeInterval(expired ? -60 : 3600)]
+            if secure { properties[.secure] = "TRUE" }
+            return HTTPCookie(properties: properties)!
+        }
+        let cloudOrigin = "https://cloud.example", cloudScope = cloudOrigin + gateway
+        precondition(DownloadManager.cloudCookieMatches(cookie(), origin: cloudOrigin, scope: cloudScope))
+        for invalid in [cookie("__Host-bridge_web_client_guest"), cookie("codex_mobile_session"), cookie(domain: "other.example"), cookie(domain: ".cloud.example"), cookie(path: gateway + "/"), cookie(secure: false), cookie(expired: true), cookie("bridge_dev_web_client", secure: false)] {
+            precondition(!DownloadManager.cloudCookieMatches(invalid, origin: cloudOrigin, scope: cloudScope))
+        }
+        precondition(!DownloadManager.cloudCookieMatches(cookie(), origin: cloudOrigin, scope: cloudOrigin))
+        precondition(!DownloadManager.cloudCookieMatches(cookie(), origin: cloudOrigin, scope: "https://other.example" + gateway))
+        precondition(!DownloadManager.cloudCookieMatches(cookie(), origin: "http://cloud.example", scope: "http://cloud.example" + gateway))
+        let localCookie = cookie("bridge_dev_web_client", domain: "127.0.0.1", secure: false)
+        precondition(DownloadManager.cloudCookieMatches(localCookie, origin: origin, scope: scope))
+
+        for scenario in ["pause", "revoked", "redirect", "unauthorized", "cancel-before-auth"] {
+            let manager = DownloadManager(scratch: scratch)
+            var snapshot = DownloadManager.Snapshot(), paused = false, credentialReads = 0, revoked = false
+            manager.credentials = { owner, captured, target, done in
+                precondition(owner == origin && captured == scope)
+                precondition(DownloadManager.allows(target, origin: owner, scope: captured))
+                credentialReads += 1
+                let current = revoked ? nil : "bridge_dev_web_client=" + (credentialReads > 1 ? "renewed" : "fixture")
+                if scenario == "cancel-before-auth" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { done(current) } }
+                else { done(current) }
+            }
+            manager.onChange = { value in
+                snapshot = value
+                if ["pause", "revoked"].contains(scenario), !paused, value.phase == .downloading, value.received > 65536 { paused = true; manager.pause() }
+            }
+            manager.start(URL(string: scope + path + "?case=" + scenario)!, origin: origin, scope: scope)
+            if scenario == "cancel-before-auth" {
+                wait("cloud credentials started") { credentialReads == 1 }
+                manager.cancel(origin: origin); wait("cloud owner cancelled") { snapshot.phase == .cancelled }; settle(0.3)
+                precondition(snapshot.phase == .cancelled)
+                continue
+            }
+            if ["pause", "revoked"].contains(scenario) {
+                wait("cloud pause \(scenario): phase=\(snapshot.phase.rawValue), received=\(snapshot.received), credentialReads=\(credentialReads), pauseRequested=\(paused), message=\(snapshot.message)") { snapshot.phase == .paused }
+                manager.cancel(origin: other); settle(); precondition(snapshot.phase == .paused)
+                revoked = scenario == "revoked"
+                manager.resume()
+            }
+            wait("cloud " + scenario) { [.failed, .complete].contains(snapshot.phase) }
+            precondition(snapshot.origin == origin)
+            if scenario == "pause" {
+                precondition(snapshot.phase == .complete && credentialReads > 1)
+                let data = try Data(contentsOf: snapshot.file!)
+                precondition(data.count == 3 * 1024 * 1024 + 301)
+                precondition(data.enumerated().allSatisfy { $0.element == UInt8($0.offset % 251) })
+            } else { precondition(snapshot.phase == .failed) }
+            manager.cancel(origin: origin); wait("cloud cleanup") { snapshot.phase == .cancelled }
+        }
+        print("Account-Web scope, cookies, exact bytes, resume, revocation, redirect and cancellation passed")
+    }
     static func main() throws {
         let origin = CommandLine.arguments[1], scratch = URL(fileURLWithPath: CommandLine.arguments[2])
+        CloudCredentialController.test()
+        try cloudChecks(origin, scratch: scratch)
         let path = "/api/desktop-sessions/claude/workspace/download"
         precondition(DownloadManager.allows(URL(string: origin + path + "?path=a")!, origin: origin))
         precondition(!DownloadManager.allows(URL(string: "https://other.invalid" + path)!, origin: origin))
@@ -32,7 +113,7 @@ import Foundation
         precondition(!DownloadManager.allows(URL(string: scopeA + diagnostic)!, origin: scopeB))
         let report = DownloadManager(scratch: scratch)
         var reportState = DownloadManager.Snapshot()
-        report.credentials = { _, _, done in done("codex_mobile_session=fixture") }
+        report.credentials = { _, _, _, done in done("codex_mobile_session=fixture") }
         report.onChange = { reportState = $0 }
         report.start(URL(string: origin + diagnostic)!, origin: origin)
         wait("diagnostic download did not finish") { reportState.phase == .complete }
@@ -42,7 +123,7 @@ import Foundation
         report.cancel(); wait("diagnostic cleanup") { reportState.phase == .cancelled }
         let partialReport = DownloadManager(scratch: scratch)
         var partialState = DownloadManager.Snapshot(), pausedReport = false
-        partialReport.credentials = { _, _, done in done("codex_mobile_session=fixture") }
+        partialReport.credentials = { _, _, _, done in done("codex_mobile_session=fixture") }
         partialReport.onChange = { value in
             partialState = value
             if !pausedReport, value.phase == .downloading, value.received > 65536 {
@@ -60,7 +141,7 @@ import Foundation
             var snapshot = DownloadManager.Snapshot(), requestedPause = false, cookie: String? = "codex_mobile_session=fixture"
             var credentialReads = 0, sawUnknownTotal = false
             let pauses = ["pause", "changed", "changed-409", "offline-409", "etag", "ignored-range", "revoked", "cancel"].contains(scenario)
-            manager.credentials = { _, _, done in credentialReads += 1; done(cookie) }
+            manager.credentials = { _, _, _, done in credentialReads += 1; done(cookie) }
             manager.onChange = { value in
                 snapshot = value
                 if value.phase == .downloading, value.total == nil { sawUnknownTotal = true }
@@ -108,7 +189,7 @@ import Foundation
         }
         let reused = DownloadManager(scratch: scratch)
         var reusedState = DownloadManager.Snapshot(), pauseNext = false
-        reused.credentials = { _, _, done in done("codex_mobile_session=fixture") }
+        reused.credentials = { _, _, _, done in done("codex_mobile_session=fixture") }
         reused.onChange = { value in
             reusedState = value
             if pauseNext, value.received > 65536, value.phase == .downloading { pauseNext = false; reused.pause() }
@@ -123,7 +204,7 @@ import Foundation
         let cancelled = DownloadManager(scratch: scratch)
         var cancelledState = DownloadManager.Snapshot()
         cancelled.onChange = { cancelledState = $0 }
-        cancelled.credentials = { _, _, done in DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { done("codex_mobile_session=fixture") } }
+        cancelled.credentials = { _, _, _, done in DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { done("codex_mobile_session=fixture") } }
         cancelled.start(URL(string: origin + path + "?case=cancel-before-auth")!, origin: origin)
         wait("cancel credential setup") { cancelledState.phase == .connecting }
         cancelled.cancel(origin: origin); wait("cancel credential callback") { cancelledState.phase == .cancelled }; settle(0.3)

@@ -108,6 +108,28 @@ test('desktop fast polling is limited to visible startup states and deduplicates
  ui.panel.clients[0].connectionState='starting';ui.panel.clients[0].connected=false;ui.document.hidden=true;await ui.panel.pollClients(true);assert.equal(ui.calls.length,1);ui.document.hidden=false;ui.nodes['clients-page'].hidden=true;await ui.panel.pollClients(true);assert.equal(ui.calls.length,1);
 });
 
+test('desktop steady client checks observe external starts and exits without profile writes',async()=>{
+ const ui=fixture();let running=false;
+ ui.setHandler(async()=>({clients:[{id:'codex',name:'Codex',installed:true,enabled:true,running,connected:running}]}));
+ await ui.panel.refreshClients();assert.equal(ui.panel.clients[0].running,false);
+ assert.equal(ui.panel.pollInterval,15000,'native processes can change without a profile-file event');
+ running=true;await ui.poll();assert.equal(ui.panel.clients[0].running,true);
+ running=false;await ui.poll();assert.equal(ui.panel.clients[0].running,false);
+ assert.ok(ui.calls.every(body=>body.action==='clients'&&body.refresh===false));
+ assert.equal(ui.timers.filter(Boolean).length,1,'steady checks share the existing client timer');
+ ui.document.hidden=true;ui.panel.syncPolling();assert.equal(ui.timers.filter(Boolean).length,0);
+ ui.document.hidden=false;ui.nodes['clients-page'].hidden=true;ui.panel.syncPolling();assert.equal(ui.timers.filter(Boolean).length,0);
+});
+
+test('hidden desktop client checks do not restart their shared timer after a late read',async()=>{
+ const ui=fixture();ui.panel.clients=[{id:'codex',enabled:true,running:false}];ui.panel.renderClients();
+ let finish;ui.setHandler(()=>new Promise(resolve=>finish=resolve));const first=ui.poll(),duplicate=ui.poll();
+ assert.equal(ui.calls.length,1,'steady ticks share the pending status read');
+ ui.document.hidden=true;ui.panel.syncPolling();assert.equal(ui.timers.filter(Boolean).length,0);
+ finish({clients:[{id:'codex',enabled:true,running:true}]});await Promise.all([first,duplicate]);
+ assert.equal(ui.timers.filter(Boolean).length,0,'a response received while hidden cannot resume probing');
+});
+
 test('desktop pending inventory preserves displayed rows and polls until a ready snapshot',async()=>{
  const ui=fixture(),cached=[{id:'codex',name:'Codex',enabled:true,connected:true}];ui.panel.clients=cached;ui.panel.renderClients();
  ui.setHandler(async()=>({clients:[],pending:true}));await ui.panel.refreshClients();
@@ -293,9 +315,9 @@ test('Claude restart requires confirmation and connected clients no longer offer
 });
 
 const clientState=reason=>({id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'failed',reason});
-test('periodic client refresh keeps list and open detail status on the same snapshot',async()=>{
+test('status invalidation keeps list and open detail on the same snapshot',async()=>{
   const ui=fixture();ui.panel.clients=[clientState('正在等待 Claude 连接')];ui.panel.renderClients();await ui.panel.refresh();
-  ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.poll();
+  ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.panel.readVisibleClients();
   assert.match(ui.text(),/未收到 Claude 连接确认/);assert.equal(ui.statuses.claude.textContent,'未收到 Claude 连接确认，请检查登录和目录信任后重试');
 });
 test('concurrent status and client reads converge regardless of completion order',async()=>{
@@ -763,7 +785,7 @@ test('Codex alone creates no other account editors or account reads; invisible l
   ui.panel.clients=[{id:'codex',enabled:true},{id:'claude',enabled:true,nativeEnabled:false},{id:'deepseek',enabled:false}];
   ui.panel.renderClients();
   assert.deepEqual(Object.keys(ui.panel.accountPanels),[]);assert.equal(ui.calls.length,0);
-  assert.deepEqual(ui.timers.filter(Boolean).map(timer=>timer.ms),[15000]);
+  assert.equal(ui.panel.pollInterval,15000);assert.equal(ui.timers.filter(Boolean).length,1);
   ui.nodes['clients-page'].hidden=true;ui.panel.syncPolling();
   assert.equal(ui.timers.filter(Boolean).length,0);
   ui.nodes['clients-page'].hidden=false;ui.panel.clients[2].enabled=true;ui.panel.renderClients();

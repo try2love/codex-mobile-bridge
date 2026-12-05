@@ -12,14 +12,17 @@
 <p align="center">
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Android downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fandroid.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="iOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fios.json&amp;style=flat"></a>
+  <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="HarmonyOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fharmonyos.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Linux downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Flinux.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="macOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fmacos.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Windows downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fwindows.json&amp;style=flat"></a>
 </p>
 
-<p align="center"><sub>平台下载量统计所有公开正式版和预览版的安装资产（iOS 包括专用源码包与 IPA），排除更新元数据与校验文件。包含重复下载和自动更新下载；每日更新。</sub></p>
+<p align="center"><sub>平台下载量统计所有公开正式版和预览版的安装资产（iOS、HarmonyOS 包括各自的专用源码包），排除更新元数据与校验文件。包含重复下载和自动更新下载；每日更新。</sub></p>
 
 # Codex Mobile Bridge · 多客户端远程工作台
+
+> **v2.2.3-preview.1：** 云账号与加密手机接入、重整的网络设置、订阅式状态更新，以及鸿蒙未签名 HAP、源码与安装说明。详见[更新说明](RELEASE_NOTES.md#v223-preview1)；稳定版仍为 v2.2.2。
 
 > **v2.2.2 正式版：** [下载](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [更新说明](RELEASE_NOTES.md)。建议更新以适配最新版 Codex App 原生连接；支持完整历史下载、离线阅读与待发消息，完善 Antigravity、网关版本管理及一键迁移旧凭据。请覆盖安装，保留原连接和草稿。
 
@@ -36,6 +39,10 @@
 从手机 App 或浏览器继续电脑上的 **Codex、Claude Code / Cowork、DeepSeek Harness、ZCode** 会话。四个客户端保留独立聊天列表、账号和工作区；在当前应用下创建会话、查看回复、发送附件、切换可用模型与推理强度、处理权限请求。
 
 任务继续在原电脑执行，Codex 的 SSH 任务继续在原服务器执行。网关复用原客户端的会话、认证和执行环境，不让手机重新运行一套 Agent。手机无需登录相同的模型账号，使用网关登录或可撤销的扫码配对即可接入。
+
+通过 [云账号 Web 入口](docs/cloud-web.md) 登录桌面的云账号，可访问自己在线电脑的现有网站，无需逐浏览器批准。官方使用 `https://bridge.apijr.xyz`，自建可配置独立 Web 地址。网页由桌面实时提供，更新桌面即可更新云访问页面；Web 内容由云端代理处理。
+
+当前云连接统一使用 VNT 应用通道，自动选择直连或 VNTS 中继；手机保留 Noise 加密与桌面批准，云网页使用独立传输作用域。服务端、桌面和手机须同步升级，旧云协议返回升级提示。远程桌面目前只预留默认关闭的接口，尚未提供画面或控制功能。实现与迁移边界见 [VNT 架构记录](.agents/notes/implemented/architecture/2026-12-02-vnt-cloud-transport.md)。
 
 ## v2.2.0 更新
 
@@ -397,9 +404,12 @@ macOS 在构建网关运行时后执行 `npm run build:mac -- --arm64`（M 系�
 
 ```bash
 git switch main
+python -m pip install -r requirements-desktop.txt
 npm ci
 npm run desktop
 ```
+
+源码桌面运行先在同一 Python 环境安装上述依赖，其中包含云中继所需的 `aiohttp`、`noiseprotocol` 和系统凭据库 `keyring`；仅安装 Node 依赖不够。使用 `CMB_PYTHON` 时请指向安装了这些依赖的解释器。修改环境后需重启网关；刷新窗口不会替换正在运行的 Python 进程。桌面打包会提前检查并显式收集这些模块，安装版用户无需自行安装 Python 依赖。
 
 构建步骤（在当前项目的 Python 虚拟环境中执行）：
 
@@ -409,7 +419,7 @@ python scripts/build-desktop.py
 npm run pack:desktop
 ```
 
-Windows 可再执行 `npm run build:windows` 生成安装包与 ZIP；文件位于 `dist/desktop/`。随后执行 `npm run test:windows-app` 验证实际打包窗口、内置运行时、托盘恢复与启停。此检查使用临时端口和合成数据，不发送模型请求或真实通知，需要可显示窗口的 Windows 会话和 Node.js 24。开发测试可用 `CMB_DATA_DIR` 指定独立数据目录，`CMB_PYTHON` 指定开发用 Python；打包后的 App 使用内置运行时。运行 `python -B -m unittest discover -s tests -v` 和 `npm run test:desktop` 进行自动检查。产品图标源为 `assets/icon.png`，可用 `npm run icons:desktop` 更新桌面 PNG/ICO、手机网页和介绍页图标。macOS 打包时会从桌面 PNG 生成系统图标。
+Windows 可再执行 `npm run build:windows` 生成安装包与 ZIP；文件位于 `dist/desktop/`。随后执行 `npm run test:windows-app` 验证实际打包窗口、内置运行时、托盘恢复与启停。此检查使用临时端口和合成数据，不发送模型请求或真实通知，需要可显示窗口的 Windows 会话和 Node.js 24。开发测试可用 `CMB_DATA_DIR` 指定独立数据目录，`CMB_PYTHON` 指定开发用 Python；打包后的 App 使用内置运行时。运行 `python -B -m unittest discover -s tests -v` 和 `npm run test:desktop` 进行自动检查。[图标源文件与导出方法](assets/README.md)适用于桌面、网页、互动演示和原生手机壳。macOS 打包时会从桌面 PNG 生成系统图标。
 
 App 设置界面通过本机进程通信管理网关；网关启停、更新及访问范围配置不对局域网或隧道开放；默认关闭的网络恢复开关允许已认证的直连客户端修改，并校验 CSRF。直连网关的网页登录用户可以修改 Bark、ntfy、PushPlus 及通用通知配置，沿用 Host、Origin、登录与 CSRF 校验；共享中继不开放这些配置入口。配置、通知密钥、凭据和投递记录位于网关数据目录，三个推送通道默认关闭；打包与提交不包含 `.local`、`.tmp` 或个人配置。
 
@@ -936,6 +946,8 @@ python3 -B -m unittest discover -s tests -v
 欢迎提交 [Issue](https://github.com/try2love/codex-mobile-bridge/issues) 或 Pull Request。请附上系统、App/运行时版本、连接方式和脱敏后的错误信息。不要提交 API key、网关密码、完整聊天记录或私有配置文件。
 
 ## 致谢
+
+感谢 [@mc373906408](https://github.com/mc373906408) 的云接入与手机下载 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)、订阅更新 [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287) 和 Codex 普通启动修复 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)，[@heiqiu47](https://github.com/heiqiu47) 的网络设置 [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)，以及 [@ufomaker](https://github.com/ufomaker) 的 Antigravity 恢复 [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290) 和鸿蒙客户端 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)。v2.2.3 Preview 的整合与发布修订单独保留，原贡献者署名不变。
 
 感谢 [@a32556376](https://github.com/a32556376) 的 [PR #256](https://github.com/try2love/codex-mobile-bridge/pull/256) 额度恢复继续方案、[@windowmmk](https://github.com/windowmmk) 的 [PR #257](https://github.com/try2love/codex-mobile-bridge/pull/257) 额度展示与 [PR #250](https://github.com/try2love/codex-mobile-bridge/pull/250) 原生发现改进，以及 [@ufomaker](https://github.com/ufomaker) 的 [PR #245](https://github.com/try2love/codex-mobile-bridge/pull/245)、[#246](https://github.com/try2love/codex-mobile-bridge/pull/246)、[#247](https://github.com/try2love/codex-mobile-bridge/pull/247) Antigravity 改进和 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248) HarmonyOS 实验客户端。采纳范围与后续适配见 [v2.2.2 更新说明](RELEASE_NOTES.md)，相关提交保留原作者贡献署名。
 

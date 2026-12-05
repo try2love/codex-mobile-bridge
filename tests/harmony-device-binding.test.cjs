@@ -8,7 +8,10 @@ function fixture(){
   cryptoFramework:{createMd(){const hash=crypto.createHash('sha256');return {update:async({data})=>hash.update(data),digest:async()=>({data:hash.digest()})};}},
   asset:{Tag:{ALIAS:1,SECRET:2,ACCESSIBILITY:3,CONFLICT_RESOLUTION:4,RETURN_TYPE:5},Accessibility:{DEVICE_UNLOCKED:2},ConflictResolution:{OVERWRITE:0},ReturnType:{ALL:0},
    add:async value=>assets.set(Buffer.from(value.get(1)).toString(),new Map(value)),query:async query=>{const row=assets.get(Buffer.from(query.get(1)).toString());return row?[row]:[];},remove:async query=>assets.delete(Buffer.from(query.get(1)).toString())},
-  webview:{WebCookieManager:{fetchCookieSync:(...args)=>{cookieReads.push(args);return cookie;},configCookieSync:(...args)=>installed.push(args),saveCookieAsync:async()=>{}}},
+  webview:{WebCookieManager:{fetchCookieSync:(...args)=>{
+   assert(args.length>=1&&args.length<=2,'API 21 fetchCookieSync accepts only URL and incognito');
+   cookieReads.push(args);return cookie;
+  },configCookieSync:(...args)=>installed.push(args),saveCookieAsync:async()=>{}}},
   GatewayHttp:class{async json(){requests++;if(proof instanceof Error)throw proof;return proof;}}
  });
  for(const name of ['GatewayUrl','Digest','DeviceBinding']){
@@ -23,7 +26,8 @@ test('Harmony binding tokens stay in unlocked-device assets and restore only aft
  const stored=[...f.assets.values()][0];assert.equal(stored.get(3),2);
  assert.equal(await f.Binding.restore(base,()=>true),true);assert.equal(f.requests(),1);assert.equal(f.installed.length,1);
  assert.equal(f.installed[0][0],base+'/');assert.match(f.installed[0][1],/HttpOnly; SameSite=Strict; Secure/);assert(f.installed[0][1].includes('Path=/d/'+'a'.repeat(32)));
- assert(f.cookieReads.every(args=>args[1]===false&&args[2]===true));
+ assert(f.cookieReads.every(args=>args.length===2&&args[1]===false));
+ assert.equal(f.installed[0][2],false);assert.equal(f.installed[0][3],true);
  assert.equal(await f.Binding.restore('https://other.example',()=>true),false);
  f.cookie(cookie);assert.equal(await f.Binding.restore(base,()=>true),false);assert.equal(f.requests(),1);
 });

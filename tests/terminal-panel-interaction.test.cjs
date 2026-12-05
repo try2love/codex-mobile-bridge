@@ -51,7 +51,7 @@ test('PTY shell stays beside live status below the screen, including cmd hint',(
 function cachedTerminal(){
   const f=fixture(),calls=[];
   Object.assign(f.panel,{hadId:true,running:false,cursor:0,screen:{},reopen:f.node(),render(){},apply(result){this.running=result.running;calls.push('apply');},
-    startDuplex(){calls.push('duplex');},schedule(){calls.push('schedule');},focusOnSelect(){calls.push('focus');},save(){calls.push('save');}});
+    startDuplex(){calls.push('duplex');},watchOutput(){calls.push('subscribe');},focusOnSelect(){calls.push('focus');},save(){calls.push('save');}});
   f.panel.term.cols=80;f.panel.term.rows=24;
   f.panel.workbench.paint=()=>{};
   return {f,calls};
@@ -62,7 +62,7 @@ test('explicit terminal open restores a live cached PTY without creating another
   f.panel.workbench.request=async(url,body)=>{requests.push({url,body});return body?{}:requests.length===1?{mode:'pty'}:{running:true,cursor:3,output:'saved'};};
   await f.panel.load();
   assert.equal(f.panel.id,'pty-id');assert.equal(f.panel.running,true);
-  assert.equal(requests.length,2);assert.deepEqual(calls,['apply','duplex','schedule','focus']);
+  assert.equal(requests.length,2);assert.deepEqual(calls,['apply','duplex','subscribe','focus']);
 });
 
 test('explicit open replaces only a typed missing cached PTY',async()=>{
@@ -91,7 +91,7 @@ test('cached PTY auth, missing thread and network failures never create a replac
     await f.panel.load();
     assert.equal(requests.length,2);assert.equal(f.panel.id,'pty-id');
     assert.equal(calls.includes('save'),false);
-    if(!error.status){assert.equal(f.panel.running,true);assert.equal(calls.includes('schedule'),true);}
+    if(!error.status){assert.equal(f.panel.running,true);assert.equal(calls.includes('subscribe'),true);}
     else assert.equal(f.panel.running,false);
   }
 });
@@ -107,7 +107,7 @@ test('cached PTY resumes the same id after a temporary read failure',async()=>{
     return {running:true,cursor:4,output:'continued'};
   };
   await f.panel.load();assert.equal(f.panel.running,true);
-  offline=false;await f.panel.poll();
+  offline=false;await f.panel.readOutput();
   assert.equal(f.panel.id,'pty-id');assert.equal(f.panel.running,true);
   assert.equal(requests.length,3);assert.equal(requests.some(request=>request.body?.action==='open'),false);
   assert.ok(calls.includes('duplex'));
@@ -470,6 +470,16 @@ test('Enter shortcut cannot confirm during composition, closed session or unknow
     f.panel.shortcut('Enter','\r');assert.equal(f.panel.operations.length,0,state);
   }
 
+});
+
+test('cloud web and alternate channels retain the HTTP terminal transport',()=>{
+  for(const route of [{BridgeCloudWeb:true},{BridgeChannelLink:{alternate:true}}]){
+    const f=fixture();Object.assign(f.context.window,route);
+    f.context.URL=URL;f.context.location={href:'https://fixture.test/'};
+    f.panel.workbench.csrf=()=> 'fixture-csrf';
+    let sockets=0;f.context.WebSocket=class {constructor(){sockets++;}};
+    f.panel.startDuplex();assert.equal(sockets,0);assert.equal(f.panel.duplex,undefined);
+  }
 });
 
 test('duplex sends ordered resize and several inputs without waiting for each acknowledgement',()=>{

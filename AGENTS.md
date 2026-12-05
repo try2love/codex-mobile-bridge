@@ -1,5 +1,7 @@
 # 项目开发导航
 
+本分支统一维护桌面控制台、直连与云接入。多个入口共用的行为在共享模块修改；各入口适配各自的认证、权限和传输。同步 `try2love/codex-mobile-bridge` 时按功能与验收结果处理差异，保留本分支已验收的通用改动。规则见[统一维护范围](.agents/notes/implemented/process/2026-11-30-unified-maintenance-scope.md)。
+
 先读 [docs/architecture/README.md](docs/architecture/README.md)，按功能、客户端和操作系统定位改动。运行与协议约束见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 开发与验收流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。新增依赖须通过模块边界检查；不要通过扩大例外清单掩盖无关跨层调用。

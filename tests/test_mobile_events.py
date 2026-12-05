@@ -357,3 +357,105 @@ class ServerUnreadTests(unittest.TestCase):
 
         finally:
             server.shutdown();worker.join();server.server_close()
+
+
+class SessionUnreadTests(unittest.TestCase):
+    setUp = MobileEventTests.setUp
+
+    def test_reading_one_chat_preserves_other_hosts_threads_and_new_events(self):
+        feed = MobileEvents(self.path)
+        for key, host, sid in [('a', 'local', THREAD), ('b', 'local', 'other'), ('c', 'remote', THREAD)]:
+            feed.append([key], {'id': sid, 'host': host}, 'Title', 'Body', False)
+        displayed = feed.checkpoint()
+        feed.append(['late'], {'id': THREAD, 'host': 'local'}, 'Title', 'Body', True)
+        feed.acknowledge('codex', displayed['streamId'], displayed['cursor'], host='local', thread_id=THREAD)
+        value = MobileEvents(self.path).read()
+        self.assertEqual(value['unread']['codex'], 3)
+        self.assertEqual([event['unread'] for event in value['events']], [False, True, True, True])
+        self.assertNotIn('codex', value['seen'])
+        feed.acknowledge('codex', displayed['streamId'], displayed['cursor'], host='local', thread_id=THREAD)
+        self.assertEqual(feed.read()['unread']['codex'], 3)
+        with self.assertRaises(ValueError):
+            feed.acknowledge('codex', 'old-stream', 3, host='local', thread_id=THREAD)
+        with self.assertRaises(ValueError):
+            feed.acknowledge('claude', displayed['streamId'], 3, host='local', thread_id=THREAD)
+        feed.acknowledge('codex', displayed['streamId'], 4)
+        self.assertEqual(feed.read()['unread']['codex'], 0)
+        self.assertEqual(feed.value.get('sessionSeen', {}), {})
+
+    def test_real_history_response_bookmark_and_scoped_ack_endpoint(self):
+        from unittest.mock import Mock
+        bridge = Mock(host='local', host_errors=[])
+        bridge.for_host.return_value = bridge
+        bridge.side_chats.find.return_value = None
+        server = GatewayServer(('127.0.0.1', 0), bridge,
+            {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')},
+             'origins': ['https://gateway.example']}, ROOT/'web')
+        server.notifications = Notifications(None, self.path)
+        self.addCleanup(server.notifications.close)
+        server.notifications.defaults({'requests': True, 'completion': True})
+        feed = server.notifications.mobile
+        feed.append(['first'], {'id': THREAD, 'host': 'local'}, 'Title', 'Body', False)
+        def history(*args, **kwargs):
+            feed.append(['during-read'], {'id': THREAD, 'host': 'local'}, 'Late', 'Body', True)
+            return {'meta': {'loadingHistory': False}, 'rows': []}
+        bridge.timeline_read.side_effect = history
+        token, session = server.auth.new_session('127.0.0.1')
+        worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
+        def request(method, path, body=None, csrf=None):
+            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            c.request(method, path, json.dumps(body) if body is not None else None,
+                headers={'Host': 'gateway.example', 'Origin': 'https://gateway.example',
+                         'Cookie': 'codex_mobile_session='+token, 'Content-Type': 'application/json',
+                         'X-CSRF-Token': session['csrf'] if csrf is None else csrf})
+            response = c.getresponse(); result = response.status, json.loads(response.read()); c.close(); return result
+        try:
+            code, page = request('GET', '/api/sessions/'+THREAD+'/timeline?host=local')
+            self.assertEqual(code, 200, page)
+            read = page['meta']['notificationRead']
+            self.assertEqual(read['cursor'], 1)
+            self.assertEqual((read['host'], read['threadId']), ('local', THREAD))
+            body = {'provider': 'codex', 'streamId': read['streamId'], 'through': read['cursor'],
+                    'host': read['host'], 'threadId': read['threadId']}
+            self.assertEqual(request('POST', '/api/mobile/events/read', body, csrf='')[0], 403)
+            code, snapshot = request('POST', '/api/mobile/events/read', body)
+            self.assertEqual(code, 200)
+            self.assertEqual(snapshot['unread']['codex'], 1)
+            self.assertEqual([e['unread'] for e in feed.read()['events']], [False, True])
+            code, page = request('GET', '/api/sessions/'+THREAD+'/sync?host=local&mode=recent')
+            self.assertEqual(code, 200, page)
+            self.assertEqual(page['meta']['notificationRead']['cursor'], 2)
+            for query in ('mode=body&key='+'a'*24+'-0&version='+'b'*24,
+                          'mode=process&key='+'a'*24+'-0'):
+                code, page = request('GET', '/api/sessions/'+THREAD+'/sync?host=local&'+query)
+                self.assertEqual(code, 200, page)
+                self.assertNotIn('notificationRead', page['meta'])
+            desktop, selected = Mock(), Mock()
+            desktop.resolve_instance.return_value = selected
+            selected.uploads = None
+            selected.history_sync.return_value = {'session': {'id': THREAD}, 'messages': []}
+            selected.call.return_value = {'session': {'id': THREAD}, 'messages': []}
+            server.desktop_sessions = desktop
+            entry = 'claude:'+'a'*32
+            for action in ('sync', 'detail'):
+                code, page = request('GET', '/api/desktop-sessions/claude/'+action+'?sessionId='+THREAD+'&entry='+entry)
+                self.assertEqual(code, 200, page)
+                self.assertEqual(page['notificationRead']['host'], 'desktop:'+entry)
+                self.assertEqual(page['notificationRead']['threadId'], THREAD)
+        finally:
+            server.shutdown(); worker.join(); server.server_close()
+
+    def test_independent_client_and_invalid_scope_do_not_cross_read_boundaries(self):
+        feed = MobileEvents(self.path)
+        clients = ['claude', 'claude:'+'a'*32, 'claude:'+'b'*32]
+        for client in clients:
+            feed.append([client], {'id': THREAD, 'host': 'desktop:'+client}, 'Title', 'Body', False)
+        checkpoint = feed.checkpoint()
+        feed.acknowledge(clients[1], checkpoint['streamId'], 3, host='desktop:'+clients[1], thread_id=THREAD)
+        self.assertEqual([e['unread'] for e in MobileEvents(self.path).read()['events']], [True, False, True])
+        feed.acknowledge(clients[1], checkpoint['streamId'], 3)
+        self.assertEqual(feed.value['sessionSeen'], {})
+        self.assertEqual([e['unread'] for e in feed.read()['events']], [True, False, True])
+        for host, sid in [(None, THREAD), ('local', None), ('', THREAD), ('local', ''), ('local\n', THREAD)]:
+            with self.assertRaises(ValueError):
+                feed.acknowledge('codex', checkpoint['streamId'], 3, host=host, thread_id=sid)

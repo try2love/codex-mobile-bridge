@@ -51,7 +51,7 @@ export class OfflineArchive {
   }
   async transaction(work: () => Promise<void>): Promise<void> {
     await this.db.run('BEGIN');
-    try { await work(); await this.db.run('COMMIT'); } catch (error) { await this.db.run('ROLLBACK'); throw error; }
+    try { await work(); await this.db.run('COMMIT'); } catch (error) { await this.db.run('ROLLBACK'); throw error as Error; }
   }
   private accountRow(row: ArchiveValue[]): ArchiveAccount {
     const account = new ArchiveAccount();
@@ -95,7 +95,7 @@ export class OfflineArchive {
     const current = await this.current(account, action === 'composerWrite');
     if (action === 'composerPending') {
       const pending = await this.db.rows("SELECT session FROM composer WHERE account=? AND pending=1 AND session<>'' ORDER BY session", [current.id]);
-      return { sessions: pending.map(row => row[0] as string) };
+      return { 'sessions': pending.map(row => row[0] as string) };
     }
     const session = input['sessionId'];
     const encoder = new util.TextEncoder();
@@ -122,7 +122,7 @@ export class OfflineArchive {
       const title = typeof record['title'] === 'string' ? (record['title'] as string).slice(0, 512) : '';
       await this.db.run('INSERT OR REPLACE INTO composer(account,session,revision,content,pending,active,title,changed) VALUES(?,?,?,?,?,?,?,?)',
         [current.id, session, revision + 1, encoded, pending ? 1 : 0, active ? 1 : 0, title, Date.now()]);
-      result = { revision: revision + 1, value: record, applied: true };
+      result = { 'revision': revision + 1, 'value': record, 'applied': true };
     });
     return result;
   }
@@ -131,7 +131,7 @@ export class OfflineArchive {
   }
   private async readComposer(account: ArchiveAccount, session: string): Promise<ArchiveObject> {
     const rows = await this.db.rows('SELECT revision,content FROM composer WHERE account=? AND session=?', [account.id, session]);
-    return rows.length ? { revision: rows[0][0] as number, value: JSON.parse(rows[0][1] as string) as ArchiveObject } : { revision: 0, value: null };
+    return rows.length ? { 'revision': rows[0][0] as number, 'value': JSON.parse(rows[0][1] as string) as ArchiveObject } : { 'revision': 0, 'value': null };
   }
   async unlinkRoute(address: string): Promise<void> {
     await this.transaction(async () => {
@@ -149,7 +149,7 @@ export class OfflineArchive {
       const id = row[0] as string; if (!tombstones[id]) { tombstones[id] = []; } tombstones[id].push(row[1] as string);
     }
     const cached = session ? await this.db.rows('SELECT 1 FROM records WHERE account=? AND session=? LIMIT 1', [current.id, session]) : [];
-    return { recordPages: 1, clearRevision: current.revision, tombstones, hasCachedSession: cached.length > 0 };
+    return { 'recordPages': 1, 'clearRevision': current.revision, 'tombstones': tombstones, 'hasCachedSession': cached.length > 0 };
   }
   async merge(previous: ArchiveAccount, event: ArchiveObject): Promise<void> {
     const account = await this.current(previous), session = event['sessionId'] as string;
@@ -197,7 +197,7 @@ export class OfflineArchive {
         for (let offset = 0; offset < text.length;) {
           let end = Math.min(offset + 16000, text.length);
           if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) { end--; }
-          parts[String(offset)] = { offset, text: text.slice(offset, end), next: end < text.length ? end : null }; offset = end;
+          parts[String(offset)] = { 'offset': offset, 'text': text.slice(offset, end), 'next': end < text.length ? end : null }; offset = end;
         }
       }
       row['truncated'] = true; let end = 6000;
@@ -238,9 +238,9 @@ export class OfflineArchive {
     for (const row of await this.db.rows('SELECT s.id,s.title,s.synced FROM sessions s WHERE account=? AND EXISTS(SELECT 1 FROM records r WHERE r.account=s.account AND r.session=s.id) ' +
       'UNION ALL SELECT c.session,c.title,c.changed FROM composer c WHERE c.account=? AND c.active=1 ' +
       'AND NOT EXISTS(SELECT 1 FROM records r WHERE r.account=c.account AND r.session=c.session) ORDER BY 3 DESC,1', [account.id, account.id])) {
-      sessions.push({ id: row[0] as string, title: row[1] as string, syncedAt: row[2] as number });
+      sessions.push({ 'id': row[0] as string, 'title': row[1] as string, 'syncedAt': row[2] as number });
     }
-    return { sessions, name: account.name, composerWritable: account.status === 'valid' };
+    return { 'sessions': sessions, 'name': account.name, 'composerWritable': account.status === 'valid' };
   }
   async available(): Promise<ArchiveAccount[]> {
     const rows = await this.db.rows('SELECT a.* FROM accounts a WHERE EXISTS(SELECT 1 FROM records r WHERE r.account=a.id) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) ORDER BY a.name,a.id');
@@ -274,19 +274,19 @@ export class OfflineArchive {
       const record = await this.db.rows('SELECT content FROM records WHERE account=? AND session=? AND key=?', [current.id, session, entry[0]]);
       const row = JSON.parse(record[0][0] as string) as ArchiveObject; row['order'] = position++;
       const id = row['turnId'] as string;
-      const turn: ArchiveObject = turns[id] || { id, processes: [] };
+      const turn: ArchiveObject = turns[id] || { 'id': id, 'processes': [] } as ArchiveObject;
       for (const pair of [['turnStatus', 'status'], ['turnStartedAt', 'startedAt'], ['turnCompletedAt', 'completedAt'], ['turnCompletionKnown', 'completionKnown'], ['turnError', 'error']]) {
         if (row[pair[0]] !== undefined) { turn[pair[1]] = row[pair[0]]; }
       }
       if (row['kind'] === 'processPage' && mode !== 'process') {
-        (turn['processes'] as ArchiveObject[]).push({ key: row['key'], version: row['version'], order: row['order'], processCursor: row['key'] });
+        (turn['processes'] as ArchiveObject[]).push({ 'key': row['key'], 'version': row['version'], 'order': row['order'], 'processCursor': row['key'] });
       } else { rows.push(row); }
       turns[id] = turn;
     }
     const tail = selected[selected.length - 1];
     const next = tail && candidates.length > selected.length ? JSON.stringify([session, current.revision, current.epoch, tail[2], tail[1], tail[3], tail[0]]) : null;
-    return { recordPage: 1, id: session, title: saved[0][0] as string, syncedAt: saved[0][1] as number, gaps: saved[0][2] !== 1 || await this.hasGaps(current, session),
-      rows, index: rows, turns: Object.values(turns), before: mode === 'process' ? null : next, next: mode === 'process' ? next : null, hasMore: next !== null, readRecords: selected.length };
+    return { 'recordPage': 1, 'id': session, 'title': saved[0][0] as string, 'syncedAt': saved[0][1] as number, 'gaps': saved[0][2] !== 1 || await this.hasGaps(current, session),
+      'rows': rows, 'index': rows, 'turns': Object.values(turns), 'before': mode === 'process' ? null : next, 'next': mode === 'process' ? next : null, 'hasMore': next !== null, 'readRecords': selected.length };
   }
   async body(account: ArchiveAccount, session: string, event: ArchiveObject): Promise<ArchiveObject | null> {
     const rows = await this.db.rows('SELECT p.content FROM parts p JOIN records r ON r.account=p.account AND r.session=p.session AND r.key=p.key AND r.version=p.version WHERE p.account=? AND p.session=? AND p.key=? AND p.version=? AND p.offset=?',

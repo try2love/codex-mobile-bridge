@@ -3,7 +3,9 @@ import json
 import os
 import plistlib
 import tempfile
+import threading
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -102,6 +104,156 @@ class OrdinaryLaunchTests(unittest.TestCase):
             target.write_bytes(plistlib.dumps(value))
             with self.assertRaisesRegex(ValueError, '保留原配置'):
                 codex_launch.install_login_environment(launcher)
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration uses POSIX ownership and flock')
+    def test_missing_registration_is_repaired_without_active_runtime_or_new_initialization(self):
+        from bridge.platforms.macos import codex_launch
+        runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        before = {name: (self.root/name).read_bytes() for name in ('settings.json', 'preparation.json')}
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'ordinary_launch_helper', return_value=self.helper), \
+                patch.object(codex_launch, 'get_environment', return_value=None), \
+                patch.object(codex_launch, 'set_environment') as install, \
+                patch.object(runtime, 'configure') as configure, patch.object(runtime, 'connect') as connect:
+            result = runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'])
+            self.assertEqual(result['state'], 'ready')
+            install.assert_called_once()
+            self.assertFalse((self.root/'active.json').exists())
+            configure.assert_not_called(); connect.assert_not_called()
+            launcher = install.call_args.args[0]
+            with patch.object(codex_launch, 'get_environment', return_value=str(launcher)):
+                mtime = (self.root/'ordinary-launch.json').stat().st_mtime_ns
+                runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'])
+                self.assertEqual((self.root/'ordinary-launch.json').stat().st_mtime_ns, mtime)
+                install.assert_called_once()
+            # Loss of the GUI environment is repaired even when the files survived.
+            runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'])
+            self.assertEqual(install.call_count, 2)
+        self.assertEqual({name: (self.root/name).read_bytes() for name in before}, before)
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration uses POSIX ownership and flock')
+    def test_repair_preserves_pending_absent_or_invalid_initialization(self):
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'enable_ordinary_launch') as install:
+            self.assertIsNone(runtime.repair_ordinary_launch(self.home, self.application, self.config['cli']))
+            runtime.record_preparation(self.home, str(uuid.uuid4()))
+            before = (self.root/'preparation.json').read_bytes()
+            self.assertIsNone(runtime.repair_ordinary_launch(self.home, self.application, self.config['cli']))
+            self.assertEqual((self.root/'preparation.json').read_bytes(), before)
+            (self.root/'preparation.json').write_text('{}')
+            result = runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'])
+            self.assertEqual(result['state'], 'failed')
+            self.assertEqual(runtime.ordinary_launch_status(self.home)['lastError'], result['error'])
+            install.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration uses POSIX ownership and flock')
+    def test_repair_checks_selected_identity_lock_and_cancellation(self):
+        runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'enable_ordinary_launch') as install:
+            result = runtime.repair_ordinary_launch(self.home, self.home/'Other.app', self.config['cli'])
+            self.assertEqual(result['state'], 'failed')
+            result = runtime.repair_ordinary_launch(self.home, self.application, self.home/'other-cli')
+            self.assertEqual(result['state'], 'failed')
+            self.assertIsNone(runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'], cancelled=lambda: True))
+            with runtime.initialization_lock(self.home), self.assertRaises(runtime.DesktopRuntimeBusy):
+                runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'])
+            install.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration uses POSIX ownership and flock')
+    def test_repair_failure_is_persistent_and_not_misreported_as_current_readiness(self):
+        from bridge.platforms.macos import codex_launch
+        runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'ordinary_launch_helper', return_value=self.helper), \
+                patch.object(codex_launch, 'get_environment', return_value='/external/override'), \
+                patch.object(codex_launch, 'set_environment') as install:
+            result = runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'])
+            self.assertEqual(result['state'], 'failed')
+            self.assertIn('保留原配置', result['error'])
+            saved = runtime.ordinary_launch_status(self.home)
+            self.assertEqual(saved['state'], 'unchecked')
+            self.assertEqual(saved['lastError'], result['error'])
+            self.assertEqual((self.root/'ordinary-launch-status.json').stat().st_mode & 0o777, 0o600)
+            install.assert_not_called()
+            self.assertFalse((self.root/'ordinary-launch.json').exists())
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration uses POSIX ownership and flock')
+    def test_cancellation_during_environment_read_does_not_publish_registration(self):
+        from bridge.platforms.macos import codex_launch
+        runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        cancelled = threading.Event()
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'ordinary_launch_helper', return_value=self.helper), \
+                patch.object(codex_launch, 'get_environment', side_effect=lambda: cancelled.set()), \
+                patch.object(codex_launch, 'set_environment') as install:
+            self.assertIsNone(runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'], cancelled=cancelled.is_set))
+            install.assert_not_called()
+        self.assertFalse((self.root/'ordinary-launch.json').exists())
+        self.assertFalse((self.root/'gui').exists())
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration uses POSIX ownership and flock')
+    def test_invalid_configuration_and_receipt_shapes_never_register(self):
+        runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'enable_ordinary_launch') as install:
+            for name in ('settings.json', 'preparation.json'):
+                target = self.root/name
+                original = target.read_bytes()
+                for value in ([], None, 'invalid'):
+                    with self.subTest(name=name, value=value):
+                        target.write_text(json.dumps(value))
+                        result = runtime.repair_ordinary_launch(self.home, self.application, self.config['cli'])
+                        self.assertEqual(result['state'], 'failed')
+                        self.assertEqual(runtime.ordinary_launch_status(self.home)['lastError'], result['error'])
+                        self.assertEqual(json.loads(target.read_text()), value)
+                target.write_bytes(original)
+            install.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration uses POSIX ownership and flock')
+    def test_repair_preserves_durable_release_and_unconfigured_homes(self):
+        runtime.record_preparation(self.home, str(uuid.uuid4()), complete=True)
+        runtime._write(self.root/'takeover.json', json.dumps({
+            'version': 1, 'home': str(self.home), 'enabled': False}))
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'enable_ordinary_launch') as install:
+            self.assertIsNone(runtime.repair_ordinary_launch(self.home, self.application, self.config['cli']))
+            fresh = self.home/'unconfigured'
+            self.assertIsNone(runtime.repair_ordinary_launch(fresh, self.application, self.config['cli']))
+            self.assertFalse(fresh.exists())
+            install.assert_not_called()
+        self.assertFalse((self.root/'ordinary-launch-status.json').exists())
+
+    @unittest.skipIf(os.name == 'nt', 'macOS status receipt uses POSIX ownership')
+    @patch.object(runtime.sys, 'platform', 'darwin')
+    def test_status_history_retains_failure_without_reusing_readiness_or_rewriting_each_check(self):
+        with patch.object(runtime.time, 'time', return_value=1000):
+            runtime.record_ordinary_launch_status(self.home, error='fixture conflict')
+        with patch.object(runtime.time, 'time', return_value=1001):
+            repaired = runtime.record_ordinary_launch_status(self.home, ready=True)
+        self.assertEqual(repaired['state'], 'ready')
+        self.assertIsNone(repaired['error'])
+        self.assertEqual(repaired['lastError'], 'fixture conflict')
+        target = self.root/'ordinary-launch-status.json'
+        saved = target.read_bytes()
+        with patch.object(runtime.time, 'time', return_value=1031):
+            runtime.record_ordinary_launch_status(self.home, ready=True)
+        self.assertEqual(target.read_bytes(), saved)
+        self.assertEqual(runtime.ordinary_launch_status(self.home),
+            {'state': 'unchecked', 'lastCheckedAt': 1001, 'lastError': 'fixture conflict'})
+
+    @unittest.skipIf(os.name == 'nt', 'macOS status receipt uses POSIX ownership')
+    @patch.object(runtime.sys, 'platform', 'darwin')
+    def test_status_history_rejects_invalid_data(self):
+        runtime.record_ordinary_launch_status(self.home, ready=True)
+        target = self.root/'ordinary-launch-status.json'
+        original = runtime._read(target)
+        for value in ([], None, {**original, 'checkedAt': 'invalid'}, {**original, 'lastError': {}},
+                      {**original, 'home': '/other/home'}, {**original, 'state': 'unknown'}):
+            with self.subTest(value=value):
+                target.write_text(json.dumps(value))
+                with self.assertRaisesRegex(ValueError, '记录无法核验'):
+                    runtime.ordinary_launch_status(self.home)
 
 
 if __name__ == '__main__':

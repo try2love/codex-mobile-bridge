@@ -47,3 +47,8 @@ test('Antigravity native command, compact, and work mode errors translate cleanl
  assert.equal(i18n.t('当前 Antigravity 原生环境暂未提供 /plan 模式'),'The current Antigravity native environment does not provide the /plan mode.');
  i18n.setLanguage('zh');
 });
+
+test('Codex target-bound normal quit and source-specific metadata failures translate on both surfaces',()=>{
+ const messages=['无法读取 Codex 桌面主机登记，请检查桌面连接设置后重试','读取 Codex 本机会话索引失败，请检查本机历史目录后重试','读取 Codex 本机会话索引超时，请检查本机历史目录后重试','读取 SSH 主机“Fixture SSH”的会话索引失败，请检查该主机的 SSH 连接后重试','读取 SSH 主机“Fixture SSH”的会话索引超时，请检查该主机的 SSH 连接后重试','无法读取 SSH 主机“Fixture SSH”的连接设置，请检查该主机后重试','Codex 退出目标或配置已变化，请重新检查后再确认退出','Codex 退出确认已过期或已使用，请重新检查','Codex 正常退出确认无效，请重新检查','Codex 任务核验缺口已变化，请重新检查后再确认退出','上次 Codex 正常退出结果尚未确认，请先在电脑端检查；不会再次发送退出命令'];
+ i18n.setLanguage('en');for(const source of messages){assert.doesNotMatch(i18n.t(source),/[\u4e00-\u9fff]/,source);assert.equal(desktop.translate(source,'en'),i18n.t(source));}i18n.setLanguage('zh');
+});

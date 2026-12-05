@@ -3,7 +3,7 @@
 class TerminalPanel {
   constructor(workbench, session, tab) {
     Object.assign(this, {workbench, session, tab});this.disposed=false;this.cursor=0;this.running=false;this.operations=[];this.composing=false;this.completionVersion=0;this.inputMode='direct';
-    this.visibility=()=>{clearTimeout(this.timer);if(document.hidden)this.readController?.abort();else if(this.running){if(this.polling)this.resumeRead=true;else this.poll();}};
+    this.visibility=()=>{if(document.hidden)this.readController?.abort();};
     document.addEventListener('visibilitychange',this.visibility);
     this.key='pty:'+session.key;
     try{this.id=sessionStorage.getItem(this.key);}catch{}
@@ -24,19 +24,19 @@ class TerminalPanel {
         try{
           const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor+'&waitMs=0'));
           if(this.disposed)return;
-          this.apply(result);this.startDuplex();this.schedule();this.focusOnSelect();return;
+          this.apply(result);this.startDuplex();this.watchOutput();this.focusOnSelect();return;
         }catch(e){
           if(this.disposed)return;
           if(e.status===404&&e.code==='terminal_missing'){
             this.hadId=false;this.id=uuid();this.save();
           }else if(![401,403,404].includes(e.status)){
-            this.running=true;this.status.textContent=BridgeI18n.t(e.message);this.schedule(true);return;
+            this.running=true;this.status.textContent=BridgeI18n.t(e.message);this.watchOutput();return;
           }else throw e;
         }
       }
       const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows});
       if(this.disposed){if(!this.hadId)this.workbench.request(this.url(),{action:'close',id:this.id}).catch(()=>{});return;}
-      this.apply(result);this.startDuplex();this.schedule();this.focusOnSelect();
+      this.apply(result);this.startDuplex();this.watchOutput();this.focusOnSelect();
     }catch(e){if(!this.disposed){if(!this.status)this.render({});this.status.textContent=BridgeI18n.t(e.message);this.reopen.hidden=false;this.tab.name=BridgeI18n.t('终端 · 未连接');this.workbench.paint();}}
   }
   render(info){
@@ -286,7 +286,7 @@ class TerminalPanel {
     finally{this.flushing=false;if(!this.disposed&&!this.inputError){this.send.disabled=!this.running;this.layout();this.flushDuplex();if(this.hadDuplex&&!this.duplex&&!this.duplexUnsupported&&!this.reconnectTimer)this.startDuplex();}}
   }
   startDuplex(){
-    if(window.BridgeChannelLink?.alternate||this.disposed||!this.running||this.duplexUnsupported||this.duplex||typeof WebSocket!=='function'||!this.workbench.csrf?.())return;
+    if(window.BridgeCloudWeb||window.BridgeChannelLink?.alternate||this.disposed||!this.running||this.duplexUnsupported||this.duplex||typeof WebSocket!=='function'||!this.workbench.csrf?.())return;
     let socket;
     try{
       const address=new URL(this.url('&id='+encodeURIComponent(this.id)+'&after='+this.cursor),location.href);
@@ -301,7 +301,7 @@ class TerminalPanel {
       if(this.disposed||this.restarting||this.duplex!==socket||id!==this.id){socket.close();return;}
       this.duplexConnecting=false;this.duplexReady=true;
       this.hadDuplex=true;
-      this.readController?.abort();clearTimeout(this.timer);
+      this.readController?.abort();this.watchOutput();
       if(!this.flushing)this.flushDuplex();
     };
     socket.onmessage=event=>{
@@ -340,7 +340,7 @@ class TerminalPanel {
         this.inputError=true;this.status.textContent=BridgeI18n.t('终端连接中断 · 输入结果未确认；重试不会重复输入。');
         this.retry.hidden=false;this.send.disabled=true;this.term.options.disableStdin=true;
       }else this.flush();
-      this.schedule(true);
+      this.watchOutput();
     };
     socket.onerror=()=>{};
   }
@@ -383,31 +383,34 @@ class TerminalPanel {
     if(!this.inputError&&!this.queueFull)this.status.textContent=result.running?BridgeI18n.t('连续会话 · 关闭标签将结束终端'):result.message||BridgeI18n.t('终端已退出');
     this.send.disabled=!this.running||this.inputError;this.reopen.hidden=this.running;this.layout();
   }
-  schedule(error=false,idle=false){clearTimeout(this.timer);if(!this.disposed&&this.running&&!document.hidden&&!this.restarting&&!this.duplexReady&&!this.duplexConnecting)this.timer=setTimeout(()=>this.poll(),error?750:(!this.workbench.isVisible(this.session,this.tab)?500:idle?35:0));}
-  async poll(){
-    if(this.disposed||document.hidden||this.polling||!this.running||this.restarting||this.duplexReady||this.duplexConnecting)return;
-    this.polling=true;clearTimeout(this.timer);const id=this.id,controller=this.readController=new AbortController();
-    let error=false,idle=false;
-    try{const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor+'&waitMs=1000'),undefined,controller.signal);if(!this.disposed&&!controller.signal.aborted&&this.id===id){idle=!result.output&&result.cursor===this.cursor;this.apply(result);if(this.running&&!this.duplex&&!this.duplexUnsupported)this.startDuplex();}}
-    catch(e){if(!this.disposed&&!controller.signal.aborted&&this.id===id){error=true;this.status.textContent=BridgeI18n.t(e.message);if([401,403,404].includes(e.status)){this.running=false;this.send.disabled=true;this.reopen.hidden=false;}}}
-    finally{
-      this.polling=false;this.readController=null;
-      const resume=this.resumeRead;this.resumeRead=false;
-      if(resume&&!this.disposed&&!document.hidden)this.poll();else this.schedule(error,idle);
-    }
+  watchOutput(){
+    const wanted=!this.disposed&&this.running&&!this.restarting&&!this.duplexReady&&!this.duplexConnecting?this.id:null;
+    if(wanted===this.watchedId)return;
+    this.unlisten?.();this.unlisten=null;this.watchedId=wanted;
+    if(!wanted)return;
+    this.unlisten=window.BridgeUpdates?.listen(terminalUpdateSpec(this.session,wanted,'pty'),()=>this.readOutput(),{
+      failed:error=>{if(error.code==='source_unavailable')void this.readOutput();},
+    });
+  }
+  async readOutput(){
+    if(this.disposed||document.hidden||this.readController||!this.running||this.restarting||this.duplexReady||this.duplexConnecting)return;
+    const id=this.id,controller=this.readController=new AbortController();
+    try{const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor),undefined,controller.signal);if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.apply(result);if(this.running&&!this.duplex&&!this.duplexUnsupported)this.startDuplex();}}
+    catch(e){if(!this.disposed&&!controller.signal.aborted&&this.id===id){this.status.textContent=BridgeI18n.t(e.message);if([401,403,404].includes(e.status)){this.running=false;this.send.disabled=true;this.reopen.hidden=false;}else return false;}}
+    finally{this.readController=null;this.watchOutput();}
   }
   async restart(){
-    if(this.restarting)return;this.restarting=true;clearTimeout(this.reconnectTimer);this.reconnectTimer=null;this.duplex?.close();this.duplex=null;this.duplexReady=false;this.duplexConnecting=false;this.duplexUnsupported=false;this.duplexReconnects=0;this.readController?.abort();clearTimeout(this.timer);clearTimeout(this.resizeTimer);this.pendingResize=null;
+    if(this.restarting)return;this.restarting=true;clearTimeout(this.reconnectTimer);this.reconnectTimer=null;this.duplex?.close();this.duplex=null;this.duplexReady=false;this.duplexConnecting=false;this.duplexUnsupported=false;this.duplexReconnects=0;this.readController?.abort();clearTimeout(this.resizeTimer);this.pendingResize=null;
     try{
       // Close the previous id even after a lost open response; never orphan a shell.
       try{await this.workbench.request(this.url(),{action:'close',id:this.id});}catch(e){if(e.status!==404)throw e;}
       this.id=uuid();this.save();this.cursor=0;this.operations=[];this.inputError=false;this.retry.hidden=true;this.clearCompletion();this.term.reset();
-      const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows});if(!this.disposed){this.apply(result);this.startDuplex();this.schedule();}
+      const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows});if(!this.disposed){this.apply(result);this.startDuplex();this.watchOutput();}
     }catch(e){if(!this.disposed)this.status.textContent=BridgeI18n.t(e.message);}
-    finally{this.restarting=false;this.schedule();}
+    finally{this.restarting=false;this.watchOutput();}
   }
   dispose(){
-    this.disposed=true;clearTimeout(this.reconnectTimer);this.duplex?.close();TerminalFont.unregister(this);document.removeEventListener('visibilitychange',this.visibility);this.readController?.abort();clearTimeout(this.timer);clearTimeout(this.flushTimer);clearTimeout(this.resizeTimer);this.pendingResize=null;this.observer?.disconnect();this.term?.dispose();this.fallback?.dispose();
+    this.disposed=true;clearTimeout(this.reconnectTimer);this.duplex?.close();TerminalFont.unregister(this);document.removeEventListener('visibilitychange',this.visibility);this.readController?.abort();clearTimeout(this.flushTimer);clearTimeout(this.resizeTimer);this.pendingResize=null;this.watchOutput();this.observer?.disconnect();this.term?.dispose();this.fallback?.dispose();
     if(!this.fallback)this.workbench.request(this.url(),{action:'close',id:this.id}).catch(()=>{});
     try{sessionStorage.removeItem(this.key);}catch{}
   }

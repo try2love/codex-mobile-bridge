@@ -3,6 +3,11 @@ const {contextBridge,ipcRenderer}=require('electron');
 
 contextBridge.exposeInMainWorld('bridgeDesktop',{
   platform:process.platform,
+  onEvents:callback=>{
+    const listener=(_event,value)=>callback(value);
+    ipcRenderer.on('bridge:events',listener);
+    return ()=>ipcRenderer.removeListener('bridge:events',listener);
+  },
   checkUpdate:value=>ipcRenderer.invoke('bridge:check-update',value),
   skipUpdate:()=>ipcRenderer.invoke('bridge:skip-update'),
   installUpdate:value=>ipcRenderer.invoke('bridge:install-update',value),
@@ -16,6 +21,7 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   transferSettings:value=>ipcRenderer.invoke('bridge:transfer-settings',value),
   devices:value=>ipcRenderer.invoke('bridge:devices',value),
   pairing:value=>ipcRenderer.invoke('bridge:pairing',value),
+  cloud:value=>ipcRenderer.invoke('bridge:cloud',value),
   installCloudflared:()=>ipcRenderer.invoke('bridge:install-cloudflared'),
   checkCloudflared:value=>ipcRenderer.invoke('bridge:check-cloudflared',value),
   copyServerDiagnostics:value=>ipcRenderer.invoke('bridge:copy-server-diagnostics',value),
@@ -25,6 +31,7 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   connectionCredentials:value=>ipcRenderer.invoke('bridge:connection-credentials',value),
   readCredentials:value=>ipcRenderer.invoke('bridge:read-credentials',value),
   webhookEndpoint:value=>ipcRenderer.invoke('bridge:webhook-endpoint',value),
+  networkSettings:value=>ipcRenderer.invoke('bridge:network-settings',value),
   networkAdaptation:value=>ipcRenderer.invoke('bridge:network-adaptation',value),
   snapshot:()=>ipcRenderer.invoke('bridge:snapshot'),
   accounts:value=>ipcRenderer.invoke('bridge:accounts',value),

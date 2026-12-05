@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-work = root / '.tmp/mobile-session-tests'
+work = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', root / '.tmp/mobile-session-tests'))
 work.mkdir(parents=True, exist_ok=True)
 # Only Android platform storage/context and JSON parsing are replaced; the
 # production EventClient performs real HTTP against an isolated loopback server.
@@ -23,7 +23,7 @@ public class CookieManager {
 }''',
     'android/content/Context.java': '''package android.content; public abstract class Context {public abstract SharedPreferences getSharedPreferences(String name,int mode);}''',
     'android/content/SharedPreferences.java': '''package android.content;public interface SharedPreferences {boolean getBoolean(String key,boolean fallback);String getString(String key,String fallback);Editor edit();interface Editor{Editor putString(String key,String value);Editor putBoolean(String key,boolean value);void apply();}}''',
-    'org/json/JSONObject.java': '''package org.json; public class JSONObject {public JSONObject(){}public JSONObject(String value){}public boolean optBoolean(String key){return false;}public String optString(String key,String fallback){return fallback;}public String getString(String key){return "";}public JSONObject put(String key,Object value){return this;}}''',
+    'org/json/JSONObject.java': '''package org.json; public class JSONObject {public JSONObject(){}public JSONObject(String value){}public Object opt(String key){return null;}public boolean optBoolean(String key){return false;}public String optString(String key){return "";}public String optString(String key,String fallback){return fallback;}public String getString(String key){return "";}public JSONObject put(String key,Object value){return this;}}''',
 }
 for name, source in stubs.items():
     path = work / name

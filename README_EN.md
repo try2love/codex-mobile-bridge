@@ -12,14 +12,17 @@
 <p align="center">
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Android downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fandroid.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="iOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fios.json&amp;style=flat"></a>
+  <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="HarmonyOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fharmonyos.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Linux downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Flinux.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="macOS downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fmacos.json&amp;style=flat"></a>
   <a href="https://github.com/try2love/codex-mobile-bridge/releases"><img alt="Windows downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Ftry2love.github.io%2Fcodex-mobile-bridge%2Fdownloads%2Fwindows.json&amp;style=flat"></a>
 </p>
 
-<p align="center"><sub>Platform counts include installation assets from all published stable and preview releases (iOS includes its source archive and IPA), excluding update metadata and checksums. Repeat downloads and updater downloads count. Updated daily.</sub></p>
+<p align="center"><sub>Platform counts include installation assets from all published stable and preview releases (iOS and HarmonyOS include their dedicated source archives), excluding update metadata and checksums. Repeat downloads and updater downloads count. Updated daily.</sub></p>
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
+
+> **v2.2.3-preview.1:** Cloud accounts and encrypted mobile access, redesigned network settings, subscription-based updates, and an unsigned HarmonyOS HAP with source and installation instructions. See the [release notes](RELEASE_NOTES.md#v223-preview1); v2.2.2 remains the stable release.
 
 > **v2.2.2 stable:** [Download](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [Release notes](RELEASE_NOTES.md). Recommended for the latest Codex App native connection, full-history downloads, offline reading and queued messages, with Antigravity, gateway version management and one-click legacy-credential migration improvements. Install in place to retain connections and drafts.
 
@@ -36,6 +39,8 @@
 Continue **Codex, Claude Code / Cowork, DeepSeek Harness and ZCode** sessions from a phone app or browser. Each client keeps its own chats, accounts and workspaces. Create chats within the selected client, read replies, send attachments, select available models/reasoning and respond to approval requests.
 
 Tasks run on the original computer, or the original SSH host for Codex remote sessions. Bridge reuses the desktop session, authentication and execution environment. Your phone does not need the same model-service account: use gateway login or revocable QR pairing.
+
+Cloud connections use VNT application channels with automatic direct or VNTS relay routing. Phones retain Noise encryption and desktop approval; cloud Web access has a separate transport scope. Upgrade the server, desktop and mobile app together: older cloud protocols require an upgrade. Remote desktop interfaces are reserved and disabled; screen streaming and input control are not implemented. See the [VNT architecture record](.agents/notes/implemented/architecture/2026-12-02-vnt-cloud-transport.md).
 
 ## v2.2.0 updates
 
@@ -605,7 +610,7 @@ Do not include actual passwords, tokens or API keys in public issues, commits, s
 
 ## Development and packaging
 
-The product icon source is `assets/icon.png`. Run `npm run icons:desktop` to refresh the desktop PNG/ICO, phone and product-site icons. macOS packaging converts the desktop PNG into its system icon.
+See the [icon sources and export instructions](assets/README.md) for desktop, web, interactive demo, and native mobile artwork. macOS packaging converts the desktop PNG into its system icon.
 
 The product website lives in `site/` and is hosted on GitHub Pages. Pushing changes under `site/` to `main` automatically publishes them through the **Product website** workflow; no separate build step is required.
 
@@ -615,9 +620,18 @@ On macOS, after building the gateway runtime, run `npm run build:mac -- --arm64`
 
 ```sh
 git switch main
+python -m pip install -r requirements-desktop.txt
 npm ci
 npm run desktop
 ```
+
+Install the Python dependencies in the same environment used by the source
+desktop runtime. Cloud access requires `aiohttp`, `noiseprotocol` and the native
+credential vault package `keyring`; Node dependencies alone are insufficient.
+If using `CMB_PYTHON`, point it at that interpreter. Restart the gateway after
+changing its environment; refreshing the window does not replace the running
+Python process. Desktop builds check and explicitly collect these modules, so
+packaged users do not install Python dependencies themselves.
 
 For packaging, use a project-local Python environment on the target OS:
 
@@ -637,6 +651,8 @@ npm run test:desktop
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 
 ## Acknowledgements
+
+Thanks to [@mc373906408](https://github.com/mc373906408) for cloud access and mobile downloads in [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132), subscription updates in [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287), and Codex ordinary-launch recovery in [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289); [@heiqiu47](https://github.com/heiqiu47) for network settings in [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285); and [@ufomaker](https://github.com/ufomaker) for Antigravity recovery in [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290) and the HarmonyOS client in [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248). v2.2.3 Preview integration and release adjustments are recorded separately, retaining contributor attribution.
 
 Thanks to [@a32556376](https://github.com/a32556376) for quota recovery continuation in [PR #256](https://github.com/try2love/codex-mobile-bridge/pull/256); [@windowmmk](https://github.com/windowmmk) for quota display in [PR #257](https://github.com/try2love/codex-mobile-bridge/pull/257) and native discovery in [PR #250](https://github.com/try2love/codex-mobile-bridge/pull/250); and [@ufomaker](https://github.com/ufomaker) for Antigravity improvements in [PR #245](https://github.com/try2love/codex-mobile-bridge/pull/245), [#246](https://github.com/try2love/codex-mobile-bridge/pull/246), [#247](https://github.com/try2love/codex-mobile-bridge/pull/247) and the experimental HarmonyOS client in [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248). See the [v2.2.2 release notes](RELEASE_NOTES.md) for adoption and adaptation scope; contributor credits remain in the relevant commits.
 

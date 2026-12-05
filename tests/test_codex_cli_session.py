@@ -385,7 +385,7 @@ class CliSessionTests(unittest.TestCase):
         self.assertFalse(any(method == 'thread/resume' for method, _ in self.fake.sent))
 
     def test_ssh_cold_resume_does_not_use_local_windows_path_identity(self):
-        self.sessions.alias = '88server'
+        self.sessions.alias = 'example-ssh'
         self.fake.server_info['codexHome'] = '/remote/codex-home'
         self.fake.loaded = False
         saved = {'id': 'thread-a', 'origin': 'cli',

@@ -385,6 +385,7 @@ class WslSessionTests(unittest.TestCase):
         handler.authorized = lambda _: {'csrf': 'fixture'}
         handler.output = Mock()
         handler.server = SimpleNamespace(bridge=SimpleNamespace(for_host=entries.get),
+            transfer_directory=Path(self.temp.name),
             desktop_sessions=SimpleNamespace(require_enabled=lambda _: None),
             auth=SimpleNamespace(permitted=lambda _: True, config={'mode': 'password'}))
         with patch.object(wsl, 'read', side_effect=remote):

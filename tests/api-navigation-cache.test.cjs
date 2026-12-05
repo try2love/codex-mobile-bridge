@@ -41,3 +41,21 @@ test('the read-only activity POST is cancelled during navigation without revokin
  f.window.dispatchEvent(new Event('pagehide'));f.fail();await assert.rejects(pending);
  assert.equal(f.state.signal.aborted,true);assert.equal(f.state.invalidations,0);assert.equal(f.state.calls,1);
 });
+
+for(const event of ['beforeunload','pagehide'])test(event+' prevents a late subscription read and pageshow restores reads',async()=>{
+ const f=fixture();f.window.dispatchEvent(new Event(event));
+ for(const [path,body] of [['/api/clients',undefined],['/api/activity',{hosts:{local:['fixture']}}]]){
+  await assert.rejects(f.api(path,body),{name:'AbortError'});
+ }
+ assert.equal(f.state.calls,0);assert.equal(f.state.invalidations,0);
+ f.window.dispatchEvent(new Event('pageshow'));
+ const pending=f.api('/api/clients');assert.equal(f.state.calls,1);
+ f.fail();await assert.rejects(pending);assert.equal(f.state.invalidations,1);
+});
+
+test('a write after beforeunload retains its result and is never replayed',async()=>{
+ const f=fixture();f.window.dispatchEvent(new Event('beforeunload'));
+ const pending=f.api('/api/sessions/fixture/send',{text:'fixture'});
+ assert.equal(f.state.calls,1);assert.equal(f.state.signal,undefined);
+ f.fail();await assert.rejects(pending);assert.equal(f.state.calls,1);
+});

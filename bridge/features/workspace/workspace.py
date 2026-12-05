@@ -3,6 +3,7 @@ import base64
 from contextlib import contextmanager
 import difflib
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ import time
 import atexit
 
 MAX_TRANSFER = 20 * 1024 * 1024
+UPLOAD_CHUNK = 1024 * 1024
 MAX_PREVIEW = 512 * 1024
 GIT_PAGE_SIZE = 200
 IMAGES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'}
@@ -390,12 +392,14 @@ class Workspace:
             snapshot.seek(0)
             yield result, snapshot
 
-    def upload(self, path, encoded):
+    def upload(self, path, encoded, limit=MAX_TRANSFER, upload_id=None, action='', offset=0, total=0, digest='', owner=''):
+        if upload_id is not None:
+            return self.upload_chunk(path, encoded, limit, upload_id, action, offset, total, digest, owner)
         parts = self.parts(path)
         if not parts or _has_git_component(parts): raise PermissionError('请选择项目内的普通文件位置')
         try: data = base64.b64decode(encoded, validate=True)
         except (ValueError, TypeError): raise ValueError('上传内容无效') from None
-        if len(data) > MAX_TRANSFER: raise ValueError('每个文件不能超过 20 MB')
+        if len(data) > limit: raise ValueError('文件超过上传大小设置')
         with self.directory(parts[:-1]) as (directory, fd):
             temporary = '.bridge-upload-' + uuid.uuid4().hex
             handle = self.open_file(directory, fd, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
@@ -407,14 +411,164 @@ class Workspace:
                     if fd is not None: os.link(temporary, parts[-1], src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
                     else: os.link(directory / temporary, directory / parts[-1])
                 except FileExistsError:
-                    existing = self.read(path, download=True)
-                    if existing['data'] == encoded:
+                    existing = self.open_file(directory, fd, parts[-1], os.O_RDONLY)
+                    with os.fdopen(existing, 'rb') as stream:
+                        same = stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
+                        for index in range(0, len(data), 65536):
+                            if stream.read(65536) != data[index:index + 65536]: same = False; break
+                        same = same and not stream.read(1)
+                    if same:
                         return {'name': parts[-1], 'path': path, 'size': len(data), 'existing': True}
                     raise ValueError('同名文件已存在，请修改上传文件名') from None
             finally:
                 if fd is not None: os.unlink(temporary, dir_fd=fd)
                 else: (directory / temporary).unlink()
         return {'name': parts[-1], 'path': path, 'size': len(data), 'existing': False}
+
+    def upload_chunk(self, path, encoded, limit, upload_id, action, offset, total, digest, owner):
+        """Bounded transactions also run as this standalone payload over SSH/WSL."""
+        parts = self.parts(path)
+        if not parts or _has_git_component(parts): raise PermissionError('请选择项目内的普通文件位置')
+        if (not isinstance(upload_id, str) or not re.fullmatch(r'[0-9a-f-]{36}', upload_id)
+                or str(uuid.UUID(upload_id)) != upload_id or action not in ('start', 'append', 'finish', 'cancel')
+                or type(total) is not int or not 0 <= total <= 1048576 * 1024 * 1024
+                or type(offset) is not int or not 0 <= offset <= total
+                or not isinstance(owner, str) or not re.fullmatch('[0-9a-f]{64}', owner)
+                or not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest)):
+            raise ValueError('分块上传参数无效')
+        if action != 'cancel' and total > limit: raise ValueError('文件超过上传大小设置')
+        if not isinstance(encoded, str) or len(encoded) > (UPLOAD_CHUNK + 2) // 3 * 4:
+            raise ValueError('上传分块超过 1 MiB')
+        try: data = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError): raise ValueError('上传内容无效') from None
+        if len(data) > UPLOAD_CHUNK or action != 'append' and data:
+            raise ValueError('上传分块无效')
+        if action == 'append' and (offset % UPLOAD_CHUNK or not data
+                or len(data) != min(UPLOAD_CHUNK, total - offset) or hashlib.sha256(data).hexdigest() != digest):
+            raise ValueError('上传分块不完整或校验失败')
+        stage = '.bridge-upload-' + upload_id
+        with self.directory(parts[:-1]) as (directory, fd):
+            def mkdir(name):
+                if fd is not None: os.mkdir(name, 0o700, dir_fd=fd)
+                else: (directory / name).mkdir(mode=0o700)
+            def rmdir(name):
+                if fd is not None: os.rmdir(name, dir_fd=fd)
+                else: (directory / name).rmdir()
+            try: mkdir(stage + '.lock')
+            except FileExistsError: raise ValueError('此文件的上传操作尚未结束，请稍后重试') from None
+            try:
+                parent = os.fstat(fd) if fd is not None else directory.stat()
+                manifest = {'version': 1, 'root': str(self.root), 'path': path,
+                            'parent': [parent.st_dev, parent.st_ino], 'owner': owner, 'total': total}
+                created = False
+                if action == 'start':
+                    try: mkdir(stage); created = True
+                    except FileExistsError: pass
+                elif not (directory / stage).exists():
+                    if action == 'cancel': return {'cancelled': True}
+                    raise ValueError('上传暂存不存在，请重新选择文件')
+                stage_info = os.stat(stage, dir_fd=fd, follow_symlinks=False) if fd is not None else (directory / stage).lstat()
+                if (not stat.S_ISDIR(stage_info.st_mode) or _windows_reparse_point(directory / stage)
+                        or os.name != 'nt' and (stage_info.st_uid != os.getuid() or stage_info.st_mode & 0o077)):
+                    raise PermissionError('上传暂存目录身份无效')
+                @contextmanager
+                def stage_directory():
+                    if fd is None:
+                        with self.directory(parts[:-1] + [stage]) as value: yield value
+                    else:
+                        handle = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                        try: yield directory / stage, handle
+                        finally: os.close(handle)
+                with stage_directory() as (staging, stage_fd):
+                    opened = os.fstat(stage_fd) if stage_fd is not None else staging.lstat()
+                    if (opened.st_dev, opened.st_ino) != (stage_info.st_dev, stage_info.st_ino):
+                        raise PermissionError('上传暂存目录身份已变化')
+                    if created:
+                        handle = self.open_file(staging, stage_fd, 'manifest.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+                        with os.fdopen(handle, 'w') as stream:
+                            json.dump(manifest, stream); stream.flush(); os.fsync(stream.fileno())
+                        os.close(self.open_file(staging, stage_fd, 'data', os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+                    handle = self.open_file(staging, stage_fd, 'manifest.json', os.O_RDONLY)
+                    with os.fdopen(handle, 'r') as stream:
+                        info = os.fstat(stream.fileno())
+                        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or os.name != 'nt' and
+                                (info.st_uid != os.getuid() or info.st_mode & 0o077)):
+                            raise PermissionError('上传暂存身份无效')
+                        saved = json.loads(stream.read(16384))
+                    if saved != manifest: raise PermissionError('上传目标、账号或目录已变化，请重新选择文件')
+                    cleanup = action == 'cancel'
+                    result = {'name': parts[-1], 'path': path, 'size': total}
+                    if action != 'cancel':
+                        handle = self.open_file(staging, stage_fd, 'data', os.O_RDWR)
+                        with os.fdopen(handle, 'r+b') as stream:
+                            info = os.fstat(stream.fileno())
+                            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > total or os.name != 'nt' and
+                                    (info.st_uid != os.getuid() or info.st_mode & 0o077)):
+                                raise PermissionError('上传暂存文件身份无效')
+                            if action == 'append':
+                                if offset < info.st_size:
+                                    stream.seek(offset)
+                                    if offset + len(data) > info.st_size or stream.read(len(data)) != data:
+                                        raise ValueError('上传分块与已保存内容不一致')
+                                elif offset == info.st_size:
+                                    try:
+                                        stream.seek(offset); stream.write(data); stream.flush(); os.fsync(stream.fileno())
+                                    except BaseException:
+                                        stream.truncate(offset); raise
+                                else: raise ValueError('上传分块顺序无效')
+                            if action == 'finish':
+                                if offset != total or info.st_size != total: raise ValueError('上传尚未完整，未保存目标文件')
+                                stream.seek(0); chain, sha = bytes(32), hashlib.sha256()
+                                while True:
+                                    block = stream.read(UPLOAD_CHUNK)
+                                    if not block: break
+                                    sha.update(block); chain = hashlib.sha256(chain + hashlib.sha256(block).digest()).digest()
+                                after = os.fstat(stream.fileno())
+                                stamp = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+                                if stage_fd is not None:
+                                    named = os.stat('data', dir_fd=stage_fd, follow_symlinks=False)
+                                else:
+                                    # Windows lstat may expose creation time where
+                                    # fstat exposes change time. Compare like handles,
+                                    # retaining identity, content and timestamp checks.
+                                    named_handle = self.open_file(staging, None, 'data', os.O_RDONLY)
+                                    try: named = os.fstat(named_handle)
+                                    finally: os.close(named_handle)
+                                if chain.hex() != digest or stamp(info) != stamp(after) or stamp(after) != stamp(named):
+                                    raise ValueError('上传完整性校验失败，未保存目标文件')
+                                result['sha256'] = sha.hexdigest()
+                            result['offset'] = os.fstat(stream.fileno()).st_size
+                        if action == 'finish':
+                            try:
+                                if fd is not None:
+                                    os.link('data', parts[-1], src_dir_fd=stage_fd, dst_dir_fd=fd, follow_symlinks=False)
+                                else: os.link(staging / 'data', directory / parts[-1])
+                                result['existing'] = False
+                            except FileExistsError:
+                                handle = self.open_file(directory, fd, parts[-1], os.O_RDONLY)
+                                with os.fdopen(handle, 'rb') as stream:
+                                    before = os.fstat(stream.fileno())
+                                    if not stat.S_ISREG(before.st_mode): raise PermissionError('仅支持普通文件')
+                                    sha = hashlib.sha256()
+                                    while True:
+                                        block = stream.read(65536)
+                                        if not block: break
+                                        sha.update(block)
+                                    after = os.fstat(stream.fileno())
+                                if (before.st_size != total or sha.hexdigest() != result['sha256']
+                                        or (before.st_size, before.st_mtime_ns, before.st_ctime_ns) !=
+                                           (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                                    raise ValueError('同名文件已存在，请修改上传文件名')
+                                result['existing'] = True
+                            cleanup = True
+                    if cleanup:
+                        for name in ('data', 'manifest.json'):
+                            if stage_fd is not None: os.unlink(name, dir_fd=stage_fd)
+                            else: (staging / name).unlink()
+                if cleanup: rmdir(stage)
+                return {'cancelled': True} if action == 'cancel' else result
+            finally:
+                rmdir(stage + '.lock')
 
 
 

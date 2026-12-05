@@ -7,6 +7,36 @@ import java.util.regex.*;
 /** Gateway attachments and allowlisted release packages. Credentials never follow a redirect. */
 public final class ArtifactDownload {
  public static final long CHUNK=1024L*1024;
+ /** Account-Web scope comes from the current main document, never the clicked URL. */
+ public static String documentScope(String document,String origin){
+  try{
+   if(!GatewayURL.sameOrigin(document,origin))return null;
+   String path=GatewayURL.apiPath(document,origin);
+   if(origin.equals(GatewayURL.httpOrigin(origin))&&path.startsWith("/d/")){
+    if(!path.matches("/d/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/?"))return null;
+    return origin+path.replaceAll("/$","");
+   }
+   return origin;
+  }catch(Exception invalid){return null;}
+ }
+ /** Only an account-Web root owns this login. Paired gateway and guest cookies have other names. */
+ static String cloudCookie(String header,String origin){
+  if(header==null||origin==null||!origin.equals(GatewayURL.httpOrigin(origin)))return "";
+  URI site=URI.create(origin);
+  String[] names={"__Host-bridge_web_client","bridge_dev_web_client"};
+  for(String name:names){
+   if(name.startsWith("__Host-")?!"https".equals(site.getScheme()):!GatewayURL.local(site.getHost()))continue;
+   for(String part:header.split(";")){
+    String item=part.trim();
+    if(item.startsWith(name+"=")&&item.length()>name.length()+1)return item;
+   }
+  }
+  return "";
+ }
+ static String expiredCloudCookie(String origin,String previous,String current){
+  if(previous.isEmpty()||!previous.equals(cloudCookie(current,origin)))return "";
+  return previous.substring(0,previous.indexOf('='))+"=; Path=/; Max-Age=0"+(origin.startsWith("https://")?"; Secure":"");
+ }
  public static boolean accepts(String url,String origin){
   try{return GatewayURL.sameOrigin(url,origin)&&(GatewayURL.apiPath(url,origin).matches("(?:/api/sessions/[0-9a-f-]{36}/(?:files/[a-f0-9]{64}|workspace/download)|/api/desktop-sessions/(?:claude|deepseek|zcode|antigravity)/workspace/download)")||imageDownload(url,origin)||diagnostics(url,origin));}catch(Exception e){return false;}
  }
@@ -34,6 +64,7 @@ public final class ArtifactDownload {
   return name.isEmpty()||name.equals(".")||name.equals("..")?"download":name;
  }
  public interface Cookies {String read();}
+ public interface RequestHeaders {java.util.Map<String,String> read(String url)throws IOException;}
  public interface Observer {void changed(Task task);}
  public enum State {READY,RUNNING,PAUSING,PAUSED,FAILED,COMPLETE,CANCELLED}
  public static final class Result {
@@ -46,7 +77,7 @@ public final class ArtifactDownload {
  }
  /** One resumable task, independent of the current WebView or chat. */
  public static final class Task {
-  public final String url,origin;private final File directory;private final long limit;
+  public final String url,origin,scope;private final File directory;private final long limit;
   private final long expectedSize;private final String expectedSha256;private final String fallbackName;private final boolean update,diagnosticReport;
   public final boolean gatewayUpdate;
   public volatile State state=State.READY;
@@ -54,8 +85,16 @@ public final class ArtifactDownload {
   public volatile String name="download",error="";public volatile boolean restartRequired;
   private volatile HttpURLConnection connection;private volatile boolean pause,cancelled;
   private File file;private String etag;private boolean running;private Observer observer;
+  final RequestHeaders requestHeaders;
   private long lastSample,lastBytes;
   public Task(String url,String origin,File directory)throws IOException {this(url,origin,directory,-1,null,null);}
+  public Task(String url,String origin,File directory,RequestHeaders headers)throws IOException {this(url,origin,origin,directory,headers);}
+  public Task(String url,String origin,String scope,File directory)throws IOException {
+   this(url,origin,scope,directory,null);
+  }
+  public Task(String url,String origin,String scope,File directory,RequestHeaders headers)throws IOException {
+   this(url,origin,scope,directory,-1,null,null,false,headers);
+  }
   public Task(String url,String origin,File directory,long expectedSize,String expectedSha256,String fallbackName)throws IOException {
    this(url,origin,directory,expectedSize,expectedSha256,fallbackName,false);
   }
@@ -65,10 +104,13 @@ public final class ArtifactDownload {
    return new Task(base+"/api/mobile/update/packages/"+identifier,base,directory,release.size,release.sha256,MobileRelease.asset(release.version),true);
   }
   private Task(String url,String origin,File directory,long expectedSize,String expectedSha256,String fallbackName,boolean gatewayUpdate)throws IOException {
-   this.gatewayUpdate=gatewayUpdate;update=gatewayUpdate||MobileRelease.isDownload(url);diagnosticReport=diagnostics(url,origin);
-   if(!accepts(url,origin)&&!update)throw new IOException("下载地址不是当前电脑的附件");
+   this(url,origin,origin,directory,expectedSize,expectedSha256,fallbackName,gatewayUpdate,null);
+  }
+  private Task(String url,String origin,String scope,File directory,long expectedSize,String expectedSha256,String fallbackName,boolean gatewayUpdate,RequestHeaders headers)throws IOException {
+   this.requestHeaders=headers;this.gatewayUpdate=gatewayUpdate;update=gatewayUpdate||MobileRelease.isDownload(url);diagnosticReport=diagnostics(url,scope);
+   if(!update&&(scope==null||!scope.equals(documentScope(scope+"/",origin))||!accepts(url,scope)))throw new IOException("下载地址不是当前电脑的附件");
    if(update&&(expectedSize<=0||expectedSize>MobileRelease.MAX_SIZE||expectedSha256==null||!expectedSha256.matches("[a-fA-F0-9]{64}")))throw new IOException("更新缺少有效的大小或 SHA-256 校验信息，请打开版本页面下载。");
-   this.url=url;this.origin=origin;this.directory=directory;this.expectedSize=expectedSize;this.expectedSha256=expectedSha256;this.fallbackName=fallbackName==null||fallbackName.isEmpty()?"download":fallbackName;name=this.fallbackName;limit=update?MobileRelease.MAX_SIZE:9007199254740991L; // Gateway policy is enforced by the authenticated relay; update packages have a local size ceiling.
+   this.url=url;this.origin=origin;this.scope=scope;this.directory=directory;this.expectedSize=expectedSize;this.expectedSha256=expectedSha256;this.fallbackName=fallbackName==null||fallbackName.isEmpty()?"download":fallbackName;name=this.fallbackName;limit=update?MobileRelease.MAX_SIZE:9007199254740991L; // Gateway policy is enforced by the authenticated relay; update packages have a local size ceiling.
   }
   public synchronized boolean resumable(){return !restartRequired&&(downloaded==0||!diagnosticReport&&etag!=null);}
   public void pause(){HttpURLConnection active;synchronized(this){if(state!=State.RUNNING)return;pause=true;state=State.PAUSING;active=connection;}if(active!=null)active.disconnect();}
@@ -114,7 +156,17 @@ public final class ArtifactDownload {
      active=(HttpURLConnection)new URL(target).openConnection();
      active.setConnectTimeout(15000);active.setReadTimeout(30000);active.setInstanceFollowRedirects(false);
      active.setRequestProperty("Range","bytes="+start+"-"+end);active.setRequestProperty("Accept-Encoding","identity");active.setRequestProperty("User-Agent","BridgeMobile/0.1-Android");
-     if(!update||gatewayUpdate){String cookie=cookies.read();if(cookie!=null&&!cookie.isEmpty())active.setRequestProperty("Cookie",cookie);}if(etag!=null)active.setRequestProperty("If-Range",etag);
+     if(requestHeaders!=null){for(java.util.Map.Entry<String,String> header:requestHeaders.read(target).entrySet())active.setRequestProperty(header.getKey(),header.getValue());}
+     else if(!update||gatewayUpdate){
+      String cookie=cookies.read();
+      if(!scope.equals(origin)){
+       cookie=cloudCookie(cookie,origin);
+       if(cookie.isEmpty())throw new Failure("登录已失效，请重新连接电脑后继续下载",false);
+       active.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));
+      }
+      if(cookie!=null&&!cookie.isEmpty())active.setRequestProperty("Cookie",cookie);
+     }
+     if(etag!=null)active.setRequestProperty("If-Range",etag);
      synchronized(this){stopped();connection=active;}
      int redirectStatus=active.getResponseCode();
      // GitHub release assets redirect to their CDN. Only this credential-free

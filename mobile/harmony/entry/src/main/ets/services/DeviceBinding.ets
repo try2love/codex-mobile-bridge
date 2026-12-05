@@ -14,7 +14,7 @@ export class DeviceBinding {
   private static async alias(base: string): Promise<Uint8Array> {
     return DeviceBinding.encoder.encodeInto('bridge-binding-' + await Digest.sha256(DeviceBinding.encoder.encodeInto(GatewayUrl.origin(base))));
   }
-  static cookies(base: string): string { return webview.WebCookieManager.fetchCookieSync(base + '/', false, true); }
+  static cookies(base: string): string { return webview.WebCookieManager.fetchCookieSync(base + '/', false); }
   static credential(cookie: string, name: string): BindingValue | null {
     if (!/^codex_mobile_session(?:_[a-f0-9]{24})?$/.test(name)) { return null; }
     const matches = cookie.split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='));

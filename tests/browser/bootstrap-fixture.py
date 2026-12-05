@@ -19,11 +19,12 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from bridge.api.assets import STATIC, served_asset_bytes  # noqa: E402
+from bridge.api.updates import KINDS, parse_specs  # noqa: E402
 from bridge.api.visualize import shell_bytes as visualize_shell, SHELL_CSP as VISUALIZE_CSP  # noqa: E402
 
 WEB = ROOT / 'web'
 PAYLOADS = {path: served_asset_bytes(WEB, path) for path in STATIC}
-state = {'case': 'success', 'requests': Counter(), 'writes': []}
+state = {'case': 'success', 'requests': Counter(), 'writes': [], 'subscriptions': []}
 BROWSER_CHECKS = {f'/__browser/{name}': ROOT / 'tests/browser' / name for name in (
     'desktop-history.browser.js', 'chat-reading-state.browser.js', 'turn-fold.browser.js', 'persistent-drafts.browser.js', 'agent-model-settings.browser.js',
     'host-file-reference.browser.js', 'session-menu.browser.js', 'cli-release.browser.js', 'project-creation.browser.js', 'api-form.browser.js', 'composer-quotes.browser.js')}
@@ -86,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
             }.get(state['case'], ''))
             return
         if path == '/':
-            state.update(case=parse_qs(urlsplit(self.path).query).get('case', ['success'])[0], requests=Counter(), writes=[])
+            state.update(case=parse_qs(urlsplit(self.path).query).get('case', ['success'])[0], requests=Counter(), writes=[], subscriptions=[])
         state['requests'][path] += 1
         attempt, case = state['requests'][path], state['case']
         fail = (case == 'shell-once' and path == '/style.css' and attempt == 1
@@ -125,6 +126,7 @@ class Handler(BaseHTTPRequestHandler):
             value = {}
             if path == '/api/auth':
                 value = {'authenticated': True, 'csrf': 'synthetic', 'draftIdentity': 'synthetic',
+                         'updateTopics': sorted(KINDS),
                          'listCacheIdentity': 'a' * 64, 'computer': {'name': '菜单测试电脑'}, 'uiLanguage': 'zh'}
             elif path == '/api/clients':
                 value = {'clients': clients, 'computer': '菜单测试电脑'}
@@ -169,7 +171,15 @@ class Handler(BaseHTTPRequestHandler):
         self.output(body, STATIC[path][1])
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        if self.path == '/api/updates':
+            try:
+                state['subscriptions'].append(parse_specs(json.loads(body)))
+            except (ValueError, TypeError):
+                return self.output('{}', 'application/json', 400)
+            # This asset/fault fixture has no live gateway. A validated read-only
+            # subscription is recorded separately and explicitly unsupported.
+            return self.output('{}', 'application/json', 404)
         state['writes'].append(urlsplit(self.path).path)
         if self.path == '/api/pair' and state['case'] == 'pair-unknown':
             time.sleep(35)

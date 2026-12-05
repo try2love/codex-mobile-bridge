@@ -1,3 +1,38 @@
+<a id="v223-preview1"></a>
+## v2.2.3-preview.1 · 云接入、实时更新与鸿蒙客户端
+
+本次预览版在 v2.2.2 基础上加入可选云接入，改进网络设置、状态同步和原生客户端连接，并首次提供鸿蒙 HAP 下载。建议同时更新网关和手机 App。
+
+- **云账号与多电脑接入**：可连接官方或自部署云服务，分别管理多个账号、电脑及设备授权。手机支持加密云通道与可选 P2P；账号网页提供独立授权的浏览器访问入口。关联 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)。
+- **云电脑与文件下载**：手机按云服务组织电脑卡片，保留最近成功连接；完善扫码配对、设备移除和网页访问设置。修复 Android/iOS 经云网页下载文件的问题，并补齐配对云通道的分块完整性校验与中文文件名传递。关联 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)。
+- **更清晰的网络设置**：本机、局域网和远程连接分别展示，支持复制地址、扫码配对和按连接保存；新增连接时说明适用场景，改进 Tailscale 配置与授权提示。需要重启时先确认，启动失败可恢复原配置。关联 [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)、[#45](https://github.com/try2love/codex-mobile-bridge/issues/45)、[#268](https://github.com/try2love/codex-mobile-bridge/issues/268)。
+- **订阅式状态同步**：聊天列表、客户端状态、聊天增量、终端和通知共用更新订阅，减少空闲时的重复查询；桌面窗口与托盘共享状态。后台返回后恢复同步，兼容旧网关，并修复同时打开较多终端或页面时停止自动更新的问题。关联 [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287)。
+- **Codex 原生连接与聊天**：适配新版原生运行时，修复普通启动登记丢失后反复要求初始化的问题；完善连接状态展示、权限读取与中断任务继续。恢复原生生成图片及按需过程图片，保留已回答问题和原生完成时间。普通启动恢复关联 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)。
+- **Antigravity 操作恢复**：数据库短暂不可读时显示可恢复的阻塞提示；明确未发送的操作解除旧请求占用，保留正文和附件，便于重新提交。改进分支会话设置继承、原生服务发现与上下文读取，发送结果未知时继续核对，避免重复发送。恢复修复关联 [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290)。
+- **聊天与文件体验**：聊天列表密度可独立调整，优化项目导航；目录上传沿用文件传输限额，改进通知读取调度和跨页缓存复用。
+- **鸿蒙客户端交付**：提供未签名 HAP、完整客户端源码与签名安装说明，包含多电脑连接、共享聊天工作台、原生复制、文件上传下载和离线历史。真机安装需要使用自己的开发者签名。关联 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)。
+
+桌面、Android 与鸿蒙版本为 **2.2.3-preview.1**；iOS 显示版本 **2.2.3**，手机构建号 **111**。Android 沿用 v2.2.1/v2.2.2 的应用标识和签名；iOS 覆盖安装需使用原签名身份。请勿先卸载或清除数据，以保留账号、配置、电脑绑定和草稿。云功能需要配套云服务；局域网及原有连接方式继续可用。**v2.2.2 仍为最新稳定版。**
+
+感谢 [@mc373906408](https://github.com/mc373906408)、[@heiqiu47](https://github.com/heiqiu47)、[@ufomaker](https://github.com/ufomaker)，以及参与测试和反馈的用户。
+
+### English
+
+This preview adds optional cloud access on top of v2.2.2, improves network settings, state synchronization and native client connections, and introduces a downloadable HarmonyOS HAP. Update the gateway and mobile app together.
+
+- **Cloud accounts and computers:** Connect to official or self-hosted cloud services and manage multiple accounts, computers and device grants independently. Mobile clients support encrypted cloud transport and optional P2P; account web access uses a separate browser authorization path. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)
+- **Cloud computers and downloads:** Group computers by cloud service, retain successful connections and improve QR pairing, device removal and web-access controls. Fix Android/iOS downloads from cloud web sessions and preserve chunk checksums and international filenames through paired cloud connections. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)
+- **Clearer network settings:** Separate local, LAN and remote connections, with address copying, pairing codes and independent saves. Explain connection choices, improve Tailscale setup, confirm required restarts and restore the previous configuration when startup fails. [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285), [#45](https://github.com/try2love/codex-mobile-bridge/issues/45), [#268](https://github.com/try2love/codex-mobile-bridge/issues/268)
+- **Subscription-based updates:** Share updates across chat lists, client status, chat changes, terminals and notifications, reducing repeated idle queries. Desktop windows and the tray share state. Resume synchronization after returning from the background, retain older-gateway compatibility and fix updates stopping with many active subscriptions. [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287)
+- **Codex native connections and chats:** Support newer native runtimes and recover missing ordinary-launch registration without repeatedly requiring initialization. Improve status displays, permission readback and interrupted-task continuation. Restore generated and on-demand process images, retaining answered questions and native completion times. Ordinary-launch recovery: [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)
+- **Antigravity recovery:** Handle temporarily unreadable databases as recoverable blocked operations. Release confirmed-unsent request records while preserving text and attachments for retry. Improve fork-setting inheritance, native service discovery and context reads; continue checking uncertain sends without replaying them. [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290)
+- **Chat and file usability:** Adjust chat-list density independently, refine project navigation, apply file-transfer limits to directory uploads, and improve notification scheduling and cache reuse across navigation.
+- **HarmonyOS delivery:** Download an unsigned HAP, complete client source and signing/install instructions for multi-computer access, the shared workbench, native copy, file transfers and offline history. Physical-device installation requires your own developer signature. [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)
+
+Desktop, Android and HarmonyOS version: **2.2.3-preview.1**. iOS marketing version: **2.2.3**. Mobile build: **111**. Android retains the application and signing identities from v2.2.1/v2.2.2; use your existing signing identity for iOS upgrades. Install in place without clearing data to retain accounts, settings, bindings and drafts. Cloud features require a compatible cloud service; LAN and existing connection methods remain available. **v2.2.2 remains the latest stable release.**
+
+Thanks to [@mc373906408](https://github.com/mc373906408), [@heiqiu47](https://github.com/heiqiu47), [@ufomaker](https://github.com/ufomaker), and everyone who tested and shared feedback.
+
 ## v2.2.2 · 原生连接、离线使用与网关体验升级
 
 **建议更新网关和手机 App，以适配最新版 Codex App 原生连接，并获得完整的历史下载、离线阅读和交互改进。**
