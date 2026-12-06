@@ -1,5 +1,6 @@
 import { GatewayChannels } from '../services/GatewayChannels';
 import { ChannelSession, ChannelPeer } from '../services/ChannelSession';
+import { MobileUpdate, UpdateState } from '../services/MobileUpdate';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { CloudDiagnostics } from '../services/CloudDiagnostics';
 import { webview } from '@kit.ArkWeb';
@@ -43,7 +44,12 @@ struct Index {
   @State channelRows: string[] = [];
   @State managingChannels: string = '';
   @State managedRows: string[] = [];
+  @State updateOpen: boolean = false;
+  @State updateState: UpdateState = new UpdateState();
   private channels: GatewayChannels = new GatewayChannels();
+  private updater: MobileUpdate = new MobileUpdate(state => {
+    const copy = new UpdateState(); copy.phase = state.phase; copy.version = state.version; copy.message = state.message; this.updateState = copy;
+  });
   @State cloudPage: boolean = false;
   @State cloudName: string = '';
   private cloud: CloudAccount = new CloudAccount();
@@ -109,7 +115,7 @@ struct Index {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
     if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); this.channel.check('foreground'); this.channel.enroll(); }
-    else { this.channel.stop(); this.downloads.pause(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
+    else { this.channel.stop(); this.downloads.pause(); this.updater.cancel(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
     this.updateForeground();
     if (foreground) { this.channel.check('foreground'); this.channel.enroll(); }
   };
@@ -143,7 +149,7 @@ struct Index {
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
     clearTimeout(this.networkTimer); this.cloudRevision++; this.stopCloudNotifications(); this.closeCloud();
-    this.guard.foreground = false; this.downloads.pause(); this.channel.stop(); this.offline.detach(); this.network.stop(); this.notifications.detach();
+    this.guard.foreground = false; this.downloads.pause(); this.channel.stop(); this.updater.cancel(); this.offline.detach(); this.network.stop(); this.notifications.detach();
     this.cleanupStagedUploads();
   }
 
@@ -502,6 +508,7 @@ struct Index {
           Button('连接').enabled(this.ready && !this.opening && !this.scanning).onClick(() => { this.connect(this.input); })
           Button('扫码连接').enabled(this.ready && !this.opening && !this.scanning).onClick(() => { this.scan(); })
         }
+        Button('检查更新').onClick(() => { this.updateOpen = true; })
         Button('云服务').enabled(this.ready && !this.opening).onClick(() => { this.cloudPage = true; })
         Button('保存的离线记录').enabled(this.ready).onClick(() => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); })
         List({ space: 12 }) {
@@ -683,8 +690,23 @@ struct Index {
                 .onClick(() => { const d = this.channels.record(this.activeOrigin); if (d) { this.channel.stop(); this.channels.toggle(d, address); this.channelRows = [...d.endpoints]; this.channel.check('network'); } })
             })
           }
+          Button('检查应用更新').onClick(() => { this.updateOpen = true; })
           Text(MobileIdentity.version()).fontSize(13)
           Button('关闭').onClick(() => { this.settingsOpen = false; })
+        }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
+      }
+      if (this.updateOpen) {
+        Column({ space: 16 }) {
+          Text('应用更新').fontSize(22).fontWeight(FontWeight.Bold)
+          Text('当前版本 ' + MobileIdentity.version()).fontSize(14)
+          Text(this.updateState.message || '检查适用于当前应用的更新').fontSize(14)
+          Button('检查更新').enabled(!['checking', 'opening'].includes(this.updateState.phase)).onClick(() => {
+            this.updater.check(getContext(this) as common.UIAbilityContext, () => this.appForeground && this.updateOpen);
+          })
+          if (this.updateState.phase === 'available') {
+            Button('前往更新').onClick(() => { this.updater.install(getContext(this) as common.UIAbilityContext, () => this.appForeground && this.updateOpen); })
+          }
+          Button('关闭').onClick(() => { this.updateOpen = false; this.updater.cancel(); })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
       }
       if (this.recordsOpen) {
