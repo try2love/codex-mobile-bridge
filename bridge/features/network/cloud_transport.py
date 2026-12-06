@@ -93,6 +93,8 @@ class Transport:
                 raise RuntimeError('VNT helper unavailable')
             if not self.runner:
                 await self.start()
+            if not self.owner.authority_matches(context) or generation != self.owner.access_generations.get(identity, 0):
+                return
             options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
             process = await asyncio.create_subprocess_exec(str(executable), stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=8192, **options)
