@@ -301,7 +301,7 @@ def bind_server(plan, target):
             row = plan['processes'].get(writer_pid, {})
             if row.get('helper') and row.get('root_pid') == plan['pid']:
                 continue
-            if (sys.platform in ('linux', 'win32') and gui_image and row.get('image') == gui_image
+            if (sys.platform in ('linux', 'win32', 'darwin') and gui_image and row.get('image') == gui_image
                     and is_scoped_electron_helper(
                         writer_pid,
                         parent=row.get('parent'),

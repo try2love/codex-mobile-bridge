@@ -772,7 +772,7 @@ def _has_forbidden_sidecar_flag(args):
 
 
 def is_scoped_electron_helper(pid, *, parent, gui_pid, server_pid, command=None, expected_image=None):
-    """核验同一 GUI 树内允许随退出收尾的 Chromium/Sidecar 内部子进程（支持 Linux 与 Windows）。"""
+    """核验同一 GUI 树内允许随退出收尾的 Chromium/Sidecar 内部子进程。"""
     if sys.platform == 'linux':
         raw_cmd = _read_proc_cmdline_raw(Path('/proc')/str(pid)) if command is None else command
         tokens = _linux_argv_tokens(raw_cmd, expected_image=expected_image)
@@ -785,8 +785,14 @@ def is_scoped_electron_helper(pid, *, parent, gui_pid, server_pid, command=None,
             # 拒绝交互式命令行/求值/自定义 profile/hub 参数，仅放行 GUI/LS 派生的内部 worker
             return not _has_forbidden_sidecar_flag(tokens[1:])
         return False
-    if sys.platform == 'win32':
-        if command is None:
+    if sys.platform in ('win32', 'darwin'):
+        if sys.platform == 'darwin':
+            from bridge.platforms.macos.codex_daemon_env import process_arguments
+            try:
+                tokens = tuple(process_arguments(pid))
+            except (OSError, ValueError):
+                return False
+        elif command is None:
             if os.name != 'nt':
                 return False
             from bridge.platforms.windows.zcode_pipe import process_args

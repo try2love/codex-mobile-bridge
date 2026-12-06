@@ -191,6 +191,28 @@ class ProcessScopeTests(unittest.TestCase):
     def prepare(self):
         return native.prepare(self.descriptor)
 
+    def test_mac_same_image_sidecar_is_scoped_but_terminal_and_profile_are_not(self):
+        from bridge.platforms.macos import codex_daemon_env
+        self.rows[43] = {'pid': 43, 'parent': 42, 'image': str(self.exe), 'birth': 'three'}
+        self.pids.append(43)
+        with patch.object(native.sys, 'platform', 'darwin'), \
+                patch.object(codex_daemon_env, 'process_arguments') as arguments:
+            plan = self.prepare()
+            arguments.return_value = [str(self.exe), '--import=file:///fixture/register.js', 'worker.mjs']
+            native.bind_server(plan, {'identity': self.rows[42]})
+            for extra in (['-e', 'anything()'], ['--user-data-dir=/fixture/profile'], ['--hub']):
+                arguments.return_value = [str(self.exe), 'worker.mjs', *extra]
+                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, '独立'):
+                    native.bind_server(plan, {'identity': self.rows[42]})
+            arguments.return_value = [str(self.exe), '/fixture/workspace']
+            with self.assertRaisesRegex(ValueError, '独立'):
+                native.bind_server(plan, {'identity': self.rows[42]})
+            arguments.return_value = [str(self.exe), 'worker.mjs']
+            self.rows[43]['birth'] = 'reused'
+            with self.assertRaises(ValueError):
+                native.bind_server(plan, {'identity': self.rows[42]})
+            self.platform.quit_application.assert_not_called()
+
     def test_cli_ide_or_unrelated_server_does_not_join_app_tree(self):
         for image in ('agy', 'Antigravity IDE', 'language_server_other'):
             self.rows[43] = {'pid': 43, 'parent': 1, 'image': image, 'birth': 'three'}
