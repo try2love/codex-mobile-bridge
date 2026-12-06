@@ -25,6 +25,7 @@ REQUIRED_SOURCES = ('mobile/harmony/AppScope/app.json5', 'mobile/harmony/build-p
                     'mobile/shared/web/mobile-offline.js', 'web/assets.json', 'package.json', 'LICENSE',
                     'mobile/harmony/entry/src/main/cpp/bridge_cloud.cpp',
                     'mobile/harmony/entry/src/main/cpp/CMakeLists.txt',
+                    'mobile/harmony/entry/src/main/cpp/exports.map',
                     'mobile/shared/cloud/Cargo.toml', 'mobile/shared/cloud/Cargo.lock',
                     'mobile/shared/cloud/src/lib.rs', 'mobile/shared/cloud/src/sealed_vault.rs',
                     'mobile/shared/cloud/LICENSE.upstream', 'scripts/build-mobile-cloud-prototype.py',

@@ -90,7 +90,7 @@ def main():
     arm = libs / 'arm64-v8a'
     arm.mkdir(parents=True, exist_ok=True)
     shutil.copy2(native / 'libcmb_cloud.so', arm / 'libcmb_cloud.so')
-    subprocess.run([str(cc), '-shared', '-fPIC', '-Wl,-z,max-page-size=16384', '-Wl,-soname,libcmb_cloud_android.so',
+    subprocess.run([str(cc), '-shared', '-fPIC', *([] if args.debug else ['-O2', '-Wl,-s']), '-Wl,-z,max-page-size=16384', '-Wl,-soname,libcmb_cloud_android.so',
                     str(CRATE / 'android/native.c'), '-L' + str(arm), '-lcmb_cloud', '-o', str(arm / 'libcmb_cloud_android.so')], check=True)
     with zipfile.ZipFile(args.verifier_aar) as archive:
         (libs / 'verifier.jar').write_bytes(archive.read('classes.jar'))

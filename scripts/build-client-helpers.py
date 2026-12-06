@@ -24,6 +24,7 @@ def build():
                                            (source/'macos/update-launcher.swift', 'update-launcher')]:
             helper = str(target/output_name)
             subprocess.run([compiler, '-O', '-module-cache-path', str(cache), str(native_source), '-o', helper], check=True)
+            subprocess.run(['/usr/bin/strip', '-S', '-x', helper], check=True)
             subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', helper], check=True)
             subprocess.run([helper, '--self-check'], check=True, timeout=10)
     elif sys.platform == 'win32':
@@ -31,7 +32,7 @@ def build():
         for native_source, output_name in [(source/'windows/claude-helper.cs', 'claude-bridge-helper.exe'),
                                            (source/'windows/codex-quit-helper.cs', 'codex-quit-helper.exe'),
                                            (source/'windows/codex-launcher.cs', 'codex-launcher.exe')]:
-            subprocess.run([str(framework/'csc.exe'), '/nologo', '/target:exe', '/platform:x64',
+            subprocess.run([str(framework/'csc.exe'), '/nologo', '/target:exe', '/platform:x64', '/optimize+', '/debug-',
                             '/out:'+str(target/output_name),
                             *['/reference:'+str(framework/'WPF'/name) for name in
                               ['UIAutomationClient.dll', 'UIAutomationTypes.dll', 'WindowsBase.dll']],

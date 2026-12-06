@@ -325,6 +325,16 @@ F40000000000000000000015 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
+                SWIFT_OPTIMIZATION_LEVEL = "-O";
+                GCC_GENERATE_DEBUGGING_SYMBOLS = NO;
+                DEBUG_INFORMATION_FORMAT = dwarf;
+                DEAD_CODE_STRIPPING = YES;
+                DEPLOYMENT_POSTPROCESSING = YES;
+                DEPLOYMENT_LOCATION = NO;
+                STRIP_INSTALLED_PRODUCT = YES;
+                STRIP_STYLE = "non-global";
+                STRIPFLAGS = "-S";
+                COPY_PHASE_STRIP = YES;
 			};
 			name = Release;
 		};
