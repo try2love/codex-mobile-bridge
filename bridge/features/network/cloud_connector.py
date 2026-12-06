@@ -665,6 +665,8 @@ class Connector:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),
                                              connector=aiohttp.TCPConnector(ssl=client_context()),
                                              cookie_jar=aiohttp.DummyCookieJar(), trust_env=True, trace_configs=[trace]) as remote:
+                from bridge.features.network.cloud_http import CloudHTTP
+                self.accounts.http_request = CloudHTTP(remote)
                 pump = asyncio.create_task(self.notification_pump())
                 policy = asyncio.create_task(self.watch_policy())
                 from bridge.features.network.cloud_web import CloudWeb
@@ -714,6 +716,7 @@ class Connector:
                     policy.cancel()
                     web.cancel()
                     await asyncio.gather(pump, policy, web, return_exceptions=True)
+                    self.accounts.http_request = None
 
     async def notification_pump(self):
         manager = self.gateway.notifications

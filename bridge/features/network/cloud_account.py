@@ -141,6 +141,7 @@ class Controller:
         self.path = self.directory / 'cloud-account.json'
         self.lock_path = self.directory / 'cloud-account.lock'
         self.profile_id = profile_id
+        self.http_request = None
         self.profiles = profiles
         self.access = BindingAccess(directory)
         self.web_access = WebAccess(directory)
@@ -291,8 +292,10 @@ class Controller:
                    'User-Agent': 'BridgeDesktop/1'}
         if token:
             headers['Authorization'] = 'Bearer ' + token
-        opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=client_context()))
         req = urllib.request.Request(origin + path, data=data, headers=headers, method=method)
+        if self.http_request is not None:
+            return self.http_request(req)
+        opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=client_context()))
         try:
             with opener.open(req, timeout=20) as response:
                 raw = response.read(65537)
