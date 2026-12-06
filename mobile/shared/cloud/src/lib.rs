@@ -7,6 +7,8 @@ mod api {
 mod cloud_crypto;
 mod diagnostics;
 mod local_state;
+#[cfg(any(test, target_env = "ohos"))]
+mod sealed_vault;
 mod error;
 mod origin;
 mod relay;

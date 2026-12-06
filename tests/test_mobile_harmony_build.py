@@ -63,7 +63,21 @@ class HarmonyReleaseBuildTests(unittest.TestCase):
                 with zipfile.ZipFile(hap, 'w') as archive:
                     archive.writestr('module.json', json.dumps({'app': {**metadata, **changes}}))
                     archive.writestr('ets/modules.abc', code)
+                    archive.writestr('libs/arm64-v8a/libbridge_cloud.so', b'\x7fELFfixture')
                     archive.writestr('resources/rawfile/generated/script.js', source)
                 if expected:
                     with self.assertRaisesRegex(RuntimeError, expected): builder.verify_hap(hap, metadata, generated)
                 else: builder.verify_hap(hap, metadata, generated)
+
+    def test_hap_rejects_missing_or_invalid_native_cloud_library(self):
+        metadata = {'bundleName': 'fixture.app', 'versionName': 'test', 'versionCode': 1}
+        generated = self.root/'generated'; generated.mkdir()
+        for native in (None, b'not an ELF library'):
+            hap = self.root/'missing-native.hap'
+            with zipfile.ZipFile(hap, 'w') as archive:
+                archive.writestr('module.json', json.dumps({'app': metadata}))
+                archive.writestr('ets/modules.abc', b'compiled')
+                if native is not None:
+                    archive.writestr('libs/arm64-v8a/libbridge_cloud.so', native)
+            with self.assertRaisesRegex(RuntimeError, 'native cloud library'):
+                builder.verify_hap(hap, metadata, generated)

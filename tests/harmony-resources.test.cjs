@@ -8,6 +8,8 @@ test('Harmony prepares the shared phone scripts and serves the complete offline 
   for(const name of ['channel-link.js','mobile-ui.js','mobile-clipboard.js','mobile-system-bars.js','mobile-offline.js'])
    assert.deepEqual(fs.readFileSync(path.join(temporary,name)),fs.readFileSync('mobile/shared/web/'+name));
   assert.equal(fs.existsSync(path.join(temporary,'mobile-session.js')),false);
+  for(const [source,name] of [['LICENSE','LICENSE'],['NOTICE','NOTICE'],['mobile/NOTICE.md','Mobile-NOTICE.md'],['mobile/shared/cloud/LICENSE.upstream','LICENSE.upstream'],['native/bridge-vnt/vendor/vnt-core/LICENSE','VNT-Apache-2.0.txt']])
+   assert.deepEqual(fs.readFileSync(path.join(temporary,'licenses',name)),fs.readFileSync(source));
   const manifest=JSON.parse(fs.readFileSync(path.join(temporary,'offline-shell/manifest.json')));
   assert(Object.keys(manifest).length>100);for(const value of Object.values(manifest))assert(fs.statSync(path.join(temporary,'offline-shell',value)).size>0);
   const resources={resourceManager:{getRawFileContentSync:key=>new Uint8Array(fs.readFileSync(key.startsWith('generated/')?path.join(temporary,key.slice('generated/'.length)):path.join('mobile/harmony/entry/src/main/resources/rawfile',key)))}};

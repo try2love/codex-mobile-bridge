@@ -5,13 +5,14 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / 'mobile/shared/cloud'
 AAR_SHA256 = 'aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b'
-TARGETS = {'android': 'aarch64-linux-android', 'ios-sim': 'aarch64-apple-ios-sim', 'ios': 'aarch64-apple-ios'}
+TARGETS = {'android': 'aarch64-linux-android', 'ios-sim': 'aarch64-apple-ios-sim', 'ios': 'aarch64-apple-ios', 'harmony': 'aarch64-unknown-linux-ohos'}
 
 
 def build_environment(work, target):
@@ -24,6 +25,10 @@ def build_environment(work, target):
     if not shutil.which('cargo', path=env.get('PATH')):
         raise RuntimeError('An existing Rust toolchain is required; no toolchain will be installed.')
     library = subprocess.check_output(['rustc', '--print', 'target-libdir', '--target', target], env=env, text=True).strip()
+    sysroot = env.get('CMB_CLOUD_RUST_SYSROOT') if target.endswith('-ohos') else None
+    if sysroot:
+        library = str(Path(sysroot) / 'lib/rustlib' / target / 'lib')
+        env['RUSTFLAGS'] = env.get('RUSTFLAGS', '') + ' --sysroot=' + str(Path(sysroot).resolve())
     if not Path(library).is_dir():
         raise RuntimeError('Rust target is not installed: ' + target + '. Install it explicitly before building.')
     target_dir = Path(env.get('CARGO_TARGET_DIR', work / 'target'))
@@ -41,11 +46,25 @@ def main():
     parser.add_argument('--ndk', type=Path, default=os.environ.get('ANDROID_NDK_HOME'))
     parser.add_argument('--verifier-aar', type=Path, default=os.environ.get('CMB_CLOUD_VERIFIER_AAR'))
     parser.add_argument('--kotlin-jar', type=Path, default=os.environ.get('CMB_CLOUD_KOTLIN_JAR'))
+    parser.add_argument('--ohos-native', type=Path, default=os.environ.get('CMB_CLOUD_OHOS_NATIVE'))
     args = parser.parse_args()
     target = TARGETS[args.platform]
     out = args.output_dir.resolve()
     work = Path(os.environ.get('BRIDGE_MOBILE_CLOUD_WORK', ROOT / '.tmp/mobile-cloud-build')).resolve()
     env = build_environment(work, target)
+    if args.platform == 'harmony':
+        if not args.ohos_native or not (args.ohos_native / 'llvm/bin/clang').is_file():
+            parser.error('Harmony requires an existing OHOS native SDK via --ohos-native.')
+        sdk = args.ohos_native.resolve()
+        env['PATH'] = str(sdk / 'build-tools/cmake/bin') + os.pathsep + env.get('PATH', '')
+        work.mkdir(parents=True, exist_ok=True)
+        compiler = work / 'ohos-clang'
+        compiler.write_text('#!/bin/sh\nexec ' + shlex.quote(str(sdk / 'llvm/bin/clang')) +
+                            ' --target=aarch64-linux-ohos --sysroot=' + shlex.quote(str(sdk / 'sysroot')) + ' "$@"\n')
+        compiler.chmod(0o755)
+        env.update(CC_aarch64_unknown_linux_ohos=str(compiler),
+                   AR_aarch64_unknown_linux_ohos=str(sdk / 'llvm/bin/llvm-ar'),
+                   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=str(compiler))
     if args.platform == 'android':
         if not args.ndk or not args.verifier_aar or not args.kotlin_jar:
             parser.error('Android requires --ndk, --verifier-aar and --kotlin-jar, or their documented environment variables.')
