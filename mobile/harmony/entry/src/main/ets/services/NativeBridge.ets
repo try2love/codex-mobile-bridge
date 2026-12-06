@@ -19,6 +19,7 @@ export class NativeBridge {
   private guard: DocumentGuard;
   private prefs: NativePreferences;
   private token: string;
+  channels: ((value: string) => string | null) | undefined = undefined;
   offline: ((value: string) => string | null) | undefined = undefined;
   systemBars: ((top: string, bottom: string, current: () => boolean) => void) | undefined = undefined;
   saveFile: ((name: string, bytes: Uint8Array, current: () => boolean) => void) | undefined = undefined;
@@ -79,7 +80,9 @@ export class NativeBridge {
       const generation = this.guard.generation;
       this.display(command, generation).catch(() => {}); return 'queued';
     }
-    if (action === 'codexbridge-channels' || action === 'codexbridge-uu') { return '{}'; }
+    if (action === 'codexbridge-channel-failure') { return this.channels ? this.channels('failure') : null; }
+    if (action === 'codexbridge-channels') { return this.channels ? this.channels(value) : '{}'; }
+    if (action === 'codexbridge-uu') { return '{}'; }
     if (action === 'codexbridge-modal') { return 'saved'; }
     return null;
   }

@@ -177,3 +177,13 @@ test('Harmony cloud preview reads the exact valid archive without establishing w
   assert.equal(calls,0);
  }finally{f.close();}
 });
+
+test('self-hosted handoff links the existing archive only after fresh native identity verification',async()=>{
+ const f=await fixture();try{
+  const b=bridgeFixture(f);let target='http://192.168.1.2:8787';b.bridge.route=()=>target;
+  const old=await f.archive.forAddress('https://gateway.example');assert.ok(old);
+  await b.bridge.move('https://gateway.example');const linked=await f.archive.forAddress(target);assert.equal(linked.id,old.id);
+  target='https://other.example';b.bridge.http.json=async()=>({...b.proof,sessionSync:{...b.proof.sessionSync,identity:'c'.repeat(64)}});
+  await assert.rejects(b.bridge.move('https://gateway.example'));assert.equal(await f.archive.forAddress(target),null);
+ }finally{f.close();}
+});

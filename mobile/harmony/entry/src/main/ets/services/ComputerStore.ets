@@ -33,6 +33,14 @@ export class ComputerStore {
     await this.prefs.flush();
   }
 
+  async merge(address: string, aliases: string[]): Promise<void> {
+    const values = this.list(), existing = values.find(value => aliases.includes(value));
+    if (existing && existing !== address && this.name(address) === address && this.name(existing) !== existing) {
+      this.prefs?.putSync('name:' + address, this.name(existing));
+    }
+    await this.save([address, ...values.filter(value => value !== address && !aliases.includes(value))]);
+  }
+
   name(origin: string): string {
     return this.prefs?.getSync('name:' + GatewayUrl.origin(origin), '') as string || origin;
   }

@@ -26,6 +26,8 @@ export class OfflineBridge {
   private transfers: HistoryTransfer | null = null;
   private network: NetworkPolicy | null = null;
   private context: common.UIAbilityContext | null = null;
+  route: (() => string) | undefined = undefined;
+  private base(): string { return this.route ? this.route() : this.guard.base; }
   authorized: ((account: ArchiveAccount, base: string, cookie: string, gateway: string) => void) | undefined = undefined;
   unauthorized: (() => void) | undefined = undefined;
   constructor(archive: OfflineArchive, guard: DocumentGuard, controller: webview.WebviewController, token: string) {
@@ -34,17 +36,26 @@ export class OfflineBridge {
   enableTransfers(transfers: HistoryTransfer, network: NetworkPolicy, context: common.UIAbilityContext): void {
     this.transfers = transfers; this.network = network; this.context = context;
   }
+  async move(previous: string): Promise<void> {
+    this.detach();
+    const generation = this.guard.generation, cookie = DeviceBinding.cookies(this.base());
+    const account = await this.archive.forAddress(previous);
+    if (!account || !this.current(generation, cookie) || CloudScope.get(this.base())) { return; }
+    // Establish the alias using fresh native auth; an old cache alone is never authority.
+    await this.authorize({ 'type': 'auth', 'gatewayId': account.gateway, 'identity': account.identity }, generation, cookie);
+    this.publish();
+  }
   detach(): void { this.authorizationRevision++; this.account = null; this.cookie = ''; this.proof = null; this.http.cancel(); this.transfers?.cancel(); }
   private current(generation: number, cookie: string): boolean {
     return this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation) &&
-      DeviceBinding.cookies(this.guard.base) === cookie;
+      DeviceBinding.cookies(this.base()) === cookie;
   }
   enqueue(value: string): string | null {
     if (value.length > 2000000) { return null; }
     const event = JSON.parse(value) as ArchiveObject, id = event['requestId'] as string;
     if (!/^[0-9]{1,16}$/.test(id)) { return null; }
     const generation = this.guard.generation;
-    const cookie = DeviceBinding.cookies(this.guard.base);
+    const cookie = DeviceBinding.cookies(this.base());
     this.handle(event, generation, cookie).then(result => {
       if (this.current(generation, cookie)) { this.reply(id, true, result); }
     }).catch(() => { if (this.current(generation, cookie)) { this.reply(id, false, null); } });
@@ -58,7 +69,7 @@ export class OfflineBridge {
     if (!cookie || !this.current(generation, cookie)) { throw new Error('登录已变化'); }
     if (this.proof) { await this.proof; }
     if (!this.account || this.cookie !== cookie || event['type'] === 'auth') {
-      const base = this.guard.base;
+      const base = this.base();
       const revision = this.authorizationRevision;
       const mappedGateway = await CloudScope.gateway(base, event['gatewayId'] as string);
       const archiveAddress = CloudScope.address(base);
@@ -81,7 +92,7 @@ export class OfflineBridge {
       this.proof = proof;
       try { await proof; } finally { if (this.proof === proof) { this.proof = null; } }
     }
-    if (!this.account || this.account.gateway !== await CloudScope.gateway(this.guard.base, event['gatewayId'] as string) || this.account.identity !== event['identity'] || !this.current(generation, cookie)) {
+    if (!this.account || this.account.gateway !== await CloudScope.gateway(this.base(), event['gatewayId'] as string) || this.account.identity !== event['identity'] || !this.current(generation, cookie)) {
       throw new Error('离线身份不匹配');
     }
     return this.archive.current(this.account);
@@ -89,7 +100,7 @@ export class OfflineBridge {
   private async handle(event: ArchiveObject, generation: number, cookie: string): Promise<Object | null> {
     const type = event['type'] as string;
     if (type === 'preview') {
-      const action = event['action'] as string, base = this.guard.base;
+      const action = event['action'] as string, base = this.base();
       if (!CloudScope.get(base) || !this.current(generation, cookie) || !['list', 'session', 'transferAttachment'].includes(action)) { throw new Error('缓存预览不可用'); }
       const gateway = await CloudScope.gateway(base, event['gatewayId'] as string);
       const address = CloudScope.address(base);
@@ -105,7 +116,7 @@ export class OfflineBridge {
     if (type === 'auth' && event['status'] !== 'valid') {
       this.authorizationRevision++;
       this.unauthorized?.();
-      const base = this.guard.base, address = CloudScope.address(base);
+      const base = this.base(), address = CloudScope.address(base);
       const gateway = await CloudScope.gateway(base, event['gatewayId'] as string);
       await this.archive.serial(async () => {
         const previous = await this.archive.forAddress(address);
@@ -119,7 +130,7 @@ export class OfflineBridge {
     }
     const account = await this.authorize(event, generation, cookie);
     const current = (): boolean => this.current(generation, cookie);
-    if (this.transfers && type === 'transferChunkFetch') { return this.transfers.fetch(account, event, this.guard.base, cookie, current); }
+    if (this.transfers && type === 'transferChunkFetch') { return this.transfers.fetch(account, event, this.base(), cookie, current); }
     if (this.transfers && (type === 'transferRecordCommit' || type === 'transferAttachmentCommit')) {
       return this.transfers.commit(account, event, type === 'transferAttachmentCommit', current);
     }

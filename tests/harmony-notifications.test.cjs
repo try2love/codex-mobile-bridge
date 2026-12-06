@@ -36,7 +36,7 @@ test('Harmony foreground notifications baseline old events, resume incrementally
 test('Harmony falls back only for absent subscriptions and preserves legacy notification checkpoints',async()=>{
  for(const status of [404,405,501]){
   const f=fixture();f.status(status);await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
-  const checkpoint=()=>JSON.parse(f.saved.get('checkpoint:https://gateway.example')||'{}');
+  const checkpoint=()=>JSON.parse(f.saved.get('checkpoint:direct:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')||'{}');
   assert.equal(checkpoint().cursor,10,`HTTP ${status} still loads the initial legacy inbox`);assert.equal(f.posted.length,0);
   f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Completed',unread:true}],longPoll:60,revision:'d'.repeat(32)});
   await f.tick();assert.equal(f.posted.length,1);assert.equal(checkpoint().cursor,11);
@@ -64,7 +64,7 @@ test('Harmony fallback stops on inbox authentication rejection and drops late re
  const f=fixture();f.status(404);await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
  let resolve;f.reply(new Promise(done=>resolve=done));await f.tick();f.notifications.detach();
  resolve({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Late',unread:true}]});await f.flush();
- assert.equal(f.posted.length,0);assert.equal(JSON.parse(f.saved.get('checkpoint:https://gateway.example')).cursor,10);assert.equal(f.timers.size,0);
+ assert.equal(f.posted.length,0);assert.equal(JSON.parse(f.saved.get('checkpoint:direct:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')).cursor,10);assert.equal(f.timers.size,0);
 });
 test('Harmony drops late notification reads after logout and refuses a replaced gateway identity',async()=>{
  const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
@@ -95,4 +95,21 @@ test('Harmony cloud notifications survive a loopback grant replacement without r
  f.reply({enabled:true,streamId:'fixture-stream',cursor:12,events:[{sequence:12,title:'Next'}]});await f.change();
  assert.equal(f.posted.length,2);assert.equal(f.notifications.route(f.posted[1].appMessageId).base,archiveOrigin);
  assert.equal([...f.saved.values()].some(value=>String(value).includes('http://127.0.0.1:')),false);f.notifications.detach();
+});
+
+test('verified self-hosted handoff preserves enabled state and unread cursor across a derived cookie',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ f.cookie('session=derived-route');f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready after switch',unread:true}]});
+ await f.notifications.move('http://192.168.1.2:8787','session=derived-route');await f.flush();
+ assert.equal(f.notifications.enabled(),true);assert.equal(f.permission(),1);assert.equal(f.posted.length,1);
+ assert.ok(f.requests.some(r=>r.base==='http://192.168.1.2:8787'&&r.path==='/api/mobile/events?after=10'));
+ f.notifications.detach();
+});
+
+test('a different gateway or account cannot inherit self-hosted notification settings on handoff',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ f.auth({authenticated:true,sessionSync:{version:1,gatewayId:'f'.repeat(32),identity:'b'.repeat(64)}});
+ await f.notifications.move('https://foreign.example','session=fixture');await f.flush();
+ assert.equal(f.requests.some(r=>r.base==='https://foreign.example'&&r.path.startsWith('/api/mobile/events')),false);
+ f.notifications.detach();
 });

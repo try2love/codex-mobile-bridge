@@ -20,7 +20,7 @@ export class GatewayHttp {
   cancel(): void { for (const session of this.sessions) { this.close(session); } }
 
   async request(base: string, path: string, cookie: string, limit: number,
-    consume?: (data: ArrayBuffer) => void, body?: string): Promise<GatewayResponse> {
+    consume?: (data: ArrayBuffer) => void, body?: string, extra: Record<string, string> = {}): Promise<GatewayResponse> {
     if (GatewayUrl.origin(base) !== base || !path.startsWith('/api/') ||
       /[%\\]|(?:^|\/)\.{1,2}(?:\/|$)/.test(path.split('?')[0]) || /[\r\n]/.test(cookie)) {
       throw new Error('无效网关请求');
@@ -45,6 +45,10 @@ export class GatewayHttp {
       };
       if (cookie.startsWith('cloud:')) { headers['X-CMB-Cloud-View'] = CloudScope.header(base, cookie); }
       else { headers['Cookie'] = cookie; }
+      for (const key of Object.keys(extra)) {
+        if (!['X-CSRF-Token'].includes(key) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
+        headers[key] = extra[key];
+      }
       const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', headers);
       if (body !== undefined) { request.content = body; }
       const response = await session.fetch(request);

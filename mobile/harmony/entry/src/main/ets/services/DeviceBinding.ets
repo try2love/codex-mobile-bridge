@@ -6,7 +6,7 @@ import { Digest } from './Digest';
 import { GatewayHttp } from './GatewayHttp';
 import { GatewayUrl } from './GatewayUrl';
 
-interface BindingValue { name: string; token: string; }
+export interface BindingValue { name: string; token: string; }
 interface BindingAuth { authenticated?: boolean; cookieName?: string; }
 
 /** Stores only a server-issued, revocable session token; never a gateway password. */
@@ -37,16 +37,18 @@ export class DeviceBinding {
     if (CloudScope.get(base)) { return; }
     const query: asset.AssetMap = new Map(); query.set(asset.Tag.ALIAS, await DeviceBinding.alias(base)); await asset.remove(query);
   }
+  static async load(base: string): Promise<BindingValue | null> {
+    const query: asset.AssetMap = new Map(); query.set(asset.Tag.ALIAS, await DeviceBinding.alias(base)); query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+    try {
+      const entries = await asset.query(query); if (entries.length !== 1) { return null; }
+      const saved = JSON.parse(util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(entries[0].get(asset.Tag.SECRET) as Uint8Array)) as BindingValue;
+      return DeviceBinding.credential(saved.name + '=' + saved.token, saved.name);
+    } catch { return null; }
+  }
   static async restore(base: string, current: () => boolean): Promise<boolean> {
     if (CloudScope.get(base)) { return false; }
     if (!current() || /(?:^|;\s*)codex_mobile_session(?:_[a-f0-9]{24})?=/.test(DeviceBinding.cookies(base))) { return false; }
-    const query: asset.AssetMap = new Map(); query.set(asset.Tag.ALIAS, await DeviceBinding.alias(base)); query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
-    let entries: asset.AssetMap[];
-    try { entries = await asset.query(query); } catch { return false; }
-    if (entries.length !== 1 || !current()) { return false; }
-    const raw = entries[0].get(asset.Tag.SECRET) as Uint8Array;
-    const saved = JSON.parse(util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(raw)) as BindingValue;
-    if (!DeviceBinding.credential(saved.name + '=' + saved.token, saved.name)) { return false; }
+    const saved = await DeviceBinding.load(base); if (!saved || !current()) { return false; }
     const cookie = saved.name + '=' + saved.token;
     let proof: BindingAuth;
     try { proof = await new GatewayHttp(4000).json(base, '/api/auth', cookie) as BindingAuth; } catch { return false; }

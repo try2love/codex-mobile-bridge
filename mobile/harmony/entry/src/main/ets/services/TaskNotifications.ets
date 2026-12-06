@@ -25,8 +25,9 @@ export class TaskNotifications {
   private identity: string = '';
   private gateway: string = '';
   private archiveGateway: string = '';
+  private account: ArchiveAccount | null = null;
   private cloud: CloudConnection | null = null;
-  private key(): string { return this.cloud?.archiveOrigin || this.base; }
+  private key(): string { return this.cloud?.archiveOrigin || (this.account ? 'direct:' + this.account.gateway + ':' + this.account.identity : this.base); }
   async init(context: common.UIAbilityContext): Promise<void> {
     this.context = context; this.prefs = await preferences.getPreferences(context, 'bridge_task_notifications');
   }
@@ -38,19 +39,33 @@ export class TaskNotifications {
   }
   configure(account: ArchiveAccount, base: string, cookie: string, gateway: string = account.gateway): void {
     if (this.base === base && this.cookie === cookie && this.identity === account.identity) { return; }
+    this.account = account;
+    const key = 'direct:' + account.gateway + ':' + account.identity;
+    if (this.prefs?.getSync('enabled:' + key, '') === '') {
+      this.prefs?.putSync('enabled:' + key, this.prefs?.getSync('enabled:' + base, false) === true); this.prefs?.flush().catch(() => {});
+    }
     this.base = base; this.cookie = cookie; this.identity = account.identity; this.gateway = gateway; this.archiveGateway = account.gateway; this.cloud = null; this.restart();
+  }
+  async move(base: string, cookie: string): Promise<void> {
+    if (this.cloud || !this.account || base === this.base) { return; }
+    const account = this.account, generation = this.generation, gateway = this.gateway;
+    const auth = await new GatewayHttp(4000).json(base, '/api/auth', cookie) as ArchiveObject;
+    const sync = auth['sessionSync'] as ArchiveObject;
+    if (generation !== this.generation || !this.foreground || DeviceBinding.cookies(base) !== cookie ||
+      !auth['authenticated'] || !sync || sync['gatewayId'] !== gateway || sync['identity'] !== account.identity) { return; }
+    this.configure(account, base, cookie, gateway);
   }
   configureCloud(source: CloudConnection): void {
     if (this.base === source.origin && this.cookie === 'cloud:' + source.authority) { return; }
     this.base = source.origin; this.cookie = 'cloud:' + source.authority; this.identity = source.archiveOrigin;
-    this.cloud = source; this.gateway = source.binding; this.archiveGateway = ''; this.restart();
+    this.account = null; this.cloud = source; this.gateway = source.binding; this.archiveGateway = ''; this.restart();
   }
   recover(): void { this.restart(); }
   route(key: string): ArchiveObject | null {
     if (!/^[a-f0-9]{64}$/.test(key)) { return null; }
     try { return JSON.parse(this.prefs?.getSync('route:' + key, '') as string) as ArchiveObject; } catch { return null; }
   }
-  detach(): void { this.stop(); this.base = ''; this.cookie = ''; this.identity = ''; this.cloud = null; }
+  detach(): void { this.stop(); this.base = ''; this.cookie = ''; this.identity = ''; this.cloud = null; this.account = null; }
   visibility(foreground: boolean): void { this.foreground = foreground; this.restart(); }
   private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel(); }
   private current(generation: number): boolean {
@@ -152,7 +167,7 @@ export class TaskNotifications {
   }
 
   private async receive(generation: number, legacy: boolean = false): Promise<number> {
-      const binding = await Digest.sha256(new util.TextEncoder().encodeInto(this.cloud?.archiveOrigin || this.cookie));
+      const binding = await Digest.sha256(new util.TextEncoder().encodeInto(this.key()));
       if (!this.current(generation)) { return 0; }
       const checkpoint = await this.checkpoint(binding), stream = checkpoint['streamId'] as string;
       if (!this.current(generation)) { return 0; }
