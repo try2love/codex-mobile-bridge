@@ -218,6 +218,38 @@ class RemoteWorkerContract(unittest.TestCase):
         self.assertEqual([event['uuid'] for event in history['events']], ['tail'])
         self.assertGreater(self.path.stat().st_size, 20_000_000)
 
+    def test_page_closes_at_scan_cap_instead_of_failing(self):
+        # Several ~1.2MB records: one 100-record page would scan past the 4MB cap.
+        from bridge.clients.claude import history
+        path = self.root/'big.jsonl'
+        with path.open('w') as target:
+            for index in range(6):
+                target.write(json.dumps({'type': 'assistant', 'uuid': f'big{index}', 'cwd': str(self.cwd),
+                    'message': {'role': 'assistant', 'content': 'x' * 1_200_000}}) + '\n')
+        for reader in ('worker', 'bridge'):
+            seen, before = [], None
+            for _ in range(10):
+                if reader == 'worker':
+                    page = remote_worker.history_page(path, 'fixture', before=before, limit=100)
+                    events, before, more = page['events'], page['history']['before'], page['history']['hasMore']
+                else:
+                    events, before, more = history.page(path, 'fixture', before, 100)
+                self.assertTrue(events)
+                seen = [event['uuid'] for event in events] + seen
+                if not more:
+                    break
+            self.assertEqual(seen, [f'big{index}' for index in range(6)], reader)
+
+    def test_single_record_over_scan_cap_still_fails(self):
+        from bridge.clients.claude import history
+        path = self.root/'huge.jsonl'
+        path.write_text(json.dumps({'type': 'assistant', 'uuid': 'huge', 'cwd': str(self.cwd),
+            'message': {'role': 'assistant', 'content': 'x' * 5_000_000}}) + '\n', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            remote_worker.history_page(path, 'fixture', limit=100)
+        with self.assertRaises(ValueError):
+            history.page(path, 'fixture', None, 100)
+
     def test_remote_page_reads_valid_final_line_and_ignores_saved_approval(self):
         with self.path.open('a') as target:
             target.write(json.dumps({'type': 'control_request', 'request_id': 'old-approval'}) + '\n')

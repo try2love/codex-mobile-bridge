@@ -227,7 +227,11 @@ def history_page(path, identity, before=None, limit=40):
             if pos:
                 size = min(65536, pos, 4 * 1024 * 1024 - consumed)
                 if size <= 0:
-                    raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
+                    if not visible:
+                        raise ValueError('Claude 历史单页扫描超过限制，请缩小分页范围')
+                    # 已达扫描上限：在最后一条完整记录的边界收页，游标指向更早的记录。
+                    has_more = boundary > 0
+                    break
                 pos -= size
                 stream.seek(pos)
                 block = stream.read(size)
