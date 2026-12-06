@@ -13,6 +13,7 @@ from unittest.mock import patch
 from bridge.features.network.cloud_connector import Connector
 from bridge.features.network.cloud_crypto import decrypt_preview, new_key, public_key
 from bridge.features.notifications.cloud import CloudNotifications
+from bridge.features.notifications.events import MobileEvents
 
 
 class CloudNotificationWakeTests(unittest.IsolatedAsyncioTestCase):
@@ -20,11 +21,13 @@ class CloudNotificationWakeTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             probes, reads = asyncio.Queue(), asyncio.Queue()
 
+            mobile = MobileEvents(directory)
+            read_version = mobile.version
             def version():
                 probes.put_nowait(None)
-                return 0
-
-            manager = SimpleNamespace(data_dir=directory, mobile=SimpleNamespace(version=version))
+                return read_version()
+            mobile.version = version
+            manager = SimpleNamespace(data_dir=directory, mobile=mobile)
             connector = Connector(directory, SimpleNamespace(notifications=manager))
             connector.ws = SimpleNamespace(closed=False)
             connector.relay_current = lambda: True

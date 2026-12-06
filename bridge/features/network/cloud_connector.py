@@ -716,36 +716,48 @@ class Connector:
                     await asyncio.gather(pump, policy, web, return_exceptions=True)
 
     async def notification_pump(self):
-        revision, retry_at, failures = None, None, 0
-        while not self.closed.is_set():
-            invalidated = self.notification_wake.is_set()
-            self.notification_wake.clear()
-            delay = None
-            try:
-                connected = bool(self.ws and not self.ws.closed)
-                if self.relay_current() and (connected or self.transport.active()):
-                    manager = self.gateway.notifications
-                    current = notification_revision(manager) if manager else ()
-                    if current != revision or invalidated:
-                        revision, retry_at, failures = current, time.time(), 0
-                    # Detached P2P still needs a periodic authority check.
-                    if not connected or retry_at is not None and retry_at <= time.time():
-                        retry_at = await self.recheck_access()
-                        failures = 0
-                    delay = NOTIFICATION_LOCAL_SCAN if manager or not connected else None
-                    if retry_at is not None:
-                        due = max(.1, retry_at - time.time())
-                        delay = due if delay is None else min(delay, due)
-                else:
-                    revision, retry_at, failures = None, None, 0
-            except Exception:
-                failures += 1
-                delay = min(30, 2 ** min(failures, 5)) if failures <= 6 else 5
-                retry_at = time.time() + delay if failures <= 6 else None
-            try:
-                await asyncio.wait_for(self.notification_wake.wait(), delay)
-            except asyncio.TimeoutError:
-                pass
+        manager = self.gateway.notifications
+        inbox = manager.mobile if manager else None
+        wake = self.notification_wake
+        loop = asyncio.get_running_loop()
+        def changed():
+            loop.call_soon_threadsafe(wake.set)
+        if inbox:
+            inbox.subscribe(changed)
+        try:
+            revision, retry_at, failures = None, None, 0
+            while not self.closed.is_set():
+                invalidated = self.notification_wake.is_set()
+                self.notification_wake.clear()
+                delay = None
+                try:
+                    connected = bool(self.ws and not self.ws.closed)
+                    if self.relay_current() and (connected or self.transport.active()):
+                        manager = self.gateway.notifications
+                        current = notification_revision(manager) if manager else ()
+                        if current != revision or invalidated:
+                            revision, retry_at, failures = current, time.time(), 0
+                        # Detached P2P still needs a periodic authority check.
+                        if not connected or retry_at is not None and retry_at <= time.time():
+                            retry_at = await self.recheck_access()
+                            failures = 0
+                        delay = NOTIFICATION_LOCAL_SCAN if manager or not connected else None
+                        if retry_at is not None:
+                            due = max(.1, retry_at - time.time())
+                            delay = due if delay is None else min(delay, due)
+                    else:
+                        revision, retry_at, failures = None, None, 0
+                except Exception:
+                    failures += 1
+                    delay = min(30, 2 ** min(failures, 5)) if failures <= 6 else 5
+                    retry_at = time.time() + delay if failures <= 6 else None
+                try:
+                    await asyncio.wait_for(self.notification_wake.wait(), delay)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if inbox:
+                inbox.unsubscribe(changed)
 
     def drain_notifications(self, *, authority_only=False):
         config = dict(self.config)

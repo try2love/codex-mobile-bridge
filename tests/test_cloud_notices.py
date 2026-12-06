@@ -90,6 +90,40 @@ class CloudNoticeTests(unittest.TestCase):
                                                rows[-1][2]['ciphertext']))['cursor'], value['cursor'])
 
 
+class CloudNoticeWakeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_inbox_change_wakes_pump_without_waiting_for_scan_and_unsubscribes(self):
+        from unittest.mock import patch
+        from bridge.features.network.cloud_connector import Connector
+        with tempfile.TemporaryDirectory() as directory:
+            mobile = MobileEvents(directory)
+            manager = SimpleNamespace(mobile=mobile, data_dir=directory)
+            connector = Connector(directory, SimpleNamespace(notifications=manager))
+            connector.ws = SimpleNamespace(closed=False)
+            connector.relay_current = lambda: True
+            observed = asyncio.Queue()
+            async def recheck():
+                observed.put_nowait(mobile.version())
+            connector.recheck_access = recheck
+            with patch('bridge.features.network.cloud_connector.NOTIFICATION_LOCAL_SCAN', 60):
+                task = asyncio.create_task(connector.notification_pump())
+                try:
+                    self.assertEqual(await asyncio.wait_for(observed.get(), 1), 0)
+                    await asyncio.to_thread(mobile.append, ['event'], {'id': 'chat', 'host': 'local'}, 'Title', 'Body', True)
+                    self.assertEqual(await asyncio.wait_for(observed.get(), 1), 1)
+                    # An explicit invalidation still checks authorization even without a new event.
+                    connector.notification_wake.set()
+                    self.assertEqual(await asyncio.wait_for(observed.get(), 1), 1)
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    connector.notifications.close()
+            self.assertFalse(mobile.listeners)
+            connector.notification_wake.clear()
+            mobile.changed()
+            await asyncio.sleep(0)
+            self.assertFalse(connector.notification_wake.is_set())
+
+
 class CloudNoticeHintTimingTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_change_hint_precedes_slow_authority_fetch(self):
         from bridge.features.network.cloud_account import scope

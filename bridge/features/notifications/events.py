@@ -27,6 +27,7 @@ class MobileEvents:
         self.path = Path(directory) / 'mobile-events.json'
         self.lock = threading.RLock()
         self.condition = threading.Condition(self.lock)
+        self.listeners = set()
         self.generation = 0
         self.closed = False
         self.value = read_json(self.path, {'streamId': uuid.uuid4().hex, 'cursor': 0, 'events': []})
@@ -51,10 +52,21 @@ class MobileEvents:
         with self.lock:
             return self.generation
 
+    def subscribe(self, listener):
+        # Callbacks only signal their owner; they must not perform I/O here.
+        with self.lock:
+            self.listeners.add(listener)
+
+    def unsubscribe(self, listener):
+        with self.lock:
+            self.listeners.discard(listener)
+
     def changed(self):
         with self.condition:
             self.generation += 1
             self.condition.notify_all()
+            for listener in self.listeners:
+                listener()
 
     def wait(self, version, timeout):
         with self.condition:
