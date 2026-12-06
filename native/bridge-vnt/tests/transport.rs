@@ -418,3 +418,33 @@ fn insecure_tls_is_disabled() {
             .is_err()
     );
 }
+
+
+#[cfg(feature = "test-fixture")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires the verified VNTS v2.0.9 fixture"]
+async fn mobile_runtime_rebuild_accepts_same_identity_while_old_stream_is_still_held() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fingerprint=std::env::var("VNT_TEST_CERT").unwrap().trim_start_matches("finger:").to_string();
+    let server=format!("{}/v1/transport/connect", std::env::var("VNT_TEST_SERVER").unwrap().trim_end_matches('/'));
+    let desktop=bridge_vnt::Settings {scope_id:"synthetic-handover".into(),generation:1,role:"gateway".into(),node:"001".into(),peer:"002".into(),
+        group:format!("rebuild{:016}",std::process::id()),secret:"s".repeat(43),credential:"c".repeat(43),server,service:bridge_vnt::MOBILE_SERVICE.into()};
+    let phone=bridge_vnt::Settings {role:"mobile".into(),node:"002".into(),peer:"001".into(),..desktop.clone()};
+    let desktop=bridge_vnt::Runtime::start_fixture(desktop,&fingerprint).await.unwrap();
+    let mut retired=Vec::new();
+    for round in 0..3 {
+        let started=std::time::Instant::now();
+        let mobile=bridge_vnt::Runtime::start_fixture(phone.clone(),&fingerprint).await.unwrap();
+        let (mut client,mut host)=tokio::time::timeout(Duration::from_secs(10),async {
+            let (a,b)=tokio::join!(mobile.open(),desktop.accept());(a.unwrap(),b.unwrap())
+        }).await.unwrap();
+        client.write_all(b"handover").await.unwrap();
+        let mut bytes=[0;8];host.read_exact(&mut bytes).await.unwrap();assert_eq!(&bytes,b"handover");
+        let elapsed=started.elapsed();println!("same_identity_rebuild round={round} elapsed_ms={}",elapsed.as_millis());
+        assert!(elapsed<Duration::from_secs(2),"Connection waited for the peer-list heartbeat or QUIC retransmission");
+        mobile.close();
+        // Outstanding stream owners must not prevent the next network runtime.
+        retired.push((mobile,client,host));
+    }
+    desktop.close();
+}

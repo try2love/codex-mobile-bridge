@@ -337,7 +337,20 @@ impl Runtime {
             .filter(|c| c.close_reason().is_none());
         let conn = match existing {
             Some(c) => c,
-            None => self.0.endpoint.connect(self.0.peer).await?,
+            None => tokio::time::timeout(Duration::from_secs(10), async {
+                // Registration may finish before the authenticated peer list.
+                // Starting QUIC early drops its first flight and incurs PTO.
+                while !self.0.api.is_direct(&self.0.peer)
+                    && !self.0.api.server_node_list().iter().any(|server| server.connected
+                        && server.client_map.get(&self.0.peer).is_some_and(|peer| peer.online))
+                {
+                    tokio::select! {
+                        _ = self.0.cancel.cancelled() => bail!("transport closed"),
+                        _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+                    }
+                }
+                self.0.endpoint.connect(self.0.peer).await
+            }).await.context("peer route or connection timed out")??,
         };
         let (mut send, mut recv) = conn.open_bi().await?;
         self.handshake(&mut send, &mut recv).await?;
