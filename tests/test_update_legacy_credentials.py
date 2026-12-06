@@ -35,6 +35,7 @@ class LegacyUpdateCredentialsTests(unittest.TestCase):
     def test_only_explicit_update_start_defers_legacy_credentials_without_changing_preferences(self):
         desktop = Desktop(self.directory)
         with patch.object(desktop, 'status', return_value={'running': False}), \
+                patch('bridge.app.desktop.socket.socket'), \
                 patch('bridge.app.desktop.subprocess.Popen') as spawn:
             with self.assertRaises(secrets.LegacyCredentialsRequired):
                 desktop.start()

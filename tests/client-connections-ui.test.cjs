@@ -320,6 +320,19 @@ test('status invalidation keeps list and open detail on the same snapshot',async
   ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.panel.readVisibleClients();
   assert.match(ui.text(),/未收到 Claude 连接确认/);assert.equal(ui.statuses.claude.textContent,'未收到 Claude 连接确认，请检查登录和目录信任后重试');
 });
+test('client discovery completion refreshes after an in-flight pending reply',async()=>{
+  const ui=fixture(),ready=clientState('扫描完成后的连接状态');
+  let finish;
+  ui.setHandler(()=>ui.calls.length===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve({clients:[ready]}));
+  const first=ui.panel.refreshClients();
+  const completion=ui.panel.readVisibleClients(true);
+  assert.equal(ui.calls.length,1);
+  finish({clients:[],pending:true});
+  await Promise.all([first,completion]);
+  assert.equal(ui.calls.length,2);
+  assert.equal(ui.panel.clientsPending,false);
+  assert.match(ui.text(),/扫描完成后的连接状态/);
+});
 test('concurrent status and client reads converge regardless of completion order',async()=>{
   for(const statusFirst of [true,false]){
     const ui=fixture();ui.panel.clients=[clientState('旧连接状态')];ui.panel.renderClients();let status,clients;

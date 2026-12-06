@@ -12,7 +12,7 @@ function clock(){
 }
 
 function fixture(){
- const time=clock(),watchers=[],sent=[],observed=[],reads=[],handlers={};let read=async options=>state(options.dataDir),selected='/other';
+ const time=clock(),watchers=[],sent=[],observed=[],reads=[],oneShot=[],handlers={};let read=async options=>state(options.dataDir),selected='/other';
  const watch=(directory,_options,callback)=>{const handle=new EventEmitter();handle.directory=directory;handle.change=callback;handle.close=()=>{handle.closed=true;handle.emit('close');};watchers.push(handle);return handle;};
  const events={exports:{}};
  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../desktop/shared/events.cjs'),'utf8'),{module:events,require:name=>name==='node:fs'?{watch}:requireMain(name),process:{kill(){return true;}},setTimeout:time.setTimeout,clearTimeout:time.clearTimeout});
@@ -23,7 +23,12 @@ function fixture(){
    if(name==='electron')return {app,ipcMain:{handle:(name,handler)=>handlers[name]=handler},dialog:{showOpenDialog:async()=>({filePaths:[selected]})}};
    if(name==='node:fs')return fakeFs;
    if(name==='./shared/events.cjs')return events.exports;
-   if(name==='./shared/controller.cjs')return {workerFor:options=>options,createSnapshotWorker:()=>({read(options){reads.push(options.dataDir);return read(options);},close(){}}),createManagementWorker:()=>({close(){}})};
+   if(name==='./shared/controller.cjs')return {
+    workerFor:options=>options,
+    createSnapshotWorker:()=>({read(options,action='snapshot'){reads.push(options.dataDir);return read(options,action);},close(){}}),
+    createManagementWorker:()=>({close(){}}),
+    runWorker:async(options,action,payload)=>{oneShot.push({directory:options.dataDir,action,payload});return {sessions:[]};},
+   };
    if(name==='./shell/icons.cjs')return {createIconTheme:()=>({dispose(){}})};
    if(name==='./features/connections/qr.cjs')return {};
    if(name==='./features/updates/mac-handoff.cjs')return {relaunchMacUpdate(){}};
@@ -35,9 +40,10 @@ function fixture(){
  vm.runInContext(fs.readFileSync(main,'utf8'),scope);
  vm.runInContext("dataDir='/fixture';updater={status:()=>({}),busy:false};tray={observe:value=>observed.push(value),dispose(){}};window={webContents:{mainFrame:{url:entry},send:(channel,value)=>sent.push(value)}};appearance=()=>{};restoreOfficialService=()=>{};",scope);
  scope.register();vm.runInContext('desktopEvents.follow(dataDir)',scope);
- return {scope,time,reads,sent,observed,watchers,setRead:fn=>read=fn,change:file=>watchers.at(-1).change('change',file),
+ return {scope,time,reads,oneShot,sent,observed,watchers,setRead:fn=>read=fn,change:file=>watchers.at(-1).change('change',file),
   choose:directory=>{selected=directory;const target=vm.runInContext('window.webContents',scope);return handlers['bridge:choose']({sender:target,senderFrame:target.mainFrame},'data');},
   snapshot:()=>{const target=vm.runInContext('window.webContents',scope);return handlers['bridge:snapshot']({sender:target,senderFrame:target.mainFrame});},
+  devices:payload=>{const target=vm.runInContext('window.webContents',scope);return handlers['bridge:devices']({sender:target,senderFrame:target.mainFrame},payload);},
   close:()=>scope.releaseTray()};
 }
 
@@ -49,6 +55,59 @@ test('production file events coalesce and publish a read newer than an existing 
  assert.equal(ui.reads.length,3);assert.equal(ui.sent.filter(event=>event.snapshot).length,1);
  assert.equal(ui.sent.find(event=>event.snapshot).snapshot.runtime.running,true);
  assert.equal(ui.sent.filter(event=>event.clients).length,1);ui.close();
+});
+
+test('client discovery completion invalidates only the client list',async()=>{
+ const ui=fixture();
+ try{
+  await ui.time.advance(75);
+  ui.sent.length=0;
+  const snapshots=ui.reads.length;
+  ui.change('client-status-event.json');
+  ui.change('client-status-event.json');
+  await ui.time.advance(10);
+  assert.equal(ui.reads.length,snapshots);
+  assert.deepEqual(ui.sent.map(event=>Object.keys(event)),[['clients']]);
+  ui.change('client-status-event.json');
+  ui.close();
+  await ui.time.advance(75);
+  assert.equal(ui.sent.length,1);
+ }finally{ui.close();}
+});
+
+test('account completion invalidates accounts without reading the gateway snapshot',async()=>{
+ const ui=fixture();
+ try{
+  await ui.time.advance(75);
+  ui.sent.length=0;
+  const snapshots=ui.reads.length;
+  ui.change('account-status-event.json');
+  ui.change('account-status-event.json');
+  await ui.time.advance(10);
+  assert.equal(ui.reads.length,snapshots);
+  assert.deepEqual(ui.sent.map(event=>Object.keys(event)),[['accounts']]);
+ }finally{ui.close();}
+});
+
+test('only an ordinary live device list uses the snapshot process',async()=>{
+ const ui=fixture(),list={action:'list'},revoke={action:'revoke',id:'phone'};
+ try{
+  await ui.devices(list);
+  const statusReads=[];
+  ui.setRead(async(options,action)=>{
+   statusReads.push(action);
+   return action==='devices'?{sessions:[{id:'phone'}]}:state(options.dataDir,true);
+  });
+  await ui.snapshot();
+  assert.deepEqual(await ui.devices(list),{sessions:[{id:'phone'}]});
+  await ui.devices(revoke);
+  ui.setRead(async()=>null);
+  await ui.devices(list);
+  assert.deepEqual(statusReads,['snapshot','devices']);
+  assert.deepEqual(ui.oneShot.map(({action,payload})=>[action,payload]),[
+    ['devices',list],['devices',revoke],['devices',list],
+  ]);
+ }finally{ui.close();}
 });
 
 test('a failed production event snapshot retries without requiring another file event',async()=>{

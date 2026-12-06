@@ -133,7 +133,8 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
     if '::1' in ipv6_addresses:
         config['origins'].append(f'http://[::1]:{args.port}')
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    bridge = Bridge(args.codex_home, args.config.parent, ipc_path=args.ipc_path, codex_bin=args.codex_bin)
+    bridge = Bridge(args.codex_home, args.config.parent, ipc_path=args.ipc_path, codex_bin=args.codex_bin,
+                    desktop_account_events=True)
     servers = []
     tailscale_port = None
     try:

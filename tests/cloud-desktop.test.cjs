@@ -4,13 +4,12 @@ const assert=require('node:assert/strict');
 const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=require('../desktop/features/connections/cloud.cjs');
 const {pairingImage}=require('../desktop/features/connections/qr.cjs');
 
-test('desktop entry loads the cloud panel before rendering and exposes scoped cloud IPC',()=>{
+test('the cloud panel stays off the startup path and uses scoped desktop IPC',()=>{
   const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
   const root=path.resolve(__dirname,'..');
-  const scripts=[...fs.readFileSync(path.join(root,'desktop/index.html'),'utf8').matchAll(/<script src="([^"]+)"><\/script>/g)].map(match=>match[1]);
-  const panel=scripts.indexOf('features/connections/cloud.js');
-  assert.ok(panel>scripts.indexOf('../web/shared/i18n.js'));
-  assert.ok(panel<scripts.indexOf('shell/renderer.js'));
+  const scripts=[...fs.readFileSync(path.join(root,'desktop/index.html'),'utf8').matchAll(/<script(?: defer)? src="([^"]+)"><\/script>/g)].map(match=>match[1]);
+  assert.ok(!scripts.includes('features/connections/cloud.js'));
+  assert.ok(scripts.indexOf('../web/shared/i18n.js')<scripts.indexOf('shell/renderer.js'));
   let api;const calls=[];
   vm.runInNewContext(fs.readFileSync(path.join(root,'desktop/preload.cjs'),'utf8'),{
     process:{platform:'win32'},require:()=>({
@@ -19,7 +18,8 @@ test('desktop entry loads the cloud panel before rendering and exposes scoped cl
     }),
   });
   const payload={action:'status'};api.cloud(payload);
-  assert.deepEqual(calls,[['bridge:cloud',payload]]);
+  api.cloudStatus('/fixture');
+  assert.deepEqual(calls,[['bridge:cloud',payload],['bridge:cloud-status','/fixture']]);
 });
 
 test('cloud IPC exposes only explicit scoped operations',()=>{

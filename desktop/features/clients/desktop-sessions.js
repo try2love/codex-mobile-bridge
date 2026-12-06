@@ -111,8 +111,12 @@ class DesktopConnectionsPanel {
     if(fast&&!this.clientsPending&&!this.managementClients().some(client=>this.connection(client).waiting))return;
     return this.readVisibleClients();
   }
-  readVisibleClients(){
+  async readVisibleClients(afterCurrent=false){
     if(document.hidden||document.getElementById('clients-page').hidden||(this.hasUncertain()&&!this.clientsPending))return;
+    if(afterCurrent&&this.clientsLoading){
+      await this.clientsLoading;
+      return this.readVisibleClients();
+    }
     return this.refreshClients();
   }
   async scan(manual=false){
@@ -266,8 +270,8 @@ class DesktopConnectionsPanel {
     cancel.onclick=()=>dialog.close();actions.append(choose,scan,save,cancel);form.append(...(wslSupported?[environmentLabel]:[]),...(application?[]:[nameLabel]),...(wslSupported?[distributionLabel,userLabel]:[]),homeLabel,help,candidates,error,actions);dialog.append(title,form);dialog.addEventListener('close',()=>{closed=true;dialog.remove();});document.body.append(dialog);dialog.showModal();
     home.focus();
   }
-  visibleClients(){
-    return this.managementClients().filter(client=>client.installed||client.cliAvailable||client.configured||client.enabled||client.connected||client.running||client.kind==='desktop-profile'||client.bindingMode==='manual');
+  visibleClients(clients=this.clients||[]){
+    return this.managementClients(clients).filter(client=>client.installed||client.cliAvailable||client.configured||client.enabled||client.connected||client.running||client.kind==='desktop-profile'||client.bindingMode==='manual');
   }
   renderClients(){
     this.renderDetails();

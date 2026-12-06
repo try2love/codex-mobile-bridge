@@ -171,6 +171,28 @@ class InfoTests(unittest.TestCase):
             info.request({'id':row['id'],'section':'usage'});worker.assert_not_called()
             info.request({'id':row['id'],'section':'usage','refresh':True});worker.assert_called_once()
 
+    def test_identity_and_quota_completion_invalidate_the_desktop_without_account_data(self):
+        info = self.manager.info
+        identity = {'kind': 'chatgpt', 'name': 'ChatGPT',
+                    'login': {'owner': None, 'context': {'accountKey': 'fixture-account', 'email': 'fixture@example.test'}}}
+        event = self.root/'account-status-event.json'
+        with patch.object(info, 'read_identity', return_value=identity):
+            info.probe()
+            self.assertFalse(event.exists())
+            info.desktop_events = True
+            info.probing = True
+            info.probe()
+        self.assertFalse(info.probing)
+        first = json.loads(event.read_text(encoding='utf-8'))
+        self.assertEqual(set(first), {'revision'})
+
+        with patch.object(self.manager, 'account', return_value={'visible': True, 'accountKey': 'fixture-account'}):
+            info.read(info.current_login(), 'usage')
+        self.assertEqual(info.current_login()['details']['usage']['status'], 'ready')
+        second = json.loads(event.read_text(encoding='utf-8'))
+        self.assertEqual(set(second), {'revision'})
+        self.assertNotEqual(first['revision'], second['revision'])
+
     def test_refresh_retains_last_success_during_loading_and_failure(self):
         row,_=self.official();info=self.manager.info
         previous={'status':'ready','checkedAt':123,'limits':[{'name':'Codex','windows':[]}],

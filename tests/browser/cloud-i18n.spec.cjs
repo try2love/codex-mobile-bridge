@@ -8,12 +8,14 @@ const now=Date.parse('2030-05-01T00:00:00Z');
 const {pairingImage}=require('../../desktop/features/connections/qr.cjs');
 const {withWebAddressQR}=require('../../desktop/features/connections/cloud.cjs');
 const sponsorImage=()=>pairingImage({url:'https://fixture.example.test/purchase'});
+const addressRow=readFileSync(path.join(root,'desktop/index.html'),'utf8')
+  .match(/<template id="overview-address-row">[\s\S]+?<\/template>/)[0];
 
 test.beforeEach(async({page,context,baseURL,request})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   expect(await (await request.get('/__fixture_health')).json()).toEqual({fixture:'cmb-browser-regression'});
   await page.goto('/__fixture_health');
-  await page.setContent('<!doctype html><html><head></head><body><form id="desktop-settings"><section data-panel="overview" hidden><div id="addresses">Direct address fixture</div></section><section class="network-page" data-panel="network"></section></form></body></html>');
+  await page.setContent('<!doctype html><html><head></head><body><form id="desktop-settings"><section data-panel="overview" hidden><div id="cloud-addresses" hidden></div><div id="addresses">Direct address fixture</div></section><section class="network-page" data-panel="network"></section></form>'+addressRow+'</body></html>');
   await page.evaluate(now=>{
     window.cloudNow=now;Date.now=()=>window.cloudNow;
     const timers=new Map();let serial=0;
@@ -73,7 +75,7 @@ test.beforeEach(async({page,context,baseURL,request})=>{
     await page.route(url,route=>route.fulfill({contentType:'text/css',body:readFileSync(path.join(root,file),'utf8')+'\n#desktop-settings{width:100%;min-width:0;padding:20px}'}));
     await page.evaluate(url=>{const link=document.createElement('link');link.rel='stylesheet';link.href=url;document.head.append(link);},url);
   }
-  for(const [name,file]of [['i18n.js','web/shared/i18n.js'],['dialog-dismiss.js','web/shared/dialog-dismiss.js'],['cloud.js','desktop/features/connections/cloud.js']]){
+  for(const [name,file]of [['i18n.js','web/shared/i18n.js'],['dialog-dismiss.js','web/shared/dialog-dismiss.js'],['overview.js','desktop/features/overview/overview.js'],['cloud.js','desktop/features/connections/cloud.js']]){
     const url=baseURL+'/__cloud-i18n/'+name;
     await page.route(url,route=>route.fulfill({contentType:'application/javascript',body:readFileSync(path.join(root,file),'utf8')}));
     await page.addScriptTag({url});
@@ -787,7 +789,7 @@ test('sponsor QR retries on reopening and closes on a custom account or logout',
   await expect(modal).toBeHidden();await expect(page.locator('[data-cloud-sponsor]')).toBeHidden();
 });
 
-test('enabled web cloud access shows the same address and QR on both pages, with Open above Scan to sign in',async({page},testInfo)=>{
+test('enabled web cloud access provides Open, Copy and Scan in network access',async({page},testInfo)=>{
   const origin='https://web.example.test:18787';
   const capability=await withWebAddressQR({web_client:{enabled:true,origin}});
   await page.evaluate(capability=>Object.assign(window.cloudResponses.capabilities,capability),capability);
@@ -809,36 +811,60 @@ test('enabled web cloud access shows the same address and QR on both pages, with
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
   await page.screenshot({path:testInfo.outputPath('web-cloud-address.png')});
   await page.evaluate(()=>{
-    document.querySelector('[data-panel="overview"]').hidden=false;
-    document.querySelector('[data-panel="network"]').hidden=true;
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.cloudCopied=value;}}});
     window.feedback=()=>{};
   });
-  const overview=page.locator('[data-panel="overview"]'),scan=overview.locator('[data-cloud-overview-scan]');
-  const summary=scan.getByText('Scan to sign in',{exact:true}),image=scan.locator('[data-cloud-overview-qr]');
-  await expect(overview.locator('[data-cloud-overview-origin]')).toHaveText(origin);
-  await expect(overview.locator('[data-cloud-overview] ~ #addresses')).toBeVisible();
-  await overview.getByRole('button',{name:'Copy',exact:true}).click();
+  await page.locator('#cloud-account [data-cloud-copy-web]').click();
   expect(await page.evaluate(()=>window.cloudCopied)).toBe(origin);
-  const open=overview.getByRole('button',{name:'Open',exact:true});
-  await expect(image).toBeHidden();
-  expect((await summary.boundingBox()).y).toBeGreaterThanOrEqual((await open.boundingBox()).y+(await open.boundingBox()).height);
-  await open.click();
+  await address.click();
   expect(await page.evaluate(()=>window.openedTargets)).toEqual([origin]);
-  await summary.click();await expect(image).toBeVisible();
-  await expect(image).toHaveAttribute('src',capability.web_address_qr_image);
-  await expect(dialog).toBeHidden();
-  await summary.click();await expect(image).not.toHaveAttribute('src',/.+/);
-  await summary.focus();await summary.press('Enter');await expect(image).toBeVisible();
+  await qr.click();
+  await expect(dialog.locator('img')).toBeVisible();
   await page.evaluate(()=>{window.cloudStatus.web_access={allowed:false,revision:2,error:''};window.CloudPanel.update(window.cloudStatus);});
-  await expect(overview.locator('[data-cloud-overview]')).toBeHidden();
-  await expect(scan).not.toHaveAttribute('open','');await expect(image).not.toHaveAttribute('src',/.+/);
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('[data-panel="overview"]')).not.toContainText(origin);
   await expect(qr).toBeHidden();await expect(address).toHaveText('');
   await expect(dialog.locator('img')).not.toHaveAttribute('src',/.+/);
   expect(await page.evaluate(()=>window.cloudAllCalls.slice(2))).toEqual([
     {action:'open-web',origin:'https://relay.example.test',account_id:'account-original',gateway_id:'gateway-original',expected_revision:1,web_origin:origin}
   ]);
   expect(await page.evaluate(()=>window.settingsSubmissions)).toBe(0);
+});
+
+test('the legacy overview hides invalid addresses and shows a translated QR error when an image is unavailable',async({page})=>{
+  await page.evaluate(()=>{
+    document.querySelector('[data-panel="network"]').hidden=true;
+    document.querySelector('[data-panel="overview"]').hidden=false;
+    window.cloudStatus.web_access={allowed:true,revision:1,error:''};
+    window.cloudResponses.capabilities.web_client={enabled:true,origin:'https://web.example.test/path'};
+    window.CloudPanel.update(window.cloudStatus);
+  });
+  const list=page.locator('#cloud-addresses');
+  await expect(list).toBeHidden();
+  await expect.poll(()=>page.evaluate(()=>window.cloudCalls.map(call=>call.action))).toEqual(['capabilities']);
+  await page.evaluate(()=>{
+    window.cloudStatus.web_access={allowed:false,revision:2,error:''};
+    window.CloudPanel.update(window.cloudStatus);
+    window.cloudResponses.capabilities.web_client.origin='https://web.example.test';
+    window.cloudStatus.web_access={allowed:true,revision:3,error:''};
+    window.CloudPanel.update(window.cloudStatus);
+  });
+  const row=list.locator('.entity-row');
+  await expect(row.locator('.row-title')).toHaveText('网页云接入');
+  await row.getByRole('button',{name:'扫码',exact:true}).click();
+  const dialog=page.locator('#cloud-web-qr-dialog');
+  await expect(dialog.locator('[data-cloud-web-qr-error]')).toHaveText('无法生成二维码。');
+  await expect(dialog.locator('img')).toBeHidden();
+  await language(page,'en');
+  await expect(dialog.locator('[data-cloud-web-qr-error]')).toHaveText('Could not generate the QR code.');
+  await expect(row.locator('.row-title')).toHaveText('Web cloud address');
+  await page.evaluate(()=>{
+    window.cloudStatus.enabled=false;
+    window.CloudPanel.update(window.cloudStatus);
+  });
+  await expect(dialog).toBeHidden();
+  await expect(list).toBeHidden();
+  await expect(list).toBeEmpty();
 });
 
 test('new accounts use the official server and the login dialog fits wide and narrow screens',async({page},testInfo)=>{

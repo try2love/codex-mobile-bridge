@@ -4,23 +4,11 @@
   const officialOrigin='https://bridge.apijr.xyz';
   const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('section'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
   const renewalDialog=document.createElement('dialog'),deviceDialog=document.createElement('dialog'),webQRDialog=document.createElement('dialog'),accountDialog=document.createElement('dialog');
-  const addresses=document.querySelector('#addresses'),overview=addresses&&document.createElement('div'),profileAddresses=addresses&&document.createElement('div');
-  if(overview){
-    overview.className='address';overview.setAttribute('data-cloud-overview','');overview.hidden=true;
-    overview.innerHTML=`<div><small data-i18n="Web cloud address">Web cloud address</small><strong data-cloud-overview-origin></strong></div>
-    <button type="button" data-cloud-overview-copy data-i18n="Copy">Copy</button>
-    <button type="button" data-cloud-overview-open data-i18n="Open">Open</button>
-    <details class="qr-entry" data-cloud-overview-scan><summary data-i18n="Scan to sign in">Scan to sign in</summary>
-    <div class="qr-body"><img data-cloud-overview-qr width="320" height="320" alt="" hidden>
-    <p class="hint qr-status" data-cloud-overview-qr-error data-i18n="Could not generate the QR code." hidden>Could not generate the QR code.</p></div></details>`;
-    addresses.before(overview);
-    profileAddresses.setAttribute('data-cloud-profile-addresses','');profileAddresses.hidden=true;
-    addresses.before(profileAddresses);
-  }
   root.id='cloud-account';root.className='network-section';root.setAttribute('aria-labelledby','cloud-connections-title');
   root.innerHTML=`<div class="section-head"><div class="cloud-heading"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><div class="cloud-heading-copy"><h2 id="cloud-connections-title"><span data-i18n="Cloud Relay">Cloud Relay</span></h2><span class="cloud-region-note" data-i18n="Best for direct access in China">Best for direct access in China</span></div></div>
     <button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button><button type="button" class="gateway-button compact" data-cloud-logout data-cloud-action="logout" data-i18n="Log Out" hidden>Log Out</button></div>
     <div class="network-group" data-cloud-profiles hidden></div>
+    <div class="network-group" data-cloud-profile-addresses hidden></div>
     <div class="network-group" data-cloud-account-details>
     <div class="gateway-setting-row network-row cloud-overview"><div class="connection-title">
     <h3 data-cloud-entitlement role="status" hidden></h3><p class="connection-summary" data-cloud-state role="status"></p>
@@ -93,7 +81,10 @@
     <div class="qr-body"><img data-cloud-web-qr-image width="320" height="320" alt="" hidden></div>
     <p class="hint" data-cloud-web-qr-error role="status" data-i18n="Could not generate the QR code." hidden>Could not generate the QR code.</p>`;
   document.body.append(webQRDialog);
-  const surfaces=[root,dialog,renewalDialog,deviceDialog,sponsorDialog,webQRDialog,accountDialog,...(overview?[overview,profileAddresses]:[])];
+  const surfaces=[root,dialog,renewalDialog,deviceDialog,sponsorDialog,webQRDialog,accountDialog];
+  const profileAddresses=root.querySelector('[data-cloud-profile-addresses]');
+  const overviewAddresses=document.querySelector('#cloud-addresses');
+  const overviewPanel=overviewAddresses?.closest('[data-panel]');
   const all=selector=>surfaces.flatMap(node=>Array.from(node.querySelectorAll(selector)));
   const $=key=>{
     const selector='[data-cloud-'+key+']';
@@ -204,9 +195,52 @@
   let state={},busy=false,authView='login',registrationProof=null,originEdited=false,draftOrigin=officialOrigin,devices=[],directoryDirty=true,directoryReading=false,authTimer,entitlement=null,resultMessage='',resultIsError=false,directoryError='';
   let directoryRevision=0,directoryOrder=[],selectedDevice=null,resultTarget='';
   let sponsorQrBusy=false,sponsorQrImage='',sponsorQrError=false;
-  let webAddress={scope:'',origin:'',status:'loading'},webAddressRequest=0,openingWeb=false;
+  let webAddress={scope:'',origin:'',status:'loading'},webAddressRequest=0,openingWeb=false,webQRSelection;
   let profiles=null,selectedProfile='',profileDirectory='',profilesGeneration=-1;
-  const profileRows=new Map(),profilePending=new Set(),profileErrors=new Map(),profileWebEntries=new Map();
+  let statusScope,statusPanel,statusRead,statusError='';
+  async function refreshStatus(gateway){
+    const {dataDir,runtime}=gateway;
+    const scope=JSON.stringify([dataDir,runtime.running,runtime.instanceId]);
+    if(scope!==statusScope){
+      statusScope=scope;
+      statusPanel=null;
+      statusRead=null;
+      if(statusError&&resultIsError&&resultMessage===statusError)setResult('');
+      statusError='';
+      update(profiles===null?{configured:false}:{profiles:[]},dataDir);
+      root.inert=true;
+    }
+    const visible=document.hidden?null:!root.closest('[hidden]')?root:overviewPanel?.hidden===false?overviewPanel:null;
+    if(visible===statusPanel)return;
+    statusPanel=visible;
+    if(!visible)return;
+    if(statusRead){statusRead.again=true;return;}
+    const read=statusRead={again:false};
+    try{
+      const value=await api.cloudStatus(dataDir);
+      if(statusRead===read){
+        if(statusError&&resultIsError&&resultMessage===statusError)setResult('');
+        statusError='';
+        update(value,dataDir,{aggregate:true});
+      }
+    }catch(error){
+      if(statusRead===read){
+        statusError=error.message;
+        setResult(statusError,true);
+        renderOverviewAddresses([]);
+      }
+    }finally{
+      if(statusRead===read){
+        statusRead=null;
+        root.inert=false;
+        if(read.again&&statusPanel){
+          statusPanel=null;
+          void refreshStatus(gateway);
+        }
+      }
+    }
+  }
+  const profileRows=new Map(),profilePending=new Set(),profileErrors=new Map(),profileWebEntries=new Map(),overviewAddressRows=new Map();
   function cloudRequest(payload){
     return api.cloud({...payload,...(profileDirectory?{dataDir:profileDirectory}:{})});
   }
@@ -265,13 +299,20 @@
     const uncleared=!!value.credential_clear_error,unconfirmed=value.remote_logout_confirmed!==true;
     setResult(uncleared?serviceMessages.logoutCredentialsUncleared:unconfirmed?serviceMessages.logoutRemoteUnconfirmed:serviceMessages.logout,uncleared||unconfirmed);
   }
-  function update(value,directory=profileDirectory){
+  function update(value,directory=profileDirectory,{aggregate=false}={}){
     if(!value)return;
     const profileDirectoryChanged=directory!==profileDirectory;
     if(profileDirectoryChanged){
       profileDirectory=directory;profilesGeneration=-1;selectedProfile='';
       profileErrors.clear();profileWebEntries.clear();
       resetDirectory();closeCloudSettings();accountDialog.close();
+    }
+    if(aggregate&&!Array.isArray(value.profiles)&&profiles!==null){
+      profiles=null;profilesGeneration=-1;selectedProfile='';
+      profileRows.clear();profileErrors.clear();profileWebEntries.clear();
+      closeCloudSettings();accountDialog.close();
+      root.querySelector('.section-head').append($('logout'));
+      $('result').before($('account-details'));
     }
     const generation=value.profiles_generation;
     if(Number.isSafeInteger(generation)&&generation>=0){
@@ -377,13 +418,13 @@
     profilePending.add(id);profileErrors.delete(id);renderProfiles();
     try{
       const result=await cloudRequest({action:'set-enabled',profile_id:id,enabled});
-      const observed=profiles.find(item=>item.profile_id===id);
+      const observed=profiles?.find(item=>item.profile_id===id);
       if(!observed||accountScope(observed)!==expected)return;
       if(result?.profile_id!==id||!result.configured||result.enabled!==enabled||
         ['origin','account_id','gateway_id'].some(key=>result[key]!==current[key]))throw Error('Cloud connection status could not be confirmed. Refresh the status.');
       update(result);
     }catch(error){
-      if(profiles.some(item=>item.profile_id===id&&accountScope(item)===expected))profileErrors.set(id,errorText(error.message));
+      if(profiles?.some(item=>item.profile_id===id&&accountScope(item)===expected))profileErrors.set(id,errorText(error.message));
     }finally{profilePending.delete(id);renderProfiles();}
   }
   // Language changes only repaint cached state; they never replay cloud operations.
@@ -735,31 +776,18 @@
   }
   function webAddressScope(){return state.configured&&state.enabled!==false&&state.web_access?.allowed===true&&!state.web_access.error?accountScope():'';}
   function currentWebAddress(){return webAddress.scope===webAddressScope()?webAddress.origin:'';}
-  function renderOverviewQR(){
-    const image=$('overview-qr'),ready=$('overview-scan').open&&!!currentWebAddress();
-    const source=ready?webAddress.image:'';
-    image.alt=t('Web cloud QR code');image.hidden=!source;
-    if(source){if(image.getAttribute('src')!==source)image.setAttribute('src',source);}else image.removeAttribute('src');
-    $('overview-qr-error').hidden=!ready||!!source;
-  }
   function renderWebAddress(){
     const expected=webAddressScope(),origin=currentWebAddress(),status=webAddress.scope===expected?webAddress.status:'loading';
-    if(overview){
-      overview.hidden=profiles!==null||!origin;
-      const text=$('overview-origin');if(text.textContent!==origin)text.textContent=origin;
-      if(!origin)$('overview-scan').open=false;
-      $('overview-open').disabled=busy||openingWeb;
-      renderOverviewQR();
-    }
     $('web-address-panel').hidden=!expected;
     $('web-address-field').hidden=!origin;
     $('web-address').textContent=origin;
     $('web-address').disabled=busy||openingWeb;
-    if(webQRDialog.open&&(!origin||origin!==$('web-qr-address').textContent))webQRDialog.close();
+    if(webQRDialog.open&&webQRSelection?.trigger===$('open-web-qr')&&(!origin||webQRSelection.origin!==origin))webQRDialog.close();
     $('web-address-status').textContent=expected&&!origin?t(webAddressMessages[status]):'';
     $('web-address-status').hidden=!expected||!!origin;
     $('web-address-refresh').hidden=!expected||!['failed','unavailable'].includes(status);
     $('web-address-refresh').disabled=busy;
+    if(profiles===null)renderOverviewAddresses(origin&&state.enabled===true?[['',webAddress]]:[]);
   }
   async function refreshWebAddress(force=false){
     const expected=webAddressScope();
@@ -790,6 +818,42 @@
   function webProfiles(){
     return (profiles||[]).filter(item=>item.configured&&item.enabled&&item.web_access?.allowed===true&&!item.web_access.error);
   }
+  function renderOverviewAddresses(entries){
+    if(!overviewAddresses)return;
+    if(statusError)entries=[];
+    const language=BridgeI18n.language(),servers=new Set(),rows=[];
+    for(const [server,entry] of entries){
+      if(!entry?.origin)continue;
+      servers.add(server);
+      let cached=overviewAddressRows.get(server);
+      if(cached?.entry!==entry||cached.origin!==entry.origin||cached.language!==language){
+        const title=t('Web cloud address')+(server?' '+new URL(server).host:'');
+        const row=createOverviewAddressRow({
+          url:entry.origin,kind:'cloud',title,copyAddress:()=>api.copy(entry.origin),
+          openAddress:()=>server?openProfileWebAddress(server,entry):openWebAddress(),
+          reportError:()=>feedback(t('Could not copy the web cloud address.'),true),
+        });
+        const qr=row.querySelector('.qr-pill-btn');
+        if(webQRSelection&&webQRSelection.trigger===cached?.row.querySelector('.qr-pill-btn'))webQRSelection.trigger=qr;
+        qr.querySelector('.entry-action-label').textContent=t('Scan');
+        qr.setAttribute('aria-haspopup','dialog');
+        qr.setAttribute('aria-controls',webQRDialog.id);
+        qr.onclick=()=>openWebQR(entry,qr);
+        cached={row,entry,origin:entry.origin,language};
+        overviewAddressRows.set(server,cached);
+      }
+      cached.row.querySelector('.ghost-icon-btn').disabled=server?entry.opening:busy||openingWeb;
+      cached.row.querySelector('.qr-pill-btn').disabled=busy;
+      rows.push(cached.row);
+    }
+    for(const server of overviewAddressRows.keys())if(!servers.has(server))overviewAddressRows.delete(server);
+    if(webQRDialog.open&&webQRSelection?.trigger.closest('#cloud-addresses')
+      &&!entries.some(([,entry])=>entry&&entry===webQRSelection.entry&&entry.origin===webQRSelection.origin))webQRDialog.close();
+    overviewAddresses.hidden=!rows.length;
+    if(rows.length!==overviewAddresses.children.length||rows.some((row,index)=>row!==overviewAddresses.children[index])){
+      overviewAddresses.replaceChildren(...rows);
+    }
+  }
   function createProfileAddress(origin){
     const row=document.createElement('div');row.className='address';row.setAttribute('data-cloud-service-address',origin);
     row.innerHTML=`<div><small data-cloud-service-label></small><strong data-cloud-service-url></strong></div>
@@ -803,28 +867,26 @@
       try{await navigator.clipboard.writeText(entry.origin);feedback(t('Copied'));}
       catch{feedback(t('Could not copy the web cloud address.'),true);}
     };
-    row.querySelector('[data-cloud-service-open]').onclick=async()=>{
-      const profile=webProfiles().find(item=>item.origin===origin);
-      if(!profile||!entry.origin||entry.opening)return;
-      entry.opening=true;renderProfileAddresses();
-      try{
-        await cloudRequest(scopedPayload('open-web',{origin,account_id:profile.account_id,gateway_id:profile.gateway_id,
-          expected_revision:profile.web_access.revision,web_origin:entry.origin},profile));
-      }catch(error){
-        if(webProfiles().some(item=>accountScope(item)===accountScope(profile)))feedback(errorText(error.message),true);
-      }finally{entry.opening=false;renderProfileAddresses();}
-    };
+    row.querySelector('[data-cloud-service-open]').onclick=()=>openProfileWebAddress(origin,entry);
     row.querySelector('details').ontoggle=()=>renderProfileAddresses();
     return entry;
   }
+  async function openProfileWebAddress(origin,entry){
+    const profile=webProfiles().find(item=>item.origin===origin);
+    if(!profile||profileWebEntries.get(origin)!==entry||!entry.origin||entry.opening)return;
+    entry.opening=true;renderProfileAddresses();
+    try{await requestOpenWeb(profile,entry.origin);}
+    catch(error){
+      if(webProfiles().some(item=>accountScope(item)===accountScope(profile)))feedback(errorText(error.message),true);
+    }finally{entry.opening=false;renderProfileAddresses();}
+  }
   function renderProfileAddresses(){
-    if(!profileAddresses)return;
     const origins=new Set(webProfiles().map(item=>item.origin)),rows=[];
-    for(const origin of origins){
-      const entry=profileWebEntries.get(origin);
+    const entries=Array.from(origins,origin=>[origin,profileWebEntries.get(origin)]);
+    for(const [origin,entry] of entries){
       if(!entry?.origin)continue;
       const row=entry.row;BridgeI18n.apply(row);
-      row.querySelector('[data-cloud-service-label]').textContent=t('Web cloud address')+' · '+origin;
+      row.querySelector('[data-cloud-service-label]').textContent=t('Web cloud address')+' '+origin;
       row.querySelector('[data-cloud-service-url]').textContent=entry.origin;
       row.querySelector('[data-cloud-service-open]').disabled=entry.opening;
       const image=row.querySelector('img'),expanded=row.querySelector('details').open;
@@ -835,9 +897,10 @@
     }
     profileAddresses.hidden=profiles===null||!rows.length;
     if(rows.length!==profileAddresses.children.length||rows.some((row,index)=>row!==profileAddresses.children[index]))profileAddresses.replaceChildren(...rows);
+    if(profiles!==null)renderOverviewAddresses(entries);
   }
   function refreshProfileAddresses(){
-    if(!profileAddresses||profiles===null)return;
+    if(profiles===null)return;
     const origins=new Set(webProfiles().map(item=>item.origin));
     for(const origin of profileWebEntries.keys())if(!origins.has(origin))profileWebEntries.delete(origin);
     for(const origin of origins){
@@ -873,14 +936,23 @@
   $('sponsor-qr-image').onerror=()=>{sponsorQrImage='';sponsorQrError=true;renderSponsorQR();};
   sponsorDialog.addEventListener('close',()=>{if(renewalDialog.open&&!$('sponsor').hidden)focusAvailable($('open-sponsor'));});
   $('web-address-refresh').onclick=()=>refreshWebAddress(true);
-  $('open-web-qr').onclick=()=>{
-    const origin=currentWebAddress();
+  function openWebQR(entry,trigger){
+    const {origin}=entry;
     if(busy||!origin||webQRDialog.open)return;
+    webQRSelection={entry,origin,trigger};
     $('web-qr-address').textContent=origin;
     const image=$('web-qr-image');
-    image.hidden=!webAddress.image;$('web-qr-error').hidden=!image.hidden;
-    if(webAddress.image)image.src=webAddress.image;
+    image.hidden=!entry.image;$('web-qr-error').hidden=!image.hidden;
+    image.alt=t('Web cloud QR code');
+    if(entry.image)image.src=entry.image;
     webQRDialog.showModal();$('close-web-qr').focus();
+  }
+  $('web-qr-image').onerror=()=>{
+    if(!webQRDialog.open)return;
+    $('web-qr-image').hidden=true;$('web-qr-error').hidden=false;
+  };
+  $('open-web-qr').onclick=()=>{
+    if(currentWebAddress())openWebQR(webAddress,$('open-web-qr'));
   };
   const copyWebAddress=async()=>{
     const origin=currentWebAddress();if(!origin||busy)return;
@@ -888,25 +960,26 @@
     catch{feedback(t('Could not copy the web cloud address.'),true);}
   };
   $('copy-web').onclick=copyWebAddress;
+  function requestOpenWeb(profile,web_origin){
+    const {origin,account_id,gateway_id}=profile;
+    return cloudRequest(scopedPayload('open-web',{origin,account_id,gateway_id,
+      expected_revision:profile.web_access.revision,web_origin},profile));
+  }
   async function openWebAddress(){
     const web_origin=currentWebAddress();if(!web_origin||busy||openingWeb)return;
-    const {origin,account_id,gateway_id}=state,expected_revision=state.web_access.revision,scope=webAddressScope();
+    const expected_revision=state.web_access.revision,scope=webAddressScope();
     openingWeb=true;renderWebAddress();
-    try{await cloudRequest(scopedPayload('open-web',{origin,account_id,gateway_id,expected_revision,web_origin}));}
+    try{await requestOpenWeb(state,web_origin);}
     catch(error){if(scope===webAddressScope()&&expected_revision===state.web_access?.revision)feedback(errorText(error.message),true);}
     finally{openingWeb=false;renderWebAddress();}
   }
   $('web-address').onclick=openWebAddress;
-  if(overview){
-    $('overview-scan').ontoggle=renderOverviewQR;
-    $('overview-copy').onclick=copyWebAddress;
-    $('overview-open').onclick=openWebAddress;
-  }
   $('close-web-qr').onclick=()=>webQRDialog.close();
   webQRDialog.addEventListener('close',()=>{
     if(webQRDialog.open)return;
     $('web-qr-address').textContent='';$('web-qr-image').removeAttribute('src');$('web-qr-image').hidden=true;
-    if(currentWebAddress())focusAvailable($('open-web-qr'));
+    focusAvailable(webQRSelection?.trigger);
+    webQRSelection=null;
   });
   $('web-allow').onchange=async()=>{
     const control=$('web-allow'),allowed=control.checked;
@@ -978,8 +1051,11 @@
     if(registrationProof&&registrationProof.deadline<=Date.now()&&!busy){clearRegistration();if(authView==='password')authView='register';setResult(errors.invalid_registration_token,true);render();}
     else renderCodeRetry();
   }
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void directoryChanged();});
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)statusPanel=null;
+    else void directoryChanged();
+  });
   document.addEventListener('bridge-language',render);
   render();
-  window.CloudPanel={update,directoryChanged,refreshDirectory};
+  window.CloudPanel={update,directoryChanged,refreshDirectory,refreshStatus};
 })();

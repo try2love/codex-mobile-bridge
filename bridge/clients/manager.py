@@ -3653,6 +3653,12 @@ class DesktopSessions:
         finally:
             with self.client_snapshot_lock:
                 self.client_refreshing = False
+            if self.gateway_running and self.instance is None and not self.closed.is_set():
+                try:
+                    private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
+                except OSError:
+                    # The desktop can still read the result on its next poll.
+                    pass
 
     def _claude_progress(self, row, native):
         row.update(connectionState='connected' if row['connected'] else 'idle', retryable=False)

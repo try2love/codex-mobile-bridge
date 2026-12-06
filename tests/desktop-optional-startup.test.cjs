@@ -16,7 +16,11 @@ for(const paired of [false,true])test('optional official service starts after th
       if(name==='./features/connections/qr.cjs')return {};
       if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
       if(name==='./login-startup.cjs')return {restoreDevelopmentEnvironment(){},createLoginStartup:()=>({hidden:()=>false})};
-      if(name==='./shared/controller.cjs')return {createSnapshotWorker:()=>({}),createManagementWorker:()=>({}),workerFor:()=>({})};
+      if(name==='./shared/controller.cjs')return {
+        createSnapshotWorker:()=>({prepare(){calls.push('prepare-snapshot');}}),
+        createManagementWorker:()=>({prepare(){calls.push('prepare-management');}}),
+        workerFor:()=>({}),
+      };
       if(name==='node:fs')return {...fs,existsSync:file=>paired&&file===path.join('/fixture','zcode-official-auth.enc'),readFileSync(){throw Error('No fixture preferences');}};
       return requireMain(name);
     }});
@@ -25,11 +29,36 @@ for(const paired of [false,true])test('optional official service starts after th
   let timer;
   const outcome=await Promise.race([ready().then(()=> 'ready'),new Promise(resolve=>{timer=setTimeout(()=>resolve('blocked'),100);})]);
   clearTimeout(timer);
-  assert.equal(outcome,'ready');assert.deepEqual(calls,['updater','register','window',...(paired?['load-official','official']:[])]);
+  assert.equal(outcome,'ready');assert.deepEqual(calls,['updater','register','prepare-snapshot','prepare-management','window',...(paired?['load-official','official']:[])]);
   if(!paired){assert.equal(vm.runInContext('officialRemote',context),undefined);vm.runInContext('officialService().start().catch(()=>{})',context);}
   rejectStart(Error('Synthetic optional storage failure'));await new Promise(setImmediate);
   assert.equal(vm.runInContext('officialRemote.serviceAvailable',context),false);
   assert.equal(calls.filter(value=>value==='window').length,1);
+});
+
+test('desktop requests its window before registering the tray and honors hidden login',async()=>{
+  const calls=[];let ready;
+  const app={requestSingleInstanceLock:()=>true,whenReady:()=>({then(fn){ready=fn;}}),on(){},
+    getLocale:()=> 'zh-CN',getPath:()=>'/fixture',isPackaged:false};
+  const context=vm.createContext({__dirname:path.dirname(main),process:{env:{},argv:['--login-startup'],platform:'darwin'},calls,
+    require(name){
+      if(name==='electron')return {app};
+      if(name==='./shell/icons.cjs')return {createIconTheme:()=>({trayIcon(){}})};
+      if(name==='./shell/tray.cjs')return {createTray(){calls.push('tray');return {};}};
+      if(name==='./shared/events.cjs')return {createDesktopEvents:()=>({follow(){}})};
+      if(name==='./shared/gateway-language.cjs')return {publishLanguage(){}};
+      if(name==='./login-startup.cjs')return {restoreDevelopmentEnvironment(){},createLoginStartup:()=>({hidden:argv=>argv.includes('--login-startup')})};
+      if(name==='./shared/controller.cjs')return {
+        createSnapshotWorker:()=>({prepare(){calls.push('prepare-snapshot');}}),
+        createManagementWorker:()=>({prepare(){calls.push('prepare-management');}}),
+        workerFor:()=>({}),
+      };
+      return requireMain(name);
+    }});
+  vm.runInContext(fs.readFileSync(main,'utf8'),context);
+  vm.runInContext("loadDataDir=()=>'/fixture';appearance=()=>{};setupUpdater=()=>{};register=()=>{};createWindow=hidden=>calls.push(['window',hidden]);restoreOfficialService=()=>{};iconTheme.start=()=>{};",context);
+  await ready();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),['prepare-snapshot',['window',true],'tray']);
 });
 
 test('loadDataDir 保留合法目录名，已存在的损坏指针明确阻断启动',async t=>{

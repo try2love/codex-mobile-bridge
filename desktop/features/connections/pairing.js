@@ -1,41 +1,88 @@
 'use strict';
 const qrEntries=new Map();
 let networkPairing=null;
-let qrPolling=false,qrTick=null,qrPoll=null;
+let qrPolling=false,qrTick=null,qrPoll=null,pairingCopyTimer;
 function pairingLabel(tag,text,cls=''){
   const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;return node;
 }
-function appendPairing(card,url,running,{transfer=false,dialog=false}={}){
-  const key=dialog?'dialog:'+url:transfer?'transfer:'+url:url;
+function appendPairing(card,url,running,{dialog=false,transfer=!dialog}={}){
+  const key=(dialog?(transfer?'transfer-dialog:':'dialog:'):'transfer:')+url;
   let entry=qrEntries.get(key);
   if(!entry){
-    const node=document.createElement('details');node.className='qr-entry';
-    const summary=pairingLabel('summary',''),body=document.createElement('div'),image=document.createElement('img');
+    const node=document.createElement(dialog?'div':'details'),image=document.createElement('img');
+    node.className=dialog?'qr-frame squircle':'qr-entry';
     image.width=image.height=320;image.hidden=true;
-    const status=pairingLabel('p','','qr-status'),error=pairingLabel('p','','error'),hint=pairingLabel('p','','hint'),privacy=pairingLabel('p','','hint'),refresh=pairingLabel('button','',dialog?'gateway-button primary':'primary');
+    const status=pairingLabel('p','',dialog?'qr-message':'qr-status');
+    const error=pairingLabel('p','',dialog?'qr-message':'error');
+    const refresh=pairingLabel('button','',dialog?'btn btn-secondary squircle':'primary');
     status.setAttribute('role','status');error.setAttribute('role','alert');refresh.type='button';
-    body.className='qr-body';body.append(image,status,error,hint,privacy,refresh);node.append(summary,body);
-    entry={url,transfer,node,summary,image,status,error,hint,privacy,refresh,grant:null,generation:0,busy:false,running};qrEntries.set(key,entry);
-    summary.onclick=event=>{if(!entry.running)event.preventDefault();};
-    if(!dialog)node.ontoggle=()=>{if(node.open&&entry.running)refreshPairing(entry);else clearPairing(entry);};
+    entry={url,dialog,transfer,node,image,status,error,refresh,grant:null,generation:0,busy:false,running};
+    if(dialog){
+      entry.countdown=pairingLabel('p','','qr-meta tabular');
+      node.append(image,status,error);
+    }else{
+      const summary=pairingLabel('summary',''),body=pairingLabel('div','','qr-body');
+      const hint=pairingLabel('p','','hint'),privacy=pairingLabel('p','','hint');
+      Object.assign(entry,{summary,hint,privacy});
+      body.append(image,status,error,hint,privacy,refresh);node.append(summary,body);
+      summary.onclick=event=>{if(!entry.running)event.preventDefault();};
+      node.ontoggle=()=>{if(node.open&&entry.running)refreshPairing(entry);else clearPairing(entry);};
+    }
     refresh.onclick=()=>refreshPairing(entry);
+    qrEntries.set(key,entry);
   }
   entry.running=running;
   if(!running&&entry.node.open)entry.node.open=false;
-  entry.summary.setAttribute('aria-disabled',String(!running));card.append(entry.node);renderPairingEntry(entry);
+  if(dialog)card.prepend(entry.node,entry.countdown);
+  else{
+    entry.summary.setAttribute('aria-disabled',String(!running));
+    card.append(entry.node);
+  }
+  renderPairingEntry(entry);
   return entry;
 }
-function openNetworkPairing(url){
+function renderTransferEntries(value){
+  const container=$('local-transfer-entries');
+  if(!container)return;
+  const {runtime}=value;
+  const urls=value.urls.filter(url=>!isLoopbackAddress(url));
+  const signature=JSON.stringify([value.dataDir,runtime.instanceId,runtime.running,urls,BridgeI18n.language()]);
+  if(container.dataset.addresses===signature&&urls.every(url=>qrEntries.has('transfer:'+url)))return;
+  container.dataset.addresses=signature;
+  container.replaceChildren();
+  for(const url of urls)appendPairing(container,url,runtime.running);
+  if(!urls.length)container.textContent=t('开启局域网或外网访问后，可扫码传输。');
+}
+function bindNetworkPairing(){
+  $('pairing-download').onclick=()=>api.open('releases').catch(showError);
+  $('pairing-copy').onclick=async()=>{
+    const entry=networkPairing;
+    if(!entry)return;
+    try{
+      await api.copy(entry.url);
+      if(networkPairing!==entry)return;
+      const button=$('pairing-copy');
+      button.textContent='✓ '+t('已复制');
+      clearTimeout(pairingCopyTimer);
+      pairingCopyTimer=setTimeout(()=>button.textContent=t('复制地址'),1500);
+    }catch(error){showError(error);}
+  };
+}
+function openNetworkPairing(url,{transfer=false}={}){
   const dialog=$('network-pairing');
-  if(dialog.open)return;
+  if(dialog.open||!snapshot?.runtime.running||!snapshot.urls.includes(url))return;
+  if(transfer&&(!snapshot.preferences.lan||!url.startsWith('http://')||isLoopbackAddress(url)))return;
   closeNetworkPairing();
-  $('network-pairing-address').textContent=url.replace(/\/$/,'');
-  networkPairing=appendPairing($('network-pairing-content'),url,true,{dialog:true});
-  dialog.querySelector('.actions').prepend(networkPairing.refresh);
-  dialog.onclose=()=>{if(!dialog.open)closeNetworkPairing();};
+  $('network-pairing-address').textContent=url;
+  const entry=appendPairing($('network-pairing-content'),url,true,{dialog:true,transfer});
+  entry.overview=activeTab==='overview';
+  entry.label=transfer?'局域网直传':connectionEntrances([url],snapshot.preferences.connections)[0].label;
+  networkPairing=entry;
+  $('pairing-download').before(entry.refresh);
+  dialog.onclose=()=>{if(!dialog.open&&networkPairing===entry)closeNetworkPairing();};
   dialog.showModal();
-  networkPairing.node.open=true;
-  return refreshPairing(networkPairing);
+  entry.node.open=true;
+  return refreshPairing(entry);
 }
 function closeNetworkPairing(){
   if(!networkPairing)return;
@@ -44,9 +91,12 @@ function closeNetworkPairing(){
   entry.node.open=false;
   clearPairing(entry);
   entry.refresh.remove();
+  entry.node.remove();
+  entry.countdown.remove();
+  clearTimeout(pairingCopyTimer);
+  $('pairing-copy').textContent=t('复制地址');
   const dialog=$('network-pairing');
   if(dialog.open)dialog.close();
-  $('network-pairing-content').replaceChildren();
 }
 
 function renderPairingEntry(entry){
@@ -54,15 +104,31 @@ function renderPairingEntry(entry){
   const remaining=grant?Math.max(0,Math.ceil(grant.expires-Date.now()/1000)):0;
   const state=grant?.state==='active'&&!remaining?'expired':grant?.state;
   const active=entry.node.open&&state==='active';
-  entry.summary.textContent=t(entry.transfer?'扫码选择会话':'扫码登录')+(entry.transfer?' · '+new URL(entry.url).host:'')+(entry.running?'':t(' · 网关未启动'));
   entry.image.alt=t(entry.transfer?'扫码选择会话':'扫码登录');entry.image.hidden=!active;
   if(active&&entry.image.src!==grant.image)entry.image.src=grant.image;
   if(!active)entry.image.removeAttribute('src');
-  entry.status.textContent=entry.busy?t('正在检查连接并生成二维码…'):state==='used'?t('手机已登录，此二维码已失效。'):state==='expired'?t('二维码已过期，请刷新。'):active?t('剩余有效时间：')+Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0'):'';
+  const message=entry.busy?'正在检查连接并生成二维码…':state==='used'?'手机已登录，此二维码已失效。':state==='expired'?'二维码已过期，请刷新。':'';
+  const time=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
   entry.error.textContent=t(entry.errorMessage||'');entry.error.hidden=!entry.errorMessage;
-  entry.hint.textContent=t(entry.transfer?'使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。':'使用手机 App 的“扫码连接电脑”扫描后即可登录，无需输入网关密码。也可以使用手机相机在浏览器中打开。手机需要能访问此地址。');
-  entry.privacy.textContent=t('二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图；收起或刷新会撤销旧码。手机 App 绑定后可持续使用，直到退出登录或在“登录设备”中撤销；浏览器遵循登录有效期设置。');
   entry.refresh.textContent=t('刷新二维码');entry.refresh.disabled=entry.busy||!entry.running;
+  if(entry.dialog){
+    entry.status.textContent=t(message);
+    entry.countdown.hidden=!active;
+    if(active)entry.countdown.textContent=t('有效期')+' '+time;
+    if(networkPairing===entry){
+      $('network-pairing-title').textContent=t(entry.transfer?'本地数据传输':'扫码连接');
+      $('network-pairing-kind').textContent=t(entry.label);
+      $('network-pairing-note').textContent=t(entry.transfer?'使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。':'使用 Bridge App 或手机相机扫码登录');
+      const refresh=!entry.overview||!!entry.errorMessage||state==='expired'||state==='used';
+      entry.refresh.hidden=!refresh;
+      $('pairing-download').hidden=refresh;
+    }
+    return;
+  }
+  entry.summary.textContent=t('扫码选择会话')+' '+new URL(entry.url).host+(entry.running?'':' ('+t('网关未启动')+')');
+  entry.status.textContent=message?t(message):active?t('剩余有效时间：')+time:'';
+  entry.hint.textContent=t('使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。');
+  entry.privacy.textContent=t('二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图；收起或刷新会撤销旧码。手机 App 绑定后可持续使用，直到退出登录或在“登录设备”中撤销；浏览器遵循登录有效期设置。');
 }
 function renderPairing(){for(const entry of qrEntries.values())renderPairingEntry(entry);}
 function refreshPairing(entry){

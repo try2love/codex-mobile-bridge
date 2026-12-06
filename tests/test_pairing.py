@@ -1,6 +1,7 @@
 import concurrent.futures
 import http.client
 import json
+import sys
 import tempfile
 import threading
 import time
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from bridge.features.auth.auth import Auth, password_record
 from bridge.app.desktop import Desktop
 from bridge.api.httpd import GatewayServer
-from bridge.app.lifecycle import GatewayControl, read_record, request_pairing
+from bridge.app.lifecycle import GatewayControl, private_json, read_record, request_pairing
 from bridge.features.auth.pairing import Pairing, phone_origin
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +99,17 @@ class PairingTests(unittest.TestCase):
                 if os.name != 'nt': self.assertEqual(control.pairing_dir.stat().st_mode & 0o777, 0o700)
             finally: control.close()
             self.assertFalse(control.pairing_dir.exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS vnode notifications')
+    def test_control_directory_notifies_after_atomic_publication(self):
+        from bridge.platforms.macos.directory_events import directory_wait
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as name:
+            directory = Path(name)
+            published = directory/'status.request'
+            with directory_wait(directory, lambda _: self.fail('directory notification unavailable')) as wait:
+                private_json(published, {'fixture': True})
+                self.assertTrue(wait(1))
+            self.assertEqual(read_record(published), {'fixture': True})
 
     def test_desktop_checks_actual_instance_before_minting(self):
         desktop = Desktop(ROOT/'.tmp/pairing-controller-test')

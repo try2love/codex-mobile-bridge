@@ -23,11 +23,16 @@ const styles = [
   'web/features/accounts/account.css',
   'web/features/accounts/quota-display.css',
   'web/features/clients/client-lifecycle.css',
+  'desktop/shared/tokens.css',
+  'desktop/shared/ui.css',
+  'desktop/shell/shell.css',
+  'desktop/features/overview/overview.css',
 ];
 const scripts = [
   'web/shared/i18n.js',
   'web/shared/dialog-dismiss.js',
   'desktop/shell/layout.js',
+  'desktop/features/overview/overview.js',
   'desktop/features/connections/cloud.js',
 ];
 
@@ -80,6 +85,7 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
         safety_code: '12345678 ABCDEF90 12345678 ABCDEF90'}],
     ]));
     window.cloudCalls = [];
+    window.cloudCopied = [];
     window.cloudGeneration = 1;
     window.cloudOpened = [];
     window.cloudDelay = null;
@@ -99,6 +105,7 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
     window.confirm = () => false;
     window.bridgeDesktop = {
       open: async target => { window.cloudOpened.push(target); },
+      copy: async target => { window.cloudCopied.push(target); },
       cloud: async payload => {
         window.cloudCalls.push(copy(payload));
         const matches = filter => filter && Object.entries(filter).every(([key, value]) => payload[key] === value);
@@ -172,7 +179,7 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
     document.querySelectorAll('[data-tab]').forEach(node => node.classList.toggle('active', node.dataset.tab === 'network'));
     GatewayLayout.tab('network');
     document.getElementById('page-title').textContent = BridgeI18n.t('网络访问');
-    document.getElementById('language').value = 'en';
+    document.body.dataset.activeTab = 'network';
     window.CloudPanel.update(window.cloudAggregate());
   });
   await expect(page.locator('[data-cloud-profile]')).toHaveCount(4);
@@ -197,15 +204,6 @@ async function closeProfile(page) {
 
 async function calls(page, action) {
   return page.evaluate(action => window.cloudCalls.filter(item => item.action === action), action);
-}
-
-async function showOverview(page) {
-  await page.evaluate(() => {
-    document.querySelectorAll('[data-panel]').forEach(node => { node.hidden = node.dataset.panel !== 'overview'; });
-    document.querySelectorAll('[data-tab]').forEach(node => node.classList.toggle('active', node.dataset.tab === 'overview'));
-    GatewayLayout.tab('overview');
-    document.getElementById('page-title').textContent = BridgeI18n.t('概览');
-  });
 }
 
 test('saved profiles keep same-origin accounts and repeated selfhost UUIDs independent', async ({page}) => {
@@ -362,7 +360,6 @@ test('a disabled account keeps its management dialog without polling devices', a
   await page.evaluate(() => window.cloudTick());
   expect(await calls(page, 'devices')).toEqual([]);
   await closeProfile(page);
-  await showOverview(page);
   await expect(address(page, customOrigin)).toHaveCount(0);
   await expect(address(page, officialOrigin)).toBeVisible();
   await expect(address(page, secondCustomOrigin)).toBeVisible();
@@ -400,7 +397,7 @@ test('older aggregate snapshots cannot restore a removed profile or leak a pendi
   await expect(row(page, profileIds.b)).toBeVisible();
 });
 
-test('overview keeps all enabled web services when one same-origin account is turned off', async ({page}) => {
+test('network access keeps all enabled web services when one same-origin account is turned off', async ({page}) => {
   await openProfile(page, profileIds.a);
   await page.locator('[data-cloud-web-allow]').check();
   await expect(page.locator('[data-cloud-web-allow]')).toBeChecked();
@@ -408,7 +405,6 @@ test('overview keeps all enabled web services when one same-origin account is tu
   await expect(page.locator('[data-cloud-web-allow]')).not.toBeChecked();
   await closeProfile(page);
   await toggle(page, profileIds.a).uncheck();
-  await showOverview(page);
   await expect(page.locator('[data-cloud-service-address]')).toHaveCount(3);
   for (const [origin, webOrigin] of Object.entries(webOrigins)) {
     await expect(address(page, origin)).toBeVisible();
@@ -420,6 +416,50 @@ test('overview keeps all enabled web services when one same-origin account is tu
   expect(opened.account_id).toBe('22222222-2222-4222-8222-222222222222');
   expect(opened.web_origin).toBe(webOrigins[officialOrigin]);
   expect(opened.origin).toBe(officialOrigin);
+});
+
+test('overview uses a shared row per web service with the authorized profile for each domain', async ({page}) => {
+  await page.evaluate(() => {
+    window.cloudOverviewViolations = [];
+    document.addEventListener('securitypolicyviolation', event => window.cloudOverviewViolations.push(event.violatedDirective));
+    document.querySelectorAll('[data-panel]').forEach(node => { node.hidden = node.dataset.panel !== 'overview'; });
+    document.body.dataset.activeTab = 'overview';
+    GatewayLayout.tab('overview');
+  });
+  const list = page.locator('#cloud-addresses');
+  const rows = list.locator('.entity-row[data-kind="cloud"]');
+  await expect(rows).toHaveCount(3);
+  for (const [server, origin] of Object.entries(webOrigins)) {
+    const title = 'Web cloud address ' + new URL(server).host;
+    const row = rows.filter({has: page.locator('.row-title', {hasText: title})});
+    await expect(row.locator('.row-title')).toHaveText(title);
+    await expect(row.locator('.tile-cloud')).toBeVisible();
+    await expect(row.locator('.url-value')).toHaveText(origin);
+    await row.locator('.url-copy-btn').click();
+    await expect(row.locator('.url-copy-btn')).toHaveClass(/is-copied/);
+    await row.getByRole('button', {name: 'Open ' + title}).click();
+    await row.getByRole('button', {name: 'Scan', exact: true}).click();
+    const dialog = page.getByRole('dialog', {name: 'Web cloud QR code'});
+    await expect(dialog).toHaveAccessibleDescription(origin);
+    await dialog.locator('img').evaluate(image => image.decode());
+    await expect(dialog.locator('img')).toHaveAttribute('src', await qrImage(origin));
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  }
+  const opened = await calls(page, 'open-web');
+  expect(opened.map(item => [item.origin, item.profile_id, item.web_origin])).toEqual(
+    Object.entries(webOrigins).map(([service, origin], index) => [service, [profileIds.b, profileIds.c, profileIds.d][index], origin]),
+  );
+  expect(await page.evaluate(() => window.cloudCopied)).toEqual(Object.values(webOrigins));
+  await expect(list).not.toContainText('·');
+  expect(await list.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  expect(await page.evaluate(() => window.cloudOverviewViolations)).toEqual([]);
+  await page.evaluate(() => {
+    window.cloudProfiles.forEach(profile => { profile.enabled = false; });
+    window.CloudPanel.update(window.cloudAggregate());
+  });
+  await expect(list).toBeEmpty();
+  await expect(list).toBeHidden();
 });
 
 test('a late service address cannot restore a disabled web entry', async ({page}) => {
@@ -442,14 +482,13 @@ test('a late service address cannot restore a disabled web entry', async ({page}
     window.cloudDelay = null;
     window.cloudPending.resolve({web_client: {enabled: true, origin: 'https://late-address.example.test'}});
   }, profileIds.c);
-  await showOverview(page);
   await expect(address(page, customOrigin)).toHaveCount(0);
   await expect(address(page, officialOrigin)).toBeVisible();
   await expect(address(page, secondCustomOrigin)).toBeVisible();
   await expect(page.locator('[data-cloud-profile-addresses]')).not.toContainText('late-address.example.test');
 });
 
-test('profile list, account settings and overview render in Chinese and English with light and dark colors', async ({page}, info) => {
+test('profile list, account settings and web addresses render in Chinese and English with light and dark colors', async ({page}, info) => {
   for (const locale of ['zh', 'en']) {
     for (const theme of ['light', 'dark']) {
       await page.emulateMedia({colorScheme: theme});
@@ -460,7 +499,6 @@ test('profile list, account settings and overview render in Chinese and English 
         document.querySelectorAll('[data-tab]').forEach(node => node.classList.toggle('active', node.dataset.tab === 'network'));
         GatewayLayout.tab('network');
         document.getElementById('page-title').textContent = BridgeI18n.t('网络访问');
-        document.getElementById('language').value = locale;
         window.scrollTo(0, 0);
       }, locale);
       await expect(page.locator('[data-cloud-profile]')).toHaveCount(4);
@@ -477,7 +515,6 @@ test('profile list, account settings and overview render in Chinese and English 
       expect(layout.overflow).toBe(false);
       await page.screenshot({path: info.outputPath('profile-dialog-' + locale + '-' + theme + '.png')});
       await closeProfile(page);
-      await showOverview(page);
       await expect(page.locator('[data-cloud-service-address]')).toHaveCount(3);
       await page.locator('[data-cloud-profile-addresses]').screenshot({
         path: info.outputPath('profile-addresses-' + locale + '-' + theme + '.png'),
@@ -495,7 +532,6 @@ test('profile list, account settings and overview render in Chinese and English 
           document.querySelectorAll('[data-tab]').forEach(node => node.classList.toggle('active', node.dataset.tab === 'network'));
           GatewayLayout.tab('network');
           document.getElementById('page-title').textContent = BridgeI18n.t('网络访问');
-          document.getElementById('language').value = locale;
           window.scrollTo(0, 0);
         }, locale);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
@@ -505,7 +541,6 @@ test('profile list, account settings and overview render in Chinese and English 
         await expect(page.locator('[data-cloud-device="same-binding"]')).toBeVisible();
         await page.screenshot({path: info.outputPath('supported-minimum-dialog-' + locale + '-' + theme + '.png')});
         await closeProfile(page);
-        await showOverview(page);
         await page.locator('[data-cloud-profile-addresses]').screenshot({
           path: info.outputPath('supported-minimum-addresses-' + locale + '-' + theme + '.png'),
         });

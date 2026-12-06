@@ -24,27 +24,32 @@ app.whenReady().then(async()=>{
     desktop=new BrowserWindow({show:false,width:900,height:1000,webPreferences:{preload:path.join(__dirname,'smoke-pairing-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:false}});
     const evaluate=code=>desktop.webContents.executeJavaScript(code);
     await desktop.loadFile(path.join(root,'desktop/index.html'));
-    await until(()=>evaluate('Boolean(snapshot?.runtime.running&&document.querySelector(".qr-entry"))'),'address entries');
-    assert.equal(await evaluate('[...document.querySelectorAll(".qr-entry")].every(n=>!n.open)'),true);
-    assert.equal(await evaluate('document.getElementById("error").hidden'),true,'No startup error');
-    await evaluate('document.querySelector(".qr-entry").open=true');
-    await until(()=>evaluate('Boolean(document.querySelector(".qr-entry img[src]"))'),'QR image');
-    const grant=await evaluate('({image:document.querySelector(".qr-entry img").src,id:[...qrEntries.values()][0].grant.id})');
-    const url=decodeImage(grant.image);
+    await until(()=>evaluate('Boolean(snapshot?.runtime.running&&document.querySelector("[data-panel=overview] .qr-pill-btn:not(:disabled)"))'),'overview address entries');
+    assert.equal(await evaluate('document.getElementById("network-pairing").open'),false);
+    const startupError=await evaluate('document.querySelector("#toast.is-error:not([hidden]) #toast-message")?.textContent ?? null');
+    assert.equal(startupError,null,'No startup error');
+    const activeGrant=()=>evaluate('networkPairing?.grant ? {image:networkPairing.image.src,id:networkPairing.grant.id} : null');
+    await evaluate('document.querySelector("[data-panel=overview] .qr-pill-btn:not(:disabled)").click()');
+    await until(activeGrant,'overview QR image');
+    const grant=await activeGrant(),url=decodeImage(grant.image);
     assert.ok(url.includes('/#pair='));assert.ok(!url.includes('password'));
-    // Snapshot polling must keep expanded state and the same usable grant.
+    // Snapshot polling and language changes preserve the open dialog and its grant.
     await evaluate('refresh()');
-    assert.equal(await evaluate('document.querySelector(".qr-entry").open'),true);
-    assert.equal(await evaluate('[...qrEntries.values()][0].grant.id'),grant.id);
+    assert.equal(await evaluate('document.getElementById("network-pairing").open'),true);
+    assert.equal((await activeGrant()).id,grant.id);
     await evaluate('applyLanguage("en")');
-    assert.equal(await evaluate('document.querySelector(".qr-entry summary").textContent'),'Scan to sign in');
-    assert.equal(await evaluate('[...qrEntries.values()][0].grant.id'),grant.id);
+    assert.equal(await evaluate('document.getElementById("network-pairing-title").textContent'),'Scan to connect');
+    assert.equal((await activeGrant()).id,grant.id);
     assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false);
-    // Refresh invalidates the old grant before handing out another image.
-    await evaluate('document.querySelector(".qr-entry button").click()');
-    await until(()=>evaluate('Boolean([...qrEntries.values()][0].grant&&[...qrEntries.values()][0].grant.id!=='+JSON.stringify(grant.id)+')'),'QR refresh');
-    assert.equal((await worker('pairing',{action:'status',id:grant.id})).state,'expired');
-    const current=await evaluate('({image:document.querySelector(".qr-entry img").src,id:[...qrEntries.values()][0].grant.id})');
+    await evaluate('document.querySelector("#network-pairing [data-network-close]").click()');
+    await until(async()=>(await worker('pairing',{action:'status',id:grant.id})).state==='expired','overview close revocation');
+    await evaluate('tab("network"); document.querySelector("#lan-address [aria-controls=network-pairing]").click()');
+    await until(activeGrant,'network QR image');
+    const beforeRefresh=await activeGrant();
+    await evaluate('networkPairing.refresh.click()');
+    await until(async()=>{const value=await activeGrant();return value&&value.id!==beforeRefresh.id;},'QR refresh');
+    assert.equal((await worker('pairing',{action:'status',id:beforeRefresh.id})).state,'expired');
+    const current=await activeGrant();
     const currentUrl=decodeImage(current.image);
     const expandedImage=(await desktop.capturePage()).toPNG();
     phone=new BrowserWindow({show:false,width:390,height:844,webPreferences:{partition:'pairing-'+Date.now(),contextIsolation:true,nodeIntegration:false,sandbox:true}});
@@ -65,13 +70,13 @@ app.whenReady().then(async()=>{
     assert.equal(await mobile('document.getElementById("login").hidden&&!document.getElementById("app").hidden&&Boolean(csrf)'),false);
     await mobile('document.getElementById("username").value="admin";document.getElementById("password").value="isolated-qr-test-password";document.getElementById("login-form").requestSubmit()');
     await until(()=>mobile('document.getElementById("login").hidden&&!document.getElementById("app").hidden&&Boolean(csrf)'),'password login fallback');
-    // Collapsing cancels a fresh, unused code and hides its pixels.
-    await evaluate('document.querySelector(".qr-entry button").click()');
-    await until(()=>evaluate('Boolean([...qrEntries.values()][0].grant?.state==="active")'),'fresh code');
-    const collapseId=await evaluate('[...qrEntries.values()][0].grant.id');
-    await evaluate('document.querySelector(".qr-entry").open=false');
-    await until(async()=>(await worker('pairing',{action:'status',id:collapseId})).state==='expired','collapse revocation');
-    assert.equal(await evaluate('document.querySelector(".qr-entry img").hasAttribute("src")'),false);
+    // Dismissing cancels a fresh, unused code and removes the image.
+    await evaluate('networkPairing.refresh.click()');
+    await until(async()=>{const value=await activeGrant();return value&&value.id!==current.id;},'fresh code');
+    const dismissedId=(await activeGrant()).id;
+    await evaluate('document.querySelector("#network-pairing [data-network-close]").click()');
+    await until(async()=>(await worker('pairing',{action:'status',id:dismissedId})).state==='expired','dialog revocation');
+    assert.equal(await evaluate('document.querySelector("#network-pairing img[src]")'),null);
     // The native shells use a persistent WebView store and this UA suffix.
     // Exercise their gateway contract without a real phone or account.
     for(const platform of ['Android','iOS']){
@@ -108,7 +113,7 @@ app.whenReady().then(async()=>{
     fs.writeFileSync(path.join(data,'desktop-expanded.png'),expandedImage);
     fs.writeFileSync(path.join(data,'desktop-collapsed.png'),(await desktop.capturePage()).toPNG());
     fs.writeFileSync(path.join(data,'phone-signed-in.png'),(await phone.capturePage()).toPNG());
-    console.log(JSON.stringify({ok:true,data,checks:['QR PNG decode','collapsed by default','polling and locale preserve expanded grant','refresh revokes previous QR','automatic phone login','fragment removed; no token in query parameters','one-time replay rejected','password fallback','collapse revocation','Android+iOS native UA select durable binding','persistent cookie and gateway restart retain binding','used QR retains existing binding','desktop revocation enforced','no overflow at 390px']}));
+    console.log(JSON.stringify({ok:true,data,checks:['QR PNG decode','Overview opens the shared dialog','polling and locale preserve open grant','refresh revokes previous QR','automatic phone login','fragment removed; no token in query parameters','one-time replay rejected','password fallback','dialog dismissal revokes its grant','Android+iOS native UA select durable binding','persistent cookie and gateway restart retain binding','used QR retains existing binding','desktop revocation enforced','no overflow at 390px']}));
   }catch(error){console.error(error);exitCode=1;}
   finally{desktop?.destroy();phone?.destroy();nativePhone?.destroy();if(started)try{await worker('stop');}catch(error){console.error(error);exitCode=1;}app.exit(exitCode);}
 });
