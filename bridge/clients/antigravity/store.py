@@ -181,6 +181,12 @@ def _parse_annotation_pbtxt(text):
                 result['archived'] = True
             elif lower == 'false':
                 result['archived'] = False
+        elif field == 'plan_execute':
+            lower = val.lower()
+            if lower == 'true':
+                result['planExecute'] = True
+            elif lower == 'false':
+                result['planExecute'] = False
     return result
 
 
@@ -417,6 +423,7 @@ class AntigravityStore:
             'projectName': project_name,
             'updatedAt': updated_at,
             'archived': archived,
+            'planExecute': bool(annotation.get('planExecute')),
             'status': 'active' if active else 'idle',
             'notFullyIdle': bool(row.get('not_fully_idle')),
             'stepCount': int(row.get('step_count') or 0),
@@ -452,6 +459,7 @@ class AntigravityStore:
             'projectName': surface['name'],
             'updatedAt': mtime,
             'archived': bool(annotation.get('archived')),
+            'planExecute': bool(annotation.get('planExecute')),
             'status': 'idle',
             'notFullyIdle': False,
             'stepCount': 0,
@@ -954,6 +962,7 @@ class AntigravityStore:
 
         meta = self._load_task_metadata(surface_root, conversation_id)
         rows = self._discover_child_rows(surface_root, conversation_id, meta)
+        row_by_cid = {str(r.get('conversation_id') or ''): r for r in rows}
         running_set = set(running_cids or ())
         summary_by_id = {t['id']: dict(t) for t in (tasks or ()) if isinstance(t, dict) and t.get('id')}
 
@@ -961,6 +970,16 @@ class AntigravityStore:
             if not meta['has_swarm']:
                 raise ValueError('当前会话没有 Swarm 留言板记录')
             members_map = meta['members_doc'].get('members') if isinstance(meta['members_doc'].get('members'), dict) else {}
+            if members_map and conversation_id not in row_by_cid:
+                db_path = Path(surface_root) / 'conversation_summaries.db'
+                parent_rows = self._query_db(
+                    db_path,
+                    'SELECT conversation_id, status, not_fully_idle, killed '
+                    'FROM conversation_summaries WHERE conversation_id = ? LIMIT 1',
+                    (conversation_id,),
+                )
+                if parent_rows:
+                    row_by_cid[conversation_id] = parent_rows[0]
             goal_obj = meta['plan'].get('goal') if isinstance(meta['plan'].get('goal'), dict) else {}
             plan_tasks = meta['plan'].get('tasks') if isinstance(meta['plan'].get('tasks'), dict) else {}
             threads = meta['plan'].get('threads') if isinstance(meta['plan'].get('threads'), list) else []
@@ -988,9 +1007,26 @@ class AntigravityStore:
                     role = str(info.get('role') or 'worker').strip()
                     model = str(info.get('applied_model') or info.get('model') or '').strip()
                     mcid = str(info.get('conversation_id') or '').strip()
-                    phase = 'RUNNING' if (mcid in running_set or info.get('phase') == 'RUNNING') else str(info.get('phase') or info.get('desired_state') or '')
-                    if info.get('killed'):
+                    member_row = row_by_cid.get(mcid) if mcid else None
+                    raw_member_status = str((member_row or {}).get('status') or '')
+                    db_running = bool(
+                        member_row and (member_row.get('not_fully_idle') or raw_member_status.endswith('_RUNNING'))
+                    )
+                    db_idle = bool(member_row and not db_running)
+                    if info.get('killed') or (member_row and member_row.get('killed')):
                         phase = 'KILLED'
+                    elif mcid and mcid in running_set:
+                        phase = 'RUNNING'
+                    else:
+                        phase = str(info.get('phase') or info.get('desired_state') or '').strip()
+                        if phase == 'RUNNING':
+                            if 'ERROR' in raw_member_status or 'FAIL' in raw_member_status:
+                                phase = 'FAILED'
+                            elif mcid == conversation_id:
+                                if not live or db_idle or not member_row:
+                                    phase = 'IDLE'
+                            elif not live or db_idle or (live and mcid):
+                                phase = 'IDLE'
                     brief = str(plan_tasks.get(name) or '').strip()
                     line = f'- **@{name}** ({role}' + (f' · {model}' if model else '') + (f' · {phase}' if phase else '') + ')'
                     if brief:
@@ -1061,7 +1097,6 @@ class AntigravityStore:
 
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', task_id) or task_id == conversation_id:
             raise ValueError('找不到属于当前会话的子代理任务')
-        row_by_cid = {str(r.get('conversation_id') or ''): r for r in rows}
         if task_id not in row_by_cid and task_id not in running_set:
             raise ValueError('找不到属于当前会话的子代理任务')
         target_row = row_by_cid.get(task_id) or {'conversation_id': task_id, 'status': 'CASCADE_RUN_STATUS_RUNNING'}
@@ -1091,20 +1126,61 @@ class AntigravityStore:
                 text_data = raw.decode('utf-8', errors='replace')
                 if truncated:
                     nl = text_data.find('\n')
-                    text_data = text_data[nl + 1:] if nl >= 0 else ''
-                steps = self._reconcile_steps_from_text(text_data)
-                messages, _, _ = normalize_steps(steps, session_active=is_active)
-                for msg in messages:
-                    entry = {
-                        'id': msg.get('id') or '',
-                        'role': msg.get('role') or 'activity',
-                        'text': msg.get('text') or '',
+                    if nl >= 0:
+                        text_data = text_data[nl + 1:]
+                    else:
+                        stripped = text_data.strip()
+                        try:
+                            parsed_single = json.loads(stripped)
+                            text_data = stripped if isinstance(parsed_single, dict) else ''
+                        except ValueError:
+                            text_data = ''
+                            if stripped:
+                                entries.append({
+                                    'id': 'truncated-tail',
+                                    'role': 'activity',
+                                    'title': '日志尾部预览（单行超过 64 KiB）',
+                                    'text': stripped,
+                                })
+                steps = self._reconcile_steps_from_text(text_data) if text_data else []
+                if steps and transcript_path == compact_path:
+                    truncated_indices = {
+                        step['step_index']
+                        for step in steps
+                        if isinstance(step.get('truncated_fields'), list) and step['truncated_fields']
                     }
-                    if msg.get('title'):
-                        entry['title'] = msg['title']
-                    if msg.get('timestamp') is not None:
-                        entry['timestamp'] = msg['timestamp']
-                    entries.append(entry)
+                    if truncated_indices:
+                        full_path = self._confined_sys_path(surface_root, task_id, 'logs', 'transcript_full.jsonl')
+                        if full_path is not None and full_path.is_file():
+                            try:
+                                full_raw, full_truncated = self._read_bounded_tail(full_path, _MAX_TASK_DETAIL_BYTES)
+                                full_text = full_raw.decode('utf-8', errors='replace')
+                                if full_truncated:
+                                    full_nl = full_text.find('\n')
+                                    full_text = full_text[full_nl + 1:] if full_nl >= 0 else ''
+                                full_steps = self._reconcile_steps_from_text(full_text) if full_text else []
+                                hydrated = {
+                                    s['step_index']: _cap_large_fields(s)
+                                    for s in full_steps
+                                    if s.get('step_index') in truncated_indices
+                                }
+                                if hydrated:
+                                    steps = [hydrated.get(s.get('step_index'), s) for s in steps]
+                            except OSError:
+                                pass
+                if steps:
+                    messages, _, _ = normalize_steps(steps, session_active=is_active)
+                    for msg in messages:
+                        entry = {
+                            'id': msg.get('id') or '',
+                            'role': msg.get('role') or 'activity',
+                            'text': msg.get('text') or '',
+                        }
+                        if msg.get('title'):
+                            entry['title'] = msg['title']
+                        if msg.get('timestamp') is not None:
+                            entry['timestamp'] = msg['timestamp']
+                        entries.append(entry)
             except OSError:
                 entries = []
                 truncated = False

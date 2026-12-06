@@ -310,13 +310,16 @@ class Antigravity:
         proj_model, proj_effort, display_name = self.cli.resolve_model_display(surface, raw_model, raw_effort)
         title = row.get('title')
         archived = bool(row.get('archived'))
+        plan_execute = bool(row.get('planExecute'))
         if live:
             ann = self.cli.annotations_for(cid, surface=surface)
             if ann.get('title'):
                 title = ann['title']
             if isinstance(ann.get('archived'), bool):
                 archived = ann['archived']
-        return {**row, 'title': title, 'archived': archived,
+            if isinstance(ann.get('planExecute'), bool):
+                plan_execute = ann['planExecute']
+        return {**row, 'title': title, 'archived': archived, 'planExecute': plan_execute,
                 'status': 'active' if active else 'idle', 'requests': requests,
                 'queuedCount': queued_count,
                 'model': proj_model, 'effort': proj_effort,
