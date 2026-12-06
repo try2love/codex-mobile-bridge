@@ -46,7 +46,7 @@ export class GatewayHttp {
       if (cookie.startsWith('cloud:')) { headers['X-CMB-Cloud-View'] = CloudScope.header(base, cookie); }
       else { headers['Cookie'] = cookie; }
       for (const key of Object.keys(extra)) {
-        if (!['X-CSRF-Token'].includes(key) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
+        if (!['Range', 'If-Range', 'X-CSRF-Token'].includes(key) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
         headers[key] = extra[key];
       }
       const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', headers);

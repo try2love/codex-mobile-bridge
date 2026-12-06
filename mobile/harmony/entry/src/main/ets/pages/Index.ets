@@ -99,7 +99,7 @@ struct Index {
   private downloads: AttachmentDownload = new AttachmentDownload(state => {
     const copy = new DownloadState();
     copy.phase = state.phase; copy.name = state.name; copy.bytes = state.bytes;
-    copy.total = state.total; copy.speed = state.speed; copy.error = state.error; this.download = copy;
+    copy.total = state.total; copy.speed = state.speed; copy.error = state.error; copy.restart = state.restart; this.download = copy;
   });
   private peerHandlers: Map<string, () => void> = new Map();
   private controllerAttached: boolean = false;
@@ -109,7 +109,7 @@ struct Index {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
     if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); this.channel.check('foreground'); this.channel.enroll(); }
-    else { this.channel.stop(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
+    else { this.channel.stop(); this.downloads.pause(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
     this.updateForeground();
     if (foreground) { this.channel.check('foreground'); this.channel.enroll(); }
   };
@@ -122,7 +122,7 @@ struct Index {
     const context = getContext(this) as common.UIAbilityContext;
     context.eventHub.on('bridge-foreground', this.foregroundChanged);
     context.eventHub.on('bridge-notification', this.notificationTap);
-    this.channel.init(context);
+    this.channel.init(context); this.downloads.init(context);
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
     this.offline.authorized = (account, base, cookie, gateway) => { if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie, gateway); this.channel.enroll(); } this.alertsEnabled = this.activeNotifications()?.enabled() ?? false; };
@@ -143,7 +143,7 @@ struct Index {
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
     clearTimeout(this.networkTimer); this.cloudRevision++; this.stopCloudNotifications(); this.closeCloud();
-    this.guard.foreground = false; this.downloads.cancel(); this.channel.stop(); this.offline.detach(); this.network.stop(); this.notifications.detach();
+    this.guard.foreground = false; this.downloads.pause(); this.channel.stop(); this.offline.detach(); this.network.stop(); this.notifications.detach();
     this.cleanupStagedUploads();
   }
 
@@ -622,7 +622,7 @@ struct Index {
               this.downloads.start(getContext(this) as common.UIAbilityContext, this.activeOrigin + event.url.slice(this.guard.base.length), this.activeOrigin,
                 event.contentDisposition, event.contentLength).catch(() => { this.toast('无法开始下载，请检查登录和附件地址'); });
             })
-          if (['running', 'complete', 'failed'].includes(this.download.phase)) {
+          if (['running', 'paused', 'complete', 'failed'].includes(this.download.phase)) {
             Column({ space: 8 }) {
               Text(this.download.name).maxLines(1)
               if (this.download.phase === 'running') {
@@ -633,7 +633,11 @@ struct Index {
                 Button('保存文件').onClick(() => {
                   this.downloads.save(getContext(this) as common.UIAbilityContext).catch(() => { this.toast('无法保存文件，请重试'); });
                 })
-              } else { Text(this.download.error).fontSize(13) }
+              } else {
+                Text(this.download.error || ('已暂停 · ' + (this.download.bytes / 1048576).toFixed(1) + ' MB')).fontSize(13)
+                Button(this.download.restart ? '重新下载' : '继续下载').onClick(() => { this.downloads.resume(this.download.restart); })
+              }
+              if (this.download.phase === 'running') { Button('暂停').onClick(() => { this.downloads.pause(); }) }
               Button(this.download.phase === 'running' ? '取消下载' : '关闭').onClick(() => { this.downloads.cancel(); })
             }.padding(12).width('100%')
           }
