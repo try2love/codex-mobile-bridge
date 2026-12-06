@@ -787,6 +787,34 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 } catch { DispatchQueue.main.async { respond(nil) } }
             }
         }
+        if type == "preview" {
+            let action = event["action"] as? String ?? ""
+            guard current(), ["list", "session", "transferAttachment"].contains(action),
+                  let cloud = cloudConnection, cloud.archiveOrigin == address, cloud.origin == sourceAddress,
+                  (1...256).contains(gateway.utf8.count), (1...256).contains(identity.utf8.count) else { respond(nil); return }
+            // No network auth and no offlineBinding: this grants cached reads only.
+            OfflineArchive.queue.async {
+                do {
+                    guard let account = try self.offlineArchive.previewAccount(address: address, gateway: gateway, identity: identity) else {
+                        DispatchQueue.main.async { respond(nil) }; return
+                    }
+                    var payload: [String: Any]?
+                    if action == "transferAttachment" {
+                        payload = try Self.historyTransferResult(self.offlineArchive, account, action, event,
+                            allowedNetwork: false, networkAvailable: false, networkEpoch: "")
+                    } else {
+                        payload = try self.offlinePayload(self.offlineArchive, account: account, action: action, input: event)
+                        if action == "list" { payload?["composerWritable"] = false }
+                    }
+                    let result = payload
+                    DispatchQueue.main.async {
+                        guard self.cloudConnection?.authority == cloud.authority else { return }
+                        respond(result)
+                    }
+                } catch { DispatchQueue.main.async { respond(nil) } }
+            }
+            return
+        }
         if type == "auth", status != "valid" {
             guard ["expired", "loggedOut", "revoked", "unknownRejected"].contains(status) else { respond(nil); return }
             offlineBinding = nil

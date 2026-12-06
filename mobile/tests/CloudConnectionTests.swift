@@ -75,7 +75,11 @@ struct CloudConnectionTests {
         let session = "[\"codex\",\"local\",\"12345678-1234-1234-1234-123456789012\"]"
         _ = try archive.composer(first, action: "composerWrite", input: ["sessionId": session, "revision": 0,
             "value": ["draft": ["text": "Cloud A draft"], "outbox": [] as [Any]]])
+        check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: first.identity)?.id == first.id, "Valid same-account cache is readable before auth")
+        check(try archive.previewAccount(address: scope, gateway: second.gateway, identity: first.identity) == nil, "Preview rejects another cloud account")
+        check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: "other") == nil, "Preview rejects a different identity")
         try archive.status(first, "loggedOut")
+        check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: first.identity) == nil, "Logged-out cache does not authorize preview")
         check(try archive.account(id: direct.id)?.status == "valid" && archive.account(id: second.id)?.status == "valid", "Cloud logout does not revoke direct or other-account archives")
         let savedDraft = try archive.composer(try archive.account(id: first.id)!, action: "composerRead", input: ["sessionId": session])
         check(((savedDraft["value"] as? [String: Any])?["draft"] as? [String: Any])?["text"] as? String == "Cloud A draft", "Cloud logout preserves this account's isolated draft")
