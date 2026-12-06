@@ -56,7 +56,11 @@ final class CloudNotificationSources {
  }
  static synchronized void replace(JSONObject value)throws Exception {
   Map<String,Source> next=new LinkedHashMap<>();JSONArray rows=value.getJSONArray("sources");
-  for(int i=0;i<rows.length();i++){Source source=new Source(rows.getJSONObject(i));next.put(source.address,source);}
+  for(int i=0;i<rows.length();i++){
+   Source source=new Source(rows.getJSONObject(i)),prior=sources.get(source.address);
+   if(prior!=null&&source.identity().equals(prior.identity())&&source.profile.equals(prior.profile)&&source.origin.equals(prior.origin)&&source.authority.equals(prior.authority)&&source.name.equals(prior.name))source=prior;
+   next.put(source.address,source);
+  }
   sources.clear();sources.putAll(next);
  }
 }

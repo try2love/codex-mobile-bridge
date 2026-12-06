@@ -16,7 +16,8 @@ import org.json.JSONObject;
 /** Loaded only after explicit cloud enrollment or opening an enrolled account. */
 final class CloudNative {
     private static final java.util.concurrent.ExecutorService queue=java.util.concurrent.Executors.newSingleThreadExecutor();
-    private static CloudNative client;
+    private static volatile CloudNative client;
+    static void networkChanged(){CloudNative current=client;if(current!=null)current.networkChangedNative();}
     static void call(Context context,JSONObject command,java.util.function.Consumer<JSONObject> done,java.util.function.Consumer<String> failed){
         queue.execute(()->{
             try{
@@ -50,6 +51,7 @@ final class CloudNative {
         }
         key=prior;
     }
+    private native void networkChangedNative();
     private native void initializeTls(Context app);
     private native byte[] dispatch(byte[] request,byte[] saved);
     private boolean saveState(byte[] value){

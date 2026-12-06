@@ -5,6 +5,11 @@
 typedef int32_t (*save_fn)(const char*,void*);
 extern char *cmb_cloud_call(const char*,const char*,save_fn,void*);
 extern void cmb_cloud_free(char*);
+extern void cmb_cloud_network_changed(void);
+JNIEXPORT void JNICALL Java_io_github_try2love_codexbridge_CloudNative_networkChangedNative
+(JNIEnv *env,jobject owner){
+    (void)env;(void)owner;cmb_cloud_network_changed();
+}
 struct call_context { JNIEnv *env; jobject owner; jmethodID save; };
 static int32_t save_state(const char *text, void *opaque){
     struct call_context *ctx=opaque; JNIEnv *env=ctx->env;

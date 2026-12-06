@@ -32,6 +32,8 @@ public final class MobileEventTests {
   final List<String> targets=new CopyOnWriteArrayList<>();
   final List<String> requestHeaders=new CopyOnWriteArrayList<>();
   final List<Integer> responseBytes=new CopyOnWriteArrayList<>();
+  final Set<Socket> subscriptions=ConcurrentHashMap.newKeySet();
+  void cutSubscriptions()throws IOException {for(Socket client:subscriptions)client.close();subscriptions.clear();}
   volatile String stream="fixture-stream";volatile int cursor=200,status=200,subscriptionStatus=200,unread=-1;volatile boolean enabled=true,pollCapable=false;
   volatile long revision;
   synchronized void changed(){revision++;notifyAll();}
@@ -46,6 +48,7 @@ public final class MobileEventTests {
    check(headers.toLowerCase(Locale.ROOT).contains("origin: "+origin()),"Origin header retained");check(headers.contains(EventClient.USER_AGENT),"Native user agent retained");
    if(target.equals("/api/updates")){
     if(subscriptionStatus!=200){client.getOutputStream().write(("HTTP/1.1 "+subscriptionStatus+" Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));return;}
+    subscriptions.add(client);
     OutputStream out=client.getOutputStream();out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
     long sent=-1;
     while(!socket.isClosed()){
@@ -232,8 +235,34 @@ public final class MobileEventTests {
    check(ComputerNotifications.clients(app,a).length()==0,"Removed cloud badges cannot leak into saved direct addresses");
    System.out.println("PASS cloud production receiver, multiple computers, native grants, stable checkpoint across port changes, per-source read and profile-removal race");
   }finally{CloudNotificationSources.replace(new JSONObject().put("sources",new JSONArray()));CookieManager.getInstance().value="codex_mobile_session=fixture";}
+  cloudSubscriptionRecovery();
   cloudStartupRecovery();
   cloudLateResponses();
+ }
+ static void cloudSubscriptionRecovery()throws Exception {
+  App app=new App();app.prefs.putBoolean("alerts",true);CookieManager.getInstance().value="";
+  String address="https://"+"f".repeat(64)+".cloud.codexbridge.invalid";
+  try(Gateway gateway=new Gateway();NotificationReceiver receiver=new NotificationReceiver(app,()->{})){
+   CloudNotificationSources.replace(new JSONObject().put("sources",new JSONArray().put(cloudSource(gateway,"reconnect-account","reconnect-binding",address,"f".repeat(32)))));
+   CloudNotificationSources.Source source=CloudNotificationSources.get(address);receiver.configure(true,true);
+   until(()->cloudCursor(app,source)==200,"Initial notification subscription is ready");
+   int before=delivered.size();long began=System.nanoTime();
+   gateway.cutSubscriptions();gateway.advance(201);
+   // No refresh(), configure(), app restart or network signal: a closed stream must recover itself.
+   until(()->cloudCursor(app,source)==201,"Closed cloud subscription reconnects automatically");
+   check(delivered.size()==before+1,"Missed notification posts exactly once after reconnect");
+   check(CloudNotificationSources.get(address)==source,"Recovery preserves the native grant");
+   long recovered=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-began);
+   int reads=gateway.responseBytes.size();Thread.sleep(350);
+   check(gateway.responseBytes.size()==reads,"Healthy idle heartbeats do not cause snapshot polling");
+   gateway.cutSubscriptions();status(receiver,NotificationReceiver.Status.RETRYING);
+   began=System.nanoTime();gateway.advance(202);receiver.reconnect();
+   until(()->cloudCursor(app,source)==202,"Network recovery interrupts subscription backoff");
+   long handover=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-began);
+   check(handover<1000,"Network signal must bypass the pending four-second retry");
+   check(delivered.size()==before+2,"Handover retains the cursor without duplicate notices");
+   System.out.println("PASS cloud subscription EOF recovery="+recovered+"ms, backoff interrupted="+handover+"ms, cursor/grant retained and idle silence");
+  }finally{CloudNotificationSources.replace(new JSONObject().put("sources",new JSONArray()));CookieManager.getInstance().value="codex_mobile_session=fixture";}
  }
  static void cloudStartupRecovery()throws Exception {
   App app=new App();app.prefs.putBoolean("cloud-account-enabled",true);
