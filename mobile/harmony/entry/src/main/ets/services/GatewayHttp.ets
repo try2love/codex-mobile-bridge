@@ -1,3 +1,4 @@
+import { CloudScope } from './CloudScope';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import { GatewayUrl } from './GatewayUrl';
@@ -38,10 +39,13 @@ export class GatewayHttp {
     } });
     const session = client; this.sessions.add(session);
     try {
-      const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', {
-        Cookie: cookie, Origin: GatewayUrl.httpOrigin(base), 'User-Agent': MobileIdentity.userAgent(),
+      const headers: Record<string, string> = {
+        'Origin': GatewayUrl.httpOrigin(base), 'User-Agent': MobileIdentity.userAgent(),
         'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'
-      });
+      };
+      if (cookie.startsWith('cloud:')) { headers['X-CMB-Cloud-View'] = CloudScope.header(base, cookie); }
+      else { headers['Cookie'] = cookie; }
+      const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', headers);
       if (body !== undefined) { request.content = body; }
       const response = await session.fetch(request);
       if (overflow || failed) { throw new Error('无法安全接收网关响应'); }

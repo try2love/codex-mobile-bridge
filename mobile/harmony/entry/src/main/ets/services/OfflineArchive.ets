@@ -67,7 +67,7 @@ export class OfflineArchive {
     return rows.length ? this.accountRow(rows[0]) : null;
   }
   async bind(address: string, name: string, gateway: string, identity: string): Promise<ArchiveAccount> {
-    if (!/^[a-f0-9]{32}$/.test(gateway) || !/^[a-f0-9]{64}$/.test(identity)) { throw new Error('无效离线身份'); }
+    if (!/^(?:[a-f0-9]{32}|cloud:[a-f0-9]{64})$/.test(gateway) || !/^[a-f0-9]{64}$/.test(identity)) { throw new Error('无效离线身份'); }
     await this.transaction(async () => {
       const prior = await this.forAddress(address);
       if (prior && (prior.gateway !== gateway || prior.identity !== identity)) { await this.db.run("UPDATE accounts SET status=CASE WHEN status='valid' THEN 'loggedOut' ELSE status END WHERE id=?", [prior.id]); }

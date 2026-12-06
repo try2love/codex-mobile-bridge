@@ -1,3 +1,5 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+import { CloudDiagnostics } from '../services/CloudDiagnostics';
 import { webview } from '@kit.ArkWeb';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
@@ -20,6 +22,10 @@ import { DeviceBinding } from '../services/DeviceBinding';
 import { NetworkPolicy } from '../services/NetworkPolicy';
 import { HistoryTransfer } from '../services/HistoryTransfer';
 import { SystemBars } from '../services/SystemBars';
+import { CloudAccount, CloudConnection, CloudDevice } from '../services/CloudAccount';
+import { CloudScope } from '../services/CloudScope';
+import { ArchiveObject } from '../services/OfflineArchive';
+import { CloudPage } from './CloudPage';
 import { TaskNotifications } from '../services/TaskNotifications';
 
 interface StagedUploads {
@@ -30,6 +36,13 @@ interface StagedUploads {
 @Entry
 @Component
 struct Index {
+  @State cloudPage: boolean = false;
+  @State cloudName: string = '';
+  private cloud: CloudAccount = new CloudAccount();
+  private cloudConnection: CloudConnection | null = null;
+  private cloudRevision: number = 0;
+  private networkTimer: number = -1;
+  private networkEpoch: string = '';
   @State addresses: string[] = [];
   @State input: string = '';
   @State activeOrigin: string = '';
@@ -58,7 +71,7 @@ struct Index {
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: NativeBridge = new NativeBridge(this.controller, this.guard, this.prefs, this.token);
   private offline: OfflineBridge = new OfflineBridge(this.archive, this.guard, this.controller, this.token);
-  private network: NetworkPolicy = new NetworkPolicy(() => { if (this.controllerAttached) { this.offline.publish(); } });
+  private network: NetworkPolicy = new NetworkPolicy(() => { this.networkChanged(); });
   private transfer: HistoryTransfer = new HistoryTransfer(this.archive, this.network,
     () => statfs.getFreeSizeSync((getContext(this) as common.UIAbilityContext).filesDir), () => { this.toast('无法保存附件，请重试'); });
   private downloads: AttachmentDownload = new AttachmentDownload(state => {
@@ -72,7 +85,8 @@ struct Index {
   private foregroundChanged = (foreground: boolean): void => {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
-    if (foreground) { this.network.start().catch(() => {}); } else { this.network.stop(); }
+    if (foreground) { this.network.start().catch(() => {}); }
+    else { clearTimeout(this.networkTimer); this.network.stop(); }
     this.updateForeground();
   };
   private updateForeground(): void {
@@ -85,13 +99,13 @@ struct Index {
     context.eventHub.on('bridge-foreground', this.foregroundChanged);
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
-    this.offline.authorized = (account, base, cookie) => { this.notifications.configure(account, base, cookie); this.alertsEnabled = this.notifications.enabled(); };
+    this.offline.authorized = (account, base, cookie, gateway) => { if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie); } this.alertsEnabled = (!this.cloudConnection && this.notifications.enabled()); };
     this.offline.unauthorized = () => { this.notifications.detach(); this.alertsEnabled = false; };
     this.network.start().catch(() => {});
     this.bridge.offline = value => this.offline.enqueue(value);
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
-    Promise.all([this.store.init(context), this.prefs.init(context), this.notifications.init(context), archive]).then(() => {
+    Promise.all([this.store.init(context), this.prefs.init(context), this.notifications.init(context), this.cloud.init(context), archive]).then(() => {
       this.addresses = this.store.list();
       this.ready = true;
     }).catch(() => { this.errorText = '无法读取本机配置或离线存储'; });
@@ -99,10 +113,71 @@ struct Index {
 
   aboutToDisappear(): void {
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
+    clearTimeout(this.networkTimer); this.cloudRevision++; this.closeCloud();
     this.guard.foreground = false; this.downloads.cancel(); this.offline.detach(); this.network.stop(); this.notifications.detach();
     this.cleanupStagedUploads();
   }
 
+  private networkChanged(): void {
+    if (this.controllerAttached) { this.offline.publish(); }
+    if (this.network.epoch === this.networkEpoch) { return; }
+    this.networkEpoch = this.network.epoch; clearTimeout(this.networkTimer);
+    if (!this.appForeground || !this.network.available) { return; }
+    this.networkTimer = setTimeout(() => {
+      if (!this.appForeground || !this.network.available) { return; }
+      this.cloud.networkChanged(); this.notifications.visibility(this.appForeground);
+
+      if (this.controllerAttached) { this.offline.publish(); }
+    }, 200);
+  }
+  private closeCloud(): void {
+    if (this.cloudConnection) { CloudScope.remove(this.cloudConnection.origin); }
+    this.cloudConnection = null; this.cloudName = '';
+    this.cloud.run({ 'op': 'close' }).catch(() => {});
+  }
+  private async cloudChanged(profile: string, operation: string): Promise<void> {
+    this.cloudRevision++; this.opening = false;
+    if (['logout', 'remove', 'login'].includes(operation)) {
+      if (this.cloudConnection?.profile === profile) { this.closeCloud(); this.inWeb = false; this.updateForeground(); }
+      await this.archive.serial(async () => {
+        const routes = await this.archive.db.rows('SELECT address,account FROM routes');
+        for (const row of routes) {
+          if (this.cloud.route(row[0] as string)?.['profile'] !== profile) { continue; }
+          const account = await this.archive.account(row[1] as number);
+          if (account?.status === 'valid') { await this.archive.status(account, 'loggedOut'); }
+        }
+        return null;
+      });
+    }
+
+  }
+  private async openCloud(profile: string, binding: string, name: string, thread: string = '', host: string = 'local'): Promise<void> {
+    if (!this.ready || this.opening) { return; }
+    const revision = ++this.cloudRevision;
+    if (this.cloudConnection?.profile === profile && this.cloudConnection?.binding === binding && this.controllerAttached &&
+      GatewayUrl.sameOrigin(this.controller.getUrl(), this.cloudConnection.origin)) {
+      this.cloudPage = false; this.inWeb = true; this.updateForeground();
+      const fragment = thread ? GatewayUrl.chat(this.cloudConnection.origin, thread, host).split('#')[1] : '';
+      await this.controller.runJavaScript('location.hash=' + JSON.stringify(fragment)); return;
+    }
+    this.opening = true;
+    try {
+      const value = await this.cloud.run({ 'op': 'open', 'profile': profile, 'binding': binding, 'name': 'HarmonyOS Codex Bridge' });
+      if (revision !== this.cloudRevision) { return; }
+      if (!this.appForeground) { this.closeCloud(); return; }
+      const next = new CloudConnection(value, profile, binding, name);
+      if (this.cloudConnection) { CloudScope.remove(this.cloudConnection.origin); }
+      this.cloudConnection = next; CloudScope.add(next); await this.cloud.remember(next);
+      if (revision !== this.cloudRevision || !this.appForeground) { return; }
+      const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token, this.prefs.read('language') || 'zh', next.origin);
+      this.scripts = [{ script, scriptRules: ['*'] }]; this.activeOrigin = next.origin; this.cloudName = next.name;
+      this.guard.navigate(next.origin); this.offline.detach(); this.notifications.detach(); this.cleanupStagedUploads();
+      this.inWeb = true; this.cloudPage = false; this.updateForeground();
+      if (this.controllerAttached) { this.controller.loadUrl(next.target(thread, host)); } else { this.webUrl = next.target(thread, host); }
+      this.errorText = ''; this.alertsEnabled = (!this.cloudConnection && this.notifications.enabled());
+    } catch (error) { if (revision === this.cloudRevision) { this.toast((error as Error).message); } }
+    finally { if (revision === this.cloudRevision) { this.opening = false; } }
+  }
   private cleanupStagedUploads(paths?: string[]): void {
     const targets = paths ?? this.stagedUploads;
     for (let i = 0; i < targets.length; i++) {
@@ -197,12 +272,13 @@ struct Index {
     return true;
   }
 
-  private async connect(raw: string): Promise<void> {
+  private async connect(raw: string, thread: string = '', host: string = 'local'): Promise<void> {
     if (!this.ready || this.opening || (this.webUrl && !this.controllerAttached)) { return; }
     this.opening = true;
     try {
-      const target = GatewayUrl.connection(raw);
-      const origin = GatewayUrl.origin(target.split('#')[0]);
+      const entry = GatewayUrl.connection(raw);
+      const origin = GatewayUrl.origin(entry.split('#')[0]);
+      const target = thread ? GatewayUrl.chat(origin, thread, host) : entry;
       if (this.webUrl && (origin !== this.activeOrigin || target.includes('#pair='))) {
         const confirmed = await this.getUIContext().getPromptAction().showDialog({
           title: '打开另一地址或重新配对',
@@ -213,14 +289,16 @@ struct Index {
       }
       const next = this.addresses.includes(origin) ? this.addresses : [origin, ...this.addresses];
       // Persist only an address; the one-time pairing fragment stays in memory.
-      await this.archive.serial(async () => { await this.archive.unlinkRoute(origin); return null; });
+      if (target.includes('#pair=')) { await this.archive.serial(async () => { await this.archive.unlinkRoute(origin); return null; }); }
       await this.store.save(next);
       this.addresses = next;
       this.input = '';
       if (this.webUrl && origin === this.activeOrigin && !target.includes('#pair=')) {
         this.inWeb = true; this.updateForeground();
+        if (thread) { await this.controller.runJavaScript('location.hash=' + JSON.stringify(target.split('#')[1])); }
         return;
       }
+      this.cloudRevision++; this.closeCloud();
       const previousOrigin = this.activeOrigin;
       const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token,
         this.prefs.read('language') || 'zh', origin);
@@ -298,11 +376,13 @@ struct Index {
   private async reconnectOffline(): Promise<void> {
     const account = this.offlineAccount; if (!account) { return; }
     const routes = await this.archive.serial(() => this.archive.db.rows('SELECT address FROM routes WHERE account=?', [account.id])) as Object[][];
-    const saved = this.store.list(), addresses = routes.map(row => row[0] as string).filter(address => saved.includes(address));
+    const saved = this.store.list(), addresses = routes.map(row => row[0] as string).filter(address => saved.includes(address) || !!this.cloud.route(address));
     const address = addresses.includes(this.activeOrigin) ? this.activeOrigin : addresses[0];
     if (!address) { this.toast('请先扫码或输入原电脑地址'); return; }
-    await this.connect(address);
-    if (this.activeOrigin === address && this.inWeb) { this.offlineAccount = null; this.recordsOpen = false; this.updateForeground(); }
+    const cloud = this.cloud.route(address);
+    if (cloud) { await this.openCloud(cloud['profile'] as string, cloud['binding'] as string, cloud['name'] as string); }
+    else { await this.connect(address); }
+    if ((this.activeOrigin === address || this.cloudConnection?.archiveOrigin === address) && this.inWeb) { this.offlineAccount = null; this.recordsOpen = false; this.updateForeground(); }
   }
 
   build() {
@@ -318,6 +398,7 @@ struct Index {
           Button('连接').enabled(this.ready && !this.opening && !this.scanning).onClick(() => { this.connect(this.input); })
           Button('扫码连接').enabled(this.ready && !this.opening && !this.scanning).onClick(() => { this.scan(); })
         }
+        Button('云服务').enabled(this.ready && !this.opening).onClick(() => { this.cloudPage = true; })
         Button('保存的离线记录').enabled(this.ready).onClick(() => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); })
         List({ space: 12 }) {
           ForEach(this.addresses, (origin: string) => {
@@ -340,7 +421,7 @@ struct Index {
         Column() {
           Row() {
             Button('电脑列表').onClick(() => { this.inWeb = false; this.updateForeground(); })
-            Text(this.activeOrigin).fontSize(12).maxLines(1).layoutWeight(1)
+            Text(this.cloudName || this.activeOrigin).fontSize(12).maxLines(1).layoutWeight(1)
             Button('更多').onClick(() => { this.settingsOpen = true; })
           }.width('100%').padding(8)
           if (this.errorText) { Text(this.errorText).fontColor('#B91C1C').padding(8) }
@@ -452,11 +533,16 @@ struct Index {
           Button('刷新页面').onClick(() => { this.settingsOpen = false; this.controller.refresh(); })
           Button('保存的离线记录').onClick(() => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); })
           Button(this.alertsEnabled ? '关闭当前电脑前台任务提醒' : '开启当前电脑前台任务提醒').onClick(() => {
-            this.notifications.enable(!this.alertsEnabled).then(() => { this.alertsEnabled = this.notifications.enabled(); })
+            this.notifications.enable(!this.alertsEnabled).then(() => { this.alertsEnabled = (!this.cloudConnection && this.notifications.enabled()); })
               .catch(() => { this.toast('请先登录电脑，并允许系统通知'); });
           })
           Button('返回电脑列表').onClick(() => { this.settingsOpen = false; this.inWeb = false; this.updateForeground(); })
-          Text('HarmonyOS 实验版 · 0.1.0').fontSize(13)
+          if (CloudDiagnostics.enabled) {
+            Button('复制云连接诊断').onClick(() => {
+              pasteboard.getSystemPasteboard().setDataSync(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.cloud.diagnostics())); this.toast('云连接诊断已复制');
+            })
+          }
+          Text(MobileIdentity.version()).fontSize(13)
           Button('关闭').onClick(() => { this.settingsOpen = false; })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
       }
@@ -472,6 +558,11 @@ struct Index {
           }, (account: ArchiveAccount) => String(account.id))
           Button('关闭').onClick(() => { this.recordsOpen = false; this.updateForeground(); })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
+      }
+      if (this.cloudPage) {
+        CloudPage({ cloud: this.cloud, onClose: () => { this.cloudPage = false; },
+          onOpen: (device: CloudDevice) => { this.openCloud(device.profile, device.binding_id, device.name || device.gateway.name); },
+          onChanged: (profile: string, operation: string) => { this.cloudChanged(profile, operation); } })
       }
       if (this.offlineAccount) {
         OfflinePage({ archive: this.archive, account: this.offlineAccount, transfers: this.transfer, prefs: this.prefs,

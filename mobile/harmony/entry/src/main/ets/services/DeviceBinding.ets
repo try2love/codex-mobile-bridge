@@ -1,3 +1,4 @@
+import { CloudScope } from './CloudScope';
 import { asset } from '@kit.AssetStoreKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
@@ -14,7 +15,7 @@ export class DeviceBinding {
   private static async alias(base: string): Promise<Uint8Array> {
     return DeviceBinding.encoder.encodeInto('bridge-binding-' + await Digest.sha256(DeviceBinding.encoder.encodeInto(GatewayUrl.origin(base))));
   }
-  static cookies(base: string): string { return webview.WebCookieManager.fetchCookieSync(base + '/', false); }
+  static cookies(base: string): string { return CloudScope.credential(base) ?? webview.WebCookieManager.fetchCookieSync(base + '/', false); }
   static credential(cookie: string, name: string): BindingValue | null {
     if (!/^codex_mobile_session(?:_[a-f0-9]{24})?$/.test(name)) { return null; }
     const matches = cookie.split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='));
@@ -23,6 +24,7 @@ export class DeviceBinding {
     return /^[A-Za-z0-9_-]{32,128}$/.test(token) ? { name, token } : null;
   }
   static async capture(base: string, cookie: string, name: string): Promise<void> {
+    if (CloudScope.get(base)) { return; }
     const saved = DeviceBinding.credential(cookie, name); if (!saved) { return; }
     const attributes: asset.AssetMap = new Map();
     attributes.set(asset.Tag.ALIAS, await DeviceBinding.alias(base));
@@ -32,9 +34,11 @@ export class DeviceBinding {
     await asset.add(attributes);
   }
   static async clear(base: string): Promise<void> {
+    if (CloudScope.get(base)) { return; }
     const query: asset.AssetMap = new Map(); query.set(asset.Tag.ALIAS, await DeviceBinding.alias(base)); await asset.remove(query);
   }
   static async restore(base: string, current: () => boolean): Promise<boolean> {
+    if (CloudScope.get(base)) { return false; }
     if (!current() || /(?:^|;\s*)codex_mobile_session(?:_[a-f0-9]{24})?=/.test(DeviceBinding.cookies(base))) { return false; }
     const query: asset.AssetMap = new Map(); query.set(asset.Tag.ALIAS, await DeviceBinding.alias(base)); query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
     let entries: asset.AssetMap[];

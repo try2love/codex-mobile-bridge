@@ -52,7 +52,7 @@ function httpFixture({status=200,effectiveUrl,parts=[Buffer.from('{"ok":true}')]
    sessions.push(session);return session;
   }
  }});
- load('GatewayUrl',context);const Http=load('GatewayHttp',context);
+ load('GatewayUrl',context);load('CloudScope',context);const Http=load('GatewayHttp',context);
  return {http:new Http(),requests,sessions,context};
 }
 test('Harmony credential requests are bounded, exact-origin and explicitly refuse automatic redirects',async()=>{
@@ -77,4 +77,16 @@ test('Harmony streaming errors cannot turn a partially written attachment into a
  assert.equal(Download.accepts(base+'/api/sessions/diagnostics?thread=12345678-1234-4234-9234-123456789012',base),true);
  assert.equal(Download.accepts(base+'/api/sessions/diagnostics?thread=all',base),false);
  assert.equal(Download.filename('attachment; filename="../../notes.txt"'),'notes.txt');assert.equal(Download.filename("attachment; filename*=UTF-8''%ZZ"),'download');
+});
+
+test('Harmony cloud requests use only current native capabilities at their exact loopback origin',async()=>{
+ const f=httpFixture(),origin='http://127.0.0.1:32123',grant='a'.repeat(32);
+ f.context.CloudScope.add({origin,authority:grant,archiveOrigin:'https://'+'b'.repeat(64)+'.cloud.codexbridge.invalid'});
+ await f.http.json(origin,'/api/auth','cloud:'+grant);
+ assert.equal(f.requests[0].headers['X-CMB-Cloud-View'],grant);
+ assert.equal(f.requests[0].headers.Cookie,undefined);
+ await assert.rejects(f.http.json('http://127.0.0.1:32124','/api/auth','cloud:'+grant));
+ f.context.CloudScope.remove(origin);
+ await assert.rejects(f.http.json(origin,'/api/auth','cloud:'+grant));
+ assert.equal(f.requests.length,1);
 });
