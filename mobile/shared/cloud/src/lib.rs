@@ -5,6 +5,7 @@ mod api {
     }
 }
 mod cloud_crypto;
+mod diagnostics;
 mod local_state;
 mod error;
 mod origin;
@@ -500,6 +501,13 @@ type Save = extern "C" fn(*const c_char, *mut c_void) -> i32;
 
 /// Socket invalidation never reads or writes the vault and must not wait behind
 /// an account/directory request on the mobile controller's serialized queue.
+#[unsafe(no_mangle)]
+pub extern "C" fn cmb_cloud_diagnostics_enable(enabled: i32) { diagnostics::enable(enabled != 0); }
+#[unsafe(no_mangle)]
+pub extern "C" fn cmb_cloud_diagnostics() -> *mut c_char {
+    CString::new(diagnostics::snapshot()).unwrap().into_raw()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn cmb_cloud_network_changed() {
     if let Some(rt) = RUNTIME.get() {

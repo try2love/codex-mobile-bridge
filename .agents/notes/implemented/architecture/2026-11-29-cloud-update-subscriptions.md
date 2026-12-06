@@ -49,4 +49,6 @@ Status: implemented
 
 云连接的承载、固定入口、作用域和生命周期由 [VNT 统一云传输](2026-12-02-vnt-cloud-transport.md)持有。本篇保留仍有效的业务、权限、事件或安装约束与原阶段验证；旧传输及其产物不再代表现行云连接。
 
+手机云通知改走绑定级 HTTPS/SSE；会话、活动及其他业务更新仍在原流。见[云通知和打洞预算](2026-12-05-cloud-notifications-and-vnt-probe-budget.md)。
+
 双接口整合及本轮验证见 [v2.2.3-preview.1 合并](../process/2026-12-03-upstream-v2.2.3-preview1-integration.md)。

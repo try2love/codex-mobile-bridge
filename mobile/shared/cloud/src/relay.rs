@@ -134,6 +134,7 @@ fn api_network() -> Result<ApiNetwork> {
 }
 fn api_client() -> Result<Client> { Ok(api_network()?.0) }
 pub(crate) fn reset_api_network() {
+    crate::diagnostics::record("network.reset", "received", 0);
     if let Some((_, changed)) = api_pool().write().unwrap().take() { changed.cancel(); }
 }
 
@@ -148,6 +149,9 @@ async fn api(
     if !path.starts_with("/v1/") || path.contains(['?', '#', '\\']) || path.contains("..") {
         return Err(invalid());
     }
+    let stage = if path.contains("/transport/") { "api.transport" }
+        else if path.contains("/bindings") { "api.bindings" } else { "api.other" };
+    let _timing = crate::diagnostics::Span::new(stage);
     let (client, changed) = api_network()?;
     let request = async {
         let mut request = client.request(method, format!("{origin}{path}"));
@@ -954,6 +958,7 @@ impl Relay {
     }
 
     async fn connect(&self, authorization: Authorization<'_>) -> Result<Option<Channel>> {
+        let _timing = crate::diagnostics::Span::new("business.connect");
         let s = self.secret.read().unwrap().clone();
         let value = api(
             &s.connection.origin,
@@ -970,6 +975,7 @@ impl Relay {
             && !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty())
             .then(api_client).transpose()?.map(bridge_vnt::ProbeRole::Initiator);
         let (stream, runtime) = vnt::open(settings, probe).await?;
+        let _noise_timing = crate::diagnostics::Span::new("business.authorize");
         let mut request = "ws://bridge-vnt/bridge-vnt".into_client_request().map_err(|_| invalid())?;
         request.headers_mut().insert("Sec-WebSocket-Protocol", "bridge-noise-v1".parse().unwrap());
         let config = WebSocketConfig::default()
@@ -1115,6 +1121,7 @@ impl Relay {
     }
 
     pub(crate) async fn notification_snapshot(&self, marker: Option<&[u8]>) -> Result<Value> {
+        let _timing = crate::diagnostics::Span::new(if marker.is_some() { "notice.read" } else { "notice.snapshot" });
         let secret = self.notice_secret()?;
         let private = zeroize::Zeroizing::new(checked(cloud_crypto::key(&secret.control_private))?);
         let remote = checked(cloud_crypto::key(&secret.connection.desktop_public_key))?;
@@ -1134,6 +1141,7 @@ impl Relay {
     }
 
     pub(crate) async fn notification_events(&self) -> Result<(reqwest::Response, CancellationToken)> {
+        let _timing = crate::diagnostics::Span::new("notice.subscribe");
         let secret = self.notice_secret()?;
         let (client, changed) = api_network()?;
         let binding = id(&secret.connection.binding_id)?;

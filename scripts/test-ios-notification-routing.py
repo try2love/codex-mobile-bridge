@@ -13,6 +13,7 @@ methods = source[start:end]
 
 fixture = r'''
 import Foundation
+enum CloudDiagnostics { static func record(_ stage: String, _ state: String) {} }
 
 struct UNNotificationRequest { let identifier: String; let content: UNNotificationContent }
 struct UNNotificationContent { let userInfo: [String: Any] }

@@ -57,20 +57,24 @@ public final class MonitorService extends Service {
   private final CloudNetworkRecovery cloudNetwork = new CloudNetworkRecovery();
   private final Runnable recoverNetwork = () -> {
     if (destroyed || !cloudNetwork.consume()) return;
+    CloudDiagnostics.record("network.recover","start",0);
     CloudNative.networkChanged();
     // Existing local notification grants reconnect over HTTPS and reauthorize
     // there. A directory refresh must not retire them during a network outage.
     if (CloudNotificationSources.all().isEmpty()) { CloudNotificationSources.retry();configure(); }
     receiver.reconnect();
+    CloudDiagnostics.record("network.recover","dispatched",0);
   };
   private void scheduleNetworkRecovery() {
     main.removeCallbacks(recoverNetwork);main.postDelayed(recoverNetwork,200);
   }
   private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
     @Override public void onAvailable(Network value) {
+      CloudDiagnostics.record("network.available","callback",0);
       main.post(() -> { if (!destroyed && cloudNetwork.available(value.toString())) scheduleNetworkRecovery(); });
     }
     @Override public void onLost(Network value) {
+      CloudDiagnostics.record("network.lost","callback",0);
       main.post(() -> { if (!destroyed && cloudNetwork.lost(value.toString())) { main.removeCallbacks(recoverNetwork);receiver.reconnect(); } });
     }
     @Override public void onCapabilitiesChanged(Network value,NetworkCapabilities capabilities) {
@@ -79,12 +83,14 @@ public final class MonitorService extends Service {
           |(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)?2:0)
           |(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)?4:0)
           |(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)?8:0);
+      CloudDiagnostics.record("network.capabilities","validated="+validated+",transports="+transports,0);
       main.post(() -> { if (!destroyed && cloudNetwork.capabilities(value.toString(),validated,transports)) scheduleNetworkRecovery(); });
     }
   };
 
   @Override public void onCreate() {
     super.onCreate();
+    CloudDiagnostics.initialize(this);
     receiver = new NotificationReceiver(this, () -> main.post(() -> {
       if (!destroyed && foreground) promote();
     }));

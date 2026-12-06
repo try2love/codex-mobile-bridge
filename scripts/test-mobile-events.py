@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', ROOT / '.tmp/mobile-inbox-tests'))
 WORK.mkdir(parents=True, exist_ok=True)
 stubs = {
+'io/github/try2love/codexbridge/CloudDiagnostics.java': 'package io.github.try2love.codexbridge;final class CloudDiagnostics {static void record(String stage,String state,long elapsed){}}',
 'android/util/Log.java': 'package android.util;public class Log {public static final java.util.List<String> messages=new java.util.concurrent.CopyOnWriteArrayList<>();public static int w(String tag,String message){messages.add(message);return 0;}public static int i(String tag,String message){messages.add(message);return 0;}}',
 'android/webkit/CookieManager.java': r'''package android.webkit;
 public class CookieManager {

@@ -97,6 +97,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             return
         }
         lastNotificationRoute = (response, fromScene)
+        CloudDiagnostics.record("notification.tap", "open")
         pendingNotification = response
         openPendingNotification()
     }
@@ -2898,9 +2899,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if polling.contains(address) { inboxDirty.insert(address); return }
             polling.insert(address)
             let after = self.defaults.integer(forKey: "cursor:" + address)
+            let started = Date()
+            if self.notificationCloud(address) != nil { CloudDiagnostics.record("notice.inbox", "start") }
             self.fetch(address: address, after: after, poll: ticket) { result in
                 guard self.pollCurrent(ticket) else { return }
                 self.polling.remove(address)
+                if self.notificationCloud(address) != nil { CloudDiagnostics.record("notice.inbox", "received", started: started) }
                 defer { if self.inboxDirty.remove(address) != nil { self.refreshInbox(address, ticket: ticket) } }
                 if case .failure(let error) = result, (error as NSError).domain == NSURLErrorDomain,
                    (error as NSError).code == URLError.cancelled.rawValue { return }
@@ -2919,7 +2923,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             NotificationSource.apply(content, provider: event["provider"] as? String, host: event["host"] as? String)
                             content.userInfo = ["origin": address, "thread": event["threadId"] as? String ?? "", "host": event["host"] as? String ?? "local", "sequence": event["sequence"] as? Int ?? 0]
                             let identifier = (self.channelRecord(address)?["deviceId"] as? String ?? address) + ":" + stream + ":" + (event["id"] as? String ?? String(event["sequence"] as? Int ?? 0))
-                            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+                            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
+                                if error == nil { CloudDiagnostics.record("notice.post", "shown", started: started) }
+                            }
                         }
                     }
                     self.defaults.set(data["cursor"] as? Int ?? 0, forKey: key)
@@ -3451,6 +3457,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 },
                 button(MobileStrings.text("结束灵动岛显示"), symbol: "xmark.circle") { Task { await LiveActivityController.shared.stop() } }
             ]))
+        }
+        if CloudDiagnostics.enabled {
+            content.addArrangedSubview(button("复制云连接诊断", symbol: "doc.on.doc") { [weak self] in
+                UIPasteboard.general.string = CloudDiagnostics.text(); self?.info("云连接诊断已复制")
+            })
         }
         content.addArrangedSubview(label(MobileStrings.text("当前电脑"), size: 19, weight: .semibold))
         if origin.isEmpty {

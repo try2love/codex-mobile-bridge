@@ -82,7 +82,7 @@ final class OfflineBridge {
    @Override public void onMessage(WebMessagePort port,WebMessage message) {
     if(link!=local||!current.getAsBoolean())return;
     String value=message.getData();
-    if("ready".equals(value)){local.ready=true;publish();return;}
+    if("ready".equals(value)){local.ready=true;if(local.grant!=null)CloudDiagnostics.record("cache.bridge","ready",0);publish();return;}
     if(!local.ready||!foreground||value==null||value.length()>2_000_000)return;
     try {
      JSONObject command=new JSONObject(value);

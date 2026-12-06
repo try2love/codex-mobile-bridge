@@ -16,6 +16,7 @@ final class NotificationReceiver implements AutoCloseable {
     final String origin, binding;
     final CloudNotificationSources.Source cloud;
     final long sourceRevision;
+    final String diagnosticSource;
     final boolean notificationsEnabled;
     NotificationCheckpoint checkpoint;
     EventClient.Read read;
@@ -26,10 +27,11 @@ final class NotificationReceiver implements AutoCloseable {
     String revision;
     Status status = Status.RETRYING;
 
-    Computer(String origin, String binding, NotificationCheckpoint checkpoint, SharedPreferences prefs) {
+    Computer(String origin, String binding, NotificationCheckpoint checkpoint, SharedPreferences prefs, int diagnosticId) {
       this.origin = origin;
       this.binding = binding;
       cloud = CloudNotificationSources.get(origin);
+      diagnosticSource = (cloud == null ? "direct#" : "cloud#") + diagnosticId;
       this.checkpoint = checkpoint;
       sourceRevision = NotificationSources.revision(prefs, origin);
       notificationsEnabled = NotificationSources.enabled(prefs, origin);
@@ -42,6 +44,7 @@ final class NotificationReceiver implements AutoCloseable {
   private final ScheduledThreadPoolExecutor workers = new ScheduledThreadPoolExecutor(1);
   private final Map<String, Computer> computers = new HashMap<>();
   private boolean closed;
+  private int diagnosticId;
 
   NotificationReceiver(Context context, Runnable onChange) {
     this.context = context;
@@ -76,7 +79,7 @@ final class NotificationReceiver implements AutoCloseable {
       NotificationCheckpoint checkpoint = resume
           ? NotificationCheckpoint.restore(prefs.getString("notificationCheckpoint:" + row.getKey(), null), row.getValue())
           : NotificationCheckpoint.empty();
-      Computer computer = new Computer(row.getKey(), row.getValue(), checkpoint, prefs);
+      Computer computer = new Computer(row.getKey(), row.getValue(), checkpoint, prefs, ++diagnosticId);
       computers.put(row.getKey(), computer);
       schedule(computer, 0);
     }
@@ -111,10 +114,12 @@ final class NotificationReceiver implements AutoCloseable {
   }
 
   synchronized void reconnect() {
+    long started=System.nanoTime();CloudDiagnostics.record("notice.cancel","start",0);
     for (Computer computer : computers.values()) {
       if (computer.read == null) schedule(computer, 0);
       else { computer.reconnect = true; computer.read.cancel(); }
     }
+    CloudDiagnostics.record("notice.cancel","done",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
   }
 
   private void schedule(Computer computer, long seconds) {
@@ -153,6 +158,7 @@ final class NotificationReceiver implements AutoCloseable {
     } catch (Exception unavailable) {
       synchronized (this) {
         if (current(computer) && !computer.reconnect) {
+          CloudDiagnostics.record("notice.failure",computer.diagnosticSource+" "+unavailable.getClass().getSimpleName(),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started));
           computer.revision = null;
           computer.failures = Math.min(4, computer.failures + 1);
           boolean rejected = unavailable instanceof EventClient.AuthenticationRequired
@@ -173,6 +179,7 @@ final class NotificationReceiver implements AutoCloseable {
           long delay = computer.reconnect || (computer.legacyInbox && computer.failures == 0 && computer.revision != null)
               ? 0 : Math.min(120, (computer.legacyInbox ? 15L : 2L) << computer.failures);
           computer.reconnect = false;
+          CloudDiagnostics.record("notice.retry",computer.diagnosticSource+" scheduled",delay*1000);
           schedule(computer, delay);
         }
       }
@@ -181,9 +188,11 @@ final class NotificationReceiver implements AutoCloseable {
 
   private void readInbox(Computer computer, EventClient.Read read) throws Exception {
       synchronized (this) { if (!current(computer)) return; }
+      long reading=System.nanoTime();CloudDiagnostics.record("notice.inbox",computer.diagnosticSource+" start",0);
       JSONObject data = EventClient.read(computer.cloud==null?computer.origin:computer.cloud.origin, computer.checkpoint.cursor, read,
           computer.legacyInbox ? computer.checkpoint.stream : null, computer.legacyInbox ? computer.revision : null,computer.cloud);
       long received = System.nanoTime();
+      CloudDiagnostics.record("notice.inbox",computer.diagnosticSource+" received",TimeUnit.NANOSECONDS.toMillis(received-reading));
       NotificationCheckpoint checkpoint = NotificationCheckpoint.read(data);
       synchronized (this) {
         // Removal and Cookie renewal share EventClient's binding lock.
@@ -222,8 +231,10 @@ final class NotificationReceiver implements AutoCloseable {
             if (!current(computer)) return;
             if (sequence > cleared && (!event.has("unread") || event.optBoolean("unread"))
                 && computer.notificationsEnabled && prefs.getBoolean("alerts", false)) {
+              CloudDiagnostics.record("notice.present",computer.diagnosticSource+" start",TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-received));
               TaskNotifications.show(context, computer.origin, checkpoint.stream, event, "foreground-tasks");
               String trace = event.optString("trace", "");
+              CloudDiagnostics.record("notice.post",computer.diagnosticSource+" seq="+sequence+" age="+event.optLong("ageMs",-1)+" trace="+(trace.matches("[a-f0-9]{16}")?trace:"unknown"),TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-received));
               android.util.Log.i("BridgeNotifications", "Inbox posted host=" + GatewayURL.httpOrigin(computer.origin)
                   + " sequence=" + sequence + " trace=" + (trace.matches("[a-f0-9]{16}") ? trace : "unknown")
                   + " serverAgeMs=" + event.optLong("ageMs", -1)

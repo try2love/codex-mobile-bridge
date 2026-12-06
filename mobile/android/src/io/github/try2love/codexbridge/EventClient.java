@@ -61,11 +61,13 @@ final class EventClient {
   if(waiting)query+="&wait="+POLL_SECONDS+"&streamId="+URLEncoder.encode(stream,"UTF-8")+"&revision="+URLEncoder.encode(revision,"UTF-8");
   HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/mobile/events"+query).openConnection();
   c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(waiting?80000:10000);if(headers==null)c.setRequestProperty("Cookie",cookie);else for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
-  try{if(pending!=null)pending.attach(c);int code=c.getResponseCode();if(code==401)throw new AuthenticationRequired();if(code!=200)throw new HttpFailure(code);
+  long headersAt=System.nanoTime();
+  try{if(pending!=null)pending.attach(c);int code=c.getResponseCode();CloudDiagnostics.record("notice.headers","status="+code,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-headersAt));long bodyAt=System.nanoTime();if(code==401)throw new AuthenticationRequired();if(code!=200)throw new HttpFailure(code);
    if(pending!=null)pending.check();
    if(headers==null)renew(c,origin,cookie);
    ByteArrayOutputStream out=new ByteArrayOutputStream();try(InputStream in=c.getInputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(pending!=null)pending.check();if(out.size()+n>512000)throw new IOException("通知数据过大");out.write(b,0,n);}}
    if(pending!=null){pending.check();if(headers==null&&!tokenValue(binding).equals(tokenValue(sessionCookie(CookieManager.getInstance().getCookie(origin+"/"),origin))))throw new IOException("登录已失效，请重新连接电脑");}
+   CloudDiagnostics.record("notice.body","bytes="+out.size(),java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-bodyAt));
    JSONObject result=new JSONObject(out.toString("UTF-8"));
    if(headers!=null)headers.read(c.getURL().toString());
    return result;
@@ -95,6 +97,7 @@ final class EventClient {
      if(value.isEmpty()||value.startsWith(":"))continue;
      if(!value.equals("data: changed"))throw new IOException("Invalid notification event");
      if(headers!=null)headers.read(c.getURL().toString());else if(!binding.equals(sessionCookie(CookieManager.getInstance().getCookie(origin+"/"),origin)))throw new AuthenticationRequired();
+     CloudDiagnostics.record("notice.signal",headers==null?"direct":"cloud",0);
      changed.read();
     }
    }

@@ -7,6 +7,40 @@ private func cloudCall(_ input: UnsafePointer<CChar>, _ state: UnsafePointer<CCh
 @_silgen_name("cmb_cloud_free")
 private func cloudFree(_ result: UnsafeMutablePointer<CChar>)
 
+@_silgen_name("cmb_cloud_diagnostics_enable")
+private func cloudDiagnosticsEnable(_ enabled: Int32)
+@_silgen_name("cmb_cloud_diagnostics")
+private func cloudDiagnosticsSnapshot() -> UnsafeMutablePointer<CChar>?
+
+enum CloudDiagnostics {
+    static let enabled = Bundle.main.object(forInfoDictionaryKey: "BridgeTestDiagnostics") as? Bool == true
+    private static let lock = NSLock()
+    private static var rows: [[String: Any]] = []
+    static func record(_ stage: String, _ state: String, started: Date? = nil) {
+        guard enabled else { return }
+        lock.lock(); defer { lock.unlock() }
+        rows.append(["timeMs": Int64(Date().timeIntervalSince1970 * 1000), "stage": stage, "state": state,
+                     "elapsedMs": started.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0])
+        if rows.count > 256 { rows.removeFirst(rows.count - 256) }
+    }
+    static func text() -> String {
+        lock.lock(); let recent = Array(rows.suffix(30)); lock.unlock()
+        var native: [[String: Any]] = []
+        if let result = cloudDiagnosticsSnapshot() {
+            defer { cloudFree(result) }
+            native = (try? JSONSerialization.jsonObject(with: Data(bytes: result, count: strlen(result)))) as? [[String: Any]] ?? []
+        }
+        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm:ss.SSS"
+        func lines(_ rows: [[String: Any]]) -> String {
+            rows.reversed().map { row in
+                let time = formatter.string(from: Date(timeIntervalSince1970: ((row["timeMs"] as? NSNumber)?.doubleValue ?? 0) / 1000))
+                return "\(time) \(row["stage"] as? String ?? "") \(row["state"] as? String ?? "") ms=\(row["elapsedMs"] as? Int ?? 0)"
+            }.joined(separator: "\n")
+        }
+        return "BridgeTestDiag/iOS \(Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "") tz=\(TimeZone.current.identifier)\n[iOS] newest first\n" + lines(recent) + "\n[Native] newest first\n" + lines(Array(native.suffix(30)))
+    }
+}
+
 enum MobileCloud {
     static let queue = DispatchQueue(label: "bridge.cloud.management")
     private static var key: [String: Any] {
@@ -15,7 +49,14 @@ enum MobileCloud {
          kSecAttrAccount as String: "cloud-v1"]
     }
     static func run(_ input: [String: Any], _ done: @escaping (Result<[String: Any], Error>) -> Void) {
+        cloudDiagnosticsEnable(CloudDiagnostics.enabled ? 1 : 0)
+        let started = Date()
+        let operation = input["op"] as? String ?? "unknown"
+        let stage = ["open", "close", "notificationSources", "devices"].contains(operation) ? "native." + operation : "native.account"
+        CloudDiagnostics.record(stage, "queued")
         queue.async {
+            CloudDiagnostics.record(stage, "start", started: started)
+            defer { CloudDiagnostics.record(stage, "done", started: started) }
             do {
                 var data: CFTypeRef?
                 var query = key; query[kSecReturnData as String] = true

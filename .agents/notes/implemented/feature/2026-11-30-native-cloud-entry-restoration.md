@@ -8,6 +8,8 @@ Status: implemented
 
 ## 决策
 
+后续[云通知与独立切网恢复](../bug-fix/2026-12-05-cloud-notification-and-network-recovery.md)补充即时通知、工作台复用与稳定缓存身份；云服务继续独立于自部署信道选择。
+
 从远端已核验的 `feature/cloud-service` 提交 `9f1fb838b0ab1411db0873827925f4fee037b7c3` 按模块恢复 Android `CloudComputers` / `CloudNative` / `CloudServicePage` / `CloudDownloadGrant`、iOS `CloudAccount` 和共享 Rust 核心，再增量接入当前原生壳。两个系统的设置保留独立云服务页，使用现有说明样式显示「国内直连最佳」及对应英文；电脑目录、配置编辑、登录、退出与删除归该页，聊天复用当前 Web 工作台。
 
 原分支手机核心仍使用旧官方地址和 v1 自动绑定协议。当前实现使用 `https://bridge.apijr.xyz`，并按 [Bridge Mobile 固定源码](https://github.com/mc373906408/codex-mobile-bridge-app/tree/334da8e6c13bb77aee00fdafae4ebd84350a26a2/rust/src/relay.rs) 及当前网关配对处理器对齐 `account_directory_v2` / `desktop_qr_v1`。目录 GET 不创建配对；用户明确发起请求后保存本机密钥并完成 Noise 证明，再扫描或粘贴电脑二维码。二维码必须匹配当前绑定、完整安全指纹与随机挑战，挑战只经 Noise 传给电脑。手机不自动重试结果未知的配对写入，扫码后通过目录读核对授权结果。已有批准仍由服务端和桌面逐次验证，缓存身份不代表当前权限。
