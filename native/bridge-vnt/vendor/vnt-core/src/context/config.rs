@@ -403,6 +403,8 @@ impl Display for PeerAddress {
     }
 }
 
+pub use crate::tunnel_core::p2p::transport::punch::{ProbeControl, ProbeDecision};
+
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub server_addr: Vec<ProtocolAddress>,
@@ -418,6 +420,8 @@ pub struct Config {
     pub connection_id: Option<crate::connection_id::ConnectionId>,
     pub password: Option<String>,
     pub no_punch: bool,
+    /// Runtime-only coordination for Bridge mobile scopes; never loaded from TOML.
+    pub probe_control: Option<ProbeControl>,
     pub compress: bool,
     pub udp_stun: Vec<String>,
     pub tcp_stun: Vec<String>,

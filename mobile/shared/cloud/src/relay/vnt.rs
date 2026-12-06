@@ -20,13 +20,19 @@ pub(super) fn settings(value: &Value, secret: &BindingSecrets) -> Result<bridge_
     Ok(settings)
 }
 
-pub(super) async fn open(settings: bridge_vnt::Settings) -> Result<(Box<dyn BusinessWire>, Option<bridge_vnt::Runtime>)> {
+pub(super) async fn open(
+    settings: bridge_vnt::Settings,
+    probe: Option<bridge_vnt::ProbeRole>,
+) -> Result<(Box<dyn BusinessWire>, Option<bridge_vnt::Runtime>)> {
     checked(settings.validate())?;
     #[cfg(test)]
     if let Some(stream) = crate::relay_coexistence_tests::business_stream(&settings).await {
         return Ok((Box::new(stream?), None));
     }
-    let runtime = bridge_vnt::Runtime::start(settings).await.map_err(|_| BridgeError::Network)?;
+    let runtime = match probe {
+        Some(role) => bridge_vnt::Runtime::start_with_probe(settings, role).await,
+        None => bridge_vnt::Runtime::start(settings).await,
+    }.map_err(|_| BridgeError::Network)?;
     let stream = runtime.open().await.map_err(|_| BridgeError::Network)?;
     Ok((Box::new(stream), Some(runtime)))
 }

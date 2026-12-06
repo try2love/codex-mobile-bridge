@@ -17,7 +17,7 @@ use crate::tunnel_core::p2p::route_table::{Route, RouteTable};
 use crate::tunnel_core::p2p::transport::nat_test::{
     my_nat_info, query_tcp_public_addr_loop, query_udp_public_addr_loop,
 };
-use crate::tunnel_core::p2p::transport::punch::{PunchTaskContext, punch_task};
+use crate::tunnel_core::p2p::transport::punch::{ProbeControl, PunchTaskContext, punch_task};
 use crate::tunnel_core::server::outbound::ServerOutbound;
 use crate::utils::task_control::TaskGroup;
 use rand::seq::SliceRandom;
@@ -37,6 +37,7 @@ pub(crate) struct P2pInitConfig {
     pub tunnel_addr: Vec<SocketAddr>,
     pub tunnel_port: Option<u16>,
     pub automatic_punch: bool,
+    pub probe_control: Option<ProbeControl>,
     pub policy: RuntimePolicyStore,
     pub default_interface: Option<LocalInterface>,
     pub identity: SharedNodeIdentity,
@@ -59,7 +60,7 @@ pub async fn init_tunnel(
         .udp_port(tunnel_port)
         .tcp_port(tunnel_port)
         .tcp_codec(Box::new(LengthPrefixedInitCodec))
-        .max_assistant_sockets(82)
+        .max_assistant_sockets(4)
         .max_udp_datagram_size(4096);
     for addr in &config.tunnel_addr {
         tunnel_config = match addr {
@@ -137,6 +138,7 @@ pub async fn init_tunnel(
             punch_info_getter: Arc::new(move |target| app_state_for_punch.get_punch_info(target)),
             policy: config.policy.clone(),
             node_info_map: app_state.node_info_map.clone(),
+            probe_control: config.probe_control.clone(),
         };
         task_group.spawn(punch_task(tunnel_to_server, route_table.clone(), punch_ctx));
     }

@@ -80,8 +80,11 @@ class Transport:
             result, context, generation = await self.authority(binding)
             identity = (self.owner.account_identity(context[0]), binding)
             settings = result['settings']
+            probe_responder = (result.get('binding', {}).get('status') == 'active'
+                               and result.get('probe_policy') == 'bridge-probe-backoff-v1')
             old = self.scopes.get(binding)
-            if old and old['settings'] == settings and old['generation'] == generation and old['process'].returncode is None:
+            if (old and old['settings'] == settings and old['generation'] == generation
+                    and old.get('probe_responder') == probe_responder and old['process'].returncode is None):
                 return
             if old:
                 await self.stop_entry(self.scopes.pop(binding))
@@ -96,7 +99,8 @@ class Transport:
             local_credential = secrets.token_urlsafe(32)
             try:
                 process.stdin.write((json.dumps({'settings': settings, 'service_port': self.port,
-                                                 'local_credential': local_credential}) + '\n').encode())
+                                                 'local_credential': local_credential,
+                                                 'probe_responder': probe_responder}) + '\n').encode())
                 await process.stdin.drain()
                 ready = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
                 if (ready.get('ready') is not True or ready.get('protocol') != 'vnt-v1'
@@ -104,6 +108,7 @@ class Transport:
                         or generation != self.owner.access_generations.get(identity, 0)):
                     raise PermissionError('transport setup invalidated')
                 entry = {'settings': settings, 'process': process, 'generation': generation,
+                         'probe_responder': probe_responder,
                          'local_credential': local_credential}
                 self.scopes[binding] = entry
                 async def monitor():

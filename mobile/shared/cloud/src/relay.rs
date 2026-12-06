@@ -932,7 +932,13 @@ impl Relay {
         )
         .await?;
         let settings = vnt::settings(&value, &s)?;
-        let (stream, runtime) = vnt::open(settings).await?;
+        let probe = (value["probe_policy"] == bridge_vnt::PROBE_POLICY
+            && value["binding"]["status"] == "active"
+            && matches!(authorization, Authorization::Existing)
+            && !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty())
+            .then(api_client).transpose()?.map(bridge_vnt::ProbeRole::Initiator);
+        let (stream, runtime) = vnt::open(settings, probe).await?;
+
         let mut request = "ws://bridge-vnt/bridge-vnt".into_client_request().map_err(|_| invalid())?;
         request.headers_mut().insert("Sec-WebSocket-Protocol", "bridge-noise-v1".parse().unwrap());
         let config = WebSocketConfig::default()
