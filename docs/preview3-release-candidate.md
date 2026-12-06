@@ -1,8 +1,8 @@
-# Preview 3 本地发布候选
+# Preview 3 原始本地候选记录
 
 版本：2.2.3-preview.3；移动端构建号：122；iOS 显示版本：2.2.3。
 
-本轮只在 `try2love/mobile-parity-0602` 隔离工作树修改和验证，未提交、未推送、未打标签、未触发远端构建或发布，也未安装、替换或重启任何用户应用。目录为 `dist/preview3-release/`。
+以下记录描述 `try2love/mobile-parity-0602` 在提交 `63c22c03` 前的本地候选，不是最终发布包的验收结论。发布修订在独立的 `try2love/release-v2.2.3-preview.3` 分支完成，以对应 GitHub CI、成品升级回滚与云兼容结果为准。Android 使用本机持久签名，其余发布包在 GitHub 构建。原始本地产物目录为 `dist/preview3-release/`。
 
 ## 本地交付
 

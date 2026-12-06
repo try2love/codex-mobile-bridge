@@ -199,6 +199,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.cloud_transport_only == true
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [51fa9a60f0b121304aca2c3f7d2df7c8365149ae, 72378b2b41fb8bf1f82f4bd2af2aebaf9abf3c9d]
     services:
       postgres:
         image: postgres:16
@@ -216,12 +220,13 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: .local/tools/playwright
       CARGO_TARGET_DIR: .tmp/cloud-acceptance/target
       CARGO_BUILD_JOBS: '2'
+      CLOUD_SERVER_SOURCE: ${{ matrix.server }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: mc373906408/codex-mobile-bridge-server
-          ref: 51fa9a60f0b121304aca2c3f7d2df7c8365149ae
+          ref: ${{ matrix.server }}
           path: .tmp/cloud-acceptance/server
       - uses: actions/setup-python@v5
         with:
@@ -246,6 +251,12 @@ jobs:
           cargo build --locked --manifest-path native/bridge-vnt/Cargo.toml --features test-fixture
           cd .tmp/cloud-acceptance/server
           go build -o ../server-fixture ./internal/webproxy/testdata/fixture.go
+      - name: Verify native cloud and notification contracts
+        run: |
+          cargo test --locked --manifest-path mobile/shared/cloud/Cargo.toml
+          python -B -m unittest discover -s tests -p 'test_cloud*.py' -v
+          cd .tmp/cloud-acceptance/server
+          go test ./internal/api ./internal/relay ./internal/transport
       - name: Verify real VNT account-Web access in both browser engines
         run: |
           python - <<'PYCODE'
@@ -306,7 +317,7 @@ jobs:
                 del processes[1:]
                 (work/'fixture.json').unlink(missing_ok=True)
             (work/'result.json').write_text(json.dumps({'source':os.environ['GITHUB_SHA'],
-              'server':'51fa9a60f0b121304aca2c3f7d2df7c8365149ae','vnts':pin['version'],
+              'server':os.environ['CLOUD_SERVER_SOURCE'],'vnts':pin['version'],
               'browserEngines':['chromium','webkit'],'passed':True}))
           finally:
             for p in reversed(processes):
@@ -320,7 +331,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: cloud-transport-acceptance
+          name: cloud-transport-acceptance-${{ matrix.server }}
           if-no-files-found: warn
           path: |
             .tmp/cloud-acceptance/result.json

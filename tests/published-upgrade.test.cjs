@@ -240,7 +240,7 @@ test('baseline fixture waits for an in-flight production update check before req
   assert.equal((await checkFixtureUpdate(ui,{evaluate})).state,'current');await pending;
   assert.equal(requests.length,1,'the concurrent original check cannot count as fixture verification');
   assert.equal(acceptanceBaselines().length,7);
-  assert.deepEqual(acceptanceBaselines('previous-preview'),[['2.2.3-preview.1','previous-preview']]);
+  assert.deepEqual(acceptanceBaselines('previous-preview'),[['2.2.3-preview.2','previous-preview']]);
   assert.throws(()=>acceptanceBaselines('unknown'),/baseline scope/);
 });
 test('baseline expectations respect old Linux support and published preview manifest availability',()=>{
@@ -251,7 +251,7 @@ test('baseline expectations respect old Linux support and published preview mani
   for(const version of ['2.2.1','2.2.2-preview.1'])assert.deepEqual(baselinePolicy(version,'linux'),{state:'unsupported',includeCandidate:false,previewDiscoveryTested:false});
   for(const version of ['2.2.2-preview.2','2.2.2-preview.3','2.2.2-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.2',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
-  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.1',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
+  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.2',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);
 });
 test('credential acceptance runs the production source worker and blocks stable and preview3 before any backup',async t=>{
@@ -409,7 +409,7 @@ test('acceptance transport runs production signed selection and archive hashes w
   // Preview 1 does not allow channel-based return to 2.2.1. Its explicit history
   // selection still allows a verified older package; channel discovery must not bypass that boundary.
   useTransport(false,true,true);
-  const previousPreview=new Updater({...options,current:'2.2.3-preview.1'});
+  const previousPreview=new Updater({...options,current:'2.2.3-preview.2'});
   const refused=await previousPreview.check({manual:true,channel:'stable'});
   assert.equal(refused.state,'error');assert.match(refused.message,/不适用于/);
   const history=await previousPreview.listVersions();

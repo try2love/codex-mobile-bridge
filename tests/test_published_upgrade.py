@@ -84,11 +84,11 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
     def test_stable_guard_uses_actual_product_version_and_full_history_acceptance_checkout(self):
         product = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))
         self.assertEqual(product['version'], prepare.VERSION)
-        self.assertEqual(prepare.VERSION, '2.2.3-preview.2')
+        self.assertEqual(prepare.VERSION, '2.2.3-preview.3')
         self.assertEqual(prepare.BASELINES, (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
                                            ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
                                            ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),
-                                           ('2.2.3-preview.1', 'previous-preview', True)))
+                                           ('2.2.3-preview.2', 'previous-preview', True)))
         self.assertEqual(prepare.BASE, '4fff15109d6a67d88e42c9577a76db5f843e0ea8')
         workflow = (ROOT/'.github/workflows/upgrade-acceptance.yml').read_text(encoding='utf-8')
         self.assertIn('fetch-depth: 0', workflow)
@@ -124,7 +124,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         releases, content = {}, {}
         for version, _, prerelease in prepare.BASELINES:
             names = ['bridge-update.json', 'Codex-Mobile-Bridge-' + version + '-' + suffix]
-            if version in ('2.2.1', '2.2.2-preview.4', '2.2.2', '2.2.3-preview.1'):
+            if version in ('2.2.1', '2.2.2-preview.4', '2.2.2', '2.2.3-preview.2'):
                 names.append('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
             prefix = 'https://github.com/' + repository + '/releases/download/v' + version + '/'
             for name in names:
