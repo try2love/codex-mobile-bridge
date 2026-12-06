@@ -9,6 +9,8 @@ import re
 import shlex
 import sys
 import subprocess
+import threading
+import time
 from functools import lru_cache
 
 from bridge.platforms.electron import package_manifest
@@ -822,9 +824,40 @@ def is_scoped_electron_helper(pid, *, parent, gui_pid, server_pid, command=None,
     return False
 
 
+def _has_antigravity_image_basename(image, *, allow_cli=True):
+    """Cheap pure-string pre-filter before touching filesystem or /proc."""
+    if not image:
+        return False
+    base = os.path.basename(str(image).removesuffix(' (deleted)'))
+    if base.startswith('language_server'):
+        return True
+    return allow_cli and base.casefold() in ('agy', 'agy.exe')
+
+
+_APPIMAGE_TRUST_CACHE_TTL = 5.0
+_APPIMAGE_TRUST_CACHE = {}
+_APPIMAGE_TRUST_CACHE_LOCK = threading.Lock()
+
+
+def _appimage_trust_signature():
+    appimage_mod = sys.modules.get('bridge.platforms.linux.appimage')
+    return (
+        Path,
+        _proc_env,
+        _appimage_metadata,
+        _unpacked_surface,
+        _fuse_installation,
+        getattr(appimage_mod, 'is_type2', None) if appimage_mod is not None else None,
+        getattr(appimage_mod, '_mounts', None) if appimage_mod is not None else None,
+        getattr(appimage_mod, 'runtime_candidates', None) if appimage_mod is not None else None,
+    )
+
+
 def _trusted_appimage_runtime(image, pid):
     """核验 Linux AppImage 解压或 FUSE 运行时派生出的 language_server 进程。"""
     if sys.platform != 'linux' or pid is None:
+        return False
+    if not _has_antigravity_image_basename(image, allow_cli=False):
         return False
     clean_path = _clean_proc_path(image)
     if clean_path is None:
@@ -840,6 +873,37 @@ def _trusted_appimage_runtime(image, pid):
             return False
     except (OSError, ValueError, IndexError):
         return False
+
+    cache_key = (int(pid), proc_stat[19], str(image))
+    sig = _appimage_trust_signature()
+    now = time.monotonic()
+    with _APPIMAGE_TRUST_CACHE_LOCK:
+        cached = _APPIMAGE_TRUST_CACHE.get(cache_key)
+        if cached is not None:
+            if (now - cached['verified_at']) >= _APPIMAGE_TRUST_CACHE_TTL or not all(
+                a is b for a, b in zip(cached['signature'], sig)
+            ):
+                _APPIMAGE_TRUST_CACHE.pop(cache_key, None)
+                cached = None
+
+    if cached is not None:
+        try:
+            env_stat = (proc_root/'environ').stat()
+            env_stamp = (env_stat.st_ino, env_stat.st_size, env_stat.st_mtime_ns) if env_stat.st_size > 0 else None
+            if cached['env_stamp'] != env_stamp:
+                raise OSError('environ changed')
+            if cached['appimage_path'] is not None and _file_identity(cached['appimage_path']) != cached['appimage_identity']:
+                raise OSError('appimage changed')
+            if cached['appdir_existed'] and not cached['appdir_path'].is_dir():
+                raise OSError('appdir removed')
+            if cached['asar_identity'] is not None and _file_identity(cached['asar_path']) != cached['asar_identity']:
+                raise OSError('asar changed')
+            return True
+        except OSError:
+            with _APPIMAGE_TRUST_CACHE_LOCK:
+                if _APPIMAGE_TRUST_CACHE.get(cache_key) is cached:
+                    _APPIMAGE_TRUST_CACHE.pop(cache_key, None)
+
     def process_unchanged():
         try:
             after = (proc_root/'stat').read_text().rsplit(')', 1)[1].split()
@@ -870,6 +934,33 @@ def _trusted_appimage_runtime(image, pid):
     payload_root = appdir_path or next(_parent_before(clean_path, 'resources', 'extensions'), None)
     if payload_root is None:
         return False
+
+    def cache_verified():
+        try:
+            env_stat = (proc_root/'environ').stat()
+            env_stamp = (env_stat.st_ino, env_stat.st_size, env_stat.st_mtime_ns) if env_stat.st_size > 0 else None
+            appimage_stat = _file_identity(appimage_path) if appimage_path is not None else None
+            appdir_existed = bool(appdir_path is not None and appdir_path.is_dir())
+            asar_path = (appdir_path/'resources/app.asar') if appdir_existed else None
+            asar_identity = _file_identity(asar_path) if (asar_path is not None and asar_path.is_file()) else None
+        except OSError:
+            return
+        with _APPIMAGE_TRUST_CACHE_LOCK:
+            _APPIMAGE_TRUST_CACHE[cache_key] = {
+                'verified_at': time.monotonic(),
+                'signature': _appimage_trust_signature(),
+                'env_stamp': env_stamp,
+                'appimage_path': appimage_path,
+                'appimage_identity': appimage_stat,
+                'appdir_path': appdir_path,
+                'appdir_existed': appdir_existed,
+                'asar_path': asar_path,
+                'asar_identity': asar_identity,
+            }
+            if len(_APPIMAGE_TRUST_CACHE) > 32:
+                for stale in list(_APPIMAGE_TRUST_CACHE.keys())[:-16]:
+                    if stale != cache_key:
+                        _APPIMAGE_TRUST_CACHE.pop(stale, None)
 
     # 1. APPIMAGE_EXTRACT_AND_RUN=1 模式：沿同用户父进程链追溯，确保解包进程链直达已签章核验的 AppImage 宿主
     seen = {int(pid)}
@@ -903,7 +994,10 @@ def _trusted_appimage_runtime(image, pid):
                 resolved = anc_path.resolve(strict=True)
                 if appimage_path is not None and resolved == appimage_path:
                     if _appimage_metadata(resolved) and (appdir_path is None or appdir_path.is_dir() or str(image).endswith(' (deleted)')):
-                        return process_unchanged() and ancestor_unchanged()
+                        if process_unchanged() and ancestor_unchanged():
+                            cache_verified()
+                            return True
+                        return False
                     # With APPIMAGE_EXTRACT_AND_RUN, the temporary tree is a
                     # sibling product image removed during startup. Trust it
                     # only when the executing Type 2 image is the exact
@@ -913,7 +1007,10 @@ def _trusted_appimage_runtime(image, pid):
                             clean_path.is_relative_to(appdir_path) and
                             _unpacked_surface(clean_path) is not None and
                             appimage.file_identity(resolved) == image_identity):
-                        return process_unchanged() and ancestor_unchanged()
+                        if process_unchanged() and ancestor_unchanged():
+                            cache_verified()
+                            return True
+                        return False
             # 中间父进程必须留在同一解包根目录内，防止跨进程树伪造来源
             if not anc_path.is_relative_to(payload_root):
                 break
@@ -937,6 +1034,7 @@ def _trusted_appimage_runtime(image, pid):
                     runtimes = appimage.runtime_candidates(appimage_path, payload_name)
                     if (any(Path(row['executable']).is_relative_to(appdir_path) for row in runtimes) and
                             appimage.file_identity(appimage_path) == image_identity and process_unchanged()):
+                        cache_verified()
                         return True
         except (OSError, ValueError):
             return False
@@ -968,6 +1066,8 @@ def _trusted_directory_image(image):
     raw = str(image)
     if raw.endswith(' (deleted)'):
         return False
+    if not _has_antigravity_image_basename(raw):
+        return False
     image = Path(raw).resolve()
     if image.name.casefold() in ('agy', 'agy.exe'):
         return installation(image) is not None
@@ -990,6 +1090,8 @@ def _trusted_directory_image(image):
 
 
 def _trusted_image(image, *, pid=None):
+    if not _has_antigravity_image_basename(image):
+        return False
     return _trusted_directory_image(image) or _trusted_appimage_runtime(image, pid)
 
 
@@ -1050,22 +1152,24 @@ def _listener(pid, port, image):
             from bridge.platforms.windows.loopback import listener_identity
         return listener_identity(port, image)['pid'] == pid
     # Linux exposes socket ownership through /proc without running lsof.
-    sockets = set()
-    for fd in (Path('/proc')/str(pid)/'fd').iterdir():
-        try:
-            match = re.fullmatch(r'socket:\[(\d+)\]', os.readlink(fd))
-            if match:
-                sockets.add(match[1])
-        except OSError:
-            continue
+    hex_port = f'{port:04X}'
     listeners = []
     for name in ('tcp', 'tcp6'):
         for line in (Path('/proc/net')/name).read_text().splitlines()[1:]:
             fields = line.split()
             address, number = fields[1].split(':')
-            if int(number, 16) == port and fields[3] == '0A':
+            if number == hex_port and fields[3] == '0A':
                 listeners.append((address, fields[9]))
-    return len(listeners) == 1 and listeners[0][0] == '0100007F' and listeners[0][1] in sockets
+    if len(listeners) != 1 or listeners[0][0] != '0100007F':
+        return False
+    expected_socket = f'socket:[{listeners[0][1]}]'
+    for fd in (Path('/proc')/str(pid)/'fd').iterdir():
+        try:
+            if os.readlink(fd) == expected_socket:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 _PORT_RE = re.compile(r'Language server listening on \w+ port at (\d+) for (?:local )?HTTP\b')
@@ -1153,13 +1257,97 @@ def _daemon_hub_token(home, data_name, pid):
     return None
 
 
-def endpoint(surface, home):
+_ENDPOINT_CACHE_TTL = 3.0
+_ENDPOINT_NEGATIVE_CACHE_TTL = 2.0
+_ENDPOINT_CACHE = {}
+_ENDPOINT_CACHE_LOCK = threading.Lock()
+
+
+def _endpoint_runtime_signature():
+    """Capture active probe callables/env so test monkeypatches never hit stale cache."""
+    desktop_probe = None
+    macos_env_probe = None
+    if sys.platform == 'linux':
+        mod = sys.modules.get('bridge.platforms.linux.desktop')
+        desktop_probe = getattr(mod, '_process_rows', None) if mod is not None else None
+    elif sys.platform == 'darwin':
+        mod = sys.modules.get('bridge.platforms.macos.desktop')
+        desktop_probe = getattr(mod, '_process_rows', None) if mod is not None else None
+        env_mod = sys.modules.get('bridge.platforms.macos.codex_daemon_env')
+        macos_env_probe = getattr(env_mod, '_environment', None) if env_mod is not None else None
+    elif sys.platform == 'win32':
+        mod = sys.modules.get('bridge.platforms.windows.desktop')
+        desktop_probe = getattr(mod, '_rows', None) if mod is not None else None
+    home_attr = Path.__dict__.get('home') if isinstance(Path, type) else getattr(Path, 'home', None)
+    return (
+        (sys.platform, os.environ.get('APPDATA', '') if sys.platform == 'win32' else ''),
+        (_candidates, _identity, _listener, _trusted_image, _csrf_token, _daemon_hub_token,
+         Path, home_attr, desktop_probe, macos_env_probe),
+    )
+
+
+def _signature_matches(left, right):
+    return left[0] == right[0] and all(a is b for a, b in zip(left[1], right[1]))
+
+
+def invalidate_endpoint_cache(surface=None):
+    """Clear cached Antigravity endpoint entries globally or for one surface."""
+    with _ENDPOINT_CACHE_LOCK:
+        if surface is None:
+            _ENDPOINT_CACHE.clear()
+        else:
+            for key in [k for k in _ENDPOINT_CACHE if k[0] == surface]:
+                _ENDPOINT_CACHE.pop(key, None)
+    if surface is None:
+        with _APPIMAGE_TRUST_CACHE_LOCK:
+            _APPIMAGE_TRUST_CACHE.clear()
+
+
+def endpoint(surface, home, *, expected_identity=None):
     """Return one same-user, same-surface server, or fail without contacting it."""
-    if Path(home).resolve() != Path.home().resolve():
+    resolved_home = Path(home).resolve()
+    if resolved_home != Path.home().resolve():
         raise ValueError('Antigravity 本机控制只支持当前系统用户资料')
     data_name = {'app': 'antigravity', 'ide': 'antigravity-ide', 'cli': 'antigravity-cli'}.get(surface)
     if not data_name:
         raise ValueError('Antigravity 来源无效')
+
+    cache_key = (surface, str(resolved_home))
+    sig = _endpoint_runtime_signature()
+    now = time.monotonic()
+    cached = None
+    with _ENDPOINT_CACHE_LOCK:
+        entry = _ENDPOINT_CACHE.get(cache_key)
+        if entry is not None:
+            if not _signature_matches(entry['signature'], sig):
+                _ENDPOINT_CACHE.pop(cache_key, None)
+            elif entry.get('negative'):
+                if expected_identity is None and (now - entry['verified_at']) < _ENDPOINT_NEGATIVE_CACHE_TTL:
+                    raise ValueError(entry['error'])
+                _ENDPOINT_CACHE.pop(cache_key, None)
+            elif (now - entry['verified_at']) < _ENDPOINT_CACHE_TTL and (
+                expected_identity is None or entry['identity'] == expected_identity
+            ):
+                cached = entry
+            else:
+                _ENDPOINT_CACHE.pop(cache_key, None)
+
+    if cached is not None:
+        try:
+            pid = cached['pid']
+            if _identity(pid) == cached['identity'] and _listener(pid, cached['port'], cached['identity']['image']):
+                return {
+                    'address': cached['address'],
+                    'token': cached['token'],
+                    'identity': dict(cached['identity']),
+                    'surface': cached['surface'],
+                }
+        except (OSError, ValueError):
+            pass
+        with _ENDPOINT_CACHE_LOCK:
+            if _ENDPOINT_CACHE.get(cache_key) is cached:
+                _ENDPOINT_CACHE.pop(cache_key, None)
+
     matches = []
     for pid, args in _candidates():
         if _flag(args, '--app_data_dir') != data_name:
@@ -1201,8 +1389,34 @@ def endpoint(surface, home):
             except (OSError, ValueError):
                 continue  # An old log port is not a current native endpoint.
     if len(matches) != 1:
-        raise ValueError('未找到唯一、同用户且属于此来源的 Antigravity 原生服务；请在电脑打开相应应用')
-    return matches[0]
+        error_msg = '未找到唯一、同用户且属于此来源的 Antigravity 原生服务；请在电脑打开相应应用'
+        with _ENDPOINT_CACHE_LOCK:
+            _ENDPOINT_CACHE[cache_key] = {
+                'negative': True,
+                'error': error_msg,
+                'verified_at': time.monotonic(),
+                'signature': sig,
+            }
+        raise ValueError(error_msg)
+    match = matches[0]
+    match_port = int(match['address'].rsplit(':', 1)[1])
+    with _ENDPOINT_CACHE_LOCK:
+        _ENDPOINT_CACHE[cache_key] = {
+            'pid': match['identity']['pid'],
+            'identity': dict(match['identity']),
+            'port': match_port,
+            'token': match['token'],
+            'address': match['address'],
+            'surface': match['surface'],
+            'verified_at': time.monotonic(),
+            'signature': sig,
+        }
+    return {
+        'address': match['address'],
+        'token': match['token'],
+        'identity': dict(match['identity']),
+        'surface': match['surface'],
+    }
 
 
 def verify_endpoint(value):
