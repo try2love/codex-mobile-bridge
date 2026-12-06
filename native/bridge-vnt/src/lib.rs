@@ -1,5 +1,6 @@
 //! One application-only VNT transport per Bridge authority scope.
 //! Authentication and permission decisions remain with Bridge above this layer.
+pub mod notice;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{

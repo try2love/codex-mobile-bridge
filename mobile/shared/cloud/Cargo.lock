@@ -194,17 +194,21 @@ name = "bridge-vnt"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
+ "reqwest",
  "rustls",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "snow",
  "subtle",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
  "url",
+ "uuid",
  "vnt-core",
 ]
 

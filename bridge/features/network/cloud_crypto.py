@@ -180,6 +180,51 @@ def decrypt_preview(origin, private, remote, envelope, now):
     return bytes(connection.read_message(raw))
 
 
+MAX_NOTICE = 512000
+MAX_NOTICE_READ = 4096
+
+
+def _notice_prologue(origin, binding, request, purpose, size):
+    operation = {'read': 1, 'snapshot_reply': 2, 'read_reply': 3}[purpose]
+    return (b'bridge/notifications/v1\0' + _origin_bytes(origin) + uuid.UUID(binding).bytes
+            + uuid.UUID(request).bytes + struct.pack('!BI', operation, size))
+
+
+def seal_notice(origin, binding, request, purpose, private, remote, plaintext):
+    size = len(plaintext)
+    if not 0 < size <= (MAX_NOTICE_READ if purpose == 'read' else MAX_NOTICE):
+        raise ValueError('invalid notification size')
+    noise = _connection(PREVIEW_NOISE, private, remote,
+                        _notice_prologue(origin, binding, request, purpose, size), True)
+    result = bytearray(struct.pack('!I', size))
+    result.extend(noise.write_message(b''))
+    for offset in range(0, size, MAX_CHUNK):
+        result.extend(noise.encrypt(plaintext[offset:offset + MAX_CHUNK]))
+    return base64.b64encode(result).decode('ascii')
+
+
+def open_notice(origin, binding, request, purpose, private, remote, ciphertext):
+    limit = MAX_NOTICE_READ if purpose == 'read' else MAX_NOTICE
+    if not isinstance(ciphertext, str) or len(ciphertext) > ((limit + 1024 + 2) // 3) * 4:
+        raise ValueError('invalid notification ciphertext')
+    wire = base64.b64decode(ciphertext, validate=True)
+    if len(wire) < 52:
+        raise ValueError('invalid notification ciphertext')
+    size = struct.unpack('!I', wire[:4])[0]
+    if not 0 < size <= limit or len(wire) != 52 + size + 16 * ((size + MAX_CHUNK - 1) // MAX_CHUNK):
+        raise ValueError('invalid notification length')
+    noise = _connection(PREVIEW_NOISE, private, remote,
+                        _notice_prologue(origin, binding, request, purpose, size), False)
+    if noise.read_message(wire[4:52]):
+        raise ValueError('invalid notification handshake')
+    body, offset = bytearray(), 52
+    while len(body) < size:
+        end = offset + min(MAX_CHUNK, size - len(body)) + 16
+        body.extend(noise.decrypt(wire[offset:end]))
+        offset = end
+    return bytes(body)
+
+
 def encode_frame(kind, binding, channel, payload=b""):
     if kind not in (1, 2, 3) or (kind == 1 and len(payload) != 32) or (
             kind == 2 and not 16 <= len(payload) <= MAX_CHUNK + 16) or (kind == 3 and payload):
