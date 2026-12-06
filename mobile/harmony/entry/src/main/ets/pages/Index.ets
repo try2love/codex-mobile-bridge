@@ -25,6 +25,7 @@ import { SystemBars } from '../services/SystemBars';
 import { CloudAccount, CloudConnection, CloudDevice } from '../services/CloudAccount';
 import { CloudScope } from '../services/CloudScope';
 import { ArchiveObject } from '../services/OfflineArchive';
+import { NotificationRoute } from '../services/NotificationRoute';
 import { CloudPage } from './CloudPage';
 import { TaskNotifications } from '../services/TaskNotifications';
 
@@ -41,8 +42,14 @@ struct Index {
   private cloud: CloudAccount = new CloudAccount();
   private cloudConnection: CloudConnection | null = null;
   private cloudRevision: number = 0;
+  private cloudNoticeRevision: number = 0;
+  private cloudNoticeTimer: number = -1;
+  private cloudNotices: Map<string, TaskNotifications> = new Map();
+  private cloudSources: Map<string, CloudConnection> = new Map();
   private networkTimer: number = -1;
   private networkEpoch: string = '';
+  private notificationRevision: number = 0;
+  private notificationTap = (): void => { this.openNotification().catch(() => { this.toast('无法打开通知对应的聊天'); }); };
   @State addresses: string[] = [];
   @State input: string = '';
   @State activeOrigin: string = '';
@@ -85,8 +92,8 @@ struct Index {
   private foregroundChanged = (foreground: boolean): void => {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
-    if (foreground) { this.network.start().catch(() => {}); }
-    else { clearTimeout(this.networkTimer); this.network.stop(); }
+    if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); }
+    else { clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
     this.updateForeground();
   };
   private updateForeground(): void {
@@ -97,9 +104,10 @@ struct Index {
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
     context.eventHub.on('bridge-foreground', this.foregroundChanged);
+    context.eventHub.on('bridge-notification', this.notificationTap);
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
-    this.offline.authorized = (account, base, cookie, gateway) => { if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie); } this.alertsEnabled = (!this.cloudConnection && this.notifications.enabled()); };
+    this.offline.authorized = (account, base, cookie, gateway) => { if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie, gateway); } this.alertsEnabled = this.activeNotifications()?.enabled() ?? false; };
     this.offline.unauthorized = () => { this.notifications.detach(); this.alertsEnabled = false; };
     this.network.start().catch(() => {});
     this.bridge.offline = value => this.offline.enqueue(value);
@@ -107,17 +115,21 @@ struct Index {
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
     Promise.all([this.store.init(context), this.prefs.init(context), this.notifications.init(context), this.cloud.init(context), archive]).then(() => {
       this.addresses = this.store.list();
-      this.ready = true;
+      this.ready = true; this.refreshCloudNotifications(); this.notificationTap();
     }).catch(() => { this.errorText = '无法读取本机配置或离线存储'; });
   }
 
   aboutToDisappear(): void {
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
-    clearTimeout(this.networkTimer); this.cloudRevision++; this.closeCloud();
+    (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
+    clearTimeout(this.networkTimer); this.cloudRevision++; this.stopCloudNotifications(); this.closeCloud();
     this.guard.foreground = false; this.downloads.cancel(); this.offline.detach(); this.network.stop(); this.notifications.detach();
     this.cleanupStagedUploads();
   }
 
+  private activeNotifications(): TaskNotifications | undefined {
+    return this.cloudConnection ? this.cloudNotices.get(this.cloudConnection.archiveOrigin) : this.notifications;
+  }
   private networkChanged(): void {
     if (this.controllerAttached) { this.offline.publish(); }
     if (this.network.epoch === this.networkEpoch) { return; }
@@ -125,8 +137,9 @@ struct Index {
     if (!this.appForeground || !this.network.available) { return; }
     this.networkTimer = setTimeout(() => {
       if (!this.appForeground || !this.network.available) { return; }
-      this.cloud.networkChanged(); this.notifications.visibility(this.appForeground);
-
+      this.cloud.networkChanged(); this.notifications.recover();
+      for (const notice of this.cloudNotices.values()) { notice.recover(); }
+      this.refreshCloudNotifications();
       if (this.controllerAttached) { this.offline.publish(); }
     }, 200);
   }
@@ -135,8 +148,48 @@ struct Index {
     this.cloudConnection = null; this.cloudName = '';
     this.cloud.run({ 'op': 'close' }).catch(() => {});
   }
+  private stopCloudNotifications(): void {
+    this.cloudNoticeRevision++; clearTimeout(this.cloudNoticeTimer);
+    for (const notice of this.cloudNotices.values()) { notice.detach(); }
+    for (const source of this.cloudSources.values()) { CloudScope.remove(source.origin); }
+    this.cloudNotices.clear(); this.cloudSources.clear();
+    this.cloud.run({ 'op': 'notificationSources', 'active': false }).catch(() => {});
+  }
+  private async refreshCloudNotifications(): Promise<void> {
+    if (!this.ready || !this.appForeground) { return; }
+    const revision = ++this.cloudNoticeRevision; clearTimeout(this.cloudNoticeTimer);
+    try {
+      const value = await this.cloud.run({ 'op': 'notificationSources' });
+      if (revision !== this.cloudNoticeRevision || !this.appForeground) { return; }
+      const retained: string[] = [];
+      for (const row of value['sources'] as ArchiveObject[] || []) {
+        const source = new CloudConnection(row, row['profile'] as string, row['binding'] as string, row['name'] as string || '云电脑');
+        const existing = this.cloudSources.get(source.archiveOrigin);
+        let notice = this.cloudNotices.get(source.archiveOrigin);
+        if (!notice) { notice = new TaskNotifications(); await notice.init(getContext(this) as common.UIAbilityContext); }
+        if (revision !== this.cloudNoticeRevision || !this.appForeground) { notice.detach(); return; }
+        if (existing && existing.origin !== source.origin) { CloudScope.remove(existing.origin); }
+        CloudScope.add(source); notice.configureCloud(source); retained.push(source.archiveOrigin);
+        this.cloudSources.set(source.archiveOrigin, source); this.cloudNotices.set(source.archiveOrigin, notice);
+        await this.cloud.remember(source);
+      }
+      if (revision !== this.cloudNoticeRevision) { return; }
+      for (const address of Array.from(this.cloudNotices.keys())) {
+        if (!retained.includes(address) && !(value['errors'] as string[] || []).length) {
+          this.cloudNotices.get(address)?.detach(); this.cloudNotices.delete(address);
+          const source = this.cloudSources.get(address); if (source) { CloudScope.remove(source.origin); }
+          this.cloudSources.delete(address);
+        }
+      }
+      this.alertsEnabled = this.activeNotifications()?.enabled() ?? false;
+    } catch {} finally {
+      if (revision === this.cloudNoticeRevision && this.appForeground) {
+        this.cloudNoticeTimer = setTimeout(() => { this.refreshCloudNotifications(); }, 30000);
+      }
+    }
+  }
   private async cloudChanged(profile: string, operation: string): Promise<void> {
-    this.cloudRevision++; this.opening = false;
+    this.cloudRevision++; this.opening = false; this.stopCloudNotifications();
     if (['logout', 'remove', 'login'].includes(operation)) {
       if (this.cloudConnection?.profile === profile) { this.closeCloud(); this.inWeb = false; this.updateForeground(); }
       await this.archive.serial(async () => {
@@ -149,7 +202,7 @@ struct Index {
         return null;
       });
     }
-
+    this.refreshCloudNotifications();
   }
   private async openCloud(profile: string, binding: string, name: string, thread: string = '', host: string = 'local'): Promise<void> {
     if (!this.ready || this.opening) { return; }
@@ -174,10 +227,29 @@ struct Index {
       this.guard.navigate(next.origin); this.offline.detach(); this.notifications.detach(); this.cleanupStagedUploads();
       this.inWeb = true; this.cloudPage = false; this.updateForeground();
       if (this.controllerAttached) { this.controller.loadUrl(next.target(thread, host)); } else { this.webUrl = next.target(thread, host); }
-      this.errorText = ''; this.alertsEnabled = (!this.cloudConnection && this.notifications.enabled());
+      this.errorText = ''; this.alertsEnabled = this.activeNotifications()?.enabled() ?? false;
     } catch (error) { if (revision === this.cloudRevision) { this.toast((error as Error).message); } }
-    finally { if (revision === this.cloudRevision) { this.opening = false; } }
+    finally { if (revision === this.cloudRevision) { this.opening = false; this.notificationTap(); } }
   }
+  private async openNotification(): Promise<void> {
+    if (!this.ready || !this.appForeground || this.opening) { return; }
+    const key = NotificationRoute.take(); if (!key) { return; }
+    CloudDiagnostics.record('notification.tap', 'open');
+    const revision = ++this.notificationRevision;
+    const route = this.notifications.route(key);
+    if (!route || typeof route['base'] !== 'string') { return; }
+    const base = route['base'] as string, thread = route['thread'] as string || '', host = route['host'] as string || 'local';
+    if (route['profile']) {
+      const saved = this.cloud.route(base);
+      if (saved?.['profile'] !== route['profile'] || saved?.['binding'] !== route['binding']) { return; }
+      await this.openCloud(route['profile'] as string, route['binding'] as string, route['name'] as string, thread, host); return;
+    }
+    if (!this.addresses.includes(base)) { return; }
+    const account = await this.archive.serial(() => this.archive.forAddress(base)) as ArchiveAccount | null;
+    if (revision !== this.notificationRevision || !account || account.gateway !== route['gateway'] || account.identity !== route['identity'] || account.status !== 'valid') { return; }
+    await this.connect(base, thread, host);
+  }
+
   private cleanupStagedUploads(paths?: string[]): void {
     const targets = paths ?? this.stagedUploads;
     for (let i = 0; i < targets.length; i++) {
@@ -318,7 +390,7 @@ struct Index {
       this.errorText = '';
       this.inWeb = true; this.updateForeground();
     } catch { this.toast('无法打开地址，请检查网关地址和本机存储'); }
-    finally { this.opening = false; }
+    finally { this.opening = false; this.notificationTap(); }
   }
 
   private async remove(origin: string): Promise<void> {
@@ -329,7 +401,7 @@ struct Index {
       await this.store.save(next);
       this.addresses = next;
     } catch { this.toast('未能保存地址列表'); }
-    finally { this.opening = false; }
+    finally { this.opening = false; this.notificationTap(); }
   }
 
   private async scan(): Promise<void> {
@@ -533,7 +605,7 @@ struct Index {
           Button('刷新页面').onClick(() => { this.settingsOpen = false; this.controller.refresh(); })
           Button('保存的离线记录').onClick(() => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); })
           Button(this.alertsEnabled ? '关闭当前电脑前台任务提醒' : '开启当前电脑前台任务提醒').onClick(() => {
-            this.notifications.enable(!this.alertsEnabled).then(() => { this.alertsEnabled = (!this.cloudConnection && this.notifications.enabled()); })
+            this.activeNotifications()?.enable(!this.alertsEnabled).then(() => { this.alertsEnabled = this.activeNotifications()?.enabled() ?? false; })
               .catch(() => { this.toast('请先登录电脑，并允许系统通知'); });
           })
           Button('返回电脑列表').onClick(() => { this.settingsOpen = false; this.inWeb = false; this.updateForeground(); })

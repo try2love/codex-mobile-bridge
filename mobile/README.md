@@ -261,4 +261,4 @@ iOS 构建入口 `scripts/build-mobile-ios.py` 生成未签名 IPA 和包含受�
 
 ## HarmonyOS 实验工程
 
-[HarmonyOS 客户端](harmony/README.md)提供独立的单入口网页壳源码。当前未完成 DevEco 构建与真机验收，支持范围和签名配置见该目录说明。
+[HarmonyOS 客户端](harmony/README.md)提供独立的直连与原生云入口，已有未签名 HAP 构建和组件回归；签名安装与真机行为仍待验收。当前差异见 [iOS/鸿蒙 0603 Test 清单](../docs/mobile-parity-test-0603.md)。
