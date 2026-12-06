@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATHS = ('mobile/harmony', 'mobile/shared/web', 'mobile/shared/cloud', 'native/bridge-vnt', 'web', 'package.json',
-                'scripts/build-mobile-cloud-prototype.py',
+                'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
                 'scripts/build-mobile-harmony.py', 'scripts/prepare-harmony.py',
                 'scripts/build-offline-shell.py', 'bridge/api/assets.py',
                 'bridge/resources.py', 'bridge/__init__.py', 'bridge/api/__init__.py',
@@ -28,7 +28,7 @@ REQUIRED_SOURCES = ('mobile/harmony/AppScope/app.json5', 'mobile/harmony/build-p
                     'mobile/harmony/entry/src/main/cpp/exports.map',
                     'mobile/shared/cloud/Cargo.toml', 'mobile/shared/cloud/Cargo.lock',
                     'mobile/shared/cloud/src/lib.rs', 'mobile/shared/cloud/src/sealed_vault.rs',
-                    'mobile/shared/cloud/LICENSE.upstream', 'scripts/build-mobile-cloud-prototype.py',
+                    'mobile/shared/cloud/LICENSE.upstream', 'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
                     'native/bridge-vnt/Cargo.toml', 'native/bridge-vnt/src/lib.rs',
                     'native/bridge-vnt/vendor/vnt-core/LICENSE', 'native/bridge-vnt/upstream.json')
 

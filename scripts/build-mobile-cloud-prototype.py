@@ -8,6 +8,7 @@ import shutil
 import shlex
 import subprocess
 import zipfile
+from native_build_paths import append_rust_flags, build_environment as private_build_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / 'mobile/shared/cloud'
@@ -28,14 +29,14 @@ def build_environment(work, target):
     sysroot = env.get('CMB_CLOUD_RUST_SYSROOT') if target.endswith('-ohos') else None
     if sysroot:
         library = str(Path(sysroot) / 'lib/rustlib' / target / 'lib')
-        env['RUSTFLAGS'] = env.get('RUSTFLAGS', '') + ' --sysroot=' + str(Path(sysroot).resolve())
+        append_rust_flags(env, ['--sysroot=' + str(Path(sysroot).resolve())])
     if not Path(library).is_dir():
         raise RuntimeError('Rust target is not installed: ' + target + '. Install it explicitly before building.')
     target_dir = Path(env.get('CARGO_TARGET_DIR', work / 'target'))
     env['CARGO_TARGET_DIR'] = str(target_dir if target_dir.is_absolute() else ROOT / target_dir)
     if target.endswith(('apple-ios', 'apple-ios-sim')):
         env.setdefault('IPHONEOS_DEPLOYMENT_TARGET', '15.0')
-    return env
+    return private_build_environment(env, ROOT)
 
 
 def main():

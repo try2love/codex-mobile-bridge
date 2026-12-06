@@ -69,6 +69,8 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --target aarch64-apple-ios
           python scripts/build-mobile-ios.py
+      - name: Reject builder paths in both iOS deliverables
+        run: python scripts/check-artifact-privacy.py dist/mobile-preview --report .tmp/ios-path-privacy.json
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-iOS
