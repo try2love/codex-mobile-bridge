@@ -376,6 +376,8 @@ def _configure(home, application, cli):
              'application': os.path.normcase(str(Path(application).resolve())), 'cli': str(Path(cli).resolve())}
     if sys.platform == 'win32':
         value.update(launcher_settings(application))
+        value['command'] = _runtime_command(home)
+        value['launcher'] = value['command'][0]
         _write(root / 'settings.json', json.dumps(value))
         return
     launcher = root / 'codex-cli'
@@ -387,12 +389,26 @@ def _configure(home, application, cli):
 def _runtime_command(home):
     if not getattr(sys, 'frozen', False):
         return [sys.executable, str(project_root() / 'desktop.py')]
-    if sys.platform != 'darwin':
-        return [sys.executable]
     from .desktop_runtime_bundle import install
     with exclusive_lock(home, 'gateway-bundle', timeout=35):
         root = private_directory(directory(home) / 'bundles')
-        return [str(install(root, sys.executable))]
+        return [str(install(root, sys.executable, private_directory))]
+
+
+def _windows_runtime_command(home, value):
+    launcher = Path(value['launcher'])
+    command = value.get('command')
+    if command is not None:
+        from .desktop_runtime_bundle import verify
+        if command != [str(launcher)]:
+            raise DesktopRuntimeOutdated('共享运行时启动参数已变化，请重新初始化 Codex 原生连接')
+        verify(directory(home) / 'bundles', launcher, private_directory)
+        return list(command)
+    # Legacy registrations remain usable only while the original executable
+    # still matches; reading them must not migrate an active App's runtime.
+    if not launcher.is_file() or launcher.resolve() != Path(sys.executable).resolve():
+        raise DesktopRuntimeOutdated('网关程序已变化，请重新初始化 Codex 原生连接')
+    return [sys.executable] + ([] if getattr(sys, 'frozen', False) else [str(project_root() / 'desktop.py')])
 
 
 def _shell_launcher_script(home, cli, *, command=None):
@@ -455,16 +471,11 @@ def launch_environment(home, application):
     if value['application'] != os.path.normcase(str(Path(application).resolve())):
         raise DesktopRuntimeOutdated('Codex 程序已变化，请重新初始化共享接入')
     if sys.platform == 'win32':
-        launcher = Path(value['launcher'])
-        if not launcher.is_file() or launcher.resolve() != Path(sys.executable).resolve():
-            raise DesktopRuntimeOutdated('网关程序已变化，请重新初始化 Codex 原生连接')
+        command = _windows_runtime_command(home, value)
         from bridge.platforms.windows.codex_launch import install
         with exclusive_lock(home, 'ordinary-launch'):
             if takeover_disabled(home):
                 return {}
-            command = [sys.executable]
-            if not getattr(sys, 'frozen', False):
-                command.append(str(project_root()/'desktop.py'))
             command += ['codex-desktop-launch', '--configuration', str(directory(home)/'settings.json'), '--']
             launcher = install(directory(home), value, ordinary_launch_helper(), command, register_environment=False)
         return {'CODEX_CLI_PATH': str(launcher),
@@ -501,17 +512,13 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
             for previous in (codex_launch.get_environment(), os.environ.get(codex_launch.KEY)):
                 if previous and not codex_launch.owned_launcher(previous,directory(home)):
                     raise ValueError('已有其他 Codex 启动配置，保留原配置；当前连接不受影响')
-            command = [sys.executable]
-            if not getattr(sys, 'frozen', False):
-                command.append(str(project_root()/'desktop.py'))
+            command = _windows_runtime_command(home, value)
             command += ['codex-desktop-launch', '--configuration', str(directory(home)/'settings.json'), '--']
             # Capture the original registry value/type before first install.
             launcher = codex_launch.install(directory(home), value, ordinary_launch_helper(), command,
                                             register_environment=False)
             _record_environment(home,codex_launch,launcher)
             codex_launch.set_environment(launcher)
-            if value['launcher'] != str(Path(sys.executable).resolve()):
-                _write(directory(home)/'settings.json', json.dumps({**value, 'launcher': str(Path(sys.executable).resolve())}))
         return True
     if sys.platform == 'linux':
         from bridge.platforms.linux.codex_launch import install

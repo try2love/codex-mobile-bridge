@@ -1,11 +1,11 @@
-"""Retain complete macOS frozen bundles while their App-owned adapters run."""
+"""Retain complete frozen bundles while their App-owned adapters run."""
 from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import stat
-import tempfile
+import uuid
 
 
 def _signature(root):
@@ -13,6 +13,9 @@ def _signature(root):
     for path in sorted(root.rglob('*')):
         info = path.lstat()
         link = ''
+        if (getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+                and not stat.S_ISLNK(info.st_mode)):
+            raise ValueError('共享运行时包含不支持的重解析路径')
         if stat.S_ISLNK(info.st_mode):
             link = os.readlink(path)
             if os.path.isabs(link) or not path.resolve(strict=True).is_relative_to(root):
@@ -43,7 +46,21 @@ def _digest(root, signature):
     return digest.hexdigest()
 
 
-def install(root, executable):
+def verify(root, executable, private_directory):
+    """Verify a recorded generation without copying or selecting a newer one."""
+    executable = Path(executable)
+    target = executable.parent
+    if (target.parent != root or len(target.name) != 64 or not target.is_dir()
+            or executable.is_symlink() or not executable.is_file()):
+        raise ValueError('共享运行时副本路径无法确认')
+    private_directory(root)
+    private_directory(target)
+    if _digest(target, _signature(target)) != target.name:
+        raise ValueError('共享运行时副本已变化，请检查接入目录')
+    return executable
+
+
+def install(root, executable, private_directory):
     """Caller holds the per-home bundle lock and verifies the private root."""
     executable = Path(executable).resolve()
     source = executable.parent
@@ -52,17 +69,19 @@ def install(root, executable):
     digest = _digest(source, _signature(source))
     target = root / digest
     if target.exists() or target.is_symlink():
-        info = target.lstat()
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-                or _digest(target, _signature(target)) != digest):
-            raise ValueError('共享运行时副本已变化，请检查接入目录')
-        return target / executable.name
-    stage = Path(tempfile.mkdtemp(prefix='.stage-', dir=root))
+        return verify(root, target / executable.name, private_directory)
+    stage = private_directory(root / ('.stage-' + uuid.uuid4().hex))
     try:
         # PyInstaller onedir needs the executable, its support tree and relative
         # symlinks together. Never hardlink to a replaceable application bundle.
-        shutil.copytree(source, stage, symlinks=True, dirs_exist_ok=True)
-        stage.chmod(0o700)
+        # Keep the destination root's private POSIX mode / protected Windows
+        # DACL; copying the source directory metadata would replace its mode.
+        for path in source.iterdir():
+            if path.is_dir() and not path.is_symlink():
+                shutil.copytree(path, stage / path.name, symlinks=True)
+            else:
+                shutil.copy2(path, stage / path.name, follow_symlinks=False)
+        private_directory(stage)
         if _digest(stage, _signature(stage)) != digest or _digest(source, _signature(source)) != digest:
             raise ValueError('共享运行时程序正在变化，请重试')
         stage.rename(target)

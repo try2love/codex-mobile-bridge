@@ -66,6 +66,15 @@ class RuntimeBundleTests(unittest.TestCase):
         self.assertEqual((executable.parent / '_internal/library-link').read_bytes(), b'dependency-one')
         self.assertTrue((executable.parent / '_internal/library-link').is_symlink())
 
+    def test_linux_launcher_survives_replacing_gateway_installation(self):
+        with patch.object(runtime.sys, 'platform', 'linux'):
+            executable = self.configure()
+            shutil.rmtree(self.source)
+            self.assertEqual(executable.read_bytes(), b'fixture executable')
+            self.assertEqual((executable.parent / '_internal/library-link').read_bytes(), b'dependency-one')
+            self.assertEqual(runtime.launch_environment(self.home, self.application)['CODEX_CLI_PATH'],
+                             str(runtime.directory(self.home) / 'codex-cli'))
+
     def test_dependency_update_creates_new_generation_and_preserves_old_for_rollback(self):
         first = self.configure()
         first_stat = first.stat()
@@ -108,3 +117,37 @@ class RuntimeBundleTests(unittest.TestCase):
         runtime._write(root / 'codex-cli', runtime._shell_launcher_script(self.home, self.cli), 0o700)
         self.assertTrue(runtime.owned_cli_override(self.home, str(root / 'codex-cli'), set()))
         self.assertFalse((root / 'bundles').exists())
+
+
+@unittest.skipUnless(os.name == 'nt', 'Requires real Windows private-directory ACLs')
+class WindowsRuntimeBundleTests(unittest.TestCase):
+    def test_configured_dispatcher_keeps_private_bundle_after_installation_replacement(self):
+        from bridge.platforms.windows import codex_launch, local_service
+        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as temporary:
+            area = Path(temporary).resolve()
+            home = area / 'home'; home.mkdir()
+            source = area / 'installed/gateway'
+            internal = source / '_internal'; internal.mkdir(parents=True)
+            executable = source / 'codex-mobile-gateway.exe'; executable.write_bytes(b'fixture executable')
+            (internal / 'dependency.dll').write_bytes(b'dependency-one')
+            application, cli = area / 'Codex.exe', area / 'codex.exe'
+            with patch.object(runtime.sys, 'frozen', True, create=True), \
+                    patch.object(runtime.sys, 'executable', str(executable)), \
+                    patch.object(runtime, 'launcher_settings', return_value={'launcher': str(executable), 'sandboxFamily': 'fixture'}):
+                runtime._configure(home, application, cli)
+                value = runtime.settings(home)
+                retained = Path(value['launcher'])
+                self.assertEqual(value['command'], [str(retained)])
+                self.assertNotEqual(retained, executable)
+                local_service.directory(retained.parent)
+                shutil.rmtree(source)
+                with patch.object(codex_launch, 'install', return_value=area / 'helper.exe') as install, \
+                        patch.object(runtime, 'ordinary_launch_helper', return_value=area / 'helper.exe'):
+                    runtime.launch_environment(home, application)
+                self.assertEqual(install.call_args.args[3][0], str(retained))
+                self.assertEqual(retained.read_bytes(), b'fixture executable')
+                self.assertEqual((retained.parent / '_internal/dependency.dll').read_bytes(), b'dependency-one')
+                self.assertEqual(runtime.settings(home), value)
+                retained.write_bytes(b'corrupt')
+                with self.assertRaisesRegex(ValueError, '运行时副本'):
+                    runtime.launch_environment(home, application)
