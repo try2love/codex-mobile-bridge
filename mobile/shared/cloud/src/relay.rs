@@ -99,6 +99,20 @@ fn websocket_url(origin: &str) -> Result<String> {
     ))
 }
 
+fn notice_error(error: anyhow::Error) -> BridgeError {
+    if let Ok(error) = error.downcast::<reqwest::Error>() {
+        if let Some(status) = error.status() {
+            return BridgeError::Http {
+                status: status.as_u16(),
+                code: "notification_unavailable".into(),
+                message: "Cloud notifications are unavailable".into(),
+            };
+        }
+        return error.into();
+    }
+    BridgeError::Protocol("Invalid cloud notification response".into())
+}
+
 fn api_client() -> Result<Client> {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
@@ -897,8 +911,10 @@ impl Relay {
         }
         let proof_ready = !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty();
         if value["gateway_online"] == true {
-            if status == "active" {
+            if status == "active" && !proof_ready {
                 self.session().await?;
+            } else if status == "active" {
+                self.saved_safety_code()?;
             } else if status == "pending" && !proof_ready {
                 let _ = self.connect(Authorization::Pair(None)).await?;
             }
@@ -1060,6 +1076,49 @@ impl Relay {
         (self.status.borrow().as_str() == "connected")
             .then(|| self.generation.load(std::sync::atomic::Ordering::Acquire))
     }
+    fn notice_secret(&self) -> Result<BindingSecrets> {
+        if self.saved_safety_code()?.is_empty() {
+            return Err(BridgeError::Unauthenticated);
+        }
+        Ok(self.secret.read().unwrap().clone())
+    }
+
+    pub(crate) async fn notification_auth(&self) -> Result<()> {
+        let secret = self.notice_secret()?;
+        let value = api(
+            &secret.connection.origin,
+            &format!("/v1/bindings/{}", secret.connection.binding_id),
+            Method::GET,
+            None,
+            &secret.device_token,
+        )
+        .await?;
+        if self.check_binding(&value)? != "active" || value["device_revoked"] == true {
+            return Err(BridgeError::Relay("access_denied".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn notification_snapshot(&self, marker: Option<&[u8]>) -> Result<Value> {
+        let secret = self.notice_secret()?;
+        let private = zeroize::Zeroizing::new(checked(cloud_crypto::key(&secret.control_private))?);
+        let remote = checked(cloud_crypto::key(&secret.connection.desktop_public_key))?;
+        let request = bridge_vnt::notice::Request {
+            origin: &secret.connection.origin,
+            binding: id(&secret.connection.binding_id)?,
+            id: Uuid::new_v4(),
+            private: &private,
+            remote: &remote,
+        };
+        request.fetch(&api_client()?, &secret.device_token, marker).await.map_err(notice_error)
+    }
+
+    pub(crate) async fn notification_events(&self) -> Result<reqwest::Response> {
+        let secret = self.notice_secret()?;
+        let binding = id(&secret.connection.binding_id)?;
+        bridge_vnt::notice::events(&api_client()?, &secret.connection.origin, binding, &secret.device_token).await.map_err(notice_error)
+    }
+
     pub(crate) async fn ensure_session(&self) -> Result<u64> {
         self.session().await?;
         self.connected_generation().ok_or(BridgeError::Network)

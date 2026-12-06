@@ -37,6 +37,9 @@ uuid = { version = "*", features = ["v4", "serde"] }
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "*"
 
+[dev-dependencies]
+bridge-vnt = { path = "../../../native/bridge-vnt", features = ["test-fixture"] }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -131,6 +131,8 @@ class Transport:
     async def reconcile(self):
         result = await asyncio.to_thread(self.owner.accounts.device_request, '/v1/gateway/bindings', 'GET')
         for row in result.get('bindings', []):
+            if row['id'] not in self.scopes:
+                continue
             if row.get('status') in ('active', 'pending'):
                 try:
                     await self.prepare(row['id'])
