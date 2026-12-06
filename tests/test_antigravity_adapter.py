@@ -421,7 +421,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         adapter = manager.adapters['antigravity']
         with mock.patch.object(manager, '_account_model_identity', return_value='a'*64), \
                 mock.patch.object(manager, '_schedule_account_model_refresh'), \
-                mock.patch.object(manager, '_read', side_effect=lambda provider, action: adapter.call(action)), \
+                mock.patch.object(manager, '_read', side_effect=lambda provider, action, sid=None, body=None: adapter.call(action, sid, body)), \
                 mock.patch.object(adapter.cli, 'available', side_effect=lambda surface: surface != 'ide'), \
                 mock.patch.object(adapter, '_account', return_value={'models': [{'id': 'known'}]}) as read:
             good = manager._account_models('antigravity', refresh=True)
@@ -1002,9 +1002,9 @@ class AntigravitySafetyTests(unittest.TestCase):
 
     def test_model_scope_requires_current_selected_source_account(self):
         adapter = self.adapter()
-        with mock.patch.object(adapter.cli, 'user_status', side_effect=lambda surface: {'email': 'account-a'} if surface == 'app' else {}) as read:
+        with mock.patch.object(adapter.cli, 'user_status', side_effect=lambda surface, **kwargs: {'email': 'account-a'} if surface == 'app' else {}) as read:
             self.assertTrue(adapter.account_scope('app'))
-            read.assert_called_once_with('app')
+            read.assert_called_once_with('app', refresh=True)
             with self.assertRaisesRegex(BridgeUnavailable, '登录'):
                 adapter.account_scope('ide')
 
@@ -1075,10 +1075,12 @@ class AntigravitySafetyTests(unittest.TestCase):
             'traj_steps': {cid: [{}, {}, {}, ask_step]},
         }
 
-        def fake_rpc(method, body=None, *, surface='app'):
-            rpc_calls.append((surface, method, body))
+        def fake_rpc(method, body=None, *, surface='app', expected_identity=None):
+            rpc_calls.append((surface, method, body, expected_identity))
             if method == 'GetUserStatus':
                 return {'userStatus': {'email': 'dev@example.com'}} if surface == 'app' else {}
+            if method == 'RetrieveUserQuotaSummary':
+                return {}
             if method == 'GetAllCascadeTrajectories':
                 return {'trajectorySummaries': state['trajectories'] if surface == 'app' else {}}
             if method == 'GetCascadeTrajectory':
@@ -1095,6 +1097,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         req_id = f'agy-wait:app:{cid}:{traj_id}:3'
 
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='source-app'), \
                 mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
             listing = adapter.call('list')
             sess = next(s for s in listing['sessions'] if s['id'] == sid)
@@ -1126,8 +1129,9 @@ class AntigravitySafetyTests(unittest.TestCase):
                     '1': {'answers': ['Unit tests', 'extra lint']},
                 },
             })
-            _, last_method, last_body = rpc_calls[-1]
+            _, last_method, last_body, last_ident = rpc_calls[-1]
             self.assertEqual(last_method, 'HandleCascadeUserInteraction')
+            self.assertEqual(last_ident, 'source-app')
             ask_resp = last_body['interaction']['askQuestion']
             self.assertFalse(ask_resp['cancelled'])
             self.assertEqual(ask_resp['responses'][0]['writeInResponse'], 'Canary cluster')
@@ -1215,10 +1219,12 @@ class AntigravitySafetyTests(unittest.TestCase):
             },
         ]
 
-        def fake_rpc(method, body=None, *, surface='app'):
-            rpc_calls.append((surface, method, body))
+        def fake_rpc(method, body=None, *, surface='app', expected_identity=None):
+            rpc_calls.append((surface, method, body, expected_identity))
             if method == 'GetUserStatus':
                 return {'userStatus': {'email': 'dev@example.com'}} if surface == 'app' else {}
+            if method == 'RetrieveUserQuotaSummary':
+                return {}
             if method == 'GetAllCascadeTrajectories':
                 return {
                     'trajectorySummaries': {
@@ -1243,6 +1249,7 @@ class AntigravitySafetyTests(unittest.TestCase):
 
         parent_sid = gateway_id('app', parent_cid)
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='source-app'), \
                 mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
             detail = adapter.call('detail', parent_sid)
             reqs = {r['id']: r for r in detail['requests']}
@@ -1416,7 +1423,7 @@ class AntigravitySafetyTests(unittest.TestCase):
     def test_task_read_only_boundary_and_hook_queue_reliability(self):
         from relay.protocol import validate as validate_relay
         with self.assertRaises(PermissionError):
-            validate_relay('POST', f'/api/desktop-sessions/antigravity/stop-task?sessionId={gateway_id("app", CID)}', 10)
+            validate_relay('POST', f'/api/desktop-sessions/antigravity/eval?sessionId={gateway_id("app", CID)}', 10)
         self.assertTrue(re.fullmatch(PRE_TOOL_MATCHER, 'call_mcp_tool'))
         self.assertTrue(re.fullmatch(PRE_TOOL_MATCHER, 'send_command_input'))
         self.assertTrue(re.fullmatch(PRE_TOOL_MATCHER, 'browser_click'))
@@ -1943,20 +1950,20 @@ class AntigravitySafetyTests(unittest.TestCase):
             self.assertEqual(cat['models'][1]['efforts'], ['low', 'xhigh'])
             self.assertEqual([item['name'] for item in cat['usageSummary']['items']], ['Gemini 4 Argon', 'Gemini 4 Hydrogen', 'GPT-OSS 120B'])
 
-            # Missing or unsupported effort is rejected
+            # Missing or unsupported effort is rejected cleanly as preflight blocked (not permanent unknown)
             with self.assertRaisesRegex(ValueError, '思考强度'):
                 adapter.call('settings', sid, {'model': 'gemini-4-hydrogen'})
             bad_missing = manager.call('antigravity', 'settings', sid, {
                 'id': str(uuid.uuid4()), 'model': 'gemini-4-hydrogen',
                 'modelCatalogIdentity': cat['cache']['identity'],
             })
-            self.assertEqual(bad_missing['status'], 'unknown')
+            self.assertEqual(bad_missing['status'], 'blocked')
             self.assertIn('思考强度', bad_missing['message'])
             bad_unsupported = manager.call('antigravity', 'settings', sid, {
                 'id': str(uuid.uuid4()), 'model': 'gemini-4-hydrogen', 'effort': 'medium',
                 'modelCatalogIdentity': cat['cache']['identity'],
             })
-            self.assertEqual(bad_unsupported['status'], 'unknown')
+            self.assertEqual(bad_unsupported['status'], 'blocked')
             self.assertIn('不支持此思考强度', bad_unsupported['message'])
 
             # Grouped model + effort saves canonically & projects modelDisplayName
@@ -2119,3 +2126,237 @@ class AntigravitySafetyTests(unittest.TestCase):
                             adapter.call(action, sid, body)
             fork_rpc.assert_not_called()
             send_rpc.assert_not_called()
+
+    def test_default_model_goal_and_compact_normalize_empty_model_and_preflight_blocks(self):
+        from bridge.clients.errors import ResumePreflightBlocked
+        _create_surface_db(self.root, [self.row])
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        sent_calls = []
+
+        def fake_rpc(method, payload=None, *, surface='app', expected_identity=None):
+            if method == 'GetAllCascadeTrajectories':
+                return {'trajectorySummaries': {CID: {'status': 'CASCADE_RUN_STATUS_IDLE'}}}
+            if method == 'GetUserStatus':
+                return {'userStatus': {'cascadeModelConfigData': {'clientModelConfigs': []}}}
+            if method == 'GetSlashCommands':
+                return {'commands': [
+                    {'info': {'name': 'goal', 'type': 'SLASH_COMMAND_TYPE_SYSTEM'}},
+                    {'info': {'name': 'compact', 'type': 'SLASH_COMMAND_TYPE_SYSTEM'}},
+                ]}
+            if method == 'SendUserCascadeMessage':
+                sent_calls.append(payload)
+                return {}
+            return {}
+
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
+            self.assertEqual(adapter.call('goal', sid, {'operation': 'set', 'objective': 'ship it'})['status'], 'accepted')
+            self.assertEqual(adapter.call('compact', sid, {})['status'], 'accepted')
+            self.assertEqual(len(sent_calls), 2)
+            for payload in sent_calls:
+                self.assertNotIn('cascade_config', payload)
+
+            # Preflight errors raise ResumePreflightBlocked before any native mutation
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('goal', sid, {'operation': 'pause'})
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('work-mode', sid, {'mode': 'invalid'})
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('work-mode', sid, {'mode': 'plan'})
+
+    def test_hook_session_resolves_alternate_paths_without_list_scan_and_enforces_containment(self):
+        _create_surface_db(self.root, [self.row])
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        app_sid = gateway_id('app', CID)
+
+        conv_dir = self.root / 'brain' / CID
+        full_log = conv_dir / '.system_generated' / 'logs' / 'transcript_full.jsonl'
+        artifact_dir = conv_dir / '.system_generated' / 'artifacts'
+        pb_file = self.root / 'conversations' / f'{CID}.pb'
+        full_log.parent.mkdir(parents=True, exist_ok=True)
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        pb_file.parent.mkdir(parents=True, exist_ok=True)
+        full_log.write_text('{}\n', encoding='utf-8')
+        pb_file.write_bytes(b'pb')
+
+        with mock.patch.object(adapter.store, 'list_sessions', side_effect=AssertionError('must not scan 300 rows')):
+            self.assertEqual(adapter._hook_session({'conversation_id': CID, 'transcript_path': str(full_log)}), app_sid)
+            self.assertEqual(adapter._hook_session({'conversationId': CID, 'artifactDirectoryPath': str(artifact_dir)}), app_sid)
+            self.assertEqual(adapter._hook_session({'conversationId': CID, 'transcriptPath': str(pb_file)}), app_sid)
+            self.assertEqual(adapter._hook_session({'conversationId': CID, 'transcriptPath': ''}), app_sid)
+            self.assertIsNone(
+                adapter._hook_session({'conversationId': CID, 'transcriptPath': '/workspace/demo/.gemini/antigravity/transcript.jsonl'}),
+            )
+            self.assertIsNone(
+                adapter._hook_session({'conversationId': CID, 'transcriptPath': '/workspace/demo/.gemini/antigravity-ide/transcript.jsonl'}),
+            )
+            # Foreign path with no surface match must not fall back to pathless resolution
+            self.assertIsNone(
+                adapter._hook_session({'conversationId': CID, 'transcriptPath': '/tmp/unrelated/transcript.jsonl'}),
+            )
+            # Symlink leaf inside brain/<cid> is rejected
+            outside = Path(self.temp.name) / 'outside.jsonl'
+            outside.write_text('{}\n', encoding='utf-8')
+            sym_leaf = conv_dir / '.system_generated' / 'logs' / 'link.jsonl'
+            sym_leaf.symlink_to(outside)
+            self.assertIsNone(adapter._hook_session({'conversationId': CID, 'transcriptPath': str(sym_leaf)}))
+
+        # Multi-surface ambiguity: add identical CID in ide surface
+        ide_root = self.home / '.gemini' / 'antigravity-ide'
+        _create_surface_db(ide_root, [self.row])
+        ide_sid = gateway_id('ide', CID)
+        self.assertIsNone(adapter._hook_session({'conversationId': CID, 'transcriptPath': ''}))
+        self.assertIsNone(
+            adapter._hook_session({'conversationId': CID, 'transcriptPath': '/workspace/demo/.gemini/antigravity-ide/transcript.jsonl'}),
+        )
+
+        # Unreadable other surface DB fails closed on pathless lookup
+        with mock.patch.object(adapter.store, 'find_surfaces_for_cid', return_value=([{'key': 'app', 'root': self.root}], {'ide'})):
+            self.assertIsNone(adapter._hook_session({'conversationId': CID, 'transcriptPath': ''}))
+
+        # Symlinked brain/<cid> is rejected
+        sym_cid = '88888888-7777-4666-8555-444444444444'
+        sym_target = Path(self.temp.name) / 'outside-brain'
+        sym_target.mkdir()
+        (self.root / 'brain' / sym_cid).symlink_to(sym_target)
+        self.assertIsNone(
+            adapter._hook_session({'conversationId': sym_cid, 'transcriptPath': str(sym_target / 'transcript.jsonl')}),
+        )
+
+    def test_hook_queue_atomic_save_synthesized_id_queued_count_and_preflight_block(self):
+        from bridge.clients.errors import ResumePreflightBlocked
+        from bridge.clients.antigravity import hook_ipc
+        _create_surface_db(self.root, [self.row])
+        self.assertEqual(hook_ipc.HEARTBEAT_TTL, 300.0)
+        settings = self.directory / 'desktop-sessions/settings.json'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({'antigravityHome': str(self.home), 'enabled': {'antigravity': True}}))
+        sid = gateway_id('app', CID)
+        with mock.patch.object(HookIPCServer, '_start_server'):
+            hooks = HookIPCServer(self.directory)
+        self.addCleanup(hooks.close)
+        hooks.enqueue_follow_up(sid, 'legacy entry')
+        hooks._queues[sid].insert(0, 'corrupt-entry')
+        hooks._queues[sid][1].pop('id', None)
+
+        # Failed atomic save must not mutate in-memory queue
+        with mock.patch.object(hooks, '_save_json', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                hooks.update_queue_mode(sid, 'q-1', 'steer')
+        self.assertEqual(hooks.get_queued_items(sid)[0]['mode'], 'queue')
+
+        # Synthesized q-1 ID matches for both update and remove
+        updated = hooks.update_queue_mode(sid, 'q-1', 'steer')
+        self.assertEqual(updated['mode'], 'steer')
+        removed = hooks.remove_queued_item(sid, 'q-1')
+        self.assertEqual(removed['text'], 'legacy entry')
+        self.assertEqual(hooks.get_queued_items(sid), [])
+
+        hooks.enqueue_follow_up(sid, 'queued item 1', mode='queue')
+        hooks.enqueue_follow_up(sid, 'steer item 2', mode='steer')
+        with self.assertRaisesRegex(ValueError, 'Task\\(2条\\)'):
+            hooks.assert_account_idle(session_label=lambda s: 'Task' if s == sid else '')
+
+        manager = DesktopSessions(self.directory, gateway_running=True)
+        self.addCleanup(manager.close)
+        adapter = manager.adapters['antigravity']
+        adapter.hooks = hooks
+        with mock.patch.object(adapter.cli, 'available', return_value=False):
+            listed = adapter.call('list')
+            self.assertEqual(listed['sessions'][0]['queuedCount'], 2)
+            detail = adapter.call('detail', sid)
+            self.assertEqual(detail['session']['queuedCount'], 2)
+            self.assertEqual(len(detail['queued']), 2)
+            self.assertTrue(all({'id', 'text', 'mode', 'createdAt'} <= set(item) for item in detail['queued']))
+        with self.assertRaises(ResumePreflightBlocked):
+            adapter.call('queue-action', sid, {'operation': 'cancel', 'queueId': 'missing-id'})
+        res = manager.call('antigravity', 'queue-action', sid, {'id': str(uuid.uuid4()), 'operation': 'cancel', 'queueId': 'missing-id'})
+        self.assertEqual(res['status'], 'blocked')
+
+    def test_account_scope_skips_unavailable_surfaces_and_refreshes_identity(self):
+        adapter = self.adapter()
+        with mock.patch.object(adapter.cli, 'available', side_effect=lambda s: s == 'app'), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='proc-1'), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', return_value={'userStatus': {'email': 'a@example.test'}}) as rpc:
+            scope1 = adapter.account_scope()
+            scope2 = adapter.account_scope()
+            self.assertTrue(scope1)
+            self.assertEqual(scope1, scope2)
+            self.assertEqual(rpc.call_count, 2)
+            adapter.cli._invalidate_trajectories_cache()
+            self.assertFalse(adapter.cli._user_status_cache)
+            adapter.account_scope()
+            self.assertEqual(rpc.call_count, 3)
+
+    def test_catalog_preserves_false_effort_capability_and_send_queue_respects_pending_approvals(self):
+        from bridge.clients.errors import ResumePreflightBlocked
+        from bridge.clients.antigravity import setup as agy_setup
+        self.assertFalse(hasattr(agy_setup, 'discover_agy_binary'))
+
+        adapter = self.adapter()
+        sid = gateway_id('app', CID)
+        with mock.patch.object(HookIPCServer, '_start_server'):
+            adapter.hooks = HookIPCServer(self.directory / 'hooks')
+        no_effort_models = {
+            'models': [{'id': 'flat-1', 'name': 'Flat 1', 'efforts': [], 'supportsEffort': False, 'nativeModel': 'MODEL_FLAT'}],
+            'userStatus': {'name': 'User'},
+            'notice': '',
+        }
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'catalog_models', return_value=no_effort_models), \
+                mock.patch.object(adapter.cli, 'slash_commands', return_value=[]):
+            models_cat = adapter.call('catalog', sid, {'section': 'models'})
+            full_cat = adapter.call('catalog', sid, {})
+            self.assertFalse(models_cat['capabilities']['effort'])
+            self.assertFalse(full_cat['capabilities']['effort'])
+
+        # Pending approval with momentarily idle native_busy & empty active_cids must NOT bypass into SendUserCascadeMessage
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.store, 'is_native_busy', return_value=False), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.hooks, 'has_pending_approvals', return_value=True), \
+                mock.patch.object(adapter.hooks, 'has_recent_heartbeat', return_value=False), \
+                mock.patch.object(adapter.cli, 'send_user_message') as send_rpc:
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('send', sid, {'text': 'cannot bypass', 'mode': 'queue'})
+            send_rpc.assert_not_called()
+
+        # When heartbeat IS active while approval is pending, mode='queue' enqueues instead of direct SendUserCascadeMessage
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.store, 'is_native_busy', return_value=False), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.hooks, 'has_pending_approvals', return_value=True), \
+                mock.patch.object(adapter.hooks, 'has_recent_heartbeat', return_value=True), \
+                mock.patch.object(adapter.cli, 'send_user_message') as send_rpc:
+            res = adapter.call('send', sid, {'text': 'queue safely', 'mode': 'queue'})
+            self.assertEqual(res['status'], 'queued')
+            send_rpc.assert_not_called()
+
+    def test_invalidate_trajectories_cache_clears_all_caches_and_switch_account_calls_it(self):
+        from bridge.clients.antigravity.account_switch import switch_account
+        adapter = self.adapter()
+        cli = adapter.cli
+        cli._trajectories_cache['app'] = (1.0, {}, set())
+        cli._annotations_cache['app'] = {CID: {'title': 'T'}}
+        cli._context_window_cache[('app', CID)] = (1.0, 1, {'contextWindow': 1000}, True)
+        cli._waiting_cache['agy-wait:app:1:t:0'] = {'surface': 'app'}
+        cli._variant_cache['app'] = {'v': ('b', 'high', 'B')}
+        cli._base_cache['app'] = {'b': {'name': 'B'}}
+        cli._quota_cache['app'] = (('p', 'u'), 1.0, {'groups': []})
+        cli._user_status_cache['app'] = ('p', 1.0, {'email': 'a@b'})
+
+        cli._invalidate_trajectories_cache('app')
+        for cache in (cli._trajectories_cache, cli._annotations_cache, cli._context_window_cache,
+                      cli._waiting_cache, cli._variant_cache, cli._base_cache, cli._quota_cache, cli._user_status_cache):
+            self.assertEqual(cache, {})
+
+        # Verify switch_account invalidates caches after restore
+        cli._user_status_cache['app'] = ('p', 1.0, {'email': 'old@b'})
+        store = mock.Mock(lock=threading.RLock())
+        store.restore.return_value = {'accounts': [], 'activeIds': [], 'message': 'ok'}
+        with mock.patch('bridge.clients.antigravity.account_switch.native.prepare', return_value=None):
+            switch_account(store, adapter, {}, 'saved')
+        self.assertEqual(cli._user_status_cache, {})

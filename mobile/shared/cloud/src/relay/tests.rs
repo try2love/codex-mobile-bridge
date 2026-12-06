@@ -45,6 +45,7 @@ fn binding(account: &AccountSecrets) -> Value {
 
 #[tokio::test]
 async fn directory_reads_preserve_unpaired_computers_without_creating_requests() {
+        let _network_scope = crate::web::fixture_scope().lock().await;
     let (socket, origin) = listener(); let account = account(&origin); let record = binding(&account);
     let other = json!({"id":Uuid::new_v4(), "name":"Unpaired", "control_public_key":record["gateway_public_key"], "online":true});
     let scope = json!({"version":1, "origin":origin, "account_id":account.account_id, "device_id":account.installation_id});
@@ -60,6 +61,7 @@ async fn directory_reads_preserve_unpaired_computers_without_creating_requests()
 
 #[tokio::test]
 async fn another_account_cannot_supply_a_directory_for_this_installation() {
+        let _network_scope = crate::web::fixture_scope().lock().await;
     let (socket, origin) = listener(); let account = account(&origin);
     let server = serve(socket, vec![capabilities_fixture(), json!({"bindings":[],"gateways":[],"access":
         {"version":1,"origin":origin,"account_id":Uuid::new_v4(),"device_id":account.installation_id}})]);
@@ -69,6 +71,7 @@ async fn another_account_cannot_supply_a_directory_for_this_installation() {
 
 #[tokio::test]
 async fn explicit_repair_targets_the_exact_previous_binding() {
+        let _network_scope = crate::web::fixture_scope().lock().await;
     let (socket, origin) = listener(); let account = account(&origin); let mut record = binding(&account);
     let previous = Uuid::new_v4().to_string(); record["status"] = json!("pending"); record["replaces_binding_id"] = json!(previous);
     let gateway = parse_gateway(&origin, &record["gateway_id"], &record["gateway_name"], &record["gateway_public_key"], true).unwrap();
@@ -90,4 +93,52 @@ fn a_qr_requires_the_current_binding_full_fingerprint_and_one_challenge() {
     for invalid in [payload.replace("ABCDEF12","ABCDEF13"),payload.replace(&secret.connection.binding_id,&Uuid::new_v4().to_string()),format!("{payload}:extra"),payload.replace(nonce,&nonce.to_uppercase())] {
         assert!(scan_token(&secret,&invalid).is_err());
     }
+}
+
+
+#[tokio::test]
+async fn network_handover_cancels_stalled_http_without_replaying_and_drops_old_pool() {
+    use http_body_util::Full;
+    use hyper::{Request, Response, body::Incoming, service::service_fn};
+    use hyper_util::rt::TokioIo;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _scope = crate::web::fixture_scope().lock().await;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1",0)).await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let received = Arc::new(tokio::sync::Notify::new());
+    let stop = CancellationToken::new();
+    let shutdown=stop.clone();let count=accepts.clone();let posted=writes.clone();let signal=received.clone();
+    let server=tokio::spawn(async move {
+        loop {
+            let stream=tokio::select! {_=shutdown.cancelled()=>return, next=listener.accept()=>next.unwrap().0};
+            count.fetch_add(1,Ordering::SeqCst);
+            let posted=posted.clone();let signal=signal.clone();let shutdown=shutdown.clone();
+            tokio::spawn(async move {
+                let service=service_fn(move |request:Request<Incoming>| {
+                    let posted=posted.clone();let signal=signal.clone();
+                    async move {
+                        if request.uri().path()=="/v1/stall" {
+                            posted.fetch_add(1,Ordering::SeqCst);signal.notify_one();
+                            return std::future::pending::<std::result::Result<Response<Full<bytes::Bytes>>,std::convert::Infallible>>().await;
+                        }
+                        Ok(Response::new(Full::new(bytes::Bytes::from_static(b"{\"ok\":true}"))))
+                    }
+                });
+                tokio::select! {_=shutdown.cancelled()=>{}, _=hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream),service)=>{}}
+            });
+        }
+    });
+    for _ in 0..2 { assert_eq!(api(&origin,"/v1/probe",Method::GET,None,"").await.unwrap()["ok"],true); }
+    assert_eq!(accepts.load(Ordering::SeqCst),1,"Stable network should reuse the HTTPS client pool");
+    let old=origin.clone();
+    let stalled=tokio::spawn(async move {api(&old,"/v1/stall",Method::POST,Some(json!({})),"").await});
+    tokio::time::timeout(Duration::from_secs(1),received.notified()).await.unwrap();
+    reset_api_network();
+    assert!(tokio::time::timeout(Duration::from_millis(500),stalled).await.unwrap().unwrap().is_err());
+    assert_eq!(api(&origin,"/v1/probe",Method::GET,None,"").await.unwrap()["ok"],true);
+    assert_eq!(accepts.load(Ordering::SeqCst),2,"Handover must use a fresh connection");
+    assert_eq!(writes.load(Ordering::SeqCst),1,"Unknown POST cannot be replayed");
+    stop.cancel();server.await.unwrap();
 }

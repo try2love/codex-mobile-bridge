@@ -2,6 +2,12 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"打开系统设置":"Open System Settings",
+"稍后":"Later",
+"设置宿主机文件访问":"Set up host file access",
+"文件访问权限…":"File Access Permissions…",
+"浏览文件和选择新会话目录需要访问宿主机文件。你可以按需授权文件夹；如需跨目录访问，可在“隐私与安全性 → 完整磁盘访问权限”中添加并启用下方应用。授权后请在菜单栏选择“停止网关并退出”，再重新打开此应用。稍后也可从菜单栏的“文件访问权限…”重新打开。":"Browsing files and choosing a folder for new chats requires host file access. You can grant access to individual folders as needed. For access across folders, add and enable the app below in Privacy & Security → Full Disk Access. After granting access, choose Stop Gateway and Quit in the menu bar, then reopen this app. You can reopen this guide from File Access Permissions… in the menu bar.",
+
 "保存文件大小阈值":"Save file size limit",
 "上传与点击下载阈值（MiB）":"Upload and click-to-download limit (MiB)",
 "目录上传和普通点击下载使用此阈值；文件标签页中长按或右键下载不限此大小。聊天附件限制保持独立。":"Directory uploads and ordinary click downloads use this limit. Long-press or right-click downloads in Files are exempt. Chat attachment limits are separate.",
@@ -1027,6 +1033,11 @@ const en={
 "保存后原位更新消息，原附件、Skill 和发送设置保持不变。":"Save in place, keeping attachments, skills and send settings.",
 "这次保存的结果尚未确认，请刷新检查；不会自动再次保存。":"This save is unconfirmed. Refresh to check; it will not be retried automatically.",
 "保存结果尚未确认，编辑内容已保留":"Save unconfirmed. Your edit has been kept.",
+"排队消息已发送或移除":"The queued message has already been sent or removed.",
+"编辑内容已保留，可移入输入框继续编辑。":"Your edit has been kept. Move it to the composer to continue editing.",
+"这次操作的结果尚未确认，原消息内容已保留。请先核对队列和聊天记录，避免重复发送。":"The result is unconfirmed. Your original message has been kept. Check the queue and chat history before sending it again.",
+"移入输入框":"Move to composer",
+"原消息可能已经送达。确定将保留的内容移入输入框？":"The original message may already have been delivered. Move the saved text to the composer?",
 "这条消息已开始发送或不在队列中，编辑内容已保留。":"This message is sending or no longer queued. Your edit has been kept.",
 "原消息已在其他页面修改，编辑内容已保留，请结束编辑后重新选择消息。":"Another page changed this message. Your edit has been kept. Close the editor and select the message again.",
 "请刷新消息队列后再保存，编辑内容已保留。":"Refresh the queue before saving. Your edit has been kept.",
@@ -1109,7 +1120,6 @@ const en={
 "正在加载图表…":"Loading diagram…",
 "图表加载失败，请关闭后重试。":"Diagram failed to load. Close and try again.",
 "读取源码失败，请重试。":"Could not load source. Try again.",
-"全部会话":"All chats",
 "当前聊天模型不在可用列表中，请选择模型后应用。":"The current chat model is unavailable. Select an offered model to apply.",
 "会话类型":"Chat type",
 "同时应用到本机 CLI":"Also apply to local CLI",
@@ -4698,7 +4708,32 @@ const en={
 "待发消息编辑失败":"Could not save the edited outbox message.",
 "仍有附件需要联网后上传。草稿已保留。":"Some attachments still need to upload when connected. Your draft is still here.",
 "文件尚未上传，请重新选择后上传。":"This file was not uploaded. Select it again to upload.",
-"特殊工作模式需联网发送。草稿已保留。":"Special work modes require a connection to send. Your draft is still here."
+"特殊工作模式需联网发送。草稿已保留。":"Special work modes require a connection to send. Your draft is still here.",
+"跳过此题":"Skip this question",
+"请先发送附件和 Skill，再单独设定目标":"Send attachments and Skills first, then set a goal separately.",
+"官方账号额度":"Official account quota",
+"可手动填写模型":"You can enter a model manually",
+"刷新模型确认账号后方可创建":"Refresh models to verify the account before creating",
+"手动输入模型":"Enter model manually",
+"主聊天":"Main chat",
+"官方登录":"Official sign-in",
+"添加":"Add",
+"复制失败，请重试":"Copy failed. Please try again.",
+"正在读取本机附件…":"Loading local attachment…",
+"此附件未保存到本机，请联网查看。":"This attachment is not saved on this device. Connect online to view it.",
+"默认关闭。开启后检测网络变化，更新所选网卡的 IP 入口，并恢复失效的临时 HTTPS 连接。开关即时保存，无需重启网关。":"Off by default. When enabled, detects network changes, updates the selected interface's IP entry, and recovers expired temporary HTTPS connections. Saved immediately without restarting the gateway.",
+"桌面客户端":"Desktop client",
+"会话已创建，标题结果待核对；请在原客户端检查":"Chat created, but the title could not be confirmed. Check it in the original client.",
+"插话":"Steer",
+"改为插话":"Switch to steer",
+"改为排队":"Switch to queue",
+"待发送队列（{count}）":"Pending queue ({count})",
+"管理队列":"Manage queue",
+"排队操作失败":"Queue action failed",
+"排队操作无效":"Invalid queue action",
+"协作面板":"Swarm board",
+"内容较长，仅展示最新部分。":"Output is long; showing only the latest portion.",
+"暂无可展示的任务详情。":"No task details available to display."
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}

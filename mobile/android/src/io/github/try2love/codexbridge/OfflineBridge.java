@@ -23,6 +23,8 @@ import android.webkit.WebMessagePort;
 import android.webkit.WebView;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONObject;
@@ -80,7 +82,7 @@ final class OfflineBridge {
    @Override public void onMessage(WebMessagePort port,WebMessage message) {
     if(link!=local||!current.getAsBoolean())return;
     String value=message.getData();
-    if("ready".equals(value)){local.ready=true;publish();return;}
+    if("ready".equals(value)){local.ready=true;if(local.grant!=null)CloudDiagnostics.record("cache.bridge","ready",0);publish();return;}
     if(!local.ready||!foreground||value==null||value.length()>2_000_000)return;
     try {
      JSONObject command=new JSONObject(value);
@@ -151,6 +153,11 @@ final class OfflineBridge {
    reply.put("id",id);
    if(link!=local||!foreground)return;
    String type=command.getString("type"),gateway=command.optString("gatewayId"),identity=command.optString("identity");
+   boolean preview="preview".equals(type);
+   if(preview){
+    type=command.optString("action");
+    if(!"list".equals(type)&&!"session".equals(type)&&!"transferAttachment".equals(type))throw new IllegalArgumentException();
+   }
    JSONObject result;
    if("auth".equals(type)&&!"valid".equals(command.optString("status"))) {
     String status=command.getString("status");
@@ -161,7 +168,7 @@ final class OfflineBridge {
    }else{
     if(gateway.isEmpty()||identity.isEmpty()||gateway.length()>256||identity.length()>256)throw new IllegalArgumentException();
     if(!TRANSFER_COMMANDS.contains(type)&&!OfflineArchive.composerAction(type)&&!"auth".equals(type)&&!"state".equals(type)&&!"merge".equals(type)&&!"read".equals(type)&&!"list".equals(type)&&!"session".equals(type)&&!"appearance".equals(type))throw new IllegalArgumentException();
-    OfflineArchive.Account account=authorize(local,gateway,identity,"auth".equals(type));
+    OfflineArchive.Account account=preview?previewAccount(local,gateway,identity):authorize(local,gateway,identity,"auth".equals(type));
     if(link!=local||!foreground)return;
     if(account==null)throw new IllegalStateException("Login required");
     if(OfflineArchive.composerAction(type)){
@@ -359,6 +366,24 @@ final class OfflineBridge {
   return local.account;
  }
 
+ // The document guard reads WebView.getUrl(); evaluate it on the UI thread,
+ // while leaving HTTP and archive I/O on the worker. Recheck at reply delivery too.
+ private boolean currentOnUiThread(Link local)throws Exception {
+  FutureTask<Boolean> check=new FutureTask<>(()->link==local&&foreground&&local.current.getAsBoolean());
+  owner.runOnUiThread(check);
+  try{return check.get(5,TimeUnit.SECONDS);}finally{check.cancel(false);}
+ }
+
+ // A current app-owned cloud view may read its previously verified local archive.
+ // This never binds local.account or grants merge, transfer or business-write authority.
+ private OfflineArchive.Account previewAccount(Link local,String gateway,String identity)throws Exception {
+  if(!currentOnUiThread(local)||local.grant==null)throw new IllegalStateException("Changed cloud view");
+  local.grant.authorize(local.address+"/api/auth");
+  OfflineArchive.Account account=archive.forAddress(local.archiveAddress);
+  if(!same(account,gateway,identity)||!"valid".equals(account.status))throw new IllegalStateException("Archive unavailable");
+  return account;
+ }
+
  private OfflineArchive.Account authorizeCloud(Link local,String gateway,String identity,boolean refresh)throws Exception {
   local.grant.authorize(local.address+"/api/auth");
   if(!refresh&&same(local.account,gateway,identity)){
@@ -367,7 +392,7 @@ final class OfflineBridge {
   }
   EventClient.OfflineVerification verified=EventClient.verifyOffline(local.address,"/api/auth",null,local.grant::authorize);
   local.grant.authorize(local.address+"/api/auth");
-  if(link!=local||!foreground||!local.current.getAsBoolean())throw new IllegalStateException("Changed cloud view");
+  if(!currentOnUiThread(local))throw new IllegalStateException("Changed cloud view");
   if(verified.rejection!=null){setStatus(archive.forAddress(local.archiveAddress),verified.rejection);throw new IllegalStateException("Login rejected");}
   JSONObject auth=verified.value,scope=auth.optJSONObject("sessionSync");
   if(!auth.optBoolean("authenticated")||scope==null||scope.optInt("version")!=1||!gateway.equals(scope.optString("gatewayId"))||!identity.equals(scope.optString("identity")))throw new IllegalStateException("Wrong login scope");

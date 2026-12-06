@@ -387,7 +387,7 @@ class CloudWeb:
                 self.wake.clear()
                 try:
                     await asyncio.wait_for(self.wake.wait(), 1)
-                except TimeoutError:
+                except asyncio.TimeoutError:
                     pass
         finally:
             await self.disconnect()

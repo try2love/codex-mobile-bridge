@@ -6,7 +6,6 @@ import json
 import threading
 import time
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 
 from bridge.features.notifications.channels import read_json, write_json
@@ -28,9 +27,9 @@ class MobileEvents:
         self.path = Path(directory) / 'mobile-events.json'
         self.lock = threading.RLock()
         self.condition = threading.Condition(self.lock)
+        self.listeners = set()
         self.generation = 0
         self.closed = False
-        self._append_wakes = set()
         self.value = read_json(self.path, {'streamId': uuid.uuid4().hex, 'cursor': 0, 'events': []})
         if 'pending' not in self.value:
             self.value['pending'] = [self.metadata(event) for event in self.value['events']
@@ -53,24 +52,25 @@ class MobileEvents:
         with self.lock:
             return self.generation
 
+    def subscribe(self, listener):
+        # Callbacks only signal their owner; they must not perform I/O here.
+        with self.lock:
+            self.listeners.add(listener)
+
+    def unsubscribe(self, listener):
+        with self.lock:
+            self.listeners.discard(listener)
+
     def changed(self):
         with self.condition:
             self.generation += 1
             self.condition.notify_all()
+            for listener in self.listeners:
+                listener()
 
     def wait(self, version, timeout):
         with self.condition:
             self.condition.wait_for(lambda: self.closed or self.generation != version, timeout)
-
-    @contextmanager
-    def wake_on_append(self, wake):
-        with self.lock:
-            self._append_wakes.add(wake)
-        try:
-            yield
-        finally:
-            with self.lock:
-                self._append_wakes.discard(wake)
 
     def close(self):
         with self.condition:
@@ -93,8 +93,6 @@ class MobileEvents:
             write_json(self.path, updated)
             self.value = updated
             self.changed()
-            for wake in self._append_wakes:
-                wake()
 
     def acknowledge(self, provider, stream, through, *, host=None, thread_id=None):
         if (provider not in (*self.PROVIDERS, 'all') and not desktop_client('desktop:' + str(provider))) or type(through) is not int or through < 0:

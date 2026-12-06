@@ -8,7 +8,6 @@ import secrets
 import threading
 import time
 import uuid
-from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -127,7 +126,7 @@ class Connector:
         self.config = self.secret = None
         self.sessions = {}
         self.notifications = CloudNotifications(directory)
-        self.notification_wake = asyncio.Event()
+        self._notification_wake = None
         self.notification_feed = False
         self.notification_revision_sent = None
         self.wake = None
@@ -135,6 +134,13 @@ class Connector:
         self.transport = Transport(self)
         self.policy_generation = 0
         self.last_status = None
+
+    @property
+    def notification_wake(self):
+        # Python 3.9 binds primitives at creation; the worker owns this loop.
+        if self._notification_wake is None:
+            self._notification_wake = asyncio.Event()
+        return self._notification_wake
 
     def preview_public_key(self):
         return base64.b64encode(public_key(base64.b64decode(self.secret['preview_private'], validate=True))).decode('ascii')
@@ -565,6 +571,15 @@ class Connector:
                 self.server.auth.logout(token)
         self.sessions.clear()
 
+    def configure_local_auth(self):
+        from bridge.features.auth.session_transfer import namespace
+        auth = self.server.auth
+        auth.cookie_name = 'codex_cloud_' + scope(self.config['origin'], self.config['account_id']) + '_' + self.config['gateway_id']
+        # Stable display-cache identity, independent of ephemeral loopback ports
+        # and direct-login sessions. Re-pairing to another desktop key isolates it.
+        peer = public_key(decode_key(self.secret['control_private'])).hex()
+        auth.session_sync = namespace(None, auth.cookie_name + '_' + peer, '')
+
     async def connect(self, remote):
         import aiohttp
         if self.config and self.config != self.accounts.config():
@@ -577,7 +592,7 @@ class Connector:
         self.notification_feed = capabilities.get('notification_feed') == 'bridge-notifications-v1'
         if capabilities.get('transport', {}).get('protocol') != 'vnt-v1':
             raise CloudError('protocol_upgrade_required')
-        self.server.auth.cookie_name = 'codex_cloud_' + scope(self.config['origin'], self.config['account_id']) + '_' + self.config['gateway_id']
+        self.configure_local_auth()
         url = self.config['origin'].replace('https://', 'wss://', 1) + '/v1/ws/gateway'
         async with remote.ws_connect(url, headers={'Authorization': 'Bearer ' + self.secret['device_token'],
                                                   'X-Bridge-Control': 'access-v1', 'X-Bridge-Events': 'directory-v1',
@@ -659,6 +674,8 @@ class Connector:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20),
                                              connector=aiohttp.TCPConnector(ssl=client_context()),
                                              cookie_jar=aiohttp.DummyCookieJar(), trust_env=True, trace_configs=[trace]) as remote:
+                from bridge.features.network.cloud_http import CloudHTTP
+                self.accounts.http_request = CloudHTTP(remote)
                 pump = asyncio.create_task(self.notification_pump())
                 policy = asyncio.create_task(self.watch_policy())
                 from bridge.features.network.cloud_web import CloudWeb
@@ -708,45 +725,51 @@ class Connector:
                     policy.cancel()
                     web.cancel()
                     await asyncio.gather(pump, policy, web, return_exceptions=True)
+                    self.accounts.http_request = None
 
     async def notification_pump(self):
         manager = self.gateway.notifications
+        inbox = manager.mobile if manager else None
+        wake = self.notification_wake
         loop = asyncio.get_running_loop()
-        wake = self.notification_wake.set
-        with manager.mobile.wake_on_append(lambda: loop.call_soon_threadsafe(wake)) if manager else nullcontext():
-            await self.wait_for_notifications()
-
-    async def wait_for_notifications(self):
-        revision, retry_at, failures = None, None, 0
-        while not self.closed.is_set():
-            invalidated = self.notification_wake.is_set()
-            self.notification_wake.clear()
-            delay = None
-            try:
-                connected = bool(self.ws and not self.ws.closed)
-                if self.relay_current() and (connected or self.transport.active()):
-                    manager = self.gateway.notifications
-                    current = notification_revision(manager) if manager else ()
-                    if current != revision or invalidated:
-                        revision, retry_at, failures = current, time.time(), 0
-                    # Detached P2P still needs a periodic authority check.
-                    if not connected or retry_at is not None and retry_at <= time.time():
-                        retry_at = await self.recheck_access()
-                        failures = 0
-                    delay = NOTIFICATION_LOCAL_SCAN if manager or not connected else None
-                    if retry_at is not None:
-                        due = max(.1, retry_at - time.time())
-                        delay = due if delay is None else min(delay, due)
-                else:
-                    revision, retry_at, failures = None, None, 0
-            except Exception:
-                failures += 1
-                delay = min(30, 2 ** min(failures, 5)) if failures <= 6 else 5
-                retry_at = time.time() + delay if failures <= 6 else None
-            try:
-                await asyncio.wait_for(self.notification_wake.wait(), delay)
-            except TimeoutError:
-                pass
+        def changed():
+            loop.call_soon_threadsafe(wake.set)
+        if inbox:
+            inbox.subscribe(changed)
+        try:
+            revision, retry_at, failures = None, None, 0
+            while not self.closed.is_set():
+                invalidated = self.notification_wake.is_set()
+                self.notification_wake.clear()
+                delay = None
+                try:
+                    connected = bool(self.ws and not self.ws.closed)
+                    if self.relay_current() and (connected or self.transport.active()):
+                        manager = self.gateway.notifications
+                        current = notification_revision(manager) if manager else ()
+                        if current != revision or invalidated:
+                            revision, retry_at, failures = current, time.time(), 0
+                        # Detached P2P still needs a periodic authority check.
+                        if not connected or retry_at is not None and retry_at <= time.time():
+                            retry_at = await self.recheck_access()
+                            failures = 0
+                        delay = NOTIFICATION_LOCAL_SCAN if manager or not connected else None
+                        if retry_at is not None:
+                            due = max(.1, retry_at - time.time())
+                            delay = due if delay is None else min(delay, due)
+                    else:
+                        revision, retry_at, failures = None, None, 0
+                except Exception:
+                    failures += 1
+                    delay = min(30, 2 ** min(failures, 5)) if failures <= 6 else 5
+                    retry_at = time.time() + delay if failures <= 6 else None
+                try:
+                    await asyncio.wait_for(self.notification_wake.wait(), delay)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if inbox:
+                inbox.unsubscribe(changed)
 
     def drain_notifications(self, *, authority_only=False):
         config = dict(self.config)
@@ -754,6 +777,23 @@ class Connector:
         generations = dict(self.access_generations)
         token = self.accounts.secret(config)['device_token']
         manager = self.gateway.notifications
+        notice_retry = None
+        if not authority_only and manager is not None and self.notification_feed:
+            revision = notification_revision(manager)
+            if self.notification_revision_sent != revision:
+                # This is only an empty invalidation hint. The server and the
+                # snapshot reply still authorize every read; no content or grant
+                # is released based on the local list of pinned bindings.
+                pins = read_json(self.directory / 'cloud-bindings.json', {}).get(
+                    scope(config['origin'], config['account_id']), {})
+                ids = [binding for binding in list(pins)[:200] if self.pin(binding)]
+                try:
+                    if ids and self.authority_matches((config, token, policy_generation)):
+                        self.accounts.device_request('/v1/gateway/notifications/changed', 'POST', {'binding_ids': ids})
+                    if self.authority_matches((config, token, policy_generation)):
+                        self.notification_revision_sent = revision
+                except (CloudError, OSError):
+                    notice_retry = time.time() + 5
         response = self.accounts.device_request('/v1/gateway/bindings', 'GET')
         if (config != self.accounts.config() or policy_generation != self.policy_generation
                 or token != self.accounts.secret(config)['device_token']):
@@ -785,18 +825,6 @@ class Connector:
             if path == '/v1/push/jobs' and not self.pin(binding):
                 raise PermissionError('phone access disabled')
             return self.accounts.device_request(path, 'POST', body)
-        revision = notification_revision(manager)
-        notice_retry = None
-        if self.notification_feed and self.notification_revision_sent != revision:
-            ids = [row['id'] for row in bindings[:200] if row.get('status') == 'active' and self.pin(row['id'])]
-            try:
-                if ids:
-                    send('/v1/gateway/notifications/changed', {'binding_ids': ids})
-                if current():
-                    self.notification_revision_sent = revision
-            except (CloudError, OSError):
-                # A failed live invalidation must not hold up the vendor push outbox.
-                notice_retry = time.time() + 5
         push_retry = self.notifications.drain(config, bindings, self.pin, decode_key(self.secret['preview_private']),
                                               manager.mobile_snapshot(0), send, current)
         return min((due for due in (notice_retry, push_retry) if due is not None), default=None)

@@ -14,7 +14,7 @@
     return desktopSessions.path('sync',selected.id,selected.provider);
   }
   const query=(path,params)=>path+(path.includes('?')?'&':'?')+new URLSearchParams(params);
-  const stillHere=v=>visit===v&&window.BridgeChatSyncCache?.owner===v.owner;
+  const stillHere=v=>visit===v&&(v.preview||window.BridgeChatSyncCache?.owner===v.owner);
   function keepReadingLayout(selected){
     if(!selected)return;
     const codex=selected.provider==='codex';
@@ -41,7 +41,8 @@
     if(!v.native)throw Error('Offline history unavailable');
     const type={attachment:'transferAttachment',attachmentOpen:'transferAttachmentOpen',list:'list',session:'session'}[action];
     if(!type)throw Error('Offline history is read only');
-    const value=await window.CodexBridgeNativeOffline.request({type,...fields,gatewayId:v.owner.gatewayId,identity:v.owner.identity});
+    if(v.preview&&action==='list')return v.catalog;
+    const value=await window.CodexBridgeNativeOffline.request({...fields,...(v.preview?{type:'preview',action:type}:{type}),gatewayId:v.owner.gatewayId,identity:v.owner.identity});
     if(!stillHere(v))throw Error('Offline identity changed');
     return value;
   }
@@ -134,7 +135,7 @@
     if(!v||document.hidden)return false;
     const attempt=async()=>{
       const selected=route(),view=timeline(selected);
-      const current=()=>stillHere(v)&&!document.hidden&&JSON.stringify(route())===JSON.stringify(selected);
+      const current=()=>stillHere(v)&&!document.hidden&&(v.preview||JSON.stringify(route())===JSON.stringify(selected));
       const abort=new AbortController(),deadline=setTimeout(()=>abort.abort(),7000);
       try{
         const auth=await api('/api/auth',undefined,abort.signal,current,true);
@@ -142,7 +143,10 @@
         if(!auth.authenticated){finished();authLost(auth.authStatus);return false;}
         if(auth.online===false)return false;
         if(auth.sessionSync?.version!==1||auth.sessionSync.gatewayId!==v.owner.gatewayId||auth.sessionSync.identity!==v.owner.identity){
-          finished();showLogin();await enter(auth);return false;
+          const preview=v.preview;finished();if(preview)clearListSnapshot();showLogin();csrf=auth.csrf;await enter(auth);return false;
+        }
+        if(v.preview){
+          finished();csrf=auth.csrf;await enter(auth);return true;
         }
         if(selected){
           const page=await api(query(sessionPath(selected),{mode:'recent',indexOnly:1,limit:1}),undefined,abort.signal,current,true);
@@ -196,5 +200,72 @@
   document.addEventListener('bridge-chat-visible',()=>{
     if(visit?.release&&JSON.stringify(route())!==JSON.stringify(visit.route))leaveLayout();
   });
-  window.BridgeHotOffline={fallback,reconnect};
+  const cloudOwnerKey='cloud-list-owner-v1';
+  function cloudScope(owner){return owner?.version===1&&/^[a-f0-9]{32}$/.test(owner.gatewayId||'')&&/^[a-f0-9]{64}$/.test(owner.identity||'');}
+  function rememberCloud(auth){
+    if(!window.BridgeCloudWorkbench||!auth.authenticated||!cloudScope(auth.sessionSync))return;
+    // Display metadata only. The live CSRF token and authenticated state are never saved.
+    try{window.BridgeLocalStateStorage?.setItem(cloudOwnerKey,JSON.stringify({owner:{version:1,gatewayId:auth.sessionSync.gatewayId,identity:auth.sessionSync.identity},name:auth.computer?.name,lang:auth.uiLanguage}));}catch{}
+  }
+  function forgetCloud(){try{window.BridgeLocalStateStorage?.removeItem(cloudOwnerKey);}catch{}}
+  function cloudCatalog(saved,archive){
+    const rows=new Map((archive.sessions||[]).map(row=>[row.id,row])),storage=window.BridgeLocalStateStorage;
+    const codex='codex-list-v1:'+saved.owner.identity+':',desktop='desktop-list-v1:'+saved.owner.identity+':'+encodeURIComponent(saved.owner.gatewayId)+':';
+    for(let i=0;i<storage.length;i++){
+      const key=storage.key(i);if(!key?.startsWith(codex)&&!key?.startsWith(desktop))continue;
+      try{
+        const snapshot=JSON.parse(storage.getItem(key));
+        if(!Array.isArray(snapshot.rows)||snapshot.rows.length>200)continue;
+        const provider=key.startsWith(codex)?JSON.parse(key.slice(codex.length))[4]||'codex':key.slice(desktop.length);
+        for(const row of snapshot.rows){
+          if(typeof row.id!=='string'||!row.id)continue;
+          const id=JSON.stringify([provider,row.host||'local',row.id]);
+          rows.set(id,{...row,id,syncedAt:rows.get(id)?.syncedAt||0});
+        }
+      }catch{}
+    }
+    return {...archive,name:saved.name||archive.name,lang:saved.lang||archive.lang,sessions:[...rows.values()],composerWritable:false};
+  }
+  async function startCloud(){
+    if(!window.BridgeCloudWorkbench||!/(?:^|\s)BridgeMobile\/[\w.-]+-(?:Android|iOS|HarmonyOS)(?:\s|$)/.test(navigator.userAgent||''))return false;
+    let saved;try{saved=JSON.parse(window.BridgeLocalStateStorage?.getItem(cloudOwnerKey)||'null');}catch{}
+    if(!cloudScope(saved?.owner))return false;
+    let stopped=false,wake,rendering;
+    const ready=new Promise(resolve=>{
+      let timer;
+      const done=()=>{clearTimeout(timer);window.removeEventListener('codexbridge-native-offline-state',available);resolve();};
+      const available=()=>{if(window.BridgeChatForeground&&window.CodexBridgeNativeOffline)done();};
+      wake=done;timer=setTimeout(done,8000);
+      window.addEventListener('codexbridge-native-offline-state',available);available();
+    });
+    const preview=ready.then(async()=>{
+      if(stopped||!window.BridgeChatForeground||!window.CodexBridgeNativeOffline)return;
+      const archive=await window.CodexBridgeNativeOffline.request({type:'preview',action:'list',gatewayId:saved.owner.gatewayId,identity:saved.owner.identity});
+      if(stopped)return;
+      const catalog=cloudCatalog(saved,archive);
+      if(!catalog.sessions.length)return;
+      const v=visit={owner:saved.owner,native:true,preview:true,catalog};
+      reader.enableHot((action,fields)=>transport(v,action,fields));
+      document.dispatchEvent(new CustomEvent('bridge-hot-offline',{detail:{active:true}}));
+      const display=await reader.request('/api/auth');
+      if(stopped){if(visit===v)finished();return;}
+      rendering=enter({...display,sessionSync:saved.owner},{preview:true});
+      await rendering;
+    }).catch(()=>{});
+    const abort=new AbortController(),deadline=setTimeout(()=>abort.abort(),30000);
+    try{
+      // Start the real connection concurrently; showing a cache must not cancel it.
+      const auth=await api('/api/auth',undefined,abort.signal,()=>!stopped,true);
+      stopped=true;wake();await rendering?.catch(()=>{});
+      if(visit?.preview)finished();
+      if(auth.authenticated&&(auth.sessionSync?.gatewayId!==saved.owner.gatewayId||auth.sessionSync?.identity!==saved.owner.identity)){clearListSnapshot();showLogin();}
+      if(!auth.authenticated){authLost(auth.authStatus);return true;}
+      csrf=auth.csrf;await enter(auth);return true;
+    }catch(error){
+      await preview;
+      if(visit?.preview){schedule();return true;}
+      throw error;
+    }finally{stopped=true;wake();clearTimeout(deadline);}
+  }
+  window.BridgeHotOffline={fallback,reconnect,startCloud,rememberCloud,forgetCloud,get cloudPreview(){return visit?.preview===true;}};
 })();

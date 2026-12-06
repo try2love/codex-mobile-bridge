@@ -142,3 +142,17 @@ test('desktop metadata actions retain opaque identity and do not activate chats'
  assert.equal(ui.requests[2].body.sessionId,'code/native');assert.equal(ui.requests[2].body.id,ui.requests[3].body.id);
  assert.ok(ui.requests.every(row=>!/detail|open|resume|activate/.test(row.url)));
 });
+
+test('Antigravity session menu hides releaseCli and omits Bridge-only rename when caps.rename is false',()=>{
+ const ui=fixture();
+ const offlineCli={...ui.row('agy-cli-1',1),backend:'cli',capabilities:{rename:false}};
+ const offlineMenu=ui.context.sessionMenuContext(offlineCli,'antigravity');
+ assert.equal(offlineMenu.releaseCli,undefined);
+ assert.equal(offlineMenu.rename,undefined);
+ assert.equal(offlineMenu.renameScope,'native');
+ const onlineApp={...ui.row('agy-app-1',2),backend:'app',capabilities:{rename:true}};
+ const onlineMenu=ui.context.sessionMenuContext(onlineApp,'antigravity');
+ assert.equal(onlineMenu.releaseCli,undefined);
+ assert.equal(typeof onlineMenu.rename,'function');
+ assert.equal(onlineMenu.renameScope,'native');
+});

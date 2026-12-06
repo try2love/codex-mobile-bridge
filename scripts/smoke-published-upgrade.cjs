@@ -5,12 +5,13 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=r
 const {spawn,execFileSync}=require('node:child_process'),net=require('node:net');
 const {createHash,createPublicKey,randomUUID}=require('node:crypto');
 const {runWorker}=require('../desktop/shared/controller.cjs');
-const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.2',candidateVersion='2.2.3-preview.1';
+const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.2',previousPreviewVersion='2.2.3-preview.2',candidateVersion='2.2.3-preview.3';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function baselinePolicy(version,platform=process.platform){
   if(version===previousStableVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
-  assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version].includes(version),'Unknown official baseline');
-  if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
+  if(version===previousPreviewVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
+  assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version),'Unknown official baseline');
+  if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
   return {state:platform==='linux'?'unsupported':'current',includeCandidate:platform!=='linux'&&version===oldVersion,
     previewDiscoveryTested:platform!=='linux'&&version===oldVersion};
 }
@@ -26,6 +27,33 @@ async function until(fn,label,timeout=45000){
   const deadline=Date.now()+timeout;let last;
   while(Date.now()<deadline){try{const value=await fn();if(value)return value;}catch(error){last=error;}await delay(300);}
   throw Error(label+' timed out'+(last?': '+last.message:''));
+}
+function acceptanceBaselines(scope='all'){
+  assert.ok(['all','previous-preview'].includes(scope),'Unknown acceptance baseline scope');
+  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview']];
+  return scope==='all'?rows:rows.filter(row=>row[0]===previousPreviewVersion);
+}
+async function checkFixtureUpdate(ui,main){
+  await until(()=>ui.evaluate('!updateBusy'),'initial update UI ready');
+  await click(ui,'check-update');
+  // An automatic startup check may already be using the public transport.
+  // Let that original call finish, then require a fresh fixture-backed check.
+  await until(()=>main.evaluate('!!acceptance.updater&&!acceptance.updater.checking'),'startup update check completion');
+  await until(()=>ui.evaluate('!updateBusy'),'initial update UI settled');
+  const before=await main.evaluate('acceptance.requests.length');
+  await click(ui,'check-update');
+  await until(()=>ui.evaluate('!updateBusy'),'fixture update UI settled');
+  await until(()=>main.evaluate('!acceptance.updater.checking'),'fixture update check completion');
+  assert.ok(await main.evaluate('acceptance.requests.length')>before,'The baseline must read the fixture release directory');
+  return ui.evaluate('snapshot.update');
+}
+async function changeUpdateChannel(ui,channel){
+  assert.ok(['stable','preview'].includes(channel));
+  // Snapshot publication can precede the renderer's refresh/finally completion.
+  await until(()=>ui.evaluate('!updateBusy'),'update channel UI ready');
+  await ui.evaluate(`document.getElementById('update-channel').value=${JSON.stringify(channel)};document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));`);
+  await until(()=>ui.evaluate('!updateBusy'),'update channel UI settled');
+  return ui.evaluate('snapshot.update');
 }
 async function freePort(){const s=net.createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function install(archive,target,work,phase,reinstall=false){
@@ -504,7 +532,7 @@ async function main(){
   const {chromium}=require('@playwright/test'),directory=path.resolve('.tmp/published-upgrade'),results=[];
   let native=process.platform!=='linux',nativeLimit;
   try{
-    for(const [baseline,folder] of [[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable']]){
+    for(const [baseline,folder] of acceptanceBaselines(process.env.CMB_UPGRADE_BASELINE)){
       const work=path.join(directory,folder+'-bootstrap'),data=path.join(work,'data'),profile=path.join(work,'browser');
       await fs.mkdir(data,{recursive:true});assert.deepEqual(await fs.readdir(data),[],'Never reuse earlier fixture data');
       const target=process.platform==='linux'?'/opt/Codex Mobile Bridge':path.join(work,process.platform==='darwin'?'Codex Mobile Bridge.app':'installed');
@@ -579,23 +607,22 @@ async function main(){
             assert.equal(await ui.evaluate("document.getElementById('check-update').disabled"),true);
             return;
           }
-          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version].includes(baseline),false,baseline===preview4Version));
-          await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','baseline background check completion');
-          await click(ui,'check-update');
-          const value=await until(async()=>{const value=await ui.evaluate('snapshot.update');return !['idle','checking'].includes(value.state)&&value;},'legacy stable filtering');
-          assert.equal(value.state,policy.state,'official baseline release-directory behavior');
+          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(baseline),false,baseline===preview4Version));
+          const value=await checkFixtureUpdate(ui,main);
+          assert.equal(value.state,policy.state,'official baseline release-directory behavior: '+JSON.stringify(value));
           if(policy.channelDiscoveryTested){
             assert.equal(value.currentChannel,'preview');assert.equal(value.channel,'preview');
-            await ui.evaluate("document.getElementById('update-channel').value='stable';document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));");
-            const stable=await until(async()=>{const value=await ui.evaluate('snapshot.update');if(value.state==='error')throw Error(value.message);return value.state==='available'&&value;},baseline+' signed stable discovery');
-            assert.equal(stable.version,oldVersion);assert.equal(stable.intent,'return-stable');assert.equal(stable.requiresConfirmation,true);assert.ok(stable.candidateId);
-            await ui.evaluate("document.getElementById('update-channel').value='preview';document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));");
-            await until(async()=>{const value=await ui.evaluate('snapshot.update');return value.channel==='preview'&&value.state==='current';},baseline+' channel restored');
+            const stable=await changeUpdateChannel(ui,'stable');
+            assert.equal(stable.state,policy.stableChannelRejected?'error':'available',baseline+' signed stable discovery: '+stable.message);
+            if(policy.stableChannelRejected)assert.match(stable.message,/不适用于/);
+            else {assert.equal(stable.version,oldVersion);assert.equal(stable.intent,'return-stable');assert.equal(stable.requiresConfirmation,true);assert.ok(stable.candidateId);}
+            const restored=await changeUpdateChannel(ui,'preview');
+            assert.equal(restored.channel,'preview');assert.equal(restored.state,'current',baseline+' channel restored');
           }
         });
         await verifyData('baseline',{seed:true});
         let upgradedByOriginalUpdater;
-        if(['2.2.2-preview.3',preview4Version,previousStableVersion].includes(baseline)&&process.platform!=='linux'){
+        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion].includes(baseline)&&process.platform!=='linux'){
           upgradedByOriginalUpdater=await upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline);
         }else{await worker('stop');await install(candidateArchive,target,work,'candidate',baseline===candidateVersion);}
         await useRuntime();await verifyVersion(candidateVersion);
@@ -633,5 +660,5 @@ async function main(){
     await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:true,results,nativeUiLimitation:nativeLimit||null},null,2)+'\n');
   }catch(error){await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:false,results,error:error.message,nativeUiLimitation:nativeLimit||null},null,2)+'\n');throw error;}
 }
-module.exports={installerHandoffEvidence,click,confirmation,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreview4Proof,selectSameVersionHotfix};
+module.exports={acceptanceBaselines,checkFixtureUpdate,changeUpdateChannel,installerHandoffEvidence,click,confirmation,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreview4Proof,selectSameVersionHotfix};
 if(require.main===module)main().catch(error=>{console.error(error);process.exitCode=1;});

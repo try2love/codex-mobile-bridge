@@ -227,7 +227,8 @@ final class CloudComputers {
  }
  private void open(String profile,String binding,String name,String thread,String host,String provider,boolean userRequested){
   if(opening)return;
-  leave();opening=true;app.cloudProgress(name);app.requestConnection(userRequested);
+  boolean reuse=app.sameCloudView(profile,binding);
+  leave();opening=true;if(!reuse)app.cloudProgress(name);app.requestConnection(userRequested);
   call(command("open","profile",profile,"binding",binding,"name","Android Bridge"),v->{
    opening=false;
    if(v.has("entry")){
@@ -236,6 +237,6 @@ final class CloudComputers {
     app.prefs.edit().putString(LAST,route.toString()).apply();
     app.connectCloud(v.optString("entry"),resolved,profile,binding,v.optString("archiveOrigin"),v.optString("authority"),thread,host,provider);
    }else{app.home();lastDirectory=null;refresh();app.message("这台电脑尚未完成配对，请扫码配对后刷新电脑状态。");}
-  },error->{opening=false;app.home();app.message(error);});
+  },error->{opening=false;if(!reuse)app.home();app.message(error);});
  }
 }

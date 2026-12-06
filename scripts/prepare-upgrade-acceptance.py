@@ -9,17 +9,20 @@ import subprocess
 import urllib.request
 
 BASE = '4fff15109d6a67d88e42c9577a76db5f843e0ea8'
-VERSION = '2.2.3-preview.1'
+VERSION = '2.2.3-preview.3'
 BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
-             ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False))
+             ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),
+             ('2.2.3-preview.2', 'previous-preview', True))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
                     'README.md', 'README_EN.md',
                     'scripts/accept-windows-codex.py', 'tests/test_windows_official_acceptance.py',
                     'scripts/smoke-macos.cjs', 'tests/macos-smoke-readiness.test.cjs',
                     'scripts/smoke-windows.cjs', 'scripts/smoke-auth.cjs', 'tests/desktop.test.cjs',
                     '.github/workflows/upgrade-acceptance.yml', '.github/workflows/desktop.yml',
+                    '.github/workflows/preview-patch-assets.yml', '.github/release-assets/pr132-preview-patch.json',
                     '.github/workflows/mobile.yml', '.github/workflows/tests.yml',
+                    'mobile/ios/BridgeActivity/Info.plist',  # iOS-only metadata is absent from desktop packages.
                     'tests/published-upgrade.test.cjs', 'tests/test_published_upgrade.py',
                     'tests/test_ci_test_scope.py', 'tests/test_bridge.py', 'tests/test_hosted_desktop.py',
                     'tests/test_antigravity_reading.py', 'tests/test_retained_index_history.py',
@@ -82,7 +85,7 @@ def main():
         assets = {row['name']: row for row in release['assets']}
         names = {'Codex-Mobile-Bridge-' + version + '-' + suffix}
         # Windows uses NSIS for manual bootstrap, ZIP for the genuine Updater.
-        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.2'):
+        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.2', '2.2.3-preview.2'):
             names.add('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
         filenames = ['SHA256SUMS.txt', 'bridge-update.json', *sorted(names)]
         for filename in filenames:

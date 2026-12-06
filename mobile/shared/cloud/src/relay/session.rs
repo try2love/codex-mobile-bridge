@@ -153,7 +153,7 @@ impl Session {
                 );
             }
             eprintln!("relay_session_end channel={id} reason={reason}");
-            status.send_replace(reason.into());
+            if !closed.is_cancelled() { status.send_replace(reason.into()); }
             closed.cancel();
         });
         session
@@ -221,7 +221,12 @@ async fn run(
     let mut draining: Option<Instant> = None;
     loop {
         tokio::select! {
-            _ = closed.cancelled() => { let _ = channel.socket.close(None).await; return Ok(()); }
+            _ = closed.cancelled() => {
+                // A lost network cannot complete a graceful socket close. Retire
+                // its VNT endpoint before another runtime registers this node.
+                if let Some(runtime) = &channel._runtime { runtime.close(); }
+                return Ok(());
+            }
             _ = quiesce.cancelled(), if draining.is_none() => {
                 draining = Some(Instant::now());
                 let read_ids:Vec<_> = inputs.keys().filter(|id| !write_ids.contains(*id)).copied().collect();

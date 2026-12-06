@@ -84,10 +84,11 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
     def test_stable_guard_uses_actual_product_version_and_full_history_acceptance_checkout(self):
         product = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))
         self.assertEqual(product['version'], prepare.VERSION)
-        self.assertEqual(prepare.VERSION, '2.2.3-preview.1')
+        self.assertEqual(prepare.VERSION, '2.2.3-preview.3')
         self.assertEqual(prepare.BASELINES, (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
                                            ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
-                                           ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False)))
+                                           ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),
+                                           ('2.2.3-preview.2', 'previous-preview', True)))
         self.assertEqual(prepare.BASE, '4fff15109d6a67d88e42c9577a76db5f843e0ea8')
         workflow = (ROOT/'.github/workflows/upgrade-acceptance.yml').read_text(encoding='utf-8')
         self.assertIn('fetch-depth: 0', workflow)
@@ -123,7 +124,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         releases, content = {}, {}
         for version, _, prerelease in prepare.BASELINES:
             names = ['bridge-update.json', 'Codex-Mobile-Bridge-' + version + '-' + suffix]
-            if version in ('2.2.1', '2.2.2-preview.4', '2.2.2'):
+            if version in ('2.2.1', '2.2.2-preview.4', '2.2.2', '2.2.3-preview.2'):
                 names.append('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
             prefix = 'https://github.com/' + repository + '/releases/download/v' + version + '/'
             for name in names:
@@ -148,7 +149,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
             provenance = json.loads((work/'provenance.json').read_text())
             self.assertEqual([row['version'] for row in provenance['baselines']], [row[0] for row in prepare.BASELINES])
             self.assertEqual(provenance['source'], source)
-            self.assertEqual(len(downloads.call_args_list), 21)
+            self.assertEqual(len(downloads.call_args_list), 25)
             self.assertEqual({call.args[0] for call in downloads.call_args_list}, set(content))
             for version, directory, _ in prepare.BASELINES:
                 package = 'Codex-Mobile-Bridge-' + version + '-' + suffix
@@ -164,7 +165,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         code = textwrap.dedent(workflow.split("python3 - <<'PY'\n", 1)[1].split('\n          PY', 1)[0])
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             output = Path(folder)/'matrix'
-            for target, count in [('all', 5), ('Windows', 1), ('unrecognized', 0)]:
+            for target, count in [('all', 5), ('Windows', 1), ('remaining', 2), ('unrecognized', 0)]:
                 with self.subTest(target=target):
                     output.unlink(missing_ok=True)
                     result = subprocess.run([sys.executable, '-B', '-'], input=code, text=True, capture_output=True,
@@ -176,5 +177,8 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     rows = json.loads(output.read_text(encoding='utf-8').removeprefix('matrix='))['include']
                     self.assertEqual(len(rows), count)
-                    self.assertEqual({row['artifact'] for row in rows}, {'desktop-Windows-x64'} if count == 1 else
-                        {'desktop-macOS-arm64', 'desktop-macOS-x64', 'desktop-Windows-x64', 'desktop-Linux-x64', 'desktop-Linux-arm64'})
+                    expected = {'Windows': {'desktop-Windows-x64'}, 'remaining': {'desktop-Windows-x64', 'desktop-macOS-arm64'}}
+                    self.assertEqual({row['artifact'] for row in rows}, expected.get(target,
+                        {'desktop-macOS-arm64', 'desktop-macOS-x64', 'desktop-Windows-x64', 'desktop-Linux-x64', 'desktop-Linux-arm64'}))
+                    if target == 'remaining':
+                        self.assertEqual({row['os'] for row in rows}, {'windows-latest', 'macos-26'})

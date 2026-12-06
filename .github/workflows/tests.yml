@@ -6,12 +6,18 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      cloud_transport_only:
+        description: Verify the pinned VNT server and account-Web transport in isolation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   change-scope:
+    if: inputs.cloud_transport_only != true
     runs-on: ubuntu-24.04
     outputs:
       backend: ${{ steps.scope.outputs.backend }}
@@ -70,7 +76,7 @@ jobs:
   test:
     name: test (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }}, ${{ matrix.python }})
     needs: change-scope
-    if: always()
+    if: always() && inputs.cloud_transport_only != true
     strategy:
       fail-fast: false
       matrix:
@@ -166,7 +172,7 @@ jobs:
   # Keep the existing required check name, including for documentation-only PRs.
   desktop-tests:
     needs: [change-scope, test, ui-tests, frontend-tests, browser-tests, android-compile, ios-compile, mobile-update-tests]
-    if: always()
+    if: always() && inputs.cloud_transport_only != true
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -188,3 +194,146 @@ jobs:
           results = {key: needs[job]['result'] for key, job in jobs.items()}
           runpy.run_path('scripts/ci-test-scope.py')['verify_results'](scope, results)
           PYTHON
+
+  cloud-transport:
+    if: github.event_name == 'workflow_dispatch' && inputs.cloud_transport_only == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [51fa9a60f0b121304aca2c3f7d2df7c8365149ae, 72378b2b41fb8bf1f82f4bd2af2aebaf9abf3c9d]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture-only
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      BRIDGE_TEST_DATABASE_URL: postgresql://postgres:fixture-only@127.0.0.1:5432/postgres
+      PLAYWRIGHT_BROWSERS_PATH: .local/tools/playwright
+      CARGO_TARGET_DIR: .tmp/cloud-acceptance/target
+      CARGO_BUILD_JOBS: '2'
+      CLOUD_SERVER_SOURCE: ${{ matrix.server }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: mc373906408/codex-mobile-bridge-server
+          ref: ${{ matrix.server }}
+          path: .tmp/cloud-acceptance/server
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: .tmp/cloud-acceptance/server/go.sum
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/bridge-vnt -> ../../.tmp/cloud-acceptance/target
+      - run: python -m pip install -r requirements-relay.txt cryptography
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Build isolated fixture helpers
+        run: |
+          cargo build --locked --manifest-path native/bridge-vnt/Cargo.toml --features test-fixture
+          cd .tmp/cloud-acceptance/server
+          go build -o ../server-fixture ./internal/webproxy/testdata/fixture.go
+      - name: Verify native cloud and notification contracts
+        run: |
+          cargo test --locked --manifest-path mobile/shared/cloud/Cargo.toml
+          python -B -m unittest discover -s tests -p 'test_cloud*.py' -v
+          cd .tmp/cloud-acceptance/server
+          go test ./internal/api ./internal/relay ./internal/transport
+      - name: Verify real VNT account-Web access in both browser engines
+        run: |
+          python - <<'PYCODE'
+          import datetime, hashlib, ipaddress, json, os, socket, ssl, subprocess, time, urllib.request
+          from pathlib import Path
+          from cryptography import x509
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec
+          root=Path.cwd(); work=root/'.tmp/cloud-acceptance'; processes=[]; logs=[]
+          pin=json.loads((root/'native/bridge-vnt/upstream.json').read_text())['vnts']
+          binary=work/'vnts'
+          urllib.request.urlretrieve('https://github.com/vnt-dev/vnts/releases/download/v'+pin['version']+'/vnts2-x86_64-unknown-linux-musl-v'+pin['version'],binary)
+          assert hashlib.sha256(binary.read_bytes()).hexdigest()==pin['sha256']['x86_64-unknown-linux-musl']
+          binary.chmod(0o700)
+          key=ec.generate_private_key(ec.SECP256R1())
+          name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Bridge loopback fixture')])
+          now=datetime.datetime.now(datetime.timezone.utc)
+          cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=1))
+            .not_valid_after(now+datetime.timedelta(hours=1)).add_extension(x509.SubjectAlternativeName(
+            [x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),critical=False).sign(key,hashes.SHA256()))
+          (work/'cert.pem').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+          (work/'key.pem').write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+          (work/'key.pem').chmod(0o600)
+          (work/'vnts.toml').write_text('ws_bind = "127.0.0.1:18880"\nnetwork = "10.26.0.0/24"\nlease_duration = 3600\nwhite_list = []\nusername = "fixture"\npassword = "unused-local-fixture"\npersistence = false\ncert = "cert.pem"\nkey = "key.pem"\n')
+          env={**os.environ,'BRIDGE_VNT_FIXTURE_CERT':str(work/'cert.pem'),'BRIDGE_VNT_FIXTURE_KEY':str(work/'key.pem'),
+            'BRIDGE_WEB_FIXTURE_CERT':str(work/'cert.pem'),'BRIDGE_WEB_FIXTURE_KEY':str(work/'key.pem'),
+            'BRIDGE_VNT_FIXTURE_TARGET':'wss://127.0.0.1:18880','BRIDGE_VNT_FIXTURE_UPSTREAM_CA':str(work/'cert.pem'),
+            'BRIDGE_VNT_FIXTURE_HELPER':str(work/'target/debug/bridge-vnt'),
+            'BRIDGE_VNT_TEST_CERT_SHA256':hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest(),
+            'CMB_CLOUD_WEB_TLS':'1'}
+          def start(args,folder,name):
+            log=(work/(name+'.log')).open('w');logs.append(log)
+            process=subprocess.Popen(args,cwd=folder,env=env,stdout=log,stderr=subprocess.STDOUT)
+            processes.append(process);return process
+          def wait_port(port):
+            deadline=time.monotonic()+60
+            while time.monotonic()<deadline:
+              assert all(p.poll() is None for p in processes),'Fixture process exited'
+              try:
+                with socket.create_connection(('127.0.0.1',port),timeout=.2):return
+              except OSError:time.sleep(.2)
+            raise RuntimeError('Fixture startup timeout')
+          try:
+            start([str(binary),'--conf',str(work/'vnts.toml')],work,'vnts');wait_port(18880)
+            for project in ('chromium-wide','chromium-narrow','webkit-wide','webkit-narrow'):
+              # Fresh synthetic accounts and rate-limit state for each browser; do not relax server limits.
+              start([str(work/'server-fixture'),str(work/'fixture.json')],work,project+'-server');wait_port(18879)
+              start(['python','-B','tests/browser/cloud-web-fixture.py',str(work/'fixture.json')],root,project+'-gateway')
+              try:
+                subprocess.run(['node_modules/.bin/playwright','test','-c','tests/browser/cloud-web.config.cjs',
+                  '--project',project,'--output',str(work/('browser-'+project))],cwd=root,env=env,check=True)
+              finally:
+                for process in reversed(processes[1:]):
+                  if process.poll() is None:process.terminate()
+                  try:process.wait(timeout=10)
+                  except subprocess.TimeoutExpired:process.kill();process.wait()
+                del processes[1:]
+                (work/'fixture.json').unlink(missing_ok=True)
+            (work/'result.json').write_text(json.dumps({'source':os.environ['GITHUB_SHA'],
+              'server':os.environ['CLOUD_SERVER_SOURCE'],'vnts':pin['version'],
+              'browserEngines':['chromium','webkit'],'passed':True}))
+          finally:
+            for p in reversed(processes):
+              if p.poll() is None:p.terminate()
+            for p in reversed(processes):
+              try:p.wait(timeout=10)
+              except subprocess.TimeoutExpired:p.kill();p.wait()
+            for log in logs:log.close()
+            for name in ('key.pem','cert.pem','vnts.toml','fixture.json'):(work/name).unlink(missing_ok=True)
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloud-transport-acceptance-${{ matrix.server }}
+          if-no-files-found: warn
+          path: |
+            .tmp/cloud-acceptance/result.json
+            .tmp/cloud-acceptance/*.log
+            .tmp/cloud-acceptance/browser-*/

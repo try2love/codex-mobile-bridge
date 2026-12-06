@@ -13,6 +13,8 @@ export class WebScriptLoader {
       script += source.split('__BRIDGE_CLIPBOARD_TOKEN__').join(token)
         .split('__BRIDGE_NATIVE_LANGUAGE__').join(language) + '\n';
     }
+    const downloadSource = decoder.decodeToString(context.resourceManager.getRawFileContentSync('mobile-download.js'));
+    script += downloadSource.split('__BRIDGE_CLIPBOARD_TOKEN__').join(token) + '\n';
     // A document-start rule may also match a frame. Only the chosen top-level
     // gateway document receives the secret or the native layout marker.
     return '(function(){if(window!==window.top)return;const base=' + JSON.stringify(base) +

@@ -141,6 +141,7 @@ class Controller:
         self.path = self.directory / 'cloud-account.json'
         self.lock_path = self.directory / 'cloud-account.lock'
         self.profile_id = profile_id
+        self.http_request = None
         self.profiles = profiles
         self.access = BindingAccess(directory)
         self.web_access = WebAccess(directory)
@@ -291,8 +292,10 @@ class Controller:
                    'User-Agent': 'BridgeDesktop/1'}
         if token:
             headers['Authorization'] = 'Bearer ' + token
-        opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=client_context()))
         req = urllib.request.Request(origin + path, data=data, headers=headers, method=method)
+        if self.http_request is not None:
+            return self.http_request(req)
+        opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=client_context()))
         try:
             with opener.open(req, timeout=20) as response:
                 raw = response.read(65537)
@@ -300,15 +303,19 @@ class Controller:
                     raise CloudError('response_too_large')
                 return json.loads(raw)
         except urllib.error.HTTPError as exc:
-            if 300 <= exc.code < 400:
-                raise CloudError('redirect_forbidden', exc.code) from None
             try:
-                code = json.loads(exc.read(65536)).get('code', 'unavailable')
-            except (ValueError, OSError):
-                code = 'unavailable'
-            if not isinstance(code, str) or not code.replace('_', '').isalnum() or len(code) > 80:
-                code = 'unavailable'
-            raise CloudError(code, exc.code) from None
+                if 300 <= exc.code < 400:
+                    raise CloudError('redirect_forbidden', exc.code) from None
+                try:
+                    code = json.loads(exc.read(65536)).get('code', 'unavailable')
+                except (ValueError, OSError):
+                    code = 'unavailable'
+                if not isinstance(code, str) or not code.replace('_', '').isalnum() or len(code) > 80:
+                    code = 'unavailable'
+                raise CloudError(code, exc.code) from None
+            finally:
+                if getattr(exc, 'fp', None) is not None:
+                    exc.close()
         except (urllib.error.URLError, OSError):
             raise CloudError('network_or_certificate_error') from None
 

@@ -22,6 +22,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 struct View {
     profile: String,
+    entry: Entry,
     lease: RelayLease,
     shutdown: CancellationToken,
 }
@@ -172,7 +173,17 @@ pub(crate) async fn close_profile(profile: &str) {
 #[derive(Clone)]
 pub(crate) struct Entry { pub url: String, pub authority: String }
 pub(crate) async fn open(profile: String, binding: String, fingerprint: String, relay: Arc<Relay>, drafts: crate::local_state::Store) -> Result<Entry> {
-    close().await;
+    let mut current = current().lock().await;
+    if let Some(view) = current.as_ref() {
+        if view.lease.key == (profile.clone(), binding.clone())
+            && Arc::ptr_eq(&view.lease.relay, &relay)
+            && !view.shutdown.is_cancelled() && !view.lease.revoked.is_cancelled()
+        {
+            warm(view);
+            return Ok(view.entry.clone());
+        }
+    }
+    if let Some(view) = current.take() { close_view(view).await; }
     let lease = acquire(profile.clone(), binding, fingerprint, relay).await?;
     let (entry, shutdown) =
         match listen(lease.relay.clone(), Some(drafts), lease.revoked.clone()).await {
@@ -182,14 +193,35 @@ pub(crate) async fn open(profile: String, binding: String, fingerprint: String, 
                 return Err(error);
             }
         };
-    let view = View {
-        profile,
-        lease,
-        shutdown,
-    };
-    *current().lock().await = Some(view);
+    let view = View { profile, entry: entry.clone(), lease, shutdown };
+    warm(&view);
+    *current = Some(view);
     Ok(entry)
 }
+fn warm(view: &View) {
+    let relay = view.lease.relay.clone();
+    let shutdown = view.shutdown.clone();
+    let revoked = view.lease.revoked.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => {},
+            _ = revoked.cancelled() => {},
+            _ = relay.ensure_session() => {},
+        }
+    });
+}
+pub(crate) async fn network_changed() {
+    crate::relay::reset_api_network();
+    // Keep the loopback capability, document and display state. A network change
+    // invalidates sockets only; it neither changes authority nor replays writes.
+    let current = current().lock().await;
+    if let Some(view) = current.as_ref() {
+        view.lease.relay.network_changed().await;
+        warm(view);
+    }
+}
+
 pub(crate) async fn notification_source(profile: String, binding: String, fingerprint: String, relay: Arc<Relay>) -> Result<Entry> {
     let key = (profile.clone(), binding.clone());
     let mut sources = notifications().lock().await;
@@ -424,9 +456,10 @@ async fn serve_notification(
         },
         "/api/updates" => match relay.notification_events().await {
             Err(error) => relay_failure(error),
-            Ok(response) => {
+            Ok((response, network)) => {
                 let stream = response
                     .bytes_stream()
+                    .take_until(network.cancelled_owned())
                     .map_ok(Frame::data)
                     .map(|res| res.map_err(std::io::Error::other));
                 Response::builder()

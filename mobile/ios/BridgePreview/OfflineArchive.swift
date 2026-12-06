@@ -143,6 +143,11 @@ final class OfflineArchive {
         Account(id: sqlite3_column_int64(row, 0), gateway: text(row, 1), identity: text(row, 2), name: text(row, 3),
                 status: text(row, 4), epoch: sqlite3_column_int64(row, 6), clearRevision: String(sqlite3_column_int64(row, 7)))
     }
+    func previewAccount(address: String, gateway: String, identity: String) throws -> Account? {
+        guard let account = try account(address: address), account.status == "valid",
+              account.matches(gateway, identity) else { return nil }
+        return account
+    }
     func account(address: String) throws -> Account? {
         try rows("SELECT a.* FROM accounts a JOIN routes r ON r.account=a.id WHERE r.address=?", [address], readAccount).first
     }

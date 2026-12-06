@@ -45,7 +45,7 @@ jobs:
           if subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() != source:
               raise SystemExit('Intel supplement checkout does not match the requested source.')
           with open('package.json') as package:
-              if json.load(package)['version'] != '2.2.3-preview.1':
+              if json.load(package)['version'] != '2.2.3-preview.3':
                   raise SystemExit('Unexpected frozen release version.')
           PY
       - uses: actions/setup-python@v5
@@ -69,6 +69,8 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal --target aarch64-apple-ios
           python scripts/build-mobile-ios.py
+      - name: Reject builder paths in both iOS deliverables
+        run: python scripts/check-artifact-privacy.py dist/mobile-preview --report .tmp/ios-path-privacy.json
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-iOS
@@ -95,7 +97,7 @@ jobs:
           if subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() != source:
               raise SystemExit('Intel supplement checkout does not match the requested source.')
           with open('package.json') as package:
-              if json.load(package)['version'] != '2.2.3-preview.1':
+              if json.load(package)['version'] != '2.2.3-preview.3':
                   raise SystemExit('Unexpected frozen release version.')
           PY
       - uses: actions/setup-java@v4

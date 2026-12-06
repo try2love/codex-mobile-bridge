@@ -88,3 +88,71 @@ class CloudNoticeTests(unittest.TestCase):
         self.assertFalse(mobile.read()['events'][0]['unread'])
         self.assertEqual(json.loads(open_notice(origin, binding, request, 'read_reply', phone_private, desktop_public,
                                                rows[-1][2]['ciphertext']))['cursor'], value['cursor'])
+
+
+class CloudNoticeWakeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_inbox_change_wakes_pump_without_waiting_for_scan_and_unsubscribes(self):
+        from unittest.mock import patch
+        from bridge.features.network.cloud_connector import Connector
+        with tempfile.TemporaryDirectory() as directory:
+            mobile = MobileEvents(directory)
+            manager = SimpleNamespace(mobile=mobile, data_dir=directory)
+            connector = Connector(directory, SimpleNamespace(notifications=manager))
+            connector.ws = SimpleNamespace(closed=False)
+            connector.relay_current = lambda: True
+            observed = asyncio.Queue()
+            async def recheck():
+                observed.put_nowait(mobile.version())
+            connector.recheck_access = recheck
+            with patch('bridge.features.network.cloud_connector.NOTIFICATION_LOCAL_SCAN', 60):
+                task = asyncio.create_task(connector.notification_pump())
+                try:
+                    self.assertEqual(await asyncio.wait_for(observed.get(), 1), 0)
+                    await asyncio.to_thread(mobile.append, ['event'], {'id': 'chat', 'host': 'local'}, 'Title', 'Body', True)
+                    self.assertEqual(await asyncio.wait_for(observed.get(), 1), 1)
+                    # An explicit invalidation still checks authorization even without a new event.
+                    connector.notification_wake.set()
+                    self.assertEqual(await asyncio.wait_for(observed.get(), 1), 1)
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    connector.notifications.close()
+            self.assertFalse(mobile.listeners)
+            connector.notification_wake.clear()
+            mobile.changed()
+            await asyncio.sleep(0)
+            self.assertFalse(connector.notification_wake.is_set())
+
+
+class CloudNoticeHintTimingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_change_hint_precedes_slow_authority_fetch(self):
+        from bridge.features.network.cloud_account import scope
+        from bridge.features.network.cloud_connector import Connector
+        from bridge.features.notifications.channels import write_json
+        with tempfile.TemporaryDirectory() as root:
+            config = {'origin':'https://cloud.example.test', 'account_id':str(uuid.uuid4()), 'gateway_id':str(uuid.uuid4())}
+            binding = str(uuid.uuid4())
+            write_json(Path(root)/'cloud-bindings.json', {scope(config['origin'],config['account_id']):{binding:{}}})
+            mobile = MobileEvents(root)
+            manager = SimpleNamespace(mobile=mobile,data_dir=root,mobile_snapshot=lambda after: {})
+            connector = Connector(root, SimpleNamespace(notifications=manager))
+            connector.config=config;connector.secret={'preview_private':encoded(b'x'*32)}
+            connector.accounts.config=lambda:config
+            connector.accounts.secret=lambda config:{'device_token':'fixture'}
+            connector.authority_matches=lambda context:True
+            connector.pin=lambda identifier: {'allowed':True} if identifier==binding else None
+            connector.notification_feed=True
+            connector.notifications.drain=lambda *args:None
+            hint, reading, release = threading.Event(), threading.Event(), threading.Event()
+            def request(path, method='GET', value=None):
+                if path.endswith('/changed'):
+                    self.assertEqual(value, {'binding_ids':[binding]})
+                    hint.set();return {}
+                reading.set();release.wait(2);return {'bindings':[]}
+            connector.accounts.device_request=request
+            task=asyncio.create_task(asyncio.to_thread(connector.drain_notifications))
+            try:
+                self.assertTrue(await asyncio.to_thread(reading.wait,1))
+                self.assertTrue(hint.is_set(), 'Notification hint is held behind a redundant authority roundtrip')
+            finally:
+                release.set();await task;connector.notifications.close()

@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
-> **v2.2.3-preview.1：** 云账号与加密手机接入、重整的网络设置、订阅式状态更新，以及鸿蒙未签名 HAP、源码与安装说明。详见[更新说明](RELEASE_NOTES.md#v223-preview1)；稳定版仍为 v2.2.2。
+> **v2.2.3-preview.3：** 改善云通知、缓存与弱网恢复，完善 Antigravity 三端适配及 Codex 原生运行时保留，补齐鸿蒙下载与移动端体验。详见[更新说明](RELEASE_NOTES.md#v223-preview3)；稳定版仍为 v2.2.2。
 
 > **v2.2.2 正式版：** [下载](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [更新说明](RELEASE_NOTES.md)。建议更新以适配最新版 Codex App 原生连接；支持完整历史下载、离线阅读与待发消息，完善 Antigravity、网关版本管理及一键迁移旧凭据。请覆盖安装，保留原连接和草稿。
 
@@ -946,6 +946,8 @@ python3 -B -m unittest discover -s tests -v
 欢迎提交 [Issue](https://github.com/try2love/codex-mobile-bridge/issues) 或 Pull Request。请附上系统、App/运行时版本、连接方式和脱敏后的错误信息。不要提交 API key、网关密码、完整聊天记录或私有配置文件。
 
 ## 致谢
+
+本次 Preview 3 感谢 [@windowmmk](https://github.com/windowmmk) 的 [PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296)、[#297](https://github.com/try2love/codex-mobile-bridge/pull/297)、[#298](https://github.com/try2love/codex-mobile-bridge/pull/298)、[#299](https://github.com/try2love/codex-mobile-bridge/pull/299)，[@ufomaker](https://github.com/ufomaker) 的 [PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294)，以及 [@mc373906408](https://github.com/mc373906408) 的云连接与移动端改进；原始作者提交保留。
 
 感谢 [@mc373906408](https://github.com/mc373906408) 的云接入与手机下载 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)、订阅更新 [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287) 和 Codex 普通启动修复 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)，[@heiqiu47](https://github.com/heiqiu47) 的网络设置 [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)，以及 [@ufomaker](https://github.com/ufomaker) 的 Antigravity 恢复 [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290) 和鸿蒙客户端 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)。v2.2.3 Preview 的整合与发布修订单独保留，原贡献者署名不变。
 

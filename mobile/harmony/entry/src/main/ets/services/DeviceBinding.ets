@@ -1,3 +1,4 @@
+import { CloudScope } from './CloudScope';
 import { asset } from '@kit.AssetStoreKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
@@ -5,7 +6,7 @@ import { Digest } from './Digest';
 import { GatewayHttp } from './GatewayHttp';
 import { GatewayUrl } from './GatewayUrl';
 
-interface BindingValue { name: string; token: string; }
+export interface BindingValue { name: string; token: string; }
 interface BindingAuth { authenticated?: boolean; cookieName?: string; }
 
 /** Stores only a server-issued, revocable session token; never a gateway password. */
@@ -14,7 +15,7 @@ export class DeviceBinding {
   private static async alias(base: string): Promise<Uint8Array> {
     return DeviceBinding.encoder.encodeInto('bridge-binding-' + await Digest.sha256(DeviceBinding.encoder.encodeInto(GatewayUrl.origin(base))));
   }
-  static cookies(base: string): string { return webview.WebCookieManager.fetchCookieSync(base + '/', false); }
+  static cookies(base: string): string { return CloudScope.credential(base) ?? webview.WebCookieManager.fetchCookieSync(base + '/', false); }
   static credential(cookie: string, name: string): BindingValue | null {
     if (!/^codex_mobile_session(?:_[a-f0-9]{24})?$/.test(name)) { return null; }
     const matches = cookie.split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='));
@@ -23,6 +24,7 @@ export class DeviceBinding {
     return /^[A-Za-z0-9_-]{32,128}$/.test(token) ? { name, token } : null;
   }
   static async capture(base: string, cookie: string, name: string): Promise<void> {
+    if (CloudScope.get(base)) { return; }
     const saved = DeviceBinding.credential(cookie, name); if (!saved) { return; }
     const attributes: asset.AssetMap = new Map();
     attributes.set(asset.Tag.ALIAS, await DeviceBinding.alias(base));
@@ -32,17 +34,21 @@ export class DeviceBinding {
     await asset.add(attributes);
   }
   static async clear(base: string): Promise<void> {
+    if (CloudScope.get(base)) { return; }
     const query: asset.AssetMap = new Map(); query.set(asset.Tag.ALIAS, await DeviceBinding.alias(base)); await asset.remove(query);
   }
-  static async restore(base: string, current: () => boolean): Promise<boolean> {
-    if (!current() || /(?:^|;\s*)codex_mobile_session(?:_[a-f0-9]{24})?=/.test(DeviceBinding.cookies(base))) { return false; }
+  static async load(base: string): Promise<BindingValue | null> {
     const query: asset.AssetMap = new Map(); query.set(asset.Tag.ALIAS, await DeviceBinding.alias(base)); query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
-    let entries: asset.AssetMap[];
-    try { entries = await asset.query(query); } catch { return false; }
-    if (entries.length !== 1 || !current()) { return false; }
-    const raw = entries[0].get(asset.Tag.SECRET) as Uint8Array;
-    const saved = JSON.parse(util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(raw)) as BindingValue;
-    if (!DeviceBinding.credential(saved.name + '=' + saved.token, saved.name)) { return false; }
+    try {
+      const entries = await asset.query(query); if (entries.length !== 1) { return null; }
+      const saved = JSON.parse(util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(entries[0].get(asset.Tag.SECRET) as Uint8Array)) as BindingValue;
+      return DeviceBinding.credential(saved.name + '=' + saved.token, saved.name);
+    } catch { return null; }
+  }
+  static async restore(base: string, current: () => boolean): Promise<boolean> {
+    if (CloudScope.get(base)) { return false; }
+    if (!current() || /(?:^|;\s*)codex_mobile_session(?:_[a-f0-9]{24})?=/.test(DeviceBinding.cookies(base))) { return false; }
+    const saved = await DeviceBinding.load(base); if (!saved || !current()) { return false; }
     const cookie = saved.name + '=' + saved.token;
     let proof: BindingAuth;
     try { proof = await new GatewayHttp(4000).json(base, '/api/auth', cookie) as BindingAuth; } catch { return false; }

@@ -6,6 +6,27 @@
   window.BridgeCloudWeb=true;window.BridgeSharedRelay=true;window.BridgeRelayBase=base;
   window.BridgeRelayURL=path=>typeof path==='string'&&/^\/api(?:\/|\?|$)/.test(path)?base+path:path;
   window.BridgeRelayPath=path=>typeof path==='string'&&path.startsWith(base+'/')?path.slice(base.length):'';
+  const nativeFetch=window.fetch.bind(window);
+  window.fetch=async(input,options)=>{
+    const url=new URL(input instanceof Request?input.url:input,location.href);
+    const method=options?.method||(input instanceof Request?input.method:'GET');
+    const signal=options?.signal||(input instanceof Request?input.signal:null);
+    const read=method.toUpperCase()==='GET'&&url.origin===location.origin&&url.pathname.startsWith(base+'/api/');
+    for(let attempt=0;;attempt++){
+      const response=await nativeFetch(input,options);
+      if(!read||response.status!==429||attempt===3)return response;
+      let data;try{data=await response.clone().json();}catch{return response;}
+      if(data.code!=='web_capacity')return response;
+      // The cloud rejected this read before dispatch. Never replay writes or ambiguous failures.
+      await new Promise((resolve,reject)=>{
+        let timer;
+        const stop=()=>{clearTimeout(timer);signal?.removeEventListener('abort',stop);reject(signal?.reason||new DOMException('Aborted','AbortError'));};
+        if(signal?.aborted){stop();return;}
+        signal?.addEventListener('abort',stop,{once:true});
+        timer=setTimeout(()=>{signal?.removeEventListener('abort',stop);resolve();},150*2**attempt);
+      });
+    }
+  };
   const prefix='bridge-cloud-web:'+account+':'+base+':';
   const proto=Storage.prototype,get=proto.getItem,set=proto.setItem,remove=proto.removeItem;
   const key=proto.key,length=Object.getOwnPropertyDescriptor(proto,'length').get;
@@ -23,7 +44,7 @@
     else event.stopImmediatePropagation();
   },true);
   document.addEventListener('DOMContentLoaded',()=>{
-    for(const id of ['account-button','account-status','settings-accounts','settings-pushplus','harness-open']){
+    for(const id of ['settings-accounts','harness-open']){
       const node=document.getElementById(id);if(node)node.hidden=true;
     }
     document.getElementById('notification-requests')?.closest('fieldset')?.setAttribute('hidden','');

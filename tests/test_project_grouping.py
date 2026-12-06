@@ -299,6 +299,56 @@ class ProjectGroupingTests(unittest.TestCase):
         self.saved['remote-projects'] = []
         self.assertEqual(self.decorate('C:/Work/Project', 'ssh')['projectKey'], 'ssh|unassigned')
 
+class SqliteProjectGroupingTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.tmp')
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.hosts = AppHosts(self.home)
+        self.connection = sqlite3.connect(self.home / '.codex-global-state.sqlite')
+        self.addCleanup(self.connection.close)
+        self.connection.execute('PRAGMA journal_mode=WAL')
+        self.connection.execute('CREATE TABLE settings(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key))')
+        self.put('local-projects', {key: {'id': key, 'name': key, 'rootPaths': ['/shared']} for key in ('one', 'two')})
+        self.put('thread-project-assignments', {'chat': {'projectKind': 'local', 'projectId': 'one'}})
+        self.put('thread-project-membership-host-ids', {'chat': 'local'})
+
+    def put(self, key, value, scope='global'):
+        self.connection.execute('INSERT OR REPLACE INTO settings VALUES(?,?,?)', (scope, key, json.dumps(value)))
+        self.connection.commit()
+
+    def row(self, host='local', memberships=()):
+        row = {'id': 'chat', 'cwd': '/shared', '_nativeProject': None,
+               '_nativeRootProjects': [{'id': 'one', 'name': 'one'}, {'id': 'two', 'name': 'two'}]}
+        return self.hosts.decorate([row], host, host, memberships)[0]
+
+    def test_sqlite_assignment_disambiguates_shared_root_without_changing_native_data(self):
+        before = self.connection.total_changes
+        self.assertEqual(self.row()['projectKey'], 'local|one')
+        self.assertEqual(self.connection.total_changes, before)
+        self.assertEqual(self.row(memberships={'chat'})['projectKey'], 'local|unassigned')
+        self.assertEqual(self.row('ssh')['projectKey'], 'ssh|unassigned')
+        self.put('projectless-thread-ids', ['chat'])
+        self.assertEqual(self.row()['projectKey'], 'local|unassigned')
+
+    def test_sqlite_is_authoritative_for_deleted_keys_and_never_reads_other_scopes(self):
+        (self.home / '.codex-global-state.json').write_text(json.dumps(self.hosts.state()))
+        self.connection.execute("DELETE FROM settings WHERE key='thread-project-assignments'")
+        self.connection.commit()
+        self.put('thread-project-assignments', {'chat': {'projectId': 'two'}}, scope='atom')
+        self.assertEqual(self.row()['projectKey'], 'local|unassigned')
+        self.connection.execute('DROP TABLE settings')
+        self.connection.commit()
+        self.assertEqual(self.hosts.state(), {})
+
+    def test_host_cache_observes_wal_updates_and_removal(self):
+        self.put('codex-managed-remote-connections', [{'hostId': 'ssh', 'alias': 'one'}])
+        self.assertEqual(self.hosts.hosts(cached=True)['ssh']['alias'], 'one')
+        self.put('codex-managed-remote-connections', [{'hostId': 'ssh', 'alias': 'two'}])
+        self.assertEqual(self.hosts.hosts(cached=True)['ssh']['alias'], 'two')
+        self.put('codex-managed-remote-connections', [])
+        self.assertEqual(self.hosts.hosts(cached=True), {})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -191,10 +191,15 @@ class ClientAdapters(dict):
             self.factories.pop(provider, None)
             super().__setitem__(provider, adapter)
 
+    def pop(self, provider, *default):
+        with self.lock:
+            self.factories.pop(provider, None)
+            return super().pop(provider, *default)
+
     def discard(self, provider):
         with self.lock:
             self.factories.pop(provider, None)
-            self.pop(provider, None)
+            super().pop(provider, None)
 
 
 class DesktopSessions:
@@ -500,10 +505,12 @@ class DesktopSessions:
         row = self.config.get('discovered', {}).get('antigravity', {})
         explicit_home = self.config.get('antigravityHome')
         if not explicit_home and not row.get('installed'):
-            existing = self.adapters.pop('antigravity', None)
+            with getattr(self.adapters, 'lock', nullcontext()):
+                existing = self.adapters.pop('antigravity', None)
+                if hasattr(self.adapters, 'discard'):
+                    self.adapters.discard('antigravity')
             if existing is not None and hasattr(existing, 'close'):
                 existing.close()
-            self.adapters.discard('antigravity')
             return
         directory = self.directory/'antigravity'
         home = explicit_home
@@ -835,7 +842,15 @@ class DesktopSessions:
         if not self.enabled(provider):
             return False
         adapter = self.adapters[provider]
-        if provider in ('zcode', 'antigravity'):
+        if provider == 'zcode':
+            return adapter.status().get('connected') is True
+        if provider == 'antigravity':
+            store = getattr(adapter, 'store', None)
+            if store is not None and callable(getattr(store, 'resolve_session', None)):
+                row = store.resolve_session(sid)
+                if not row:
+                    return False
+                return adapter.cli.available(row['surfaceDirKey']) is True
             return adapter.status().get('connected') is True
         if provider == 'deepseek':
             return (adapter.directory/'endpoint.json').is_file()
@@ -894,6 +909,20 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端账号或配置已变化，请重试')
             value = {**ModelStore.directory(value), **{key: value[key] for key in
                      ('cache', 'notice', 'modelError') if key in value}}
+            if provider == 'antigravity':
+                adapter = self.adapters[provider]
+                saved = getattr(adapter, '_settings', {}).get(sid, {})
+                raw_model = saved.get('model') or ''
+                raw_effort = saved.get('effort') or ''
+                resolve_display = getattr(getattr(adapter, 'cli', None), 'resolve_model_display', None)
+                if callable(resolve_display):
+                    proj_model, proj_effort, _ = resolve_display(surface, raw_model, raw_effort)
+                else:
+                    proj_model, proj_effort = raw_model, raw_effort
+                if proj_model:
+                    value['currentModel'] = proj_model
+                if proj_effort:
+                    value['currentEffort'] = proj_effort
             if not self._model_live(provider, sid):
                 value['capabilities'] = {'models': False, 'effort': False}
                 value['notice'] = '桌面客户端未连接'
@@ -1144,7 +1173,9 @@ class DesktopSessions:
                             value = {**native, 'groups': groups, 'models': list(models.values()), 'modelSourcesVersion': 1}
                 else:
                     value = (self._read(provider, 'account', None, {'surface': surface, 'refresh': refresh})
-                             if surface is not None else self._read(provider, 'account'))
+                             if surface is not None else
+                             self._read(provider, 'account', None, {'refresh': True}) if provider == 'antigravity' and refresh
+                             else self._read(provider, 'account'))
             except (OSError, ValueError, BridgeUnavailable):
                 # A rebind rejection is not a catalog outage, even when the
                 # restored credentials resolve to the same model identity.
@@ -1238,9 +1269,22 @@ class DesktopSessions:
         return json.dumps([provider, str(adapter.directory), str(getattr(adapter, 'home', '')),
                            row.get('host', 'local'), row.get('backend', 'desktop')], ensure_ascii=False)
 
+    def _antigravity_session_row(self, sid):
+        adapter = self.adapters['antigravity']
+        store = getattr(adapter, 'store', None)
+        if store is None or not callable(getattr(store, 'resolve_session', None)):
+            return None
+        raw = store.resolve_session(sid)
+        if not raw:
+            return None
+        build = getattr(adapter, '_session', None)
+        return build(raw) if callable(build) else dict(raw)
+
     def _metadata_row(self, provider, sid):
         result = self._adapter_call(provider, 'list', None, {})
         row = next((row for row in result.get('sessions', []) if row.get('id') == sid), None)
+        if not row and provider == 'antigravity':
+            row = self._antigravity_session_row(sid)
         if not row:
             raise ValueError('原会话暂不可读，请刷新列表后重试')
         return row
@@ -1504,6 +1548,49 @@ class DesktopSessions:
             return self._adapter_call(provider, 'project-trust', None,
                 {'directoryProject': {**environment, **project}, 'confirmed': confirmed})
 
+    def _has_blocking_receipts(self, db, provider, adapter, *, sid=None, exclude_rid=None, statuses=('unknown', 'queued')):
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('request_owners', 'request_scopes')")}
+        has_owners = 'request_owners' in tables
+        has_scopes = 'request_scopes' in tables
+        if has_owners and has_scopes:
+            query = ('SELECT r.result, COALESCE(o.provider, s.provider), COALESCE(o.sid, s.sid) '
+                     'FROM requests r LEFT JOIN request_owners o ON r.id = o.id '
+                     'LEFT JOIN request_scopes s ON r.id = s.id')
+        elif has_owners:
+            query = ('SELECT r.result, o.provider, o.sid '
+                     'FROM requests r LEFT JOIN request_owners o ON r.id = o.id')
+        elif has_scopes:
+            query = ('SELECT r.result, s.provider, s.sid '
+                     'FROM requests r LEFT JOIN request_scopes s ON r.id = s.id')
+        else:
+            query = 'SELECT r.result, NULL, NULL FROM requests r'
+        params = ()
+        if exclude_rid is not None:
+            query += ' WHERE r.id != ?'
+            params = (exclude_rid,)
+        for raw, row_provider, row_sid in db.execute(query, params):
+            if row_provider is not None and row_provider != provider:
+                continue
+            if sid is not None and row_sid is not None and row_sid != '' and row_sid != sid:
+                continue
+            payload = json.loads(raw)
+            status = payload.get('status')
+            if status not in statuses:
+                continue
+            if (provider == 'antigravity' and status == 'queued'
+                    and payload.get('delivery') in ('hook-queue', 'hook-steer')):
+                hooks = getattr(adapter, 'hooks', None)
+                if hooks is None or not callable(getattr(hooks, 'get_queued_items', None)) or not row_sid:
+                    return True
+                try:
+                    if not hooks.get_queued_items(row_sid):
+                        continue
+                except (OSError, ValueError, TypeError):
+                    return True
+            return True
+        return False
+
     def _archive(self, provider, sid, body):
         if (set(body) not in ({'id', 'archived'}, {'id', 'archived', 'disconnect'}) or
                 not isinstance(body.get('archived'), bool) or not isinstance(body.get('id'), str) or
@@ -1526,7 +1613,7 @@ class DesktopSessions:
                     raise ValueError('聊天有运行、排队、审批或未知状态，请先在原客户端处理')
                 with self.db_lock:
                     db = self._receipts(adapter)
-                    if any(json.loads(row[0]).get('status') in ('unknown', 'queued') for row in db.execute('SELECT result FROM requests')):
+                    if self._has_blocking_receipts(db, provider, adapter, statuses=('unknown', 'queued')):
                         raise ValueError('此接入有排队或待核对操作，请先在原客户端处理')
                 options = {'archived': body['archived']}
                 if body.get('disconnect'):
@@ -2152,10 +2239,16 @@ class DesktopSessions:
             if body['workMode'] == 'goal' and any(body.get(key) for key in ('references', 'resolvedImages', 'resolvedFiles', 'plugins')):
                 raise ValueError('请先发送附件和 Skill，再单独设定目标')
         if action == 'goal':
-            if body.get('operation') not in ('pause', 'resume', 'clear', 'edit') or not isinstance(body.get('expected'), dict):
-                raise ValueError('目标操作无效，请刷新会话后重试')
-            if body['operation'] == 'edit' and (not isinstance(body.get('objective'), str) or not 1 <= len(body['objective'].strip()) <= 4000):
-                raise ValueError('请输入 1–4000 字的目标')
+            if provider == 'antigravity':
+                if body.get('operation') != 'set' or set(body) - {'id', 'operation', 'objective'}:
+                    raise ValueError('目标操作无效，请刷新会话后重试')
+                if not isinstance(body.get('objective'), str) or not 1 <= len(body['objective'].strip()) <= 4000:
+                    raise ValueError('请输入 1–4000 字的目标')
+            else:
+                if body.get('operation') not in ('pause', 'resume', 'clear', 'edit') or not isinstance(body.get('expected'), dict):
+                    raise ValueError('目标操作无效，请刷新会话后重试')
+                if body['operation'] == 'edit' and (not isinstance(body.get('objective'), str) or not 1 <= len(body['objective'].strip()) <= 4000):
+                    raise ValueError('请输入 1–4000 字的目标')
         if action == 'edit-message' and (set(body) != {'id', 'messageId', 'text'} or not isinstance(body.get('text'), str) or not 1 <= len(body['text'].strip()) <= 100000):
             raise ValueError('请输入 1–100000 字的消息')
         if action in ('fork', 'edit-message') and (set(body) - {'id', 'messageId', *(['text'] if action == 'edit-message' else [])} or
@@ -2198,11 +2291,14 @@ class DesktopSessions:
                 db = None
                 try:
                     db = self._receipts(adapter)
-                    if action == 'revert' and any(json.loads(row[0]).get('status') in ('unknown', 'uncertain', 'queued')
-                            for row in db.execute('SELECT result FROM requests WHERE id != ?', (rid,))):
+                    if action == 'revert' and self._has_blocking_receipts(
+                            db, provider, adapter, sid=sid, exclude_rid=rid, statuses=('unknown', 'uncertain', 'queued')):
                         raise ValueError('请先核对 Antigravity 待确认操作或处理待发消息，再撤回对话')
                     result = {'status': 'unknown', 'id': rid, 'message': '结果待核对，请检查桌面原会话；相同请求不会重复执行'}
                     inserted = db.execute('INSERT OR IGNORE INTO requests VALUES (?,?,?)', (rid, fingerprint, json.dumps(result))).rowcount
+                    if inserted:
+                        db.execute('CREATE TABLE IF NOT EXISTS request_owners (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sid TEXT NOT NULL)')
+                        db.execute('INSERT INTO request_owners VALUES (?,?,?)', (rid, provider, sid or ''))
                     if inserted and _delivery_scope is not None:
                         db.execute('CREATE TABLE IF NOT EXISTS offline_delivery_requests (id TEXT PRIMARY KEY, scope TEXT NOT NULL, observation TEXT NOT NULL, fingerprint TEXT NOT NULL)')
                         db.execute('CREATE INDEX IF NOT EXISTS offline_delivery_scope ON offline_delivery_requests(scope)')
@@ -2298,7 +2394,9 @@ class DesktopSessions:
         if not self.gateway_running or self.closed.is_set():
             return []
         rows = []
-        for provider in tuple(self.adapters):
+        with getattr(self.adapters, 'lock', nullcontext()):
+            providers = tuple(self.adapters)
+        for provider in providers:
             if not self.enabled(provider):
                 continue
             try:
@@ -2337,7 +2435,9 @@ class DesktopSessions:
 
     def status(self):
         result = {}
-        for provider in tuple(self.adapters):
+        with getattr(self.adapters, 'lock', nullcontext()):
+            providers = tuple(self.adapters)
+        for provider in providers:
             try:
                 if provider == 'deepseek' and self.deepseek_restore_error:
                     raise BridgeUnavailable(self.deepseek_restore_error)
@@ -2392,7 +2492,7 @@ class DesktopSessions:
 
     def navigation_clients(self):
         """Configured native/WSL targets, without probing processes or connections."""
-        with self.read_lock:
+        with self.read_lock, getattr(self.adapters, 'lock', nullcontext()):
             enabled = self.config.get('enabled', {})
             targets = [provider for provider in ('codex', *self.adapters)
                        if enabled.get(provider, provider == 'codex')]
@@ -4111,7 +4211,14 @@ class DesktopSessions:
                         result = store.import_current(value.get('name', ''))
                     elif operation == 'switch':
                         from bridge.clients.antigravity.account_switch import switch_account
-                        result = switch_account(store, adapter, self._descriptor(provider), value.get('id'))
+                        descriptor = self._descriptor(provider)
+                        if not descriptor.get('installations') and callable(getattr(self, '_discovery_preferences', None)):
+                            # 仅做无副作用的只读局部探测，不触发全量 scan 改写其他 provider 配置
+                            from bridge.clients.discovery import discover_clients
+                            fresh = discover_clients(self._discovery_preferences()).get(provider) or {}
+                            if fresh.get('installations'):
+                                descriptor = {**descriptor, 'installations': fresh['installations']}
+                        result = switch_account(store, adapter, descriptor, value.get('id'))
                     elif operation == 'rename':
                         result = store.rename(value.get('id'), value.get('name'))
                     else:
@@ -4267,6 +4374,8 @@ class DesktopSessions:
         else:
             rows = self.call(provider, 'list').get('sessions', [])
             row = next((row for row in rows if row.get('id') == sid), None)
+            if row is None and provider == 'antigravity':
+                row = self._antigravity_session_row(sid)
             if row is None:
                 raise ValueError('桌面会话不存在')
             row = dict(row)
@@ -4559,6 +4668,7 @@ class DesktopSessions:
 class DesktopWorkspace:
     """Use the existing file and terminal services with a desktop-verified root."""
     host = 'local'
+    local = True
 
     def __init__(self, manager, provider, sid, root, history_path=None, epoch=None):
         from bridge.features.terminals.manager import TerminalManager

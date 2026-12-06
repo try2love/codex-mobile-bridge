@@ -12,7 +12,8 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATHS = ('mobile/harmony', 'mobile/shared/web', 'web', 'package.json',
+SOURCE_PATHS = ('mobile/harmony', 'mobile/shared/web', 'mobile/shared/cloud', 'native/bridge-vnt', 'web', 'package.json',
+                'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
                 'scripts/build-mobile-harmony.py', 'scripts/prepare-harmony.py',
                 'scripts/build-offline-shell.py', 'bridge/api/assets.py',
                 'bridge/resources.py', 'bridge/__init__.py', 'bridge/api/__init__.py',
@@ -21,7 +22,15 @@ REQUIRED_SOURCES = ('mobile/harmony/AppScope/app.json5', 'mobile/harmony/build-p
                     'mobile/harmony/entry/src/main/module.json5', 'mobile/harmony/README.md',
                     'mobile/harmony/INSTALL.md', 'scripts/build-mobile-harmony.py',
                     'scripts/prepare-harmony.py', 'scripts/build-offline-shell.py',
-                    'mobile/shared/web/mobile-offline.js', 'web/assets.json', 'package.json', 'LICENSE')
+                    'mobile/shared/web/mobile-offline.js', 'web/assets.json', 'package.json', 'LICENSE',
+                    'mobile/harmony/entry/src/main/cpp/bridge_cloud.cpp',
+                    'mobile/harmony/entry/src/main/cpp/CMakeLists.txt',
+                    'mobile/harmony/entry/src/main/cpp/exports.map',
+                    'mobile/shared/cloud/Cargo.toml', 'mobile/shared/cloud/Cargo.lock',
+                    'mobile/shared/cloud/src/lib.rs', 'mobile/shared/cloud/src/sealed_vault.rs',
+                    'mobile/shared/cloud/LICENSE.upstream', 'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
+                    'native/bridge-vnt/Cargo.toml', 'native/bridge-vnt/src/lib.rs',
+                    'native/bridge-vnt/vendor/vnt-core/LICENSE', 'native/bridge-vnt/upstream.json')
 
 
 def source_archive(root, destination):
@@ -51,6 +60,9 @@ def verify_hap(file, metadata, generated):
             raise RuntimeError('HarmonyOS package identity/version mismatch.')
         if not archive.read('ets/modules.abc'):
             raise RuntimeError('HarmonyOS package has no compiled entry module.')
+        native = 'libs/arm64-v8a/libbridge_cloud.so'
+        if native not in archive.namelist() or not archive.read(native).startswith(b'\x7fELF'):
+            raise RuntimeError('HarmonyOS package has no native cloud library.')
         for source in generated.rglob('*'):
             if source.is_file() and archive.read('resources/rawfile/generated/'+source.relative_to(generated).as_posix()) != source.read_bytes():
                 raise RuntimeError('HarmonyOS package resources do not match the source.')
@@ -59,6 +71,7 @@ def verify_hap(file, metadata, generated):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-only', action='store_true')
+    parser.add_argument('--cloud-library', type=Path, help='Use an existing ARM64 OHOS libcmb_cloud.a instead of building it.')
     parser.add_argument('--output-dir', type=Path, default=ROOT/'dist/mobile-preview')
     parser.add_argument('--tools', type=Path, default=ROOT/'.local/tools/harmony/command-line-tools')
     parser.add_argument('--work-dir', type=Path, default=ROOT/'.tmp/harmony-build')
@@ -81,6 +94,16 @@ def main():
         if not os.environ.get('JAVA_HOME'):
             raise RuntimeError('Set JAVA_HOME to an existing compatible JDK.')
         work.mkdir(parents=True, exist_ok=True)
+        if args.cloud_library:
+            cloud_library = args.cloud_library.resolve()
+        else:
+            native_output = work/'cloud-native'
+            subprocess.run([sys.executable, '-B', ROOT/'scripts/build-mobile-cloud-prototype.py',
+                            'harmony', '--ohos-native', tools/'sdk/default/openharmony/native',
+                            '--output-dir', native_output], check=True)
+            cloud_library = native_output/'aarch64-unknown-linux-ohos/libcmb_cloud.a'
+        if not cloud_library.is_file():
+            raise RuntimeError('The OHOS cloud static library is missing.')
         with tempfile.TemporaryDirectory(prefix='source-', dir=work) as temporary:
             stage = Path(temporary)
             with zipfile.ZipFile(source) as archive: archive.extractall(stage)
@@ -93,7 +116,8 @@ def main():
             (project/'.ohpmrc').write_text('cache='+str(tools.parent/'ohpm-cache')+'\nstrict_ssl=true\n')
             env = {**os.environ, 'DEVECO_NODE_HOME': str(tools/'tool/node'), 'DEVECO_SDK_HOME': str(tools/'sdk'),
                    'PATH': str(tools/'tool/node/bin')+os.pathsep+os.environ['PATH'],
-                   'HVIGOR_USER_HOME': str(tools.parent/'hvigor-user'),
+                   'CMB_CLOUD_LIBRARY': str(cloud_library),
+                   'HVIGOR_USER_HOME': str(work/'hvigor-user'),
                    'npm_config_cache': str(tools.parent/'npm-cache')}
             subprocess.run([tools/'ohpm/bin/ohpm', 'install'], cwd=project, env=env, check=True)
             subprocess.run([tools/'bin/hvigorw', 'assembleHap', '--mode', 'module', '-p', 'product=default',

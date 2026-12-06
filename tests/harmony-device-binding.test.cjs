@@ -14,7 +14,7 @@ function fixture(){
   },configCookieSync:(...args)=>installed.push(args),saveCookieAsync:async()=>{}}},
   GatewayHttp:class{async json(){requests++;if(proof instanceof Error)throw proof;return proof;}}
  });
- for(const name of ['GatewayUrl','Digest','DeviceBinding']){
+ for(const name of ['GatewayUrl','Digest','CloudScope','DeviceBinding']){
   const text=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/'+name+'.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
   vm.runInContext(stripTypeScriptTypes(text)+'\nglobalThis.'+name+'='+name+';',context);
  }

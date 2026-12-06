@@ -134,37 +134,25 @@ class WebAssetTests(unittest.TestCase):
         with patch.dict(assets.STATIC, {'/style.css': route}):
             self.assertEqual(assets.asset_bytes(self.web, '/style.css'), first + second)
 
-    def test_bundle_reuses_content_reads_until_source_metadata_changes(self):
-        first = self.web / 'base.css'
-        second = self.web / 'mobile.css'
-        first.write_bytes(b'.chat{color:red;}\n')
-        second.write_bytes(b'.chat{width:1px;}\n')
-        route = (('base.css', 'mobile.css'), 'text/css; charset=utf-8')
-        original_read = Path.read_bytes
-        expected = original_read(first) + original_read(second)
-        with patch.dict(assets.STATIC, {'/style.css': route}), patch.object(
-                Path, 'read_bytes', autospec=True, side_effect=original_read) as reads:
-            self.assertEqual(assets.asset_bytes(self.web, '/style.css'), expected)
-            self.assertEqual(reads.call_count, 2)
-            self.assertEqual(assets.asset_bytes(self.web, '/style.css'), expected)
-            self.assertEqual(reads.call_count, 2)
-
-            old = second.stat()
-            second.write_bytes(b'.chat{width:2px;}\n')
-            os.utime(second, ns=(old.st_atime_ns, old.st_mtime_ns + 1_000_000_000))
-            self.assertEqual(second.stat().st_size, old.st_size)
-            expected = original_read(first) + original_read(second)
-            self.assertEqual(assets.asset_bytes(self.web, '/style.css'), expected)
-            self.assertEqual(reads.call_count, 4)
-            self.assertEqual(assets.asset_bytes(self.web, '/style.css'), expected)
-            self.assertEqual(reads.call_count, 4)
-
-            old = second.stat()
-            second.write_bytes(b'.chat{width:200px;}\n')
-            os.utime(second, ns=(old.st_atime_ns, old.st_mtime_ns))
-            expected = original_read(first) + original_read(second)
-            self.assertEqual(assets.asset_bytes(self.web, '/style.css'), expected)
-            self.assertEqual(reads.call_count, 6)
+    def test_same_metadata_overwrite_refreshes_script_bundle_and_parent_versions(self):
+        script = self.web / 'app.js'
+        style = self.web / 'base.css'
+        script.write_bytes(b'console.log("one")')
+        style.write_bytes(b'.chat{width:1px;}')
+        (self.web / 'index.html').write_bytes(b'<script src="/app.js"></script><link href="/style.css">')
+        routes = {'/app.js': ('app.js', 'text/javascript'), '/style.css': (('base.css',), 'text/css'),
+                  '/': ('index.html', 'text/html')}
+        original_stat = Path.stat
+        stamps = {str(path): path.stat() for path in (script, style)}
+        # Simulate a filesystem whose stat timestamps cannot distinguish rapid writes.
+        with patch.dict(assets.STATIC, routes), patch.object(Path, 'stat', autospec=True,
+                side_effect=lambda path, **kw: stamps.get(str(path)) or original_stat(path, **kw)):
+            before = assets.served_asset_bytes(self.web, '/')
+            script.write_bytes(b'console.log("two")')
+            style.write_bytes(b'.chat{width:2px;}')
+            self.assertEqual(assets.served_asset_bytes(self.web, '/app.js'), b'console.log("two")')
+            self.assertEqual(assets.asset_bytes(self.web, '/style.css'), b'.chat{width:2px;}')
+            self.assertNotEqual(assets.served_asset_bytes(self.web, '/'), before)
 
     def test_extra_manifest_entries_cannot_publish_an_unlisted_file(self):
         web = self.web / 'web'

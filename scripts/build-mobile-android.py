@@ -62,7 +62,7 @@ if options.isolated_preview:
 run(build_tools/'aapt2','compile','--dir',source/'res','-o',work/'resources.zip')
 run(build_tools/'aapt2','link','-I',android,'--manifest',manifest,'--java',work/'gen','-o',work/'base.apk',work/'resources.zip')
 java = list((source/'src').rglob('*.java')) + list((work/'gen').rglob('*.java'))
-run(jdk/'bin/javac','-encoding','UTF-8','--release','8','-classpath',str(android)+os.pathsep+str(zxing),'-d',work/'classes',*java)
+run(jdk/'bin/javac','-g:none','-encoding','UTF-8','--release','8','-classpath',str(android)+os.pathsep+str(zxing),'-d',work/'classes',*java)
 classes = list((work/'classes').rglob('*.class'))
 if cloud:
     run(jdk/'bin/java','-cp',build_tools/'lib/d8.jar','com.android.tools.r8.R8',

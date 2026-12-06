@@ -24,6 +24,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cloud_cache_identity_survives_listener_restart_and_separates_authority(self):
+        self.connector.secret = {'control_private': base64.b64encode(b'\x07' * 32).decode()}
+        self.connector.configure_local_auth()
+        initial = dict(self.server.auth.session_sync)
+        self.assertNotEqual(initial, self.gateway.auth.session_sync)
+        self.assertIsNone(self.server.auth.path)
+        replacement = create_cloud_server(self.gateway)
+        try:
+            self.connector.server = replacement
+            self.connector.configure_local_auth()
+            self.assertEqual(initial, replacement.auth.session_sync)
+            for field in ('origin', 'account_id', 'gateway_id'):
+                self.connector.config = {**self.config, field: 'https://other.example.test' if field == 'origin' else str(uuid.uuid4())}
+                self.connector.configure_local_auth()
+                self.assertNotEqual(initial, replacement.auth.session_sync, field)
+            self.connector.config = dict(self.config)
+            self.connector.secret['control_private'] = base64.b64encode(b'\x08' * 32).decode()
+            self.connector.configure_local_auth()
+            self.assertNotEqual(initial, replacement.auth.session_sync)
+        finally:
+            self.connector.server = self.server
+            replacement.server_close()
+
     async def test_directory_upload_30_mib_uses_bounded_requests_and_live_gateway_policy(self):
         import hashlib
         from urllib.parse import urlencode

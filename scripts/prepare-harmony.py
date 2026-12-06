@@ -14,6 +14,13 @@ def prepare(destination):
     for name in SCRIPTS:
         shutil.copyfile(ROOT / 'mobile/shared/web' / name, destination / name)
     shutil.copyfile(ROOT / 'mobile/shared/web/mobile-offline.js', destination / 'mobile-offline.js')
+    licenses = destination / 'licenses'
+    licenses.mkdir(exist_ok=True)
+    for source, name in (('LICENSE', 'LICENSE'), ('NOTICE', 'NOTICE'),
+                         ('mobile/NOTICE.md', 'Mobile-NOTICE.md'),
+                         ('mobile/shared/cloud/LICENSE.upstream', 'LICENSE.upstream'),
+                         ('native/bridge-vnt/vendor/vnt-core/LICENSE', 'VNT-Apache-2.0.txt')):
+        shutil.copyfile(ROOT / source, licenses / name)
     spec = importlib.util.spec_from_file_location('harmony_offline_shell', ROOT / 'scripts/build-offline-shell.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

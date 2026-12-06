@@ -8,6 +8,7 @@ const {createDesktopEvents}=require('./shared/events.cjs');
 const {pairingImage}=require('./features/connections/qr.cjs');
 const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=require('./features/connections/cloud.cjs');
 const {createTray}=require('./shell/tray.cjs');
+const {createFileAccess}=require('./shell/file-access.cjs');
 const {createIconTheme}=require('./shell/icons.cjs');
 const {normalize,translate}=require('./shared/i18n.js');
 const {publishLanguage}=require('./shared/gateway-language.cjs');
@@ -27,6 +28,7 @@ const t=text=>translate(text,language);
 const root=path.resolve(__dirname,'..');
 // An explicit data directory also keeps test caches inside the project.
 if(process.env.CMB_DATA_DIR)app.setPath('userData',path.join(path.resolve(process.env.CMB_DATA_DIR),'desktop-runtime'));
+let fileAccess;
 let window,dataDir,tray,quitting=false,snapshotPending,lastSnapshot,updateQuitting=false;
 const iconTheme=createIconTheme({app,nativeTheme,nativeImage,platform:process.platform,assetsDir:path.join(__dirname,'assets'),getWindow:()=>window,getTray:()=>tray});
 let installPending,installStatus={},updater,workerWrites=0,officialRemote,updateConfirmation=false,updateStarting=false,cacheDeleting=false,startupCleanup=Promise.resolve();
@@ -251,6 +253,13 @@ function showWindow(){
   if(!window)createWindow();
   if(window.isMinimized())window.restore();
   window.show();window.focus();
+  if(!updateManaged())showFileAccess(true);
+}
+function showFileAccess(automatic=false){
+  fileAccess?.show({automatic}).catch(error=>{
+    if(automatic)console.warn('File access guidance: ' + error.message);
+    else dialog.showErrorBox(t('网关操作未完成'),t(error.message));
+  });
 }
 function register(){
   const webEntries=new Map();
@@ -598,7 +607,10 @@ function createWindow(hidden=false){
   window.on('page-title-updated',event=>event.preventDefault());
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   window.webContents.on('will-navigate',event=>event.preventDefault());
-  window.webContents.once('did-finish-load',acknowledgeUpdate);
+  window.webContents.once('did-finish-load',()=>{
+    void acknowledgeUpdate();
+    if(!hidden&&!updateManaged())showFileAccess(true);
+  });
   window.loadFile(path.join(__dirname,'index.html'));
   window.on('close',event=>{if(tray&&!quitting){event.preventDefault();window.hide();}});
   window.on('closed',()=>{window=null;});
@@ -617,10 +629,12 @@ else{
       try{language=normalize(JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'language.json'),'utf8')).language);}catch{}
       dataDir=loadDataDir();publishLanguage(dataDir,language);appearance();
       setupUpdater();register();
+      fileAccess=createFileAccess({app,dialog,shell,getWindow:()=>window,t});
       if(process.platform==='win32')app.setAppUserModelId('io.github.try2love.codexmobilebridge');
       if(['win32','darwin'].includes(process.platform)){
         tray=createTray({Tray,Menu,icon:iconTheme.trayIcon(),show:showWindow,worker,t,
           open:url=>shell.openExternal(url),copy:url=>clipboard.writeText(url),quit:()=>app.quit(),
+          fileAccess:process.platform==='darwin'?()=>{showWindow();showFileAccess();}:undefined,
           onError:error=>{showWindow();dialog.showErrorBox(t('网关操作未完成'),t(error.message));}});
       }
       startupReady=true;

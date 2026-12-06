@@ -113,11 +113,14 @@ fn notice_error(error: anyhow::Error) -> BridgeError {
     BridgeError::Protocol("Invalid cloud notification response".into())
 }
 
-fn api_client() -> Result<Client> {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    if let Some(client) = CLIENT.get() {
-        return Ok(client.clone());
-    }
+type ApiNetwork = (Client, CancellationToken);
+fn api_pool() -> &'static RwLock<Option<ApiNetwork>> {
+    static POOL: OnceLock<RwLock<Option<ApiNetwork>>> = OnceLock::new();
+    POOL.get_or_init(|| RwLock::new(None))
+}
+fn api_network() -> Result<ApiNetwork> {
+    let mut pool = api_pool().write().unwrap();
+    if let Some(network) = pool.as_ref() { return Ok(network.clone()); }
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -125,8 +128,14 @@ fn api_client() -> Result<Client> {
         .timeout(Duration::from_secs(20))
         .user_agent("BridgeMobile/1")
         .build()?;
-    let _ = CLIENT.set(client.clone());
-    Ok(client)
+    let network = (client, CancellationToken::new());
+    *pool = Some(network.clone());
+    Ok(network)
+}
+fn api_client() -> Result<Client> { Ok(api_network()?.0) }
+pub(crate) fn reset_api_network() {
+    crate::diagnostics::record("network.reset", "received", 0);
+    if let Some((_, changed)) = api_pool().write().unwrap().take() { changed.cancel(); }
 }
 
 async fn api(
@@ -140,28 +149,39 @@ async fn api(
     if !path.starts_with("/v1/") || path.contains(['?', '#', '\\']) || path.contains("..") {
         return Err(invalid());
     }
-    let mut request = api_client()?.request(method, format!("{origin}{path}"));
-    if let Some(body) = body {
-        request = request.json(&body);
+    let stage = if path.contains("/transport/") { "api.transport" }
+        else if path.contains("/bindings") { "api.bindings" } else { "api.other" };
+    let _timing = crate::diagnostics::Span::new(stage);
+    let (client, changed) = api_network()?;
+    let request = async {
+        let mut request = client.request(method, format!("{origin}{path}"));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await?;
+        if response.status().is_redirection() {
+            return Err(BridgeError::Redirect);
+        }
+        let status = response.status();
+        let bytes = Transport::bounded_bytes(response, 65536).await?;
+        let value: Value = serde_json::from_slice(&bytes)?;
+        if !status.is_success() {
+            return Err(BridgeError::Http {
+                status: status.as_u16(),
+                code: value["code"].as_str().unwrap_or("unavailable").into(),
+                message: "Cloud account or service access is unavailable".into(),
+            });
+        }
+        Ok(value)
+    };
+    tokio::select! {
+        biased;
+        _ = changed.cancelled() => Err(BridgeError::Network),
+        result = request => result,
     }
-    if !token.is_empty() {
-        request = request.bearer_auth(token);
-    }
-    let response = request.send().await?;
-    if response.status().is_redirection() {
-        return Err(BridgeError::Redirect);
-    }
-    let status = response.status();
-    let bytes = Transport::bounded_bytes(response, 65536).await?;
-    let value: Value = serde_json::from_slice(&bytes)?;
-    if !status.is_success() {
-        return Err(BridgeError::Http {
-            status: status.as_u16(),
-            code: value["code"].as_str().unwrap_or("unavailable").into(),
-            message: "Cloud account or service access is unavailable".into(),
-        });
-    }
-    Ok(value)
 }
 
 pub(crate) async fn capabilities(origin: &str) -> Result<CloudCapabilities> {
@@ -938,6 +958,7 @@ impl Relay {
     }
 
     async fn connect(&self, authorization: Authorization<'_>) -> Result<Option<Channel>> {
+        let _timing = crate::diagnostics::Span::new("business.connect");
         let s = self.secret.read().unwrap().clone();
         let value = api(
             &s.connection.origin,
@@ -954,6 +975,7 @@ impl Relay {
             && !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty())
             .then(api_client).transpose()?.map(bridge_vnt::ProbeRole::Initiator);
         let (stream, runtime) = vnt::open(settings, probe).await?;
+        let _noise_timing = crate::diagnostics::Span::new("business.authorize");
         let mut request = "ws://bridge-vnt/bridge-vnt".into_client_request().map_err(|_| invalid())?;
         request.headers_mut().insert("Sec-WebSocket-Protocol", "bridge-noise-v1".parse().unwrap());
         let config = WebSocketConfig::default()
@@ -1099,6 +1121,7 @@ impl Relay {
     }
 
     pub(crate) async fn notification_snapshot(&self, marker: Option<&[u8]>) -> Result<Value> {
+        let _timing = crate::diagnostics::Span::new(if marker.is_some() { "notice.read" } else { "notice.snapshot" });
         let secret = self.notice_secret()?;
         let private = zeroize::Zeroizing::new(checked(cloud_crypto::key(&secret.control_private))?);
         let remote = checked(cloud_crypto::key(&secret.connection.desktop_public_key))?;
@@ -1109,22 +1132,25 @@ impl Relay {
             private: &private,
             remote: &remote,
         };
-        request
-            .fetch(&api_client()?, &secret.device_token, marker)
-            .await
-            .map_err(notice_error)
+        let (client, changed) = api_network()?;
+        tokio::select! {
+            biased;
+            _ = changed.cancelled() => Err(BridgeError::Network),
+            result = request.fetch(&client, &secret.device_token, marker) => result.map_err(notice_error),
+        }
     }
 
-    pub(crate) async fn notification_events(&self) -> Result<reqwest::Response> {
+    pub(crate) async fn notification_events(&self) -> Result<(reqwest::Response, CancellationToken)> {
+        let _timing = crate::diagnostics::Span::new("notice.subscribe");
         let secret = self.notice_secret()?;
-        bridge_vnt::notice::events(
-            &api_client()?,
-            &secret.connection.origin,
-            id(&secret.connection.binding_id)?,
-            &secret.device_token,
-        )
-        .await
-        .map_err(notice_error)
+        let (client, changed) = api_network()?;
+        let binding = id(&secret.connection.binding_id)?;
+        let response = tokio::select! {
+            biased;
+            _ = changed.cancelled() => return Err(BridgeError::Network),
+            result = bridge_vnt::notice::events(&client, &secret.connection.origin, binding, &secret.device_token) => result.map_err(notice_error)?,
+        };
+        Ok((response, changed))
     }
 
     pub(crate) async fn ensure_session(&self) -> Result<u64> {
@@ -1157,6 +1183,21 @@ impl Relay {
         }
         cache.next = None;
         self.status.send_replace("paused".into());
+    }
+    pub(crate) async fn network_changed(&self) {
+        {
+            let mut token = self.connect_cancel.write().unwrap();
+            token.cancel();
+            *token = CancellationToken::new();
+        }
+        let mut cache = self.session.lock().await;
+        if let Some(active) = cache.active.take() {
+            active.quiesce.cancel();
+            active.closed.cancel();
+        }
+        cache.failures = 0;
+        cache.next = None;
+        self.status.send_replace("disconnected".into());
     }
     pub(crate) async fn revoke(&self) {
         self.pause().await;

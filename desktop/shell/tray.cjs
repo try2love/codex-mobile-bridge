@@ -8,7 +8,7 @@ function primaryUrl(urls=[]){
   return usable.find(url=>url.startsWith('https:'))||usable.find(url=>!['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname))||usable[0];
 }
 
-function createTray({Tray,Menu,icon,show,worker,open,copy,quit,onError,t=text=>text}){
+function createTray({Tray,Menu,icon,show,worker,open,copy,quit,onError,fileAccess,t=text=>text}){
   const tray=new Tray(icon);
   let snapshot,busy=false,disposed=false,rendered;
   async function action(callback){
@@ -34,6 +34,7 @@ function createTray({Tray,Menu,icon,show,worker,open,copy,quit,onError,t=text=>t
     tray.setContextMenu(Menu.buildFromTemplate([
       {label:'打开控制面板',click:show},
       {label:status,enabled:false},
+      ...(fileAccess?[{label:'文件访问权限…',click:fileAccess}]:[]),
       {type:'separator'},
       {label:'打开手机访问地址',enabled:Boolean(url)&&!busy,click:()=>action(()=>useCurrentUrl(open))},
       {label:'复制手机访问地址',enabled:Boolean(url)&&!busy,click:()=>action(()=>useCurrentUrl(copy))},

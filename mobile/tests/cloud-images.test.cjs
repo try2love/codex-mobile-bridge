@@ -19,7 +19,7 @@ function page(){
     static revokeObjectURL(url){revoked.push(url);}
   }
   class PageRequest extends Request {constructor(input,options){super(typeof input==='string'?new URL(input,origin):input,options);}}
-  const context={location:{origin,href:origin+'/#cmb-cloud='+grant,hash:'#cmb-cloud='+grant},history:{replaceState(){}},
+  const context={location:new URL(origin+'/#cmb-cloud='+grant),history:{replaceState(){}},
     sessionStorage:{setItem(){},getItem(){return null;}},document:{},
     MutationObserver:class {constructor(callback){observers.push(callback);}observe(){}},
     addEventListener:(name,callback)=>{events[name]=callback;},URL:PageURL,Request:PageRequest,Headers,AbortController,Event,Blob,

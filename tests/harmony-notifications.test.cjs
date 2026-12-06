@@ -3,8 +3,8 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {stripTypeScriptTypes}=require('node:module');
 function fixture(){
  const saved=new Map(),posted=[],requests=[],timers=new Map();let serial=0,cookie='session=fixture',streamStatus=200,inboxStatus=200,auth={authenticated:true,sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)}},reply={enabled:true,streamId:'fixture-stream',cursor:10,events:[],longPoll:60,revision:'c'.repeat(32)},permission=0,receive;
- const context=vm.createContext({Error,clearTimeout:id=>timers.delete(id),setTimeout:callback=>{timers.set(++serial,callback);return serial;},util:{TextEncoder:class{encodeInto(value){return new TextEncoder().encode(value);}},TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},Digest:{sha256:async data=>crypto.createHash('sha256').update(data).digest('hex')},
-  preferences:{getPreferences:async()=>({getSync:(key,fallback)=>saved.get(key)??fallback,putSync:(key,value)=>saved.set(key,value),flush:async()=>{}})},
+ const context=vm.createContext({Error,CloudDiagnostics:{record:()=>{}},url:{URL:{parseURL:value=>new URL(value)}},clearTimeout:id=>timers.delete(id),setTimeout:callback=>{timers.set(++serial,callback);return serial;},util:{TextEncoder:class{encodeInto(value){return new TextEncoder().encode(value);}},TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},Digest:{sha256:async data=>crypto.createHash('sha256').update(data).digest('hex')},
+  preferences:{getPreferences:async()=>({getSync:(key,fallback)=>saved.get(key)??fallback,putSync:(key,value)=>saved.set(key,value),deleteSync:key=>saved.delete(key),flush:async()=>{}})},
   DeviceBinding:{cookies:()=>cookie},GatewayHttp:class{
     cancel(){this.stop?.();}
     async request(base,path,_cookie,_limit,consume){requests.push({base,path});if(streamStatus!==200){consume(new TextEncoder().encode('{"error":"Unavailable"}\n').buffer);return {status:streamStatus};}receive=consume;return new Promise(resolve=>{this.stop=()=>{receive=null;resolve({status:200});};receive(new TextEncoder().encode('data: changed\n\n').buffer);});}
@@ -13,6 +13,8 @@ function fixture(){
   notificationManager:{SlotType:{SOCIAL_COMMUNICATION:1},ContentType:{NOTIFICATION_CONTENT_BASIC_TEXT:0},requestEnableNotification:async()=>{permission++;},publish:async request=>posted.push(request)},
   bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({name:'io.github.fixture'})},wantAgent:{getWantAgent:async value=>value,OperationType:{START_ABILITY:0},WantAgentFlags:{UPDATE_PRESENT_FLAG:0}}
  });
+ const gateway=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/GatewayUrl.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
+ vm.runInContext(stripTypeScriptTypes(gateway),context);
  const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/TaskNotifications.ets','utf8').replace(/^import .*;\r?\n/gm,'').replace('export class','class');
  vm.runInContext(stripTypeScriptTypes(source)+';globalThis.TaskNotifications=TaskNotifications;',context);
  const notifications=new context.TaskNotifications(),flush=()=>new Promise(setImmediate);
@@ -34,7 +36,7 @@ test('Harmony foreground notifications baseline old events, resume incrementally
 test('Harmony falls back only for absent subscriptions and preserves legacy notification checkpoints',async()=>{
  for(const status of [404,405,501]){
   const f=fixture();f.status(status);await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
-  const checkpoint=()=>JSON.parse(f.saved.get('checkpoint:https://gateway.example')||'{}');
+  const checkpoint=()=>JSON.parse(f.saved.get('checkpoint:direct:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')||'{}');
   assert.equal(checkpoint().cursor,10,`HTTP ${status} still loads the initial legacy inbox`);assert.equal(f.posted.length,0);
   f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Completed',unread:true}],longPoll:60,revision:'d'.repeat(32)});
   await f.tick();assert.equal(f.posted.length,1);assert.equal(checkpoint().cursor,11);
@@ -62,7 +64,7 @@ test('Harmony fallback stops on inbox authentication rejection and drops late re
  const f=fixture();f.status(404);await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
  let resolve;f.reply(new Promise(done=>resolve=done));await f.tick();f.notifications.detach();
  resolve({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Late',unread:true}]});await f.flush();
- assert.equal(f.posted.length,0);assert.equal(JSON.parse(f.saved.get('checkpoint:https://gateway.example')).cursor,10);assert.equal(f.timers.size,0);
+ assert.equal(f.posted.length,0);assert.equal(JSON.parse(f.saved.get('checkpoint:direct:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')).cursor,10);assert.equal(f.timers.size,0);
 });
 test('Harmony drops late notification reads after logout and refuses a replaced gateway identity',async()=>{
  const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
@@ -70,4 +72,44 @@ test('Harmony drops late notification reads after logout and refuses a replaced 
  resolve({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Late'}]});await tick;assert.equal(f.posted.length,0);assert.equal(f.timers.size,0);
  f.cookie('session=other');f.auth({authenticated:true,sessionSync:{version:1,gatewayId:'d'.repeat(32),identity:'b'.repeat(64)}});f.configure();await f.flush();
  assert.equal(f.requests.at(-1).path,'/api/auth');assert.equal(f.timers.size,0);f.notifications.detach();
+});
+
+test('Harmony notification taps carry an opaque local route and retain the original chat',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready',threadId:'12345678-1234-4234-9234-123456789012',host:'local'}]});
+ await f.change();assert.equal(f.posted.length,1);
+ const want=f.posted[0].wantAgent.wants[0],key=want.parameters.bridgeNotification;
+ assert.deepEqual(Object.keys(want.parameters),['bridgeNotification']);
+ const route=f.notifications.route(key);assert.equal(route.thread,'12345678-1234-4234-9234-123456789012');
+ assert.equal(route.base,'https://gateway.example');assert.equal(route.identity,'b'.repeat(64));
+ assert.equal(f.notifications.route('https://untrusted.example'),null);f.notifications.detach();
+});
+test('Harmony cloud notifications survive a loopback grant replacement without replaying the inbox',async()=>{
+ const f=fixture(),archiveOrigin='https://'+'a'.repeat(64)+'.cloud.codexbridge.invalid';await f.notifications.init({});
+ f.auth({authenticated:true,notifications:true});
+ const source={origin:'http://127.0.0.1:32123',authority:'a'.repeat(32),archiveOrigin,profile:'profile',binding:'binding',name:'computer'};
+ f.cookie('cloud:'+source.authority);f.notifications.configureCloud(source);await f.notifications.enable(true);await f.flush();
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready'}]});await f.change();assert.equal(f.posted.length,1);
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[]});
+ f.cookie('cloud:'+'c'.repeat(32));f.notifications.configureCloud({...source,origin:'http://127.0.0.1:32124',authority:'c'.repeat(32)});await f.flush();
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:12,events:[{sequence:12,title:'Next'}]});await f.change();
+ assert.equal(f.posted.length,2);assert.equal(f.notifications.route(f.posted[1].appMessageId).base,archiveOrigin);
+ assert.equal([...f.saved.values()].some(value=>String(value).includes('http://127.0.0.1:')),false);f.notifications.detach();
+});
+
+test('verified self-hosted handoff preserves enabled state and unread cursor across a derived cookie',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ f.cookie('session=derived-route');f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Ready after switch',unread:true}]});
+ await f.notifications.move('http://192.168.1.2:8787','session=derived-route');await f.flush();
+ assert.equal(f.notifications.enabled(),true);assert.equal(f.permission(),1);assert.equal(f.posted.length,1);
+ assert.ok(f.requests.some(r=>r.base==='http://192.168.1.2:8787'&&r.path==='/api/mobile/events?after=10'));
+ f.notifications.detach();
+});
+
+test('a different gateway or account cannot inherit self-hosted notification settings on handoff',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ f.auth({authenticated:true,sessionSync:{version:1,gatewayId:'f'.repeat(32),identity:'b'.repeat(64)}});
+ await f.notifications.move('https://foreign.example','session=fixture');await f.flush();
+ assert.equal(f.requests.some(r=>r.base==='https://foreign.example'&&r.path.startsWith('/api/mobile/events')),false);
+ f.notifications.detach();
 });

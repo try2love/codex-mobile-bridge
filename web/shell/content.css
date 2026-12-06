@@ -42,7 +42,7 @@
 .clipboard-selection{position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px}
 .copy-dialog-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
 .archive-confirm .copy-dialog-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.archive-confirm .copy-dialog-actions button{width:100%;min-width:0;white-space:nowrap}
-#message-action-form{display:grid;gap:12px}#message-action-error:empty{display:none}#fork-source{max-width:100%;text-align:left;overflow-wrap:anywhere}
+#message-action-form{display:grid;gap:12px}#message-action-error:empty{display:none}
 
 .attachment-list{display:grid;gap:8px;margin-bottom:8px}
 .attachment-chip{display:flex;align-items:center;gap:10px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:10px;background:#fff}

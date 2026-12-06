@@ -112,6 +112,7 @@ redirect = section('final class NoRedirect:', '// Foreground-only')
 # lifecycle and shared URLSession setup remain intact.
 platform = r'''
 import Foundation
+enum CloudDiagnostics { static func record(_ stage: String, _ state: String, started: Date? = nil) {} }
 final class UIApplication { enum State { case active, background }; static let shared = UIApplication(); var applicationState = State.active }
 final class CookieStore {
     var cookies: [HTTPCookie] = [HTTPCookie(properties: [.name: "codex_mobile_session", .value: "fixture", .domain: "127.0.0.1", .path: "/"])!]
@@ -138,7 +139,7 @@ enum MobileStrings { static func text(_ value: String) -> String { value } }
 enum NotificationSource { static func apply(_ content: UNMutableNotificationContent, provider: String?, host: String?) {} }
 final class UNMutableNotificationContent { var title = "", body = ""; struct Sound { static let `default` = Sound() }; var sound: Sound?; var userInfo: [String: Any] = [:] }
 struct UNNotificationRequest { let identifier: String; let content: UNMutableNotificationContent; let trigger: String? }
-final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var delivered: [String] = []; var titles: [String] = []; func add(_ request: UNNotificationRequest) { titles.append(request.content.title); delivered.append(request.identifier) } }
+final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var delivered: [String] = []; var titles: [String] = []; func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) { titles.append(request.content.title); delivered.append(request.identifier); completion?(nil) } }
 struct Downloads { func pause() {} }
 struct ConnectionDiscovery { func cancel() {}; static func descriptor(_ auth: [String: Any], secret: String) -> [String: Any] { auth } }
 final class FixtureWeb: NSObject { func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }
@@ -170,6 +171,7 @@ var routeAttempted = false
 
 @MainActor final class BridgeController: NSObject {
     var cloudConnection: CloudConnection?
+    var cloudNetworkRecovery: DispatchWorkItem?
     var cloudView: Bool { cloudConnection != nil }
     var cloudLastDirectory: [String: Any]?
     var cloudArchives: [String: [String: String]] { defaults.dictionary(forKey: "cloud-archives-v1") as? [String: [String: String]] ?? [:] }

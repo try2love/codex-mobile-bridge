@@ -27,7 +27,14 @@ class Transport:
         self.runner = None
         self.port = None
         self.scopes = {}
-        self.lock = asyncio.Lock()
+        self._lock = None
+
+    @property
+    def lock(self):
+        # Construction also happens outside the connector's event-loop thread.
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     def active(self):
         return any(getattr(c, 'vnt', False) for c in self.owner.channels.values())

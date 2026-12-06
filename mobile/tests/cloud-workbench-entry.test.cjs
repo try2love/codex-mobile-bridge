@@ -20,7 +20,7 @@ function workbench(fragment){
 }
 
 test('a cold cloud entry hands the initial chat to the workbench and only uses the grant in local headers',()=>{
-  const page=workbench(`#cmb-cloud=${grant}&chat=${route}`);
+  const page=workbench(`#cmb-cloud=${grant}&chat=${encodeURIComponent(route)}`);
   assert.equal(page.location.href,origin+'/#'+route);
   assert.equal(page.storage.get('cmb-cloud-view'),grant);
   page.fetch('/api/auth');
@@ -34,9 +34,12 @@ test('cloud entry accepts the regular home and rejects malformed or non-chat fra
   const home=workbench('#cmb-cloud='+grant);
   assert.equal(home.location.href,origin+'/');
   assert.equal(home.storage.get('cmb-cloud-view'),grant);
-  for(const suffix of ['&chat=pair=unsafe','&chat=//other.invalid','&chat='+route+'&chat='+route]){
+  for(const suffix of ['&chat=pair=unsafe','&chat=//other.invalid','&chat='+route+'&chat='+route,'&chat=%E0%A4%A','&chat='+encodeURIComponent('a'.repeat(4609)+'~local')]){
     const page=workbench('#cmb-cloud='+grant+suffix);
     assert.equal(page.location.href,origin+'/');
     assert.equal(page.storage.has('cmb-cloud-view'),false);
   }
+  const invalid=workbench('#cmb-cloud=invalid');
+  assert.equal(invalid.location.href,origin+'/');
+  assert.equal(invalid.storage.has('cmb-cloud-view'),false);
 });

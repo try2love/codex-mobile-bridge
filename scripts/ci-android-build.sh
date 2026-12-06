@@ -37,3 +37,4 @@ export CMB_ANDROID_STORE_PASSWORD=ci-fixture-only
   -alias fixture -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=CI Fixture'
 python3 scripts/build-mobile-android.py --keystore "$tools/ci-fixture.p12" --isolated-preview \
   --cloud-libs .tmp/native-ci/cloud/android-libs --work-dir .tmp/native-ci/android-build --output-dir .tmp/native-ci/android
+python3 scripts/check-artifact-privacy.py .tmp/native-ci/android --report .tmp/native-ci/privacy.json

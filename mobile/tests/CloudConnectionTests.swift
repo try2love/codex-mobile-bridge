@@ -24,6 +24,16 @@ struct CloudConnectionTests {
         var malformed = value; malformed["archiveOrigin"] = "https://arbitrary.invalid"
         check(CloudConnection(value: malformed, profile: "a", binding: "b", name: "Fixture") == nil, "Archive scope must have the verified identity format")
 
+        let thread = "thread/%&中文"
+        let initial = try cloud.target(thread: thread, host: "desktop:claude")
+        let encoded = URLComponents(url: initial, resolvingAgainstBaseURL: false)!.percentEncodedFragment!
+        let route = String(encoded.split(separator: "&", maxSplits: 1)[1].dropFirst(5)).removingPercentEncoding!
+        let expectedRoute = URLComponents(url: try GatewayURL.chat(origin, thread: thread, host: "desktop:claude"), resolvingAgainstBaseURL: false)!.percentEncodedFragment!
+        check(encoded.hasPrefix("cmb-cloud=" + authority + "&chat=") && route == expectedRoute, "Initial cloud URL preserves exact notification route and capability")
+        check(try cloud.target(thread: nil, provider: "claude").query == "client=claude", "Initial provider selection avoids a second document")
+        check(try cloud.target(thread: nil, provider: "untrusted").query == nil, "Unknown providers do not become query parameters")
+        do { _ = try cloud.target(thread: "not-a-uuid", host: "local"); preconditionFailure("Malformed notification route accepted") } catch {}
+
         let response = await withCheckedContinuation { continuation in
             controller.fetchCloud(cloud, route: "/api/auth") { continuation.resume(returning: $0) }
         }
@@ -65,7 +75,11 @@ struct CloudConnectionTests {
         let session = "[\"codex\",\"local\",\"12345678-1234-1234-1234-123456789012\"]"
         _ = try archive.composer(first, action: "composerWrite", input: ["sessionId": session, "revision": 0,
             "value": ["draft": ["text": "Cloud A draft"], "outbox": [] as [Any]]])
+        check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: first.identity)?.id == first.id, "Valid same-account cache is readable before auth")
+        check(try archive.previewAccount(address: scope, gateway: second.gateway, identity: first.identity) == nil, "Preview rejects another cloud account")
+        check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: "other") == nil, "Preview rejects a different identity")
         try archive.status(first, "loggedOut")
+        check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: first.identity) == nil, "Logged-out cache does not authorize preview")
         check(try archive.account(id: direct.id)?.status == "valid" && archive.account(id: second.id)?.status == "valid", "Cloud logout does not revoke direct or other-account archives")
         let savedDraft = try archive.composer(try archive.account(id: first.id)!, action: "composerRead", input: ["sessionId": session])
         check(((savedDraft["value"] as? [String: Any])?["draft"] as? [String: Any])?["text"] as? String == "Cloud A draft", "Cloud logout preserves this account's isolated draft")

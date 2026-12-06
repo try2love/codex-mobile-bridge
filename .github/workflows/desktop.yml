@@ -206,6 +206,8 @@ jobs:
         if: runner.os == 'macOS' && inputs.build_target != 'intel'
         run: python -B tests/acceptance/zcode_published_peer.py
       - run: python scripts/build-desktop.py
+      - name: Reject builder paths in the complete frozen runtime
+        run: python scripts/check-artifact-privacy.py dist/gateway --report .tmp/desktop-path-privacy.json
       - name: Verify packaged Windows continuous terminal
         if: runner.os == 'Windows'
         run: python -B -m unittest discover -s tests -p test_windows_terminal.py -v
@@ -310,6 +312,8 @@ jobs:
       - run: npm run test:desktop
       - run: npm run test:updater
       - run: python scripts/build-desktop.py
+      - name: Reject builder paths in the complete frozen runtime
+        run: python scripts/check-artifact-privacy.py dist/gateway --report .tmp/desktop-path-privacy.json
       - run: npm run build:linux -- --${{ matrix.arch }}
       - name: Install and verify the Debian package
         run: |

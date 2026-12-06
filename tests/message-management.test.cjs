@@ -114,3 +114,54 @@ test('open, persistEditor and editRow work without structuredClone',async()=>{
   globalThis.structuredClone=originalClone;
  }
 });
+
+test('desktop-queue renders mode badge, mode switch, composer edit and cancel without subscribing queue topic',async()=>{
+ class Node{
+  constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.attributes={};this.className='';this.textContent='';this.hidden=false;this.disabled=false;this.events={};}
+  append(...items){this.children.push(...items);}
+  replaceChildren(...items){this.children=items;}
+  setAttribute(k,v){this.attributes[k]=String(v);}
+  addEventListener(name,fn){this.events[name]=fn;}
+  click(){return this.events.click?.();}
+  querySelectorAll(pred){const out=[];const walk=n=>{if(pred(n))out.push(n);for(const c of n.children||[])walk(c);};walk(this);return out;}
+ }
+ const calls=[];let closed=0;
+ const m=Object.create(MessageManagement.prototype);
+ Object.assign(m,{
+  doc:{createElement:tag=>new Node(tag),hidden:false},
+  target:{provider:'antigravity',host:'local',session:'agy-1'},
+  t:x=>x,uuid:()=>'u',busy:false,drag:null,generation:1,
+  dialog:{open:true,close(){closed++;this.open=false;}},
+  content:new Node('div'),status:new Node('p'),closeButton:new Node('button'),refreshButton:new Node('button'),
+  data:{version:'',queue:[{id:'q1',text:'first',mode:'queue'},{id:'q2',text:'second',mode:'steer'}],unknown:[],receipts:[],desktopQueue:true,capabilities:{reorder:false,withdraw:true,edit:true,modeSwitch:true,composerEdit:true}},
+  local:[],onChanged(){},refresh:async()=>{m.refreshes=(m.refreshes||0)+1;},
+  switchMode:async(_scope,value)=>calls.push(['mode',value]),
+  edit:async(_scope,value)=>calls.push(['edit',value]),
+  withdraw:async(_scope,value)=>calls.push(['cancel',value]),
+ });
+ MessageManagement.prototype.render.call(m);
+ const modes=m.content.querySelectorAll(n=>n.className==='message-management-mode').map(n=>n.textContent);
+ assert.deepEqual(modes,['排队','插话']);
+ const buttons=m.content.querySelectorAll(n=>n.tagName==='BUTTON'&&!n.hidden);
+ const labels=buttons.map(b=>b.textContent);
+ assert.ok(labels.includes('改为插话'));assert.ok(labels.includes('改为排队'));assert.ok(labels.includes('编辑'));assert.ok(labels.includes('取消'));
+ await buttons.find(b=>b.textContent==='改为插话').click();
+ assert.deepEqual(calls.at(-1),['mode',{id:'q1',mode:'steer'}]);assert.equal(m.refreshes,1);
+ await buttons.find(b=>b.textContent==='取消').click();
+ assert.deepEqual(calls.at(-1)[0],'cancel');assert.equal(m.refreshes,2);
+ await buttons.find(b=>b.textContent==='编辑').click();
+ assert.deepEqual(calls.at(-1),['edit',{id:'q1'}]);assert.equal(closed,1);
+ m.dialog.open=true;m.editor={id:'recovery',operation:'desktop-edit',status:'unknown',body:{text:'retained after disconnect'}};
+ let restored=0;m.confirm=async()=>false;m.restoreDesktopEditor=async(_scope,editor)=>{assert.equal(editor.body.text,'retained after disconnect');restored++;};
+ MessageManagement.prototype.render.call(m);
+ assert.ok(m.content.querySelectorAll(n=>n.textContent==='retained after disconnect').length);
+ const restore=m.content.querySelectorAll(n=>n.tagName==='BUTTON'&&n.textContent==='移入输入框')[0];
+ await restore.click();assert.equal(restored,0);assert.ok(m.editor);
+ m.confirm=async()=>true;await restore.click();assert.equal(restored,1);assert.equal(m.editor,null);assert.equal(closed,2);
+});
+
+test('desktop edit scope change reports failure without rejecting while reloading recovery',async()=>{
+ const {m}=fixture();m.edit=async()=>{throw Error('聊天或账号已切换');};m.loadEditor=()=>{throw Error('聊天或账号已切换');};
+ await m.editToComposerRow({id:'queue-id'});
+ assert.match(m.status.textContent,/已切换/);assert.equal(m.renders,undefined);
+});

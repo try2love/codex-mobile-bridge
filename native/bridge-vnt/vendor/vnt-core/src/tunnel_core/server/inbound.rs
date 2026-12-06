@@ -38,6 +38,7 @@ pub(crate) struct ServerTurnInboundHandler {
     subscription_verified: Arc<AtomicBool>,
     subscription_identity: Option<(String, String)>,
     last_unverified_push_log: Arc<AtomicI64>,
+    last_route_refresh: AtomicI64,
 }
 
 impl ServerTurnInboundHandler {
@@ -74,6 +75,7 @@ impl ServerTurnInboundHandler {
             subscription_verified,
             subscription_identity,
             last_unverified_push_log: Arc::new(AtomicI64::new(0)),
+            last_route_refresh: AtomicI64::new(0),
         }
     }
     fn filter_ip(&self, info: NatInfo) -> NatInfo {
@@ -273,6 +275,21 @@ impl ServerTurnInboundHandler {
         let dest = Ipv4Addr::from(net_packet.dest_id());
 
         if msg_type == MsgType::Application {
+            // A newly registered phone can reach us before the next 5-second
+            // peer-list heartbeat. Refresh that list now so QUIC replies have
+            // a route; the packet has already passed group authentication.
+            if dest == network_addr.ip
+                && crate::connection_id::ConnectionId::from_encoded(u32::from(src)).is_ok()
+                && self.server_info.find_ip_to_server(&[self.server_id], &src).is_none()
+            {
+                let now = crate::utils::time::now_ts_ms();
+                let last = self.last_route_refresh.load(Ordering::Relaxed);
+                if now.saturating_sub(last) >= 1000
+                    && self.last_route_refresh.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+                {
+                    self.handle_ping(transport_client, now).await?;
+                }
+            }
             return self
                 .application_inbound
                 .inbound(&network_addr, msg_type, src, false, net_packet)

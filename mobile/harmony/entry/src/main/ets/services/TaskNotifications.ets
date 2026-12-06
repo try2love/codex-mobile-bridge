@@ -1,3 +1,4 @@
+import { CloudDiagnostics } from './CloudDiagnostics';
 import { common, wantAgent, bundleManager } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { preferences } from '@kit.ArkData';
@@ -5,6 +6,9 @@ import { util } from '@kit.ArkTS';
 import { ArchiveAccount, ArchiveObject } from './OfflineArchive';
 import { GatewayHttp } from './GatewayHttp';
 import { DeviceBinding } from './DeviceBinding';
+import { CloudConnection } from './CloudAccount';
+import { CloudScope } from './CloudScope';
+import { GatewayUrl } from './GatewayUrl';
 import { Digest } from './Digest';
 
 /** A foreground-only receiver. It never registers a cloud push or starts a task. */
@@ -20,20 +24,48 @@ export class TaskNotifications {
   private cookie: string = '';
   private identity: string = '';
   private gateway: string = '';
+  private archiveGateway: string = '';
+  private account: ArchiveAccount | null = null;
+  private cloud: CloudConnection | null = null;
+  private key(): string { return this.cloud?.archiveOrigin || (this.account ? 'direct:' + this.account.gateway + ':' + this.account.identity : this.base); }
   async init(context: common.UIAbilityContext): Promise<void> {
     this.context = context; this.prefs = await preferences.getPreferences(context, 'bridge_task_notifications');
   }
-  enabled(): boolean { return !!this.base && this.prefs?.getSync('enabled:' + this.base, false) === true; }
+  enabled(): boolean { return !!this.base && this.prefs?.getSync('enabled:' + this.key(), false) === true; }
   async enable(value: boolean): Promise<void> {
     if (!this.context || !this.prefs || !this.base) { throw new Error('请先登录电脑网关'); }
     if (value) { await notificationManager.requestEnableNotification(this.context); }
-    this.prefs.putSync('enabled:' + this.base, value); await this.prefs.flush(); this.restart();
+    this.prefs.putSync('enabled:' + this.key(), value); await this.prefs.flush(); this.restart();
   }
-  configure(account: ArchiveAccount, base: string, cookie: string): void {
+  configure(account: ArchiveAccount, base: string, cookie: string, gateway: string = account.gateway): void {
     if (this.base === base && this.cookie === cookie && this.identity === account.identity) { return; }
-    this.base = base; this.cookie = cookie; this.identity = account.identity; this.gateway = account.gateway; this.restart();
+    this.account = account;
+    const key = 'direct:' + account.gateway + ':' + account.identity;
+    if (this.prefs?.getSync('enabled:' + key, '') === '') {
+      this.prefs?.putSync('enabled:' + key, this.prefs?.getSync('enabled:' + base, false) === true); this.prefs?.flush().catch(() => {});
+    }
+    this.base = base; this.cookie = cookie; this.identity = account.identity; this.gateway = gateway; this.archiveGateway = account.gateway; this.cloud = null; this.restart();
   }
-  detach(): void { this.stop(); this.base = ''; this.cookie = ''; this.identity = ''; }
+  async move(base: string, cookie: string): Promise<void> {
+    if (this.cloud || !this.account || base === this.base) { return; }
+    const account = this.account, generation = this.generation, gateway = this.gateway;
+    const auth = await new GatewayHttp(4000).json(base, '/api/auth', cookie) as ArchiveObject;
+    const sync = auth['sessionSync'] as ArchiveObject;
+    if (generation !== this.generation || !this.foreground || DeviceBinding.cookies(base) !== cookie ||
+      !auth['authenticated'] || !sync || sync['gatewayId'] !== gateway || sync['identity'] !== account.identity) { return; }
+    this.configure(account, base, cookie, gateway);
+  }
+  configureCloud(source: CloudConnection): void {
+    if (this.base === source.origin && this.cookie === 'cloud:' + source.authority) { return; }
+    this.base = source.origin; this.cookie = 'cloud:' + source.authority; this.identity = source.archiveOrigin;
+    this.account = null; this.cloud = source; this.gateway = source.binding; this.archiveGateway = ''; this.restart();
+  }
+  recover(): void { this.restart(); }
+  route(key: string): ArchiveObject | null {
+    if (!/^[a-f0-9]{64}$/.test(key)) { return null; }
+    try { return JSON.parse(this.prefs?.getSync('route:' + key, '') as string) as ArchiveObject; } catch { return null; }
+  }
+  detach(): void { this.stop(); this.base = ''; this.cookie = ''; this.identity = ''; this.cloud = null; this.account = null; }
   visibility(foreground: boolean): void { this.foreground = foreground; this.restart(); }
   private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel(); }
   private current(generation: number): boolean {
@@ -45,7 +77,7 @@ export class TaskNotifications {
   }
   private async checkpoint(binding: string): Promise<ArchiveObject> {
     try {
-      const raw = this.prefs?.getSync('checkpoint:' + this.base, '') as string;
+      const raw = this.prefs?.getSync('checkpoint:' + this.key(), '') as string;
       const saved = JSON.parse(raw) as ArchiveObject;
       if (saved['binding'] === binding && typeof saved['streamId'] === 'string' && (saved['streamId'] as string).length <= 128 &&
         Number.isSafeInteger(saved['cursor']) && (saved['cursor'] as number) >= 0) { return saved; }
@@ -54,19 +86,31 @@ export class TaskNotifications {
   }
   private async save(checkpoint: ArchiveObject, generation: number): Promise<void> {
     if (!this.current(generation) || !this.prefs) { throw new Error('通知连接已变化'); }
-    this.prefs.putSync('checkpoint:' + this.base, JSON.stringify(checkpoint)); await this.prefs.flush();
+    this.prefs.putSync('checkpoint:' + this.key(), JSON.stringify(checkpoint)); await this.prefs.flush();
   }
   private async post(stream: string, event: ArchiveObject, generation: number): Promise<void> {
     if (!this.context || !this.current(generation)) { throw new Error('通知连接已变化'); }
     const messageId = await Digest.sha256(new util.TextEncoder().encodeInto(JSON.stringify([this.gateway, this.identity, stream, event['sequence']])));
+    if (!this.current(generation)) { return; }
     const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-    const agent = await wantAgent.getWantAgent({ wants: [{ bundleName: info.name, abilityName: 'EntryAbility' }],
+    const thread = typeof event['threadId'] === 'string' ? event['threadId'] as string : '';
+    const host = typeof event['host'] === 'string' ? event['host'] as string : 'local';
+    if (thread) { GatewayUrl.chat(this.base, thread, host); }
+    this.prefs?.putSync('route:' + messageId, JSON.stringify({ 'base': this.cloud?.archiveOrigin || this.base, 'profile': this.cloud?.profile || '', 'binding': this.cloud?.binding || '', 'name': this.cloud?.name || '', 'gateway': this.archiveGateway, 'identity': this.identity, 'thread': thread, 'host': host }));
+    const keys = JSON.parse(this.prefs?.getSync('routes', '[]') as string) as string[];
+    const next = [messageId, ...keys.filter(key => key !== messageId)];
+    for (const key of next.slice(64)) { this.prefs?.deleteSync('route:' + key); }
+    this.prefs?.putSync('routes', JSON.stringify(next.slice(0, 64))); await this.prefs?.flush();
+    if (!this.current(generation)) { return; }
+    const agent = await wantAgent.getWantAgent({ wants: [{ bundleName: info.name, abilityName: 'EntryAbility', parameters: { 'bridgeNotification': messageId } }],
       operationType: wantAgent.OperationType.START_ABILITY, requestCode: parseInt(messageId.slice(0, 7), 16), wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG] });
     if (!this.current(generation)) { throw new Error('通知连接已变化'); }
+    const started = Date.now();
     await notificationManager.publish({ id: parseInt(messageId.slice(0, 7), 16), label: messageId, appMessageId: messageId,
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION, tapDismissed: true, isAlertOnce: true, wantAgent: agent,
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: { title: String(event['title'] || '任务提醒').slice(0, 160), text: String(event['body'] || '电脑任务有新进展').slice(0, 600) } } });
+    CloudDiagnostics.record('notice.post', 'shown', started);
   }
   private async subscribe(generation: number, backoff: number): Promise<void> {
     if (!this.current(generation)) { return; }
@@ -86,7 +130,8 @@ export class TaskNotifications {
     try {
       const proof = await this.http.json(this.base, '/api/auth', this.cookie) as ArchiveObject;
       const sync = proof['sessionSync'] as ArchiveObject;
-      if (!this.current(generation) || proof['authenticated'] !== true || sync?.['version'] !== 1 || sync['gatewayId'] !== this.gateway || sync['identity'] !== this.identity) { return; }
+      if (!this.current(generation) || proof['authenticated'] !== true) { return; }
+      if (this.cloud ? proof['notifications'] !== true : (sync?.['version'] !== 1 || sync['gatewayId'] !== this.gateway || sync['identity'] !== this.identity)) { return; }
       const result = await this.changes.request(this.base, '/api/updates', this.cookie, 1024 * 1024, chunk => {
         if (!this.current(generation) || bodyFailed) { throw new Error('通知连接已变化'); }
         // RCP supplies body chunks before the final HTTP status. Error pages
@@ -122,15 +167,17 @@ export class TaskNotifications {
   }
 
   private async receive(generation: number, legacy: boolean = false): Promise<number> {
-      const binding = await Digest.sha256(new util.TextEncoder().encodeInto(this.cookie));
+      const binding = await Digest.sha256(new util.TextEncoder().encodeInto(this.key()));
       if (!this.current(generation)) { return 0; }
       const checkpoint = await this.checkpoint(binding), stream = checkpoint['streamId'] as string;
       if (!this.current(generation)) { return 0; }
       const revision = checkpoint['revision'] as string;
       const waiting = legacy && !!stream && /^[a-f0-9]{32}$/.test(revision || '');
       const query = '?after=' + checkpoint['cursor'] + (waiting ? '&wait=60&streamId=' + encodeURIComponent(stream) + '&revision=' + revision : '');
-      const started = Date.now(), data = await this.http.json(this.base, '/api/mobile/events' + query, this.cookie) as ArchiveObject;
+      const started = Date.now(); CloudDiagnostics.record('notice.inbox', 'start');
+      const data = await this.http.json(this.base, '/api/mobile/events' + query, this.cookie) as ArchiveObject;
       if (!this.current(generation)) { return 0; }
+      CloudDiagnostics.record('notice.inbox', 'received', started);
       if (typeof data['streamId'] !== 'string' || !(data['streamId'] as string).length || (data['streamId'] as string).length > 128 ||
         !Number.isSafeInteger(data['cursor']) || (data['cursor'] as number) < 0 || !Array.isArray(data['events'])) { throw new Error('无效通知快照'); }
       const same = stream === data['streamId']; let previous = checkpoint['cursor'] as number;

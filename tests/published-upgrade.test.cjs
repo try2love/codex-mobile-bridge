@@ -202,6 +202,47 @@ test('Linux package discovery remains in the installed channel and cannot imply 
     assert.throws(()=>verifyUpdateDiscovery({...update,channel:channel==='stable'?'preview':'stable',state:'idle'},current));
   }
 });
+test('channel acceptance waits for the real renderer to settle before and after changing channels',async()=>{
+  const {changeUpdateChannel}=require('../scripts/smoke-published-upgrade.cjs');
+  const source=sync.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
+  const handler=source.slice(source.indexOf('async function checkUpdateChannel(){'),source.indexOf("$('check-update').onclick"));
+  const calls=[],channel={value:'preview'},context=vm.createContext({
+    updateBusy:false,updateCacheState:{deleting:false},updateChannel:'preview',snapshot:{update:{state:'current',channel:'preview'}},
+    $:()=>channel,document:{getElementById:()=>channel},Event:class{},renderUpdate(){},feedback(){},
+    api:{checkUpdate:async({channel})=>{calls.push(channel);context.snapshot.update={state:channel==='stable'?'error':'current',channel};}},
+    refresh:()=>new Promise(resolve=>setTimeout(resolve,25))
+  });
+  vm.runInContext(handler,context);
+  channel.dispatchEvent=()=>{assert.equal(context.updateBusy,false,'channel changes must wait for the prior refresh');void context.checkUpdateChannel();};
+  const previous=context.checkUpdateChannel();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(context.snapshot.update.state,'current');assert.equal(context.updateBusy,true);
+  const ui={evaluate:expression=>vm.runInContext(expression,context)};
+  const stable=await changeUpdateChannel(ui,'stable');await previous;
+  assert.equal(stable.state,'error');assert.equal(stable.channel,'stable');assert.equal(context.updateBusy,false);
+  const preview=await changeUpdateChannel(ui,'preview');assert.equal(preview.state,'current');assert.equal(preview.channel,'preview');
+  assert.deepEqual(calls,['preview','stable','preview']);
+});
+test('baseline fixture waits for an in-flight production update check before requiring its own directory read',async()=>{
+  const {Updater}=require('../desktop/features/updates/updater.cjs');
+  const {checkFixtureUpdate,acceptanceBaselines}=require('../scripts/smoke-published-upgrade.cjs');
+  let release,context;const requests=[];
+  const updater=new Updater({current:'2.2.1',platform:'win32',arch:'x64',fetch:()=>new Promise(resolve=>release=resolve),onChange:()=>{if(context)context.snapshot.update=updater.status();}});
+  const pending=updater.check();
+  const element={hidden:false,disabled:false,scrollIntoView(){},getBoundingClientRect:()=>({x:0,y:0,width:100,height:30}),contains:node=>node===element};
+  context=vm.createContext({innerWidth:1000,innerHeight:800,updateBusy:false,snapshot:{update:updater.status()},acceptance:{updater,requests},
+    document:{getElementById:()=>element,elementFromPoint:()=>element}});
+  const evaluate=expression=>vm.runInContext(expression,context);
+  const ui={evaluate,call:async(method,event)=>{if(event.type==='mouseReleased'){
+    context.updateBusy=true;updater.fetch=async url=>{requests.push(url);return new Response('[]');};
+    void updater.check({manual:true}).then(value=>{context.snapshot.update=value;context.updateBusy=false;});
+  }}};
+  setTimeout(()=>release(new Response('[]')),25);
+  assert.equal((await checkFixtureUpdate(ui,{evaluate})).state,'current');await pending;
+  assert.equal(requests.length,1,'the concurrent original check cannot count as fixture verification');
+  assert.equal(acceptanceBaselines().length,7);
+  assert.deepEqual(acceptanceBaselines('previous-preview'),[['2.2.3-preview.2','previous-preview']]);
+  assert.throws(()=>acceptanceBaselines('unknown'),/baseline scope/);
+});
 test('baseline expectations respect old Linux support and published preview manifest availability',()=>{
   for(const platform of ['darwin','win32']){
     assert.deepEqual(baselinePolicy('2.2.1',platform),{state:'current',includeCandidate:true,previewDiscoveryTested:true});
@@ -210,6 +251,7 @@ test('baseline expectations respect old Linux support and published preview mani
   for(const version of ['2.2.1','2.2.2-preview.1'])assert.deepEqual(baselinePolicy(version,'linux'),{state:'unsupported',includeCandidate:false,previewDiscoveryTested:false});
   for(const version of ['2.2.2-preview.2','2.2.2-preview.3','2.2.2-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.2',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
+  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.2',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);
 });
 test('credential acceptance runs the production source worker and blocks stable and preview3 before any backup',async t=>{
@@ -364,6 +406,16 @@ test('acceptance transport runs production signed selection and archive hashes w
     const preview=await baseline.check({manual:true,channel:'preview'});
     assert.equal(preview.state,'current');assert.equal(preview.channel,'preview');
   }
+  // Preview 1 does not allow channel-based return to 2.2.1. Its explicit history
+  // selection still allows a verified older package; channel discovery must not bypass that boundary.
+  useTransport(false,true,true);
+  const previousPreview=new Updater({...options,current:'2.2.3-preview.2'});
+  const refused=await previousPreview.check({manual:true,channel:'stable'});
+  assert.equal(refused.state,'error');assert.match(refused.message,/不适用于/);
+  const history=await previousPreview.listVersions();
+  const old=history.releases.find(row=>row.version==='2.2.1');assert.ok(old);
+  const selected=await previousPreview.selectVersion(old.assets[0].id);
+  assert.equal(selected.state,'available',selected.message);assert.equal(selected.intent,'switch-version');
   updater=new Updater(options);
   await updater.check({manual:true,channel:'stable'});await fs.writeFile(path.join(directory,'old',name),Buffer.alloc(bytes.length));
   assert.equal(updater.cacheStatus().entries.length,1);

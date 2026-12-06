@@ -463,6 +463,9 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
                         await ws.send_json({'kind': 'close_session', 'session_id': self.session})
                         await asyncio.wait_for(ws.receive(), 3)
             await asyncio.wait_for(process.wait(), 3)
+            # Process exit precedes listener cleanup; wait for the whole retirement.
+            await asyncio.wait_for(manager.lock.acquire(), 3)
+            manager.lock.release()
             self.assertEqual(process.returncode, 0, 'helper must exit through stdin EOF')
             self.assertFalse(self.web.current())
             self.assertNotIn(self.web.scope_id, manager.scopes)

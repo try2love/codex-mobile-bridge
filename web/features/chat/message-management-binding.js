@@ -8,9 +8,11 @@ class MessageManagementBinding {
     this.panel=new Panel({scope:()=>this.current().scope,t:translate,uuid:()=>this.current().uuid(),
       beforeOpen,load:scope=>this.load(scope),localRecords:scope=>this.records(this.current(scope)),
       reorder:(scope,value)=>this.change(scope,'reorder',value),withdraw:(scope,value)=>this.change(scope,'withdraw',value),
+      switchMode:(scope,value)=>this.change(scope,'mode',value),
       ignore:(scope,value)=>this.change(scope,'ignore',value),ignoreLocal:(scope,record)=>this.ignoreLocal(scope,record),
       edit:(scope,value)=>this.change(scope,'edit',value),loadEditor:scope=>this.loadEditor(scope),
-      saveEditor:(scope,value,previous)=>this.saveEditor(scope,value,previous),onError:notify,onChanged:()=>onChanged?.()});
+      saveEditor:(scope,value,previous)=>this.saveEditor(scope,value,previous),
+      restoreDesktopEditor:(scope,editor)=>this.restoreDesktopEditor(scope,editor),onError:notify,onChanged:()=>onChanged?.()});
   }
   current(scope){
     const target=this.target();
@@ -21,6 +23,15 @@ class MessageManagementBinding {
   records(target){return target.drafts.pendingRecords(target.scope,this.options(target));}
   async load(scope){
     const target=this.current(scope),records=this.records(target);
+    if(target.kind==='desktop-queue'&&target.detailUrl){
+      const detail=await this.request(target.detailUrl);
+      this.current(scope);
+      if(detail?.draftAccountIdentity&&scope.account&&detail.draftAccountIdentity!==scope.account)throw Error('账号状态尚未确认，请稍后重试');
+      const raw=Array.isArray(detail?.queued)?detail.queued:Array.isArray(detail?.submissions)?detail.submissions:[];
+      const queue=raw.filter(row=>row&&row.id!=null).map(row=>({id:String(row.id),text:String(row.text||''),mode:row.mode==='steer'?'steer':'queue',createdAt:row.createdAt}));
+      return {version:'',queue,unknown:[],receipts:[],draftAccountIdentity:detail?.draftAccountIdentity||scope.account,
+        capabilities:{reorder:false,withdraw:true,edit:true,modeSwitch:true,composerEdit:true},desktopQueue:true};
+    }
     if(!target.url)return {version:'',queue:[],unknown:[],receipts:[],capabilities:{reorder:false,withdraw:false,edit:false},reason:'此接入的排队消息由原生客户端管理，请在电脑端处理。'};
     const editor=this.loadEditor(scope),ids=[...new Set([...records.map(row=>row.id),editor?.id,editor?.sourceId].filter(Boolean))];
     let result,identityRetries=0;
@@ -54,9 +65,50 @@ class MessageManagementBinding {
   }
   async change(scope,action,value){
     const target=this.current(scope);
+    if(target.kind==='desktop-queue'&&target.queueActionUrl){
+      const operation=action==='withdraw'?'cancel':action==='edit'?'edit':action==='mode'?(value?.mode==='steer'?'steer':'queue'):null;
+      if(!operation||!value?.id)throw Error('排队操作无效');
+      let editor=null;
+      if(operation==='edit'){
+        if(this.loadEditor(scope))throw Error('请先完成或放弃当前编辑');
+        const data=await this.load(scope),row=data.queue.find(row=>row.id===String(value.id));
+        this.current(scope);
+        if(!row)throw Error('排队消息已发送或移除');
+        editor={id:target.uuid(),sourceId:row.id,operation:'desktop-edit',status:'unknown',body:{...row}};
+        // The server removes the item before replying. Persist its body and request
+        // identity first, so disconnects and account/chat changes cannot lose it.
+        await this.saveEditor(scope,editor,null);
+      }
+      this.current(scope);
+      const result=await this.request(target.queueActionUrl,{id:editor?.id||target.uuid(),sessionId:target.sessionId,queueId:value.id,operation});
+      this.current(scope);
+      if(result?.status&&!['accepted','queued','ready'].includes(result.status))throw Error(result.message||'排队操作失败');
+      if(editor){
+        if(result?.status!=='accepted'||typeof result.text!=='string')throw Error('保存结果尚未确认，编辑内容已保留');
+        const ready={...editor,status:'ready',body:{...editor.body,text:result.text}};
+        await this.saveEditor(scope,ready,editor);
+        await this.restoreDesktopEditor(scope,ready);
+      }
+      this.onChanged?.({mutated:true,operation,result});
+      return result;
+    }
     if(!target.url)throw Error('此接入的排队消息由原生客户端管理，请在电脑端处理。');
     const result=await this.request(target.url,{...value,action,expectedAccount:scope.account});
     this.current(scope);this.onChanged?.();return result;
+  }
+  async restoreDesktopEditor(scope,editor){
+    const target=this.current(scope),key=target.drafts.key(scope,'queue-editor');
+    const result=await target.drafts.coordinate(()=>{
+      this.current(scope);
+      if(!editor||editor.operation!=='desktop-edit'||JSON.stringify(target.drafts.read(key))!==JSON.stringify(editor))return false;
+      // Import is explicitly requested and appends to a durable composer draft.
+      // It never repeats the queue mutation, even if its receipt was lost.
+      if(target.loadToComposer?.(editor.body.text)!==true)return false;
+      target.drafts.remove(key);
+      return target.drafts.read(key)===null;
+    });
+    if(!result)throw Error('无法保存编辑内容，请检查设备存储后重试');
+    return true;
   }
   async ignoreLocal(scope,record){
     const target=this.current(scope);

@@ -55,6 +55,6 @@ test('a verified cloud loopback view keeps direct gateway settings and uses a pr
   assert.match(connect, /cloudView \? \.nonPersistent\(\) : \.default\(\)/);
   const open = method('private func openCloud(', 'private var web: WKWebView?');
   assert.match(open, /CloudConnection\(value: value/);
-  assert.match(open, /self\.connect\(connection\.entry, address: connection\.archiveOrigin, cloud: connection\)/);
+  assert.match(open, /self\.connect\(target, address: connection\.archiveOrigin, cloud: connection\)/);
   assert.doesNotMatch(open, /UIApplication\.shared\.open|SFSafariViewController/);
 });

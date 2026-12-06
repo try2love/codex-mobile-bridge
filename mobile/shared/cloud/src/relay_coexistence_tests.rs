@@ -23,11 +23,16 @@ struct MockRelay {
     installation: String,
     accepts: AtomicUsize,
     replaced: AtomicUsize,
+    writes: AtomicUsize,
+    write_seen: tokio::sync::Notify,
     active: Mutex<BTreeMap<Uuid, (Uuid, CancellationToken)>>,
     current: Mutex<Option<Uuid>>,
     online: AtomicBool,
     directory_available: AtomicBool,
     notice_changed: tokio::sync::Notify,
+    notice_snapshot_stall: AtomicBool,
+    notice_snapshot_seen: tokio::sync::Notify,
+    notice_snapshot_release: tokio::sync::Notify,
     stop: CancellationToken,
 }
 impl MockRelay {
@@ -40,11 +45,16 @@ impl MockRelay {
             installation: Uuid::new_v4().to_string(),
             accepts: AtomicUsize::new(0),
             replaced: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+            write_seen: tokio::sync::Notify::new(),
             active: Mutex::new(BTreeMap::new()),
             current: Mutex::new(None),
             online: AtomicBool::new(true),
             directory_available: AtomicBool::new(true),
             notice_changed: tokio::sync::Notify::new(),
+            notice_snapshot_stall: AtomicBool::new(false),
+            notice_snapshot_seen: tokio::sync::Notify::new(),
+            notice_snapshot_release: tokio::sync::Notify::new(),
             stop: CancellationToken::new(),
         });
         let server = mock.clone();
@@ -104,6 +114,10 @@ impl MockRelay {
                 || path == format!("/v1/notifications/{current}/read")
             {
                 let read = path.ends_with("/read");
+                if !read && self.notice_snapshot_stall.swap(false, Ordering::SeqCst) {
+                    self.notice_snapshot_seen.notify_one();
+                    tokio::select! { _ = self.stop.cancelled() => return Ok(()), _ = self.notice_snapshot_release.notified() => {} }
+                }
                 let header_size = headers.find("\r\n\r\n").unwrap() + 4;
                 let size = headers
                     .lines()
@@ -194,6 +208,7 @@ impl MockRelay {
                 "request"=>{ requests.insert(stream,value["path"].as_str().unwrap().into());control(socket,&mut cipher,binding,channel,json!({"kind":"credit","stream_id":stream,"count":4})).await?; }
                 "request_end"=>{
                     let path=requests.remove(&stream).unwrap();let sse=path=="/api/updates";
+                    if path=="/api/send" { self.writes.fetch_add(1,Ordering::SeqCst);self.write_seen.notify_one();continue; }
                     let body=if sse {b"data: changed\n\n".to_vec()} else {json!({"path":path,"authenticated":true,"enabled":true,"streamId":"synthetic","cursor":1,"events":[],"clients":[]}).to_string().into_bytes()};
                     control(socket,&mut cipher,binding,channel,json!({"kind":"response_start","stream_id":stream,"status":200,"headers":{"Content-Type":if sse {"text/event-stream"} else {"application/json"}}})).await?;
                     data(socket,&mut cipher,binding,channel,stream,body).await?;
@@ -434,4 +449,123 @@ async fn shared_binding_scopes_replace_credentials_pairing_and_logout_without_cr
     assert_eq!(get(&client,&renewed_b,"/api/mobile/events").await.status(),200);
     assert_eq!(second.accepts.load(Ordering::SeqCst),other_accepts,"Logout does not interrupt a different profile");
     web::close_profile(other_profile).await;first.stop();second.stop();
+}
+
+#[tokio::test]
+async fn reopen_same_binding_reuses_business_session_and_view() {
+    let _scope = web::fixture_scope().lock().await;
+    let upstream = MockRelay::start().await;
+    let binding = Uuid::new_v4();
+    let profile = "diagnostic-reopen-fixture";
+    *upstream.current.lock().unwrap() = Some(binding);
+    let root = fixture_root().join(format!("reopen-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.to_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let first = call("open", profile, binding, upstream.vault(binding, 'd'), root).await;
+    assert_eq!(get(&client, &first, "/api/auth").await.status(), 200);
+    let first_count=upstream.accepts.load(Ordering::SeqCst);
+    let second = call("open", profile, binding, upstream.vault(binding, 'd'), root).await;
+    assert_eq!(get(&client, &second, "/api/auth").await.status(), 200);
+    let second_count=upstream.accepts.load(Ordering::SeqCst);
+    assert_eq!(first["entry"], second["entry"]);
+    assert_eq!(first["archiveOrigin"], second["archiveOrigin"]);
+    web::close_profile(profile).await;
+    upstream.stop();
+    assert_eq!(second_count,first_count,"Reopening the same active cloud binding unnecessarily redialed its business session");
+}
+
+
+#[tokio::test]
+async fn network_change_keeps_view_and_notifications_but_replaces_business_socket() {
+    let _scope = web::fixture_scope().lock().await;
+    let upstream = MockRelay::start().await;
+    let binding = Uuid::new_v4();
+    let profile = "network-change-fixture";
+    *upstream.current.lock().unwrap() = Some(binding);
+    let root = fixture_root().join(format!("network-change-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.to_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sources = call("notificationSources", profile, binding, upstream.vault(binding, 'd'), root).await;
+    let notice = source(&sources, profile);
+    let view = call("open", profile, binding, upstream.vault(binding, 'd'), root).await;
+    assert_eq!(get(&client, &view, "/api/auth").await.status(), 200);
+    assert_eq!(upstream.accepts.load(Ordering::SeqCst), 1);
+    let base=view["entry"].as_str().unwrap().split('#').next().unwrap();
+    let write=client.post(format!("{base}api/send")).header("X-CMB-Cloud-View",view["authority"].as_str().unwrap()).json(&json!({"text":"synthetic"}));
+    let pending=tokio::spawn(async move { write.send().await.unwrap() });
+    tokio::time::timeout(std::time::Duration::from_secs(3),upstream.write_seen.notified()).await.unwrap();
+    // Both handover directions keep the exact page grant and the notice source.
+    for expected in 2..=3 {
+        web::network_changed().await;
+        let response = tokio::time::timeout(std::time::Duration::from_secs(3), get(&client, &view, "/api/auth")).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(get(&client, &notice, "/api/mobile/events").await.status(), 200);
+        assert_eq!(upstream.accepts.load(Ordering::SeqCst), expected);
+        let same = call("open", profile, binding, upstream.vault(binding, 'd'), root).await;
+        assert_eq!(same["entry"], view["entry"]);
+        assert_eq!(same["archiveOrigin"], view["archiveOrigin"]);
+    }
+    assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(3),pending).await.unwrap().unwrap().status(),503);
+    assert_eq!(upstream.writes.load(Ordering::SeqCst),1,"A write whose reply was lost must never be replayed");
+    web::close().await;
+    web::network_changed().await;
+    assert_eq!(get(&client, &notice, "/api/mobile/events").await.status(), 200);
+    assert_eq!(upstream.accepts.load(Ordering::SeqCst), 3, "Notification-only handover cannot start VNT");
+    web::close_profile(profile).await;
+    upstream.stop();
+}
+
+
+#[tokio::test]
+async fn network_change_terminates_old_https_notification_stream_without_starting_vnt() {
+    let _scope = web::fixture_scope().lock().await;
+    let upstream = MockRelay::start().await;
+    let binding = Uuid::new_v4();
+    *upstream.current.lock().unwrap() = Some(binding);
+    let profile = "notice-handover-fixture";
+    let root = fixture_root().join(format!("notice-handover-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sources = call("notificationSources", profile, binding, upstream.vault(binding, 'd'), root.to_str().unwrap()).await;
+    let notice = source(&sources, profile);
+    let mut stream = get(&client, &notice, "/api/updates").await.bytes_stream();
+    assert!(stream.next().await.unwrap().is_ok());
+    web::network_changed().await;
+    let ended = tokio::time::timeout(std::time::Duration::from_millis(500), stream.next()).await;
+    web::close_profile(profile).await;
+    upstream.stop();
+    assert!(ended.is_ok(), "The old HTTPS stream survives handover until its network timeout");
+    assert_eq!(upstream.accepts.load(Ordering::SeqCst), 0, "Notification recovery cannot start VNT");
+}
+
+
+#[tokio::test]
+async fn repeated_handover_cancels_stalled_notice_snapshot_and_retains_source() {
+    let _scope = web::fixture_scope().lock().await;
+    let upstream = MockRelay::start().await;
+    let binding = Uuid::new_v4();
+    *upstream.current.lock().unwrap() = Some(binding);
+    let profile = "stalled-notice-handover-fixture";
+    let root = fixture_root().join(format!("notice-stall-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sources = call("notificationSources", profile, binding, upstream.vault(binding, 'd'), root.to_str().unwrap()).await;
+    let notice = source(&sources, profile);
+    for _ in 0..3 {
+        upstream.notice_snapshot_stall.store(true, Ordering::SeqCst);
+        let next_client=client.clone(); let next_notice=notice.clone();
+        let pending=tokio::spawn(async move {get(&next_client,&next_notice,"/api/mobile/events").await});
+        tokio::time::timeout(std::time::Duration::from_secs(2),upstream.notice_snapshot_seen.notified()).await.unwrap();
+        web::network_changed().await;
+        let result=tokio::time::timeout(std::time::Duration::from_millis(500),pending).await;
+        upstream.notice_snapshot_release.notify_one();
+        assert_eq!(result.expect("Old snapshot survived a network reset").unwrap().status(),503);
+        let fresh=tokio::time::timeout(std::time::Duration::from_secs(2),get(&client,&notice,"/api/mobile/events")).await.unwrap();
+        assert_eq!(fresh.status(),200,"Existing notification grant must survive handover");
+    }
+    assert_eq!(upstream.accepts.load(Ordering::SeqCst),0,"Notification recovery cannot start VNT");
+    web::close_profile(profile).await;
+    upstream.stop();
 }

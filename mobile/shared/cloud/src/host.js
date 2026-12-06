@@ -6,9 +6,14 @@
   const prefix='#cmb-cloud=';
   let grant='';
   if(location.hash.startsWith(prefix)){
-    const entry=/^([a-f0-9]{32})(?:&chat=([A-Za-z0-9%._*-]{1,4608}~[A-Za-z0-9%._*-]{1,2304}))?$/.exec(location.hash.slice(prefix.length));
-    history.replaceState(null,'',entry?.[2]?'/#'+entry[2]:'/');
-    if(entry){grant=entry[1];sessionStorage.setItem('cmb-cloud-view',grant);}
+    const entry=/^([a-f0-9]{32})(?:&chat=([^&]+))?$/.exec(location.hash.slice(prefix.length));
+    let chat='',valid=!!entry;
+    if(entry?.[2]){
+      try{chat=decodeURIComponent(entry[2]);}catch{valid=false;}
+      valid=valid&&/^[A-Za-z0-9%._*-]{1,4608}~[A-Za-z0-9%._*-]{1,2304}$/.test(chat);
+    }
+    history.replaceState(null,'',location.pathname+location.search+(valid&&chat?'#'+chat:''));
+    if(valid){grant=entry[1];sessionStorage.setItem('cmb-cloud-view',grant);}
     else sessionStorage.removeItem('cmb-cloud-view');
   }else grant=sessionStorage.getItem('cmb-cloud-view')||'';
   // The loopback port changes on every entry. Persist drafts and read markers in
@@ -25,6 +30,8 @@
   let saved;
   const snapshot=()=>saved??(saved=storageCall());
   window.BridgeLocalStateStorage={
+    get length(){return Object.keys(snapshot()).length;},
+    key:index=>Object.keys(snapshot())[index]??null,
     getItem:key=>snapshot()[key]??null,
     setItem(key,value){if(snapshot()[key]===value)return;storageCall({key,value});saved[key]=value;},
     removeItem(key){if(!(key in snapshot()))return;storageCall({key,value:null});delete saved[key];}

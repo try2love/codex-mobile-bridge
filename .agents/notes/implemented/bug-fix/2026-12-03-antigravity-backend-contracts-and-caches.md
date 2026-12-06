@@ -1,0 +1,30 @@
+# Agent Note: Antigravity 后端契约、缓存、.pbtxt 与 Hook IPC 修复
+
+Status: implemented
+
+## 问题
+
+1. 确定性前置校验失败在 `adapter.py` 中抛出普通 `ValueError` / `BridgeUnavailable`，与真实原生超时共混为永久 `unknown` 收据并阻塞后续操作。
+2. 默认模型会话（`model=''`）调用 `goal` / `compact` 时将空字符串传入底层的严格模型解析而报错。
+3. 非运行表面的无守卫 `account_scope()` 与未优先命中缓存的 `quota_snapshot()` 造成高频 `GetUserStatus` 警告与扫描阻塞；8 MiB 统一响应上限在长会话 `GetCascadeTrajectoryGeneratorMetadata` 上持续失败；`read_annotation_pbtxt()` 按行锚定无法解析单行 protobuf 文本格式。
+4. `_hook_session` 依赖顶层 300 条会话遍历；Stop Hook 续写轮次未提升或错附撤回锚点；`stop` / `stop-task` 在 `finally` 中等待主发送锁 `self._lock`；`archive` / `archive-state` 未捕获 `sqlite3.DatabaseError`；默认模型会话缺少 `quotaAvailable` 标记；`tasks` 缺少实时存活对账与有界详情读取；`hook_ipc.py` `q-{idx}` 匹配与持久化顺序不够原子。
+
+## 决策
+
+- `adapter.py` 在实际执行原生变更前的确定性预检失败统一抛出 `ResumePreflightBlocked`（由 `manager.py` 记录为 `blocked`）；在适配器边界将会话空默认模型规整为 `None`，同时保留 `cli._model('')` 对显式空参数的严格拒绝契约（参见 `2026-11-14-model-catalog-manual-fallback.md`）。
+- 为 `account_scope()` 补充 `self.cli.available(surface)` 守卫并增加 30s `_user_status_cache`；为 `GetCascadeTrajectoryGeneratorMetadata` 放宽至 64 MiB 且按 `(surface, cid, step_count)` 缓存（含冷会话 404 / 超限负缓存，避免 15s 轮询刷屏）。
+- 使用完整 protobuf text-format 词法扫描重写 `read_annotation_pbtxt()`；`_hook_session` 改用 O(1) 多表面数据库查找且坚持隔离校验；Stop Hook 续写提升为用户轮次但不附加 `revertStepIndex` / `revertMessageId`（遵循 `store.revert_anchor` 仅支持 `USER_INPUT` 的契约）。
+- 拆分轻量化叶子锁 `self._cache_lock`，保证 `stop` / `stop-task` 立即失效缓存且不被长时间发送阻塞；完善 `hook_ipc.py` clone-save-swap 原子保存、`q-{idx}` 解析与 `HEARTBEAT_TTL=300s`（仍严格要求 `has_recent_heartbeat(key)`，不采用非严格 `prune_orphaned_queues`）。
+- 增加 `quotaAvailable` 布尔标记（严格不做模型家族猜测，遵循 `docs/quota-display.md`）；`tasks` 列表对账实时 `running_child_cids()` 并提供路径隔离、拒绝符号链接、64 KiB 截断上限的 `?taskId=` 详情读取（含只读 `swarm:board`）。
+
+## 验证
+
+在独立 PR 分支执行 `scripts/check-boundaries.py`、`test_antigravity_*.py`、`test_desktop_interrupts.py` 与 `test_module_boundaries.py`。
+
+## 备选方案
+
+本轮集成保留本 PR 的主体方案，没有重新选择平台或接入路线；缓存、Hook 和队列恢复的实际备选与取舍见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。
+
+## 影响
+
+显示缓存不再参与写前身份判断；严格 Hook 路径和完整日志回退保留原归属与读取边界。 后续修正与验证范围见[集成回归修正](2026-12-04-pr292-299-integration-regressions.md)。

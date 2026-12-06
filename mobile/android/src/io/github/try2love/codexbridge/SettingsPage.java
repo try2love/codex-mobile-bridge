@@ -50,6 +50,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   systemHost=ui.column();systemHost.setPadding(0,ui.dp(16),0,0);notificationHost.addView(systemHost);buildNotifications();
   LinearLayout app=ui.section(body,"应用");themeRow(app);
   if(owner.cloudAvailable())ui.action(app,"云服务","",owner::cloudAccount);
+  if(owner.getPackageName().endsWith(".reviewtest"))ui.action(app,"复制云连接诊断","",()->CloudDiagnostics.copy(owner));
   ui.action(app,"保留的离线记录","",owner::retainedOffline);
   ui.action(app,"清除离线缓存","",owner::clearOffline);
   LinearLayout update=ui.action(app,"检查更新","",()->{});TextView value=ui.value(update,owner.appVersion());
