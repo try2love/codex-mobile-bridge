@@ -18,6 +18,7 @@ __pycache__/
 
 # Desktop development and packaged applications
 node_modules/
+/node_modules
 dist/
 *.spec
 
