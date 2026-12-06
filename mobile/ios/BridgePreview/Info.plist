@@ -60,7 +60,8 @@
 	<string>连接同一网络中的电脑网关，继续你的聊天。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
+		<!-- 局域网直连允许明文 HTTP；公网只走 HTTPS（GatewayURL 也拒绝公网 http）。 -->
+		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>LSApplicationQueriesSchemes</key>

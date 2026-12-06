@@ -75,6 +75,21 @@ class AuthTests(unittest.TestCase):
         with patch('bridge.features.auth.auth.time.time', return_value=8200):
             self.assertIsNone(self.auth().get(token))
 
+    def test_plaintext_lan_session_is_bound_to_the_login_address(self):
+        auth = self.auth()
+        lan = {'ip': '192.0.2.7', 'peer': '192.0.2.7', 'source': 'direct'}
+        token, session = auth.new_session('192.0.2.7', 'Safari', lan)
+        self.assertTrue(session['lanBound'])
+        self.assertEqual(auth.get(token, dict(lan), 'Safari')['csrf'], session['csrf'])
+        self.assertIsNone(auth.get(token, {**lan, 'ip': '192.0.2.8', 'peer': '192.0.2.8'}, 'Safari'))
+        self.assertIsNone(auth.get(token))
+        # HTTPS, proxy and loopback sessions keep working across addresses.
+        secure = {'ip': '192.0.2.7', 'peer': '127.0.0.1', 'source': 'forwarded'}
+        tunnelled, _ = auth.new_session('192.0.2.7', 'Safari', secure)
+        self.assertIsNotNone(auth.get(tunnelled, {**secure, 'ip': '198.51.100.4'}, 'Safari'))
+        loopback, _ = auth.new_session('127.0.0.1', 'Safari', {'ip': '127.0.0.1', 'peer': '127.0.0.1', 'source': 'direct'})
+        self.assertNotIn('lanBound', auth.get(loopback))
+
     def test_default_and_invalid_durations(self):
         self.assertEqual(Auth({'mode': 'none'}).hours, 12)
         for value in (-1, True, 1.5, '12', None, 87601):
