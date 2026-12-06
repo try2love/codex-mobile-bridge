@@ -443,7 +443,11 @@ class DesktopTests(unittest.TestCase):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
             listener.listen()
-            (self.directory/'desktop.json').write_text(json.dumps({'port': listener.getsockname()[1], 'lan': False}))
+            (self.directory/'desktop.json').write_text(json.dumps({
+                'codexHome': str(self.directory),
+                'port': listener.getsockname()[1],
+                'lan': False,
+            }), encoding='utf-8')
             with patch.object(self.desktop, 'status', return_value={'running': False}), patch('subprocess.Popen') as spawn:
                 with self.assertRaises(FieldError) as raised:
                     self.desktop.start()
