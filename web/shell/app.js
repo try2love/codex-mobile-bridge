@@ -94,7 +94,8 @@ function clearListSnapshot(){
   activityWatch?.();activityWatch=null;activityScope='';
   browserNavigation.invalidate();
   for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('codex-list-v1:')||key?.startsWith('desktop-list-v1:'))sessionStorage.removeItem(key);}
-  for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key?.startsWith('codex-list-v1:')||key?.startsWith('desktop-list-v1:'))localStorage.removeItem(key);}
+  for(let i=(window.BridgeLocalStateStorage||localStorage).length-1;i>=0;i--){const key=(window.BridgeLocalStateStorage||localStorage).key(i);if(key?.startsWith('codex-list-v1:')||key?.startsWith('desktop-list-v1:'))(window.BridgeLocalStateStorage||localStorage).removeItem(key);}
+  window.BridgeHotOffline?.forgetCloud();
   listIdentity='';listFilterKey='';listHostIds=[];listRows=[];listOffset=0;listHasMore=false;listComplete=false;listReadFinished=false;availableSources=[];listRenderStamp='';listGeneration++;
 }
 function authLost(reason){void window.BridgeChatSyncCache?.suspend(['revoked','expired','loggedOut'].includes(reason)?reason:'unknownRejected');hideWebhookUrl();clearListSnapshot();if(!$('app').hidden)document.dispatchEvent(new Event('bridge-auth-lost'));showLogin();}
@@ -309,6 +310,7 @@ function clearQuoteComposer(){if(typeof codexQuotes!=='undefined')codexQuotes?.r
 function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();$('mobile-binding-status').hidden=true;if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
 async function start(pairingToken=null){
   window.BridgeBootstrap?.waitingForAuth();
+  if(pairingToken===null&&await window.BridgeHotOffline?.startCloud())return;
   const auth=window.BridgeBootstrap?.readAuth?await window.BridgeBootstrap.readAuth(signal=>api('/api/auth',undefined,signal)):await api('/api/auth');
   if(['en','zh'].includes(auth.uiLanguage)){$('phone-language').value=auth.uiLanguage;$('phone-language').onchange();}
   if(pairingToken!==null){
@@ -343,29 +345,32 @@ for(const id of ['transfer-clear','logged-out-cache'])if($(id)){
   $(id).hidden=BridgeHost.isNativeApp();$(id).onclick=()=>window.BridgeTransferSettings?.cleanup();
 }
 
-async function enter(authInfo){
+async function enter(authInfo,{preview=false}={}){
   desktopSessions.onListEnter();const chatLink=location.hash;$('desktop-backend').hidden=false;
   if(/(?:^|[?&])open=harness(?:&|$)/.test(location.search||'')){history.replaceState(null,'','/');await openHarness();}
   const verified=authInfo?.authenticated?authInfo:await api('/api/auth');
   if(!verified.authenticated)throw Error(t('登录状态暂不可用'));
-  await window.BridgeChatSyncCache?.bind(verified);
-  void window.BridgeHistoryTransfer?.connect(api,{open:historyTransferRequested});historyTransferRequested=false;
-  $('history-transfer-open').hidden=!window.CodexBridgeNativeOffline;
-  $('transfer-usage').hidden=!window.BridgeChatSyncCache?.supported();
-  if(draftGateway&&draftGateway!==verified.draftIdentity){clearCodexProvisionalDrafts();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();}
-  draftGateway=verified.draftIdentity||verified.sessionSync?.gatewayId||'';
-  window.BridgeOfflineComposer?.bind(verified,api,proof=>{if(proof.csrf&&proof.csrf!==csrf){csrf=proof.csrf;window.BridgeUpdates?.bind(csrf,authLost,proof.updateTopics);}});
-  sessionPins.bind(draftGateway?JSON.stringify([window.BridgeRelayBase||location.origin,draftGateway]):'');
-  desktopSessions.bindDraftGateway?.(draftGateway);
+  if(!preview){
+    await window.BridgeChatSyncCache?.bind(verified);
+    window.BridgeHotOffline?.rememberCloud(verified);
+    void window.BridgeHistoryTransfer?.connect(api,{open:historyTransferRequested});historyTransferRequested=false;
+    $('history-transfer-open').hidden=!window.CodexBridgeNativeOffline;
+    $('transfer-usage').hidden=!window.BridgeChatSyncCache?.supported();
+    if(draftGateway&&draftGateway!==verified.draftIdentity){clearCodexProvisionalDrafts();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();}
+    draftGateway=verified.draftIdentity||verified.sessionSync?.gatewayId||'';
+    window.BridgeOfflineComposer?.bind(verified,api,proof=>{if(proof.csrf&&proof.csrf!==csrf){csrf=proof.csrf;window.BridgeUpdates?.bind(csrf,authLost,proof.updateTopics);}});
+    sessionPins.bind(draftGateway?JSON.stringify([window.BridgeRelayBase||location.origin,draftGateway]):'');
+    desktopSessions.bindDraftGateway?.(draftGateway);
+  }
   const nextListIdentity=await listAuthIdentity(verified);
   if(listIdentity&&listIdentity!==nextListIdentity)renderCodexContext(null);
   listIdentity=nextListIdentity;
-  desktopSessions.bindListCache(listIdentity,verified.instanceId||window.BridgeRelayBase||location.host);
+  desktopSessions.bindListCache(listIdentity,(window.BridgeCloudWorkbench&&verified.sessionSync?.gatewayId)||verified.instanceId||window.BridgeRelayBase||location.host);
   restoreListSnapshot();
   const target=clientNavigation.chatTarget?.(chatLink),direct=!!target&&Array.isArray(verified.enabledClients);
   clientNavigation.enabledClients=Array.isArray(verified.enabledClients)?verified.enabledClients.slice():null;
   if(!direct&&desktopSessions.previewCachedList(clientNavigation.provider))clientNavigation.paint();
-  $('login').hidden=true;$('app').hidden=false;window.BridgeUpdates?.bind(csrf,authLost,verified.updateTopics);syncListWatch();if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;document.dispatchEvent(new Event('bridge-authenticated'));
+  $('login').hidden=true;$('app').hidden=false;if(!preview){window.BridgeUpdates?.bind(csrf,authLost,verified.updateTopics);syncListWatch();document.dispatchEvent(new Event('bridge-authenticated'));}if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;
   const identity=listIdentity,session=csrf;
   const refresh=()=>{
     if($('app').hidden||listIdentity!==identity||csrf!==session)return Promise.resolve();
@@ -399,7 +404,7 @@ if(window.OfflineChatReader){
       }
       note.hidden=!offlineReader.enabled;
       const stamp=offlineListStamp&&Number.isFinite(new Date(offlineListStamp).getTime())?t('最后同步')+' '+new Date(offlineListStamp).toLocaleString():'';
-      note.textContent=[t('离线'),offlineAccessLabel(),stamp].filter(Boolean).join(' · ');
+      note.textContent=[t(window.BridgeHotOffline?.cloudPreview?'正在连接…':'离线'),offlineAccessLabel(),stamp].filter(Boolean).join(' · ');
     }
   };
   for(const event of ['bridge-offline-list','bridge-hot-offline','bridge-language'])
@@ -418,7 +423,7 @@ if(window.OfflineChatReader){
     const parts=[offlineAccessLabel()];
     if(syncedAt&&Number.isFinite(new Date(syncedAt).getTime()))parts.push(t('最后同步')+' '+new Date(syncedAt).toLocaleString());
     if(gaps)parts.push(t('本机缓存可能缺少部分聊天记录'));
-    label.textContent=t('离线');
+    label.textContent=t(window.BridgeHotOffline?.cloudPreview?'正在连接…':'离线');
     if(info&&notice){
       info.textContent=parts.join(' · ');notice.hidden=false;
       if(!codex){const reconnect=el('button','plain',t('重新连接'));reconnect.type='button';reconnect.onclick=()=>offlineReader.reconnect();notice.append(reconnect);}
@@ -440,7 +445,10 @@ if(window.OfflineChatReader){
     return {...anchor,turnId:row.turnId,...(question?.key?{questionKey:question.key}:{})};
   };
 }
-function listAuthIdentity(auth){return auth?.authenticated&&/^[0-9a-f]{64}$/.test(auth.listCacheIdentity||'')?auth.listCacheIdentity:'';}
+function listAuthIdentity(auth){
+  const identity=window.BridgeCloudWorkbench&&auth?.sessionSync?.version===1?auth.sessionSync.identity:auth?.listCacheIdentity;
+  return auth?.authenticated&&/^[0-9a-f]{64}$/.test(identity||'')?identity:'';
+}
 function listSnapshotKey(filter){return listIdentity?'codex-list-v1:'+listIdentity+':'+filter:'';}
 function currentListFilter(){
   const fields=[$('search').value,$('archived').checked,listSource,$('list-mode').value];
@@ -450,7 +458,7 @@ function currentListFilter(){
 function restoreListSnapshot(filter=currentListFilter()){
   const key=listSnapshotKey(filter);if(!key)return false;
   let saved,legacy=false;
-  for(const storage of [localStorage,sessionStorage]){
+  for(const storage of [(window.BridgeLocalStateStorage||localStorage),sessionStorage]){
     try{
       const snapshot=storage.getItem(key);if(!snapshot||snapshot.length>512*1024)continue;
       const value=JSON.parse(snapshot);
@@ -466,13 +474,14 @@ function restoreListSnapshot(filter=currentListFilter()){
   listQuery=$('search').value;listArchived=$('archived').checked;renderSourceFilter();renderList();if(legacy)saveListSnapshot(filter);return true;
 }
 function saveListSnapshot(filter){
+  if(window.BridgeCloudWorkbench&&window.OfflineChatReader?.enabled)return;
   const key=listSnapshotKey(filter);if(!key)return;
   const rows=(JSON.parse(filter)[3]==='recent'?[...listRows].sort((a,b)=>Number(pinRow(b).bridgePinned)-Number(pinRow(a).bridgePinned)||(b.recency-a.recency)||b.id.localeCompare(a.id)):listRows).slice(0,200),snapshot=JSON.stringify({rows,sources:availableSources,hosts:listHostIds,offset:rows.length,hasMore:listHasMore||listRows.length>rows.length});
   if(snapshot.length>512*1024)return;
   try{
-    localStorage.setItem(key,snapshot);sessionStorage.removeItem(key);
-    const keys=[];for(let i=0;i<localStorage.length;i++){const item=localStorage.key(i);if(item?.startsWith('codex-list-v1:')&&item!==key)keys.push(item);}
-    for(const old of keys.slice(0,-7))localStorage.removeItem(old);
+    (window.BridgeLocalStateStorage||localStorage).setItem(key,snapshot);sessionStorage.removeItem(key);
+    const keys=[];for(let i=0;i<(window.BridgeLocalStateStorage||localStorage).length;i++){const item=(window.BridgeLocalStateStorage||localStorage).key(i);if(item?.startsWith('codex-list-v1:')&&item!==key)keys.push(item);}
+    for(const old of keys.slice(0,-7))(window.BridgeLocalStateStorage||localStorage).removeItem(old);
   }catch{try{sessionStorage.setItem(key,snapshot);}catch{}}
 }
 $('list-mode').value=localStorage.getItem('list-mode')||'recent';

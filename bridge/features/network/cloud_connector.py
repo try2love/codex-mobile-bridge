@@ -571,6 +571,15 @@ class Connector:
                 self.server.auth.logout(token)
         self.sessions.clear()
 
+    def configure_local_auth(self):
+        from bridge.features.auth.session_transfer import namespace
+        auth = self.server.auth
+        auth.cookie_name = 'codex_cloud_' + scope(self.config['origin'], self.config['account_id']) + '_' + self.config['gateway_id']
+        # Stable display-cache identity, independent of ephemeral loopback ports
+        # and direct-login sessions. Re-pairing to another desktop key isolates it.
+        peer = public_key(decode_key(self.secret['control_private'])).hex()
+        auth.session_sync = namespace(None, auth.cookie_name + '_' + peer, '')
+
     async def connect(self, remote):
         import aiohttp
         if self.config and self.config != self.accounts.config():
@@ -583,7 +592,7 @@ class Connector:
         self.notification_feed = capabilities.get('notification_feed') == 'bridge-notifications-v1'
         if capabilities.get('transport', {}).get('protocol') != 'vnt-v1':
             raise CloudError('protocol_upgrade_required')
-        self.server.auth.cookie_name = 'codex_cloud_' + scope(self.config['origin'], self.config['account_id']) + '_' + self.config['gateway_id']
+        self.configure_local_auth()
         url = self.config['origin'].replace('https://', 'wss://', 1) + '/v1/ws/gateway'
         async with remote.ws_connect(url, headers={'Authorization': 'Bearer ' + self.secret['device_token'],
                                                   'X-Bridge-Control': 'access-v1', 'X-Bridge-Events': 'directory-v1',

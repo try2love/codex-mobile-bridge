@@ -1,4 +1,4 @@
-//! Device-local drafts and read markers; never sent through the cloud relay.
+//! Device-local drafts, list snapshots and read markers; never sent through the cloud relay.
 use crate::api::types::RelayConnection;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,13 @@ pub(crate) fn archive_origin(profile: &str, peer: &RelayConnection) -> String {
 fn valid_key(key: &str) -> bool {
     if matches!(key, "bridge-session-activity" | "bridge-desktop-session-activity") { return true; }
     if key.len() > 8192 { return false; }
+    if key == "cloud-list-owner-v1" { return true; }
+    for prefix in ["codex-list-v1:", "desktop-list-v1:"] {
+        if let Some(rest) = key.strip_prefix(prefix) {
+            return rest.split_once(':').is_some_and(|(identity, scope)|
+                identity.len() == 64 && identity.bytes().all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase()) && !scope.is_empty());
+        }
+    }
     let Some(rest) = key.strip_prefix("composer-v1:") else { return false; };
     let Some((kind, scope)) = rest.split_once(':') else { return false; };
     matches!(kind, "draft" | "pending" | "pending-v2") &&
@@ -96,6 +103,15 @@ mod tests {
             store.apply(json!({"key":state_key,"value":"{\"local|thread\":{\"pending\":\"turn:completed\"}}"}).to_string().as_bytes())?;
             assert!(Store::open(dir,"profile",&peer)?.snapshot()?[state_key].as_str().unwrap().contains("turn:completed"));
             store.apply(json!({"key":state_key,"value":null}).to_string().as_bytes())?;
+        }
+        for state_key in ["cloud-list-owner-v1".to_string(), format!("codex-list-v1:{}:[\"\",false,\"all\",\"recent\"]", "a".repeat(64)), format!("desktop-list-v1:{}:gateway:claude", "a".repeat(64))] {
+            store.apply(json!({"key":state_key,"value":"cached list"}).to_string().as_bytes())?;
+            assert_eq!(Store::open(dir,"profile",&peer)?.snapshot()?[&state_key], "cached list");
+            assert!(Store::open(dir,"other-account",&peer)?.snapshot()?[&state_key].is_null());
+            store.apply(json!({"key":state_key,"value":null}).to_string().as_bytes())?;
+        }
+        for key in ["codex-list-v1:short:filter", "desktop-list-v1:bad", "cloud-auth-v1"] {
+            assert!(store.apply(json!({"key":key,"value":"rejected"}).to_string().as_bytes()).is_err());
         }
         assert!(store.apply(br#"{"key":"../../secret","value":"bad"}"#).is_err());
         let mut rebound = peer.clone(); rebound.binding_id = "re-enrolled".into();

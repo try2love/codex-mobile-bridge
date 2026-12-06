@@ -49,7 +49,7 @@
         const id=typeof tuple?.[2]==='string'&&tuple[2]?tuple[2]:'cached-'+index;
         const hostId=typeof tuple?.[1]==='string'&&tuple[1]?tuple[1]:'local';
         catalog.set(JSON.stringify([provider,hostId,id]),{...session,archiveId:session.id,id,provider,family,host:hostId,title:session.title||'Chat',
-          cwd:'',projectKey:'local|unassigned',projectName:'',source:'desktop',recency:Number(session.syncedAt)||0});
+          cwd:session.cwd||'',projectKey:session.projectKey||'local|unassigned',projectName:session.projectName||'',source:session.source||'desktop',recency:Number(session.recency)||Number(session.syncedAt)||0});
       }
       document.dispatchEvent(new CustomEvent('bridge-offline-list',{detail:{syncedAt:(result.sessions||[]).reduce((latest,row)=>Math.max(latest,Number(row.syncedAt)||0),0)}}));
       return result;
@@ -231,7 +231,7 @@
       const provider=q.get('entry')||desktop?.[1]||'codex',search=(q.get('q')||'').toLocaleLowerCase();
       const sessions=[...catalog.values()].filter(row=>row.provider===provider);
       const requestedHost=q.get('host')||'local';
-      const matched=sessions.filter(row=>(desktop||row.host===requestedHost)&&q.get('archived')!=='true'&&
+      const matched=sessions.filter(row=>(desktop||row.host===requestedHost)&&(row.archived===true)===(q.get('archived')==='true')&&
         row.title.toLocaleLowerCase().includes(search)).sort((a,b)=>b.recency-a.recency||b.id.localeCompare(a.id));
       return {sessions:desktop?matched:matched.slice(Number(q.get('offset'))||0,(Number(q.get('offset'))||0)+100),
         hosts:[],remoteHosts:[...new Set(sessions.map(row=>row.host))].filter(host=>host!=='local'),availableSources:['desktop'],

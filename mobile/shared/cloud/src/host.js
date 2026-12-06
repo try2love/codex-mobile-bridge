@@ -26,6 +26,8 @@
   let saved;
   const snapshot=()=>saved??(saved=storageCall());
   window.BridgeLocalStateStorage={
+    get length(){return Object.keys(snapshot()).length;},
+    key:index=>Object.keys(snapshot())[index]??null,
     getItem:key=>snapshot()[key]??null,
     setItem(key,value){if(snapshot()[key]===value)return;storageCall({key,value});saved[key]=value;},
     removeItem(key){if(!(key in snapshot()))return;storageCall({key,value:null});delete saved[key];}
