@@ -124,6 +124,18 @@ struct CloudConnection {
         self.entry = entry; self.origin = GatewayURL.httpOrigin(entry.absoluteString)
         self.archiveOrigin = archive; self.authority = String(fragment.dropFirst("cmb-cloud=".count))
     }
+    func target(thread: String?, host: String = "local", provider: String? = nil) throws -> URL {
+        var target = URLComponents(url: entry, resolvingAgainstBaseURL: false)!
+        if let thread {
+            let chat = try GatewayURL.chat(origin, thread: thread, host: host)
+            let fragment = URLComponents(url: chat, resolvingAgainstBaseURL: false)!.percentEncodedFragment!
+            let encoded = fragment.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+            target.percentEncodedFragment = "cmb-cloud=" + authority + "&chat=" + encoded
+        } else if let provider, ["codex", "claude", "deepseek", "zcode", "antigravity"].contains(provider) {
+            target.queryItems = [URLQueryItem(name: "client", value: provider)]
+        }
+        return target.url!
+    }
     func headers(for target: URL) -> [String: String]? {
         guard GatewayURL.same(target, origin), target.fragment == nil,
               GatewayURL.apiPath(target, origin).hasPrefix("/api/") else { return nil }

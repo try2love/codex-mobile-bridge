@@ -24,6 +24,16 @@ struct CloudConnectionTests {
         var malformed = value; malformed["archiveOrigin"] = "https://arbitrary.invalid"
         check(CloudConnection(value: malformed, profile: "a", binding: "b", name: "Fixture") == nil, "Archive scope must have the verified identity format")
 
+        let thread = "thread/%&中文"
+        let initial = try cloud.target(thread: thread, host: "desktop:claude")
+        let encoded = URLComponents(url: initial, resolvingAgainstBaseURL: false)!.percentEncodedFragment!
+        let route = String(encoded.split(separator: "&", maxSplits: 1)[1].dropFirst(5)).removingPercentEncoding!
+        let expectedRoute = URLComponents(url: try GatewayURL.chat(origin, thread: thread, host: "desktop:claude"), resolvingAgainstBaseURL: false)!.percentEncodedFragment!
+        check(encoded.hasPrefix("cmb-cloud=" + authority + "&chat=") && route == expectedRoute, "Initial cloud URL preserves exact notification route and capability")
+        check(try cloud.target(thread: nil, provider: "claude").query == "client=claude", "Initial provider selection avoids a second document")
+        check(try cloud.target(thread: nil, provider: "untrusted").query == nil, "Unknown providers do not become query parameters")
+        do { _ = try cloud.target(thread: "not-a-uuid", host: "local"); preconditionFailure("Malformed notification route accepted") } catch {}
+
         let response = await withCheckedContinuation { continuation in
             controller.fetchCloud(cloud, route: "/api/auth") { continuation.resume(returning: $0) }
         }

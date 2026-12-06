@@ -281,9 +281,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var cloudRefreshing = false, cloudOpening = false
     private var cloudDirectoryUnavailable = false
     private var cloudRevision = 0
-    private var cloudPendingChat: (thread: String, host: String)?
     private var cloudPendingFragment: String?
-    private var cloudPendingProvider: String?
     private let lastCloudKey = "last-cloud-view"
     private var hideUnpairedCloudDevices: Bool { defaults.object(forKey: "cloud-hide-unpaired-devices") as? Bool ?? true }
     private var cloudView: Bool { cloudConnection != nil }
@@ -555,6 +553,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func openCloud(_ profile: String, _ binding: String, _ name: String, thread: String? = nil, host: String = "local", provider: String? = nil, userInitiated: Bool = true) {
         guard !cloudOpening else { return }
+        if let connection = cloudConnection, connection.profile == profile, connection.binding == binding,
+           let web, connectionError == nil, web.url.map({ GatewayURL.same($0, connection.origin) && GatewayURL.apiPath($0, connection.origin) == "/" }) == true {
+            do {
+                let target = try connection.target(thread: thread, host: host, provider: provider)
+                let fragment = thread == nil ? "" : URLComponents(url: try GatewayURL.chat(connection.origin, thread: thread!, host: host), resolvingAgainstBaseURL: false)!.percentEncodedFragment!
+                let fields = [target.query ?? "", fragment]
+                let json = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+                web.evaluateJavaScript("(()=>{const [query,fragment]=" + json + ";if(location.search.slice(1)!==query)location.href='/?'+query+(fragment?'#'+fragment:'');else location.hash=fragment;})()")
+                return
+            } catch { info(error.localizedDescription); return }
+        }
         retireCloud(); cloudRevision += 1; cloudRefreshing = false; cloudOpening = true; cloudRows = nil
         clear(); navigation(home: false)
         subtitle.isHidden = true
@@ -576,10 +585,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             var archives = self.cloudArchives
             archives[connection.archiveOrigin] = ["profile": profile, "binding": binding, "name": connection.name]
             self.defaults.set(archives, forKey: "cloud-archives-v1")
-            self.connect(connection.entry, address: connection.archiveOrigin, cloud: connection)
-            if userInitiated { self.pendingRecentConnection = connection.archiveOrigin }
-            if let thread { self.cloudPendingChat = (thread, host) }
-            else { self.cloudPendingProvider = provider }
+            do {
+                let target = try connection.target(thread: thread, host: host, provider: provider)
+                self.connect(target, address: connection.archiveOrigin, cloud: connection)
+                if userInitiated { self.pendingRecentConnection = connection.archiveOrigin }
+            } catch { self.home(); self.info(error.localizedDescription) }
         }
     }
     private var web: WKWebView?
@@ -1751,7 +1761,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingChat=nil;cloudPendingFragment=nil;cloudPendingProvider=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
@@ -2246,16 +2256,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             return
         }
         if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }; guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }; hideEntryProgress();pageReady=true;subtitle.isHidden = true; registerNativePush(); rememberConnection(); rememberRecentConnection()
-        if let route = cloudPendingChat, let target = try? GatewayURL.chat(documentAddress, thread: route.thread, host: route.host) {
-            cloudPendingChat = nil; loadNative(webView, URLRequest(url: target)); return
-        }
         if let fragment = cloudPendingFragment, let target = URL(string: documentAddress + "/#" + fragment) {
             cloudPendingFragment = nil; loadNative(webView, URLRequest(url: target)); return
         }
-        if let provider = cloudPendingProvider, let target = URL(string: documentAddress + "/" + providerSuffix(provider)) {
-            cloudPendingProvider = nil; loadNative(webView, URLRequest(url: target)); return
-        }
-        if cloudView { sync() }
+        if cloudView { CloudDiagnostics.record("web.document", "loaded"); sync() }
         syncWebTheme(); pushOfflineState()
         if let snapshot = pendingStorage, let encoded = try? JSONEncoder().encode(snapshot) { pendingStorage = nil; webView.evaluateJavaScript("(()=>{const data=JSON.parse(" + String(decoding:encoded,as:UTF8.self) + ");if(data.version===2){window.BridgeMobileHandoff?.restore(data);return;}for(const [k,v] of Object.entries(data))if(typeof v==='string')localStorage.setItem(k,v);location.reload();})()", completionHandler: nil) }
     }
