@@ -20,7 +20,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private boolean recentDocumentFailed;
  private int documentEpoch;
  private LinearLayout homeComputers;
- private String cloudProfile="",cloudArchiveOrigin="",cloudNotificationTarget;
+ private String cloudProfile="",cloudBinding="",cloudArchiveOrigin="",cloudNotificationTarget;
  private CloudDownloadGrant cloudDownloadGrant;
  private java.util.function.Consumer<String> cloudScanner;
  private OfflineBridge offlineBridge;
@@ -740,7 +740,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    connectionDeadline=null;showConnectionError(url,true);
   };homeHandler.postDelayed(connectionDeadline,30000);
  }
- void clear(){if(cloudDownloadGrant!=null){cloudDownloadGrant.close();if(downloadTask!=null&&downloadTask.requestHeaders==cloudDownloadGrant)cancelDownload();cloudDownloadGrant=null;}cloudView=false;cloudProfile="";cloudArchiveOrigin="";cloudNotificationTarget=null;offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
+ void clear(){if(cloudDownloadGrant!=null){cloudDownloadGrant.close();if(downloadTask!=null&&downloadTask.requestHeaders==cloudDownloadGrant)cancelDownload();cloudDownloadGrant=null;}cloudView=false;cloudProfile="";cloudBinding="";cloudArchiveOrigin="";cloudNotificationTarget=null;offlinePages.close();offlineBridge.detach();hideConnectionError();navigationFailed=false;routeTraffic.clear();if(uu!=null)uu.scope="";uuAvailability="checking";hideEntryProgress();pageReady=false;rollbackPeer();for(WebView peer:new ArrayList<>(peerViews))closePeer(peer);cancelChannelJobs();dismissGatewayMenu();cancelConnectionDeadline();if(connectionTask!=null){connectionTask.cancel(true);connectionTask=null;}if(preparingUpdate!=null){preparingUpdate.cancel();preparingUpdate=null;}pendingStorage=null;if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}if(files!=null){files.onReceiveValue(null);files=null;fileView=null;}stopComputerChecks();homeStates.clear();addressLists.clear();computerTitles.clear();arrivingVia=null;deferredRoute=null;homeNotifications.clear();resetExitGesture();generation++;if(web!=null){web.stopLoading();web.destroy();web=null;}systemBars.update(pageColor(),pageColor());while(root.getChildCount()>2)root.removeViewAt(2);}
  void home(){userConnectionRequested=false;if(cloud!=null){if(cloudView||cloud.isOpening())cloud.rememberHome();cloud.leave();if(cloudView)cloud.closeView();}clear();header(false);status.setVisibility(View.GONE);ScrollView scroll=new ScrollView(ui.context);scroll.setFillViewport(true);LinearLayout content=column();content.setPadding(dp(20),dp(16),dp(20),dp(24));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   ImageView icon=new ImageView(ui.context);icon.setImageResource(getResources().getIdentifier("ic_computer","drawable",getPackageName()));icon.setColorFilter(textColor());icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(48),dp(44));ip.gravity=Gravity.CENTER;ip.bottomMargin=dp(12);content.addView(icon,ip);
   TextView headline=text(L("电脑上的工作，\n带在身边。"),26);headline.setTypeface(null,android.graphics.Typeface.BOLD);headline.setGravity(Gravity.CENTER);add(headline,content,8);
@@ -867,8 +867,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   openDocument(url,targetUrl,base,null,null,null,null);
  }
  Set<String> notificationAddresses(){Set<String> addresses=new TreeSet<>(saved());for(CloudNotificationSources.Source source:CloudNotificationSources.all())addresses.add(source.address);return addresses;}
- void cloudNotificationChat(String thread,String host){try{if(!cloudView)return;cloudNotificationTarget=GatewayURL.chat(origin,thread,host==null?"local":host);if(pageReady&&web!=null){String target=cloudNotificationTarget;cloudNotificationTarget=null;web.loadUrl(target);}}catch(Exception invalid){message(L("聊天链接无效"));}}
- void cloudNotificationClient(String provider){if(cloudView&&provider!=null&&provider.matches("codex|claude|deepseek|zcode|antigravity")){cloudNotificationTarget=origin+"/?client="+provider;if(pageReady&&web!=null){String target=cloudNotificationTarget;cloudNotificationTarget=null;web.loadUrl(target);}}}
+ void cloudNotificationChat(String thread,String host){try{if(!cloudView)return;cloudNotificationTarget=GatewayURL.chat(origin,thread,host==null?"local":host);if(pageReady&&web!=null){String target=cloudNotificationTarget;cloudNotificationTarget=null;if(!target.equals(web.getUrl()))web.loadUrl(target);}}catch(Exception invalid){message(L("聊天链接无效"));}}
+ void cloudNotificationClient(String provider){if(cloudView&&provider!=null&&provider.matches("codex|claude|deepseek|zcode|antigravity")){cloudNotificationTarget=origin+"/?client="+provider;if(pageReady&&web!=null){String target=cloudNotificationTarget;cloudNotificationTarget=null;if(!target.equals(web.getUrl()))web.loadUrl(target);}}}
  boolean openCloudNotification(String address,String thread,String host){
   return openCloudNotification(address,thread,host,null);
  }
@@ -876,15 +876,46 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(cloud==null)return false;
   String raw=prefs.getString("cloud-notification-route:"+address,null);CloudNotificationSources.Source source=CloudNotificationSources.get(address);
   try{JSONObject route=raw==null?null:new JSONObject(raw);if(route==null&&source==null)return false;
-   cloud.open(source==null?route.getString("profile"):source.profile,source==null?route.getString("binding"):source.binding,source==null?route.optString("name"):source.name,thread,host,provider);return true;
+   String profile=source==null?route.getString("profile"):source.profile,binding=source==null?route.getString("binding"):source.binding,name=source==null?route.optString("name"):source.name;
+   int request=++navigationRequest;
+   if(thread==null||thread.isEmpty()||!reuseCloudChat(address,profile,binding,name,thread,host,request))cloud.open(profile,binding,name,thread,host,provider);
+   return true;
   }catch(Exception invalid){message(L("通知链接无效"));return true;}
  }
+ private boolean currentCloudWorkbench(String address,String profile,String binding){
+  return cloud!=null&&cloud.enabled()&&cloudView&&cloudDownloadGrant!=null&&web!=null&&pageReady&&!navigationFailed&&connectionError==null
+      &&address.equals(cloudArchiveOrigin)&&profile.equals(cloudProfile)&&binding.equals(cloudBinding)&&GatewayURL.isChatPage(web.getUrl(),pageOrigin);
+ }
+ private boolean reuseCloudChat(String address,String profile,String binding,String name,String thread,String host,int request)throws Exception {
+  if(!currentCloudWorkbench(address,profile,binding))return false;
+  String hash=new java.net.URI(GatewayURL.chat(origin,thread,host==null?"local":host)).getRawFragment();
+  final WebView current=web;final int ticket=generation,epoch=documentEpoch;
+  current.evaluateJavascript("(()=>typeof window.BridgeOpenChatLink==='function'&&window.BridgeOpenChatLink("+JSONObject.quote("#"+hash)+"))()",accepted->{
+   if(web!=current||ticket!=generation||epoch!=documentEpoch||request!=navigationRequest||!currentCloudWorkbench(address,profile,binding))return;
+   if(!"true".equals(accepted))cloud.open(profile,binding,name,thread,host,null);
+   else rememberConnection();
+  });
+  return true;
+ }
  private boolean notificationCurrent(String address,CloudNotificationSources.Source source,String binding){return source==null?saved().contains(address)&&binding.equals(EventClient.sessionCookie(CookieManager.getInstance().getCookie(address+"/"),address)):CloudNotificationSources.get(address)==source;}
- void connectCloud(String entry,String name,String profile,String archiveOrigin,String authority){try{
+ boolean sameCloudView(String profile,String binding){return cloudView&&web!=null&&!navigationFailed&&profile.equals(cloudProfile)&&binding.equals(cloudBinding);}
+ void connectCloud(String entry,String name,String profile,String binding,String archiveOrigin,String authority,String thread,String host,String provider){try{
   CloudDownloadGrant grant=new CloudDownloadGrant(entry);
   if(!grant.matches(authority)||!archiveOrigin.matches("https://[a-f0-9]{64}\\.cloud\\.codexbridge\\.invalid"))throw new java.io.IOException("云连接无效，请重新连接电脑");
+  String base=GatewayURL.targetBase(entry);
+  if(sameCloudView(profile,binding)&&base.equals(pageOrigin)&&archiveOrigin.equals(cloudArchiveOrigin)&&cloudDownloadGrant!=null&&cloudDownloadGrant.matches(authority)){
+   grant.close();hideEntryProgress();hideConnectionError();
+   if(thread!=null&&!thread.isEmpty())cloudNotificationChat(thread,host);else cloudNotificationClient(provider);
+   return;
+  }
   String key="cloud-archives:"+profile;Set<String> archives=new HashSet<>(prefs.getStringSet(key,Collections.emptySet()));archives.add(archiveOrigin);prefs.edit().putStringSet(key,archives).apply();
-  openDocument(entry,entry,GatewayURL.targetBase(entry),name,profile,archiveOrigin,grant);
+  String target=entry;
+  if(thread!=null&&!thread.isEmpty()){
+   String chat=GatewayURL.chat(base,thread,host==null?"local":host);
+   target=entry+"&chat="+java.net.URLEncoder.encode(chat.substring(chat.indexOf('#')+1),"UTF-8").replace("+","%20");
+  }
+  else if(provider!=null&&provider.matches("codex|claude|deepseek|zcode|antigravity"))target=base+"/?client="+provider+"#cmb-cloud="+authority;
+  openDocument(target,target,base,name,profile,archiveOrigin,grant);cloudBinding=binding;
  }catch(Exception invalid){if(cloud!=null)cloud.closeView();home();message(invalid.getMessage());}}
  private void openDocument(String url,String targetUrl,String base,String cloudName,String profile,String archiveOrigin,CloudDownloadGrant grant){try{String offlineTarget=url.equals(targetUrl)?null:url;clear();header(true);status.setVisibility(View.VISIBLE);origin=base;pageOrigin=base;cloudView=grant!=null;cloudProfile=cloudView?profile:"";cloudArchiveOrigin=cloudView?archiveOrigin:"";cloudDownloadGrant=grant;if(!cloudView){Set<String> saved=saved();saved.add(origin);prefs.edit().putStringSet("origins",saved).putString("active",origin).apply();}status.setText(L("正在连接 · ")+(cloudView?cloudName:computerName(origin)));
   FrameLayout viewport=new FrameLayout(this);root.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));web=new WebView(ui.context);web.setBackgroundColor(pageColor());viewport.addView(web,new FrameLayout.LayoutParams(-1,-1));ImageButton menu=icon("ic_more",L("电脑与聊天选项"),()->{});chatMenu=menu;menu.setOnClickListener(v->gatewayMenu(v));FrameLayout.LayoutParams menuPosition=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.END);menuPosition.topMargin=dp(4);menuPosition.setMarginEnd(dp(8));viewport.addView(menu,menuPosition);final String clipboardToken=UUID.randomUUID().toString();final String appearance=MobileWebScripts.appearance(getAssets()).replace("__BRIDGE_CLIPBOARD_TOKEN__",clipboardToken).replace("__BRIDGE_ROUTE_BOUND__",GatewayChannels.record(prefs,origin)==null?"no":"yes").replace("'__BRIDGE_CONNECTION_NAME__'",JSONObject.quote(cloudView?cloudName:computerName(origin))).replace("'__BRIDGE_NATIVE_LANGUAGE__'",JSONObject.quote(prefs.getString("language",java.util.Locale.getDefault().getLanguage()).startsWith("en")?"en":"zh"));WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setSupportMultipleWindows(false);s.setUserAgentString(s.getUserAgentString()+" "+mobileUserAgent());CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);

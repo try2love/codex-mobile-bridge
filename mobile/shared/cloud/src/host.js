@@ -6,8 +6,10 @@
   const prefix='#cmb-cloud=';
   let grant='';
   if(location.hash.startsWith(prefix)){
-    grant=location.hash.slice(prefix.length);
-    history.replaceState(null,'','/');
+    const split=location.hash.indexOf('&chat=');
+    grant=location.hash.slice(prefix.length,split<0?undefined:split);
+    const chat=split<0?'':decodeURIComponent(location.hash.slice(split+6));
+    history.replaceState(null,'',location.pathname+location.search+(chat?'#'+chat:''));
     sessionStorage.setItem('cmb-cloud-view',grant);
   }else grant=sessionStorage.getItem('cmb-cloud-view')||'';
   // The loopback port changes on every entry. Persist drafts and read markers in
