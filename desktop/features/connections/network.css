@@ -52,8 +52,6 @@
 #cloud-profile-settings [data-cloud-profile-origin] {overflow-wrap:anywhere}
 #cloud-profile-settings .network-gear {display:grid;place-items:center;width:32px;height:32px;padding:0;border-color:transparent;background:transparent;color:var(--muted)}
 #cloud-profile-settings .network-gear:hover {color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}
-[data-cloud-profile-addresses] .address > div {min-width:0}
-[data-cloud-profile-addresses] .qr-body img {width:clamp(150px,32vh,240px)}
 .cloud-result:empty,.cloud-settings-dialog .hint:empty {display:none}
 .cloud-settings-dialog .section-head {margin-bottom:14px}
 .cloud-settings-dialog h2 {min-width:0;margin:0}

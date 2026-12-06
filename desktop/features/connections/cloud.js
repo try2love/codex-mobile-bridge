@@ -8,7 +8,6 @@
   root.innerHTML=`<div class="section-head"><div class="cloud-heading"><svg class="network-heading-art" aria-hidden="true" focusable="false" viewBox="0 0 56 38" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 29h27a8 8 0 0 0 1-16 12 12 0 0 0-23-3A9.5 9.5 0 0 0 16 29Z"/><path d="M25 24v-9m-4 4 4-4 4 4m5 2v9m-4-4 4 4 4-4"/></svg><div class="cloud-heading-copy"><h2 id="cloud-connections-title"><span data-i18n="Cloud Relay">Cloud Relay</span></h2><span class="cloud-region-note" data-i18n="Best for direct access in China">Best for direct access in China</span></div></div>
     <button type="button" class="gateway-button compact primary" data-cloud-open-login data-i18n="Sign In to Cloud">Sign In to Cloud</button><button type="button" class="gateway-button compact" data-cloud-logout data-cloud-action="logout" data-i18n="Log Out" hidden>Log Out</button></div>
     <div class="network-group" data-cloud-profiles hidden></div>
-    <div class="network-group" data-cloud-profile-addresses hidden></div>
     <div class="network-group" data-cloud-account-details>
     <div class="gateway-setting-row network-row cloud-overview"><div class="connection-title">
     <h3 data-cloud-entitlement role="status" hidden></h3><p class="connection-summary" data-cloud-state role="status"></p>
@@ -82,7 +81,6 @@
     <p class="hint" data-cloud-web-qr-error role="status" data-i18n="Could not generate the QR code." hidden>Could not generate the QR code.</p>`;
   document.body.append(webQRDialog);
   const surfaces=[root,dialog,renewalDialog,deviceDialog,sponsorDialog,webQRDialog,accountDialog];
-  const profileAddresses=root.querySelector('[data-cloud-profile-addresses]');
   const overviewAddresses=document.querySelector('#cloud-addresses');
   const overviewPanel=overviewAddresses?.closest('[data-panel]');
   const all=selector=>surfaces.flatMap(node=>Array.from(node.querySelectorAll(selector)));
@@ -810,7 +808,7 @@
     finally{
       if(revision===webAddressRequest){
         const entry=profileWebEntries.get(origin);
-        if(entry){entry.origin=webAddress.origin;entry.image=webAddress.image;entry.status=webAddress.status;renderProfileAddresses();}
+        if(entry){entry.origin=webAddress.origin;entry.image=webAddress.image;renderProfileAddresses();}
         renderWebAddress();
       }
     }
@@ -854,23 +852,6 @@
       overviewAddresses.replaceChildren(...rows);
     }
   }
-  function createProfileAddress(origin){
-    const row=document.createElement('div');row.className='address';row.setAttribute('data-cloud-service-address',origin);
-    row.innerHTML=`<div><small data-cloud-service-label></small><strong data-cloud-service-url></strong></div>
-      <button type="button" data-cloud-service-copy data-i18n="Copy">Copy</button>
-      <button type="button" data-cloud-service-open data-i18n="Open">Open</button>
-      <details class="qr-entry"><summary data-i18n="Scan to sign in">Scan to sign in</summary>
-      <div class="qr-body"><img width="320" height="320" hidden><p class="hint qr-status" data-i18n="Could not generate the QR code." hidden>Could not generate the QR code.</p></div></details>`;
-    const entry={row,status:'loading',origin:'',image:'',opening:false};
-    row.querySelector('[data-cloud-service-copy]').onclick=async()=>{
-      if(!entry.origin||!webProfiles().some(item=>item.origin===origin))return;
-      try{await navigator.clipboard.writeText(entry.origin);feedback(t('Copied'));}
-      catch{feedback(t('Could not copy the web cloud address.'),true);}
-    };
-    row.querySelector('[data-cloud-service-open]').onclick=()=>openProfileWebAddress(origin,entry);
-    row.querySelector('details').ontoggle=()=>renderProfileAddresses();
-    return entry;
-  }
   async function openProfileWebAddress(origin,entry){
     const profile=webProfiles().find(item=>item.origin===origin);
     if(!profile||profileWebEntries.get(origin)!==entry||!entry.origin||entry.opening)return;
@@ -881,23 +862,9 @@
     }finally{entry.opening=false;renderProfileAddresses();}
   }
   function renderProfileAddresses(){
-    const origins=new Set(webProfiles().map(item=>item.origin)),rows=[];
-    const entries=Array.from(origins,origin=>[origin,profileWebEntries.get(origin)]);
-    for(const [origin,entry] of entries){
-      if(!entry?.origin)continue;
-      const row=entry.row;BridgeI18n.apply(row);
-      row.querySelector('[data-cloud-service-label]').textContent=t('Web cloud address')+' '+origin;
-      row.querySelector('[data-cloud-service-url]').textContent=entry.origin;
-      row.querySelector('[data-cloud-service-open]').disabled=entry.opening;
-      const image=row.querySelector('img'),expanded=row.querySelector('details').open;
-      image.alt=t('Web cloud QR code');image.hidden=!expanded||!entry.image;
-      if(expanded&&entry.image)image.setAttribute('src',entry.image);else image.removeAttribute('src');
-      row.querySelector('p').hidden=!expanded||!!entry.image;
-      rows.push(row);
-    }
-    profileAddresses.hidden=profiles===null||!rows.length;
-    if(rows.length!==profileAddresses.children.length||rows.some((row,index)=>row!==profileAddresses.children[index]))profileAddresses.replaceChildren(...rows);
-    if(profiles!==null)renderOverviewAddresses(entries);
+    if(profiles===null)return;
+    const origins=new Set(webProfiles().map(item=>item.origin));
+    renderOverviewAddresses(Array.from(origins,origin=>[origin,profileWebEntries.get(origin)]));
   }
   function refreshProfileAddresses(){
     if(profiles===null)return;
@@ -905,7 +872,7 @@
     for(const origin of profileWebEntries.keys())if(!origins.has(origin))profileWebEntries.delete(origin);
     for(const origin of origins){
       if(profileWebEntries.has(origin))continue;
-      const entry=createProfileAddress(origin);profileWebEntries.set(origin,entry);
+      const entry={origin:'',image:'',opening:false};profileWebEntries.set(origin,entry);
       cloudRequest({action:'capabilities',origin}).then(result=>{
         if(profileWebEntries.get(origin)!==entry)return;
         const value=result?.web_client;
@@ -915,8 +882,7 @@
             url.protocol!=='https:'||url.origin!==value.origin||url.href!==value.origin+'/'||url.username||url.password)throw Error('Invalid web origin');
           entry.origin=value.origin;entry.image=result.web_address_qr_image;
         }
-        entry.status=entry.origin?'ready':'unavailable';
-      }).catch(()=>{entry.status='failed';}).finally(renderProfileAddresses);
+      }).catch(()=>{}).finally(renderProfileAddresses);
     }
     renderProfileAddresses();
   }
