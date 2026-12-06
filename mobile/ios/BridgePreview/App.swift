@@ -588,6 +588,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private let offlineArchive = OfflineArchive()
     private var offlineDocument = 0
     private var offlineWiFi = false
+    private var cloudNetworkRecovery: DispatchWorkItem?
     private var transferPath: NWPath?
     private var networkEpoch = UUID().uuidString
     private var offlineBinding: (document: Int, cookie: String, legacyLogin: String, account: OfflineArchive.Account)?
@@ -960,13 +961,30 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         channelMonitor = monitor
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             guard let self, self.channelMonitor === monitor else { return }
+            CloudDiagnostics.record("network.path", path.status == .satisfied ? "available" : "unavailable")
+            let changed = self.transferPath != nil && self.transferPath != path
             if self.transferPath != path {
                 self.transferPath = path
                 self.networkEpoch = UUID().uuidString
             }
+            if changed {
+                self.cloudNetworkRecovery?.cancel()
+                self.cancelSync()
+                if path.status == .satisfied {
+                    let recovery = DispatchWorkItem { [weak self, weak monitor] in
+                        guard let self, self.channelMonitor === monitor, self.offlineForeground else { return }
+                        self.cloudNetworkRecovery = nil
+                        MobileCloud.networkChanged()
+                        self.retryCloudNotificationSources()
+                        self.notifyWebNetwork(true, repeatHint: true)
+                    }
+                    self.cloudNetworkRecovery = recovery
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: recovery)
+                }
+            }
             self.offlineWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
             self.notifyWebNetwork(path.status == .satisfied, repeatHint: true)
-            if path.status == .satisfied { self.retryCloudNotificationSources() }
+            if !changed && path.status == .satisfied { self.retryCloudNotificationSources() }
             if let reader = self.offlineReader, self.readerAddress != nil {
                 if path.status != .satisfied { self.readerSawUnavailable = true }
                 else if self.readerSawUnavailable && self.offlineForeground {
@@ -2774,7 +2792,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     } }
     @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity() }
-    @objc private func inactive() { offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
+    @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
         inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()

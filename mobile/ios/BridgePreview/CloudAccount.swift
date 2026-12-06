@@ -7,6 +7,9 @@ private func cloudCall(_ input: UnsafePointer<CChar>, _ state: UnsafePointer<CCh
 @_silgen_name("cmb_cloud_free")
 private func cloudFree(_ result: UnsafeMutablePointer<CChar>)
 
+@_silgen_name("cmb_cloud_network_changed")
+private func cloudNetworkChanged()
+
 @_silgen_name("cmb_cloud_diagnostics_enable")
 private func cloudDiagnosticsEnable(_ enabled: Int32)
 @_silgen_name("cmb_cloud_diagnostics")
@@ -42,6 +45,8 @@ enum CloudDiagnostics {
 }
 
 enum MobileCloud {
+    // Socket cancellation must not wait behind a management request.
+    static func networkChanged() { CloudDiagnostics.record("network.reset", "dispatch"); cloudNetworkChanged() }
     static let queue = DispatchQueue(label: "bridge.cloud.management")
     private static var key: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
