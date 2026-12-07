@@ -532,6 +532,54 @@ _EFFORT_LABEL_RE = re.compile(
     r'^(?P<base>.+?)\s*\((?P<effort>' + '|'.join(_EFFORT_ORDER) + r')\)$',
     re.IGNORECASE,
 )
+_ORCHESTRATOR_LABEL_RE = re.compile(r'^Orchestrator\s*\((?P<target>.+?)\)\s*$', re.IGNORECASE)
+_ORCHESTRATOR_ID_PREFIX = 'orchestrator:'
+_ORCHESTRATOR_NAME_PREFIX = 'Orchestrator · '
+_OFFLOAD_TARGET_RE = re.compile(
+    r'\boffload\b.*?\bto\s+([A-Za-z0-9][A-Za-z0-9 ._-]*?)(?:[.,;]|$)',
+    re.IGNORECASE,
+)
+
+
+def _model_tokens(value):
+    return [tok for tok in re.findall(r'[a-z0-9]+', str(value or '').lower()) if tok]
+
+
+def _orchestrator_target(model_id, label):
+    """Identify a native orchestrator config row and extract its target base name."""
+    text = str(label or '').strip()
+    match = _ORCHESTRATOR_LABEL_RE.match(text)
+    if match:
+        return True, match.group('target').strip()
+    mid = str(model_id or '').strip()
+    if 'orchestrator' in mid.lower():
+        if 'orchestrator-' in mid.lower():
+            suffix = mid.lower().split('orchestrator-', 1)[1].strip('-_')
+            return True, suffix
+        return True, ''
+    return False, ''
+
+
+def _match_target_base(target, candidates):
+    """Match an orchestrator target label (e.g. 'Neon') to an enabled base model."""
+    t_text = str(target or '').strip().casefold()
+    t_tokens = _model_tokens(target)
+    if not t_tokens:
+        return None
+    suffix_match = None
+    for base_id, base_name in candidates:
+        if t_text == str(base_id).strip().casefold() or t_text == str(base_name).strip().casefold():
+            return base_id, base_name
+        id_tokens = _model_tokens(base_id)
+        name_tokens = _model_tokens(base_name)
+        if t_tokens == id_tokens or t_tokens == name_tokens:
+            return base_id, base_name
+        if suffix_match is None and (
+            (len(id_tokens) >= len(t_tokens) and id_tokens[-len(t_tokens):] == t_tokens)
+            or (len(name_tokens) >= len(t_tokens) and name_tokens[-len(t_tokens):] == t_tokens)
+        ):
+            suffix_match = (base_id, base_name)
+    return suffix_match
 
 
 def _explicit_native_model(model):
@@ -1245,6 +1293,29 @@ class AntigravityCli:
             return self.quota_snapshot(surface, refresh=refresh)
         return self._read_quota_snapshot(surface, refresh=refresh, copy_result=False)
 
+    @staticmethod
+    def _overlay_orchestrator_quota(catalog, snapshot):
+        groups = snapshot.get('groups') if isinstance(snapshot, dict) else None
+        if not isinstance(groups, list) or not groups or not isinstance(catalog, dict):
+            return catalog
+        for row in catalog.get('models', []):
+            if not isinstance(row, dict) or row.get('quotaWindows'):
+                continue
+            rid = str(row.get('id') or '')
+            if not row.get('orchestrator') and not rid.startswith(_ORCHESTRATOR_ID_PREFIX):
+                continue
+            planner_id = row.get('plannerModelId') or (
+                rid[len(_ORCHESTRATOR_ID_PREFIX):] if rid.startswith(_ORCHESTRATOR_ID_PREFIX) else ''
+            )
+            rname = str(row.get('name') or '')
+            planner_name = row.get('plannerName') or (
+                rname[len(_ORCHESTRATOR_NAME_PREFIX):] if rname.startswith(_ORCHESTRATOR_NAME_PREFIX) else ''
+            )
+            windows = model_windows(groups, planner_id, planner_name)
+            if windows:
+                row['quotaWindows'] = windows
+        return catalog
+
     def current_model_quota(self, surface, model_id, model_name=''):
         snapshot = self._internal_quota_snapshot(surface)
         has_groups = bool(snapshot.get('groups'))
@@ -1272,6 +1343,20 @@ class AntigravityCli:
             resolved_id, _, resolved_name = self.resolve_model_display(surface, model_id, refresh_if_unknown=False)
             if resolved_name and resolved_name != explicit:
                 lookup_id, lookup_name = resolved_id, resolved_name
+        elif isinstance(lookup_id, str) and lookup_id and not model_name:
+            resolved_id, _, resolved_name = self.resolve_model_display(surface, lookup_id, refresh_if_unknown=False)
+            if resolved_name:
+                lookup_id, lookup_name = resolved_id, resolved_name
+        if isinstance(lookup_id, str) and lookup_id:
+            with self._cache_lock:
+                base_entry = self._base_cache.get(surface, {}).get(lookup_id)
+            if isinstance(base_entry, dict) and (base_entry.get('plannerModelId') or base_entry.get('plannerName')):
+                lookup_id = base_entry.get('plannerModelId') or lookup_id
+                lookup_name = base_entry.get('plannerName') or lookup_name
+            elif lookup_id.startswith(_ORCHESTRATOR_ID_PREFIX):
+                lookup_id = lookup_id[len(_ORCHESTRATOR_ID_PREFIX):]
+                if isinstance(lookup_name, str) and lookup_name.startswith(_ORCHESTRATOR_NAME_PREFIX):
+                    lookup_name = lookup_name[len(_ORCHESTRATOR_NAME_PREFIX):]
         return {
             'quotaWindows': model_windows(snapshot['groups'], lookup_id, lookup_name),
             'quotaStatus': snapshot['status'],
@@ -1281,11 +1366,17 @@ class AntigravityCli:
 
     def overlay_live_quota(self, surface, catalog):
         if surface is not None:
-            return overlay_quota(catalog, self._internal_quota_snapshot(surface))
+            snapshot = self._internal_quota_snapshot(surface)
+            return self._overlay_orchestrator_quota(overlay_quota(catalog, snapshot), snapshot)
         value = copy.deepcopy(catalog)
-        value['groups'] = [overlay_quota(group, self._internal_quota_snapshot(group['surface']))
-                           if group.get('surface') in SURFACE_LABELS else group
-                           for group in value.get('groups', [])]
+        groups = []
+        for group in value.get('groups', []):
+            if group.get('surface') in SURFACE_LABELS:
+                snapshot = self._internal_quota_snapshot(group['surface'])
+                groups.append(self._overlay_orchestrator_quota(overlay_quota(group, snapshot), snapshot))
+            else:
+                groups.append(group)
+        value['groups'] = groups
         return value
 
     def assert_idle(self, surface, expected_identity):
@@ -1339,9 +1430,137 @@ class AntigravityCli:
             'resetNote': reset_note,
         }
 
+    @staticmethod
+    def _find_execution_model(groups, ordered_keys, valid_orchestrators):
+        """Dynamically locate the active execution model for two-tier orchestration."""
+        offload_targets = []
+        for orch in valid_orchestrators:
+            desc = str(orch.get('tagDescription') or '')
+            match = _OFFLOAD_TARGET_RE.search(desc)
+            if match:
+                offload_targets.append(match.group(1).strip())
+
+        candidates = [(groups[key]['id'], groups[key]['name'], groups[key]) for key in ordered_keys]
+        chosen = None
+        for priority in (1, 2, 3):
+            for bid, bname, bucket in candidates:
+                if priority == 1:
+                    matched = any('execution' in str(d or '').lower() for d in bucket.get('tagDescriptions', ()))
+                elif priority == 2:
+                    matched = any(_match_target_base(t, [(bid, bname)]) is not None for t in offload_targets)
+                else:
+                    matched = 'hydrogen' in _model_tokens(bid) or 'hydrogen' in _model_tokens(bname)
+                if matched:
+                    chosen = bucket
+                    break
+            if chosen is not None:
+                break
+        if chosen is None:
+            return None, None
+        if chosen['grouped']:
+            variants = chosen['variants']
+            eff = 'high' if 'high' in variants else (
+                chosen.get('first_effort')
+                if chosen.get('first_effort') and chosen.get('first_effort') != 'low' and chosen.get('first_effort') in variants
+                else ('medium' if 'medium' in variants else next(iter(variants)))
+            )
+            return chosen['id'], variants[eff]['nativeModel']
+        return chosen['id'], chosen['nativeModel']
+
+    @staticmethod
+    def _native_orchestrator_effort(base_bucket, efforts, default_override_enum):
+        variants = base_bucket['variants']
+        for eff in efforts:
+            if variants[eff]['nativeModel'] == default_override_enum:
+                return eff
+        first_eff = base_bucket.get('first_effort')
+        if first_eff and first_eff != 'low' and first_eff in variants:
+            return first_eff
+        if 'medium' in variants:
+            return 'medium'
+        return efforts[0]
+
+    @classmethod
+    def _synthesize_orchestrator_buckets(cls, groups, ordered_keys, valid_orchestrators, grouped_models, default_override_enum):
+        """Build two-tier orchestrator buckets when valid orchestrators and execution models coexist."""
+        if not valid_orchestrators:
+            return [], set()
+        exec_base_id, exec_native = cls._find_execution_model(groups, ordered_keys, valid_orchestrators)
+        if not exec_native:
+            return [], set()
+
+        planner_rows = []
+        seen_planners = set()
+        absorbed_orch_ids = set()
+        for orch in valid_orchestrators:
+            matched_id = orch.get('matchedBaseId')
+            if not matched_id or ('grouped', matched_id) not in groups or matched_id == exec_base_id:
+                continue
+            absorbed_orch_ids.add(orch['id'])
+            if matched_id not in seen_planners:
+                seen_planners.add(matched_id)
+                planner_rows.append((matched_id, orch))
+
+        if not planner_rows:
+            return [], set()
+
+        for key in ordered_keys:
+            if key[0] != 'grouped':
+                continue
+            bid = key[1]
+            if bid in seen_planners or bid == exec_base_id or bid not in grouped_models:
+                continue
+            tokens = _model_tokens(bid)
+            if 'claude' in tokens and 'opus' in tokens:
+                seen_planners.add(bid)
+                planner_rows.append((bid, None))
+
+        synthesized = []
+        for bid, native_orch in planner_rows:
+            base_bucket = groups[('grouped', bid)]
+            efforts = sorted(base_bucket['variants'].keys(), key=lambda item: _EFFORT_RANK.get(item, len(_EFFORT_ORDER)))
+            base_default = next(
+                (eff for eff in efforts if base_bucket['variants'][eff]['nativeModel'] == default_override_enum),
+                'medium' if 'medium' in base_bucket['variants'] else efforts[0],
+            )
+            native_eff = (
+                cls._native_orchestrator_effort(base_bucket, efforts, default_override_enum)
+                if native_orch is not None else None
+            )
+            orch_variants = {}
+            for eff in efforts:
+                bv = base_bucket['variants'][eff]
+                if native_orch is not None and eff == native_eff:
+                    orch_variants[eff] = {
+                        'id': native_orch['id'],
+                        'nativeModel': native_orch['nativeModel'],
+                        'label': native_orch['name'],
+                    }
+                else:
+                    orch_variants[eff] = {
+                        'id': f'{_ORCHESTRATOR_ID_PREFIX}{bid}-{eff}',
+                        'nativeModel': bv['nativeModel'],
+                        'label': f"{_ORCHESTRATOR_NAME_PREFIX}{bv['label']}",
+                        'executionModel': exec_native,
+                    }
+            quotas = (native_orch['quotas'] if native_orch and native_orch.get('quotas') else list(base_bucket['quotas']))
+            synthesized.append({
+                'grouped': True,
+                'orchestrator': True,
+                'id': f'{_ORCHESTRATOR_ID_PREFIX}{bid}',
+                'name': f"{_ORCHESTRATOR_NAME_PREFIX}{base_bucket['name']}",
+                'plannerName': base_bucket['name'],
+                'plannerModelId': bid,
+                'variants': orch_variants,
+                'defaultEffort': native_eff or base_default,
+                'quotas': quotas,
+            })
+        return synthesized, absorbed_orch_ids
+
     def _build_catalog_from_status(self, status, *, surface='app'):
         model_data = status.get('cascadeModelConfigData') if isinstance(status.get('cascadeModelConfigData'), dict) else {}
         configs = model_data.get('clientModelConfigs') if isinstance(model_data.get('clientModelConfigs'), list) else []
+        grouped_models = model_data.get('groupedModels') if isinstance(model_data.get('groupedModels'), dict) else {}
         default_override = model_data.get('defaultOverrideModelConfig') if isinstance(model_data.get('defaultOverrideModelConfig'), dict) else {}
         default_alias = default_override.get('modelOrAlias') if isinstance(default_override.get('modelOrAlias'), dict) else {}
         default_override_enum = str(default_alias.get('model') or '').strip()
@@ -1350,16 +1569,32 @@ class AntigravityCli:
         tier_name = str(user_tier.get('name') or '').strip()
         plan_status = status.get('planStatus') if isinstance(status.get('planStatus'), dict) else {}
 
-        # Detect ungrouped IDs first so grouped base IDs never collide with standalone rows.
+        # Collect valid non-orchestrator base models first so orphan orchestrators are filtered out.
         ungrouped_ids = set()
         parsed_rows = []
+        orchestrator_rows = []
         variant_ids = {}
+        enabled_non_orch_bases = {}
+        all_non_orch_ids = set()
         for row in configs:
+            if not isinstance(row, dict):
+                continue
+            mid_raw = row.get('modelId')
+            label_raw = row.get('label') or mid_raw or ''
+            is_orch, orch_target = _orchestrator_target(mid_raw, label_raw)
             if not self._is_enabled_model_row(row):
+                if not is_orch and isinstance(mid_raw, str) and mid_raw:
+                    dis_base_id, _, _ = _split_model_variant(mid_raw, label_raw)
+                    all_non_orch_ids.add(dis_base_id)
                 continue
             mid = row['modelId']
             raw_label = row.get('label') or mid
+            if is_orch:
+                orchestrator_rows.append((row, mid, raw_label, orch_target))
+                continue
             base_id, base_name, effort = _split_model_variant(mid, raw_label)
+            all_non_orch_ids.add(base_id)
+            enabled_non_orch_bases.setdefault(base_id, base_name)
             if not effort:
                 ungrouped_ids.add(mid)
             else:
@@ -1371,6 +1606,35 @@ class AntigravityCli:
                     ungrouped_ids.add(base_id)
             parsed_rows.append((row, mid, raw_label, base_id, base_name, effort))
 
+        valid_bases = dict(enabled_non_orch_bases)
+        for gid, ginfo in grouped_models.items():
+            if not isinstance(gid, str) or not gid:
+                continue
+            if gid in all_non_orch_ids and gid not in enabled_non_orch_bases:
+                continue
+            gname = str(ginfo.get('displayName') or gid).strip() if isinstance(ginfo, dict) else gid
+            valid_bases.setdefault(gid, gname or gid)
+        valid_base_pairs = list(valid_bases.items())
+
+        valid_orchestrators = []
+        for row, mid, raw_label, orch_target in orchestrator_rows:
+            matched_base = None
+            if valid_base_pairs and orch_target:
+                matched_base = _match_target_base(orch_target, valid_base_pairs)
+                if matched_base is None:
+                    continue
+            quota = self._quota_info(row)
+            q_raw = row.get('quotaInfo') if isinstance(row.get('quotaInfo'), dict) else {}
+            frac = q_raw.get('remainingFraction', 0) if q_raw else None
+            valid_orchestrators.append({
+                'id': mid,
+                'name': raw_label,
+                'nativeModel': row['modelOrAlias']['model'],
+                'tagDescription': str(row.get('tagDescription') or ''),
+                'matchedBaseId': matched_base[0] if matched_base else None,
+                'quotas': [(frac if isinstance(frac, (int, float)) else 2.0, quota)] if quota else [],
+            })
+
         groups = {}
         ordered_keys = []
         for row, mid, raw_label, base_id, base_name, effort in parsed_rows:
@@ -1379,6 +1643,7 @@ class AntigravityCli:
             quota = self._quota_info(row)
             q_raw = row.get('quotaInfo') if isinstance(row.get('quotaInfo'), dict) else {}
             frac = q_raw.get('remainingFraction', 0) if q_raw else None
+            tag_desc = str(row.get('tagDescription') or '')
             if effort and base_id not in ungrouped_ids:
                 key = ('grouped', base_id)
                 bucket = groups.get(key)
@@ -1388,11 +1653,15 @@ class AntigravityCli:
                         'id': base_id,
                         'name': base_name,
                         'variants': {},
+                        'first_effort': effort,
+                        'tagDescriptions': [],
                         'quotas': [],
                     }
                     groups[key] = bucket
                     ordered_keys.append(key)
                 bucket['variants'][effort] = {'id': mid, 'nativeModel': native_model, 'label': raw_label}
+                if tag_desc:
+                    bucket['tagDescriptions'].append(tag_desc)
                 if quota:
                     bucket['quotas'].append((frac if isinstance(frac, (int, float)) else 2.0, quota))
             else:
@@ -1402,9 +1671,30 @@ class AntigravityCli:
                     'id': mid,
                     'name': raw_label,
                     'nativeModel': native_model,
+                    'tagDescriptions': [tag_desc] if tag_desc else [],
                     'quotas': [(frac if isinstance(frac, (int, float)) else 2.0, quota)] if quota else [],
                 }
                 ordered_keys.append(key)
+
+        synthesized_orchs, absorbed_orch_ids = self._synthesize_orchestrator_buckets(
+            groups, ordered_keys, valid_orchestrators, grouped_models, default_override_enum,
+        )
+        for orch in valid_orchestrators:
+            if orch['id'] in absorbed_orch_ids:
+                continue
+            key = ('flat', orch['id'])
+            groups[key] = {
+                'grouped': False,
+                'id': orch['id'],
+                'name': orch['name'],
+                'nativeModel': orch['nativeModel'],
+                'quotas': list(orch['quotas']),
+            }
+            ordered_keys.append(key)
+        for orch_bucket in synthesized_orchs:
+            key = ('orchestrator', orch_bucket['id'])
+            groups[key] = orch_bucket
+            ordered_keys.append(key)
 
         models = []
         usage_items = []
@@ -1419,7 +1709,7 @@ class AntigravityCli:
                 variants = bucket['variants']
                 efforts = sorted(variants.keys(), key=lambda item: _EFFORT_RANK.get(item, len(_EFFORT_ORDER)))
                 ordered_variants = {eff: variants[eff] for eff in efforts}
-                default_effort = next(
+                default_effort = bucket.get('defaultEffort') or next(
                     (eff for eff in efforts if ordered_variants[eff]['nativeModel'] == default_override_enum),
                     'medium' if 'medium' in ordered_variants else efforts[0],
                 )
@@ -1432,17 +1722,26 @@ class AntigravityCli:
                     'nativeModel': ordered_variants[default_effort]['nativeModel'],
                     'variants': ordered_variants,
                 }
+                if bucket.get('orchestrator'):
+                    entry['orchestrator'] = True
+                    entry['plannerName'] = bucket['plannerName']
+                    entry['plannerModelId'] = bucket['plannerModelId']
                 for eff, variant in ordered_variants.items():
                     variant_cache[variant['id']] = (bucket['id'], eff, bucket['name'])
-                    self._record_native_model(
-                        native_cache, ambiguous_native, variant['nativeModel'],
-                        (bucket['id'], eff, bucket['name']),
-                    )
-                base_cache[bucket['id']] = {
+                    if not (bucket.get('orchestrator') and variant.get('executionModel')):
+                        self._record_native_model(
+                            native_cache, ambiguous_native, variant['nativeModel'],
+                            (bucket['id'], eff, bucket['name']),
+                        )
+                base_entry = {
                     'name': bucket['name'],
                     'efforts': efforts,
                     'defaultEffort': default_effort,
                 }
+                if bucket.get('orchestrator'):
+                    base_entry['plannerModelId'] = bucket['plannerModelId']
+                    base_entry['plannerName'] = bucket['plannerName']
+                base_cache[bucket['id']] = base_entry
             else:
                 entry = {
                     'id': bucket['id'],
@@ -1487,7 +1786,7 @@ class AntigravityCli:
 
 
     @staticmethod
-    def _resolve_from_catalog(model, effort, catalog, *, require_effort=False):
+    def _resolve_model_execution_from_catalog(model, effort, catalog, *, require_effort=False):
         rows = catalog.get('models', []) if isinstance(catalog, dict) else []
         for row in rows:
             if not isinstance(row, dict):
@@ -1498,20 +1797,20 @@ class AntigravityCli:
                     if effort:
                         variant = variants.get(effort)
                         if isinstance(variant, dict) and variant.get('nativeModel'):
-                            return variant['nativeModel'], row['id'], effort, row.get('name') or row['id']
+                            return variant['nativeModel'], variant.get('executionModel'), row['id'], effort, row.get('name') or row['id']
                         raise ValueError('所选模型不支持此思考强度，请重新选择')
                     if require_effort:
                         raise ValueError('请先选择思考强度')
                     default_eff = row.get('defaultEffort')
                     if default_eff and isinstance(variants.get(default_eff), dict) and variants[default_eff].get('nativeModel'):
-                        return variants[default_eff]['nativeModel'], row['id'], default_eff, row.get('name') or row['id']
+                        return variants[default_eff]['nativeModel'], variants[default_eff].get('executionModel'), row['id'], default_eff, row.get('name') or row['id']
                     if row.get('nativeModel'):
-                        return row['nativeModel'], row['id'], default_eff or '', row.get('name') or row['id']
+                        return row['nativeModel'], row.get('executionModel'), row['id'], default_eff or '', row.get('name') or row['id']
                 else:
                     if effort:
                         raise ValueError('所选模型不支持单独设置思考强度')
                     if row.get('nativeModel'):
-                        return row['nativeModel'], row['id'], '', row.get('name') or row['id']
+                        return row['nativeModel'], row.get('executionModel'), row['id'], '', row.get('name') or row['id']
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -1521,10 +1820,29 @@ class AntigravityCli:
             for eff, variant in variants.items():
                 if isinstance(variant, dict) and variant.get('id') == model and variant.get('nativeModel'):
                     if not effort or effort in ('auto', eff):
-                        return variant['nativeModel'], row['id'], eff, row.get('name') or row['id']
+                        return variant['nativeModel'], variant.get('executionModel'), row['id'], eff, row.get('name') or row['id']
                     raise ValueError('所选模型不支持此思考强度，请重新选择')
-        return None, None, '', ''
+        return None, None, None, '', ''
 
+    @classmethod
+    def _resolve_from_catalog(cls, model, effort, catalog, *, require_effort=False):
+        native_enum, _, canonical_model, canonical_effort, display_name = cls._resolve_model_execution_from_catalog(
+            model, effort, catalog, require_effort=require_effort,
+        )
+        return native_enum, canonical_model, canonical_effort, display_name
+
+
+    @staticmethod
+    def _record_native_model(native_cache, ambiguous, native_enum, target):
+        key = _explicit_native_model(native_enum)
+        if not key or key in ambiguous:
+            return
+        previous = native_cache.get(key)
+        if previous is not None and previous != target:
+            native_cache.pop(key, None)
+            ambiguous.add(key)
+            return
+        native_cache[key] = target
 
     @staticmethod
     def _record_native_model(native_cache, ambiguous, native_enum, target):
@@ -1549,14 +1867,20 @@ class AntigravityCli:
             rid = row['id']
             name = row.get('name') or rid
             efforts = list(row.get('efforts') or [])
-            base_cache[rid] = {'name': name, 'efforts': efforts, 'defaultEffort': row.get('defaultEffort') or ''}
+            base_entry = {'name': name, 'efforts': efforts, 'defaultEffort': row.get('defaultEffort') or ''}
+            if row.get('plannerModelId'):
+                base_entry['plannerModelId'] = row['plannerModelId']
+            if row.get('plannerName'):
+                base_entry['plannerName'] = row['plannerName']
+            base_cache[rid] = base_entry
             variants = row.get('variants') if isinstance(row.get('variants'), dict) else {}
             if variants:
+                is_orch = bool(row.get('orchestrator') or str(rid).startswith(_ORCHESTRATOR_ID_PREFIX))
                 for eff, variant in variants.items():
                     if isinstance(variant, dict):
                         if variant.get('id'):
                             variant_cache[variant['id']] = (rid, eff, name)
-                        if variant.get('nativeModel'):
+                        if variant.get('nativeModel') and not (is_orch and variant.get('executionModel')):
                             self._record_native_model(
                                 native_cache, ambiguous_native, variant['nativeModel'],
                                 (rid, eff, name),
@@ -1571,14 +1895,30 @@ class AntigravityCli:
             self._base_cache[surface] = base_cache
             self._native_model_cache[surface] = native_cache
 
+    def _fresh_cached_user_status(self, surface):
+        identity = None
+        try:
+            identity = self.source_identity(surface)
+        except (OSError, ValueError, BridgeUnavailable):
+            identity = None
+        if identity is None:
+            return None
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._user_status_cache.get(surface)
+        if not cached or cached[0] != identity or (now - cached[1]) >= _USER_STATUS_CACHE_TTL:
+            return None
+        return cached[2] if isinstance(cached[2], dict) else None
+
     def _resolve_native_model_display(self, surface, explicit, *, refresh_if_unknown=False):
         with self._cache_lock:
             native_models = self._native_model_cache.get(surface)
-            cached_user = self._user_status_cache.get(surface) if native_models is None else None
-        if native_models is None and cached_user and isinstance(cached_user[2], dict):
-            self._build_catalog_from_status(cached_user[2], surface=surface)
-            with self._cache_lock:
-                native_models = self._native_model_cache.get(surface)
+        if native_models is None:
+            cached_status = self._fresh_cached_user_status(surface)
+            if cached_status is not None:
+                self._build_catalog_from_status(cached_status, surface=surface)
+                with self._cache_lock:
+                    native_models = self._native_model_cache.get(surface)
         if native_models and explicit in native_models:
             return native_models[explicit]
         if refresh_if_unknown:
@@ -1605,8 +1945,17 @@ class AntigravityCli:
                     return base_id, var_eff, base_name
             return explicit, '', explicit
         with self._cache_lock:
+            has_local_index = surface in self._base_cache and surface in self._variant_cache
             variants = dict(self._variant_cache.get(surface, {}))
             bases = dict(self._base_cache.get(surface, {}))
+        if not has_local_index or (model not in bases and model not in variants):
+            if not has_local_index:
+                cached_status = self._fresh_cached_user_status(surface)
+                if cached_status is not None:
+                    self._build_catalog_from_status(cached_status, surface=surface)
+                    with self._cache_lock:
+                        variants = dict(self._variant_cache.get(surface, {}))
+                        bases = dict(self._base_cache.get(surface, {}))
         if refresh_if_unknown and model not in bases and model not in variants:
             catalog = self.model_catalog(surface) if self.model_catalog else self.catalog_models(surface=surface)
             self._index_catalog_display(surface, catalog)
@@ -1621,16 +1970,16 @@ class AntigravityCli:
         return model, effort, ''
 
 
-    def canonicalize_model_selection(self, model, effort=None, *, surface='app', require_effort=False):
+    def _canonicalize_selection(self, model, effort=None, *, surface='app', require_effort=False):
         if model is None:
             if effort:
                 raise ValueError('请先选择模型后再设置思考强度')
-            return None, None, '', ''
+            return None, None, None, '', ''
         explicit = _explicit_native_model(model)
         if explicit:
             if effort:
                 raise ValueError('手动填写原生模型标识不支持单独选择思考强度')
-            return explicit, explicit, '', explicit
+            return explicit, None, explicit, '', explicit
         if self.model_catalog is not None:
             def missing(cached):
                 # Older catalogs could store a variant as an ordinary row.
@@ -1644,11 +1993,17 @@ class AntigravityCli:
         else:
             catalog = self.catalog_models(surface=surface)
         self._index_catalog_display(surface, catalog)
-        native_enum, canonical_model, canonical_effort, display_name = self._resolve_from_catalog(
+        native_enum, execution_model, canonical_model, canonical_effort, display_name = self._resolve_model_execution_from_catalog(
             model, effort, catalog, require_effort=require_effort,
         )
         if not native_enum:
             raise ValueError('未找到此模型的原生标识，请刷新目录或手动填写完整 MODEL_ 标识')
+        return native_enum, execution_model, canonical_model, canonical_effort, display_name
+
+    def canonicalize_model_selection(self, model, effort=None, *, surface='app', require_effort=False):
+        native_enum, _, canonical_model, canonical_effort, display_name = self._canonicalize_selection(
+            model, effort, surface=surface, require_effort=require_effort,
+        )
         return native_enum, canonical_model, canonical_effort, display_name
 
 
@@ -1662,7 +2017,7 @@ class AntigravityCli:
         user_status = catalog.pop('userStatus', {})
         overlaid = overlay_quota(catalog, self._internal_quota_snapshot(surface, refresh=refresh))
         overlaid['userStatus'] = dict(user_status) if isinstance(user_status, dict) else user_status
-        return overlaid
+        return self._overlay_orchestrator_quota(overlaid, self._internal_quota_snapshot(surface))
 
     @staticmethod
     def _is_enabled_model_row(row):
@@ -1675,6 +2030,29 @@ class AntigravityCli:
             return False
         alias = row.get('modelOrAlias')
         return isinstance(alias, dict) and bool(alias.get('model'))
+
+    def _model_and_execution(self, model, surface, effort=None, *, require_effort=False):
+        if '_model' in self.__dict__ or type(self)._model is not AntigravityCli._model:
+            return (self._model(model, surface, effort=effort) if effort else self._model(model, surface)), None
+        if model is None:
+            if effort:
+                raise ValueError('请先选择模型后再设置思考强度')
+            return None, None  # Preserve the original server's selected default.
+        explicit = _explicit_native_model(model)
+        if explicit:
+            if effort:
+                raise ValueError('手动填写原生模型标识不支持单独选择思考强度')
+            return explicit, None  # Explicit native enum, validated by the original service.
+        if ('canonicalize_model_selection' in self.__dict__
+                or type(self).canonicalize_model_selection is not AntigravityCli.canonicalize_model_selection):
+            native_enum, _, _, _ = self.canonicalize_model_selection(
+                model, effort, surface=surface, require_effort=require_effort,
+            )
+            return native_enum, None
+        native_enum, execution_model, _, _, _ = self._canonicalize_selection(
+            model, effort, surface=surface, require_effort=require_effort,
+        )
+        return native_enum, execution_model
 
     def _model(self, model, surface, effort=None, *, require_effort=False):
         if model is None:
@@ -1693,6 +2071,20 @@ class AntigravityCli:
 
     def _raw_model_for_commands(self, model=None, surface='app', effort=None):
         if model and model != 'auto':
+            explicit = _explicit_native_model(model)
+            if explicit:
+                if effort:
+                    raise ValueError('手动填写原生模型标识不支持单独选择思考强度')
+                return explicit
+            if '_model' not in self.__dict__ and type(self)._model is AntigravityCli._model:
+                with self._cache_lock:
+                    has_local_index = surface in self._base_cache and surface in self._variant_cache
+                cached_status = self._fresh_cached_user_status(surface)
+                if cached_status is not None and (not has_local_index or self.model_catalog is not None):
+                    local_catalog = self._build_catalog_from_status(cached_status, surface=surface)
+                    native_enum, _, _, _ = self._resolve_from_catalog(model, effort, local_catalog, require_effort=False)
+                    if native_enum:
+                        return native_enum
             return self._model(model, surface, effort=effort)
         if effort:
             raise ValueError('请先选择模型后再设置思考强度')
@@ -1869,9 +2261,16 @@ class AntigravityCli:
         body = {'cascade_id': conversation_id, 'items': normalized_items}
         if normalized_media:
             body['media'] = normalized_media
-        selected = self._model(model, surface, effort=effort) if effort else self._model(model, surface)
+        selected, execution_model = (
+            self._model_and_execution(model, surface, effort=effort)
+            if effort
+            else self._model_and_execution(model, surface)
+        )
         if selected:
-            body['cascade_config'] = {'planner_config': {'requested_model': {'model': selected}}}
+            planner_config = {'requested_model': {'model': selected}}
+            if execution_model:
+                planner_config['plan_execute_config'] = {'execution_model': execution_model}
+            body['cascade_config'] = {'planner_config': planner_config}
         with self._lock:
             with self._turn_lock:
                 if turn_generation < self._stop_generations.get((surface, conversation_id), 0):
@@ -1890,7 +2289,11 @@ class AntigravityCli:
             raise ValueError('请选择有效的本机项目目录')
         uri = path.as_uri()
         body = {'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', 'workspace_uris': [uri]}
-        selected = self._model(model, surface, effort=effort) if effort else self._model(model, surface)
+        selected, _ = (
+            self._model_and_execution(model, surface, effort=effort)
+            if effort
+            else self._model_and_execution(model, surface)
+        )
         if selected:
             body['requested_model'] = selected
         result, expected_identity = self.call_ls_rpc('StartCascade', body, surface=surface, return_identity=True)

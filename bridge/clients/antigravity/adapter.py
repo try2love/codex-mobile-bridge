@@ -42,6 +42,7 @@ def _parse_slash_prefix(text):
 
 class Antigravity:
     concurrent_stop = True
+    supports_lightweight_detail = True
 
     def __init__(self, directory, home=None, model_catalog=None):
         self.directory = Path(directory).resolve()
@@ -885,10 +886,11 @@ class Antigravity:
             else None
         )
         if action == 'detail':
-            # Refresh account_scope once upfront so _user_status_cache is warm for
-            # subsequent display metadata/quota reads while preserving 0f8a54ad.
-            draft_account_identity = self.account_scope()
-            if not session['readOnly'] and session.get('model') and (
+            background = body.get('background') is True
+            # UI detail retains its write-preflight identity; notification scans
+            # only need the native task state and never authorize a write.
+            draft_account_identity = '' if background else self.account_scope()
+            if not background and not session['readOnly'] and session.get('model') and (
                     not session.get('modelDisplayName') or session['modelDisplayName'] == session['model']):
                 try:
                     proj_model, proj_effort, display_name = self.cli.resolve_model_display(
@@ -929,7 +931,7 @@ class Antigravity:
                         )
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
-            if not session['readOnly'] and not body.get('historyBefore'):
+            if not background and not session['readOnly'] and not body.get('historyBefore'):
                 try:
                     ctx_meta = self.cli.context_window_metadata(cid, surface=surface, step_count=row.get('stepCount'))
                 except (OSError, ValueError, BridgeUnavailable):
