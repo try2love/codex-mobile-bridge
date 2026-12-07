@@ -13,13 +13,16 @@ test('host reads and uploads preserve selected host while Git and references ret
  for(const action of ['git-status','git-action','references'])assert.ok(!wb.url(session,action).includes('scope='));
  assert.ok(!wb.url(session,'info','folder/file','project').includes('scope='));
 });
-test('host metadata can reference only an original project relative path',()=>{
+test('host metadata keeps absolute and project references scoped to the active editable chat',()=>{
  const wb=Object.create(Workbench.prototype),session={},references=[],notices=[];
  Object.assign(wb,{current:session,composer:{focus(){}},select(){},notify:t=>notices.push(t),attachReference:info=>{references.push(info);return true;}});
- assert.equal(wb.referenceFile(session,{path:'/outside/item',projectPath:null}),false);
- assert.equal(references.length,0);assert.equal(notices.length,1);
+ assert.equal(wb.referenceFile(session,{path:'/outside/item',absolutePath:'/outside/item',projectPath:null}),true);
+ assert.equal(references[0].path,'/outside/item');assert.equal(references[0].scope,'host');
+ assert.equal(notices.length,0);
  assert.equal(wb.referenceFile(session,{path:'F:/project/nested/item',absolutePath:'F:/project/nested/item',projectPath:'nested/item'}),true);
- assert.equal(references[0].path,'nested/item');assert.equal(references[0].absolutePath,'F:/project/nested/item');
+ assert.equal(references[1].path,'nested/item');assert.equal(references[1].absolutePath,'F:/project/nested/item');assert.equal(references[1].scope,'project');
+ wb.composer.readOnly=true;assert.equal(wb.referenceFile(session,references[0]),false);
+ assert.equal(references.length,2);
  assert.equal(wb.referenceFile({},references[0]),false);
 });
 test('navigation cancels an earlier relative file lookup before it can replace the file tab',async()=>{
