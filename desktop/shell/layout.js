@@ -4,7 +4,7 @@
   const $=id=>document.getElementById(id),t=BridgeI18n.t;
   const text=(tag,key,cls='')=>{const n=document.createElement(tag);n.className=cls;n.dataset.i18n=key;n.textContent=t(key);return n;};
   const module=name=>{const n=document.createElement('section');n.dataset.panel=name;n.hidden=true;$('settings').insertBefore(n,$('save-bar'));return n;};
-  const descriptions={accounts:'管理各客户端的连接、账号与工作区。',devices:'管理网关登录、受信任设备与访问保护。',notifications:'配置推送通道、通知事件与跳转方式。',advanced:'管理应用偏好、版本与运行诊断。'};
+  const descriptions={accounts:'管理各客户端的连接与账号。',devices:'管理网关登录、受信任设备与访问保护。',notifications:'配置推送通道、通知事件与跳转方式。',advanced:'管理应用偏好、版本与运行诊断。'};
   const description=text('p','','module-description');description.hidden=true;$('hero-card').after(description);
   module('devices').append($('auth-mode').closest('article'));
   const codexPaths=module('accounts');codexPaths.append($('codex-home').closest('article'));codexPaths.dataset.clientConfig='codex';
@@ -16,7 +16,7 @@
   function compact(article,label){const details=document.createElement('details');details.className='module-setting';const heading=article.querySelector('h2,h3,summary');const summary=text('summary',label||heading?.dataset.i18n||heading?.textContent||'设置');article.before(details);details.append(summary,article);return details;}
   compact($('harness-panel').querySelector('article'),'官方 Web');
   const clients=document.createElement('section');clients.dataset.panel='accounts';clients.id='clients-page';clients.hidden=true;
-  clients.innerHTML='<div class="section-head"><h2 data-i18n="本机客户端">本机客户端</h2><div class="actions"><button type="button" id="add-client" data-i18n="添加客户端">添加客户端</button><button type="button" id="refresh-clients" data-i18n="重新扫描">重新扫描</button></div></div><p id="client-scan-status" class="client-scan-status" role="status"></p><div id="client-overview"></div><p class="hint" data-i18n="自动发现本机应用并沿用已有登录或 API；安装新应用后可重新扫描。">自动发现本机应用并沿用已有登录或 API；安装新应用后可重新扫描。</p><div class="client-notes"><article><h3 data-i18n="工作区">工作区</h3><p data-i18n="各客户端独立管理项目与会话。新建会话使用当前客户端的项目配置。">各客户端独立管理项目与会话。新建会话使用当前客户端的项目配置。</p></article></div>';
+  clients.innerHTML='<div class="section-head"><h2 data-i18n="本机客户端">本机客户端</h2><div class="actions"><button type="button" id="add-client" data-i18n="添加客户端">添加客户端</button><button type="button" id="refresh-clients" data-i18n="重新扫描">重新扫描</button></div></div><p id="client-scan-status" class="client-scan-status" role="status"></p><div id="client-overview"></div><p class="hint" data-i18n="自动发现本机应用并沿用已有登录或 API；安装新应用后可重新扫描。">自动发现本机应用并沿用已有登录或 API；安装新应用后可重新扫描。</p>';
   $('settings').before(clients);clients.after(back);
   const claudeArticle=native.querySelectorAll(':scope > article')[1],claudeCli=document.createElement('details');claudeCli.className='account-compact';
   claudeCli.append(text('summary','Claude Code CLI 接入'));const claudeCliRoot=document.createElement('div');claudeCliRoot.id='cli-access-claude-content';claudeCli.append(claudeCliRoot);claudeArticle.append(claudeCli);
