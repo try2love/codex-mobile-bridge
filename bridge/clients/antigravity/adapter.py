@@ -902,6 +902,29 @@ class Antigravity:
                     pass
             page = self.store.read_transcript_page(row['surfaceRoot'], cid, limit=body.get('historyLimit') or 40,
                                                    before=body.get('historyBefore'), session_active=session['status'] == 'active')
+            if not session['readOnly'] and not body.get('historyBefore'):
+                raw_ls_steps = self.cli.step_count_for(cid, surface=surface)
+                expected_steps = max(
+                    row.get('stepCount') if isinstance(row.get('stepCount'), int) else 0,
+                    raw_ls_steps if isinstance(raw_ls_steps, int) else 0,
+                )
+                last_idx = page.get('_lastStepIndex')
+                if (isinstance(last_idx, int) and expected_steps > last_idx + 1
+                        and (expected_steps - (last_idx + 1)) <= 32):
+                    try:
+                        tail_errors = self.cli.tail_error_steps(
+                            cid, last_idx + 1, surface=surface, expected_step_count=expected_steps,
+                        )
+                    except (OSError, ValueError, BridgeUnavailable):
+                        tail_errors = []
+                    if tail_errors:
+                        page = self.store.read_transcript_page(
+                            row['surfaceRoot'], cid,
+                            limit=body.get('historyLimit') or 40,
+                            before=body.get('historyBefore'),
+                            session_active=session['status'] == 'active',
+                            extra_tail_steps=tail_errors,
+                        )
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
             if not session['readOnly'] and not body.get('historyBefore'):

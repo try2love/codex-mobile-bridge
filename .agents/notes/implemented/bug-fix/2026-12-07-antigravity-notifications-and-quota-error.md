@@ -1,0 +1,35 @@
+# Agent Note: 修复 Antigravity 额度用尽错误不可见、回合状态误锁及长对话通知卡死
+
+Status: implemented
+
+## 问题
+
+1. **额度用尽步骤未写入本地转录文件**：Antigravity 遇到模型配额用尽（`RESOURCE_EXHAUSTED` / HTTP 429 `Individual quota reached`）时，Language Server 只在内存轨迹尾部追加 `CORTEX_STEP_TYPE_ERROR_MESSAGE` 并递增 `step_count`，并不写入 `transcript.jsonl`，导致 CMB 详情页和通知扫描均完全看不到该错误。
+2. **`ERROR_MESSAGE` 与回合中间工具报错的状态反转 Bug**：
+   - `ERROR_MESSAGE` 原生带 `status='DONE'`，导致以它结束的回合在 `normalize_steps()` 中维持 `'completed'`，不会触发“需要你处理”异常通知。
+   - 反之，回合中途某个工具失败（`ERROR`）之后若后续 `PLANNER_RESPONSE` 恢复并完成回答，原本会永久锁死为 `'failed'`，导致漏发“运行已完成”或误发“需要你处理”。
+3. **Antigravity 回合缺少整数字段 `sequence`**：长对话一轮产出超过 40 步消息顶出尾页后，旧的 `anchor` 丢失导致 `notification-attention.json` 永久卡死静音，`notification-completions.json` 的 `running` 列表也持续膨胀。
+
+## 决策
+
+- **规范化回合状态并输出 `sequence`（`bridge/clients/antigravity/model.py`）**：
+  - 将 `step_type == 'ERROR_MESSAGE'` 视为 `'failed'` 候选项，并在后续出现成功完成态的 `PLANNER_RESPONSE` 时清除先前的 `'failed'` 标记恢复为 `'completed'`。
+  - 将回合起始步骤号 `_startStep` 保留为 `turn['sequence']` 供通知系统使用。
+- **仅在存在尾部步数缺口时有界补拉错误步（`cli_session.py`, `store.py`, `adapter.py`）**：
+  - 放行只读 RPC `GetCascadeTrajectorySteps`，并在 `waiting_state_by_cid()` 顺带缓存 `stepCount`（不增加额外 RPC）。
+  - `AntigravityStore` 在 `read_transcript_page()` 附带内部游标 `_lastStepIndex`；仅当活跃来源的 `expected_steps > _lastStepIndex + 1`（且缺口不超过 32 步）时，通过 `tail_error_steps()` 按 `stepOffset` 轻量化拉取尾部未落盘的 `ERROR_MESSAGE` / 失败 `PLANNER_RESPONSE` 并合并到渲染页（正常无缺口会话零额外开销）。
+- **平滑迁移旧通知状态并限制 `running` 积压（`bridge/features/notifications/channels.py`）**：
+  - 当检测到携带整数 `sequence` 的桌面会话对应着旧版无 `sequence` 且 `anchor` 已滑出尾页的通知记录时，自动将基线平滑迁移到当前尾页并写入 `sequence`，解除卡死；`running` 未见集合上限收口为最新 64 条。
+
+## 备选方案
+
+曾考虑全量切换为每次读取均调用 `GetCascadeTrajectory`，但长会话 JSON 可达数十 MB（实测近 49 MB），会严重拖慢详情与后台扫描；仅在 `stepCount` 出现尾部缺口时通过 `stepOffset` 拉取尾部错误步（约数 KB），兼顾性能与完整性。
+
+## 影响
+
+- 正常会话零额外开销；配额 429 用尽与工具重试恢复均可准确反映到对话消息与手机/桌面通知。
+- 对外通知正文仍严格不泄露原始报错文本或私密标题（遵循既有通知隐私契约），具体配额重置提示在聊天详情错误气泡中展示。
+
+## 验证
+
+已在独立 PR 分支（基于 `try2love/release-v2.2.3-preview.3`）完整跑通：`python3 scripts/check-boundaries.py`、`test_antigravity_notifications_and_quota_error.py` + `test_pr297_safety_regressions.py`（7/7）、`test_antigravity*.py`（248/248）、`test_notification*.py`（88/88）、`test_desktop*.py`（352/352）。

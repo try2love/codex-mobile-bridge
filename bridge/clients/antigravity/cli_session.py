@@ -570,6 +570,7 @@ class AntigravityCli:
         'RetrieveUserQuotaSummary',
         'GetAllCascadeTrajectories',
         'GetCascadeTrajectory',
+        'GetCascadeTrajectorySteps',
         'GetCascadeTrajectoryGeneratorMetadata',
         'GetSlashCommands',
         'StartCascade',
@@ -614,6 +615,8 @@ class AntigravityCli:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._trajectories_cache = {}
         self._annotations_cache = {}
+        self._step_counts_cache = {}
+        self._tail_errors_cache = {}
         self._context_window_cache = {}
         self._waiting_cache = {}
         self._variant_cache = {}
@@ -726,6 +729,8 @@ class AntigravityCli:
             if surface is None:
                 self._trajectories_cache.clear()
                 self._annotations_cache.clear()
+                self._step_counts_cache.clear()
+                self._tail_errors_cache.clear()
                 self._context_window_cache.clear()
                 self._waiting_cache.clear()
                 self._variant_cache.clear()
@@ -736,6 +741,9 @@ class AntigravityCli:
             else:
                 self._trajectories_cache.pop(surface, None)
                 self._annotations_cache.pop(surface, None)
+                self._step_counts_cache.pop(surface, None)
+                for key in [k for k in self._tail_errors_cache if k[0] == surface]:
+                    self._tail_errors_cache.pop(key, None)
                 self._variant_cache.pop(surface, None)
                 self._base_cache.pop(surface, None)
                 self._native_model_cache.pop(surface, None)
@@ -853,10 +861,14 @@ class AntigravityCli:
             waiting_by_cid = {}
             active_cids = set()
             annotations_by_cid = {}
+            step_counts_by_cid = {}
             fresh_cache = {}
             for traj_cid, summary in summaries.items():
                 if not isinstance(summary, dict):
                     continue
+                sc = summary.get('stepCount')
+                if isinstance(sc, int) and sc >= 0:
+                    step_counts_by_cid[traj_cid] = sc
                 raw_ann = summary.get('annotations')
                 if isinstance(raw_ann, dict):
                     ann = {}
@@ -926,6 +938,7 @@ class AntigravityCli:
                 if self._cache_generation == cache_gen:
                     self._trajectories_cache[surface] = (time.monotonic(), {k: [dict(r) for r in v] for k, v in waiting_by_cid.items()}, set(active_cids))
                     self._annotations_cache[surface] = {k: dict(v) for k, v in annotations_by_cid.items()}
+                    self._step_counts_cache[surface] = step_counts_by_cid
                     self._waiting_cache = {key: value for key, value in self._waiting_cache.items() if value.get('surface') != surface}
                     self._waiting_cache.update(fresh_cache)
                     if len(self._waiting_cache) > 256:
@@ -943,6 +956,111 @@ class AntigravityCli:
             self.waiting_state_by_cid(surface=surface, max_age=0.0)
         with self._cache_lock:
             return dict((self._annotations_cache.get(surface) or {}).get(conversation_id) or {})
+
+    def step_count_for(self, conversation_id, *, surface='app'):
+        """Return the cached LS trajectory stepCount for a conversation without issuing an RPC."""
+        if not conversation_id:
+            return None
+        with self._cache_lock:
+            val = (self._step_counts_cache.get(surface) or {}).get(conversation_id)
+        return val if isinstance(val, int) and val >= 0 else None
+
+    @staticmethod
+    def _normalize_ls_error_step(raw_step, fallback_index):
+        if not isinstance(raw_step, dict):
+            return None
+        status = str(raw_step.get('status') or '')
+        if status == 'CORTEX_STEP_STATUS_CLEARED':
+            return None
+        meta = raw_step.get('metadata') if isinstance(raw_step.get('metadata'), dict) else {}
+        src_info = meta.get('sourceTrajectoryStepInfo') if isinstance(meta.get('sourceTrajectoryStepInfo'), dict) else {}
+        step_index = src_info.get('stepIndex') if isinstance(src_info.get('stepIndex'), int) else fallback_index
+        created_at = str(meta.get('createdAt') or '')
+        raw_type = str(raw_step.get('type') or '')
+        if raw_type == 'CORTEX_STEP_TYPE_ERROR_MESSAGE' or isinstance(raw_step.get('errorMessage'), dict):
+            em = raw_step.get('errorMessage') if isinstance(raw_step.get('errorMessage'), dict) else {}
+            err_obj = em.get('error')
+            if isinstance(err_obj, dict):
+                text = str(
+                    err_obj.get('userErrorMessage')
+                    or err_obj.get('shortError')
+                    or err_obj.get('modelErrorMessage')
+                    or err_obj.get('fullError')
+                    or err_obj.get('message')
+                    or ''
+                ).strip()
+            elif isinstance(err_obj, str):
+                text = err_obj.strip()
+            else:
+                text = ''
+            if not text:
+                raw_err = raw_step.get('error')
+                text = str(raw_err.get('message') if isinstance(raw_err, dict) else (raw_err or '')).strip()
+            return {
+                'step_index': step_index,
+                'type': 'ERROR_MESSAGE',
+                'status': 'DONE',
+                'created_at': created_at,
+                'error': text or '执行出错',
+            }
+        if raw_type == 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' and status in (
+            'CORTEX_STEP_STATUS_ERROR',
+            'CORTEX_STEP_STATUS_FAILED',
+            'CORTEX_STEP_STATUS_CANCELED',
+            'CORTEX_STEP_STATUS_CANCELLED',
+        ):
+            raw_err = raw_step.get('error')
+            if isinstance(raw_err, dict):
+                text = str(
+                    raw_err.get('userErrorMessage')
+                    or raw_err.get('shortError')
+                    or raw_err.get('message')
+                    or raw_err.get('detail')
+                    or ''
+                ).strip()
+            elif isinstance(raw_err, str):
+                text = raw_err.strip()
+            else:
+                text = ''
+            return {
+                'step_index': step_index,
+                'type': 'PLANNER_RESPONSE',
+                'status': 'ERROR',
+                'created_at': created_at,
+                'error': text or '模型步骤执行异常',
+            }
+        return None
+
+    def tail_error_steps(self, conversation_id, start_index, *, surface='app', expected_step_count=None):
+        """Fetch only unlogged tail error steps (e.g., quota 429) starting at start_index."""
+        if not conversation_id or not isinstance(start_index, int) or start_index < 0:
+            return []
+        if expected_step_count is not None and (expected_step_count - start_index) > 32:
+            return []
+        cache_key = (surface, conversation_id, start_index, expected_step_count)
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._tail_errors_cache.get(cache_key)
+            if cached and (now - cached[0]) < 30.0:
+                return [dict(item) for item in cached[1]]
+        res = self.call_ls_rpc(
+            'GetCascadeTrajectorySteps',
+            {'cascadeId': conversation_id, 'stepOffset': start_index},
+            surface=surface,
+        )
+        raw_steps = res.get('steps') if isinstance(res, dict) else None
+        results = []
+        if isinstance(raw_steps, list):
+            for idx, raw_step in enumerate(raw_steps):
+                normalized = self._normalize_ls_error_step(raw_step, start_index + idx)
+                if normalized is not None and normalized['step_index'] >= start_index:
+                    results.append(normalized)
+        with self._cache_lock:
+            self._tail_errors_cache[cache_key] = (time.monotonic(), [dict(item) for item in results])
+            if len(self._tail_errors_cache) > 32:
+                oldest_key = min(self._tail_errors_cache, key=lambda k: self._tail_errors_cache[k][0])
+                self._tail_errors_cache.pop(oldest_key, None)
+        return [dict(item) for item in results]
 
     def update_annotations(self, conversation_id, *, title=None, archived=None, surface='app', expected_identity=None):
         """Update native conversation annotations via UpdateConversationAnnotations (merge)."""

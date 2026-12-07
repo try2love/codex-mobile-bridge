@@ -1298,10 +1298,17 @@ class AntigravityStore:
                 return revert_message_id(step)
         raise ValueError('目标不是当前原会话的用户消息')
 
-    def read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None, session_active=False):
+    def read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
+                             session_active=False, extra_tail_steps=None):
         """Read a reverse-paginated slice of transcript.jsonl with targeted full-line hydration."""
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', str(conversation_id or '')) or (Path(surface_root) / 'brain' / conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
+        if extra_tail_steps:
+            return self._read_transcript_page(
+                surface_root, conversation_id, limit=limit,
+                before=before, session_active=session_active,
+                extra_tail_steps=extra_tail_steps,
+            )
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
         key = (str(logs_dir), int(limit or 40), '' if before is None else str(before), bool(session_active))
         started = time.monotonic()
@@ -1333,7 +1340,8 @@ class AntigravityStore:
                     self._transcript_cache.popitem(last=False)
         return result
 
-    def _read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None, session_active=False):
+    def _read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
+                              session_active=False, extra_tail_steps=None):
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', conversation_id) or (Path(surface_root)/'brain'/conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
@@ -1345,6 +1353,7 @@ class AntigravityStore:
                 'turns': [],
                 'history': {'hasMore': False, 'before': None},
                 'contextUsage': None,
+                '_lastStepIndex': None,
             }
 
         before_index = None
@@ -1355,6 +1364,7 @@ class AntigravityStore:
                 raise ValueError('历史游标格式无效') from exc
 
         all_steps = self._load_reconciled_steps(compact_path)
+        last_step_index = all_steps[-1]['step_index'] if all_steps else None
         turn_fork_points = compute_turn_fork_points(all_steps, session_active=session_active)
         steps = [s for s in all_steps if before_index is None or s['step_index'] < before_index]
 
@@ -1410,6 +1420,17 @@ class AntigravityStore:
             if hydrated:
                 page = [hydrated.get(step['step_index'], step) for step in page]
 
+        if before_index is None and extra_tail_steps:
+            tail = [
+                dict(step) for step in extra_tail_steps
+                if isinstance(step, dict)
+                and isinstance(step.get('step_index'), int)
+                and (last_step_index is None or step['step_index'] > last_step_index)
+            ]
+            if tail:
+                tail.sort(key=lambda item: item['step_index'])
+                page = list(page) + tail
+
         messages, turns, usage = normalize_steps(
             page,
             session_active=session_active and before_index is None,
@@ -1420,6 +1441,7 @@ class AntigravityStore:
             'turns': turns,
             'history': {'hasMore': has_more, 'before': next_before},
             'contextUsage': usage,
+            '_lastStepIndex': last_step_index,
         }
 
     @staticmethod

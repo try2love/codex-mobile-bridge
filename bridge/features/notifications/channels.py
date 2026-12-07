@@ -941,10 +941,13 @@ class Notifications:
                 pending = previous['pending'] + [t['turnId'] for t in turns if t.get('turnId') in eligible and t.get('status') == 'completed']
                 current['pending'] = list(dict.fromkeys(pending))
                 # A reconnect may temporarily supply only an older page or no turns.
-                if previous['anchor'] is not None and anchor is None and not any(t.get('turnId') in previous['running'] or t.get('status') == 'inProgress' for t in turns):
+                if (previous['anchor'] is not None and anchor is None
+                        and not (ordered and type(previous.get('sequence')) is not int)
+                        and not any(t.get('turnId') in previous['running'] or t.get('status') == 'inProgress' for t in turns)):
                     current['anchor'] = previous['anchor']
                 present = {t.get('turnId') for t in turns}
-                current['running'] += [turn_id for turn_id in previous['running'] if turn_id not in present]
+                carried = [turn_id for turn_id in previous['running'] if turn_id not in present]
+                current['running'] += carried[:64]
             current['pending'] = [turn_id for turn_id in current['pending'] if not self.ledger.get(self._delivery_key(row, turn_id, completion=True, target=target), {}).get('delivered')]
             if current != previous:
                 self.completions[key] = current
@@ -981,6 +984,25 @@ class Notifications:
             if ordered and previous and type(previous.get('sequence')) is int:
                 newer = [t for t in turns if t['sequence'] > previous['sequence']]
             known = (previous or {}).get('turns', {})
+            if ordered and previous and type(previous.get('sequence')) is not int and anchor is None and not newer:
+                # Re-baseline an unsequenced record whose old anchor scrolled off the tail page.
+                migrated_turns = {
+                    turn['turnId']: {
+                        'status': ('inProgress' if turn.get('willRetry') is True else turn.get('status')),
+                        'episode': known.get(turn['turnId'], {}).get('episode', 0),
+                        'sequence': turn['sequence'],
+                    }
+                    for turn in turns
+                }
+                self.attention[key] = {
+                    'anchor': turns[-1]['turnId'],
+                    'turns': dict(list(migrated_turns.items())[-128:]),
+                    'pending': '',
+                    'title': row.get('title') or '聊天',
+                    'sequence': max(t['sequence'] for t in turns),
+                }
+                write_json(self.data_dir/'notification-attention.json', self.attention)
+                return []
             # A truncated/older page is not a recovery or a new failure.
             if previous and anchor is None and not newer and not any(known.get(t['turnId'], {}).get('status') == 'inProgress' for t in turns):
                 return []
