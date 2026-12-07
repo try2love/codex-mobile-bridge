@@ -5,6 +5,27 @@ test.beforeEach(async({context,request,baseURL})=>{
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
  expect(await(await request.get('/__fixture_health')).json()).toEqual({fixture:'cmb-browser-regression'});
 });
+test('cloud recovery unlocks attachments only after fresh session authority arrives',async({page})=>{
+ await page.goto('/?case=success');await expect(page.locator('#bootstrap-status')).toBeHidden();
+ await page.evaluate(()=>BridgeFeatures.load('chat'));
+ await page.evaluate(()=>{
+  api=async()=>({models:[],skills:[]});$('login').hidden=true;$('app').hidden=false;
+  currentId=crypto.randomUUID();currentHost='local';workbench.open(currentId,currentHost);
+  attachments.open(chatKey());$('chat').hidden=false;$('welcome').hidden=true;$('app').classList.add('chat-open');
+  window.recoveredView={id:currentId,title:'Cloud recovery',requests:[],submissions:[],status:'idle',connected:true,loadingHistory:false,access:{source:'desktop',canSend:true,canSelectSkills:true}};
+  renderState({...recoveredView,connected:false,access:{source:'history',readOnly:true}});
+  // Offline exit precedes the authoritative session refresh.
+  attachments.setLocked(true);
+  renderState(recoveredView);
+ });
+ expect(await page.evaluate(()=>attachments.locked)).toBe(false);
+ await page.locator('#attach-button').click();
+ await expect(page.locator('.attachment-menu[open]')).toBeVisible();
+ await expect(page.locator('.attachment-menu[open] button').first()).toBeEnabled();
+ await page.evaluate(()=>{document.querySelector('.attachment-menu').close();renderState({...recoveredView,connected:false,access:{source:'history',readOnly:true}});});
+ await expect(page.locator('#attach-button')).toBeDisabled();
+ expect(await page.evaluate(()=>attachments.locked)).toBe(true);
+});
 test('DSH opens its original session automatically and chat notices dismiss without changing authority',async({page},info)=>{
  await page.goto('/?case=success');await expect(page.locator('#bootstrap-status')).toBeHidden();
  await page.waitForFunction(()=>typeof DesktopSessionsView==='function');

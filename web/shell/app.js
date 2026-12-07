@@ -1377,6 +1377,8 @@ function renderState(view){
   }
   if(view.connected)reconnectFailure=null;
   const access=reader?.enabled?sessionAccess({source:'history'}):sessionAccess(view.access),limited=!!view.access||!!reader?.enabled;
+  const attachmentsLocked=sending||!!reader?.enabled||!access.canSend;
+  if(attachments.locked!==attachmentsLocked)attachments.setLocked(attachmentsLocked);
   $('permissions-button').dataset.permissionMode=view.permissionMode||'';
   const permissionText=t({'ask':'请求批准','auto-review':'帮我批准','full-access':'完全访问'}[view.permissionMode]||'权限');if($('permissions-button').textContent!==permissionText)$('permissions-button').textContent=permissionText;
   $('permissions-button').disabled=!view.connected||!access.canChangePermissions;
@@ -1399,7 +1401,7 @@ function renderState(view){
   renderChatProgress($('working'),{agentName:'Codex',active:view.status==='active',waiting:!!view.requests.length,connected:!!view.connected});if(!view.connected&&view.status!=='active')$('working').hidden=true;$('stop').hidden=view.status!=='active'||!view.connected||!access.canInterrupt;
   $('send').disabled=view.loadingHistory||view.activating||sending||!attachments.ready()||!access.canSend;
   $('message').disabled=limited&&!access.canSend;
-  $('attach-button').disabled=limited&&!access.canSend;
+  $('attach-button').disabled=attachmentsLocked;
   $('model-button').disabled=!window.BridgeOfflineReads?.active()&&limited&&!access.canChangeModel;
   $('skills-button').disabled=limited&&!access.canSelectSkills;
   if(access.canChangeModel||access.canSelectSkills)scheduleCatalog();
