@@ -10,6 +10,7 @@ from unittest import mock
 from bridge.clients.antigravity import cli_session
 from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import normalize_steps
+from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.antigravity.store import AntigravityStore
 from bridge.features.notifications.channels import Notifications
 
@@ -161,3 +162,15 @@ class NotificationBoundaries(unittest.TestCase):
             rpc.assert_not_called()
             with self.assertRaises(ValueError):
                 cli.tail_error_steps(CID, 0, expected_step_count=1)
+
+    def test_optional_tail_rpc_has_a_small_time_and_response_budget(self):
+        cli = AntigravityCli(self.root / 'home')
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = lambda size: b'x' * size
+        with mock.patch.object(cli._opener, 'open', return_value=response) as opener:
+            with self.assertRaises(BridgeUnavailable):
+                cli.tail_error_steps(CID, 2, expected_step_count=3)
+        self.assertLessEqual(opener.call_args.kwargs['timeout'], 2)
+        self.assertLessEqual(response.read.call_args.args[0], 1024 * 1024 + 1)
+        self.assertEqual(cli._tail_errors_cache, {})

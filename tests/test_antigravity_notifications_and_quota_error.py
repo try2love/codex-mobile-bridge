@@ -1,11 +1,13 @@
 """Regression tests for Antigravity completion, quota-exhausted tail errors, and notification scanning."""
 from contextlib import closing
+import io
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 
 from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity import cli_session
@@ -194,6 +196,28 @@ class AntigravityNotificationsAndQuotaErrorTests(unittest.TestCase):
             self.assertEqual(res['turns'][-1]['sequence'], 0)
             self.assertEqual(res['messages'][-1]['role'], 'error')
             self.assertIn('Individual quota reached', res['messages'][-1]['text'])
+
+    def test_old_native_service_without_tail_rpc_preserves_existing_history(self):
+        app_root = self.home / '.gemini' / 'antigravity'
+        logs = app_root / 'brain' / CID / '.system_generated' / 'logs'
+        logs.mkdir(parents=True)
+        (logs / 'transcript.jsonl').write_text(
+            json.dumps({'step_index': 0, 'type': 'USER_INPUT', 'content': 'saved message'}) + '\n')
+        _create_antigravity_db(app_root, step_count=2)
+        adapter = Antigravity(Path(self.temp.name) / 'gw', home=self.home)
+        self.addCleanup(adapter.close)
+        for code in (404, 501):
+            with self.subTest(status=code), \
+                    mock.patch.object(adapter.cli, 'available', return_value=True), \
+                    mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                    mock.patch.object(adapter.cli._opener, 'open', side_effect=urllib.error.HTTPError(
+                        'http://127.0.0.1/', code, 'unsupported', {}, io.BytesIO(b'private native error'))) as opener:
+                detail = adapter.call('detail', gateway_id('app', CID), {'background': True})
+                self.assertEqual([m['text'] for m in detail['messages']], ['saved message'])
+                self.assertTrue(detail['connected'])
+                self.assertNotIn('private native error', str(detail))
+                self.assertEqual(opener.call_count, 1)
+                self.assertTrue(opener.call_args.args[0].full_url.endswith('/GetCascadeTrajectorySteps'))
 
     def test_notifications_unstick_legacy_attention_alert_quota_failure_and_emit_recovered_completion(self):
         app_root = self.home / '.gemini' / 'antigravity'

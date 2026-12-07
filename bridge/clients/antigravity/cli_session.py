@@ -576,6 +576,9 @@ def _split_model_variant(model_id, label):
 
 
 _DEFAULT_RPC_MAX_BYTES = 8 * 1024 * 1024
+# Optional notification enrichment must fit within a scan interval.
+_TAIL_STEPS_MAX_BYTES = 1024 * 1024
+_TAIL_STEPS_TIMEOUT = 2
 _GENERATOR_METADATA_MAX_BYTES = 64 * 1024 * 1024
 _USER_STATUS_CACHE_TTL = 30.0
 
@@ -682,7 +685,10 @@ class AntigravityCli:
                     data=json.dumps(payload or {}).encode('utf-8'),
                     headers={'Content-Type': 'application/json', 'x-codeium-csrf-token': target['token']})
                 timeout = 30 if method in ('StartCascade', 'SendUserCascadeMessage') else 8
+                if method == 'GetCascadeTrajectorySteps':
+                    timeout = _TAIL_STEPS_TIMEOUT
                 max_bytes = (
+                    _TAIL_STEPS_MAX_BYTES if method == 'GetCascadeTrajectorySteps' else
                     _GENERATOR_METADATA_MAX_BYTES
                     if method == 'GetCascadeTrajectoryGeneratorMetadata'
                     else _DEFAULT_RPC_MAX_BYTES
