@@ -4361,7 +4361,7 @@ const en={
   "访问与提醒": "Access & alerts",
   "应用": "Application",
   "查看网关状态与可用访问入口。": "Gateway status and available access links.",
-  "管理各客户端的连接、账号与工作区。": "Manage client connections, accounts and workspaces.",
+  "管理各客户端的连接与账号。": "Manage client connections and accounts.",
   "管理网关登录、受信任设备与访问保护。": "Manage sign-in, trusted devices and access protection.",
   "配置推送通道、通知事件与跳转方式。": "Configure delivery channels, alerts and links.",
   "管理应用偏好、版本与运行诊断。": "Application preferences, updates and diagnostics.",
