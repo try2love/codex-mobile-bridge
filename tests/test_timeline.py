@@ -173,7 +173,7 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual([(c['path'],c['added'],c['removed']) for c in changes],
                          [('space name.py',1,1),('deleted.py',0,1),('new name.py',0,0)])
 
-    def test_native_file_footer_ignores_large_patch_bodies_and_versions_only_summary(self):
+    def test_native_file_footer_excludes_large_patches_but_tracks_their_revision(self):
         class PatchMustNotBeRead(dict):
             def __getitem__(self, key):
                 if key == 'diff':
@@ -194,7 +194,7 @@ class TimelineTests(unittest.TestCase):
         version=footer['version']
         change['diff']='DIFFERENT_PRIVATE_PATCH'
         source['sequence']=2;timeline.update(source)
-        self.assertEqual(timeline.rows[-1]['version'],version)
+        self.assertNotEqual(timeline.rows[-1]['version'],version)
         change['added']=100001;source['sequence']=3;timeline.update(source)
         self.assertNotEqual(timeline.rows[-1]['version'],version)
 

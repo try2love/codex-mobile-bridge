@@ -167,6 +167,33 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
         row['_syntheticId'] = True
     if kind == 'reasoning':
         row.update({field: item[field] for field in ('model', 'effort') if field in item})
+    if kind == 'subAgentActivity' and isinstance(item.get('agentThreadId'), str):
+        event = item.get('kind')
+        labels = {'started': '已启动子智能体', 'completed': '子智能体已完成',
+                  'interrupted': '子智能体已停止', 'interacted': '与子智能体协作'}
+        if event in labels:
+            row.update(role='activity', title=labels[event], text='',
+                       agentEvent={'event': event, 'agents': [{'id': item['agentThreadId'],
+                                   'name': str(item.get('agentPath') or '子智能体')[:256]}]})
+            return row
+    if kind == 'collabAgentToolCall':
+        states = item.get('agentsStates') or {}
+        agents = []
+        for identifier in (item.get('receiverThreadIds') or [])[:128]:
+            if not isinstance(identifier, str):
+                continue
+            state = states.get(identifier) or {}
+            if not isinstance(state, dict):
+                state = {}
+            status = state.get('status')
+            agents.append({'id': identifier, 'name': str(state.get('agentNickname') or identifier[:8])[:256],
+                           'status': status if status in ('pendingInit', 'running', 'completed', 'errored', 'shutdown', 'notFound') else 'unknown'})
+        if agents:
+            # The call's own completion says nothing about its receivers.
+            row['agentEvent'] = {'event': 'observed', 'agents': agents}
+    if kind == 'contextCompaction':
+        row.update(role='activity', title='已整理上下文', text='')
+        return row
     if kind == 'imageGeneration':
         row.update(role='activity', title='图片预览', text='')
         if item.get('status') == 'completed' and (content := generated_image_content(item.get('result'))):
@@ -245,7 +272,7 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
             output = clean["result"]
         else:
             output, images = extract(source)
-        row.update(role="activity", title=" · ".join(str(x) for x in (item.get("server"), item.get("tool", item.get("toolName"))) if x), text=json_body(item.get("arguments", {})), output=json_body(output))
+        row.update(role="activity", title=" ".join(str(x) for x in (item.get("server"), item.get("tool", item.get("toolName"))) if x), text=json_body(item.get("arguments", {})), output=json_body(output))
         tool = item.get('tool') or item.get('toolName')
         if isinstance(tool, str) and tool:
             row['toolName'] = (str(item['server']) + '.' + tool if item.get('server') else tool)[:160]

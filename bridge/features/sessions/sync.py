@@ -28,7 +28,7 @@ def parse_query(query):
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
-        'body': {'key', 'offset', 'version', 'ifVersion'},
+        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex'},
         'watch': {'ifVersion', 'waitMs'},
     }
     if mode in fields and mode != 'watch':
@@ -50,7 +50,7 @@ def parse_query(query):
             if value != '1':
                 raise ValueError('无效同步参数')
             value = True
-        elif name in ('limit', 'offset', 'waitMs'):
+        elif name in ('limit', 'offset', 'waitMs', 'fileIndex'):
             if not value.isascii() or not value.isdigit() or len(value) > 9:
                 raise ValueError('无效同步参数')
             value = int(value)
@@ -265,7 +265,7 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             row = group[first - 1]
             item = {field: row[field] for field in
                     ('key', 'version', 'role', 'kind', 'title', 'toolName', 'status', 'turnId', 'turnStatus',
-                     'phase', 'timestamp', 'interaction', 'originalQuestion', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort') if field in row}
+                     'phase', 'timestamp', 'interaction', 'originalQuestion', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort', 'agentEvent') if field in row}
             if assistant_output(row):
                 item.update(model=row.get('model'), effort=row.get('effort'))
             item.update(order=row['order'] - group[0]['order'], detailCursor=row['key'])
@@ -284,11 +284,13 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}
 
 
-def body(timeline, *, key, offset=0, version=None, ifVersion=None):
+def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None):
     position = timeline.positions.get(key)
     if position is None:
         raise SyncCursorChanged('这条内容已更新，正在更新聊天')
     entry = timeline.rows[position]
+    if fileIndex is not None:
+        return timeline.detail(timeline.cursor(key), offset=offset, version=version, fileIndex=fileIndex)
     if ifVersion == entry['version']:
         detail = timeline.detail(timeline.cursor(key), offset=offset, version=version)
         reused_bytes = len(detail['text'].encode('utf-8'))

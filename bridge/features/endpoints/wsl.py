@@ -634,6 +634,8 @@ class WslEntry(WslFeatures):
                 timeline.meta['syncSourceComplete'] = bool(snapshot.get('historyComplete') and not snapshot.get('loadingHistory'))
                 timeline.meta['syncSourceRevision'] = history_sync.digest(session.sync_source_revision)
                 result = history_sync.read(timeline, sync_mode, **options)
+                if sync_mode == 'body' and options.get('fileIndex') is not None:
+                    return {**result, 'files': []}
                 if sync_mode in ('watch', 'process') or result.get('notModified') and sync_mode == 'body':
                     return result
                 messages = result['rows'] if sync_mode != 'body' else [{'role': 'assistant', 'text': result['text']}]

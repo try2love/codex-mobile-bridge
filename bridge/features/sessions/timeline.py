@@ -66,6 +66,7 @@ class Timeline:
         self.order_origin = 0
         self.details = {}
         self.detail_sources = {}
+        self.file_patches = {}
         self.detail_image_evidence = {}
         self.source_attachments = {}
         self.initial_users = set()
@@ -103,7 +104,7 @@ class Timeline:
                 summary = {'id': 'native-file-changes', 'kind': 'fileChanges', 'role': 'fileChanges',
                            'fileSummary': {'count': len(changes), 'added': added, 'removed': removed, 'basis': turn.get('fileChangesBasis', 'recorded'),
                                            'files': [{k: c[k] for k in ('path', 'added', 'removed')} for c in changes]},
-                           'text': ''}
+                           'text': '', '_filePatches': [c.get('diff', '') for c in changes]}
                 entries.append(((turn['id'], summary['id'], summary['kind'], 0), turn, summary, False))
             if turn.get('error'):
                 entries.append(((turn['id'], 'error'), turn, None, False))
@@ -124,6 +125,7 @@ class Timeline:
         self.source_anchor = next((entry[0] for entry in entries[start:]
                                    if entry[2] is not None and entry[2].get('kind') != 'fileChanges' and not entry[2].get('_historyCarry')), None)
         rows, details, detail_sources, initial_users = [], {}, {}, set()
+        file_patches = {}
         self.source_attachments = {}
         for identity, turn, message, first_user in entries[start:]:
             if message is not None:
@@ -138,8 +140,8 @@ class Timeline:
                 attachments = [{k: str(a[k])[:4096 if k == 'path' else 300] for k in ('type', 'name', 'path', 'desktopId') if k in a}
                                for a in (message.get('attachments') or [])[:20]]
                 version = hashlib.sha256(encoded([_content_identity(text), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
-                                                 _content_identity(message.get('_detailSource'))])).hexdigest()[:24]
-                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityFiles', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
+                                                 _content_identity(message.get('_detailSource')), _content_identity(message.get('_filePatches')), message.get('agentEvent')])).hexdigest()[:24]
+                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
                            text=_text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
@@ -160,6 +162,7 @@ class Timeline:
                     row['originalQuestion'] = first_user
                 if message.get('fileSummary'):
                     row['fileSummary'] = message['fileSummary']
+                    file_patches[key] = message['_filePatches']
                     row['text'] = ''
                     row['truncated'] = False
                 if assistant_output(message):
@@ -223,6 +226,7 @@ class Timeline:
         for index, row in enumerate(rows):
             row['order'] = self.order_origin + index
         self.sequence = view['sequence']
+        self.file_patches = file_patches
         # Keep native image evidence separate from response attachments, whose
         # private paths are removed by the authenticated presentation layer.
         self.image_views = {row['key']: [a['path'] for a in row.get('attachments', [])
@@ -329,11 +333,22 @@ class Timeline:
             return {**self.page(projection=projection), 'reset': True}
         return {'epoch': self.epoch, 'sequence': self.sequence, 'rows': rows, 'meta': self.meta}
 
-    def detail(self, cursor, offset=0, version=None):
+    def detail(self, cursor, offset=0, version=None, fileIndex=None):
         position = self.position(cursor)
         if position is None:
             raise ValueError('这条内容已更新，请重新打开聊天')
         row = self.rows[position]
+        if fileIndex is not None:
+            patches = self.file_patches.get(row['key'], ())
+            if type(fileIndex) is not int or not 0 <= fileIndex < len(patches):
+                raise ValueError('此轮文件补丁不存在')
+            text = patches[fileIndex]
+            size = _text_size(text)
+            offset = max(0, min(offset, size)) if version == row['version'] else 0
+            end = min(size, offset + DETAIL_CHARS)
+            return {'key': row['key'], 'version': row['version'], 'fileIndex': fileIndex,
+                    'text': _text_slice((text,), offset, end), 'offset': offset,
+                    'next': end if end < size else None, 'available': bool(size)}
         if row['key'] in self.detail_sources:
             from .model import normalize_state
             value = normalize_state({'turns': [{'items': self.detail_sources[row['key']]}]}, image_cache=self.image_cache)['turns'][0]['messages'][0]
@@ -376,7 +391,7 @@ class Timeline:
         candidates = reversed(rows[max(0, end - limit):end]) if backward else rows[start:start + limit]
         selected, size = [], 0
         for row in candidates:
-            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown') if field in row}
+            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
             entry['detailCursor'] = self.cursor(row['key'])
             key = row['key']
             entry['hasDetail'] = bool(self.details.get(key) or key in self.detail_sources or row.get('attachments'))
@@ -431,6 +446,8 @@ def assistant_output(row):
 
 
 def process_row(row):
+    if row.get('kind') == 'contextCompaction' or row.get('agentEvent', {}).get('event') in ('started', 'completed', 'interrupted', 'observed'):
+        return False
     if row.get('fileSummary') or row.get('role') in ('fileChanges', 'error'):
         return False
     if row.get('kind') == 'imageGeneration' and row.get('attachments'):

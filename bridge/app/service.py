@@ -5096,6 +5096,8 @@ class Bridge:
                 return {**projection.process(**options), 'files': []}
             if sync_mode:
                 result = history_sync.read(projection, sync_mode, **options)
+                if sync_mode == 'body' and options.get('fileIndex') is not None:
+                    return {**result, 'files': []}
                 if sync_mode == 'watch' or sync_mode == 'body' and result.get('notModified'):
                     return result
             detail = mode == 'detail' or sync_mode == 'body'
