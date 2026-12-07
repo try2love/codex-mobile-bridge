@@ -463,3 +463,26 @@ test('background refresh does not replace an edited effort removed from the cata
   const low=dialog.querySelector('.effort-options').querySelector('input[value="low"]');low.checked=true;low.onchange();
   assert.equal(dialog.querySelector('button.primary').disabled,false);
 });
+
+test('refresh removing every effort explains the disabled choice and lets users recover',async()=>{
+  const ui=fixture();let resolveCatalog;
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return new Promise(resolve=>resolveCatalog=resolve);
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  ui.view.modelCatalogs.set(ui.run("window.BridgeModelCatalogCache.key(['gw','local','antigravity'],'agy-account-1')"),sampleCatalog(1));
+  const pending=ui.view.models(),dialog=ui.view.modelDialog;
+  const high=dialog.querySelector('.effort-options').querySelector('input[value="high"]');high.checked=true;high.onchange();
+  const newer=sampleCatalog();newer.models[0].efforts=[];
+  resolveCatalog(newer);await pending;
+  assert.equal(!!dialog.querySelector('.effort-options').querySelector('input:checked'),false);
+  assert.equal(dialog.querySelector('button.primary').disabled,true);
+  assert.equal(dialog.querySelector('.effort-options').parentElement.hidden,false);
+  assert.match(dialog.querySelector('.ds-effort-error').textContent,/所选思考强度已不可用/);
+  const model=dialog.querySelector('input[value="gemini-4-hydrogen"]');model.checked=true;model.onchange();
+  assert.equal(dialog.querySelector('.ds-effort-error').hidden,true);
+  assert.equal(dialog.querySelector('button.primary').disabled,false);
+});

@@ -3,6 +3,7 @@
 const BridgeI18n=(()=>{
 const en={
 "所选模型已不在目录中，请重新选择后应用。":"The selected model is no longer available. Choose a model before applying.",
+"所选思考强度已不可用，请重新选择模型或思考强度。":"The selected reasoning effort is no longer available. Choose a model or reasoning effort again.",
 "打开系统设置":"Open System Settings",
 "稍后":"Later",
 "设置宿主机文件访问":"Set up host file access",

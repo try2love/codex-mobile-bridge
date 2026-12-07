@@ -1348,7 +1348,7 @@ test('empty Claude and DSH catalogs retain manual model and effort without fake 
 });
 test('model catalog account mismatch remains blocked and does not expose manual writes',async()=>{
  const ui=await opened();ui.view.state.modelCatalogIdentity='account-a';ui.view.state.capabilities={models:true,effort:true};ui.setHandler(async()=>({models:[],capabilities:{models:true},cache:{identity:'account-b'}}));await ui.view.models();
- const dialog=ui.document.querySelector('dialog');assert.match(dialog.querySelector('.error').textContent,/账号已切换/);assert.equal(dialog.querySelector('.primary').disabled,true);await dialog.querySelector('form').onsubmit({preventDefault(){}});assert.equal(ui.calls.filter(call=>call.body).length,0);
+ const dialog=ui.document.querySelector('dialog');assert.match(dialog.querySelectorAll('.error').filter(node=>!node.hidden).map(node=>node.textContent).join('\n'),/账号已切换/);assert.equal(dialog.querySelector('.primary').disabled,true);await dialog.querySelector('form').onsubmit({preventDefault(){}});assert.equal(ui.calls.filter(call=>call.body).length,0);
 });
 
 test('older model cache cannot erase verified live manual capability or revive an old DSH runtime',async()=>{
