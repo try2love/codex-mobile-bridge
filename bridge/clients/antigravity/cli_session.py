@@ -599,6 +599,7 @@ class AntigravityCli:
         self._waiting_cache = {}
         self._variant_cache = {}
         self._base_cache = {}
+        self._native_model_cache = {}
         self._quota_cache = {}
         self._user_status_cache = {}
 
@@ -685,8 +686,10 @@ class AntigravityCli:
         with self._cache_lock:
             if surface is None:
                 self._user_status_cache.clear()
+                self._native_model_cache.clear()
             else:
                 self._user_status_cache.pop(surface, None)
+                self._native_model_cache.pop(surface, None)
 
     def _invalidate_trajectories_cache(self, surface=None):
         with self._cache_lock:
@@ -697,6 +700,7 @@ class AntigravityCli:
                 self._waiting_cache.clear()
                 self._variant_cache.clear()
                 self._base_cache.clear()
+                self._native_model_cache.clear()
                 self._quota_cache.clear()
                 self._user_status_cache.clear()
             else:
@@ -704,6 +708,7 @@ class AntigravityCli:
                 self._annotations_cache.pop(surface, None)
                 self._variant_cache.pop(surface, None)
                 self._base_cache.pop(surface, None)
+                self._native_model_cache.pop(surface, None)
                 self._quota_cache.pop(surface, None)
                 self._user_status_cache.pop(surface, None)
                 for key in [k for k in self._context_window_cache if k[0] == surface]:
@@ -828,6 +833,10 @@ class AntigravityCli:
                         ann['title'] = raw_ann['title'].strip()
                     # Proto3 omits default archived: false inside a present annotations message.
                     ann['archived'] = bool(raw_ann.get('archived')) if isinstance(raw_ann.get('archived'), bool) else False
+                    if isinstance(raw_ann.get('planExecute'), bool):
+                        ann['planExecute'] = raw_ann['planExecute']
+                    elif isinstance(raw_ann.get('plan_execute'), bool):
+                        ann['planExecute'] = raw_ann['plan_execute']
                     annotations_by_cid[traj_cid] = ann
                 status = str(summary.get('status') or '')
                 meta = summary.get('trajectoryMetadata') if isinstance(summary.get('trajectoryMetadata'), dict) else {}
@@ -999,6 +1008,7 @@ class AntigravityCli:
         if identity is not None and isinstance(status, dict):
             with self._cache_lock:
                 self._user_status_cache[surface] = (identity, time.monotonic(), copy.deepcopy(status))
+                self._native_model_cache.pop(surface, None)
         return status
 
     def quota_snapshot(self, surface='app', *, refresh=False):
@@ -1068,8 +1078,14 @@ class AntigravityCli:
                                 if q and q.get('quotaTag'):
                                     has_legacy = True
                                     break
+        lookup_id, lookup_name = model_id, model_name
+        explicit = _explicit_native_model(model_id)
+        if explicit and (not model_name or model_name == explicit):
+            resolved_id, _, resolved_name = self.resolve_model_display(surface, model_id, refresh_if_unknown=False)
+            if resolved_name and resolved_name != explicit:
+                lookup_id, lookup_name = resolved_id, resolved_name
         return {
-            'quotaWindows': model_windows(snapshot['groups'], model_id, model_name),
+            'quotaWindows': model_windows(snapshot['groups'], lookup_id, lookup_name),
             'quotaStatus': snapshot['status'],
             'quotaUpdatedAt': snapshot.get('checkedAt'),
             'quotaAvailable': bool(has_groups or has_legacy),
@@ -1206,6 +1222,8 @@ class AntigravityCli:
         usage_items = []
         variant_cache = {}
         base_cache = {}
+        native_cache = {}
+        ambiguous_native = set()
 
         for key in ordered_keys:
             bucket = groups[key]
@@ -1228,6 +1246,10 @@ class AntigravityCli:
                 }
                 for eff, variant in ordered_variants.items():
                     variant_cache[variant['id']] = (bucket['id'], eff, bucket['name'])
+                    self._record_native_model(
+                        native_cache, ambiguous_native, variant['nativeModel'],
+                        (bucket['id'], eff, bucket['name']),
+                    )
                 base_cache[bucket['id']] = {
                     'name': bucket['name'],
                     'efforts': efforts,
@@ -1242,6 +1264,10 @@ class AntigravityCli:
                     'nativeModel': bucket['nativeModel'],
                 }
                 base_cache[bucket['id']] = {'name': bucket['name'], 'efforts': [], 'defaultEffort': ''}
+                self._record_native_model(
+                    native_cache, ambiguous_native, bucket['nativeModel'],
+                    (bucket['id'], '', bucket['name']),
+                )
 
             if bucket['quotas']:
                 _, quota = min(bucket['quotas'], key=lambda pair: pair[0])
@@ -1258,6 +1284,7 @@ class AntigravityCli:
         with self._cache_lock:
             self._variant_cache[surface] = variant_cache
             self._base_cache[surface] = base_cache
+            self._native_model_cache[surface] = native_cache
 
         p_credits = plan_status.get('availablePromptCredits', 0)
         f_credits = plan_status.get('availableFlowCredits', 0)
@@ -1311,9 +1338,23 @@ class AntigravityCli:
         return None, None, '', ''
 
 
+    @staticmethod
+    def _record_native_model(native_cache, ambiguous, native_enum, target):
+        key = _explicit_native_model(native_enum)
+        if not key or key in ambiguous:
+            return
+        previous = native_cache.get(key)
+        if previous is not None and previous != target:
+            native_cache.pop(key, None)
+            ambiguous.add(key)
+            return
+        native_cache[key] = target
+
     def _index_catalog_display(self, surface, catalog):
         variant_cache = {}
         base_cache = {}
+        native_cache = {}
+        ambiguous_native = set()
         for row in catalog.get('models', []) if isinstance(catalog, dict) else []:
             if not isinstance(row, dict) or not row.get('id'):
                 continue
@@ -1322,13 +1363,44 @@ class AntigravityCli:
             efforts = list(row.get('efforts') or [])
             base_cache[rid] = {'name': name, 'efforts': efforts, 'defaultEffort': row.get('defaultEffort') or ''}
             variants = row.get('variants') if isinstance(row.get('variants'), dict) else {}
-            for eff, variant in variants.items():
-                if isinstance(variant, dict) and variant.get('id'):
-                    variant_cache[variant['id']] = (rid, eff, name)
+            if variants:
+                for eff, variant in variants.items():
+                    if isinstance(variant, dict):
+                        if variant.get('id'):
+                            variant_cache[variant['id']] = (rid, eff, name)
+                        if variant.get('nativeModel'):
+                            self._record_native_model(
+                                native_cache, ambiguous_native, variant['nativeModel'],
+                                (rid, eff, name),
+                            )
+            elif row.get('nativeModel'):
+                self._record_native_model(
+                    native_cache, ambiguous_native, row['nativeModel'],
+                    (rid, '', name),
+                )
         with self._cache_lock:
             self._variant_cache[surface] = variant_cache
             self._base_cache[surface] = base_cache
+            self._native_model_cache[surface] = native_cache
 
+    def _resolve_native_model_display(self, surface, explicit, *, refresh_if_unknown=False):
+        with self._cache_lock:
+            native_models = self._native_model_cache.get(surface)
+            cached_user = self._user_status_cache.get(surface) if native_models is None else None
+        if native_models is None and cached_user and isinstance(cached_user[2], dict):
+            self._build_catalog_from_status(cached_user[2], surface=surface)
+            with self._cache_lock:
+                native_models = self._native_model_cache.get(surface)
+        if native_models and explicit in native_models:
+            return native_models[explicit]
+        if refresh_if_unknown:
+            catalog = self.model_catalog(surface) if self.model_catalog else self.catalog_models(surface=surface)
+            self._index_catalog_display(surface, catalog)
+            with self._cache_lock:
+                native_models = self._native_model_cache.get(surface)
+            if native_models and explicit in native_models:
+                return native_models[explicit]
+        return None
 
     def resolve_model_display(self, surface, model, effort='', *, refresh_if_unknown=False):
         """Map a stored flat or grouped model into (model, effort, displayName)."""
@@ -1336,6 +1408,13 @@ class AntigravityCli:
             return '', '', ''
         explicit = _explicit_native_model(model)
         if explicit:
+            native_target = self._resolve_native_model_display(surface, explicit, refresh_if_unknown=refresh_if_unknown)
+            if native_target is not None:
+                base_id, var_eff, base_name = native_target
+                if not var_eff:
+                    return base_id, effort, base_name
+                if not effort or effort in ('auto', var_eff):
+                    return base_id, var_eff, base_name
             return explicit, '', explicit
         with self._cache_lock:
             variants = dict(self._variant_cache.get(surface, {}))
