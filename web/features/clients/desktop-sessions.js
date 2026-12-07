@@ -1164,7 +1164,7 @@ class DesktopSessionsView {
         container.append(choice);
       };
       if(!isGroupedModel){for(const value of values)appendChoice(host,value);return;}
-      for(const value of values)if(!value.orchestrator&&value.id!=='__custom__')appendChoice(host,value);
+      for(const value of values)if(value.orchestrator!==true&&value.id!=='__custom__')appendChoice(host,value);
       const group=this.node('div','ds-model-group');group.setAttribute('role','group');group.setAttribute('aria-label','Orchestrator');
       const head=this.node('div','ds-model-group-head');head.append(this.node('span','ds-model-group-title','Orchestrator'),this.translated('span','规划 + 执行','ds-model-group-subtitle'));group.append(head);
       for(const value of values)if(value.orchestrator===true)appendChoice(group,value);
@@ -1178,7 +1178,7 @@ class DesktopSessionsView {
     manualModel.oninput=manualEffort.oninput=()=>{if(active()){edited=true;renderEffort();}};
     const populateSelect=items=>{
       if(!items.some(row=>row.orchestrator===true)){model.replaceChildren(...items.map(row=>new Option(row.name||row.id,row.id)));return;}
-      const regular=items.filter(row=>!row.orchestrator),orchestrators=items.filter(row=>row.orchestrator===true),group=document.createElement('optgroup');
+      const regular=items.filter(row=>row.orchestrator!==true),orchestrators=items.filter(row=>row.orchestrator===true),group=document.createElement('optgroup');
       group.label='Orchestrator';group.setAttribute('label','Orchestrator');
       group.append(...orchestrators.map(row=>new Option(row.plannerName||row.name||row.id,row.id)));
       model.replaceChildren(...regular.map(row=>new Option(row.name||row.id,row.id)),group);

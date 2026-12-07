@@ -401,3 +401,23 @@ test('grouped model-options CSS matches presentation-controls.css specificity so
   assert.match(dsCss,/:is\(#model-dialog,\.ds-model-dialog\)\s+\.model-options\.is-grouped>\*\{flex:none\}/);
   assert.match(dsCss,/@media\(max-height:700px\)\{:is\(#model-dialog,\.ds-model-dialog\)\s+\.model-options\.is-grouped\{max-height:/);
 });
+
+
+test('unknown orchestrator markers keep every model selectable in both pickers',async()=>{
+  const ui=fixture(),catalog=sampleCatalog();
+  catalog.models.push({id:'legacy-orch',name:'Legacy Orchestrator',orchestrator:'true'},
+    {id:'future-marker',name:'Unknown marker',orchestrator:{planner:'opaque'}});
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return catalog;
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');await ui.view.models();
+  const dialog=ui.view.modelDialog,expected=catalog.models.map(row=>row.id).sort();
+  assert.deepEqual(dialog.querySelector('.model-options').querySelectorAll('input').map(n=>n.value).filter(id=>id!=='__custom__').sort(),expected);
+  assert.deepEqual(dialog.querySelector('select').querySelectorAll('option').map(n=>n.value).sort(),expected);
+  const Picker=ui.run('window.BridgeCreationModelPicker'),picker=new Picker({root:ui.document.createElement('section')});
+  await picker.load('legacy-app',async()=>catalog);
+  assert.deepEqual(picker.model.querySelectorAll('option').map(n=>n.value).filter(id=>id&&id!=='__manual__').sort(),expected);
+});
+
