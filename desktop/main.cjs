@@ -10,6 +10,7 @@ const {validateCloud,withWebAddressQR,advertisedWebOrigin,webOpenAllowed}=requir
 const {createTray}=require('./shell/tray.cjs');
 const {createFileAccess}=require('./shell/file-access.cjs');
 const {createIconTheme}=require('./shell/icons.cjs');
+const {readApplicationIdentity}=require('./shared/application-identity.cjs');
 const {normalize,translate}=require('./shared/i18n.js');
 const {publishLanguage}=require('./shared/gateway-language.cjs');
 const {readAppearance,saveAppearance}=require('./shell/appearance.cjs');
@@ -659,7 +660,10 @@ else{
       dataDir=loadDataDir();publishLanguage(dataDir,language);appearance();
       setupUpdater();register();
       fileAccess=createFileAccess({app,dialog,shell,getWindow:()=>window,t});
-      if(process.platform==='win32')app.setAppUserModelId('io.github.try2love.codexmobilebridge');
+      if(process.platform==='win32'){
+        const identity=readApplicationIdentity({packaged:app.isPackaged,resources:process.resourcesPath,root});
+        app.setAppUserModelId(identity.appId);
+      }
       const supportsTray=['win32','darwin'].includes(process.platform);
       const hidden=supportsTray&&loginStartup.hidden(process.argv,true);
       if(!updateManaged()){
