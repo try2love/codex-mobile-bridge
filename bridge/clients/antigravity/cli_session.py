@@ -576,7 +576,7 @@ def _split_model_variant(model_id, label):
 
 
 _DEFAULT_RPC_MAX_BYTES = 8 * 1024 * 1024
-# Optional notification enrichment must fit within a scan interval.
+# Optional notification enrichment uses tighter socket and response limits.
 _TAIL_STEPS_MAX_BYTES = 1024 * 1024
 _TAIL_STEPS_TIMEOUT = 2
 _GENERATOR_METADATA_MAX_BYTES = 64 * 1024 * 1024
