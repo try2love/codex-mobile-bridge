@@ -1,7 +1,8 @@
 #network-lock {font-size:13px;color:var(--muted);margin:0 0 12px}
 [data-panel="network"] {margin-top:16px}
 .network-section ~ .network-section,
-#network-advanced {margin-top:24px}
+#network-advanced,#local-data-transfer {margin-top:24px}
+.local-transfer-content {padding:16px}
 .network-section {
   --heading-bg:var(--gateway-local-band);
   --heading-ink:light-dark(#194f61,#edf0f5);
