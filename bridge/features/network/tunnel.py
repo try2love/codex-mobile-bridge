@@ -15,6 +15,8 @@ class QuickTunnel:
     URL = re.compile(r'https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com\b')
     LOST_TUNNEL = re.compile(r'Unauthorized: Tunnel not found')
     RESTART_DELAY = 2
+    MAX_RESTART_DELAY = 60
+    STABLE_CONNECTION_SECONDS = 30
     START_POLL = 0.5
     NETWORK_GRACE = 15.0
     NETWORK_RECHECK = 10.0
@@ -149,12 +151,15 @@ class QuickTunnel:
     def _supervise(self):
         delay = 0
         while not self.closed.wait(delay):
-            delay = self.RESTART_DELAY
+            delay = min(self.MAX_RESTART_DELAY, delay * 2 if delay else self.RESTART_DELAY)
             if self._spawn():
+                connected_at = self.clock()
                 while not (self.broken.wait(0.5) or self.finished.wait(0) or self.closed.is_set()):
                     self._check_network_recovery()
                 if self.closed.is_set():
                     break
+                if self.clock() - connected_at >= self.STABLE_CONNECTION_SECONDS:
+                    delay = self.RESTART_DELAY
                 if self.finished.is_set():
                     self.status('reconnecting', '临时 HTTPS 已中断，正在自动重建连接；网址会变化。')
             elif self.closed.is_set():
