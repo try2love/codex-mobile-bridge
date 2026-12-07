@@ -81,8 +81,8 @@ test('message pages keep first screen bounded and fetch process/body pages on de
  const older=await f.request('older',{before:'older'});assert(older.rows[0].order<page.rows[0].order);
 });
 
-test('offlineReader.capture handles both Codex Map timelines and non-Codex sync timelines without crashing',()=>{
- const app=fs.readFileSync('web/shell/app.js','utf8');
+for(const eol of ['\n','\r\n'])test(`offlineReader.capture handles Codex and sync timelines with ${eol==='\n'?'LF':'CRLF'} checkout`,()=>{
+ const app=fs.readFileSync('web/shell/app.js','utf8').replace(/\r?\n/g,eol).replace(/\r\n/g,'\n');
  assert.equal(app.includes('syncProcesses'),false,'removed hallucinated syncProcesses property');
  const start=app.indexOf('  offlineReader.capture=()=>{\n'),end=app.indexOf('\n  };\n}',start)+6;
  assert.ok(start>0&&end>start);
