@@ -80,3 +80,41 @@ class AccountModelBoundaries(unittest.TestCase):
         self.assertEqual(result['cache']['updatedAt'], before[0])
         self.assertEqual(result['cache']['identity'], 'account-A')
         self.assertEqual(result['cache']['state'], 'stale')
+
+    def test_same_account_rebind_during_cache_read_rejects_old_generation(self):
+        manager = self.manager
+        read = manager.model_store.read
+        def rebound(identity):
+            value = read(identity)
+            with manager.read_lock:
+                manager.binding_epochs['deepseek'] += 1
+            return value
+        with patch.object(manager.model_store, 'read', side_effect=rebound):
+            with self.assertRaisesRegex(BridgeUnavailable, '账号或配置已变化'):
+                manager._account_models('deepseek')
+
+    def test_refresh_predicate_switch_rejects_before_native_read(self):
+        manager = self.manager
+        manager._account_model_live.return_value = True
+        def changed(value):
+            self.identity = 'account-B'
+            return True
+        with self.assertRaisesRegex(BridgeUnavailable, '账号或配置已变化'):
+            manager._account_models('deepseek', refresh_if=changed)
+        manager._read.assert_not_called()
+
+    def test_display_projection_switch_rejects_catalog(self):
+        manager = self.manager
+        adapter = Mock()
+        adapter.store.resolve_session.return_value = {'surfaceDirKey': 'app'}
+        adapter._settings = {'chat': {'model': 'cached-A'}}
+        def changed(*args):
+            self.identity = 'account-B'
+            return 'cached-A', '', ''
+        adapter.cli.resolve_model_display.side_effect = changed
+        manager.adapters['antigravity'] = adapter
+        with patch.object(manager, '_desktop_model_directory', return_value={
+                'models': [{'id': 'cached-A'}], 'cache': {'identity': 'account-A'}}), \
+             patch.object(manager, '_model_live', return_value=True):
+            with self.assertRaisesRegex(BridgeUnavailable, '账号或配置已变化'):
+                manager._catalog_models('antigravity', 'chat', {})

@@ -12,7 +12,7 @@ Status: implemented
 ## 决策
 
 - **轻量 JSON 复制与单读零拷贝**：`bridge/clients/codex/catalog.py` 在 `ModelStore.directory()` 改用 `_copy_json_value()`；`bridge/clients/manager.py` 在 `DesktopSessions._read()` 记录共享等待计数，仅多请求并发共享（或 `action == 'account'`）时执行 `_copy_read()`，单等待方直接返回结果。
-- **单次请求内作用域级身份去重**：在 `_catalog_models()`、`_account_models()`、`_account_model_result()` 与 `_project_environments()` 中引入 `_verified_model_identity_scope()`，去重同一请求内连续无状态变化间隔的重复 `_account_model_identity()` 探测，保留跨 I/O 重验及写前强校验（`0f8a54ad` 不变量）。
+- **按真实读取边界校验身份**：目录读取前捕获身份；缓存读取、额度覆盖、原生 RPC、缓存写入和模型展示投影后重验账号，发布时同时检查绑定代次与关闭状态。只去掉纯计算区间的重复探测，不用线程局部标记或是否等待锁推断身份仍然有效。`_project_environments()` 同批纯投影复用一次账号身份。
 - **Antigravity 60 秒 TTL**：设置 `ANTIGRAVITY_MODEL_REFRESH_SECONDS = 60`，超时后在线读取自动刷新模型目录，上游不可达时仍回退保留 stale 缓存。
 - **轻量后台通知详查通道**：`DesktopSessions.notification_detail()` 针对声明 `supports_lightweight_detail = True` 的适配器传入 `{'background': True}`；`_list_activity()` 对已有 `lastUserInputAt` 且非活跃的会话跳过 `detail`；`channels.py::_scan_desktops()` 优先调用 `notification_detail`。
 
@@ -21,13 +21,13 @@ Status: implemented
 - **优点**：对全部桌面客户端（Antigravity、Claude、DeepSeek、ZCode）通用生效；保留并发读写隔离、写前校验（`0f8a54ad`）与离线回退；不改变对外 HTTP API 契约。
 - **缺点与权衡**：
   1. 单等待方 `_read()` 省略 `_copy_read()`，要求管理层内部读取方不原地修改返回对象（并发共享与 `account` 路径仍保留深拷贝隔离）。
-  2. `_verified_model_identity_scope()` 将连续前置探测收敛为单次作用域校验，后续改用 `binding_epochs` 与 I/O 后校验兜底，极端同步瞬时切号需依赖 I/O 后重验拦截。
+  2. 外部原生切号不会推进网关 `binding_epochs`，因此磁盘读取和写入后的身份检查不能由代次替代。缓存命中仍需入口和发布两次验证；冷目录额外验证 RPC 与写入边界。
   3. Antigravity 60 秒 TTL 缩短后，高频切换模型面板会触发轻量的本地语言服务轮询；离线/异常时降级至旧缓存。
   4. `_list_activity()` 与 `notification_detail()` 的最大降载收益需要适配器侧配合声明 `supports_lightweight_detail = True` 及返回 `lastUserInputAt`（未声明的适配器保持原行为不受影响）。
 
 ## 影响
 
-- **优化前后实测对比（`DesktopSessions` 独立进程 Wall-Clock 基准）**：
+- **上游 PR309 提交时报告的基准（不是本地修正后的性能承诺）**：
   - `detail`（229 条消息）：COLD `3,293 ms → 294.76 ms`（**11.17x**）；WARM `154 ms → 75.20 ms`（**2.05x**）。
   - `catalog(models)`：COLD `1,475 ms → 176.08 ms`（**8.38x**）；WARM `205 ms → 77.38 ms`（**2.65x**）。
   - `catalog(skills)`：COLD `640 ms → 184.62 ms`（**3.47x**）；WARM `167 ms → 72.26 ms`（**2.31x**）。
@@ -38,3 +38,5 @@ Status: implemented
 ## 验证
 
 已在当前 PR 分支执行：`python3 scripts/check-boundaries.py`、`tests/test_desktop_manager_perf.py`（8/8）、`test_desktop*.py`、`test_notification*.py`、`test_antigravity*.py`、`tests/test_pr297_safety_regressions.py` 及 note 格式/链接检查脚本。
+
+本地边界回归 `test_model_read_boundaries.py` 覆盖磁盘读写切号、无锁竞争条件读取、原生 RPC 切号、同账号重绑、刷新谓词和展示投影期间切号；刷新失败保留同账号原目录与时间戳。缓存命中身份检查按必要 I/O 边界计数，不以减少次数压过隔离要求。
