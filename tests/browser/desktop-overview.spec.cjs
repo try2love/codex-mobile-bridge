@@ -340,7 +340,7 @@ test('reopening network access recreates a removed transfer entry with its curre
   await page.locator('[data-tab="network"]').click();
   await expect(entry).toHaveCount(1);
   expect(await entry.evaluate(node => node === overviewFixture.previousTransferEntry)).toBe(false);
-  await page.locator('.module-setting').filter({has: entries}).locator(':scope > summary').click();
+  await expect(page.locator('#local-data-transfer > .section-head')).toBeVisible();
   const trigger = entry.locator('summary');
   await trigger.click();
   await expect(entry.locator('img')).toBeVisible();
