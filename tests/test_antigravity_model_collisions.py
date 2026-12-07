@@ -59,3 +59,38 @@ class ModelCollisions(unittest.TestCase):
         self.assertEqual(len(cli._build_catalog_from_status({'cascadeModelConfigData': data})['models']), 2)
         data['deprecatedModelReplacements']['legacy-orchestrator']['oldModelEnum'] = 'MODEL_NATIVE'
         self.assertEqual([r['id'] for r in cli._build_catalog_from_status({'cascadeModelConfigData': data})['models']], ['base'])
+
+    def test_descriptions_and_order_cannot_create_execution_authority(self):
+        from test_antigravity_238_orchestrator import _sample_238_status
+        cli = AntigravityCli()
+        status = _sample_238_status(include_argon=False)
+        rows = status['cascadeModelConfigData']['clientModelConfigs']
+        rows.insert(0, {'modelId': 'decoy-high', 'label': 'Decoy (High)',
+                        'modelOrAlias': {'model': 'MODEL_DECOY'}, 'tagDescription': 'execution'})
+        for catalog_rows in (rows, list(reversed(rows))):
+            data = {**status['cascadeModelConfigData'], 'clientModelConfigs': catalog_rows}
+            catalog = cli._build_catalog_from_status({'cascadeModelConfigData': data})
+            self.assertFalse(any(r['id'].startswith('orchestrator:') for r in catalog['models']))
+            native, selected, effort, _ = cli._resolve_from_catalog('gemini-pro-orchestrator-neon', None, catalog)
+            self.assertEqual((native, selected, effort), ('MODEL_PLACEHOLDER_M537', 'gemini-pro-orchestrator-neon', ''))
+
+    def test_group_default_uses_declared_thinking_suffix(self):
+        rows = [{'modelId': 'native-' + effort, 'label': 'Native (' + effort + ')',
+                 'modelOrAlias': {'model': 'MODEL_' + effort.upper()}} for effort in ('low', 'medium', 'high')]
+        data = {'clientModelConfigs': rows, 'groupedModels': {'native': {'defaultThinkingSuffix': 'high'}}}
+        catalog = AntigravityCli()._build_catalog_from_status({'cascadeModelConfigData': data})
+        self.assertEqual(catalog['models'][0]['defaultEffort'], 'high')
+
+    def test_unknown_optional_metadata_preserves_native_choices(self):
+        rows = [{'modelId': 'native-' + effort, 'label': 'Native (' + effort + ')',
+                 'modelOrAlias': {'model': 'MODEL_' + effort.upper()}} for effort in ('low', 'high')]
+        for unknown in ([], {}, False, None):
+            with self.subTest(value=unknown):
+                data = {'clientModelConfigs': rows,
+                        'groupedModels': {'native': {'defaultThinkingSuffix': unknown}},
+                        'deprecatedModelReplacements': {'native-low': {
+                            'oldModelEnum': 'MODEL_LOW', 'newModelId': unknown, 'newModelEnum': unknown}}}
+                cli = AntigravityCli()
+                catalog = cli._build_catalog_from_status({'cascadeModelConfigData': data})
+                self.assertEqual(catalog['models'][0]['efforts'], ['low', 'high'])
+                self.assertEqual(cli._resolve_from_catalog('native-low', None, catalog)[0], 'MODEL_LOW')

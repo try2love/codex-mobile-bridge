@@ -1,4 +1,4 @@
-"""Unit tests for Antigravity 2.38 two-tier orchestrators and bridge optimizations."""
+"""Unit tests for Antigravity native orchestrator compatibility and bridge optimizations."""
 import json
 from pathlib import Path
 import sqlite3
@@ -125,116 +125,29 @@ class Antigravity238OrchestratorTests(unittest.TestCase):
         self.project = Path(self.temp.name) / 'proj'
         self.project.mkdir(parents=True)
 
-    def test_filters_orphan_argon_and_builds_two_tier_orchestrators(self):
+    def test_native_catalog_uses_explicit_retirement_without_synthetic_executors(self):
         cli = AntigravityCli(self.home)
         status = _sample_238_status(include_argon=True)
-        quota_snap = {'groups': quota_groups(_sample_quota_raw()), 'status': 'ready', 'checkedAt': 100.0}
+        quota = {'groups': quota_groups(_sample_quota_raw()), 'status': 'ready', 'checkedAt': 100.0}
         with mock.patch.object(cli, 'user_status', return_value=status), \
-                mock.patch.object(cli, 'quota_snapshot', return_value=quota_snap):
-            cat = cli.catalog_models(surface='app')
-
-        by_id = {row['id']: row for row in cat['models']}
-        # Orphan Orchestrator (Argon) is filtered; Sonnet and Hydrogen do not spawn orchestrator rows.
-        self.assertEqual(
-            list(by_id.keys()),
-            [
-                'gemini-4-neon',
-                'gemini-4-carbon',
-                'gemini-4-hydrogen',
-                'claude-opus-5-5',
-                'claude-sonnet-5-5',
-                'orchestrator:gemini-4-neon',
-                'orchestrator:gemini-4-carbon',
-                'orchestrator:claude-opus-5-5',
-            ],
-        )
+                mock.patch.object(cli, 'quota_snapshot', return_value=quota):
+            catalog = cli.catalog_models(surface='app')
+        by_id = {r['id']: r for r in catalog['models']}
         self.assertNotIn('gemini-pro-orchestrator-argon', by_id)
-        self.assertNotIn('orchestrator:gemini-4-argon', by_id)
-        self.assertNotIn('orchestrator:claude-sonnet-5-5', by_id)
-        self.assertNotIn('orchestrator:gemini-4-hydrogen', by_id)
+        self.assertFalse(any(key.startswith('orchestrator:') for key in by_id))
+        native = by_id['gemini-pro-orchestrator-neon']
+        self.assertTrue(native['orchestrator'])
+        self.assertEqual(native['nativeModel'], 'MODEL_PLACEHOLDER_M537')
+        self.assertEqual(native['efforts'], [])
+        self.assertEqual([w['id'] for w in native['quotaWindows']], ['gemini-5h', 'gemini-weekly'])
+        self.assertEqual(by_id['gemini-4-neon']['efforts'], ['low', 'medium', 'high', 'xhigh'])
+        self.assertEqual(cli.resolve_model_display('app', 'MODEL_PLACEHOLDER_M537'),
+                         ('gemini-pro-orchestrator-neon', '', 'Orchestrator (Neon)'))
 
-        neon_orch = by_id['orchestrator:gemini-4-neon']
-        self.assertTrue(neon_orch['orchestrator'])
-        self.assertEqual(neon_orch['name'], 'Orchestrator · Gemini 4 Neon')
-        self.assertEqual(neon_orch['plannerName'], 'Gemini 4 Neon')
-        self.assertEqual(neon_orch['plannerModelId'], 'gemini-4-neon')
-        self.assertEqual(neon_orch['efforts'], ['low', 'medium', 'high', 'xhigh'])
-        self.assertEqual(neon_orch['defaultEffort'], 'high')
-        self.assertEqual(neon_orch['nativeModel'], 'MODEL_PLACEHOLDER_M537')
-        self.assertEqual(neon_orch['variants']['high']['id'], 'gemini-pro-orchestrator-neon')
-        self.assertEqual(neon_orch['variants']['high']['nativeModel'], 'MODEL_PLACEHOLDER_M537')
-        self.assertNotIn('executionModel', neon_orch['variants']['high'])
-        for eff, expected_enum in (('low', 'MODEL_PLACEHOLDER_M534'), ('medium', 'MODEL_PLACEHOLDER_M533'), ('xhigh', 'MODEL_PLACEHOLDER_M535')):
-            self.assertEqual(neon_orch['variants'][eff]['nativeModel'], expected_enum)
-            self.assertEqual(neon_orch['variants'][eff]['executionModel'], 'MODEL_PLACEHOLDER_M525')
-        self.assertEqual([w['id'] for w in neon_orch['quotaWindows']], ['gemini-5h', 'gemini-weekly'])
-
-        carbon_orch = by_id['orchestrator:gemini-4-carbon']
-        self.assertEqual(carbon_orch['defaultEffort'], 'medium')
-        self.assertEqual(carbon_orch['nativeModel'], 'MODEL_PLACEHOLDER_M667')
-        self.assertEqual(carbon_orch['variants']['medium']['id'], 'gemini-pro-orchestrator')
-        self.assertNotIn('executionModel', carbon_orch['variants']['medium'])
-        self.assertEqual(carbon_orch['variants']['high']['executionModel'], 'MODEL_PLACEHOLDER_M525')
-        self.assertEqual([w['id'] for w in carbon_orch['quotaWindows']], ['gemini-5h', 'gemini-weekly'])
-
-        opus_orch = by_id['orchestrator:claude-opus-5-5']
-        self.assertEqual(opus_orch['plannerName'], 'Claude Opus 5.5')
-        self.assertEqual(opus_orch['defaultEffort'], 'medium')
-        self.assertEqual(opus_orch['variants']['high']['nativeModel'], 'MODEL_PLACEHOLDER_M402')
-        self.assertEqual(opus_orch['variants']['high']['executionModel'], 'MODEL_PLACEHOLDER_M525')
-        self.assertEqual([w['id'] for w in opus_orch['quotaWindows']], ['3p-5h', '3p-weekly'])
-
-        # Backward compatibility and non-colliding reverse lookups.
-        self.assertEqual(
-            cli.resolve_model_display('app', 'gemini-pro-orchestrator-neon'),
-            ('orchestrator:gemini-4-neon', 'high', 'Orchestrator · Gemini 4 Neon'),
-        )
-        self.assertEqual(
-            cli.resolve_model_display('app', 'MODEL_PLACEHOLDER_M537'),
-            ('orchestrator:gemini-4-neon', 'high', 'Orchestrator · Gemini 4 Neon'),
-        )
-        self.assertEqual(
-            cli.resolve_model_display('app', 'gemini-pro-orchestrator'),
-            ('orchestrator:gemini-4-carbon', 'medium', 'Orchestrator · Gemini 4 Carbon'),
-        )
-        self.assertEqual(
-            cli.resolve_model_display('app', 'MODEL_PLACEHOLDER_M667'),
-            ('orchestrator:gemini-4-carbon', 'medium', 'Orchestrator · Gemini 4 Carbon'),
-        )
-        self.assertEqual(
-            cli.resolve_model_display('app', 'MODEL_PLACEHOLDER_M534'),
-            ('gemini-4-neon', 'low', 'Gemini 4 Neon'),
-        )
-        self.assertEqual(
-            cli.resolve_model_display('app', 'MODEL_PLACEHOLDER_M401'),
-            ('claude-opus-5-5', 'medium', 'Claude Opus 5.5'),
-        )
-        self.assertEqual(
-            cli.resolve_model_display('app', 'MODEL_PLACEHOLDER_M681'),
-            ('MODEL_PLACEHOLDER_M681', '', 'MODEL_PLACEHOLDER_M681'),
-        )
-
-        # current_model_quota maps orchestrator:* and legacy enums to exact pools without family guessing.
-        with mock.patch.object(cli, 'quota_snapshot', return_value=quota_snap):
-            q_neon = cli.current_model_quota('app', 'orchestrator:gemini-4-neon', 'Orchestrator · Gemini 4 Neon')
-            q_opus = cli.current_model_quota('app', 'orchestrator:claude-opus-5-5', 'Orchestrator · Claude Opus 5.5')
-            q_unknown = cli.current_model_quota('app', 'MODEL_PLACEHOLDER_M681')
-        self.assertEqual([w['id'] for w in q_neon['quotaWindows']], ['gemini-5h', 'gemini-weekly'])
-        self.assertEqual([w['id'] for w in q_opus['quotaWindows']], ['3p-5h', '3p-weekly'])
-        self.assertEqual(q_unknown['quotaWindows'], [])
-
-        # overlay_live_quota also preserves orchestrator quotaWindows on cached catalogs.
-        with mock.patch.object(cli, 'quota_snapshot', return_value=quota_snap):
-            re_overlaid = cli.overlay_live_quota('app', {'models': cat['models']})
-        re_by_id = {row['id']: row for row in re_overlaid['models']}
-        self.assertEqual([w['id'] for w in re_by_id['orchestrator:claude-opus-5-5']['quotaWindows']], ['3p-5h', '3p-weekly'])
-
-    def test_send_and_start_wire_protocol_for_two_tier_and_native_orchestrators(self):
+    def test_send_and_start_preserve_native_mapping_and_reject_unverified_combinations(self):
         cli = AntigravityCli(self.home)
-        status = _sample_238_status()
-        calls = []
-
-        def fake_rpc(method, payload=None, *, surface='app', expected_identity=None, return_identity=False):
+        status, calls = _sample_238_status(), []
+        def rpc(method, payload=None, **kwargs):
             calls.append((method, payload))
             if method == 'GetUserStatus':
                 return {'userStatus': status}
@@ -243,43 +156,20 @@ class Antigravity238OrchestratorTests(unittest.TestCase):
             if method == 'StartCascade':
                 return {'cascadeId': CID, 'projectEnvInfo': {'workspaceUris': [self.project.as_uri()]}}, {'pid': 1}
             return {}
-
         with mock.patch.object(cli, 'source_identity', return_value={'pid': 1}), \
-                mock.patch.object(cli, 'call_ls_rpc', side_effect=fake_rpc):
-            # Two-tier variant sends requested_model + plan_execute_config.execution_model.
-            cli.send_user_message(CID, 'plan deep', model='orchestrator:gemini-4-neon', effort='low')
-            send_two_tier = [p for m, p in calls if m == 'SendUserCascadeMessage'][-1]
-            self.assertEqual(
-                send_two_tier['cascade_config'],
-                {
-                    'planner_config': {
-                        'requested_model': {'model': 'MODEL_PLACEHOLDER_M534'},
-                        'plan_execute_config': {'execution_model': 'MODEL_PLACEHOLDER_M525'},
-                    }
-                },
-            )
-
-            # Native orchestrator variant sends requested_model only.
-            cli.send_user_message(CID, 'plan native', model='orchestrator:gemini-4-neon', effort='high')
-            send_native = [p for m, p in calls if m == 'SendUserCascadeMessage'][-1]
-            self.assertEqual(
-                send_native['cascade_config'],
-                {'planner_config': {'requested_model': {'model': 'MODEL_PLACEHOLDER_M537'}}},
-            )
-
-            # Legacy flat orchestrator ID sends native orchestrator enum.
-            cli.send_user_message(CID, 'legacy', model='gemini-pro-orchestrator')
-            send_legacy = [p for m, p in calls if m == 'SendUserCascadeMessage'][-1]
-            self.assertEqual(
-                send_legacy['cascade_config'],
-                {'planner_config': {'requested_model': {'model': 'MODEL_PLACEHOLDER_M667'}}},
-            )
-
-            # StartCascade transmits requested_model cleanly for two-tier Claude Opus orchestrator.
-            cid, _ = cli.start_cascade(surface='app', model='orchestrator:claude-opus-5-5', effort='high', cwd=str(self.project))
+                mock.patch.object(cli, 'call_ls_rpc', side_effect=rpc):
+            for model, effort, native in [('gemini-pro-orchestrator-neon', None, 'MODEL_PLACEHOLDER_M537'),
+                                           ('gemini-4-neon', 'low', 'MODEL_PLACEHOLDER_M534')]:
+                cli.send_user_message(CID, 'go', model=model, effort=effort)
+                sent = [payload for method, payload in calls if method == 'SendUserCascadeMessage'][-1]
+                self.assertEqual(sent['cascade_config'], {'planner_config': {'requested_model': {'model': native}}})
+            count = len([c for c in calls if c[0] == 'SendUserCascadeMessage'])
+            with self.assertRaises(ValueError):
+                cli.send_user_message(CID, 'invalid', model='orchestrator:claude-opus-5-5', effort='high')
+            self.assertEqual(len([c for c in calls if c[0] == 'SendUserCascadeMessage']), count)
+            cid, _ = cli.start_cascade(model='gemini-pro-orchestrator-neon', cwd=str(self.project))
             self.assertEqual(cid, CID)
-            start_payload = [p for m, p in calls if m == 'StartCascade'][-1]
-            self.assertEqual(start_payload['requested_model'], 'MODEL_PLACEHOLDER_M402')
+            self.assertEqual([p for m, p in calls if m == 'StartCascade'][-1]['requested_model'], 'MODEL_PLACEHOLDER_M537')
 
     def test_local_user_status_cache_avoids_model_catalog_on_display_and_commands(self):
         catalog_probe = mock.Mock(side_effect=AssertionError('must not invoke full model_catalog'))
@@ -303,18 +193,18 @@ class Antigravity238OrchestratorTests(unittest.TestCase):
 
             # resolve_model_display builds local index from fresh _user_status_cache without calling model_catalog.
             self.assertEqual(
-                cli.resolve_model_display('app', 'orchestrator:gemini-4-neon', 'low', refresh_if_unknown=True),
-                ('orchestrator:gemini-4-neon', 'low', 'Orchestrator · Gemini 4 Neon'),
+                cli.resolve_model_display('app', 'gemini-4-neon', 'low', refresh_if_unknown=True),
+                ('gemini-4-neon', 'low', 'Gemini 4 Neon'),
             )
             self.assertEqual(
                 cli.resolve_model_display('app', 'MODEL_PLACEHOLDER_M537', refresh_if_unknown=True),
-                ('orchestrator:gemini-4-neon', 'high', 'Orchestrator · Gemini 4 Neon'),
+                ('gemini-pro-orchestrator-neon', '', 'Orchestrator (Neon)'),
             )
 
             # Clear local caches and test slash_commands -> _raw_model_for_commands also uses fresh _user_status_cache.
             cli._base_cache.clear()
             cli._variant_cache.clear()
-            cmds = cli.slash_commands(surface='app', model='orchestrator:claude-opus-5-5', effort='medium')
+            cmds = cli.slash_commands(surface='app', model='claude-opus-5-5', effort='medium')
             self.assertEqual([c['id'] for c in cmds], ['plan'])
             slash_payload = [p for m, p in rpc_calls if m == 'GetSlashCommands'][-1]
             self.assertEqual(slash_payload['cascadeConfig']['plannerConfig']['requestedModel']['model'], 'MODEL_PLACEHOLDER_M401')
@@ -459,7 +349,7 @@ class Antigravity238OrchestratorTests(unittest.TestCase):
             self.assertEqual(disp.call_count, 2)
             self.assertTrue(disp.call_args.kwargs.get('refresh_if_unknown'))
 
-    def test_adapter_settings_detail_and_send_for_two_tier_and_legacy_orchestrators(self):
+    def test_adapter_settings_detail_and_send_preserve_native_orchestrator(self):
         app_root = self.home / '.gemini' / 'antigravity'
         logs = app_root / 'brain' / CID / '.system_generated' / 'logs'
         logs.mkdir(parents=True)
@@ -506,34 +396,33 @@ class Antigravity238OrchestratorTests(unittest.TestCase):
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.cli, 'source_identity', return_value={'pid': 9}), \
                 mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
-            saved = adapter.call('settings', sid, {'model': 'orchestrator:gemini-4-neon', 'effort': 'low'})
-            self.assertEqual(saved, {'status': 'accepted', 'model': 'orchestrator:gemini-4-neon', 'effort': 'low'})
+            saved = adapter.call('settings', sid, {'model': 'gemini-pro-orchestrator-neon', 'effort': ''})
+            self.assertEqual(saved, {'status': 'accepted', 'model': 'gemini-pro-orchestrator-neon'})
             detail = adapter.call('detail', sid, {})
-            self.assertEqual(detail['session']['model'], 'orchestrator:gemini-4-neon')
-            self.assertEqual(detail['session']['effort'], 'low')
-            self.assertEqual(detail['session']['modelDisplayName'], 'Orchestrator · Gemini 4 Neon')
+            self.assertEqual(detail['session']['model'], 'gemini-pro-orchestrator-neon')
+            self.assertEqual(detail['session']['effort'], '')
+            self.assertEqual(detail['session']['modelDisplayName'], 'Orchestrator (Neon)')
             self.assertEqual([w['id'] for w in detail['session']['quotaWindows']], ['gemini-5h', 'gemini-weekly'])
 
-            adapter.call('send', sid, {'text': 'go two tier'})
+            adapter.call('send', sid, {'text': 'go native'})
             send_payload = [p for m, p in calls if m == 'SendUserCascadeMessage'][-1]
             self.assertEqual(
                 send_payload['cascade_config'],
                 {
                     'planner_config': {
-                        'requested_model': {'model': 'MODEL_PLACEHOLDER_M534'},
-                        'plan_execute_config': {'execution_model': 'MODEL_PLACEHOLDER_M525'},
+                        'requested_model': {'model': 'MODEL_PLACEHOLDER_M537'},
                     }
                 },
             )
 
-            # Legacy persisted setting migrates cleanly on detail & send.
+            # Legacy persisted selection remains the same native choice.
             adapter._update_session_settings(sid, model='gemini-pro-orchestrator-neon', effort='')
             adapter.cli._variant_cache.clear()
             adapter.cli._base_cache.clear()
             legacy_detail = adapter.call('detail', sid, {})
-            self.assertEqual(legacy_detail['session']['model'], 'orchestrator:gemini-4-neon')
-            self.assertEqual(legacy_detail['session']['effort'], 'high')
-            self.assertEqual(legacy_detail['session']['modelDisplayName'], 'Orchestrator · Gemini 4 Neon')
+            self.assertEqual(legacy_detail['session']['model'], 'gemini-pro-orchestrator-neon')
+            self.assertEqual(legacy_detail['session']['effort'], '')
+            self.assertEqual(legacy_detail['session']['modelDisplayName'], 'Orchestrator (Neon)')
 
 
 if __name__ == '__main__':

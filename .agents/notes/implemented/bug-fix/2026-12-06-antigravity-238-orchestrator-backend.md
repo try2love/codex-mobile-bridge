@@ -32,3 +32,5 @@ Status: implemented
 已在当前 PR 分支独立执行：`python3 scripts/check-boundaries.py`、`tests/test_antigravity_238_orchestrator.py`（6/6）、`tests/test_pr297_safety_regressions.py`、`test_antigravity*.py`、`test_desktop*.py` 及 note 校验脚本。
 
 兼容性边界由[原生模型权威记录](2026-12-07-antigravity-native-model-authority.md)进一步约束：仅缺少基础模型不再过滤合法原生条目，原实现的目录缺席推断被明确替换元数据取代。
+
+两层组合的名称/描述推断也由上述原生模型权威记录取代：当前保留原生 Orchestrator 和已声明思考变体，不合成未确认的执行配置。原六项测试中组合推断断言已改为验证原生映射和拒绝猜测，后台轻量与数据库兼容用例保留。
