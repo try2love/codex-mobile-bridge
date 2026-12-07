@@ -323,9 +323,17 @@ test('saved credentials load when their settings open and preserve a draft typed
 
 test('reopening network access recreates a removed transfer entry with its current grant', async ({page, browserName}) => {
   const check = await openOverview(page, browserName, {populated: true});
+  const transfer = page.locator('#local-data-transfer');
   const entries = page.locator('#local-transfer-entries');
   const entry = entries.locator('details').filter({hasText: '192.168.1.24:8787'});
   await page.locator('[data-tab="network"]').click();
+  await expect(transfer).not.toHaveAttribute('open', '');
+  await expect(entries).toBeHidden();
+  expect(await transfer.evaluate(node => Boolean(node.compareDocumentPosition(
+    document.getElementById('network-advanced')) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  await transfer.locator(':scope > summary').focus();
+  await page.keyboard.press('Space');
+  await expect(entries).toBeVisible();
   await expect(entry).toHaveCount(1);
   await entry.evaluate(node => { overviewFixture.previousTransferEntry = node; });
   await page.locator('[data-tab="overview"]').click();
@@ -340,7 +348,8 @@ test('reopening network access recreates a removed transfer entry with its curre
   await page.locator('[data-tab="network"]').click();
   await expect(entry).toHaveCount(1);
   expect(await entry.evaluate(node => node === overviewFixture.previousTransferEntry)).toBe(false);
-  await expect(page.locator('#local-data-transfer > .section-head')).toBeVisible();
+  await expect(transfer).toHaveAttribute('open', '');
+  await expect(transfer.locator(':scope > summary')).toBeVisible();
   const trigger = entry.locator('summary');
   await trigger.click();
   await expect(entry.locator('img')).toBeVisible();
