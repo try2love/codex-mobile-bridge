@@ -555,6 +555,17 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         if step_ts is not None:
             step_ts *= 1000
 
+        if step.get('_statusOnly') is True:
+            if step_type == 'USER_INPUT':
+                pending_tool_msgs.clear()
+                current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed',
+                                'messages': [], '_startStep': step_index}
+                turns.append(current_turn)
+            else:
+                turn = ensure_turn(step_index)
+                turn['status'] = advance_turn_status(turn['status'], step)
+            continue
+
         followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
         if step_type == 'USER_INPUT' or followup_text is not None:
             pending_tool_msgs.clear()

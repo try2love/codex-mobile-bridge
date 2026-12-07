@@ -1347,15 +1347,6 @@ class AntigravityStore:
             raise ValueError('原生会话路径无效')
         compact_path = logs_dir / 'transcript.jsonl'
         full_path = logs_dir / 'transcript_full.jsonl'
-        if not compact_path.is_file():
-            return {
-                'messages': [],
-                'turns': [],
-                'history': {'hasMore': False, 'before': None},
-                'contextUsage': None,
-                '_lastStepIndex': None,
-            }
-
         before_index = None
         if before is not None and str(before).strip() != '':
             try:
@@ -1363,7 +1354,7 @@ class AntigravityStore:
             except ValueError as exc:
                 raise ValueError('历史游标格式无效') from exc
 
-        all_steps = self._load_reconciled_steps(compact_path)
+        all_steps = self._load_reconciled_steps(compact_path) if compact_path.is_file() else []
         last_step_index = all_steps[-1]['step_index'] if all_steps else None
         turn_fork_points = compute_turn_fork_points(all_steps, session_active=session_active)
         steps = [s for s in all_steps if before_index is None or s['step_index'] < before_index]

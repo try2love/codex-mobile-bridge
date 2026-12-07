@@ -133,3 +133,31 @@ class NotificationBoundaries(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(errors, [])
         self.assertTrue(entered_during_send, 'notification read was blocked by a sending operation')
+
+    def test_tail_keeps_recovery_and_new_turn_boundaries(self):
+        cli = AntigravityCli(self.root / 'home')
+        raw = {'steps': [
+            {'type': 'CORTEX_STEP_TYPE_ERROR_MESSAGE', 'status': 'CORTEX_STEP_STATUS_DONE',
+             'errorMessage': {'error': {'userErrorMessage': 'temporary'}}},
+            {'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', 'status': 'CORTEX_STEP_STATUS_DONE'},
+            {'type': 'CORTEX_STEP_TYPE_USER_INPUT', 'status': 'CORTEX_STEP_STATUS_DONE'},
+            {'type': 'CORTEX_STEP_TYPE_ERROR_MESSAGE', 'status': 'CORTEX_STEP_STATUS_DONE',
+             'errorMessage': {'error': {'userErrorMessage': 'quota'}}},
+        ]}
+        with mock.patch.object(cli, 'call_ls_rpc', return_value=raw):
+            tail = cli.tail_error_steps(CID, 1, expected_step_count=5)
+        page = self.page([{'step_index': 0, 'type': 'USER_INPUT'}], extra_tail_steps=tail)
+        self.assertEqual([(t['turnId'], t['status']) for t in page['turns']],
+                         [('turn-0', 'completed'), ('turn-3', 'failed')])
+        (self.logs / 'transcript.jsonl').unlink()
+        page = self.store.read_transcript_page(self.root / 'native', CID, extra_tail_steps=tail[2:])
+        self.assertEqual([(t['turnId'], t['status']) for t in page['turns']], [('turn-3', 'failed')])
+
+    def test_tail_requires_bounded_count_and_response(self):
+        cli = AntigravityCli(self.root / 'home')
+        with mock.patch.object(cli, 'call_ls_rpc', return_value={'steps': [{}] * 33}) as rpc:
+            self.assertEqual(cli.tail_error_steps(CID, 0), [])
+            self.assertEqual(cli.tail_error_steps(CID, 0, expected_step_count=500), [])
+            rpc.assert_not_called()
+            with self.assertRaises(ValueError):
+                cli.tail_error_steps(CID, 0, expected_step_count=1)

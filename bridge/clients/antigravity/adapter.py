@@ -909,6 +909,8 @@ class Antigravity:
                     raw_ls_steps if isinstance(raw_ls_steps, int) else 0,
                 )
                 last_idx = page.get('_lastStepIndex')
+                if last_idx is None:
+                    last_idx = -1
                 if (isinstance(last_idx, int) and expected_steps > last_idx + 1
                         and (expected_steps - (last_idx + 1)) <= 32):
                     try:

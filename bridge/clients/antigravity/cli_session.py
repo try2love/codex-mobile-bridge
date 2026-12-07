@@ -967,7 +967,7 @@ class AntigravityCli:
         return val if isinstance(val, int) and val >= 0 else None
 
     @staticmethod
-    def _normalize_ls_error_step(raw_step, fallback_index):
+    def _normalize_ls_tail_step(raw_step, fallback_index):
         if not isinstance(raw_step, dict):
             return None
         status = str(raw_step.get('status') or '')
@@ -978,6 +978,10 @@ class AntigravityCli:
         step_index = src_info.get('stepIndex') if isinstance(src_info.get('stepIndex'), int) else fallback_index
         created_at = str(meta.get('createdAt') or '')
         raw_type = str(raw_step.get('type') or '')
+        if raw_type == 'CORTEX_STEP_TYPE_USER_INPUT' or (
+                raw_type == 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' and status == 'CORTEX_STEP_STATUS_DONE'):
+            return {'step_index': step_index, 'type': raw_type.removeprefix('CORTEX_STEP_TYPE_'),
+                    'status': 'DONE', '_statusOnly': True}
         if raw_type == 'CORTEX_STEP_TYPE_ERROR_MESSAGE' or isinstance(raw_step.get('errorMessage'), dict):
             em = raw_step.get('errorMessage') if isinstance(raw_step.get('errorMessage'), dict) else {}
             err_obj = em.get('error')
@@ -1033,10 +1037,10 @@ class AntigravityCli:
         return None
 
     def tail_error_steps(self, conversation_id, start_index, *, surface='app', expected_step_count=None):
-        """Fetch only unlogged tail error steps (e.g., quota 429) starting at start_index."""
+        """Read bounded missing errors plus the turn/recovery evidence needed to interpret them."""
         if not conversation_id or not isinstance(start_index, int) or start_index < 0:
             return []
-        if expected_step_count is not None and (expected_step_count - start_index) > 32:
+        if type(expected_step_count) is not int or not 0 < expected_step_count - start_index <= 32:
             return []
         target = endpoint(surface, self.home)
         verify_endpoint(target)
@@ -1056,9 +1060,11 @@ class AntigravityCli:
         raw_steps = res.get('steps') if isinstance(res, dict) else None
         results = []
         if isinstance(raw_steps, list):
+            if len(raw_steps) > 32:
+                raise ValueError('原生尾部状态超出读取范围')
             for idx, raw_step in enumerate(raw_steps):
-                normalized = self._normalize_ls_error_step(raw_step, start_index + idx)
-                if normalized is not None and normalized['step_index'] >= start_index:
+                normalized = self._normalize_ls_tail_step(raw_step, start_index + idx)
+                if normalized is not None and start_index <= normalized['step_index'] < expected_step_count:
                     results.append(normalized)
         verify_endpoint(target)
         with self._cache_lock:
