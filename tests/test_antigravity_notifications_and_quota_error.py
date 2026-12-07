@@ -227,6 +227,11 @@ class AntigravityNotificationsAndQuotaErrorTests(unittest.TestCase):
         notif.completions[key] = {'anchor': 'turn-10', 'running': [f'turn-{i}' for i in range(190, 70, -1)], 'pending': []}
 
         adapter = manager.adapters['antigravity']
+        adapter._update_session_settings(sid, model='legacy-orchestrator', effort='')
+
+        def display(surface, model, effort='', **kwargs):
+            self.assertFalse(kwargs.get('refresh_if_unknown'), 'background detail fetched display metadata')
+            return model, effort, ''
 
         def fake_rpc(method, payload=None, *, surface='app', expected_identity=None, return_identity=False):
             if method == 'GetAllCascadeTrajectories':
@@ -246,7 +251,12 @@ class AntigravityNotificationsAndQuotaErrorTests(unittest.TestCase):
             return {}
 
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
-                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc):
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=fake_rpc) as rpc, \
+                mock.patch.object(manager, 'notification_detail', wraps=manager.notification_detail) as reader, \
+                mock.patch.object(adapter, 'account_scope', side_effect=AssertionError('background account read')), \
+                mock.patch.object(adapter.cli, 'resolve_model_display', side_effect=display), \
+                mock.patch.object(adapter.cli, 'context_window_metadata', side_effect=AssertionError('background context read')), \
+                mock.patch.object(adapter.cli, 'current_model_quota', side_effect=AssertionError('background quota read')):
             # Scan 1: migrates stuck anchor turn-10 -> turn-200 with sequence=200 and caps running list <= 64.
             notif.desktop_poll_at = 0
             notif.scan()
@@ -295,6 +305,17 @@ class AntigravityNotificationsAndQuotaErrorTests(unittest.TestCase):
             self.assertEqual(events[-1]['title'], 'Antigravity 需要你处理')
             # Ensure privacy: raw error details stay in chat detail, never leaked in notification body.
             self.assertNotIn('Individual quota reached', str(events[-1]))
+            self.assertGreaterEqual(reader.call_count, 3)
+            self.assertEqual({call.args[0] for call in rpc.call_args_list},
+                             {'GetAllCascadeTrajectories', 'GetCascadeTrajectorySteps'})
+            # A repeated scan and a reloaded durable ledger must not replay history.
+            notif.desktop_poll_at = 0
+            notif.scan()
+            self.assertEqual(notif.mobile.read()['events'], events)
+            restarted = Notifications(mock.Mock(spec=[]), data_dir, desktop_sessions=manager)
+            self.addCleanup(restarted.close)
+            restarted.scan()
+            self.assertEqual(restarted.mobile.read()['events'], events)
 
 
 if __name__ == '__main__':

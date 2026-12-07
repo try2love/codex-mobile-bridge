@@ -43,3 +43,5 @@ Status: implemented
 GetCascadeTrajectorySteps 沿用共享只读 RPC 分派，不进入发送写锁。真实 RPC 调用链夹具在持有发送锁时验证尾部读取仍能进入传输；停止、授权、发送的串行与不重放约束保持。
 
 尾部补读保留错误及必要的原生 USER_INPUT／成功 PLANNER_RESPONSE 状态边界，后两者不伪造正文；恢复或下一轮错误因此不会被错误合并。空转录可用有界原生尾部恢复状态。未知步数、超过32步的缺口不发起无界补读，响应超过32步拒绝发布；这些情况下继续读已有历史，不退回整条大轨迹。
+
+本地组合回归通过真实 DesktopSessions.notification_detail 进入 background 详情：未打开聊天的原生尾部错误仍生成一次 attention；账号、模型刷新、额度和上下文 RPC 均不参与该后台读取。反复扫描和重新加载持久通知账本不重发历史；原生错误文本不进入通知正文。旧状态迁移与恢复 completion 也通过同一路径验证。
