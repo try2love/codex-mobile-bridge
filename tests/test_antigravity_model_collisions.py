@@ -29,3 +29,17 @@ class ModelCollisions(unittest.TestCase):
         catalog = cli._build_catalog_from_status({'cascadeModelConfigData': {'clientModelConfigs': rows}})
         self.assertEqual(len(catalog['models']), 1)
         self.assertEqual(catalog['models'][0]['efforts'], ['low', 'high'])
+
+    def test_legacy_flat_catalog_preserves_native_orchestrator_selection(self):
+        cli = AntigravityCli()
+        rows = [
+            {'modelId': 'simple-model', 'label': 'Simple Model',
+             'modelOrAlias': {'model': 'MODEL_SIMPLE'}},
+            {'modelId': 'legacy-orchestrator', 'label': 'Orchestrator (Legacy Planner)',
+             'modelOrAlias': {'model': 'MODEL_LEGACY_ORCH'}},
+        ]
+        catalog = cli._build_catalog_from_status({'cascadeModelConfigData': {'clientModelConfigs': rows}})
+        self.assertEqual({row['id'] for row in catalog['models']}, {row['modelId'] for row in rows})
+        for row in rows:
+            native, canonical, effort, _ = cli._resolve_from_catalog(row['modelId'], None, catalog)
+            self.assertEqual((native, canonical, effort), (row['modelOrAlias']['model'], row['modelId'], ''))
