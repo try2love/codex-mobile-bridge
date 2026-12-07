@@ -4733,7 +4733,8 @@ const en={
 "排队操作无效":"Invalid queue action",
 "协作面板":"Swarm board",
 "内容较长，仅展示最新部分。":"Output is long; showing only the latest portion.",
-"暂无可展示的任务详情。":"No task details available to display."
+"暂无可展示的任务详情。":"No task details available to display.",
+"规划 + 执行":"Plan + Execute"
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}

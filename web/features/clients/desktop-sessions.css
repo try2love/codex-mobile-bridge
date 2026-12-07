@@ -11,3 +11,13 @@
 .model-choice-badge{font-size:11px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--muted);margin-left:auto;margin-right:6px;white-space:nowrap}
 .model-choice-badge.badge-warning{color:#b45309;border-color:color-mix(in srgb,#d97706 40%,transparent)}
 .model-choice-badge.badge-exhausted{color:#dc2626;border-color:color-mix(in srgb,#dc2626 40%,transparent)}
+:is(#model-dialog,.ds-model-dialog) .model-options.is-grouped{display:flex;flex-direction:column;grid-auto-rows:auto;max-height:min(280px,42dvh)}
+:is(#model-dialog,.ds-model-dialog) .model-options.is-grouped>*{flex:none}
+.ds-model-group{display:flex;flex-direction:column;gap:3px;min-width:0}
+.ds-model-group>*{flex:none}
+.ds-model-group:not(:first-child){margin-top:4px;padding-top:7px;border-top:1px solid var(--line)}
+.ds-model-group:not(:last-child){padding-bottom:6px;border-bottom:1px solid var(--line);margin-bottom:2px}
+.ds-model-group-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;padding:3px 10px 4px;font-size:11px;line-height:1.3}
+.ds-model-group-title{font-weight:650;letter-spacing:.02em;color:var(--muted)}
+.ds-model-group-subtitle{padding:1px 6px;border:1px solid var(--line);border-radius:999px;background:var(--raised);color:var(--muted);font-size:10px;font-weight:500;white-space:nowrap}
+@media(max-height:700px){:is(#model-dialog,.ds-model-dialog) .model-options.is-grouped{max-height:min(210px,30dvh)}}
