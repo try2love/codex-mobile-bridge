@@ -969,13 +969,20 @@ class AntigravityCli:
             raise ValueError('该互动请求来源不匹配')
         # Display caches cannot authorize a response: a question may have been
         # answered, or moved to another parent, since it was shown.
-        self.waiting_state_by_cid(
-            surface=surface,
-            max_age=0.0,
-            **({'expected_identity': expected_identity} if expected_identity is not None else {}),
-        )
-        with self._cache_lock:
-            meta = self._waiting_cache.get(request_id)
+        with self._trajectories_lock:
+            with self._cache_lock:
+                cache_gen = self._cache_generation
+            self.waiting_state_by_cid(
+                surface=surface,
+                max_age=0.0,
+                **({'expected_identity': expected_identity} if expected_identity is not None else {}),
+            )
+            with self._cache_lock:
+                # A concurrent stop can prevent this fresh snapshot from being
+                # published while another surface's old metadata remains cached.
+                if self._cache_generation != cache_gen:
+                    raise BridgeUnavailable('原会话等待状态已变化，请刷新后重试')
+                meta = self._waiting_cache.get(request_id)
         if meta is None:
             raise ValueError('该互动请求已过期或已在桌面端处理')
         if meta.get('surface') != surface:

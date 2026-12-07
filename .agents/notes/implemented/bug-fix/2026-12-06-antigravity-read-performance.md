@@ -14,9 +14,13 @@ Status: implemented
 - `cli_session.py`：纯只读 RPC 移出 `self._lock`（保留写操作严格序列化且不重试），拆分 `_trajectories_lock` / `_quota_lock`，内部只读路径免除重复 `copy.deepcopy`（保留公开 `user_status()` / `quota_snapshot()` 拷贝隔离与 `0f8a54ad` 写前强制原生刷新）。
 - `adapter.py` & `store.py`：增加请求级 `_request_scope()` / `_available()` 复用并跳过无须 `_session()` 的分支（保持 `detail` `account_scope()` 强制刷新以兼容写前身份核验）；为 `_read_annotation_pbtxt()` 增加 512 条 `(path, mtime_ns, size)` LRU 缓存；为 `discover_projects()` 增加 5s TTL + DB stat 失效缓存。
 
+审批核验在同一 `_trajectories_lock` 临界区内完成即时读取及元数据消费；查询期间缓存代际变化时拒绝本次响应，禁止回退到未被新摘要替换的 `_waiting_cache`。这也覆盖其他来源停止任务导致的全局代际变化。调用者刷新后可重新提交，桥接不自动重放审批。原生进程身份校验仍独立保留。
+
 ## 备选方案
 
 曾评估在只读 `detail` 中跳过 `account_scope()` 强制原生刷新，但 `manager.py` 的 `offline_delivery()` 依赖 `detail['draftAccountIdentity']` 作写前授权校验，故保持强制刷新，仅调整顺序使后续展示查询命中刚预热的 `_user_status_cache`。
+
+将代际按来源拆分可减少无关停止带来的拒绝，但仍需保证即时摘要与审批元数据来自同一次成功发布；当前保留已有缓存代际策略，在审批边界明确拒绝失效结果。恢复所有只读 RPC 的全局写锁会重新阻塞读取，且停止操作本来使用独立锁，故不采用。
 
 ## 影响
 
@@ -25,3 +29,5 @@ Status: implemented
 ## 验证
 
 已在独立 PR 分支执行 `scripts/check-boundaries.py`、`test_antigravity*.py`、`test_pr297_safety_regressions.py` 与笔记格式校验。
+
+新增 `test_antigravity_waiting_concurrency.py` 使用生产审批、停止和 RPC 身份检查，只有端点及 HTTP 回复由夹具提供。覆盖 APP/CLI/IDE 并发停止、审批消失和父会话变化；修前 CLI/IDE 的 4 个子用例错误放行，修后均拒绝且审批 RPC 为零，用户再次显式核验可提交一次。该回归与安装的 Antigravity 版本无关，不代表登录客户端真机操作验收。
