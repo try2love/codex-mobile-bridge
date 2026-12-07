@@ -612,15 +612,12 @@ def channels(config):
 
 
 def _desktop_detail_reader(selected):
-    """Return notification_detail only when explicitly provided, never on generic Mocks."""
+    """Use only an explicitly implemented optional notification detail reader."""
     if callable(getattr(type(selected), 'notification_detail', None)):
         return selected.notification_detail
     instance_dict = getattr(selected, '__dict__', None)
     if isinstance(instance_dict, dict) and callable(instance_dict.get('notification_detail')):
         return instance_dict['notification_detail']
-    mock_children = instance_dict.get('_mock_children') if isinstance(instance_dict, dict) else None
-    if isinstance(mock_children, dict) and callable(mock_children.get('notification_detail')):
-        return selected.notification_detail
     return None
 
 

@@ -16,7 +16,7 @@ from bridge.clients.antigravity.model import gateway_id
 from bridge.clients.codex.catalog import MODEL_REFRESH_SECONDS, ModelStore, _copy_json_value
 from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.manager import ANTIGRAVITY_MODEL_REFRESH_SECONDS, DesktopSessions
-from bridge.features.notifications.channels import Notifications, save_settings
+from bridge.features.notifications.channels import Notifications, _desktop_detail_reader, save_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 CID = '11111111-2222-4333-8444-555555555555'
@@ -376,6 +376,18 @@ class ActivityAndNotificationLightweightTests(unittest.TestCase):
             self.manager._list_activity('claude', plain_adapter, binding_claude, [{'id': 'c1', 'status': 'idle', 'updatedAt': 1}])
             self.assertTrue(done.wait(2))
         self.assertEqual(calls, [('claude', 'detail', 'c1', None)])
+
+    def test_optional_notification_reader_requires_explicit_implementation(self):
+        class LegacyDesktop:
+            def __getattr__(self, name):
+                return lambda *args: {'unexpected': name}
+        self.assertIsNone(_desktop_detail_reader(LegacyDesktop()))
+        reader = lambda *args: {'turns': []}
+        self.assertIs(_desktop_detail_reader(SimpleNamespace(notification_detail=reader)), reader)
+        class Desktop:
+            def notification_detail(self, provider, sid):
+                return {'turns': []}
+        self.assertEqual(_desktop_detail_reader(Desktop())('deepseek', 'chat'), {'turns': []})
 
     def test_notification_detail_and_scan_desktops_respect_lightweight_and_mock_compatibility(self):
         light_adapter = SimpleNamespace(supports_lightweight_detail=True, directory=self.root / 'dsh')
