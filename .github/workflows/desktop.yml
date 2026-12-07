@@ -374,6 +374,7 @@ jobs:
           path: .tmp/linux-app-*/desktop-*.png
 
   reuse:
+    needs: package
     if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && (inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse' || inputs.build_target == 'linux-reuse')
     runs-on: ubuntu-24.04
     strategy:

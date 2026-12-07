@@ -110,6 +110,7 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.deepEqual(macArmReuse,['desktop-Windows-x64','desktop-macOS-x64','desktop-Linux-x64','desktop-Linux-arm64']);
   const linuxReuse=JSON.parse(desktop.jobs.reuse.strategy.matrix.artifact.match(/inputs.build_target == 'linux-reuse' && '([^']+)'/)[1]);
   assert.deepEqual(linuxReuse,['desktop-Linux-x64','desktop-Linux-arm64']);
+  assert.equal(desktop.jobs.reuse.needs,'package');
   assert.ok(desktop.jobs.reuse.strategy.matrix.artifact.includes('desktop-macOS-arm64'));
   const fullSuite=desktop.jobs.package.steps.find(step=>step.run==='python -B -m unittest discover -s tests -v');
   assert.equal(fullSuite.if,"inputs.build_target != 'intel'");
