@@ -360,8 +360,11 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
         turn = ensure_turn(step_index)
         if step_status in ('RUNNING', 'PENDING', 'IN_PROGRESS') or (is_last and session_active):
             turn['status'] = 'inProgress'
-        elif step_status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED'):
+        elif step_status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED') or step_type == 'ERROR_MESSAGE':
             turn['status'] = 'failed'
+        elif step_type == 'PLANNER_RESPONSE' and turn['status'] == 'failed':
+            # A subsequent successful planner step means the turn recovered from an earlier error.
+            turn['status'] = 'completed'
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()
@@ -518,6 +521,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
         for idx_a, msg in enumerate(assistants):
             msg['phase'] = 'final_answer' if (turn_status == 'completed' and idx_a == len(assistants) - 1) else 'commentary'
         start_step = turn.pop('_startStep', None)
+        if isinstance(start_step, int):
+            turn['sequence'] = start_step
         if is_active_tail or start_step not in fork_points:
             continue
         fork_step = fork_points[start_step]
