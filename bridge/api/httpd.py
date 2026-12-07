@@ -96,6 +96,14 @@ class GatewayServer(ThreadingHTTPServer):
     # HTTP/2 proxies fan a cold page out into many simultaneous HTTP/1.1 connects.
     request_queue_size = 128
 
+    @property
+    def local_access(self):
+        return self.access_policy['localAccess']
+
+    @local_access.setter
+    def local_access(self, value):
+        self.access_policy['localAccess'] = value
+
     def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None):
         self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
@@ -107,7 +115,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.updates = UpdateBroker() if self.updates_owner else borrowed_updates
         self.updates_closed = threading.Event()
         self.request_slot = threading.local()
-        self.local_access = config.get('localAccess', True)
+        self.access_policy = shared.access_policy if shared is not None else {'localAccess': config.get('localAccess', True)}
         if shared is None:
             self.bridge = bridge
             self.notifications = None
