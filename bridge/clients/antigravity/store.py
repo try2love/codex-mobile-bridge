@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import threading
 import time
 from urllib.parse import unquote, urlsplit
@@ -27,8 +28,12 @@ SURFACE_DIRS = (
 _FRACTION_RE = re.compile(r'\.(\d+)')
 _MAX_FULL_FIELD_CHARS = 65536
 _MAX_ANNOTATION_BYTES = 65536
+_MAX_ANNOTATION_CACHE = 512
 _MAX_TASK_DETAIL_BYTES = 65536
 _TRANSCRIPT_CACHE_TTL = 1.0
+_PROJECTS_CACHE_TTL = 5.0
+_ANNOTATION_CACHE = OrderedDict()
+_ANNOTATION_CACHE_LOCK = threading.Lock()
 _PBTXT_ESCAPE_RE = re.compile(r'\\([0-7]{1,3}|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[abfnrtv\\\'"])')
 _PBTXT_SIMPLE_ESCAPES = {
     'a': b'\a', 'b': b'\b', 'f': b'\f', 'n': b'\n', 'r': b'\r', 't': b'\t', 'v': b'\v',
@@ -197,14 +202,27 @@ def _read_annotation_pbtxt(surface_root, conversation_id):
     ann_dir = Path(surface_root) / 'annotations'
     path = ann_dir / f'{conversation_id}.pbtxt'
     try:
-        if ann_dir.is_symlink() or path.is_symlink() or not path.is_file():
+        if ann_dir.is_symlink() or path.is_symlink():
             return {}, False
-        if path.stat().st_size > _MAX_ANNOTATION_BYTES:
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_ANNOTATION_BYTES:
             return {}, False
+        cache_key = (str(path), st.st_mtime_ns, st.st_size)
+        with _ANNOTATION_CACHE_LOCK:
+            cached = _ANNOTATION_CACHE.get(cache_key)
+            if cached is not None:
+                _ANNOTATION_CACHE.move_to_end(cache_key)
+                return dict(cached), True
         text = path.read_text(encoding='utf-8', errors='replace')
     except OSError:
         return {}, False
-    return _parse_annotation_pbtxt(text), True
+    parsed = _parse_annotation_pbtxt(text)
+    with _ANNOTATION_CACHE_LOCK:
+        _ANNOTATION_CACHE[cache_key] = dict(parsed)
+        _ANNOTATION_CACHE.move_to_end(cache_key)
+        while len(_ANNOTATION_CACHE) > _MAX_ANNOTATION_CACHE:
+            _ANNOTATION_CACHE.popitem(last=False)
+    return dict(parsed), True
 
 
 def read_annotation_pbtxt(surface_root, conversation_id):
@@ -296,6 +314,7 @@ class AntigravityStore:
         self.scratch_dir = Path(scratch_dir)
         self.home = Path(home).expanduser().resolve() if home else Path.home().resolve()
         self._transcript_cache = OrderedDict()
+        self._projects_cache = None
         self._cache_lock = threading.Lock()
         self._sid_index = OrderedDict()
         self._native_sids = OrderedDict()
@@ -1506,8 +1525,28 @@ class AntigravityStore:
             'mediaType': mime,
         }
 
+    def _projects_db_stamp(self):
+        stamps = []
+        for key, rel in SURFACE_DIRS:
+            root = (self.home / rel).resolve()
+            sigs = []
+            for name in ('conversation_summaries.db', 'conversation_summaries.db-wal'):
+                try:
+                    st = (root / name).stat()
+                    sigs.append((st.st_mtime_ns, st.st_size))
+                except OSError:
+                    sigs.append(None)
+            stamps.append((key, str(root), tuple(sigs)))
+        return (str(self.home), tuple(stamps))
+
     def discover_projects(self):
         """Aggregate distinct local workspace directories from recent conversations."""
+        started = time.monotonic()
+        stamp = self._projects_db_stamp()
+        with self._cache_lock:
+            cached = self._projects_cache
+            if cached is not None and cached[0] == stamp and 0 <= started - cached[2] < _PROJECTS_CACHE_TTL:
+                return [dict(item) for item in cached[1]]
         projects = []
         seen = set()
         for session in self.list_sessions():
@@ -1526,4 +1565,7 @@ class AntigravityStore:
                 'host': 'local',
                 'surface': surface,
             })
+        if stamp == self._projects_db_stamp():
+            with self._cache_lock:
+                self._projects_cache = (stamp, [dict(item) for item in projects], started)
         return projects
