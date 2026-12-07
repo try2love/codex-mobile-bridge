@@ -590,6 +590,7 @@ class AntigravityCli:
         'RetrieveUserQuotaSummary',
         'GetAllCascadeTrajectories',
         'GetCascadeTrajectory',
+        'GetCascadeTrajectorySteps',
         'GetCascadeTrajectoryGeneratorMetadata',
         'GetSlashCommands',
         'ListBackgroundTasks',

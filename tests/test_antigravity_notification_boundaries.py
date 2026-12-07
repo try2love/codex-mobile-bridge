@@ -1,4 +1,5 @@
 """Notification identities must survive bounded transcript pages and late reads."""
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -111,3 +112,24 @@ class NotificationBoundaries(unittest.TestCase):
             self.native['identity'] = {'pid': 43, 'created': 2}
             self.assertEqual(cli.tail_error_steps(CID, 2, expected_step_count=3), [])
             self.assertEqual(rpc.call_count, 3)
+
+    def test_tail_read_does_not_wait_for_send_lock(self):
+        cli = AntigravityCli(self.root / 'home')
+        entered, errors = threading.Event(), []
+        def open_response(request, **kwargs):
+            entered.set()
+            return io.BytesIO(b'{"steps": []}')
+        def read():
+            try:
+                cli.tail_error_steps(CID, 2, expected_step_count=3)
+            except Exception as error:
+                errors.append(error)
+        with mock.patch.object(cli._opener, 'open', side_effect=open_response):
+            with cli._lock:
+                thread = threading.Thread(target=read)
+                thread.start()
+                entered_during_send = entered.wait(1)
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertTrue(entered_during_send, 'notification read was blocked by a sending operation')
