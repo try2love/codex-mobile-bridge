@@ -1569,7 +1569,14 @@ class AntigravityCli:
         tier_name = str(user_tier.get('name') or '').strip()
         plan_status = status.get('planStatus') if isinstance(status.get('planStatus'), dict) else {}
 
-        # Collect valid non-orchestrator base models first so orphan orchestrators are filtered out.
+        # Only an explicit replacement with matching native enums retires a row.
+        # Missing grouped-model metadata is not evidence that an old model died.
+        replacements = model_data.get('deprecatedModelReplacements')
+        replacements = replacements if isinstance(replacements, dict) else {}
+        enabled_enums = {}
+        for row in configs:
+            if self._is_enabled_model_row(row):
+                enabled_enums.setdefault(row['modelId'], set()).add(row['modelOrAlias']['model'])
         ungrouped_ids = set()
         parsed_rows = []
         orchestrator_rows = []
@@ -1588,6 +1595,11 @@ class AntigravityCli:
                     all_non_orch_ids.add(dis_base_id)
                 continue
             mid = row['modelId']
+            replacement = replacements.get(mid)
+            if (isinstance(replacement, dict) and replacement.get('oldModelEnum') == row['modelOrAlias']['model']
+                    and replacement.get('newModelId') != mid
+                    and enabled_enums.get(replacement.get('newModelId')) == {replacement.get('newModelEnum')}):
+                continue
             raw_label = row.get('label') or mid
             if is_orch:
                 orchestrator_rows.append((row, mid, raw_label, orch_target))
@@ -1621,8 +1633,6 @@ class AntigravityCli:
             matched_base = None
             if valid_base_pairs and orch_target:
                 matched_base = _match_target_base(orch_target, valid_base_pairs)
-                if matched_base is None:
-                    continue
             quota = self._quota_info(row)
             q_raw = row.get('quotaInfo') if isinstance(row.get('quotaInfo'), dict) else {}
             frac = q_raw.get('remainingFraction', 0) if q_raw else None

@@ -77,6 +77,10 @@ def _sample_238_status(*, include_argon=True):
         'userTier': {'name': 'Google AI Pro'},
         'cascadeModelConfigData': {
             'clientModelConfigs': configs,
+            'deprecatedModelReplacements': {
+                'gemini-pro-orchestrator-argon': {'newModelId': 'gemini-pro-orchestrator-neon',
+                    'oldModelEnum': 'MODEL_PLACEHOLDER_M681', 'newModelEnum': 'MODEL_PLACEHOLDER_M537'},
+            } if include_argon else {},
             'defaultOverrideModelConfig': {'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M532'}},
             'groupedModels': {
                 'claude-opus-5-5': {'displayName': 'Claude Opus 5.5'},

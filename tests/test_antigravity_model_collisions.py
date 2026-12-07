@@ -43,3 +43,19 @@ class ModelCollisions(unittest.TestCase):
         for row in rows:
             native, canonical, effort, _ = cli._resolve_from_catalog(row['modelId'], None, catalog)
             self.assertEqual((native, canonical, effort), (row['modelOrAlias']['model'], row['modelId'], ''))
+
+    def test_unmatched_native_orchestrator_is_not_retired_by_group_labels(self):
+        rows = [
+            {'modelId': 'base', 'label': 'Renamed Base', 'modelOrAlias': {'model': 'MODEL_BASE'}},
+            {'modelId': 'legacy-orchestrator', 'label': 'Orchestrator (Independent)',
+             'modelOrAlias': {'model': 'MODEL_NATIVE'}},
+        ]
+        cli = AntigravityCli()
+        data = {'clientModelConfigs': rows, 'groupedModels': {'base': {'displayName': 'Renamed Base'}}}
+        self.assertEqual({r['id'] for r in cli._build_catalog_from_status({'cascadeModelConfigData': data})['models']},
+                         {'base', 'legacy-orchestrator'})
+        data['deprecatedModelReplacements'] = {'legacy-orchestrator': {
+            'newModelId': 'base', 'oldModelEnum': 'MODEL_WRONG', 'newModelEnum': 'MODEL_BASE'}}
+        self.assertEqual(len(cli._build_catalog_from_status({'cascadeModelConfigData': data})['models']), 2)
+        data['deprecatedModelReplacements']['legacy-orchestrator']['oldModelEnum'] = 'MODEL_NATIVE'
+        self.assertEqual([r['id'] for r in cli._build_catalog_from_status({'cascadeModelConfigData': data})['models']], ['base'])
