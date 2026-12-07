@@ -78,7 +78,7 @@ function chatMessageHeading(row,agent){
   if(row.role==='error')return t('执行错误');
   const model=typeof row.model==='string'?row.model.trim():'',effort=typeof row.effort==='string'?row.effort.trim():'';
   const label=model?[model,effort&&!/^(none|off|disabled|false|0|关闭|无)$/i.test(effort)?effort:''].filter(Boolean).join(' '):'';
-  return [agent,label].filter(Boolean).join(' · ');
+  return [agent,label].filter(Boolean).join(' ');
 }
 function chatProcessPagerLabel(row){
   const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
@@ -101,11 +101,12 @@ function chatFinalAnswer(row){
 }
 // Use native turn and answer identities. Missing evidence keeps the flat rows visible.
 function chatTurnProcessRow(row){
+  if(row.kind==='contextCompaction'||row.agentEvent&&row.agentEvent.event!=='interacted')return false;
   if(row.kind==='imageGeneration'&&row.attachments?.length)return false;
   return !row.fileSummary&&(row.role==='user'&&row.interaction==='response'||row.role==='activity'||chatActivityKind(row)==='reasoning'||
     row.role==='assistant'&&row.phase==='commentary');
 }
-function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false}={}){
+function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,responsive=false,compact=true}={}){
   const turns=new Map(),nodeByKey=new Map(nodes.map(node=>[node.dataset.key,node])),managed=new Set();
   for(const [index,row] of rows.entries()){
     const key=String(row.key??row.id??index);
@@ -122,6 +123,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     turns.set(id,turn);
   }
   const existing=new Map([...container.children].map(node=>[node.dataset.key,node]));
+  if(responsive)for(const [key,node] of container.__chatControls||[])existing.set(key,node);
+  const controls=new Map();
   const before=new Map(),after=new Map(),outcomes=new Set();
   for(const turn of turns.values()){
     const process=turn.rows.filter(({row,index})=>chatTurnProcessRow(row)&&
@@ -136,13 +139,20 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     const key='turn-completion:'+turn.id;
     const foldable=process.length>0&&(turn.status==='completed'&&!!turn.answerKey||stopped&&!turn.answerKey);
     const control=existing.get(key)||document.createElement('button');
+    controls.set(key,control);
     const finished=control.__chatTurn?.status==='inProgress'&&turn.status==='completed';
     control.type='button';control.className='chat-turn-completion';control.dataset.key=key;control.__chatTurn=turn;
     control.classList.toggle('chat-turn-locator',locate);
-    if(control.__chatAnswer!==turn.answerKey||running)control.__chatProcessOpen=undefined;
+    if(responsive){
+      control.__chatLayoutOpen||={};
+      if(control.__chatAnswer!==turn.answerKey)control.__chatLayoutOpen={};
+      control.__chatLayout=compact?'compact':'wide';
+      if(finished)control.__chatLayoutOpen.compact=false;
+      control.__chatProcessOpen=control.__chatLayoutOpen[control.__chatLayout];
+    }else if(control.__chatAnswer!==turn.answerKey||running)control.__chatProcessOpen=undefined;
     control.__chatAnswer=turn.answerKey;
     const processNodes=process.map(({key})=>nodeByKey.get(key)).filter(Boolean);
-    for(const node of processNodes)managed.add(node);
+    for(const node of processNodes){managed.add(node);if(responsive)node.__chatTurnControl=control;}
     let outcome;
     if(stopped&&!turn.answerKey&&process.length){
       const tail=process.findLast(({row,key})=>row.kind!=='syncProcessPage'&&!nodeByKey.get(key)?.hidden)||process.at(-1);
@@ -166,11 +176,13 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       const rect=prior.getBoundingClientRect();
       return rect.bottom>region.top&&rect.top<region.bottom;
     });
-    if(selecting||reading)control.__chatProcessOpen=true;
-    if(finished&&(reading||selecting))control.__chatRetained=true;
+    if(!responsive&&(selecting||reading))control.__chatProcessOpen=true;
+    if(!responsive&&finished&&(reading||selecting))control.__chatRetained=true;
+    const defaultOpen=stopped||responsive&&!compact;
     const update=()=>{
-      const open=!foldable||(control.__chatProcessOpen??stopped);
-      for(const node of processNodes)node.classList.toggle('chat-process-collapsed',!open);
+      const open=!foldable||(control.__chatProcessOpen??defaultOpen);control.__chatOpen=open;
+      if(responsive)setChatProcessVisibility(processNodes,open);
+      else for(const node of processNodes)node.classList.toggle('chat-process-collapsed',!open);
       outcome?.classList.toggle('chat-process-collapsed',!open);
       control.disabled=!foldable&&!locate;
       if(foldable)control.setAttribute('aria-expanded',String(open));else control.removeAttribute('aria-expanded');
@@ -179,17 +191,19 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
     };
     const toggle=open=>{
+      if(responsive)control.__chatLayoutOpen[control.__chatLayout]=open;
       control.__chatProcessOpen=open;control.__chatRetained=false;update();onDisclosure?.(turn.id,open);
     };
     control.__chatCollapse=()=>toggle(false);
     control.onclick=()=>{
       if(locate){processNodes.find(node=>!node.hidden)?.scrollIntoView({block:'start'});return;}
-      toggle(!(control.__chatProcessOpen??stopped));
+      toggle(!(control.__chatProcessOpen??defaultOpen));
     };
     update();
     chatTurnClocks(control,running&&live?()=>{label=chatTurnCompletionLabel(turn,{live:true})||runningLabel;update();}:null);
     if(finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
-    if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
+    if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
+    else if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
   }
   for(const node of nodes){
     if(!managed.has(node))node.classList?.remove('chat-process-collapsed');
@@ -201,6 +215,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     if(!outcomes.has(node))result.push(node);
     if(after.has(node.dataset.key))result.push(after.get(node.dataset.key));
   }
+  if(responsive){container.__chatControls=controls;return groupChatProcessNodes(container,result,{compact});}
   return result;
 }
 function chatFollowsLatest(viewport){
@@ -212,7 +227,8 @@ function chatShouldSlideHistory(count,following){
 function captureChatScrollAnchor(viewport,container,accept=()=>true){
   const top=viewport.getBoundingClientRect().top;
   let anchor=null;
-  for(const node of container.children){
+  for(const node of container.__chatGroups?container.querySelectorAll('.timeline-row[data-key]'):container.children){
+    if(node.closest?.('.chat-process-group.chat-process-collapsed,.chat-process-group.is-closed'))continue;
     if(node.hidden||node.dataset.key===undefined||node.classList?.contains('chat-turn-completion')||node.classList?.contains('chat-turn-outcome')||node.classList?.contains('chat-process-collapsed')||!accept(node))continue;
     const rect=node.getBoundingClientRect();
     anchor={key:node.dataset.key,offset:rect.top-top};
@@ -226,6 +242,8 @@ function restoreChatScrollAnchor(viewport,node,anchor){
   return true;
 }
 function captureChatActivityState(node){
+  if(node?.__body)return {groupTop:node.__body.scrollTop,groupLeft:node.__body.scrollLeft,
+    activities:[...node.__body.children].map(child=>[child.dataset.key,captureChatActivityState(child)])};
   const details=node?.tagName==='DETAILS'?node:node?.querySelector('details.activity');
   if(!details)return null;
   const body=details.querySelector('.activity-body');
@@ -233,6 +251,10 @@ function captureChatActivityState(node){
 }
 function restoreChatActivityState(node,state){
   if(!state)return;
+  if(state.activities&&node.__body){
+    for(const [key,reading] of state.activities){const child=[...node.__body.children].find(child=>child.dataset.key===key);if(child)restoreChatActivityState(child,reading);}
+    node.__body.scrollTop=state.groupTop;node.__body.scrollLeft=state.groupLeft;return;
+  }
   const details=node.tagName==='DETAILS'?node:node.querySelector('details.activity');
   if(!details)return;
   details.open=state.open;
@@ -260,10 +282,10 @@ function renderChatFileSummary(content,row,onFile){
       }
       heading.append(stats);
       const list=document.createElement('ul');list.className='edited-files-list';
-      for(const file of row.fileSummary.files){
+      for(const [index,file] of row.fileSummary.files.entries()){
         const item=document.createElement('li'),path=document.createElement(onFile?'button':'span'),counts=document.createElement('span');
-        if(onFile){path.type='button';path.onclick=()=>onFile(file.path);}
-        path.textContent=file.path;path.className='edited-files-path';counts.textContent='+'+file.added+' −'+file.removed;counts.className='edited-files-stats';item.append(path,counts);list.append(item);
+        if(onFile){path.type='button';path.onclick=()=>onFile(file.path,row,index);}
+        path.textContent=file.path;path.className='edited-files-path';if(typeof chatFilename==='function')chatFilename(path,file.path);counts.textContent='+'+file.added+' −'+file.removed;counts.className='edited-files-stats';item.append(path,counts);list.append(item);
         if(onFile)path.classList.add('plain');
       }
       content.append(list);
@@ -338,6 +360,8 @@ function syncChatMessageNodes(container,nodes){
   // Restore only changed/moved rows, after their new layout exists. Browsers
   // clamp offsets naturally when an updated activity becomes shorter.
   for(const [node,state] of reading)restoreChatActivityState(node,state);
+  for(const [node,state] of container.__chatPendingReading||[])restoreChatActivityState(node,state);
+  delete container.__chatPendingReading;
 }
 // All chat surfaces render native task evidence through this shared indicator.
 function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true}={}){

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Codex 生产展示的后续决定见[窄宽屏过程与当轮审阅](../feature/2026-12-08-codex-responsive-turn-review.md)；本记录保留当时的范围与取舍。
+
 当前 UI 的分组展示与聚合读取已由[恢复逐条中间过程展示](../simplification/2026-11-19-unfold-native-chat-process.md)取代；下文保留原决定及兼容端点背景。
 
 ## 问题

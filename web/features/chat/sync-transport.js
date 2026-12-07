@@ -22,6 +22,14 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
 }
 async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal){
   const reader=window.OfflineChatReader;
+  // Per-file turn patches are not ordinary message bodies. Never read or write
+  // them using the message-body cache key, which deliberately has no file index.
+  if(mode==='body'&&params.fileIndex!==undefined){
+    if(reader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
+    if(signal?.aborted||!active()||target.authorized?.()===false)return null;
+    const query=new URLSearchParams({mode,...params});
+    return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
+  }
   if(reader?.enabled){
     if(source!=='manual'||mode==='watch'||signal?.aborted||!active()||target.authorized?.()===false)return null;
     const query=new URLSearchParams({mode,...params});

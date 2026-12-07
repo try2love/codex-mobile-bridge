@@ -2,6 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const context=vm.createContext({window:{},BridgeI18n:{t:value=>value}});
 vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
+vm.runInContext(fs.readFileSync('web/features/chat/turn-presentation.js','utf8'),context);
 vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),context);
 const relative=vm.runInContext('timelineFilePath',context);
 test('explicit host file actions preserve the captured host and legacy image route',()=>{
@@ -35,6 +36,8 @@ test('summary file controls preserve literal text and only dispatch the supplied
   constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.classList={add(){}};}
   append(...children){this.children.push(...children);}
   replaceChildren(...children){this.children=children;}
+  querySelector(selector){return this.children.find(node=>node.tagName===selector);}
+  addEventListener(){}
  }
  context.document={createElement:tag=>new Node(tag)};
  const Type=vm.runInContext('ChatTimeline',context),calls=[];
@@ -43,20 +46,15 @@ test('summary file controls preserve literal text and only dispatch the supplied
  const card=ui.renderRow({role:'fileChanges',fileSummary:{count:1,added:1,removed:0,files:[{path,added:1,removed:0}]}},true);
  assert.equal(card.dataset.chatActivity,undefined,'result summary must stay outside process groups');
  const control=card.children[1].children[0].children[0];
- assert.equal(control.tagName,'button');assert.equal(control.type,'button');assert.equal(control.textContent,path);assert.equal(control.children.length,0);
+ assert.equal(control.tagName,'button');assert.equal(control.type,'button');assert.equal(control.textContent,path);assert.equal(control.children.length,2);assert.equal(control.children[1].textContent,'.py');
  control.onclick();assert.deepEqual(calls,[path]);
 });
-test('file callback uses captured session host, validates existence, and cancels stale navigation',async()=>{
+test('turn diff callback stays bound to the selected chat and never reads a workspace file',()=>{
  const source=fs.readFileSync('web/shell/app.js','utf8');
- const callback=/onFile:(async path=>\{.*?\}),canEdit:/.exec(source)[1];
- const session={id:'original',host:'wsl:fixture'},requests=[],locations=[],errors=[];
- let finish;
- const scope=vm.createContext({id:'original',host:session.host,currentId:'original',currentHost:session.host,state:{cwd:'/repo'},timelineFilePath:relative,t:value=>value,toast:value=>errors.push(value),workbench:{current:session,url:(target,action,path)=>{assert.equal(target,session);return [target.host,action,path];},request:url=>{requests.push(url);return new Promise(resolve=>finish=resolve);},locate:async(target,path)=>locations.push([target,path])}});
- const open=vm.runInContext('('+callback+')',scope);
- const pending=open('/repo/file.py');assert.deepEqual(requests,[[session.host,'info','file.py']]);
- scope.workbench.current={id:'other',host:'local'};finish({});await pending;assert.deepEqual(locations,[]);
- scope.workbench.current=session;scope.workbench.request=async()=>{throw Error('File not found');};
- await open('/repo/deleted.py');assert.deepEqual(errors,['File not found']);assert.deepEqual(locations,[]);
- scope.workbench.request=async()=>({});await open('/repo/file.py');assert.equal(locations[0][0],session);assert.equal(locations[0][1],'file.py');
- scope.currentHost='ssh:other';await open('/repo/file.py');assert.equal(locations.length,1);
+ const callback=/onFile:(\(path,row,index,reader\)=>\{[\s\S]*?\}),onAgent:/.exec(source)[1];
+ const session={id:'original',host:'wsl:fixture'},calls=[];
+ const scope=vm.createContext({id:'original',host:session.host,active:()=>true,workbench:{current:session,reviewTurn:value=>calls.push(value)}});
+ const open=vm.runInContext('('+callback+')',scope),row={key:'native-turn-file'},readPatch=()=>{};
+ open('/deleted.py',row,2,{readPatch});assert.equal(calls.length,1);assert.equal(calls[0].row,row);assert.equal(calls[0].index,2);
+ scope.workbench.current={id:'other',host:'local'};open('/deleted.py',row,0,{readPatch});assert.equal(calls.length,1);
 });

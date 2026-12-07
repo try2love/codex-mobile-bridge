@@ -235,3 +235,17 @@ test('process lookup includes page manifests whose persistence is still pending'
  const known=await f.cache.known(f.scope,'process',{key:'group',before:'new-0'},'manual');
  assert.equal(known.probe,true);assert.equal(known.get('indexOnly'),'1');
 });
+
+test('turn patch reads bypass message-body cache and retain the exact file index',async()=>{
+ const f=await fixture(),requests=[];
+ const target={scope:f.scope,url:'/api/sessions/chat/sync?host=fixture',request:async url=>{
+   requests.push(new URL(url,'http://fixture'));return {text:'+turn patch',fileIndex:2,version:'v'};
+ }};
+ f.cache.read=()=>{throw Error('patch must not read ordinary body cache');};
+ f.cache.write=()=>{throw Error('patch must not overwrite ordinary body cache');};
+ const result=await f.read(target,'body',{key:'native-summary',version:'v',offset:0,fileIndex:2},'manual',()=>true);
+ assert.equal(result.text,'+turn patch');assert.equal(requests[0].searchParams.get('fileIndex'),'2');
+ f.window.OfflineChatReader={enabled:true};
+ await assert.rejects(()=>f.read(target,'body',{fileIndex:2},'manual',()=>true),/离线/);
+ assert.equal(requests.length,1);
+});

@@ -1,0 +1,47 @@
+'use strict';
+const {test,expect}=require('@playwright/test');
+
+test('turn diff and child details retain chat, draft, file extension and viewport state',async({page,context,baseURL},testInfo)=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('review-fixture','local',{cwd:'/fixture'});
+    document.getElementById('message').value='Unsent review draft';
+    document.getElementById('messages').textContent='Saved conversation reading position';
+    const path='src/'+('long-file-name-'.repeat(9))+'.typescript';
+    window.reviewEvidence={calls:[],row:{key:'native-footer',version:'native-v1',turnId:'old-turn',fileSummary:{count:2,added:2,removed:2,basis:'net',files:[{path,added:1,removed:1},{path:'deleted.py',added:0,removed:1}]}}};
+    window.openTurnReview=()=>workbench.reviewTurn({row:reviewEvidence.row,index:0,readPatch:async(row,fileIndex,offset)=>{
+      reviewEvidence.calls.push({key:row.key,version:row.version,fileIndex,offset});
+      return {key:row.key,version:row.version,fileIndex,offset,available:true,text:fileIndex===0?'@@ -1 +1 @@\n-old\n+native turn patch':'@@ -1 +0,0 @@\n-deleted',next:null};
+    }});
+    openTurnReview();
+  });
+  await expect(page.locator('.chat-diff-line.added')).toContainText('native turn patch');
+  await expect(page.locator('.chat-filename-extension').first()).toHaveText('.typescript');
+  expect(await page.evaluate(()=>workbench.splitMode)).toBe(testInfo.project.name.endsWith('wide'));
+  expect(await page.evaluate(()=>getComputedStyle(workbench.mainPane).display)).not.toBe('none');
+  await expect(page.locator('#message')).toHaveValue('Unsent review draft');
+  const before=await page.evaluate(()=>{window.savedReviewBody=workbench.panel.firstElementChild;return reviewEvidence.calls.length;});
+  const wide=testInfo.project.name.endsWith('wide');await page.setViewportSize(wide?{width:390,height:844}:{width:1440,height:900});
+  await expect.poll(()=>page.evaluate(()=>workbench.splitMode)).toBe(!wide);
+  expect(await page.evaluate(()=>savedReviewBody===workbench.panel.firstElementChild)).toBe(true);
+  expect(await page.evaluate(()=>reviewEvidence.calls.length)).toBe(before);
+  await page.locator('.chat-diff-file').nth(1).locator('summary').first().click();
+  await expect(page.locator('.chat-diff-line.removed').last()).toContainText('-deleted');
+  await page.locator('.chat-review-head button[aria-label="收起所有文件"]').click();
+  await expect(page.locator('.chat-diff-file[open]')).toHaveCount(0);
+  await page.locator('.chat-review-head button[aria-label="关闭"]').click();
+  await expect(page.locator('.chat-review')).toHaveCount(0);
+  await expect(page.locator('#message')).toHaveValue('Unsent review draft');
+  await page.evaluate(()=>workbench.reviewTurn({row:reviewEvidence.row,agent:{id:'child-only',name:'review'},readAgent:async id=>{
+    reviewEvidence.agent=id;return {historyComplete:true,turns:[{status:'completed',messages:[{role:'assistant',text:'Recorded child result'}]}]};
+  }}));
+  await expect(page.locator('.chat-review-agent-message')).toContainText('Recorded child result');
+  await expect(page.locator('.chat-review-agent-summary')).toContainText('最近记录');
+  expect(await page.evaluate(()=>reviewEvidence.agent)).toBe('child-only');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:testInfo.outputPath('review.png')});
+});

@@ -78,26 +78,28 @@ async function runChatReadingStateChecks(){
       if(view){view.prepareChat('different-chat');apply(rows);}else apply(rows,true);
       await frame();check(!getNode('tool').open&&getNode('tool').querySelector('.activity-body').scrollTop===0,provider+' new conversation does not inherit expansion or scroll');
       const start=1700000000000;
+      const process=()=>getNode('turn-tool').__chatProcessGroup||getNode('turn-tool');
       rows=[row('turn-user',0,'user','First task'),row('turn-tool',1,'activity','Tool result'),row('turn-answer',2,'assistant','Final answer')]
         .map(message=>({...message,turnId:'native-first',turnStatus:'inProgress',turnStartedAt:start}));
       apply(rows,true);await frame();
-      check(root.querySelector('.chat-turn-completion')?.disabled===true&&!getNode('turn-tool').classList.contains('chat-process-collapsed'),provider+' running task keeps its process visible');
+      check(root.querySelector('.chat-turn-completion')?.disabled===true&&!process().classList.contains('chat-process-collapsed'),provider+' running task keeps its process visible');
       if(timeline)timeline.jumpBottom();
       else{viewport.scrollTop=viewport.scrollHeight;view.reading={top:viewport.scrollTop,following:true};}
       rows=rows.map(message=>({...message,turnStatus:'completed',turnCompletedAt:start+125000,...(message.id==='turn-answer'?{phase:'final_answer'}:{})}));
       apply(rows);await frame();
       const footer=root.querySelector('.chat-turn-completion');
-      check(footer?.textContent===BridgeI18n.t('已完成，用时 {minutes} 分钟 {seconds} 秒').replace('{minutes}',2).replace('{seconds}',5)+' ▾',provider+' completion uses the native 125 second interval');
-      check(footer.nextElementSibling===getNode('turn-tool'),provider+' completion is a flat control before the process');
-      check(getNode('turn-tool').classList.contains('chat-process-collapsed')&&!getNode('turn-answer').classList.contains('chat-process-collapsed'),provider+' only process collapses after native success');
-      footer.click();
-      check(!getNode('turn-tool').classList.contains('chat-process-collapsed')&&footer.getAttribute('aria-expanded')==='true',provider+' manual expansion reveals the same process node');
+      const wide=timeline&&!timeline.compact;
+      check(footer?.textContent===BridgeI18n.t('已完成，用时 {minutes} 分钟 {seconds} 秒').replace('{minutes}',2).replace('{seconds}',5)+(wide?' ▴':' ▾'),provider+' completion uses the native 125 second interval');
+      check(wide?footer.nextElementSibling===getNode('turn-answer'):footer.nextElementSibling===(getNode('turn-tool').__chatProcessGroup||getNode('turn-tool')),provider+' completion follows the selected layout');
+      check(process().classList.contains('chat-process-collapsed')===!wide&&!getNode('turn-answer').classList.contains('chat-process-collapsed'),provider+' process completion respects width');
+      if(!wide)footer.click();
+      check(!process().classList.contains('chat-process-collapsed')&&footer.getAttribute('aria-expanded')==='true',provider+' manual expansion reveals the same process node');
       const language=BridgeI18n.language();BridgeI18n.setLanguage('en');timeline?.relabel();view?.relabel();
       check(root.querySelector('.chat-turn-completion').textContent==='Completed in 2 min 5 sec ▴',provider+' completion translates without changing native clocks');
       BridgeI18n.setLanguage(language);timeline?.relabel();view?.relabel();
       apply(rows);await frame();
       check(root.querySelectorAll('.chat-turn-completion').length===1&&root.querySelector('.chat-turn-completion')===footer,provider+' repeated refresh reuses exactly one footer');
-      check(!getNode('turn-tool').classList.contains('chat-process-collapsed'),provider+' refresh preserves manual expansion');
+      check(!process().classList.contains('chat-process-collapsed'),provider+' refresh preserves manual expansion');
       rows=[...rows,{...row('partial-history',3,'assistant','Older task without start'),turnId:'native-second',turnStatus:'completed',turnCompletedAt:start+500000}];
       apply(rows);await frame();
       check(root.querySelectorAll('.chat-turn-completion').length===1&&root.querySelector('.chat-turn-completion')===footer,provider+' a completed turn without steps does not add a footer');

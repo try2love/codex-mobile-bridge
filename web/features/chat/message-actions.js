@@ -72,7 +72,7 @@ window.BridgeClipboard=(()=>{
         const copied=(await pending)||(!selectionTried&&selectionCopy(text,button));
         const done=()=>{
           button.textContent=actionText('已复制');onCopied?.();
-          setTimeout(()=>{button.textContent=label;},1500);
+          setTimeout(()=>{button.textContent=label;},2500);
         };
         if(copied){done();return true;}
         else{

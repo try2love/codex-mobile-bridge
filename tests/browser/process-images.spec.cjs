@@ -32,7 +32,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     await expect(uploaded).toHaveCount(1);await expect.poll(()=>uploaded.evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
     const baseline=imageReads.length;
     const completion=page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last();
-    await completion.click();
+    if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
     const native=page.locator('.timeline-row').filter({has:page.locator('summary').filter({hasText:'图片预览'})});
     const tool=page.locator('.timeline-row').filter({has:page.locator('summary').filter({hasText:'fixture_screenshot'})});
     let releaseBody,bodyReady,held=false;
@@ -97,7 +97,8 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     try{
       await selected.click();await expect(page.locator('#messages')).toContainText('Answer 89');
       expect(await page.evaluate(()=>chatTimeline.cached)).toBe(true);
-      await page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last().click();
+      const cachedCompletion=page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last();
+      if(await cachedCompletion.getAttribute('aria-expanded')!=='true')await cachedCompletion.click();
     }finally{releaseRecent();}
     await expect.poll(()=>page.evaluate(()=>chatTimeline.cached)).toBe(false);
     await expect(completion).toHaveAttribute('aria-expanded','true');

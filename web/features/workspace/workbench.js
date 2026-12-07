@@ -243,8 +243,8 @@ class Workbench {
     if (this.previewFullscreen && (!provider || this.previewFullscreen.session.provider === provider)) this.closePreviewFullscreen();
     const visible=!provider||this.current?.provider===provider;
     if(visible){this.stopThumbnails();this.uploadController?.abort();}
-    for(const [key,session] of this.sessions)if(!provider||session.provider===provider){for(const tab of session.files){tab.controller?.abort();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();tab.git?.dispose();tab.terminal?.dispose();tab.agents?.dispose();tab.sideChat?.dispose();}this.sessions.delete(key);}
-    if(visible){this.current=null;this.chat.classList.remove('workbench-active','wb-split');this.endDrag();this.panel.replaceChildren();this.panel.hidden=true;this.tabs.replaceChildren();}
+    for(const [key,session] of this.sessions)if(!provider||session.provider===provider){for(const tab of session.files){tab.controller?.abort();tab.pdf?.dispose();tab.html?.dispose();tab.markdown?.dispose();tab.fileFont?.dispose();tab.git?.dispose();tab.terminal?.dispose();tab.agents?.dispose();tab.sideChat?.dispose();tab.review?.dispose();}this.sessions.delete(key);}
+    if(visible){this.current=null;this.mainPane.inert=false;this.chat.classList.remove('workbench-active','wb-split','chat-review-overlay');this.panel.classList.remove('chat-review-sheet');this.endDrag();this.panel.replaceChildren();this.panel.hidden=true;this.tabs.replaceChildren();}
   }
   get isFileVisible() { return !!this.current && !this.splitMode && this.current.active !== 'chat' && !this.current.active.startsWith('child:'); }
   endpoint(session, action) {
@@ -272,6 +272,11 @@ class Workbench {
   }
   paint() {
     const session = this.current; if (!session) return;
+    const review=session.files.find(tab=>tab.id===session.active&&tab.review);
+    if(review)session.splitTab=this.canSplit()?review.id:null;
+    this.panel.classList.toggle('chat-review-sheet',!!review&&!this.canSplit());
+    this.chat.classList.toggle('chat-review-overlay',!!review&&!this.canSplit());
+    this.mainPane.inert=!!review&&!this.canSplit();
     const restoreMain=this.chat.classList.contains('workbench-active')&&!this.isFileVisible;
     for (const node of this.panel.querySelectorAll('.wb-file-list,.wb-preview-content,.wb-git-list,.wb-git-diff,.wb-branch-list,.wb-side-messages')) this.scrollPositions.set(node, node.scrollTop);
     for (const stage of this.panel.querySelectorAll('.wb-pdf-stage,.wb-source-body')) this.scrollPositions.set(stage, {top:stage.scrollTop, left:stage.scrollLeft});
@@ -303,6 +308,8 @@ class Workbench {
   }
   back() {
     if (this.previewFullscreen) { this.closePreviewFullscreen(); return true; }
+    const review=this.current?.files.find(tab=>tab.id===this.current.active&&tab.review);
+    if(review){void this.close(review.id);return true;}
     const floating=this.panel.querySelector('.wb-float'); if(floating){floating.querySelector('.wb-float-close').click();return true;}
     const session=this.current,files=session?.files.find(tab=>tab.id==='files');
     const viewingFiles=files&&(this.splitMode?session.splitTab==='files':session.active==='files');
@@ -312,8 +319,15 @@ class Workbench {
     this.select('chat');return true;
   }
   async close(id) {
-    const session = this.current, index = session.files.findIndex(t => t.id === id);
+    const session = this.current;let index = session.files.findIndex(t => t.id === id);
     if (index < 0) return;
+    const review=session.files[index].review,returnState=session.files[index].returnState;
+    if(review){
+      if(review.closing)return;review.closing=true;review.tab.body.classList.add('is-closing');
+      if(!matchMedia('(prefers-reduced-motion: reduce)').matches)await new Promise(resolve=>setTimeout(resolve,180));
+      index=session.files.findIndex(tab=>tab.id===id);if(index<0)return;
+    }
+    review?.dispose();
     if (session.files[index].chatId) {
       const selected = session.chatId === session.files[index].chatId;
       session.files.splice(index, 1);
@@ -328,8 +342,10 @@ class Workbench {
     if(session.lastToolTab===id)session.lastToolTab=session.splitTab||session.files.find(t=>!t.chatId)?.id||null;
     const wasActive=session.active===id;
     if(wasActive)session.active=session.splitTab||(session.files.some(t=>t.id==='files')?'files':'chat');
+    if(wasActive&&review){session.active=returnState.active;session.splitTab=returnState.splitTab;}
     if (this.current !== session) return;
     if (wasActive) this.select(session.active); else this.paint();
+    if(wasActive&&review)requestAnimationFrame(()=>returnState.focus?.isConnected&&returnState.focus.focus({preventScroll:true}));
   }
   files(split = false) {
     const session = this.current; if (!session) return;
@@ -461,6 +477,19 @@ class Workbench {
       session.files.push(tab);tab.agents=new AgentsPanel(this,session,tab);
     }
     this.select('agents');
+  }
+  reviewTurn(options){
+    const session=this.current;if(!session)return;
+    const id='review:'+(session.chatId||session.id)+':'+(options.agent?'agent:'+options.agent.id:options.row.key+':'+options.row.version);
+    let tab=session.files.find(tab=>tab.id===id);
+    if(!tab){
+      this.rememberScroll();
+      tab={id,name:BridgeI18n.t(options.agent?'子智能体':'本轮文件变更'),body:this.node('div','chat-review'),
+        returnState:{active:session.active,splitTab:session.splitTab,focus:document.activeElement}};
+      session.files.push(tab);tab.review=new ChatTurnReview(this,session,tab,options);
+    }
+    this.select(id);if(options.index!==undefined)tab.review.select(options.index);
+    requestAnimationFrame(()=>tab.body.querySelector('button')?.focus({preventScroll:true}));
   }
   sideChat() {
     const session=this.current;if(!session||session.access?.canUseSideChat===false)return;

@@ -1,0 +1,63 @@
+.chat-process-group,.chat-review{font-variant-numeric:tabular-nums}
+.chat-process-group{display:grid;grid-template-rows:1fr;opacity:1;visibility:visible;margin:0 0 calc(var(--message-gap,18px)*.55);transition:grid-template-rows .24s ease,opacity .2s ease,visibility .24s,margin .24s}
+.chat-process-group.chat-process-collapsed{display:grid!important;grid-template-rows:0fr;opacity:0;visibility:hidden;margin-block:0}
+.chat-process-group-inner{min-height:0;overflow:hidden}
+.chat-process-group-toggle{display:block;border:0;background:transparent;color:var(--muted);font:inherit;font-size:.85em;min-height:40px;padding:4px 0;text-align:left}
+.chat-process-group-region{display:grid;grid-template-rows:1fr;transition:grid-template-rows .22s ease,opacity .22s}
+.chat-process-group.is-closed .chat-process-group-region{grid-template-rows:0fr;opacity:0}
+.chat-process-group-body{min-height:0;max-height:min(46vh,360px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border-left:1px solid var(--line);padding-inline-start:12px}
+.chat-process-group-body>.activity{margin-block:2px 8px}
+.chat-process-group-body>.message{margin-block:4px 12px}
+.chat-process-group.is-wide .chat-process-group-toggle{display:none}
+.chat-process-group.is-wide .chat-process-group-body{max-height:none;overflow:visible;border:0;padding:0}
+.chat-process-group.is-wide .activity>summary{padding-block:6px}
+.chat-turn-completion{font-variant-numeric:tabular-nums;min-height:36px}
+.chat-filename{display:inline-flex;min-width:0;max-width:100%;align-items:baseline}
+.chat-filename-base{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-filename-extension{flex:none;white-space:nowrap}
+.chat-agent-event{display:flex;flex-direction:column;align-items:flex-start;margin:0 0 3px;gap:6px}
+.chat-agent-link{display:flex;align-items:baseline;gap:9px;max-width:100%;min-height:44px;padding:5px 0;border:0;background:transparent;color:var(--text);font:inherit;font-size:calc(var(--message-size,16px)*.875);text-align:left}
+.chat-agent-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-agent-status{font-size:.87em;color:var(--muted);flex:none}
+.chat-agent-dot{display:inline-block;width:9px;height:9px;border:1.5px solid currentColor;border-radius:50%;transform:translateY(.125em);color:var(--muted);flex:none}
+.chat-agent-link[data-state=completed] .chat-agent-dot{background:currentColor;color:#64886c}
+.chat-agent-link[data-state=started] .chat-agent-dot,.chat-agent-link[data-state=running] .chat-agent-dot{background:currentColor}
+.chat-compaction{font-size:.8em;color:var(--muted);text-align:center;margin:20px 0;font-variant-numeric:tabular-nums}
+.chat-review{display:flex;flex-direction:column;min-height:0;height:100%;background:var(--page);color:var(--text);animation:chat-review-enter .24s ease-out}
+.chat-review-head{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);flex:none}
+.chat-review-head>strong{margin-right:auto;font-size:.95em;font-weight:600}
+.chat-review-icon{min-width:40px;min-height:40px;padding:4px!important;transform:translateY(.125em);font-size:19px!important}
+.chat-review-body{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;padding:8px 12px 24px;scrollbar-width:thin}
+.chat-diff-file{border-bottom:1px solid var(--line);margin:0}
+.chat-diff-heading{display:flex;gap:10px;align-items:center;min-height:50px;cursor:pointer;list-style:none;font-size:.88em}
+.chat-diff-heading::before{content:'›';color:var(--muted);transform:translateY(.125em);transition:transform .2s}
+.chat-diff-file[open]>.chat-diff-heading::before{transform:translateY(.125em) rotate(90deg)}
+.chat-diff-heading::-webkit-details-marker{display:none}
+.chat-diff-path{flex:1}
+.chat-diff-full-path{font:12px/1.6 ui-monospace,monospace;color:var(--muted);overflow-wrap:anywhere;padding:2px 0 12px}
+.chat-diff-hunk{margin:0 0 12px}
+.chat-diff-hunk-heading{font:12px/1.6 ui-monospace,monospace;color:var(--muted);padding:8px 6px;background:var(--surface);cursor:pointer;overflow-wrap:anywhere}
+.chat-diff-lines{overflow-x:auto;font:var(--code-size,13px)/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:4}
+.chat-diff-line{display:flex;min-width:max-content;white-space:pre}
+.chat-diff-number{display:inline-block;width:3em;flex:none;text-align:right;padding-right:.8em;user-select:none;color:var(--muted);font-variant-numeric:tabular-nums}
+.chat-diff-line code{display:block;padding:0 .65em 0 .2em;font:inherit;color:inherit;background:none}
+.chat-diff-line.added{background:light-dark(#eaf5ee,#203829)}
+.chat-diff-line.removed{background:light-dark(#fbeeee,#432929)}
+.chat-diff-line.meta{color:var(--muted)}
+.chat-review-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 0 15px;font-size:.85em}
+.chat-review-actions button{padding:6px 10px;min-height:36px}
+.chat-review-state{color:var(--muted);font-size:.9em;padding:12px 0}
+.chat-review-agent-summary{display:flex;gap:12px;justify-content:space-between;padding:12px 0 22px;overflow-wrap:anywhere}
+.chat-review-agent-message{margin-bottom:24px;font-size:.92em}
+.chat-review-agent-message>small{display:block;color:var(--muted);margin-bottom:8px}
+.chat-review-info{max-width:360px;border:1px solid var(--line);border-radius:16px;background:var(--page);color:var(--text);padding:22px;animation:chat-review-enter .2s ease}
+.chat-review-info p{line-height:1.7}
+.chat-review-info::backdrop{background:#0005}
+.chat-review-info button{float:right;min-height:38px}
+.chat-review-sheet{position:absolute!important;inset:12px 0 0!important;z-index:20;border-radius:18px 18px 0 0;overflow:hidden;box-shadow:0 -10px 40px #0002;background:var(--page)}
+.chat-review-sheet .chat-review{padding-bottom:env(safe-area-inset-bottom)}
+.chat-review.is-closing{opacity:0;transform:translateY(14px);transition:opacity .18s ease,transform .18s ease}
+#chat.workbench-active.chat-review-overlay .wb-main-pane{display:flex!important;visibility:visible!important}
+.chat-review-overlay .wb-layout{position:relative}
+@keyframes chat-review-enter{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.chat-process-group,.chat-process-group-region,.chat-review,.chat-review-info{transition-duration:.001ms;animation-duration:.001ms}}

@@ -242,7 +242,7 @@ class ChatTimelineSync {
       if(status==='inProgress')group.open=true;
       if((status==='inProgress'||chatTurnStopped(status)&&group.runningWindow)&&group.loadedVersion!==group.version){
         this.readProcess(key,'recent',this.target.offline?'manual':'live');
-      }else if(status!=='inProgress'&&!group.loadedVersion&&(status!=='completed'||!this.rows.some(row=>
+      }else if(status!=='inProgress'&&!group.loadedVersion&&(!this.host.compact||status!=='completed'||!this.rows.some(row=>
         row.turnId===group.turnId&&chatFinalAnswer(row)))){
         this.readProcess(key,'recent','manual');
       }
@@ -305,19 +305,14 @@ class ChatTimelineSync {
   }
   processAction(key,direction){const group=this.processes.get(key);if(group){group.open=true;group.recovering=false;group.recoveredAt=null;this.readProcess(key,group.error||direction);}}
   disclosure(turnId,open){
-    const status=this.turns.get(turnId)?.status;
-    let reset=false;
     for(const [key,group] of this.processes){
       if(group.turnId!==turnId)continue;
       group.open=open;
       if(!open)group.filling=null;
-      if(!open&&status==='completed'&&(group.runningWindow||group.loading)){
-        group.rows=[];group.previous=null;group.next=null;group.runningWindow=false;group.loadedVersion=null;group.loading=null;
-        reset=true;
-      }
+      // Closing a turn preserves its loaded rows, nested disclosures and scroll.
+      // Their version is reconciled when the user opens the process again.
       if(open)void this.fillProcess(key);
     }
-    if(reset)queueMicrotask(()=>{if(!this.abort.signal.aborted)this.paint({process:true});});
   }
   latest(){
     if(this.needsRefill){

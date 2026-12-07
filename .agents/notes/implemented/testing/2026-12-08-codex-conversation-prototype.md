@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Codex 生产展示的后续决定见[窄宽屏过程与当轮审阅](../feature/2026-12-08-codex-responsive-turn-review.md)；本记录保留当时的范围与取舍。
+
 ## Problem
 
 用户希望手机 Web 与 App 借鉴官方手机远程的过程折叠、文件 diff 和子 Agent 展示，同时要求宽屏继续使用桌面式阅读与并列审阅。将同一套手机排布简单放大无法验证这一差别，直接接入真实会话又会把交互判断与实时协议兼容混在一起。
