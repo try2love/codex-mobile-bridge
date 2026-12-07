@@ -23,7 +23,7 @@ class ArtifactPrivacyTests(unittest.TestCase):
             self.assertFalse(privacy.public_runner_path('/home/runner/.cargo'))
 
     def test_checkout_and_target_paths_still_fail_on_public_hosted_runner(self):
-        with patch.dict(privacy.os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+        with patch.object(privacy.Path, 'home', return_value=Path('/fixture/private-builder')), patch.dict(privacy.os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
                 'GITHUB_WORKSPACE': '/home/runner/work/private-project', 'CARGO_TARGET_DIR': '/home/runner/target'}, clear=True):
             needles = privacy.builder_paths()
         findings = []
