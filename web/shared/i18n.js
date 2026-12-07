@@ -719,7 +719,12 @@ const en={
 "拍照或录像":"Take Photo or Video",
 "选择手机文件":"Choose Files",
 "从本机上传":"Upload from this device",
-"引用宿主机项目文件":"Reference a host project file",
+"引用宿主机文件":"Reference a host file",
+"文件或文件夹的完整路径":"Full path to a file or folder",
+"文件引用无效，请重新选择":"Invalid file reference. Please select it again.",
+"宿主机文件引用需要完整路径":"Host file references require a full path.",
+"文件引用范围无效，请重新选择":"Invalid file reference scope. Please select it again.",
+"文件位置已变化，请重新选择引用文件":"The file location has changed. Please select it again.",
 "引用此文件夹":"Reference this folder",
 "文件不在当前项目中或已不可用":"The file is outside the current project or is no longer available",
 

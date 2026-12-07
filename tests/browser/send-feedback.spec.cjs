@@ -306,7 +306,7 @@ for(const [provider,backend] of [['claude','code'],['claude','cowork'],['deepsee
   await page.keyboard.press('Escape');
   await composer.locator('.attach-button').click();
   await page.screenshot({path:testInfo.outputPath('attachment-menu-chat.png')});
-  await page.getByRole('button',{name:'引用宿主机项目文件',exact:true}).click();
+  await page.getByRole('button',{name:'引用宿主机文件',exact:true}).click();
   const picker=page.locator('.host-file-picker'),list=picker.locator('.wb-file-list'),search=picker.getByRole('searchbox');
   await expect(list.locator('.wb-file')).toHaveCount(60);
   const before=await search.boundingBox();

@@ -136,7 +136,7 @@ class ChatAttachments {
     if(!this.key||this.locked||!['file','directory'].includes(info.kind)||!info.path||!info.absolutePath)return false;
     if(this.rows.some(row=>row.reference?.absolutePath===info.absolutePath))return true;
     if(this.rows.length>=10){this.error='每条消息最多添加 10 个不同附件';this.render();return false;}
-    this.rows.push({id:uuid(),name:info.name,size:info.size,kind:info.kind,status:'ready',reference:{path:info.path,absolutePath:info.absolutePath}});
+    this.rows.push({id:uuid(),name:info.name,size:info.size,kind:info.kind,status:'ready',reference:{path:info.path,absolutePath:info.absolutePath,...(info.scope==='host'?{scope:'host'}:{})}});
     this.error='';this.save(this.key,this.rows);this.render();this.onDraftChange?.();return true;
   }
   add(files){

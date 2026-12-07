@@ -9,7 +9,7 @@ window.BridgeFileActions = (() => {
     const box=node('dialog',undefined,'attachment-menu');box.setAttribute('aria-label',t('添加附件'));
     document.body.append(box);box.addEventListener('close',()=>box.remove());
     const uploads=!upload?[]:window.BridgeUploadSource?[['照片图库',()=>upload('photos')],['选择手机文件',()=>upload('files')]]:[['从本机上传',upload]];
-    const entries=[...uploads.map(([label,action])=>({label:t(label),action})),...(reference?[{label:t('引用宿主机项目文件'),action:reference}]:[]),...choices];
+    const entries=[...uploads.map(([label,action])=>({label:t(label),action})),...(reference?[{label:t('引用宿主机文件'),action:reference}]:[]),...choices];
     for(const {label,action,disabled=false,title=''} of entries){
       const button=node('button',label,'plain');button.type='button';button.disabled=disabled;button.title=title;button.onclick=()=>{box.close();action();};box.append(button);
     }
@@ -23,15 +23,17 @@ window.BridgeFileActions = (() => {
   function pickReference(workbench){
     const session=workbench.current,input=workbench.composer;
     if(!session||!input||input.disabled||input.readOnly)return;
-    const box=dialog(t('引用宿主机项目文件')),toolbar=node('div',undefined,'wb-toolbar'),up=node('button',t('上一级'),'plain'),folder=node('button',t('引用此文件夹'),'plain'),location=node('p','','wb-path'),form=node('form',undefined,'wb-search'),search=node('input'),submit=node('button',t('搜索'),'plain'),status=node('p','','muted'),list=node('div',undefined,'wb-file-list'),more=node('button',t('加载更多'),'plain');
+    const box=dialog(t('引用宿主机文件')),toolbar=node('div',undefined,'wb-toolbar'),up=node('button',t('上一级'),'plain'),folder=node('button',t('引用此文件夹'),'plain'),location=node('p','','wb-path'),form=node('form',undefined,'wb-search'),search=node('input'),submit=node('button',t('搜索'),'plain'),status=node('p','','muted'),list=node('div',undefined,'wb-file-list'),more=node('button',t('加载更多'),'plain');
     box.classList.add('host-file-picker');
-    up.type=folder.type=more.type='button';search.type='search';search.placeholder=t('搜索当前目录');search.setAttribute('aria-label',t('搜索当前目录'));submit.type='submit';form.append(search,submit);toolbar.append(up,folder);box.append(location,toolbar,form,status,list);list.append(more);
-    let path='',ticket=0,busy=false,next=null;
+    const pathForm=node('form',undefined,'wb-search'),pathInput=node('input'),openPath=node('button',t('打开'),'plain');
+    pathInput.type='text';pathInput.setAttribute('aria-label',t('文件或文件夹的完整路径'));pathInput.placeholder=t('文件或文件夹的完整路径');openPath.type='submit';pathForm.append(pathInput,openPath);
+    up.type=folder.type=more.type='button';search.type='search';search.placeholder=t('搜索当前目录');search.setAttribute('aria-label',t('搜索当前目录'));submit.type='submit';form.append(search,submit);toolbar.append(up,folder);box.append(location,pathForm,toolbar,form,status,list);list.append(more);
+    let path='',parent=null,ticket=0,busy=false,next=null;
     const current=()=>box.open&&session===workbench.current&&!input.disabled&&!input.readOnly;
-    const controls=()=>{up.disabled=busy||!path;folder.disabled=busy||!path;more.disabled=busy;submit.disabled=busy;};
+    const controls=()=>{up.disabled=busy||parent==null;folder.disabled=busy||!path;more.disabled=busy;submit.disabled=openPath.disabled=busy;};
     async function select(entry){
       if(busy||!current())return;busy=true;controls();
-      try{const info=await workbench.request(workbench.url(session,'info',entry.path,'project'));
+      try{const info=await workbench.request(workbench.url(session,'info',entry.path,'host'));
         if(current()&&workbench.referenceFile(session,info)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
       }catch(error){if(current())status.textContent=t(error.message);}
       finally{busy=false;controls();}
@@ -40,9 +42,11 @@ window.BridgeFileActions = (() => {
       if(busy||!current())return;
       const generation=++ticket;busy=true;path=target;controls();status.textContent=t('正在读取目录…');if(!append){list.replaceChildren(more);list.scrollTop=0;}
       try{
-        const result=await workbench.request(workbench.url(session,'',path,'project')+'&hidden=false&search='+encodeURIComponent(search.value||'')+'&offset='+(append?next:0));
+        const result=await workbench.request(workbench.url(session,'',path,'host')+'&hidden=false&search='+encodeURIComponent(search.value||'')+'&offset='+(append?next:0));
         if(!current()||generation!==ticket)return;
-        location.textContent=result.project+(path?' / '+path:'');status.textContent=result.entries.length?'':t('当前目录没有匹配的文件');
+        path=result.path??path;parent=result.parentPath??null;
+        pathInput.value=path||result.project;
+        location.textContent=path||result.project;status.textContent=result.entries.length?'':t('当前目录没有匹配的文件');
         for(const entry of result.entries){
           const row=node('button',undefined,'wb-file');row.type='button';row.disabled=entry.kind==='blocked';row.dataset.path=entry.path;
           row.append(workbench.fileIcon(entry),node('span',entry.name,'wb-file-name'),node('span',entry.kind==='directory'?t('文件夹'):workbench.size(entry.size||0),'wb-file-meta'));
@@ -52,7 +56,17 @@ window.BridgeFileActions = (() => {
       }catch(error){if(current())status.textContent=t(error.message);}
       finally{busy=false;controls();}
     }
-    up.onclick=()=>{search.value='';navigate(path.split('/').slice(0,-1).join('/'));};folder.onclick=()=>select({path});more.onclick=()=>navigate(path,true);form.onsubmit=event=>{event.preventDefault();navigate(path);};
+    up.onclick=()=>{search.value='';navigate(parent);};folder.onclick=()=>select({path});more.onclick=()=>navigate(path,true);form.onsubmit=event=>{event.preventDefault();navigate(path);};
+    pathForm.onsubmit=async event=>{
+      event.preventDefault();if(busy||!current())return;busy=true;controls();
+      try{
+        const info=await workbench.request(workbench.url(session,'info',pathInput.value.trim(),'host'));
+        if(!current())return;
+        if(info.kind==='directory'){busy=false;search.value='';await navigate(info.path);}
+        else if(workbench.referenceFile(session,info)){box.close();workbench.notify(t('已加入草稿，尚未发送'));}
+      }catch(error){if(current())status.textContent=t(error.message);}
+      finally{busy=false;controls();}
+    };
     box.addEventListener('close',()=>ticket++);box.showModal();navigate('');
   }
   function menu(workbench,session,entry){
@@ -66,7 +80,7 @@ window.BridgeFileActions = (() => {
       if(typeof info.absolutePath!=='string')throw Error(t('复制失败，请重试'));
       return info.absolutePath;
     },copy,workbench.notify);box.append(copy);
-    if(workbench.composer&&entry.projectPath!==null){
+    if(workbench.composer){
       const quote=node('button',t('引用到消息'),'plain');quote.type='button';quote.disabled=workbench.composer.disabled||workbench.composer.readOnly;
       quote.onclick=async()=>{
         quote.disabled=true;

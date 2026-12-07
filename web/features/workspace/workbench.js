@@ -343,8 +343,8 @@ class Workbench {
   referenceFile(session, info) {
     const input=this.composer;
     if(session!==this.current||!input||input.disabled||input.readOnly)return false;
-    if(info.projectPath===null){this.notify(BridgeI18n.t('只能引用当前聊天项目中的文件'));return false;}
-    if(typeof info.projectPath==='string')info={...info,path:info.projectPath};
+    if(info.projectPath===null)info={...info,path:info.absolutePath,scope:'host'};
+    else if(typeof info.projectPath==='string')info={...info,path:info.projectPath,scope:'project'};
     if(!this.attachReference?.(info))return false;
     this.select('chat');this.onReference?.();input.focus();return true;
   }
