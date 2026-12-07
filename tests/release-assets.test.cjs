@@ -94,9 +94,9 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.equal(desktop.jobs.package.if,'inputs.acceptance_only != true && inputs.native_codex_acceptance != true');
   for(const entry of ['workflow_call','workflow_dispatch'])assert.equal(desktop.on[entry].inputs.native_codex_acceptance.default,false);
   assert.equal(desktop.jobs['native-codex'].if,'inputs.native_codex_acceptance == true && inputs.acceptance_only != true');
-  assert.equal(desktop.jobs.linux.if,"inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse'");
+  assert.equal(desktop.jobs.linux.if,"inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse' && inputs.build_target != 'linux-reuse'");
   assert.equal(desktop.on.workflow_dispatch.inputs.build_target.default,'all');
-  assert.deepEqual(desktop.on.workflow_dispatch.inputs.build_target.options,['all','intel','mac-windows-reuse','windows-reuse','mac-arm-reuse']);
+  assert.deepEqual(desktop.on.workflow_dispatch.inputs.build_target.options,['all','intel','mac-windows-reuse','windows-reuse','mac-arm-reuse','linux-reuse']);
   assert.equal(desktop.on.workflow_call.inputs.build_target.default,'all');
   const matrix=desktop.jobs.package.strategy.matrix.include;
   assert.ok(matrix.includes("inputs.build_target == 'intel'"));
@@ -108,6 +108,8 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.deepEqual(macArm,[{os:'macos-15',arch:'arm64','app-dir':'mac-arm64'}]);
   const macArmReuse=JSON.parse(desktop.jobs.reuse.strategy.matrix.artifact.match(/inputs.build_target == 'mac-arm-reuse' && '([^']+)'/)[1]);
   assert.deepEqual(macArmReuse,['desktop-Windows-x64','desktop-macOS-x64','desktop-Linux-x64','desktop-Linux-arm64']);
+  const linuxReuse=JSON.parse(desktop.jobs.reuse.strategy.matrix.artifact.match(/inputs.build_target == 'linux-reuse' && '([^']+)'/)[1]);
+  assert.deepEqual(linuxReuse,['desktop-Linux-x64','desktop-Linux-arm64']);
   assert.ok(desktop.jobs.reuse.strategy.matrix.artifact.includes('desktop-macOS-arm64'));
   const fullSuite=desktop.jobs.package.steps.find(step=>step.run==='python -B -m unittest discover -s tests -v');
   assert.equal(fullSuite.if,"inputs.build_target != 'intel'");

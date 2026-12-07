@@ -61,10 +61,10 @@ on:
       build_target:
         description: Build all or selected platforms with verified reuse of unaffected packages
         type: choice
-        options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse]
+        options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse]
         default: all
       reuse_run_id:
-        description: Completed upstream Desktop run with successful Intel and Linux jobs
+        description: Completed upstream Desktop run with successful jobs for every reused platform
         type: string
         default: ''
       reuse_source_ref:
@@ -154,7 +154,7 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.sha }}
       - name: Verify exact selected rebuild source
-        if: inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse'
+        if: inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse' || inputs.build_target == 'linux-reuse'
         env:
           SOURCE_REF: ${{ inputs.source_ref || github.sha }}
         shell: bash
@@ -273,7 +273,7 @@ jobs:
           path: dist/vnt/bridge-vnt-source.tar.gz
 
   linux:
-    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse'
+    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse' && inputs.build_target != 'linux-reuse'
     strategy:
       fail-fast: false
       matrix:
@@ -360,12 +360,12 @@ jobs:
           path: .tmp/linux-app-*/desktop-*.png
 
   reuse:
-    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && (inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse')
+    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && (inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse' || inputs.build_target == 'linux-reuse')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        artifact: ${{ fromJSON(inputs.build_target == 'mac-arm-reuse' && '["desktop-Windows-x64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || inputs.build_target == 'windows-reuse' && '["desktop-macOS-arm64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || '["desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]') }}
+        artifact: ${{ fromJSON(inputs.build_target == 'linux-reuse' && '["desktop-Linux-x64","desktop-Linux-arm64"]' || inputs.build_target == 'mac-arm-reuse' && '["desktop-Windows-x64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || inputs.build_target == 'windows-reuse' && '["desktop-macOS-arm64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || '["desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
