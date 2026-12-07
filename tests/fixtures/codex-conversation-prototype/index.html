@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Codex 会话交互样稿</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="prototype-bar" aria-label="样稿控制">
+    <span class="prototype-title">交互样稿</span>
+    <div class="segmented" aria-label="预览尺寸">
+      <button data-view="auto" aria-pressed="true">自适应</button>
+      <button data-view="compact" aria-pressed="false">窄屏</button>
+      <button data-view="wide" aria-pressed="false">宽屏</button>
+    </div>
+    <div class="playback-controls">
+      <button id="replay" class="plain" aria-label="重新回放"><span data-icon="play"></span><span id="replay-label">回放</span></button>
+      <button id="step" class="icon-button" aria-label="下一步" title="下一步"><span data-icon="step"></span></button>
+      <label class="sr-only" for="scenario">运行状态</label>
+      <select id="scenario"><option value="complete">已完成</option><option value="running">运行中</option><option value="waiting">等待确认</option><option value="failed">失败</option></select>
+    </div>
+    <button id="theme-toggle" class="icon-button" aria-label="切换深色" title="切换深色"><span data-icon="moon"></span></button>
+    <button id="help" class="icon-button" aria-label="关于样稿" title="关于样稿"><span data-icon="info"></span></button>
+  </header>
+
+  <div class="stage">
+    <div id="app" class="app" data-layout="wide" data-panel="none">
+      <div id="scrim" class="scrim" aria-hidden="true"></div>
+      <aside id="sidebar" class="sidebar" aria-label="聊天列表">
+        <div class="sidebar-inner">
+          <div class="sidebar-brand"><span class="bridge-symbol">B</span><strong>Bridge</strong><button id="sidebar-close" class="icon-button" aria-label="收起聊天列表"><span data-icon="sidebar"></span></button></div>
+          <div class="sidebar-section">项目</div>
+          <div class="project-name"><span data-icon="folder"></span><span>codex-mobile-bridge</span></div>
+          <button class="chat-link selected" id="current-chat"><span>任务完成通知</span><span class="status-dot"></span></button>
+          <div class="sidebar-foot"><span data-icon="computer"></span>这台 Mac<span class="online-dot"></span></div>
+        </div>
+      </aside>
+      <main id="main" class="main">
+        <header class="chat-header">
+          <button id="sidebar-toggle" class="icon-button" aria-label="打开聊天列表"><span data-icon="sidebar"></span></button>
+          <div class="chat-title"><h1>任务完成通知</h1><span class="project-breadcrumb">codex-mobile-bridge</span></div>
+          <button id="review-toggle" class="plain review-toggle" aria-label="查看文件变更"><span data-icon="diff"></span><span class="wide-label">文件变更</span><span class="change-stat"><span class="add">+18</span><span class="del">−4</span></span></button>
+        </header>
+        <div id="chat-scroll" class="chat-scroll">
+          <article class="conversation" aria-label="会话内容">
+            <div class="user-message" id="user-message">为任务完成通知增加声音开关，保留系统通知权限，默认保持静音。</div>
+            <p class="assistant-intro">我会先检查通知入口，再分别核对界面与权限逻辑。</p>
+            <section class="process" aria-label="运行过程">
+              <button class="process-toggle disclosure-button" id="process-toggle" aria-expanded="false" aria-controls="process-body"><span class="process-line"></span><span id="process-label">运行了 3 分 12 秒</span><span class="chevron" data-icon="chevron"></span><span class="process-line"></span></button>
+              <div id="process-body" class="reveal" data-open="false" inert><div class="reveal-inner"><div class="process-content">
+                <p class="process-comment">先确认发送入口与通知偏好存在哪里。</p>
+                <section class="tool-group">
+                  <button class="disclosure-button tool-group-toggle" data-disclosure="explore" aria-expanded="false" aria-controls="explore-body"><span data-icon="search"></span><span>查看了 4 个文件，搜索了 2 次</span><span class="chevron" data-icon="chevron"></span></button>
+                  <div id="explore-body" class="reveal" data-open="false" inert><div class="reveal-inner"><div id="explore-tools" class="tool-list"></div></div></div>
+                </section>
+                <div id="editing-event" class="reveal event" data-open="true"><div class="reveal-inner"><div>
+                  <p class="process-comment">通知权限沿用系统状态，声音偏好单独保存。</p>
+                  <button class="tool-row" id="edit-diff"><span data-icon="edit"></span><span>修改了 3 个文件</span><span class="change-stat"><span class="add">+18</span><span class="del">−4</span></span></button>
+                </div></div></div>
+                <div id="testing-event" class="reveal event" data-open="true"><div class="reveal-inner"><div>
+                  <button class="disclosure-button tool-group-toggle" data-disclosure="verify" aria-expanded="false" aria-controls="verify-body"><span data-icon="terminal"></span><span>运行了通知测试</span><span class="chevron" data-icon="chevron"></span></button>
+                  <div id="verify-body" class="reveal" data-open="false" inert><div class="reveal-inner"><div id="verify-tools" class="tool-list"></div></div></div>
+                </div></div></div>
+              </div></div></div>
+            </section>
+            <div id="agents-event" class="reveal" data-open="true"><div class="reveal-inner"><div class="agents" aria-label="子 Agent">
+              <button class="agent-row" data-agent="ui"><span class="agent-avatar violet">M</span><span class="agent-name">Mira <span>界面检查</span></span><span class="agent-status" data-agent-status="ui"><span data-icon="check"></span>已完成</span><span data-icon="chevron"></span></button>
+              <button class="agent-row" data-agent="test"><span class="agent-avatar amber">O</span><span class="agent-name">Orion <span>通知测试</span></span><span class="agent-status" data-agent-status="test"><span data-icon="check"></span>已完成</span><span data-icon="chevron"></span></button>
+            </div></div></div>
+            <div id="approval-event" class="reveal" data-open="false" inert><div class="reveal-inner"><section class="approval-card" aria-label="待确认操作">
+              <div class="approval-heading"><span data-icon="shield"></span><strong>允许运行通知测试？</strong></div>
+              <code>npm run test:notifications</code>
+              <div class="approval-actions"><button id="reject" class="secondary">拒绝</button><button id="approve" class="primary">允许这一次</button></div>
+            </section></div></div>
+            <div id="failure-event" class="reveal" data-open="false" inert><div class="reveal-inner"><div class="failure-card"><span data-icon="warning"></span><span>通知测试失败</span><button id="retry" class="secondary">重新测试</button></div></div></div>
+            <div id="final-event" class="reveal" data-open="true"><div class="reveal-inner"><div class="final-answer">
+              <p>已加入声音开关，默认静音。</p>
+              <ul><li>关闭声音时，仍然显示任务完成通知。</li><li>通知权限继续由系统管理。</li><li>声音设置在重启后保留。</li></ul>
+              <p>通知相关的 <strong>8 项测试通过</strong>，界面与权限逻辑分别完成核验。</p>
+              <div class="answer-actions"><button id="copy-answer" class="icon-button" aria-label="复制回答" title="复制回答"><span data-icon="copy"></span></button><span id="copy-feedback" class="feedback" role="status" aria-hidden="true">已复制</span></div>
+            </div></div></div>
+            <div id="changes-event" class="reveal" data-open="true"><div class="reveal-inner"><section class="changes-summary">
+              <button id="files-toggle" class="disclosure-button files-toggle" aria-expanded="false" aria-controls="files-body"><span data-icon="diff"></span><span>已更改 3 个文件</span><span class="change-stat"><span class="add">+18</span><span class="del">−4</span></span><span class="chevron" data-icon="chevron"></span></button>
+              <div id="files-body" class="reveal" data-open="false" inert><div class="reveal-inner"><div id="changed-files"></div></div></div>
+            </section></div></div>
+            <div id="followup-event" class="reveal" data-open="false" inert><div class="reveal-inner"><div class="followup"><div class="user-message" id="followup-message"></div><p>已收到。</p></div></div></div>
+          </article>
+        </div>
+        <div class="composer-area">
+          <form id="composer" class="composer"><textarea id="draft" rows="1" placeholder="继续对话" aria-label="消息草稿"></textarea><div class="composer-bottom"><span class="model-label">Codex</span><span class="permission-label"><span data-icon="shield"></span>默认权限</span><button id="send" class="send-button" type="submit" aria-label="发送" disabled><span data-icon="arrow-up"></span></button></div></form>
+          <div class="workspace-footer"><span><span data-icon="computer"></span>本地</span><span><span data-icon="branch"></span>preview3-ui</span></div>
+        </div>
+      </main>
+      <aside id="inspector" class="inspector" aria-label="详情" inert>
+        <div class="inspector-inner">
+          <header class="inspector-header"><div><h2 id="inspector-title">文件变更</h2><span id="inspector-meta" class="change-stat"><span class="add">+18</span><span class="del">−4</span></span></div><button id="collapse-diffs" class="icon-button" aria-label="收起全部 diff" title="收起全部 diff"><span data-icon="collapse"></span></button><button id="inspector-close" class="icon-button" aria-label="关闭详情"><span data-icon="close"></span></button></header>
+          <div class="inspector-body" id="inspector-scroll">
+            <section id="diff-content" aria-label="本轮文件变更"><nav id="diff-nav" aria-label="选择文件"></nav><div id="diff-files"></div></section>
+            <section id="agent-content" class="agent-detail" aria-label="子 Agent 详情" hidden></section>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <dialog id="info-dialog"><div class="dialog-heading"><h2>关于样稿</h2><button id="close-info" class="icon-button" aria-label="关闭说明"><span data-icon="close"></span></button></div><p>使用模拟会话，不连接网关，不执行命令，也不发送真实消息。</p><p>点击“回放”观察运行、审批与完成状态。点击“窄屏”或“宽屏”比较布局，已有展开状态和草稿会保留。</p><p>窄屏使用覆盖式详情，宽屏把审阅区放在会话旁。窗口较窄时自动采用单列。</p><button id="info-done" class="primary">开始体验</button></dialog>
+  <div id="announcement" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>
