@@ -35,3 +35,5 @@ Status: implemented
 已在独立 PR 分支（基于 `try2love/release-v2.2.3-preview.3`）完整跑通：`python3 scripts/check-boundaries.py`、`test_antigravity_notifications_and_quota_error.py` + `test_pr297_safety_regressions.py`（7/7）、`test_antigravity*.py`（248/248）、`test_notification*.py`（88/88）、`test_desktop*.py`（352/352）。
 
 分页仍保持最多260步，轮次身份从完整转录中的原始用户边界继承；分页首步只作为历史游标，不产生新轮次。`test_antigravity_notification_boundaries.py` 覆盖超长单轮、错误送达后追加记录和完成后追加元数据，防止重复提醒。
+
+轮次状态由同一轻量状态折叠规则处理完整转录的页前状态和当前页；明确 DONE 的规划响应才解除之前的失败，CLEARED 与未知状态保留原判断。页前只折叠状态，不生成消息或扩大首屏，避免错误移出分页后被误报完成。

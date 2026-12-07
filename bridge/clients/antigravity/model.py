@@ -505,7 +505,23 @@ def compute_turn_fork_points(steps, *, session_active=False):
     return points
 
 
-def normalize_steps(steps, *, session_active=False, turn_fork_points=None, initial_turn_start=None):
+def advance_turn_status(previous, step):
+    """Fold native status without mistaking cleared/unknown steps for recovery."""
+    status = str(step.get('status') or 'DONE')
+    kind = str(step.get('type') or '')
+    if status == 'CLEARED':
+        return previous
+    if status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED') or kind == 'ERROR_MESSAGE':
+        return 'failed'
+    if kind == 'PLANNER_RESPONSE' and status == 'DONE':
+        return 'completed'
+    if status in ('RUNNING', 'PENDING', 'IN_PROGRESS') and previous != 'failed':
+        return 'inProgress'
+    return previous
+
+
+def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
+                    initial_turn_start=None, initial_turn_status='completed'):
     """Convert ordered transcript steps into (messages, turns, context_usage)."""
     messages = []
     turns = []
@@ -524,6 +540,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None, initi
         if current_turn is None:
             if type(initial_turn_start) is int:
                 step_idx = initial_turn_start
+                status = initial_turn_status
             current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx}
             turns.append(current_turn)
         return current_turn
@@ -537,7 +554,6 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None, initi
         step_ts = _parse_iso_seconds(step.get('created_at'))
         if step_ts is not None:
             step_ts *= 1000
-        is_last = idx == len(steps) - 1
 
         followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
         if step_type == 'USER_INPUT' or followup_text is not None:
@@ -559,13 +575,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None, initi
             continue
 
         turn = ensure_turn(step_index)
-        if step_status in ('RUNNING', 'PENDING', 'IN_PROGRESS') or (is_last and session_active):
-            turn['status'] = 'inProgress'
-        elif step_status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED') or step_type == 'ERROR_MESSAGE':
-            turn['status'] = 'failed'
-        elif step_type == 'PLANNER_RESPONSE' and turn['status'] == 'failed':
-            # A subsequent successful planner step means the turn recovered from an earlier error.
-            turn['status'] = 'completed'
+        turn['status'] = advance_turn_status(turn['status'], step)
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()

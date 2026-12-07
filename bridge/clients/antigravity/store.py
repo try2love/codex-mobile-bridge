@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
-    SURFACE_LABELS, compute_turn_fork_points, extract_user_text, gateway_id,
+    SURFACE_LABELS, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
     is_user_turn_step, normalize_steps, revert_message_id,
 )
 
@@ -1389,9 +1389,13 @@ class AntigravityStore:
         # A bounded page may start inside a native turn. Its identity still
         # belongs to the original user boundary, not the moving page cursor.
         initial_turn_start = steps[0]['step_index'] if steps else None
+        initial_turn_status = 'completed'
         for prior in steps[:start_pos]:
             if is_user_turn_step(prior):
                 initial_turn_start = prior['step_index']
+                initial_turn_status = 'completed'
+            else:
+                initial_turn_status = advance_turn_status(initial_turn_status, prior)
         has_more = start_pos > 0
         page = steps[start_pos:] if has_more else steps
         next_before = str(page[0]['step_index']) if has_more and page else None
@@ -1442,6 +1446,7 @@ class AntigravityStore:
             session_active=session_active and before_index is None,
             turn_fork_points=turn_fork_points,
             initial_turn_start=initial_turn_start,
+            initial_turn_status=initial_turn_status,
         )
         return {
             'messages': messages,

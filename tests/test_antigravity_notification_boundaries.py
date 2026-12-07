@@ -59,3 +59,23 @@ class NotificationBoundaries(unittest.TestCase):
         self.notice._completion_pending(self.row, self.page(steps)['turns'], 'mobile:test')
         steps.append({'step_index': 312, 'type': 'GENERIC', 'status': 'DONE'})
         self.assertEqual(self.notice._completion_pending(self.row, self.page(steps)['turns'], 'mobile:test'), [])
+
+    def test_only_successful_planner_recovers_failure(self):
+        for status, expected in [('DONE', 'completed'), ('CLEARED', 'failed'), ('UNKNOWN', 'failed')]:
+            with self.subTest(status=status):
+                _, turns, _ = normalize_steps([
+                    {'step_index': 0, 'type': 'USER_INPUT'},
+                    {'step_index': 1, 'type': 'GENERIC', 'status': 'ERROR'},
+                    {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'status': status},
+                ])
+                self.assertEqual(turns[-1]['status'], expected)
+
+    def test_page_retains_failure_before_window_until_explicit_recovery(self):
+        steps = [{'step_index': 0, 'type': 'USER_INPUT'},
+                 {'step_index': 1, 'type': 'GENERIC', 'status': 'ERROR'}]
+        steps += [{'step_index': i, 'type': 'GENERIC', 'status': 'DONE'} for i in range(2, 310)]
+        self.assertEqual(self.page(steps)['turns'][-1]['status'], 'failed')
+        steps.append({'step_index': 310, 'type': 'PLANNER_RESPONSE', 'status': 'CLEARED'})
+        self.assertEqual(self.page(steps)['turns'][-1]['status'], 'failed')
+        steps.append({'step_index': 311, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'Recovered'})
+        self.assertEqual(self.page(steps)['turns'][-1]['status'], 'completed')
