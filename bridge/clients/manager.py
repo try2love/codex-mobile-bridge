@@ -599,16 +599,12 @@ class DesktopSessions:
             epoch = self.read_epochs[provider]
             binding = self.binding_epochs[provider]
             key = (provider, id(adapter), epoch, action, sid, json.dumps(body, sort_keys=True))
-            entry = self.reads.get(key) if not self.read_changes[provider] else None
-            owner = entry is None
+            future = self.reads.get(key) if not self.read_changes[provider] else None
+            owner = future is None
             if owner:
                 future = Future()
-                entry = [future, 1]
                 if not self.read_changes[provider]:
-                    self.reads[key] = entry
-            else:
-                entry[1] += 1
-                future = entry[0]
+                    self.reads[key] = future
         if owner:
             try:
                 value = self._adapter_call(provider, action, sid, body)
@@ -644,15 +640,11 @@ class DesktopSessions:
                 future.set_exception(exc)
             finally:
                 with self.read_lock:
-                    if self.reads.get(key) is entry:
+                    if self.reads.get(key) is future:
                         del self.reads[key]
-                    shared = entry[1] > 1
-        else:
-            shared = True
-        raw = future.result()
-        # Copy shared reads (and account reads checked mid-copy) before the
-        # last generation check so a slow copy cannot publish a switched account.
-        result = _copy_read(raw) if (shared or action == 'account') else raw
+        # Copy before the last generation check so a slow copy cannot publish
+        # a response from an account that was switched in the meantime.
+        result = _copy_read(future.result())
         with self.read_lock:
             if self.closed.is_set() or self.binding_epochs[provider] != binding or self.adapters.get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')

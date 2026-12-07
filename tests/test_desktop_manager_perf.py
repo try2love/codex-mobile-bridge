@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -108,7 +108,18 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
         self.manager = DesktopSessions(self.root)
         self.addCleanup(self.manager.close)
 
-    def test_single_read_skips_copy_while_concurrent_reads_isolate_results(self):
+    def test_single_read_does_not_lend_adapter_owned_containers(self):
+        adapter = mock.Mock()
+        self.manager.adapters['deepseek'] = adapter
+        snapshot = {'items': [{'text': 'adapter-owned'}]}
+        adapter.call.return_value = snapshot
+        first = self.manager._read('deepseek', 'detail', 'one')
+        first['items'][0]['text'] = 'caller-annotation'
+        second = self.manager._read('deepseek', 'detail', 'one')
+        self.assertEqual(snapshot['items'][0]['text'], 'adapter-owned')
+        self.assertEqual(second['items'][0]['text'], 'adapter-owned')
+
+    def test_single_and_concurrent_reads_isolate_results(self):
         adapter = mock.Mock()
         self.manager.adapters['deepseek'] = adapter
         adapter.call.return_value = {'session': {'id': 'one'}, 'items': [{'text': 'original'}]}
@@ -130,7 +141,7 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
              mock.patch.object(manager_module, '_copy_read', side_effect=copy_spy):
             single = self.manager.call('deepseek', 'detail', 'one')
             self.assertEqual(single['items'][0]['text'], 'original')
-            self.assertEqual(len(top_level_calls), 0)
+            self.assertEqual(len(top_level_calls), 1)
             self.assertEqual(self.manager.reads, {})
 
         entered, release = threading.Event(), threading.Event()
@@ -140,21 +151,22 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
                 raise TimeoutError('fixture not released')
             return {'items': [{'text': 'shared-original'}]}
 
+        joined = threading.Event()
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                if not self.done():
+                    joined.set()
+                return super().result(timeout)
+
         adapter.call.side_effect = blocking_detail
         top_level_calls.clear()
         with mock.patch.object(manager_module, '_copy_read', side_effect=copy_spy), \
+             mock.patch.object(manager_module, 'Future', ObservedFuture), \
              ThreadPoolExecutor(2) as pool:
             first = pool.submit(self.manager.call, 'deepseek', 'detail', 'one')
             self.assertTrue(entered.wait(2))
             second = pool.submit(self.manager.call, 'deepseek', 'detail', 'one')
-            # Wait briefly until the second caller joins self.reads before releasing.
-            deadline = time.monotonic() + 2
-            while time.monotonic() < deadline:
-                with self.manager.read_lock:
-                    joined = any(entry[1] >= 2 for entry in self.manager.reads.values())
-                if joined:
-                    break
-                time.sleep(0.005)
+            self.assertTrue(joined.wait(2), 'second reader must join the in-flight request')
             release.set()
             r1, r2 = first.result(3), second.result(3)
             self.assertEqual(len(top_level_calls), 2)
@@ -162,7 +174,7 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
         self.assertEqual(r2['items'][0]['text'], 'shared-original')
         self.assertEqual(self.manager.reads, {})
 
-    def test_single_read_still_rejects_binding_change_without_copy(self):
+    def test_single_read_still_rejects_binding_change(self):
         adapter = mock.Mock()
         self.manager.adapters['deepseek'] = adapter
         entered, release = threading.Event(), threading.Event()

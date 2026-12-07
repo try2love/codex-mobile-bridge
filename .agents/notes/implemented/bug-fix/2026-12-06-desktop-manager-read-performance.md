@@ -11,7 +11,7 @@ Status: implemented
 
 ## 决策
 
-- **轻量 JSON 复制与单读零拷贝**：`bridge/clients/codex/catalog.py` 在 `ModelStore.directory()` 改用 `_copy_json_value()`；`bridge/clients/manager.py` 在 `DesktopSessions._read()` 记录共享等待计数，仅多请求并发共享（或 `action == 'account'`）时执行 `_copy_read()`，单等待方直接返回结果。
+- **轻量 JSON 复制与所有权隔离**：`ModelStore.directory()` 使用 `_copy_json_value()`，`DesktopSessions._read()` 沿用 `_copy_read()`。两者只复制可变容器并复用不可变字符串，不使用通用 `deepcopy`。单读和合并读取均隔离调用者与适配器持有的快照。
 - **按真实读取边界校验身份**：目录读取前捕获身份；缓存读取、额度覆盖、原生 RPC、缓存写入和模型展示投影后重验账号，发布时同时检查绑定代次与关闭状态。只去掉纯计算区间的重复探测，不用线程局部标记或是否等待锁推断身份仍然有效。`_project_environments()` 同批纯投影复用一次账号身份。
 - **Antigravity 60 秒 TTL**：设置 `ANTIGRAVITY_MODEL_REFRESH_SECONDS = 60`，超时后在线读取自动刷新模型目录，上游不可达时仍回退保留 stale 缓存。
 - **轻量后台通知详查通道**：`DesktopSessions.notification_detail()` 针对声明 `supports_lightweight_detail = True` 的适配器传入 `{'background': True}`；`_list_activity()` 对已有 `lastUserInputAt` 且非活跃的会话跳过 `detail`；`channels.py::_scan_desktops()` 优先调用 `notification_detail`。
@@ -20,7 +20,7 @@ Status: implemented
 
 - **优点**：对全部桌面客户端（Antigravity、Claude、DeepSeek、ZCode）通用生效；保留并发读写隔离、写前校验（`0f8a54ad`）与离线回退；不改变对外 HTTP API 契约。
 - **缺点与权衡**：
-  1. 单等待方 `_read()` 省略 `_copy_read()`，要求管理层内部读取方不原地修改返回对象（并发共享与 `account` 路径仍保留深拷贝隔离）。
+  1. 单等待方零复制能减少容器遍历，但等待方数量不能证明适配器没有缓存或借出嵌套对象，且调用者会合法地添加展示字段。因此保留已有轻量容器复制，不新增适配器所有权协议。
   2. 外部原生切号不会推进网关 `binding_epochs`，因此磁盘读取和写入后的身份检查不能由代次替代。缓存命中仍需入口和发布两次验证；冷目录额外验证 RPC 与写入边界。
   3. Antigravity 60 秒 TTL 缩短后，高频切换模型面板会触发轻量的本地语言服务轮询；离线/异常时降级至旧缓存。
   4. `_list_activity()` 与 `notification_detail()` 的最大降载收益需要适配器侧配合声明 `supports_lightweight_detail = True` 及返回 `lastUserInputAt`（未声明的适配器保持原行为不受影响）。
