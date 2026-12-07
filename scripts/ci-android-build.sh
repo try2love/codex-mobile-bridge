@@ -10,7 +10,7 @@ mkdir -p "$tools/jdk/ci/Contents" "$tools/sdk/platforms" "$tools/sdk/build-tools
 ln -s "$JAVA_HOME" "$tools/jdk/ci/Contents/Home"
 ln -s "$ANDROID_HOME/platforms/android-35" "$tools/sdk/platforms/android-35"
 ln -s "$ANDROID_HOME/build-tools/35.0.0" "$tools/sdk/build-tools/35.0.0"
-curl --fail --location --silent --show-error --retry 2 \
+curl --fail --location --silent --show-error --retry 4 --retry-delay 15 --retry-max-time 120 --max-time 60 \
   https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar \
   --output "$tools/zxing-core-3.5.3.jar"
 printf '%s  %s\n' 8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82 \
