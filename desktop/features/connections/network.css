@@ -5,13 +5,18 @@
 .local-transfer-content {padding:16px}
 .network-section {
   --heading-bg:var(--gateway-local-band);
-  --heading-ink:light-dark(#194f61,#edf0f5);
-  --heading-art:light-dark(#194f61,#b2e7e8);
+  --heading-ink:var(--gateway-local-ink);
+  --heading-art:var(--gateway-local-ink);
 }
-.network-section[aria-labelledby="remote-connections-title"],#cloud-account {
+.network-section[aria-labelledby="remote-connections-title"] {
   --heading-bg:var(--gateway-remote-band);
-  --heading-ink:light-dark(#4b427f,#edf0f5);
-  --heading-art:light-dark(#4b427f,#d5ccff);
+  --heading-ink:var(--gateway-remote-ink);
+  --heading-art:var(--gateway-remote-ink);
+}
+#cloud-account {
+  --heading-bg:var(--gateway-cloud-band);
+  --heading-ink:var(--gateway-cloud-ink);
+  --heading-art:var(--gateway-cloud-ink);
 }
 .network-section .section-head {
   align-items:center;gap:12px;

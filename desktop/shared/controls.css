@@ -1,4 +1,8 @@
 :root {
+  --gateway-cloud-band:light-dark(#E6F4FE,#112840);
+  --gateway-cloud-ink:light-dark(#0D74CE,#70B8FF);
+  --gateway-local-ink:light-dark(#194f61,#b2e7e8);
+  --gateway-remote-ink:light-dark(#4b427f,#d5ccff);
   --gateway-local-band:light-dark(#dcefee,#283538);
   --gateway-remote-band:light-dark(#e9e6f7,#30303c);
   --gateway-control-radius:8px;

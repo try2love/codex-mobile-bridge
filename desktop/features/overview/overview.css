@@ -102,10 +102,9 @@ body[data-active-tab="overview"] #credential-migration { display: none; }
 
 #cloud-addresses { padding-bottom: 0; }
 #cloud-addresses .row-title { overflow-wrap: anywhere; }
-.tile-cloud { background: light-dark(#E6F4FE, #112840); color: light-dark(#0D74CE, #70B8FF); }
-.tile-remote { background: var(--ui-primary-soft); color: var(--ui-on-primary-soft); }
-.tile-lan { background: var(--ui-jade-3); color: var(--ui-jade-11); }
-.tile-local { background: var(--ui-iris-3); color: var(--ui-iris-11); }
+.tile-cloud { background: var(--gateway-cloud-band); color: var(--gateway-cloud-ink); }
+.tile-remote { background: var(--gateway-remote-band); color: var(--gateway-remote-ink); }
+.tile-lan,.tile-local { background: var(--gateway-local-band); color: var(--gateway-local-ink); }
 .tile-client { background: var(--ui-surface-inset); color: var(--ui-ink-secondary); }
 .entity-row:not([data-kind="cloud"]) .tile-cloud,
 .entity-row:not([data-kind="local"]) .tile-local,
