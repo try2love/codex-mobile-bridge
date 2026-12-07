@@ -1,4 +1,5 @@
 """Native terminal errors become attention alerts without replaying a task."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -158,6 +159,26 @@ class AttentionNotifications(unittest.TestCase):
         terminal = {'type': 'result', 'uuid': 'result-1', 'subtype': 'error_during_execution',
                     'is_error': True, 'num_turns': 0, 'errors': [CAPACITY]}
         self.assertEqual(len(self.manager._attention_pending(row, claude_turns([terminal]), 'target')), 1)
+
+    def test_legacy_sequence_migration_preserves_undelivered_attention(self):
+        row, target = {'id': 'native', 'host': 'desktop:antigravity'}, 'mobile:test'
+        state_key = self.manager._completion_key(row['host'], row['id'], target)
+        event = json.dumps(['turn-10', 1])
+        delivery = self.manager._delivery_key(row, event, completion='attention', target=target)
+        page = [{'turnId': 'turn-100', 'status': 'inProgress', 'sequence': 100}]
+        for delivered in (False, True):
+            with self.subTest(delivered=delivered):
+                self.manager.attention[state_key] = {
+                    'anchor': 'turn-10', 'turns': {'turn-10': {'status': 'failed', 'episode': 1}},
+                    'pending': event}
+                self.manager.ledger[delivery] = {'delivered': delivered}
+                expected = [] if delivered else [delivery]
+                self.assertEqual(self.manager._attention_pending(row, page, target), expected)
+                self.assertEqual(self.manager._attention_pending(row, page, target), expected)
+                reopened = Notifications(self.source, self.directory)
+                self.addCleanup(reopened.close)
+                reopened.ledger[delivery] = {'delivered': delivered}
+                self.assertEqual(reopened._attention_pending(row, page, target), expected)
 
     def test_push_payload_preserves_source_and_attention_copy(self):
         event = {'kind': 'attention', 'threadId': 'fixture', 'host': 'desktop:claude', 'sequence': 4}

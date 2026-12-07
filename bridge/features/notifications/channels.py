@@ -984,6 +984,10 @@ class Notifications:
             if ordered and previous and type(previous.get('sequence')) is int:
                 newer = [t for t in turns if t['sequence'] > previous['sequence']]
             known = (previous or {}).get('turns', {})
+            pending = (previous or {}).get('pending') or ''
+            delivery = self._delivery_key(row, pending, completion='attention', target=target)
+            if self.ledger.get(delivery, {}).get('delivered'):
+                pending = ''
             if ordered and previous and type(previous.get('sequence')) is not int and anchor is None and not newer:
                 # Re-baseline an unsequenced record whose old anchor scrolled off the tail page.
                 migrated_turns = {
@@ -997,24 +1001,32 @@ class Notifications:
                 self.attention[key] = {
                     'anchor': turns[-1]['turnId'],
                     'turns': dict(list(migrated_turns.items())[-128:]),
-                    'pending': '',
-                    'title': row.get('title') or '聊天',
+                    'pending': pending,
+                    'title': row.get('title') or previous.get('title') or '聊天',
                     'sequence': max(t['sequence'] for t in turns),
                 }
                 write_json(self.data_dir/'notification-attention.json', self.attention)
-                return []
+                return [delivery] if pending else []
             # A truncated/older page is not a recovery or a new failure.
             if previous and anchor is None and not newer and not any(known.get(t['turnId'], {}).get('status') == 'inProgress' for t in turns):
                 return []
             eligible = {t['turnId'] for t in newer}
             observed = dict(known)
-            pending = ''
+            # A migrated pending failure may be outside this page. Preserve it
+            # until delivered, superseded by a new turn, or observed recovering.
+            pending = '' if newer else pending
+            try:
+                pending_turn = json.loads(pending)[0] if pending else None
+            except (ValueError, TypeError, IndexError):
+                pending_turn = None
             for turn in turns:
                 identifier = turn['turnId']
                 status = turn.get('status')
                 if turn.get('willRetry') is True:
                     status = 'inProgress'
                 failed = status in ('failed', 'blocked') and turn.get('endReason') not in ('aborted', 'interrupted', 'forked')
+                if identifier == pending_turn and not failed:
+                    pending = ''
                 old = known.get(identifier, {})
                 episode = old.get('episode', 0)
                 new_boundary = ordered and type(old.get('sequence')) is int and turn['sequence'] > old['sequence']
