@@ -421,3 +421,45 @@ test('unknown orchestrator markers keep every model selectable in both pickers',
   assert.deepEqual(picker.model.querySelectorAll('option').map(n=>n.value).filter(id=>id&&id!=='__manual__').sort(),expected);
 });
 
+test('background refresh never substitutes a model removed after the user selected it',async()=>{
+  const ui=fixture();let resolveCatalog;
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return new Promise(resolve=>resolveCatalog=resolve);
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  ui.view.modelCatalogs.set(ui.run("window.BridgeModelCatalogCache.key(['gw','local','antigravity'],'agy-account-1')"),sampleCatalog(1));
+  const pending=ui.view.models(),dialog=ui.view.modelDialog;
+  const chosen=dialog.querySelector('input[value="gemini-4-hydrogen"]');chosen.checked=true;chosen.onchange();
+  const newer=sampleCatalog();newer.models=newer.models.filter(row=>row.id!=='gemini-4-hydrogen');
+  resolveCatalog(newer);await pending;
+  assert.equal(!!dialog.querySelector('.model-options').querySelector('input:checked'),false);
+  assert.equal(dialog.querySelector('button.primary').disabled,true);
+  await dialog.querySelector('form').onsubmit({preventDefault(){}});
+  assert.equal(ui.calls.some(call=>call.url.endsWith('/settings')),false);
+  const select=dialog.querySelector('input[value="gemini-4-neon"]');select.checked=true;select.onchange();
+  assert.equal(dialog.querySelector('button.primary').disabled,false);
+});
+
+
+test('background refresh does not replace an edited effort removed from the catalog',async()=>{
+  const ui=fixture();let resolveCatalog;
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return new Promise(resolve=>resolveCatalog=resolve);
+    if(url.includes('/detail'))return {session:{id:'a1',title:'AGY',status:'idle',model:'gemini-4-neon',effort:'medium'},capabilities:{send:true,models:true,effort:true,manualModels:true},modelCatalogIdentity:'agy-account-1',messages:[]};
+    return {sessions:[{id:'a1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a1');
+  ui.view.modelCatalogs.set(ui.run("window.BridgeModelCatalogCache.key(['gw','local','antigravity'],'agy-account-1')"),sampleCatalog(1));
+  const pending=ui.view.models(),dialog=ui.view.modelDialog;
+  const high=dialog.querySelector('.effort-options').querySelector('input[value="high"]');high.checked=true;high.onchange();
+  const newer=sampleCatalog();newer.models[0].efforts=['low','medium'];
+  resolveCatalog(newer);await pending;
+  assert.equal(!!dialog.querySelector('.effort-options').querySelector('input:checked'),false);
+  assert.equal(dialog.querySelector('button.primary').disabled,true);
+  const low=dialog.querySelector('.effort-options').querySelector('input[value="low"]');low.checked=true;low.onchange();
+  assert.equal(dialog.querySelector('button.primary').disabled,false);
+});

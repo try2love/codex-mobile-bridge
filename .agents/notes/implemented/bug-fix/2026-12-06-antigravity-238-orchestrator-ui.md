@@ -30,3 +30,5 @@ Status: implemented
 已执行 `python3 scripts/check-boundaries.py`、前端 Node 测试（`antigravity-model-picker.test.cjs`、`desktop-sessions-ui.test.cjs`、`quota-display.test.cjs`、`quota-continuation-ui.test.cjs`、`session-list-cache.test.cjs`、`localization.test.cjs`、`layouts.test.cjs`、`frontend-assets.test.cjs` 共 313 项，含无头 Chromium 桌面 `1280x800` 与手机 `390x664` 实测布局零重叠验收）及 note 校验脚本。
 
 分组仅接受 `orchestrator === true`，其余值均按普通目录项展示。聊天设置和新建聊天保留所有合法模型 ID，不根据模型名字、原生版本号或未知标记删项；合成旧版平铺目录仍能解析原始 native model。
+
+后台刷新保留已经编辑的选择；所选模型或思考强度从新目录消失时，禁止应用并要求重新选择，不静默回落到当前模型或默认强度。请求代次、账号身份、会话与弹窗存活检查继续约束迟到响应；刷新失败保留同账号已有目录。

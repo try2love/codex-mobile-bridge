@@ -2,6 +2,7 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+"所选模型已不在目录中，请重新选择后应用。":"The selected model is no longer available. Choose a model before applying.",
 "打开系统设置":"Open System Settings",
 "稍后":"Later",
 "设置宿主机文件访问":"Set up host file access",
