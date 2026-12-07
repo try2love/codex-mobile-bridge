@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from bridge.clients.antigravity.adapter import Antigravity
+from bridge.clients.antigravity import cli_session
 from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import gateway_id, normalize_steps
 from bridge.clients.antigravity.store import AntigravityStore
@@ -49,6 +50,11 @@ def _create_antigravity_db(app_root, *, cid=CID, step_count=2, status='CASCADE_R
 
 class AntigravityNotificationsAndQuotaErrorTests(unittest.TestCase):
     def setUp(self):
+        self.native = {'identity': {'pid': 42, 'created': 1}, 'address': 'http://127.0.0.1:1', 'token': 'fixture'}
+        for patcher in (mock.patch.object(cli_session, 'endpoint', side_effect=lambda *a: dict(self.native)),
+                        mock.patch.object(cli_session, 'verify_endpoint')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name) / 'home'

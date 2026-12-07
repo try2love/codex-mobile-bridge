@@ -1037,16 +1037,20 @@ class AntigravityCli:
             return []
         if expected_step_count is not None and (expected_step_count - start_index) > 32:
             return []
-        cache_key = (surface, conversation_id, start_index, expected_step_count)
+        target = endpoint(surface, self.home)
+        verify_endpoint(target)
+        owner = json.dumps(target['identity'], sort_keys=True)
+        cache_key = (surface, conversation_id, start_index, expected_step_count, owner)
         now = time.monotonic()
         with self._cache_lock:
+            generation = self._cache_generation
             cached = self._tail_errors_cache.get(cache_key)
-            if cached and (now - cached[0]) < 30.0:
+            if cached and (now - cached[0]) < 2.0:
                 return [dict(item) for item in cached[1]]
         res = self.call_ls_rpc(
             'GetCascadeTrajectorySteps',
             {'cascadeId': conversation_id, 'stepOffset': start_index},
-            surface=surface,
+            surface=surface, expected_identity=target['identity'],
         )
         raw_steps = res.get('steps') if isinstance(res, dict) else None
         results = []
@@ -1055,7 +1059,10 @@ class AntigravityCli:
                 normalized = self._normalize_ls_error_step(raw_step, start_index + idx)
                 if normalized is not None and normalized['step_index'] >= start_index:
                     results.append(normalized)
+        verify_endpoint(target)
         with self._cache_lock:
+            if generation != self._cache_generation:
+                raise ValueError('原生任务状态已变化，请重新读取')
             self._tail_errors_cache[cache_key] = (time.monotonic(), [dict(item) for item in results])
             if len(self._tail_errors_cache) > 32:
                 oldest_key = min(self._tail_errors_cache, key=lambda k: self._tail_errors_cache[k][0])

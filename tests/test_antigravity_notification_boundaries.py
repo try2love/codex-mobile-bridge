@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest import mock
 
+from bridge.clients.antigravity import cli_session
 from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import normalize_steps
 from bridge.clients.antigravity.store import AntigravityStore
@@ -16,6 +17,11 @@ CID = '11111111-2222-4333-8444-555555555555'
 
 class NotificationBoundaries(unittest.TestCase):
     def setUp(self):
+        self.native = {'identity': {'pid': 42, 'created': 1}, 'address': 'http://127.0.0.1:1', 'token': 'fixture'}
+        for patcher in (mock.patch.object(cli_session, 'endpoint', side_effect=lambda *a: dict(self.native)),
+                        mock.patch.object(cli_session, 'verify_endpoint')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -79,3 +85,29 @@ class NotificationBoundaries(unittest.TestCase):
         self.assertEqual(self.page(steps)['turns'][-1]['status'], 'failed')
         steps.append({'step_index': 311, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'Recovered'})
         self.assertEqual(self.page(steps)['turns'][-1]['status'], 'completed')
+
+    def test_invalidated_tail_reply_is_discarded_before_publication(self):
+        cli = AntigravityCli(self.root / 'home')
+        def late(*args, **kwargs):
+            cli._invalidate_trajectories_cache('app')
+            return {'steps': [{'type': 'CORTEX_STEP_TYPE_ERROR_MESSAGE', 'status': 'CORTEX_STEP_STATUS_DONE',
+                               'errorMessage': {'error': {'userErrorMessage': 'old quota'}}}]}
+        with mock.patch.object(cli, 'call_ls_rpc', side_effect=late):
+            with self.assertRaises(ValueError):
+                cli.tail_error_steps(CID, 2, expected_step_count=3)
+        self.assertEqual(cli._tail_errors_cache, {})
+
+    def test_same_count_tail_refreshes_and_process_change_does_not_reuse_cache(self):
+        cli = AntigravityCli(self.root / 'home')
+        error = {'steps': [{'type': 'CORTEX_STEP_TYPE_ERROR_MESSAGE', 'status': 'CORTEX_STEP_STATUS_DONE',
+                             'errorMessage': {'error': {'userErrorMessage': 'quota'}}}]}
+        with mock.patch.object(cli, 'call_ls_rpc', side_effect=[error, {'steps': []}, {'steps': []}]) as rpc, \
+                mock.patch.object(cli_session.time, 'monotonic', return_value=1) as clock:
+            self.assertEqual(len(cli.tail_error_steps(CID, 2, expected_step_count=3)), 1)
+            self.assertEqual(len(cli.tail_error_steps(CID, 2, expected_step_count=3)), 1)
+            self.assertEqual(rpc.call_count, 1)
+            clock.return_value = 4
+            self.assertEqual(cli.tail_error_steps(CID, 2, expected_step_count=3), [])
+            self.native['identity'] = {'pid': 43, 'created': 2}
+            self.assertEqual(cli.tail_error_steps(CID, 2, expected_step_count=3), [])
+            self.assertEqual(rpc.call_count, 3)
