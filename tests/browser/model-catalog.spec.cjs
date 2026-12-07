@@ -37,6 +37,8 @@ test('grouped catalogs preserve cached choices, keyboard focus and refresh bound
   expect(await page.evaluate(()=>catalogFixture.calls.filter(row=>row.url.includes('/catalog')).at(-1).url)).toContain('refresh=true');
   for(const theme of ['light','dark']){
     await page.evaluate(value=>document.documentElement.dataset.theme=value,theme);
+    const textColor=await page.evaluate(()=>getComputedStyle(document.documentElement).color);
+    await expect(options.locator('.model-choice').filter({hasText:'Legacy model'})).toHaveCSS('color',textColor);
     const boxes=await options.locator('.model-choice').evaluateAll(nodes=>nodes.map(node=>{
       const r=node.getBoundingClientRect();return {top:r.top,bottom:r.bottom,width:r.width,height:r.height};
     }));
