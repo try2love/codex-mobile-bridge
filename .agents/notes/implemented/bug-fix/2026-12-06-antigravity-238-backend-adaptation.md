@@ -14,6 +14,8 @@ Status: implemented
 - `store.py` & `cli_session.py` & `adapter.py`：解析 `.pbtxt` 与实时 `annotations` 的 `planExecute`（bool）并在 `_session()` 中只读透传，与手动 `/plan` `workMode` 严格隔离。
 - `store.py`：对 `swarm:board` 结合 `conversation_summaries.db` 与 `running_cids` 校正过期 `RUNNING` 阶段；为子代理日志增加 64 KiB 有界内的 `transcript_full.jsonl` `truncated_fields` 回填，以及单行超 64 KiB 尾部降级预览。
 
+超长子代理记录的尾部判断忽略末尾 LF/CRLF 记录结束符，避免把唯一的结束换行误判为可跳过的半行边界。存在后续完整记录时仍丢弃开头半行并解析完整记录；读取上限保持 64 KiB，不重新读取整个日志。
+
 ## 备选方案
 
 曾考虑依据枚举前缀或 `quota.py` 按模型家族猜测占位模型名称，但会破坏未公布/新占位模型不误报的原则，故坚持仅做精确配置反查。
@@ -25,3 +27,5 @@ Status: implemented
 ## 验证
 
 已在独立 PR 分支执行 `scripts/check-boundaries.py`、`test_antigravity*.py`、`test_pr297_safety_regressions.py` 与笔记格式校验，并验证可与性能优化 PR 无冲突合并。
+
+超长日志回归覆盖无结束换行、LF、CRLF、64 KiB 输出边界及其后跟随完整 JSONL 记录；LF/CRLF 修前丢失尾部，修后保留。

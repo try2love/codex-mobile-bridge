@@ -1125,7 +1125,8 @@ class AntigravityStore:
                 raw, truncated = self._read_bounded_tail(transcript_path, _MAX_TASK_DETAIL_BYTES)
                 text_data = raw.decode('utf-8', errors='replace')
                 if truncated:
-                    nl = text_data.find('\n')
+                    # The final JSONL delimiter does not start another complete record.
+                    nl = text_data.rstrip('\r\n').find('\n')
                     if nl >= 0:
                         text_data = text_data[nl + 1:]
                     else:

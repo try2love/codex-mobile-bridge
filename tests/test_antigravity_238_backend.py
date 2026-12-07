@@ -274,13 +274,23 @@ class Antigravity238BackendTests(unittest.TestCase):
 
         logs_long = self.root / 'brain' / child_long / '.system_generated' / 'logs'
         logs_long.mkdir(parents=True, exist_ok=True)
-        (logs_long / 'transcript.jsonl').write_text(
-            '{"step_index":0,"type":"PLANNER_RESPONSE","content":"' + ('X' * 70000) + 'TAIL_END"}',
-            encoding='utf-8',
-        )
-        long_detail = store.read_task_detail(self.root, CID, child_long)
-        self.assertTrue(long_detail['detail']['truncated'])
-        self.assertTrue(any('TAIL_END' in e['text'] for e in long_detail['detail']['entries']))
+        long_record = json.dumps({'step_index': 0, 'type': 'PLANNER_RESPONSE',
+                                  'content': ('X' * 70000) + 'TAIL_END'})
+        for ending in ('', '\n', '\r\n'):
+            with self.subTest(ending=ending):
+                (logs_long / 'transcript.jsonl').write_bytes((long_record + ending).encode())
+                long_detail = store.read_task_detail(self.root, CID, child_long)
+                self.assertTrue(long_detail['detail']['truncated'])
+                entries = long_detail['detail']['entries']
+                self.assertTrue(any('TAIL_END' in e['text'] for e in entries))
+                self.assertLessEqual(sum(len(e['text'].encode()) for e in entries), 65536)
+        # A partial first record must not hide complete records that follow it.
+        (logs_long / 'transcript.jsonl').write_text(long_record + '\n' + json.dumps({
+            'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'COMPLETE_FOLLOWING_RECORD',
+        }) + '\n', encoding='utf-8')
+        entries = store.read_task_detail(self.root, CID, child_long)['detail']['entries']
+        self.assertTrue(any('COMPLETE_FOLLOWING_RECORD' in e['text'] for e in entries))
+        self.assertFalse(any('TAIL_END' in e['text'] for e in entries))
 
         tasks_dir = self.root / 'brain' / CID / '.system_generated' / 'tasks'
         tasks_dir.mkdir(parents=True, exist_ok=True)
