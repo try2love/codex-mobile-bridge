@@ -1386,6 +1386,12 @@ class AntigravityStore:
             if earlier_users:
                 start_pos = earlier_users[-1]
 
+        # A bounded page may start inside a native turn. Its identity still
+        # belongs to the original user boundary, not the moving page cursor.
+        initial_turn_start = steps[0]['step_index'] if steps else None
+        for prior in steps[:start_pos]:
+            if is_user_turn_step(prior):
+                initial_turn_start = prior['step_index']
         has_more = start_pos > 0
         page = steps[start_pos:] if has_more else steps
         next_before = str(page[0]['step_index']) if has_more and page else None
@@ -1435,6 +1441,7 @@ class AntigravityStore:
             page,
             session_active=session_active and before_index is None,
             turn_fork_points=turn_fork_points,
+            initial_turn_start=initial_turn_start,
         )
         return {
             'messages': messages,

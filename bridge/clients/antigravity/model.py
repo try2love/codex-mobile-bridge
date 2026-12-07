@@ -505,7 +505,7 @@ def compute_turn_fork_points(steps, *, session_active=False):
     return points
 
 
-def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
+def normalize_steps(steps, *, session_active=False, turn_fork_points=None, initial_turn_start=None):
     """Convert ordered transcript steps into (messages, turns, context_usage)."""
     messages = []
     turns = []
@@ -522,6 +522,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
     def ensure_turn(step_idx, status='completed'):
         nonlocal current_turn
         if current_turn is None:
+            if type(initial_turn_start) is int:
+                step_idx = initial_turn_start
             current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx}
             turns.append(current_turn)
         return current_turn
