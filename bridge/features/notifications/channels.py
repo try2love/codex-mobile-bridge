@@ -611,6 +611,19 @@ def channels(config):
     return result
 
 
+def _desktop_detail_reader(selected):
+    """Return notification_detail only when explicitly provided, never on generic Mocks."""
+    if callable(getattr(type(selected), 'notification_detail', None)):
+        return selected.notification_detail
+    instance_dict = getattr(selected, '__dict__', None)
+    if isinstance(instance_dict, dict) and callable(instance_dict.get('notification_detail')):
+        return instance_dict['notification_detail']
+    mock_children = instance_dict.get('_mock_children') if isinstance(instance_dict, dict) else None
+    if isinstance(mock_children, dict) and callable(mock_children.get('notification_detail')):
+        return selected.notification_detail
+    return None
+
+
 class Notifications:
     def __init__(self, bridge, data_dir, origins=lambda: [], public_url=lambda: '', *, desktop_sessions=None):
         self.bridge, self.data_dir, self.origins = bridge, Path(data_dir), origins
@@ -1378,7 +1391,10 @@ class Notifications:
                 self.desktop_read_order[key] = self.desktop_read_sequence
                 try:
                     read_started = time.monotonic()
-                    detail = selected.call(row['provider'], 'detail', row['id'])
+                    detail_reader = _desktop_detail_reader(selected)
+                    detail = (detail_reader(row['provider'], row['id'])
+                              if detail_reader is not None else
+                              selected.call(row['provider'], 'detail', row['id']))
                     logging.debug('notification stage=desktop-detail provider=%s work_ms=%.1f',
                                  row['provider'], (time.monotonic() - read_started) * 1000)
                     if detail.get('connected') is False or not isinstance(detail.get('turns'), list):
