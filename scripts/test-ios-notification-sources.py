@@ -28,14 +28,16 @@ final class UIApplication { enum State { case active, background }; static let s
 final class FakeView { var arrangedSubviews: [FakeView] = []; func removeFromSuperview() {} }
 final class FakeTask { var cancelled = false; func cancel() { cancelled = true } }
 enum MobileStrings { static func text(_ text: String) -> String { text } }
+enum CloudDiagnostics { static func record(_ stage: String, _ state: String, started: Date? = nil) {} }
 final class UNMutableNotificationContent { var title = "", body = ""; enum Sound { case `default` }; var sound: Sound?; var userInfo: [String: Any] = [:] }
 struct UNNotificationRequest { let identifier: String; let content: UNMutableNotificationContent; let trigger: String? }
-final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var requests: [UNNotificationRequest] = []; func add(_ request: UNNotificationRequest) { requests.append(request) } }
+final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var requests: [UNNotificationRequest] = []; func add(_ request: UNNotificationRequest, withCompletionHandler completion: @escaping (Error?) -> Void) { requests.append(request); completion(nil) } }
 enum NotificationSource { static func apply(_ content: UNMutableNotificationContent, provider: String?, host: String?) {} }
 final class Controller {
  let defaults = MemoryDefaults()
  var saved: [String] { defaults.stringArray(forKey: "origins") ?? [] }
  func knownConnection(_ address: String) -> Bool { saved.contains(address) }
+ func notificationCloud(_ address: String) -> String? { nil }
  var pollGeneration = 0, pollsStarted = 0
  var polling = Set<String>(), foregroundBaselines = Set<String>()
  var pollTasks: [String: FakeTask] = [:], computerNotifications: [String: FakeView] = [:]

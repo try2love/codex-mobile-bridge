@@ -15,8 +15,8 @@ class BuildPathsTests(unittest.TestCase):
         result = paths.build_environment(env, Path('/fixture/project with spaces'))
         flags = result['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
         self.assertEqual(flags[:2], ['-C', 'opt-level=2'])
-        self.assertIn('--remap-path-prefix=/fixture/user data/cargo=/bridge/cargo', flags)
-        self.assertIn('--remap-path-prefix=/fixture/project with spaces=/bridge/source', flags)
+        self.assertIn('--remap-path-prefix=' + str(Path(env['CARGO_HOME']).resolve()) + '=/bridge/cargo', flags)
+        self.assertIn('--remap-path-prefix=' + str(Path('/fixture/project with spaces').resolve()) + '=/bridge/source', flags)
         self.assertEqual(env['RUSTFLAGS'], '-C opt-level=2')
         self.assertNotIn('RUSTFLAGS', result)
 
@@ -30,5 +30,5 @@ class BuildPathsTests(unittest.TestCase):
     def test_more_specific_checkout_map_follows_home(self):
         with patch.object(paths.Path, 'home', return_value=Path('/fixture/home')):
             flags = paths.build_environment({}, '/fixture/home/project')['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
-        self.assertLess(flags.index('--remap-path-prefix=/fixture/home=/bridge/home'),
-                        flags.index('--remap-path-prefix=/fixture/home/project=/bridge/source'))
+        self.assertLess(flags.index('--remap-path-prefix=' + str(Path('/fixture/home').resolve()) + '=/bridge/home'),
+                        flags.index('--remap-path-prefix=' + str(Path('/fixture/home/project').resolve()) + '=/bridge/source'))

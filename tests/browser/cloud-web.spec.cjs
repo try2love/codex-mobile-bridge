@@ -41,7 +41,7 @@ test('account Web footer opens management panels and returns to the computer dir
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
  const panelResponses=[];page.on('response',response=>{
   const path=new URL(response.url()).pathname;
-  if(/\/api\/(?:accounts|cli-access|notifications)(?:\/|$)/.test(path))panelResponses.push(response);
+  if(/\/api\/(?:accounts|cli-access|notifications)(?:\/|$)/.test(path))panelResponses.push({status:response.status(),url:response.url(),method:response.request().method(),body:response.status()>=400?response.json().catch(error=>({readError:error.message})):Promise.resolve(null)});
  });
  await login(page);
  await page.locator('#gateways a').first().click();
@@ -70,14 +70,15 @@ test('account Web footer opens management panels and returns to the computer dir
  await settings.locator('.settings-action-row button[aria-label="第三方通知"]').click();
  await expect(page.locator('#notification-channels-dialog')).toBeVisible();
  await page.locator('[data-close="notification-channels-dialog"]').click();
+ await Promise.all(panelResponses.map(response=>response.body));
  await home.click();
  await expect(page).toHaveURL(baseURL+'/');
  await expect(page.locator('#gateways a[href]')).toHaveCount(2);
  for(const [index,response] of panelResponses.entries()){
-  if(response.status()<400)continue;
-  expect(response.status()).toBe(429);expect(response.request().method()).toBe('GET');
-  expect((await response.json()).code).toBe('web_capacity');
-  expect(panelResponses.slice(index+1).some(next=>next.url()===response.url()&&next.status()===200)).toBe(true);
+  if(response.status<400)continue;
+  expect(response.status).toBe(429);expect(response.method).toBe('GET');
+  expect((await response.body).code).toBe('web_capacity');
+  expect(panelResponses.slice(index+1).some(next=>next.url===response.url&&next.status===200)).toBe(true);
  }
 });
 
@@ -100,7 +101,7 @@ test('account login, live desktop assets, previews, computer storage and logout'
  page.on('response',r=>{
   const path=new URL(r.url()).pathname;
   if(signingOut&&[401,502].includes(r.status())&&/\/api\/(?:cloud\/events|updates)$/.test(path))return;
-  if(r.status()>=400&&path!='/favicon.ico')bad.push([r.status(),path]);
+  if(r.status()>=400&&path!='/favicon.ico'){const item={status:r.status(),path,document:new URL(page.url()).pathname,departing:departingEvents.slice(),signingOut};bad.push(item);r.text().then(body=>{item.body=body;},error=>{item.readError=error.message;});}
  });
  const pending=new Set(), eventStreams=new Set();
  page.on('request',request=>{

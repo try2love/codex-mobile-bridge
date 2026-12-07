@@ -21,8 +21,9 @@ def encoded(key):
 
 class CloudNoticeTests(unittest.TestCase):
     def test_snapshot_and_mark_read_use_local_pins_and_never_need_transport(self):
-        with tempfile.TemporaryDirectory() as directory:
-            self.exercise_notices(Path(directory))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.exercise_notices(Path(directory.name))
 
     def exercise_notices(self, directory):
         origin = 'https://relay.example.test'

@@ -193,7 +193,7 @@ class ProcessScopeTests(unittest.TestCase):
 
     def test_mac_same_image_sidecar_is_scoped_but_terminal_and_profile_are_not(self):
         from bridge.platforms.macos import codex_daemon_env
-        self.rows[43] = {'pid': 43, 'parent': 42, 'image': str(self.exe), 'birth': 'three'}
+        self.rows[43] = {'pid': 43, 'parent': 42, 'image': self.rows[41]['image'], 'birth': 'three'}
         self.pids.append(43)
         with patch.object(native.sys, 'platform', 'darwin'), \
                 patch.object(codex_daemon_env, 'process_arguments') as arguments:
