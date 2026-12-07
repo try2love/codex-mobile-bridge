@@ -41,6 +41,7 @@ def _parse_slash_prefix(text):
 
 class Antigravity:
     concurrent_stop = True
+    supports_lightweight_detail = True
 
     def __init__(self, directory, home=None, model_catalog=None):
         self.directory = Path(directory).resolve()
@@ -833,7 +834,8 @@ class Antigravity:
         begin_turn = (lambda: self.hooks.begin_user_turn(key)) if self.hooks else None
         session = self._session(row, waiting_state=None if action == 'detail' else ({}, set()), queued_count=0)
         if action == 'detail':
-            if not session['readOnly'] and session.get('model') and not session.get('modelDisplayName'):
+            background = body.get('background') is True
+            if not background and not session['readOnly'] and session.get('model') and not session.get('modelDisplayName'):
                 try:
                     proj_model, proj_effort, display_name = self.cli.resolve_model_display(
                         surface, session['model'], session.get('effort') or '', refresh_if_unknown=True,
@@ -848,7 +850,7 @@ class Antigravity:
                                                    before=body.get('historyBefore'), session_active=session['status'] == 'active')
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
-            if not session['readOnly'] and not body.get('historyBefore'):
+            if not background and not session['readOnly'] and not body.get('historyBefore'):
                 try:
                     ctx_meta = self.cli.context_window_metadata(cid, surface=surface, step_count=row.get('stepCount'))
                 except (OSError, ValueError, BridgeUnavailable):
@@ -869,7 +871,7 @@ class Antigravity:
                     'readOnly': session['readOnly'],
                     'notice': '原生服务未连接，可继续阅读历史和编辑草稿；发送及模型设置暂不可用。' if session['readOnly'] else '',
                     'requests': session['requests'], 'queued': queued, 'capabilities': session['capabilities'],
-                    'submissions': queued, 'draftAccountIdentity': self.account_scope()}
+                    'submissions': queued, 'draftAccountIdentity': '' if background else self.account_scope()}
         if action == 'catalog':
             section = str(body.get('section') or 'all')
             refresh = body.get('refresh') is True

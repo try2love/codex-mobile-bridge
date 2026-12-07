@@ -366,7 +366,19 @@ class AntigravityStore:
 
     def _query_summaries_with_archived(self, db_path, sql, params=()):
         def read(conn):
-            rows = [dict(row) for row in conn.execute(sql, params)]
+            query_sql = sql
+            if '{columns}' in sql:
+                table_cols = {
+                    row[1]
+                    for row in conn.execute('PRAGMA table_info(conversation_summaries)')
+                }
+                cols = (
+                    f'{self._SUMMARY_COLUMNS}, last_user_input_time'
+                    if 'last_user_input_time' in table_cols
+                    else self._SUMMARY_COLUMNS
+                )
+                query_sql = sql.format(columns=cols)
+            rows = [dict(row) for row in conn.execute(query_sql, params)]
             ids = [row['conversation_id'] for row in rows]
             fts_archived = set()
             try:
@@ -400,10 +412,15 @@ class AntigravityStore:
         else:
             archived = cid in fts_archived
         updated_at = parse_timestamp(row.get('last_modified_time'))
+        raw_input_time = row.get('last_user_input_time')
+        input_ts = parse_timestamp(raw_input_time) if raw_input_time not in (None, '') else 0.0
+        last_user_input_at = (
+            input_ts if input_ts >= 1e12 else input_ts * 1000.0
+        ) if input_ts > 0.0 else None
         active = bool(row.get('not_fully_idle')) or str(row.get('status') or '').endswith('_RUNNING')
         backend = self._backend_for(dir_key, str(row.get('source') or ''))
         project_name = Path(cwd).name if cwd else SURFACE_LABELS.get(dir_key, 'Antigravity')
-        return {
+        summary = {
             'id': sid,
             'nativeId': cid,
             'surfaceDirKey': dir_key,
@@ -422,6 +439,9 @@ class AntigravityStore:
             'stepCount': int(row.get('step_count') or 0),
             'runtimeKnown': True,
         }
+        if last_user_input_at is not None:
+            summary['lastUserInputAt'] = last_user_input_at
+        return summary
 
     def _cold_brain_summary(self, surface, cid):
         sid = gateway_id(surface['key'], cid)
@@ -464,7 +484,7 @@ class AntigravityStore:
         seen_native = set()
         index_updates = {}
         sql = (
-            f'SELECT {self._SUMMARY_COLUMNS} '
+            'SELECT {columns} '
             'FROM conversation_summaries '
             'WHERE nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = "") '
             'ORDER BY last_modified_time DESC LIMIT 300'
@@ -496,7 +516,7 @@ class AntigravityStore:
             db_path = root / 'conversation_summaries.db'
             rows, fts_archived = self._query_summaries_with_archived(
                 db_path,
-                f'SELECT {self._SUMMARY_COLUMNS} FROM conversation_summaries '
+                'SELECT {columns} FROM conversation_summaries '
                 'WHERE conversation_id = ? AND nesting_depth = 0 '
                 'AND (parent_conversation_id IS NULL OR parent_conversation_id = "") LIMIT 1',
                 (cid,),
@@ -543,7 +563,7 @@ class AntigravityStore:
             if cid:
                 rows, archived = self._query_summaries_with_archived(
                     db_path,
-                    f'SELECT {self._SUMMARY_COLUMNS} FROM conversation_summaries WHERE conversation_id = ? '
+                    'SELECT {columns} FROM conversation_summaries WHERE conversation_id = ? '
                     'AND nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = "")',
                     (cid,),
                 )
