@@ -36,7 +36,9 @@ for(const provider of ['codex','claude'])for(const rejected of [false,true])test
   await page.screenshot({path:test.info().outputPath('cached-list-before-auth.png')});
   await list.locator('.session').first().click();
   await expect.poll(()=>page.evaluate(provider=>provider==='codex'?document.getElementById('messages').textContent:desktopSessions.messageList.textContent,provider)).toContain('缓存中的回答');
-  await page.locator(provider==='codex'?'#back':'.ds-back').click();
+  const back=page.locator(provider==='codex'?'#back':'.ds-back');
+  if(await back.isVisible())await back.click();
+  await expect(list).toBeVisible();
   release();live=true;
   if(rejected){await expect(page.locator('#app')).toBeHidden();expect(await page.evaluate(()=>BridgeLocalStateStorage.getItem('cloud-list-owner-v1'))).toBeNull();}
   else{await expect(list).toContainText('页面交互验证');expect(await page.evaluate(()=>OfflineChatReader.enabled)).toBe(false);expect(await page.evaluate(()=>csrf)).toBe('live');}

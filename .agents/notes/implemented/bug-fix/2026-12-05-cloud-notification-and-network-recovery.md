@@ -43,6 +43,7 @@ Android 点通知优先复用身份匹配的已认证页面：云来源的归档
 ## 既有记录核对
 
 - [云通知与 VNT 预算](../architecture/2026-12-05-cloud-notifications-and-vnt-probe-budget.md)：部分重叠，沿用通知与业务分离，补充事件唤醒与网络恢复。
+- [首次云通知唤醒与 Android 聊天直达](2026-12-05-native-cloud-notification-latency.md)：部分重叠，保留首次故障、备选与验证证据，本篇扩展切网恢复与阶段诊断。
 - [手机云入口](../feature/2026-11-30-native-cloud-entry-restoration.md)：部分重叠，保留配对及本地存储边界，调整本地页面与联网鉴权的先后顺序。
 - [跨信道历史缓存](2026-11-17-cross-route-history-cache.md)与[展示数据归属](2026-11-17-mobile-binding-display-storage.md)：部分重叠，沿用已有缓存，只稳定云身份。
 - [手机网关信道](../architecture/2026-11-02-mobile-gateway-channels.md)：机制相关但范围独立，云服务不接入其自动选路。

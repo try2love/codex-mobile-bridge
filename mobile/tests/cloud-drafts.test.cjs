@@ -4,11 +4,12 @@ const root=path.resolve(__dirname,'../..');
 const host=fs.readFileSync(path.join(root,'mobile/shared/cloud/src/host.js'),'utf8');
 const activity=fs.readFileSync(path.join(root,'web/features/chat/activity.js'),'utf8');
 const composer=fs.readFileSync(path.join(root,'web/features/chat/composer-drafts.js'),'utf8');
-function page(origin,disk,target='/',fragment='#cmb-cloud=test-grant'){
+const grant='a'.repeat(32);
+function page(origin,disk,target='/',fragment='#cmb-cloud='+grant){
  const address=new URL(target,origin);
  const local=new Map(),session=new Map();
  const storage=map=>({getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)});
- class XHR{open(method,url,async){assert.equal(async,false);this.method=method;this.url=url;}setRequestHeader(k,v){this.header=[k,v];}send(raw){assert.deepEqual(this.header,['X-CMB-Cloud-View','test-grant']);this.status=200;const op=raw?JSON.parse(raw):{};if(this.method==='POST'){if(op.value===null)disk.delete(op.key);else disk.set(op.key,op.value);}this.responseText=JSON.stringify(this.method==='GET'?Object.fromEntries(disk):{});}}
+ class XHR{open(method,url,async){assert.equal(async,false);this.method=method;this.url=url;}setRequestHeader(k,v){this.header=[k,v];}send(raw){assert.deepEqual(this.header,['X-CMB-Cloud-View',grant]);this.status=200;const op=raw?JSON.parse(raw):{};if(this.method==='POST'){if(op.value===null)disk.delete(op.key);else disk.set(op.key,op.value);}this.responseText=JSON.stringify(this.method==='GET'?Object.fromEntries(disk):{});}}
  const context=vm.createContext({location:{origin,pathname:address.pathname,search:address.search,hash:fragment},history:{replaceState(_state,_title,path){address.href=new URL(path,address).href;}},sessionStorage:storage(session),localStorage:storage(local),XMLHttpRequest:XHR,Request,Headers,URL,fetch:()=>{},console});
  context.window=context;vm.runInContext(host+'\n'+composer+'\n'+activity+'\nglobalThis.Drafts=ComposerDrafts;globalThis.Activity=SessionActivity;',context);
  return {drafts:new context.Drafts(),context,address};
@@ -36,10 +37,10 @@ test('completed unread markers survive reentry, and reading remains durable',()=
 
 test('cloud notification entry restores the existing chat hash before bootstrap and removes the capability',()=>{
  const route='chat%2Fid~desktop%3Aclaude';
- const {address}=page('http://127.0.0.1:41001',new Map(),'/', '#cmb-cloud=test-grant&chat='+encodeURIComponent(route));
+ const {address}=page('http://127.0.0.1:41001',new Map(),'/', '#cmb-cloud='+grant+'&chat='+encodeURIComponent(route));
  assert.equal(address.pathname,'/');
  assert.equal(address.hash,'#'+route);
- assert.equal(address.href.includes('test-grant'),false);
+ assert.equal(address.href.includes(grant),false);
 });
 
 test('cloud provider entry preserves its allowlisted client query',()=>{

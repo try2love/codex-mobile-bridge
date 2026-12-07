@@ -7,9 +7,9 @@ const functions=app.slice(app.indexOf('function listAuthIdentity('),app.indexOf(
 function storage(map=new Map()){return {get length(){return map.size;},key:i=>[...map.keys()][i],getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k)};}
 function page(port,disk){
  const localStorage=storage(),sessionStorage=storage();
- class XHR{open(method,url,async){assert.equal(async,false);assert.equal(url,'/cmb-cloud-state');this.method=method;}setRequestHeader(k,v){assert.equal(k,'X-CMB-Cloud-View');assert.equal(v,'grant');}send(raw){this.status=200;if(raw){const op=JSON.parse(raw);if(op.value===null)disk.delete(op.key);else disk.set(op.key,op.value);}this.responseText=JSON.stringify(this.method==='GET'?Object.fromEntries(disk):{});}}
+ class XHR{open(method,url,async){assert.equal(async,false);assert.equal(url,'/cmb-cloud-state');this.method=method;}setRequestHeader(k,v){assert.equal(k,'X-CMB-Cloud-View');assert.equal(v,'a'.repeat(32));}send(raw){this.status=200;if(raw){const op=JSON.parse(raw);if(op.value===null)disk.delete(op.key);else disk.set(op.key,op.value);}this.responseText=JSON.stringify(this.method==='GET'?Object.fromEntries(disk):{});}}
  const context=vm.createContext({localStorage,sessionStorage,XMLHttpRequest:XHR,Request,Headers,URL,fetch:()=>{},console,
-  location:{origin:'http://127.0.0.1:'+port,pathname:'/',search:'',hash:'#cmb-cloud=grant'},history:{replaceState(){}},
+  location:{origin:'http://127.0.0.1:'+port,pathname:'/',search:'',hash:'#cmb-cloud='+'a'.repeat(32)},history:{replaceState(){}},
   listIdentity:'a'.repeat(64),listSource:'all',selectedCodexEntry:null,listRows:[],availableSources:[],listHostIds:[],listHasMore:false,
   $:id=>({search:{value:''},archived:{checked:false},'list-mode':{value:'recent'}}[id]),
   pinRow:r=>r,renderSourceFilter(){},renderList(){}});
