@@ -16,6 +16,8 @@ Status: implemented
 
 也可以仅在前端单独处理 JSON 工具文本，但会污染原生存储步摘要且各端不一致，故工具排版留在 `model.py`、看板互斥分支修复留在 `agents-panel.js`。
 
+截断的 `ReplacementChunks` 数组字符串与 `Edits` 一样保留最多 20 行原始预览，不推断不完整的 diff；完整列表及 JSON 字符串继续展开差异，空列表和空值保持仅显示路径。
+
 ## 影响
 
 仅调整 Antigravity 工具展示文案与任务面板 DOM 渲染，不改变后端 API 契约与权限边界。
@@ -23,3 +25,5 @@ Status: implemented
 ## 验证
 
 已在独立 PR 分支执行 `scripts/check-boundaries.py`、`test_antigravity*.py`、`test_pr297_safety_regressions.py`、`agents-panel.test.cjs`、`quota-display.test.cjs`、`quota-continuation-ui.test.cjs` 与笔记格式检查。
+
+`test_replacement_chunks_preserve_diff_or_bounded_truncated_preview` 覆盖完整列表、完整 JSON 字符串、截断数组、预览行数限制及空值；截断数组修前只剩路径，修后保留文本且不伪装成已解析差异。

@@ -38,6 +38,26 @@ class Antigravity238ToolFormattingTests(unittest.TestCase):
         tc_plan_trunc = {'name': 'exit_plan_mode', 'args': {'plan': '"# Plan\\nLine 1'}}
         self.assertEqual(format_tool_call(tc_plan_trunc), '# Plan\nLine 1')
 
+    def test_replacement_chunks_preserve_diff_or_bounded_truncated_preview(self):
+        chunks = [{'TargetContent': 'old()', 'ReplacementContent': 'new()'}]
+        for raw in (chunks, json.dumps(chunks)):
+            with self.subTest(raw=raw):
+                text = format_tool_call({'name': 'multi_replace_file_content',
+                                         'args': {'Path': '/a.js', 'ReplacementChunks': raw}})
+                self.assertIn('- old()', text)
+                self.assertIn('+ new()', text)
+        raw = '[{"ReplacementContent":"tail preview' + '\nextra line' * 30
+        text = format_tool_call({'name': 'multi_replace_file_content',
+                                 'args': {'Path': '/a.js', 'ReplacementChunks': raw}})
+        self.assertIn('tail preview', text)
+        self.assertLessEqual(text.count('extra line'), 19)
+        self.assertNotIn('+ tail preview', text, 'an incomplete JSON value is not a parsed diff')
+        for raw in ('', '[]', 'null', None):
+            with self.subTest(empty=raw):
+                text = format_tool_call({'name': 'multi_replace_file_content',
+                                         'args': {'Path': '/a.js', 'ReplacementChunks': raw}})
+                self.assertEqual(text, '文件：/a.js')
+
     def test_update_steps_focus_and_plan_mode_tools(self):
         steps_payload = [
             {'status': 'done', 'title': 'Audit live RPCs'},

@@ -291,12 +291,14 @@ def format_tool_call(tool_call):
         return f'文件：{path}\n{diff}'.strip()
     if name == 'multi_replace_file_content':
         path = args.get('TargetFile') or args.get('Path') or ''
-        chunks = _parse_structured_arg(args.get('ReplacementChunks')) or []
+        chunks = _parse_structured_arg(args.get('ReplacementChunks'))
         parts = [f'文件：{path}']
         if isinstance(chunks, list):
             for chunk in chunks[:10]:
                 if isinstance(chunk, dict):
                     parts.append(_diff_preview(chunk.get('TargetContent', ''), chunk.get('ReplacementContent', '')))
+        elif isinstance(chunks, str) and chunks.lstrip().startswith('['):
+            parts.append(_preview_lines(chunks.strip(), 20))
         return '\n\n'.join(part for part in parts if part).strip()
     if name in ('write_file', 'write_to_file'):
         path = args.get('Path') or args.get('TargetFile') or ''
