@@ -1,0 +1,151 @@
+:root {
+  --ui-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Inter", sans-serif;
+  --ui-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Radius scale */
+  --ui-radius-dialog: 30px;      /* pad 14px -> stage 16px */
+  --ui-radius-hero: 24px;
+  --ui-radius-hero-control: 14px;
+  --ui-radius-card: 22px;
+  --ui-radius-control: 16px;
+  --ui-radius-icon: 11px;
+  --ui-radius-track: 12px;       /* pad 3px -> thumb 9px */
+  --ui-radius-thumb: 9px;
+  --ui-radius-pill: 9999px;
+
+  /* Motion */
+  --ui-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ui-dur-fast: 150ms;
+  --ui-dur-base: 240ms;
+  --ui-dur-slow: 460ms;
+
+  /* Surfaces and text */
+  --ui-canvas: #F5F5F7;
+  --ui-surface: #FFFFFF;
+  --ui-surface-elevated: #FFFFFF;
+  --ui-surface-inset: #F0F0F3;
+  --ui-surface-hover: #E7E7EC;
+  --ui-hairline: #EDEDF0;
+
+  --ui-ink-primary: #141418;
+  --ui-ink-secondary: rgba(0, 0, 0, 0.78);
+  --ui-ink-summary: rgba(0, 0, 0, 0.56);
+  --ui-ink-muted: rgba(0, 0, 0, 0.36);
+
+  /* Primary action */
+  --ui-primary: #2563EB;
+  --ui-primary-hover: #1D4ED8;
+  --ui-on-primary: #FFFFFF;
+  --ui-primary-soft: #EBF1FF;
+  --ui-primary-soft-hover: #DCE6FF;
+  --ui-on-primary-soft: #1D4ED8;
+
+  /* Error */
+  --ui-error: #E94634;
+  --ui-error-soft: #FDF3F1;
+  --ui-on-error-soft: #C63222;
+
+  /* Radix semantic colors */
+  --ui-jade-3: #E6F6EB;
+  --ui-jade-9: #29A383;
+  --ui-jade-11: #208368;
+
+  --ui-iris-3: #F0F1FE;
+  --ui-iris-11: #5753C6;
+
+  --ui-amber-9: #FFC53D;
+
+  /* Gateway status bar */
+  --ui-hero-idle-bg: #FFFFFF;
+  --ui-hero-running-wash: linear-gradient(122deg, #E8F1FF 0%, #F4F8FF 48%, #FFFFFF 100%);
+  --ui-hero-running-mesh:
+    radial-gradient(62% 110% at 86% 42%, rgba(37, 99, 235, 0.14) 0%, rgba(41, 163, 131, 0.06) 48%, transparent 78%),
+    radial-gradient(45% 85% at 14% 0%, rgba(59, 130, 246, 0.12) 0%, transparent 72%);
+  --ui-hero-error-wash: linear-gradient(122deg, #FDF2F0 0%, #FFF8F7 54%, #FFFFFF 100%);
+  --ui-hero-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 2px rgba(0, 0, 0, 0.025);
+
+  --ui-scrim: rgba(0, 0, 0, 0.30);
+  --ui-shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.16);
+  --ui-shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.10);
+
+  /* Fluid desktop shell spacing. */
+  --ui-desktop-growth: clamp(0px, 100vw - 820px, 200px);
+  --ui-rail-width: calc(184px + var(--ui-desktop-growth) * 0.26);
+  --ui-main-inline-padding: calc(16px + var(--ui-desktop-growth) * 0.1);
+  --ui-main-top-padding: calc(20px + var(--ui-desktop-growth) * 0.03);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Surfaces and text */
+    --ui-canvas: #101012;
+    --ui-surface: #202023;
+    --ui-surface-elevated: #26262A;
+    --ui-surface-inset: #2B2B30;
+    --ui-surface-hover: #35353B;
+    --ui-hairline: #323236;
+
+    --ui-ink-primary: #F2F2F5;
+    --ui-ink-secondary: rgba(255, 255, 255, 0.82);
+    --ui-ink-summary: rgba(255, 255, 255, 0.54);
+    --ui-ink-muted: rgba(255, 255, 255, 0.36);
+
+    /* Primary action */
+    --ui-primary: #3B82F6;
+    --ui-primary-hover: #60A5FA;
+    --ui-on-primary: #FFFFFF;
+    --ui-primary-soft: #1F3050;
+    --ui-primary-soft-hover: #283D63;
+    --ui-on-primary-soft: #7DB2FF;
+
+    /* Error */
+    --ui-error: #F12522;
+    --ui-error-soft: #2E1311;
+    --ui-on-error-soft: #FF8A80;
+
+    /* Radix semantic colors */
+    --ui-jade-3: #132D21;
+    --ui-jade-9: #29A383;
+    --ui-jade-11: #1FD8A4;
+
+    --ui-iris-3: #202248;
+    --ui-iris-11: #B1A9FF;
+
+
+    /* Gateway status bar */
+    --ui-hero-idle-bg: #202023;
+    --ui-hero-running-wash: linear-gradient(122deg, #162642 0%, #1B2231 48%, #202023 100%);
+    --ui-hero-running-mesh:
+      radial-gradient(62% 110% at 86% 42%, rgba(39, 122, 247, 0.28) 0%, rgba(41, 163, 131, 0.11) 48%, transparent 78%),
+      radial-gradient(45% 85% at 14% 0%, rgba(71, 136, 255, 0.18) 0%, transparent 72%);
+    --ui-hero-error-wash: linear-gradient(122deg, #311716 0%, #241B1C 54%, #202023 100%);
+    --ui-hero-specular: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.24);
+
+    --ui-scrim: rgba(0, 0, 0, 0.62);
+    --ui-shadow-dialog: 0 28px 72px rgba(0, 0, 0, 0.64);
+    --ui-shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.40);
+  }
+}
+
+@supports (corner-shape: squircle) {
+  .squircle { corner-shape: squircle; }
+}
+
+.tabular { font-variant-numeric: tabular-nums; }
+
+.chevron {
+  display: inline-block;
+  font-size: 17px;
+  line-height: 1;
+  color: var(--ui-ink-muted);
+  transform: translateY(-0.5px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  :is(.ui-scope, .ui-segment, .ui-card, .ui-dialog),
+  :is(.ui-scope, .ui-segment, .ui-card, .ui-dialog) * {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}

@@ -1066,14 +1066,18 @@ test('shared client shell preserves navigation scroll and switches exact instanc
 test('every desktop client uses the shared next-level management shell',async({page},info)=>{
  const root=path.resolve(__dirname,'../..');
  const clients=[{id:'codex',name:'Codex'},{id:'claude',name:'Claude'},{id:'deepseek',name:'DSH'},{id:'zcode',name:'ZCode',configurationNotice:'原 App 账号',capabilities:{accounts:true}}, {id:'codex:'+'a'.repeat(32),name:'工作 Codex',kind:'codex-local'}, {id:'wsl:'+'b'.repeat(32),name:'Ubuntu Codex',kind:'wsl-cli'}].map(c=>({...c,enabled:true,configured:true,installed:true,connected:true}));
- const bootstrap=`window.testCalls=[];window.bridgeDesktop={};window.loadWslAccounts=async()=>{};
+ const bootstrap=`window.testCalls=[];window.bridgeDesktop={};
+ window.loadWslAccounts=()=>new Promise((resolve,reject)=>{
+   const script=document.createElement('script');
+   script.src='../web/features/accounts/wsl-accounts.js';
+   script.onload=resolve;script.onerror=reject;document.head.append(script);
+ });
  window.testPanel=new DesktopConnectionsPanel({root:document.getElementById('desktop-connections'),feedback:message=>{throw Error(message)},api:{desktopSessions:async body=>{testCalls.push(body);return {accounts:[],activeIds:[],capabilities:{quota:false}}},cliAccess:async body=>{testCalls.push(body);return {provider:body.provider,entry:body.entry,available:true,accounts:[],capabilities:{}}}}});
  testPanel.clients=${JSON.stringify(clients)};testPanel.renderClients();document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=!['accounts','account','desktop-sessions','harness'].includes(node.dataset.panel));GatewayLayout.tab('accounts');`;
  await page.route('**/desktop/**',async route=>{const filename=new URL(route.request().url()).pathname;
   if(filename==='/desktop/shell/renderer.js')return route.fulfill({contentType:'text/javascript',body:bootstrap});
   const file=path.resolve(root,'.'+filename);if(!file.startsWith(root+path.sep))return route.abort();
-  try{let body=readFileSync(file);if(filename==='/desktop/index.html')body=Buffer.from(body.toString().replace('<script src="shell/layout.js">','<script src="../web/features/accounts/wsl-accounts.js"></script><script src="shell/layout.js">'));
-  return route.fulfill({body,contentType:filename.endsWith('.html')?'text/html':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
+  try{return route.fulfill({body:readFileSync(file),contentType:filename.endsWith('.html')?'text/html':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
  await page.route('**/web/**',route=>{const filename=new URL(route.request().url()).pathname;try{return route.fulfill({body:readFileSync(path.resolve(root,'.'+filename)),contentType:filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
@@ -1494,7 +1498,7 @@ test('desktop update cache and official version controls keep download and insta
   try{return route.fulfill({body:readFileSync(file),contentType:filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}
  });
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
- await expect(page.locator('#sidebar-status')).toHaveText('未启动');
+ await expect(page.locator('#hero-title')).toHaveText('网关已停止');
  expect(await page.evaluate(()=>fixtureCacheCalls.length+fixtureVersionCalls.length)).toBe(0);
  await page.locator('[data-tab=advanced]').click();await page.locator('[data-maintenance-tab=updates]').click();
  await expect(page.locator('.update-cache-entry')).toHaveCount(2);
@@ -1504,7 +1508,7 @@ test('desktop update cache and official version controls keep download and insta
  await page.locator('#update-cache-all').check();await expect(page.locator('#update-cache-delete')).toBeEnabled();
  await page.locator('#update-cache-delete').click();await expect(page.locator('#update-cache-state')).toHaveText('已取消删除，缓存已保留。');
  await expect(page.locator('[data-update-cache-id="stable.zip"]')).toBeChecked();
- await page.locator('#language').selectOption('en');
+ await page.locator('[data-set-language=en]').click();
  await expect(page.locator('#update-cache')).toBeVisible();await expect(page.locator('#update-cache h2')).toHaveText('Download cache');
  await expect(page.locator('#update-versions .update-version-fields label > span')).toHaveText(['Release channel','Version','Package format']);
  await expect(page.locator('.update-cache-in-use')).toHaveText('In use');
@@ -1531,8 +1535,8 @@ test('desktop update cache and official version controls keep download and insta
  }
  await page.evaluate(()=>{fixtureEntries=[];});await page.locator('#update-cache-refresh').click();await expect(page.locator('#update-cache-state')).toHaveText('No downloaded packages.');
  await expect(page.locator('#update-cache-all')).toBeDisabled();await expect(page.locator('#update-cache-delete')).toBeDisabled();
- await expect(page.getByLabel('Theme',{exact:true})).toBeVisible();
- await expect(page.locator('#appearance option')).toHaveText(['System','Light','Dark']);
+ await expect(page.getByRole('group',{name:'Appearance'})).toBeVisible();
+ await expect(page.locator('[data-set-theme]')).toHaveText(['Auto','Light','Dark']);
  await page.evaluate(()=>{fixtureSnapshot.update.canInstall=false;render(fixtureSnapshot);});
  await expect(page.locator('#update-versions-install')).toBeHidden();await expect(page.locator('#install-update')).toBeHidden();
  await expect(page.locator('#update-versions-download')).toBeEnabled();

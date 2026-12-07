@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 import socket
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import bridge.features.network.interfaces as network_interfaces
+from bridge.api.validation import FieldError
 from bridge.app.desktop import Desktop
 from bridge.clients.codex.catalog import Catalog
 from bridge.features.auth.auth import Auth, LoginRejected
@@ -58,8 +60,8 @@ class DesktopTests(unittest.TestCase):
 
     def test_watch_display_reads_only_metadata_used_by_current_rows(self):
         with patch.object(self.desktop,'preferences',side_effect=AssertionError('no watches')), \
-                patch('bridge.app.desktop.AppHosts',side_effect=AssertionError('unused remote hosts')), \
-                patch('bridge.app.desktop.SessionStore',side_effect=AssertionError('unused local store')):
+                patch('bridge.clients.codex.remote.AppHosts',side_effect=AssertionError('unused remote hosts')), \
+                patch('bridge.features.sessions.store.SessionStore',side_effect=AssertionError('unused local store')):
             self.assertEqual(self.desktop.notification_watches({'action':'list'}), {'watches':[]})
         home = self.directory/'display-home'
         home.mkdir()
@@ -73,7 +75,7 @@ class DesktopTests(unittest.TestCase):
             return self.desktop.notification_watches({'action':'list'},preferences={'codexHome':str(home)})['watches'][0]['hostLabel']
         from bridge.clients.codex.remote import AppHosts
         with patch.object(AppHosts,'state',autospec=True,side_effect=AppHosts.state) as parse, \
-                patch('bridge.app.desktop.SessionStore',side_effect=AssertionError('remote label only')):
+                patch('bridge.features.sessions.store.SessionStore',side_effect=AssertionError('remote label only')):
             rename('first')
             self.assertEqual([read(),read()],['first','first'])
             rename('second')
@@ -93,6 +95,47 @@ class DesktopTests(unittest.TestCase):
         snapshot = self.desktop.snapshot()
         snapshot['preferences']['codexHome'] = str(self.directory)
         return snapshot
+
+    def test_snapshot_does_not_wait_for_cloud_or_notification_watch_details(self):
+        with patch.object(self.desktop, 'cloud_status', side_effect=AssertionError('cloud status read')), \
+                patch.object(self.desktop, 'notification_watches', side_effect=AssertionError('watch list read')):
+            value = self.desktop.snapshot()
+        self.assertFalse(value['runtime']['running'])
+        self.assertTrue(value['urls'])
+
+    def test_snapshot_stream_does_not_wait_for_the_live_device_list(self):
+        reading = threading.Event()
+        release = threading.Event()
+
+        def read_devices(value, *, live_only):
+            reading.set()
+            if not release.wait(3):
+                raise AssertionError('snapshot did not run while the device list was pending')
+            self.assertEqual(value, {'action': 'list'})
+            self.assertTrue(live_only)
+            return {'sessions': []}
+
+        def requests():
+            yield '{"action":"devices"}'
+            self.assertTrue(reading.wait(3))
+            yield '{"action":"snapshot"}'
+            release.set()
+            yield '{"action":"devices","payload":{"action":"revoke"}}'
+
+        result = io.StringIO()
+        with patch.object(self.desktop, 'devices', side_effect=read_devices) as devices:
+            self.desktop.snapshot_stream(requests(), result)
+        snapshot, *replies = [json.loads(line) for line in result.getvalue().splitlines()]
+        self.assertEqual(snapshot['action'], 'snapshot')
+        self.assertTrue(snapshot['ok'])
+        self.assertIn({'action': 'devices', 'ok': True, 'result': {'sessions': []}}, replies)
+        self.assertIn({'action': None, 'ok': False, 'error': '不支持的状态查询'}, replies)
+        devices.assert_called_once()
+
+    def test_live_device_list_leaves_stopped_gateway_for_normal_device_management(self):
+        with patch('bridge.app.desktop.Auth', side_effect=AssertionError('offline auth initialized')):
+            self.assertIsNone(self.desktop.devices({'action': 'list'}, live_only=True))
+        self.assertFalse(self.desktop.config_path.exists())
 
     def test_webhook_snapshot_masks_url_and_headers(self):
         from bridge.features.notifications.channels import save_settings
@@ -395,6 +438,22 @@ class DesktopTests(unittest.TestCase):
         with patch('subprocess.Popen') as spawn:
             self.assertFalse(self.desktop.start()['started'])
             self.assertFalse(spawn.called)
+
+    def test_start_reports_occupied_port_with_lan_disabled(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            (self.directory/'desktop.json').write_text(json.dumps({
+                'codexHome': str(self.directory),
+                'port': listener.getsockname()[1],
+                'lan': False,
+            }), encoding='utf-8')
+            with patch.object(self.desktop, 'status', return_value={'running': False}), patch('subprocess.Popen') as spawn:
+                with self.assertRaises(FieldError) as raised:
+                    self.desktop.start()
+                self.assertEqual(raised.exception.validation['field'], 'port')
+                spawn.assert_not_called()
+
 
 class CloudflareSetupTests(unittest.TestCase):
     def test_blank_saved_path_rediscovers_and_missing_program_never_spawns(self):

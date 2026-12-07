@@ -108,27 +108,34 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   const fs=require('node:fs'),vm=require('node:vm');
   const nodes=new Map();
   function node(){return {parentNode:{insertBefore(){}},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getAnimations(){return [];},animate(){},scrollIntoView(){},focus(){},addEventListener(){},closest(){return null;},querySelector(){return null;},value:'',checked:false,hidden:false,textContent:'',dataset:{},
-    classList:{toggle(){},add(){},contains(){return false;}},before(item){this.beforeNode=item;},get options(){return this.children||[];},click(){return this.onclick?.();},append(...items){this.children=(this.children||[]).concat(items);},replaceChildren(...items){this.children=items;},setAttribute(){},removeAttribute(){},querySelectorAll(){return [];}};}
+    classList:{toggle(){},add(){},contains(){return false;}},before(item){this.beforeNode=item;},get options(){return this.children||[];},click(){return this.onclick?.();},append(...items){this.children=(this.children||[]).concat(items);},replaceChildren(...items){this.children=items;},attributes:{},setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},querySelectorAll(){return [];}};}
   const html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');
   for(const match of html.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],node());
-  for(const id of ['clients-start','clients-stop','clients-page'])nodes.set(id,node());
+  nodes.set('clients-page',node());
+  const languageButtons=['zh','en'].map(language=>Object.assign(node(),{dataset:{setLanguage:language}}));
   nodes.get('update-cache-list').querySelectorAll=()=>nodes.get('update-cache-list').children?.flatMap(row=>row.children||[]).filter(child=>child.type==='checkbox')||[];
   const value={loginStartup,runtime:{running:false,portOccupied:false,supportsNotifications:true},
     preferences:{port:8787,lan:true,tunnel:false,autoStart,connections:[]},
     auth:{mode:'password',username:'admin'},notifications:{enabled:false,server:'https://ntfy.sh',topic:'',webhookTemplates:{generic:'{"event":"{{event}}"}',feishu:JSON.stringify({msg_type:'text',content:{text:'{{title}}\n{{body}}\n{{url}}'}}),dingtalk:'{"msgtype":"text"}',discord:'{"content":"{{body}}"}',telegram:'{"chat_id":"","text":"{{body}}"}'}},
-    notificationStatus:{},watches:[],origins:[],urls:[],dataDir:'/test',credentialsAvailable:false};
-  let now=1000,subscriber;
+    notificationStatus:{},origins:[],urls:[],dataDir:'/test',credentialsAvailable:false};
+  let now=1000,subscriber,gateway;
   const calls=[];
   const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
-    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),onEvents:callback=>{subscriber=callback;}};
+    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
-  const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
-    localStorage:{getItem(){return null;},setItem(){}},document:{head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:()=>[]},
+  const DesktopOverview=class{
+    widgets={syncVisibility(){}};
+    refreshClients(){}
+    renderAddressStatus(){}
+    render(snapshot,actions){gateway={running:snapshot.runtime.running,...actions};}
+  };
+  const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
+    localStorage:{getItem(){return null;},setItem(){}},document:{body:node(),head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:selector=>selector==='[data-set-language]'?languageButtons:[]},
     URL,Date:class extends Date{static now(){return now;}},setTimeout(){},clearTimeout(){},clearInterval(){},setInterval(){}});
   for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
   const run=code=>vm.runInContext(code,context);
-  return {nodes,value,context,api,calls,run,publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
+  return {nodes,value,context,api,calls,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
 }
 
 test('a new desktop event supersedes an older pending snapshot without refetching',async()=>{
@@ -143,13 +150,18 @@ test('a new desktop event supersedes an older pending snapshot without refetchin
 
 test('event snapshots cannot replace the active profile while network settings are being saved',async()=>{
   const ui=await renderer();let finish;const calls=[];
+  const previous=structuredClone(ui.value);
   ui.api.networkSettings=payload=>{calls.push(payload);return new Promise(resolve=>finish=resolve);};
   const pending=ui.run("applyNetwork({setting:'port',value:8888})");
   ui.publish({snapshot:{...structuredClone(ui.value),dataDir:'/stale-profile',preferences:{...ui.value.preferences,port:9999}}});
   assert.equal(ui.run('snapshot.dataDir'),'/test');assert.equal(ui.run('snapshot.preferences.port'),8787);
   assert.equal(ui.nodes.get('start').disabled,true,'saving keeps the network action guard');
-  ui.value.preferences.port=8888;finish({applied:true});await pending;
+  ui.value.preferences.port=8888;
+  ui.value.urls=['http://127.0.0.1:8888/'];
+  finish({applied:true});await pending;
+  ui.publish({snapshot:previous});
   assert.equal(calls[0].dataDir,'/test');assert.equal(ui.run('snapshot.preferences.port'),8888);
+  assert.equal(ui.run('snapshot.urls[0]'),'http://127.0.0.1:8888/');
   assert.equal(ui.nodes.get('start').disabled,false);
 });
 
@@ -238,6 +250,11 @@ test('client account controls cannot dirty or block saving the gateway, and a ga
   const list=ui.nodes.get('dirty-fields');
   assert.equal(list.children.length,1);list.children[0].click();
   assert.equal(ui.run('activeTab'),'devices');assert.equal(focused,true);
+  ui.context.tab('network');
+  assert.equal(ui.nodes.get('save-bar').hidden,true);
+  ui.context.tab('overview');
+  assert.equal(ui.nodes.get('save-bar').hidden,false);
+  assert.equal(list.children.length,1);
   port.value=12;ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
   port.value='24';ui.run('updateDirty()');
   await settings.onsubmit({preventDefault(){}});
@@ -505,58 +522,60 @@ test('opening the control panel and starting the gateway need no Documents permi
   assert.equal(ui.nodes.has('documents-access'),false);
   await ui.start();
   assert.deepEqual(ui.calls,['snapshot','start','snapshot']);
-  assert.equal(ui.nodes.get('status').textContent,'启动中');
+  assert.equal(ui.gateway.starting,true);
 });
 
 test('automatic gateway startup works without a Documents permission API',async()=>{
   const ui=await renderer('zh-CN',{autoStart:true});
   assert.deepEqual(ui.calls,['snapshot','start','snapshot']);
-  assert.equal(ui.nodes.get('status').textContent,'启动中');
+  assert.equal(ui.gateway.starting,true);
 });
 
-test('overview and client-page gateway controls share pending state and reject duplicate operations',async()=>{
+test('shared gateway controls keep pending operations guarded across pages',async()=>{
   const ui=await renderer();let started,stopped,starts=0,stops=0;
   ui.api.start=()=>{starts++;return new Promise(resolve=>started=resolve);};
-  const start=ui.nodes.get('clients-start').onclick();await new Promise(setImmediate);
-  assert.equal(ui.nodes.get('start').disabled,true);assert.equal(ui.nodes.get('clients-start').disabled,true);
-  await ui.nodes.get('start').onclick();assert.equal(starts,1);
+  ui.context.tab('accounts');
+  const start=ui.start();await new Promise(setImmediate);
+  assert.equal(ui.nodes.get('start').disabled,true);
+  ui.context.tab('network');await ui.start();assert.equal(starts,1);
   started({started:true,message:'正在启动网关'});await start;
   ui.value.runtime.running=true;await ui.poll();
-  assert.equal(ui.nodes.get('clients-stop').disabled,false);
+  assert.equal(ui.nodes.get('stop').disabled,false);
   ui.api.stop=()=>{stops++;return new Promise(resolve=>stopped=resolve);};
-  const stop=ui.nodes.get('clients-stop').onclick();
-  assert.equal(ui.nodes.get('stop').disabled,true);assert.equal(ui.nodes.get('clients-stop').disabled,true);
-  await ui.nodes.get('stop').onclick();assert.equal(stops,1);
+  const stop=ui.nodes.get('stop').onclick();
+  assert.equal(ui.nodes.get('stop').disabled,true);
+  ui.context.tab('notifications');await ui.nodes.get('stop').onclick();assert.equal(stops,1);
   ui.value.runtime.running=false;stopped({message:'网关已停止'});await stop;
-  for(const id of ['start','clients-start'])assert.equal(ui.nodes.get(id).disabled,false);
-  for(const id of ['stop','clients-stop'])assert.equal(ui.nodes.get(id).disabled,true);
+  assert.equal(ui.nodes.get('start').disabled,false);
+  assert.equal(ui.nodes.get('stop').disabled,true);
 });
 
-test('client-page gateway controls retain save checks and recover both buttons on failure',async()=>{
-  const ui=await renderer();ui.run('dirty=true');await ui.nodes.get('clients-start').onclick();
+test('shared gateway controls retain save checks and recover both buttons on failure',async()=>{
+  const ui=await renderer();ui.context.tab('accounts');ui.run('dirty=true');await ui.start();
   assert.equal(ui.calls.includes('start'),false);assert.match(ui.nodes.get('toast-message').textContent,/请先保存/);
   ui.run('dirty=false');ui.api.start=async()=>{throw Error('start rejected');};
-  await ui.nodes.get('clients-start').onclick();
-  for(const id of ['start','clients-start'])assert.equal(ui.nodes.get(id).disabled,false);
+  await ui.start();
+  assert.equal(ui.nodes.get('start').disabled,false);
+  assert.equal(ui.gateway.failure.message,'start rejected');
   ui.value.runtime.running=true;await ui.poll();ui.api.stop=async()=>{throw Error('stop rejected');};
-  await ui.nodes.get('clients-stop').onclick();
-  for(const id of ['stop','clients-stop'])assert.equal(ui.nodes.get(id).disabled,false);
+  await ui.nodes.get('stop').onclick();
+  assert.equal(ui.nodes.get('stop').disabled,false);
   assert.match(ui.nodes.get('toast-message').textContent,/stop rejected/);
 });
 
-test('startup feedback follows readiness, page changes and later shutdown',async()=>{
+test('shared gateway state follows readiness, page changes and later shutdown',async()=>{
   const ui=await renderer();await ui.start();
-  assert.match(ui.nodes.get('feedback').textContent,/正在启动/);
-  assert.equal(ui.nodes.get('status').textContent,'启动中');
+  assert.equal(ui.gateway.starting,true);
   ui.value.runtime.running=true;await ui.poll();
-  assert.equal(ui.nodes.get('status').textContent,'运行中');
-  assert.match(ui.nodes.get('feedback').textContent,/已启动/);
+  assert.equal(ui.gateway.running,true);
   for(const page of ['network','notifications','logs']){
     ui.context.tab(page);await ui.poll();
-    assert.doesNotMatch(ui.nodes.get('feedback').textContent,/正在启动/);
+    assert.equal(ui.gateway.running,true);
+    assert.equal(ui.gateway.starting,false);
   }
   ui.value.runtime.running=false;await ui.poll();
-  assert.equal(ui.nodes.get('feedback').textContent,'网关已停止');
+  assert.equal(ui.gateway.running,false);
+  assert.equal(ui.gateway.starting,false);
 });
 
 test('Bark-only readiness and delivery status remain independent of ntfy',async()=>{
@@ -565,7 +584,6 @@ test('Bark-only readiness and delivery status remain independent of ntfy',async(
   ui.value.runtime.running=true;
   ui.value.notificationStatus={ntfy:{error:'ntfy failure'},bark:{lastSent:1000,error:''}};
   await ui.poll();
-  assert.match(ui.nodes.get('notification-summary').textContent,/Enabled/);
   assert.match(ui.nodes.get('notification-readiness').textContent,/ready/i);
   assert.equal(ui.nodes.get('notification-detail').textContent,'ntfy failure');
   assert.match(ui.nodes.get('bark-detail').textContent,/Last sent/);
@@ -665,7 +683,8 @@ test('remote deletion keeps a desktop Webhook draft tied to its original ID',asy
 test('watch panel recognizes Webhook and PushPlus as enabled notification channels',async()=>{
   const ui=await renderer();
   ui.value.runtime.running=true;
-  ui.value.watches=[{id:'fixture-chat',host:'local',title:'Fixture'}];
+  ui.api.notificationWatches=async()=>({watches:[{id:'fixture-chat',host:'local',title:'Fixture'}]});
+  ui.run("tab('notifications')");
   ui.value.notifications.webhookEnabled=true;await ui.poll();
   assert.match(ui.nodes.get('watches').children[0].textContent,/正在监控/);
   ui.value.notifications.webhookEnabled=false;ui.value.notifications.pushplusEnabled=true;await ui.poll();
@@ -680,7 +699,7 @@ test('Bark drafts survive polling and language changes and remain after saving',
   ui.run("fields=()=>['bark-key','bark-server','bark-enabled','clear-bark-key'].map($);savedFields=fieldValues()");
   ui.nodes.get('bark-key').value='first-key';ui.nodes.get('bark-enabled').checked=true;
   ui.nodes.get('bark-server').value='https://push.example.com';ui.run('updateDirty()');
-  await ui.poll();ui.nodes.get('language').value='en';await ui.nodes.get('language').onchange();
+  await ui.poll();await ui.languageButtons[1].click();
   assert.equal(ui.nodes.get('bark-key').value,'first-key');
   let submitted,resolveSave;
   ui.api.save=payload=>{submitted=payload;return new Promise(resolve=>{resolveSave=resolve;});};
@@ -708,20 +727,18 @@ test('preload forwards the selected notification channel over private IPC',()=>{
 
 test('startup timeout replaces pending feedback and a late ready state recovers',async()=>{
   const ui=await renderer();await ui.start();ui.advance(71000);await ui.poll();
-  assert.equal(ui.nodes.get('feedback').hidden,true);
-  assert.equal(ui.nodes.get('error').hidden,false);
-  assert.match(ui.nodes.get('error').textContent,/启动超时/);
-  await ui.poll();assert.match(ui.nodes.get('error').textContent,/启动超时/);
+  assert.equal(ui.gateway.starting,false);
+  assert.match(ui.gateway.failure.message,/启动超时/);
+  await ui.poll();assert.match(ui.gateway.failure.message,/启动超时/);
   ui.value.runtime.running=true;await ui.poll();
-  assert.equal(ui.nodes.get('error').hidden,true);
-  assert.match(ui.nodes.get('feedback').textContent,/已启动/);
+  assert.equal(ui.gateway.failure,null);
+  assert.equal(ui.gateway.running,true);
 });
 
 test('an occupied port ends the pending startup indication',async()=>{
   const ui=await renderer();await ui.start();ui.value.runtime.portOccupied=true;await ui.poll();
-  assert.equal(ui.nodes.get('status').textContent,'端口已占用');
-  assert.equal(ui.nodes.get('feedback').hidden,true);
-  assert.match(ui.nodes.get('error').textContent,/端口/);
+  assert.equal(ui.gateway.starting,false);
+  assert.equal(ui.gateway.failure.portOccupied,true);
 });
 
 test('runtime polling preserves a newer save notification',async()=>{
@@ -730,23 +747,22 @@ test('runtime polling preserves a newer save notification',async()=>{
   const saved=ui.nodes.get('toast-message').textContent;
   assert.match(saved,/配置已保存/);
   ui.value.runtime.running=true;await ui.poll();
-  assert.equal(ui.nodes.get('status').textContent,'运行中');
+  assert.equal(ui.gateway.running,true);
   assert.equal(ui.nodes.get('toast-message').textContent,saved);
 });
 
-test('language changes update runtime feedback and preserve entered values',async()=>{
+test('language changes preserve startup and entered values',async()=>{
   const ui=await renderer();await ui.start();
   ui.nodes.get('password').value='private draft';ui.context.applyLanguage('en');
-  assert.equal(ui.nodes.get('status').textContent,'Starting');
-  assert.equal(ui.nodes.get('feedback').textContent,i18n.english['正在启动网关']);
+  assert.equal(ui.gateway.starting,true);
   assert.equal(ui.nodes.get('password').value,'private draft');
-  ui.context.applyLanguage('zh-CN');assert.equal(ui.nodes.get('status').textContent,'启动中');
+  ui.context.applyLanguage('zh-CN');assert.equal(ui.gateway.starting,true);
 });
 
 test('saved Windows language initializes the shared UI and selector',async()=>{
   const ui=await renderer('en');
-  assert.equal(ui.nodes.get('language').value,'en');
-  assert.equal(ui.nodes.get('status').textContent,'Stopped');
+  assert.equal(ui.languageButtons[1].attributes['aria-pressed'],'true');
+  assert.equal(ui.gateway.running,false);
 });
 
 test('an open connection draft survives relabeling and stays out of other saves',async()=>{
@@ -951,7 +967,7 @@ test('missing Cloudflare opens setup before start and installing preserves draft
   const ui=await renderer();let started=0;
   ui.value.preferences.tunnel=true;await ui.poll();ui.api.start=async()=>{started++;};
   ui.api.checkCloudflared=async()=>{throw Error('未找到 cloudflared，请点击一键安装，或选择已下载的程序。');};
-  await ui.start();assert.equal(started,0);assert.equal(ui.run('activeTab'),'network');
+  ui.context.tab('accounts');await ui.start();assert.equal(started,0);assert.equal(ui.run('activeTab'),'network');
   const password=ui.nodes.get('password');
   password.id='password';password.closest=()=>({dataset:{panel:'devices'}});
   ui.nodes.get('settings').querySelectorAll=()=>[password];
@@ -1304,10 +1320,11 @@ test('entry notification preference, current-link test and update readiness stay
 });
 
 
-test('hidden controller pauses snapshots and unchanged state does not rebuild address cards',async()=>{
+test('hidden controller pauses snapshots and skips rendering unchanged snapshots',async()=>{
  const ui=await renderer();let reads=0,paints=0;
  ui.api.snapshot=async()=>{reads++;return structuredClone(ui.value);};
- ui.nodes.get('addresses').replaceChildren=()=>paints++;
+ ui.context.countRender=()=>paints++;
+ ui.run('const originalRender=render; render=(...args)=>{countRender(); originalRender(...args);};');
  await ui.poll();await ui.poll();assert.equal(paints,0);
  ui.value.runtime.running=true;await ui.poll();assert.equal(paints,1);
  ui.context.document.hidden=true;await ui.context.document.visibilitychange();await ui.poll();assert.equal(reads,3);
@@ -1315,14 +1332,40 @@ test('hidden controller pauses snapshots and unchanged state does not rebuild ad
 });
 
 test('snapshot worker reuses a process and isolates data directory changes',async()=>{
- const {createSnapshotWorker}=require('../desktop/shared/controller.cjs'),{EventEmitter}=require('node:events');
- let spawned=0;const children=[];
- const launch=()=>{spawned++;const child=new EventEmitter();child.stdout=new EventEmitter();child.stdout.setEncoding=()=>{};child.stderr=new EventEmitter();child.stdin=new EventEmitter();child.kill=()=>{child.killed=true;};child.stdin.write=()=>setImmediate(()=>child.stdout.emit('data',JSON.stringify({ok:true,result:{value:spawned}})+'\n'));children.push(child);return child;};
+ const {createSnapshotWorker}=require('../desktop/shared/controller.cjs');
+ const {EventEmitter}=require('node:events');
+ const children=[],requests=[];
+ const launch=()=>{
+   const child=new EventEmitter(),instance=children.length+1;
+   child.stdout=Object.assign(new EventEmitter(),{setEncoding(){}});
+   child.stderr=new EventEmitter();
+   child.stdin=new EventEmitter();
+   child.kill=()=>{child.killed=true;};
+   child.reply=(action,result)=>child.stdout.emit('data',JSON.stringify({action,ok:true,result})+'\n');
+   child.stdin.write=line=>{
+     const {action}=JSON.parse(line);
+     requests.push(action);
+     if(action==='snapshot')setImmediate(()=>child.reply(action,{instance}));
+   };
+   children.push(child);
+   return child;
+ };
  const worker=createSnapshotWorker({launch}),a={executable:'fixture',dataDir:'a'};
- try{assert.equal((await worker.read(a)).value,1);await worker.read(a);assert.equal(spawned,1);
-  assert.equal((await worker.read({...a,dataDir:'b'})).value,2);assert.ok(children[0].killed);
-  children[1].emit('close');assert.equal((await worker.read(a)).value,3);
- }finally{worker.close();}assert.ok(children[2].killed);
+ try{
+   const devices=worker.read(a,'devices');
+   assert.equal(worker.read(a,'devices'),devices);
+   assert.equal((await worker.read(a)).instance,1);
+   children[0].reply('devices',{sessions:[{id:'phone'}]});
+   assert.deepEqual(await devices,{sessions:[{id:'phone'}]});
+   assert.deepEqual(requests,['devices','snapshot']);
+   const oldDevices=assert.rejects(worker.read(a,'devices'),/状态查询已关闭/);
+   assert.equal((await worker.read({...a,dataDir:'b'})).instance,2);
+   await oldDevices;
+   assert.ok(children[0].killed);
+   children[1].emit('close');
+   assert.equal((await worker.read(a)).instance,3);
+ }finally{worker.close();}
+ assert.ok(children[2].killed);
 });
 
 

@@ -16,6 +16,21 @@ function connectionCheckIdentity(row){return JSON.stringify([snapshot?.dataDir,s
 function isLoopbackAddress(url){
   return ['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname);
 }
+function connectionEntrances(urls,connections=[]){
+  const tailscale=new Set(connections.filter(row=>row.enabled&&row.accessMode==='tailscale').map(row=>row.publicUrl.replace(/\/$/,'')));
+  const entries={remote:[],lan:[],local:[]};
+  for(const url of urls){
+    const kind=url.startsWith('https://')?'remote':isLoopbackAddress(url)?'local':'lan';
+    const label=kind==='remote'?(tailscale.has(url.replace(/\/$/,''))?'Tailscale':'远程 HTTPS'):kind==='lan'?'局域网':'本机网页';
+    entries[kind].push({url,kind,label});
+  }
+  return [...entries.remote,...entries.lan,...entries.local];
+}
+function bindPairingAction(button,url){
+  button.setAttribute('aria-haspopup','dialog');
+  button.setAttribute('aria-controls','network-pairing');
+  button.onclick=()=>openNetworkPairing(url);
+}
 function addressAction(icon,label,callback){
   const button=document.createElement('button');button.type='button';button.className='network-address-action';
   button.title=label;button.setAttribute('aria-label',label);button.onclick=callback;
@@ -47,8 +62,9 @@ function renderAddresses(node,urls,{status='',statusAction,interactive=false}={}
     const actions=document.createElement('span');actions.className='network-address-actions';
     actions.append(addressAction('copy',t('复制地址'),()=>api.copy(url).then(()=>feedback(t('已复制'))).catch(showError)));
     if(!isLoopbackAddress(url)){
-      const qr=addressAction('qr',t('手机配对二维码'),()=>openNetworkPairing(url));
-      qr.setAttribute('aria-haspopup','dialog');qr.setAttribute('aria-controls','network-pairing');actions.append(qr);
+      const qr=addressAction('qr',t('手机配对二维码'));
+      bindPairingAction(qr,url);
+      actions.append(qr);
     }
     line.append(actions);
     return line;

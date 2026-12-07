@@ -164,7 +164,7 @@ class ManagedRPC(AccountRPC):
 
 
 class Accounts:
-    def __init__(self, bridge):
+    def __init__(self, bridge, *, desktop_events=False):
         self.bridge = bridge
         self.home = bridge.codex_home
         self.root = bridge.data_dir/'accounts'
@@ -189,7 +189,7 @@ class Accounts:
         self.enrollment = None
         self.discovery = None
         self.candidates = {}
-        self.info = AccountInfo(self)
+        self.info = AccountInfo(self, desktop_events=desktop_events)
         self.reset_forecast = ResetForecast()
         self.reset_dynamic_enabled = read_json(self.root/'reset-dynamic.json', {}).get('enabled') is True
         from bridge.features.updates.codex import DesktopUpdates

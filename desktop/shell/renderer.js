@@ -1,23 +1,43 @@
 'use strict';
 const $=id=>document.getElementById(id),api=window.bridgeDesktop,t=BridgeI18n.t;
-if($('quota-continue-enabled')){
-  const toggle=new QuotaContinuationToggle({input:$('quota-continue-enabled'),error:$('quota-continue-error'),status:$('quota-continue-status'),
-    tasks:$('quota-continue-tasks'),exclude:(threadId,excluded)=>api.accounts({action:'quotaContinuation',threadId,excluded}),
-    read:()=>api.accounts({action:'quotaContinuation'}),write:enabled=>api.accounts({action:'quotaContinuation',enabled}),
-    visible:()=>!document.hidden});
-  window.addEventListener('focus',()=>toggle.refresh());
-  document.addEventListener('visibilitychange',()=>toggle.refresh());
-  toggle.refresh();
+const quotaContinuationSetting=$('quota-continue-setting');
+let activeClientConfig=null;
+const quotaContinuationToggle=quotaContinuationSetting?new QuotaContinuationToggle({
+  input:$('quota-continue-enabled'),error:$('quota-continue-error'),status:$('quota-continue-status'),
+  tasks:$('quota-continue-tasks'),exclude:(threadId,excluded)=>api.accounts({action:'quotaContinuation',threadId,excluded}),
+  read:()=>api.accounts({action:'quotaContinuation'}),write:enabled=>api.accounts({action:'quotaContinuation',enabled}),
+  visible:()=>!document.hidden&&activeTab==='accounts'&&activeClientConfig==='codex'
+}):null;
+if(quotaContinuationToggle){
+  const refreshQuota=()=>quotaContinuationToggle.refresh();
+  window.addEventListener('focus',refreshQuota);
+  document.addEventListener('visibilitychange',refreshQuota);
+  document.addEventListener('bridge-client-config',event=>{
+    activeClientConfig=event.detail;
+    quotaContinuationSetting.hidden=activeClientConfig!=='codex';
+    refreshQuota();
+  });
+  setInterval(refreshQuota,10000);
 }
 let appearanceRevision=0,appearanceTheme='system';
+const appearanceButtons=[...document.querySelectorAll('[data-set-theme]')];
 async function updateAppearance(theme){
   if(typeof api.appearance!=='function')return;
   const revision=++appearanceRevision,directory=snapshot?.dataDir;
-  try{const value=await api.appearance(theme);if(revision===appearanceRevision&&directory===snapshot?.dataDir){appearanceTheme=value.theme;$('appearance').value=value.theme;}}
-  catch(error){if(revision===appearanceRevision){$('appearance').value=appearanceTheme;feedback(error.message,true);}}
+  try{
+    const value=await api.appearance(theme);
+    if(revision===appearanceRevision&&directory===snapshot?.dataDir)appearanceTheme=value.theme;
+  }catch(error){
+    if(revision===appearanceRevision)feedback(error.message,true);
+  }finally{
+    if(revision===appearanceRevision)for(const button of appearanceButtons){
+      button.setAttribute('aria-pressed',String(button.dataset.setTheme===appearanceTheme));
+    }
+  }
 }
-$('appearance').onchange=()=>updateAppearance($('appearance').value);
-let snapshot,dirty=false,loading,startingUntil=0,startingTimer,activeTab='overview',activeMaintenanceTab='general',savedFields={},feedbackKind='',lastFeedback;
+for(const button of appearanceButtons)button.onclick=()=>updateAppearance(button.dataset.setTheme);
+let snapshot,dirty=false,loading,startingUntil=0,startingTimer,activeTab='overview',activeMaintenanceTab='general',savedFields={},lastFeedback;
+let gatewayStartFailure=null,startingFor=null;
 let networkAdaptationState,networkAdaptationBusy=false,networkAdaptationRevision=0,networkAdaptationError='';
 const defaultWebhookBodyTemplate=JSON.stringify({event:'{{event}}',title:'{{title}}',body:'{{body}}',session_name:'{{session_name}}',url:'{{url}}'},null,2);
 let webhookTemplates={},revealedWebhookUrl='',webhookRevealRequest=0;
@@ -70,9 +90,13 @@ function webhookHeaders(){
 const busyActions=new Set();
 let saving=false,startPending=false,stopPending=false,cloudflaredBusy=false,cloudflaredResult=null,cloudflaredProgress=null;
 const titles={'desktop-sessions':'桌面会话',harness:'Harness 官方 Web',overview:t('概览'),network:t('网络访问'),devices:t('登录与设备'),notifications:t('消息通知'),advanced:t('应用与维护'),accounts:t('客户端与接入'),account:t('账户与额度'),updates:t('应用更新'),logs:t('运行日志')};
-const watchPanel=new WatchPanel({root:$('watches'),change:value=>api.notificationWatches(value)});
+const watchPanel=new WatchPanel({root:$('watches'),read:dataDir=>api.notificationWatches({action:'list',dataDir}),change:value=>api.notificationWatches(value)});
 const harnessPanel=typeof HarnessPanel==='undefined'?null:new HarnessPanel({root:$('harness-panel'),api,t,feedback});
 const desktopConnections=typeof DesktopConnectionsPanel==='undefined'?null:new DesktopConnectionsPanel({root:$('desktop-connections'),api,feedback});
+const desktopOverview=new DesktopOverview({
+  root:document.querySelector('[data-panel="overview"]'),hero:$('hero-card'),
+  api,connections:desktopConnections,selectTab:tab,reportError:showError,
+});
 const codexPathExample=desktopConnections?.configurationExample?.('codex')||'~/.codex';
 $('codex-home').placeholder=codexPathExample;
 // Only these scalar controls submit through collect(). Client editors and instant-save
@@ -128,19 +152,20 @@ function updateDirty(){
   $('save').disabled=saving||busyActions.size>0;
   $('dirty-dot').hidden=!dirty;
   $('dirty-label').textContent=dirty?t('有未保存的修改')+' ('+changes.length+')':t('配置已保存');
-  $('save-bar').hidden=!dirty||activeTab==='network';
+  renderSaveBar();
   refreshConnectionControls();
   renderCredentialMigration();
   $('choose-data').disabled=cloudflaredBusy||credentialMigrationBusy;
 }
+function renderSaveBar(){
+  const bar=$('save-bar'),hidden=!dirty||activeTab==='network';
+  if(bar.hidden!==hidden)bar.hidden=hidden;
+}
 let toastTimer;
 function dismissToast(){clearTimeout(toastTimer);$('toast').hidden=true;}
-function feedback(text,error=false,kind=''){
-  lastFeedback=[text,error,kind];text=t(text.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));
-  if(kind==='gateway'){
-    feedbackKind=kind;$('error').hidden=!error;$('feedback').hidden=error;
-    const target=$(error?'error':'feedback');if(target.textContent!==text)target.textContent=text;return;
-  }
+function feedback(text,error=false){
+  lastFeedback=[text,error];text=t(text.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));
+  if(activeTab==='overview')text=text.replace(/\s*·\s*/g,' ');
   clearTimeout(toastTimer);$('toast').hidden=false;$('toast').classList.toggle('is-error',error);
   $('toast-message').textContent=text;$('toast-message').setAttribute('role',error?'alert':'status');
   $('toast-close').setAttribute('aria-label',t('关闭通知'));
@@ -177,14 +202,34 @@ function showError(error){
 }
 
 function moduleName(name){return ({account:'accounts','desktop-sessions':'accounts',harness:'accounts',updates:'advanced',logs:'advanced'})[name]||name;}
-function tab(name){const requested=name;name=moduleName(name);activeTab=name;
-  if(name!=='network')closeNetworkPairing();
+let cloudPanelScript;
+function openCloudPanel(){
+  if(window.CloudPanel||cloudPanelScript||!api.cloudStatus||document.hidden)return;
+  const script=document.createElement('script');
+  cloudPanelScript=script;
+  const failed=()=>{
+    cloudPanelScript=null;
+    script.remove();
+    if(activeTab==='network')feedback('云服务界面加载失败，请重新打开「网络访问」。',true);
+  };
+  script.src='features/connections/cloud.js';
+  script.onerror=failed;
+  script.onload=()=>{
+    if(!window.CloudPanel){failed();return;}
+    if(snapshot)void window.CloudPanel.refreshStatus(snapshot);
+  };
+  document.head.append(script);
+}
+function tab(name){const requested=name,previous=activeTab;name=moduleName(name);
+  if(name!==previous)closeNetworkPairing();
+  activeTab=name;
+  document.body.dataset.activeTab=name;
   if(name==='advanced')activeMaintenanceTab=['updates','logs'].includes(requested)?requested:'general';
   if(name!=='notifications')hideWebhookUrl();
   if(name!=='accounts'&&typeof claudeCliAccessPanel!=='undefined')claudeCliAccessPanel?.clear();
   document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=moduleName(node.dataset.panel)!==name);
   desktopConnections?.syncPolling();
-  if(name==='network')window.CloudPanel?.refreshDirectory();
+  if(name==='network')void window.CloudPanel?.refreshDirectory();
   if(name==='accounts'){
     if(!desktopConnections?.clients)desktopConnections?.loadClients();
     else {desktopConnections.refresh();desktopConnections.refreshClients();}
@@ -192,8 +237,27 @@ function tab(name){const requested=name;name=moduleName(name);activeTab=name;
     if(typeof wslAccountScopes!=='undefined')for(const scope of wslAccountScopes)scope.loadVisible();
   }
   if(name==='accounts'&&!$('accounts-content').hidden&&!$('accounts-content').closest('[data-client-config]')?.classList.contains('client-config-hidden'))accountsPanel?.refresh();else accountsPanel?.resume();
-  document.querySelectorAll('[data-tab]').forEach(node=>node.classList.toggle('active',node.dataset.tab===name));
-  window.GatewayLayout?.tab(name,{section:requested});$('page-title').textContent=t(titles[name]);if(snapshot)updateDirty();if(name==='advanced')loadLogs();if(name==='devices')loadDevices();if(snapshot)renderUpdate();
+  document.querySelectorAll('[data-tab]').forEach(node=>{
+    const current=node.dataset.tab===name;
+    node.classList.toggle('active',current);
+    if(current)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');
+  });
+  window.GatewayLayout?.tab(name,{section:requested});$('page-title').textContent=t(titles[name]);
+  if(snapshot){
+    if(previous==='overview'||previous==='network')renderSaveBar();
+    else updateDirty();
+    if(name==='advanced')renderUpdate();
+    else renderUpdateBanner(snapshot.update);
+  }
+  if(name==='advanced')loadLogs();
+  if(name==='devices')loadDevices();
+  loadVisibleSecrets();
+  if(name==='accounts')quotaContinuationToggle?.refresh();
+  if(name==='overview')desktopOverview.refreshClients();
+  desktopOverview.widgets.syncVisibility();
+  if(snapshot&&(name==='notifications'||name==='advanced'))renderNotificationStatus(snapshot);
+  if(snapshot&&name==='network')renderTransferEntries(snapshot);
+  refreshSnapshotDetails();
   if(['desktop-sessions','harness'].includes(requested))document.querySelectorAll('[data-panel="'+requested+'"] > details').forEach(node=>node.open=true);
 }
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>tab(button.dataset.tab));
@@ -229,35 +293,27 @@ $('network-adaptation-enabled').onchange=async event=>{
 };
 function input(id,value){$(id).value=value??'';}
 function renderGatewayActions(){
-  const running=!!snapshot?.runtime.running,starting=startPending||Date.now()<startingUntil;
-  for(const id of ['start','clients-start']){const button=$(id);if(button){button.disabled=networkApplying||!snapshot||running||starting||stopPending||cloudflaredBusy;button.setAttribute('aria-busy',String(startPending));}}
-  for(const id of ['stop','clients-stop']){const button=$(id);if(button){button.disabled=networkApplying||!running||startPending||stopPending;button.setAttribute('aria-busy',String(stopPending));}}
-  if(snapshot)window.GatewayLayout?.update(snapshot,{starting,stopping:stopPending});
-}
-function render(value,watchRevision=watchPanel.revision){
-  $('login-startup-setting').hidden=$('login-startup-hint').hidden=!value.loginStartup?.supported;
-  $('login-startup-hint').textContent=t(value.loginStartup?.requiresApproval?'请在系统设置的登录项中允许此应用。':'开启后，登录电脑时自动启动网关。');
-  if(snapshot&&(snapshot.runtime.instanceId!==value.runtime.instanceId||snapshot.dataDir!==value.dataDir)){resetPairing();connectionSetupState.clear();}
-  if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();watchPanel.clear();watchRevision=watchPanel.revision;devicesState=null;devicesDirty=false;$('device-list').replaceChildren();$('auto-blocks').replaceChildren();}
-  const appearanceChanged=snapshot?.dataDir!==value.dataDir;
-  snapshot=value;if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
-  if(appearanceChanged)credentialMigrationError='';
-  renderCredentialMigration();
-  if(!networkAdaptationBusy){if(typeof value.networkAdaptation?.enabled==='boolean')networkAdaptationError='';renderNetworkAdaptation(value.networkAdaptation??null);}
-  if(running||value.runtime.portOccupied){startingUntil=0;clearTimeout(startingTimer);}
-  const starting=Date.now()<startingUntil;
-  if(feedbackKind==='gateway'){
-    if(running)feedback(t('网关已启动，正在运行。'),false,'gateway');
-    else if(value.runtime.portOccupied)feedback(t('端口已被其他网关占用，请检查运行配置。'),true,'gateway');
-    else if(starting)feedback(t('正在启动网关'),false,'gateway');
-    else if(startingUntil)feedback(t('网关启动超时，请查看运行日志。'),true,'gateway');
-    else feedback(t('网关已停止'),false,'gateway');
+  if(startingFor&&snapshot&&(startingFor.dataDir!==snapshot.dataDir||startingFor.port!==snapshot.preferences.port)){
+    startingFor=null;startingUntil=0;clearTimeout(startingTimer);
   }
-  $('status').textContent=running?t('运行中'):starting?t('启动中'):value.runtime.portOccupied?t('端口已占用'):t('未启动');
-  $('status').classList.toggle('running',running);$('sidebar-status').textContent=$('status').textContent;
-  renderGatewayActions();
-  $('login-summary').textContent=value.auth.mode==='none'?t('免密访问'):t('账号：')+value.auth.username;
-  $('credentials').disabled=!value.credentialsAvailable;
+  const running=!!snapshot?.runtime.running,starting=!running&&(startPending||Date.now()<startingUntil);
+  const blocked=networkApplying||saving||cloudflaredBusy||stopPending;
+  $('start').disabled=blocked||!snapshot||running||starting;
+  $('start').setAttribute('aria-busy',String(starting));
+  $('stop').disabled=networkApplying||!running||startPending||stopPending;
+  $('stop').setAttribute('aria-busy',String(stopPending));
+  $('overview-workbench').disabled=!running||!snapshot.urls?.length;
+  if(!snapshot)return;
+  if(gatewayStartFailure&&(running||gatewayStartFailure.dataDir!==snapshot.dataDir||gatewayStartFailure.port!==snapshot.preferences.port)){
+    gatewayStartFailure=null;
+  }
+  const portFailure=snapshot.runtime.portOccupied?{portOccupied:true,message:'端口已被占用，请更换监听端口后重试'}:null;
+  const failure=running||starting?null:(gatewayStartFailure?.portOccupied?gatewayStartFailure:portFailure||gatewayStartFailure)
+    ||(startingUntil?{message:'网关启动超时，请查看运行日志。'}:null);
+  desktopOverview.render(snapshot,{starting,stopping:stopPending,failure,blocked});
+}
+function renderNotificationStatus(value){
+  const running=value.runtime.running;
   const notificationsEnabled=value.notifications.enabled||value.notifications.barkEnabled||value.notifications.pushplusEnabled||value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled)||value.notifications.webhookEnabled;
   const channelKeys={'bark-enabled':'barkEnabled','ntfy-enabled':'enabled','pushplus-enabled':'pushplusEnabled','webhook-enabled':'webhookEnabled','mobile-enabled':'mobileEnabled'};
   for(const status of document.querySelectorAll('[data-notification-status]'))status.textContent=t((status.dataset.notificationStatus==='webhook-enabled'?value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled):value.notifications[channelKeys[status.dataset.notificationStatus]])?'已启用':'未启用');
@@ -270,26 +326,35 @@ function render(value,watchRevision=watchPanel.revision){
   $('address-notification-state').textContent=addressHint+(addressReady&&addressFailed?' '+t('部分入口通知发送失败，将自动重试。'):'');
   $('update-address-state').hidden=!value.preferences.tunnel;
   $('update-address-state').textContent=addressHint;
-  $('notification-summary').textContent=notificationsEnabled?t('已开启 · ')+value.watches.length+t(' 个关注聊天'):t('未开启');
-  $('notification-state').textContent=value.runtime.running&&!value.runtime.supportsNotifications?t('当前网关版本较旧，重启后启用通知能力。'):t(value.notificationStatus.error)||t('手机关闭网页后，已关注聊天仍会继续提醒。');
   for(const [channel,id] of [['ntfy','notification-detail'],['bark','bark-detail'],['pushplus','pushplus-detail'],['webhook','webhook-detail']]){
     const status=value.notificationStatus[channel]||(channel==='ntfy'?value.notificationStatus:{});
     $(id).textContent=t(status.error)||(status.lastSent?t('最近一次发送：')+new Date(status.lastSent*1000).toLocaleString(BridgeI18n.locale()):t('尚无发送记录'));
   }
-  $('notification-readiness').textContent=!notificationsEnabled?t('尚未开启手机通知：填写并保存后，先发送测试通知。'):!running?t('网关尚未启动：可以先测试通知接收，聊天提醒需要启动网关。'):!value.runtime.supportsNotifications?t('当前网关版本不支持聊天提醒，请在首页停止后重新启动网关，再刷新手机网页。'):t('网关已就绪：在手机聊天中点击“提醒”，勾选“开启聊天提醒”并保存。');
+  $('notification-readiness').textContent=!notificationsEnabled?t('尚未开启手机通知：填写并保存后，先发送测试通知。'):!running?t('网关尚未启动：可以先测试通知接收，聊天提醒需要启动网关。'):!value.runtime.supportsNotifications?t('当前网关版本不支持聊天提醒。请用上方的网关状态条停止并重新启动网关，再刷新手机网页。'):t('网关已就绪：在手机聊天中点击“提醒”，勾选“开启聊天提醒”并保存。');
+}
+function refreshSnapshotDetails(){
+  if(!snapshot)return;
+  if(activeTab==='network'||activeTab==='overview')openCloudPanel();
+  void window.CloudPanel?.refreshStatus(snapshot);
+  if(activeTab==='notifications')void watchPanel.refresh(snapshot);
+}
+function render(value){
+  $('login-startup-setting').hidden=$('login-startup-hint').hidden=!value.loginStartup?.supported;
+  $('login-startup-hint').textContent=t(value.loginStartup?.requiresApproval?'请在系统设置的登录项中允许此应用。':'开启后，登录电脑时自动启动网关。');
+  if(snapshot&&(snapshot.runtime.instanceId!==value.runtime.instanceId||snapshot.dataDir!==value.dataDir)){resetPairing();connectionSetupState.clear();}
+  if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();watchPanel.clear();devicesState=null;devicesDirty=false;$('device-list').replaceChildren();$('auto-blocks').replaceChildren();}
+  const appearanceChanged=snapshot?.dataDir!==value.dataDir;
+  snapshot=value;if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
+  if(appearanceChanged)credentialMigrationError='';
+  renderCredentialMigration();
+  if(!networkAdaptationBusy){if(typeof value.networkAdaptation?.enabled==='boolean')networkAdaptationError='';renderNetworkAdaptation(value.networkAdaptation??null);}
+  if(running||value.runtime.portOccupied){startingUntil=0;clearTimeout(startingTimer);}
+  $('credentials').disabled=!value.credentialsAvailable;
+  renderNotificationStatus(value);
   $('data-dir').textContent=value.dataDir;
-  $('addresses').replaceChildren();
-  if(!running)closeNetworkPairing();
+  if(!running||networkPairing?.transfer&&!value.preferences.lan)closeNetworkPairing();
   prunePairing(value.urls);
-  const transferEntries=$('local-transfer-entries');
-  if(transferEntries){
-    transferEntries.replaceChildren();
-    for(const url of value.urls)if(!isLoopbackAddress(url))appendPairing(transferEntries,url,running,{transfer:true});
-    if(!transferEntries.childElementCount)transferEntries.textContent=t('开启局域网或外网访问后，可扫码传输。');
-  }
-  for(const url of value.urls){const card=document.createElement('div');card.className='address';const text=document.createElement('div'),label=document.createElement('small'),address=document.createElement('strong');const fixed=(value.preferences.connections||[]).some(c=>c.enabled&&url===c.publicUrl+'/');label.textContent=(fixed?t('固定 HTTPS · 请检测入口'):url.startsWith('https:')?t('临时外网 HTTPS'):url.includes('127.0.0.1')?t('此电脑'):t('局域网'))+(running?'':t(' · 网关未启动'));address.textContent=url;text.append(label,address);card.append(text);for(const [name,action] of [[t('复制'),()=>api.copy(url)],[t('打开'),()=>api.open(url)]]){const button=document.createElement('button');button.textContent=name;button.onclick=()=>action().catch(e=>feedback(e.message,true));card.append(button);}if(!isLoopbackAddress(url))appendPairing(card,url,running);$('addresses').append(card);}
-  watchPanel.render(value,watchRevision);
-  window.CloudPanel?.update(value.cloud,value.dataDir);
+  if(activeTab==='network')renderTransferEntries(value);
   if(!dirty){
     const p=value.preferences,n=value.notifications;
     for(const [id,key] of [['codex-home','codexHome'],['ipc-path','ipcPath'],['codex-bin','codexBin']])input(id,p[key]);
@@ -314,23 +379,55 @@ function render(value,watchRevision=watchPanel.revision){
   document.querySelectorAll('[data-pick]').forEach(button=>button.disabled=running&&button.dataset.pick!=='cloudflared');
   renderCloudflared();
   renderUpdate();
-  loadSavedSecrets();
+  loadVisibleSecrets();
+  refreshSnapshotDetails();
 }
-let renderedSnapshot='',renderedDirty=false,renderedRevision=-1,snapshotEvent=0,refreshAfterSave=false;
-function applySnapshot(value,revision=watchPanel.revision){
-  const signature=JSON.stringify(value);
-  if(signature===renderedSnapshot&&renderedDirty===dirty&&renderedRevision===revision&&!startingUntil)return;
-  render(value,revision);renderedSnapshot=signature;renderedDirty=dirty;renderedRevision=revision;
+let renderedSnapshot='',renderedValue,renderedDirty=false,snapshotEvent=0,refreshAfterSave=false;
+function snapshotSettingsSignature({notificationStatus,addressNotificationStatus,securityNotificationStatus,networkStatus,
+  urls,notificationUrls,externalStatus,quickTunnel,...settings}){
+  return JSON.stringify(settings);
+}
+function applySnapshot(value){
+  const signature=snapshotSettingsSignature(value);
+  if(signature===renderedSnapshot&&renderedDirty===dirty&&!startingUntil){
+    // Network saves can render their result directly while an older event is on its way.
+    if(snapshot!==renderedValue&&snapshotSettingsSignature(snapshot)!==signature)return;
+    renderedValue=snapshot;
+    const {notificationStatus,addressNotificationStatus,securityNotificationStatus,networkStatus,
+      urls,notificationUrls,externalStatus,quickTunnel}=value;
+    const addressesChanged=JSON.stringify(urls)!==JSON.stringify(snapshot.urls);
+    const notificationUrlsChanged=JSON.stringify(notificationUrls)!==JSON.stringify(snapshot.notificationUrls);
+    const externalStatusChanged=JSON.stringify(externalStatus)!==JSON.stringify(snapshot.externalStatus);
+    const tunnelChanged=JSON.stringify(quickTunnel)!==JSON.stringify(snapshot.quickTunnel);
+    Object.assign(snapshot,{notificationStatus,addressNotificationStatus,securityNotificationStatus,
+      networkStatus,urls,notificationUrls,externalStatus,quickTunnel});
+    if(activeTab==='notifications'||activeTab==='advanced')renderNotificationStatus(snapshot);
+    if(addressesChanged){
+      prunePairing(urls);
+      if(activeTab==='network')renderTransferEntries(snapshot);
+      $('overview-workbench').disabled=!snapshot.runtime.running||!urls.length;
+    }
+    if(addressesChanged||notificationUrlsChanged)desktopOverview.renderAddressStatus(snapshot);
+    if(addressesChanged||tunnelChanged)renderNetworkAddresses(snapshot);
+    if(externalStatusChanged){
+      renderConnectionStatus(snapshot);
+      for(const dialog of document.querySelectorAll('.tailscale-editor'))dialog.refreshControls();
+    }
+    if(tunnelChanged)renderQuickTunnelStatus();
+    refreshSnapshotDetails();
+  }else{
+    render(value);renderedSnapshot=signature;renderedValue=value;renderedDirty=dirty;
+  }
 }
 function refresh(force=false){
   if(saving||networkApplying){refreshAfterSave=true;return Promise.resolve();}
   if(loading)return loading;
   if(document.hidden&&force!==true)return Promise.resolve();
-  const event=snapshotEvent,revision=watchPanel.revision,networkRevision=networkAdaptationRevision;
+  const event=snapshotEvent,networkRevision=networkAdaptationRevision;
   loading=api.snapshot().then(value=>{
     if(event!==snapshotEvent||networkApplying)return;
     if(networkRevision!==networkAdaptationRevision)value.networkAdaptation=networkAdaptationState;
-    applySnapshot(value,revision);
+    applySnapshot(value);
   }).catch(error=>{if(event===snapshotEvent)feedback(error.message,true);}).finally(()=>{loading=null;});
   return loading;
 }
@@ -346,14 +443,45 @@ $('settings').onsubmit=async event=>{
     updateDirty();applySnapshot(value);await loadSavedSecrets(true);
     feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存。通知设置由新版网关自动读取，登录设置在下次启动生效。'));
   }catch(e){showError(e);}finally{
-    saving=false;updateDirty();
+    saving=false;updateDirty();renderGatewayActions();
     if(refreshAfterSave){refreshAfterSave=false;void Promise.resolve(loading).then(()=>refresh());}
   }
 };
-async function startGateway(){if(networkApplying||cloudflaredBusy||startPending||stopPending||snapshot?.runtime.running||Date.now()<startingUntil)return;if(dirty){feedback(t('请先保存配置，再启动网关。'),true);return;}startPending=true;renderGatewayActions();try{if(snapshot?.preferences.tunnel){try{await api.checkCloudflared(snapshot.preferences.cloudflared);}catch(error){openCloudflareSetup();throw error;}}const result=unwrapValidation(await api.start());startingUntil=result.started?Date.now()+70000:0;if(startingUntil)startingTimer=setTimeout(()=>refresh(true),70000);feedback(result.message,false,'gateway');await refresh();}catch(e){startingUntil=0;showError(e);}finally{startPending=false;renderGatewayActions();}}
-async function stopGateway(){if(networkApplying||startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{feedback((await api.stop()).message,false,'gateway');startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
-for(const id of ['start','clients-start'])if($(id))$(id).onclick=startGateway;
-for(const id of ['stop','clients-stop'])if($(id))$(id).onclick=stopGateway;
+async function startGateway(){
+  if(!snapshot||networkApplying||saving||cloudflaredBusy||startPending||stopPending||snapshot.runtime.running||Date.now()<startingUntil)return;
+  if(dirty){feedback(t('请先保存配置，再启动网关。'),true);return;}
+  const dataDir=snapshot.dataDir,port=snapshot.preferences.port;
+  gatewayStartFailure=null;
+  startPending=true;
+  renderGatewayActions();
+  try{
+    if(snapshot.preferences.tunnel){
+      try{await api.checkCloudflared(snapshot.preferences.cloudflared);}
+      catch(error){if(activeTab!=='overview')openCloudflareSetup();throw error;}
+    }
+    const result=unwrapValidation(await api.start());
+    startingFor={dataDir,port};
+    startingUntil=result.started?Date.now()+70000:0;
+    if(startingUntil)startingTimer=setTimeout(()=>refresh(true),70000);
+    await refresh();
+  }catch(error){
+    startingUntil=0;
+    clearTimeout(startingTimer);
+    const message=error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
+    gatewayStartFailure={dataDir,port,message,portOccupied:error.validation?.field==='port'};
+  }finally{
+    startPending=false;
+    renderGatewayActions();
+  }
+}
+async function stopGateway(){if(networkApplying||startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{await api.stop();startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
+$('start').onclick=startGateway;
+$('stop').onclick=stopGateway;
+$('overview-workbench').onclick=()=>{
+  if(!snapshot?.runtime.running)return;
+  const url=snapshot.urls?.find(url=>url.startsWith('https:'))||snapshot.urls?.[0];
+  if(url)api.open(url).catch(error=>feedback(error.message,true));
+};
 for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']])$(id).onclick=async()=>{if(dirty){feedback(t('请先保存通知配置，再发送测试通知。'),true);return;}$(id).disabled=true;try{feedback((await api.testNotification({channel})).message);}catch(e){feedback(e.message,true);}finally{$(id).disabled=false;}};
 $('webhook-add').onclick=()=>{if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookCreating=true;webhookSelectedId='';renderWebhookEditor({webhookProvider:'auto',webhookBodyTemplate:webhookTemplates.generic,webhookTemplates});renderWebhookList();$('webhook-name').focus();};
 $('webhook-cancel').onclick=()=>{if(webhookSaving)return;webhookCreating=false;webhookSelectedId=webhookRows().some(row=>row.webhookId===webhookSelectedId)?webhookSelectedId:webhookRows()[0]?.webhookId||'legacy';renderWebhookEditor(webhookRow());renderWebhookList();};
@@ -398,6 +526,9 @@ function quickTunnelMessage(){
   if(snapshot?.quickTunnel?.message&&snapshot.runtime.running)return t(snapshot.quickTunnel.message);
   return snapshot?.cloudflared?.available?t('程序已找到；保存配置并启动网关后建立临时 HTTPS。'):t('未找到 cloudflared，请先完成安装与配置。');
 }
+function renderQuickTunnelStatus(){
+  document.querySelectorAll('[data-quick-status]').forEach(node=>node.textContent=quickTunnelMessage());
+}
 function renderCloudflared(){
   const current=$('cloudflared').value.trim(),verified=cloudflaredResult?.path===current?cloudflaredResult:null;
   const available=current===snapshot?.cloudflared?.path&&snapshot?.cloudflared?.available;
@@ -408,10 +539,7 @@ function renderCloudflared(){
   $('install-cloudflared').disabled=cloudflaredBusy||!!snapshot?.runtime.running;
   $('check-cloudflared').disabled=cloudflaredBusy;
   $('choose-data').disabled=cloudflaredBusy||credentialMigrationBusy;
-  const enabled=snapshot?.preferences.connections.some(c=>c.enabled&&c.accessMode==='quick');
-  $('quick-tunnel-state').hidden=!enabled;$('quick-setup').hidden=!enabled;
-  $('quick-tunnel-state').textContent=quickTunnelMessage();
-  document.querySelectorAll('[data-quick-status]').forEach(node=>node.textContent=quickTunnelMessage());
+  renderQuickTunnelStatus();
   renderGatewayActions();
 }
 async function setupCloudflared(install){
@@ -437,7 +565,6 @@ function openCloudflareSetup(){
   setup.querySelector('summary')?.focus();
   setup.scrollIntoView({block:'nearest'});
 }
-$('quick-setup').onclick=openCloudflareSetup;
 $('cloudflared').oninput=()=>{renderCloudflared();updateDirty();};
 async function loadLogs(){try{$('log-output').textContent=(await api.logs()).text||t('暂无运行日志');$('log-output').scrollTop=0;}catch(e){feedback(e.message,true);}}
 $('refresh-logs').onclick=loadLogs;
@@ -446,33 +573,49 @@ const offEvents=api.onEvents?.(event=>{
   if(event.directory)window.CloudPanel?.directoryChanged();
   if(document.hidden)return;
   if(event.snapshot){snapshotEvent++;if(saving)refreshAfterSave=true;else if(!networkApplying)applySnapshot(event.snapshot);}
-  if(event.clients)void desktopConnections?.readVisibleClients();
+  if(event.clients){
+    void desktopConnections?.readVisibleClients(true);
+    desktopOverview.refreshClients();
+  }
+  if(event.accounts)desktopOverview.widgets.accountStatusChanged();
   if(event.update&&snapshot){snapshot.update=event.update;renderUpdate();}
   if(event.cloudflaredInstall&&snapshot){snapshot.cloudflaredInstall=event.cloudflaredInstall;renderCloudflared();}
 });
 window.addEventListener('unload',()=>offEvents?.(),{once:true});
 api.language().then(applyLanguage).catch(error=>feedback(error.message,true)).then(()=>refresh(true)).then(()=>{if(snapshot?.preferences.autoStart&&!snapshot.updateManaged&&!snapshot.runtime.running&&!snapshot.runtime.portOccupied)$('start').click();});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh();});
-window.addEventListener('focus',()=>{void refresh();});
+function refreshVisibleGateway(){
+  desktopOverview.widgets.syncVisibility();
+  if(document.hidden)return;
+  void refresh();
+  desktopOverview.refreshClients();
+}
+document.addEventListener('visibilitychange',refreshVisibleGateway);
+window.addEventListener('focus',refreshVisibleGateway);
 
+const languageButtons=[...document.querySelectorAll('[data-set-language]')];
+function syncLanguageButtons(){
+  for(const button of languageButtons)button.setAttribute('aria-pressed',String(button.dataset.setLanguage===BridgeI18n.language()));
+}
 function applyLanguage(value){
   BridgeI18n.setLanguage(value==='en'?'en':'zh');BridgeI18n.apply();if(typeof accountsPanel!=="undefined")accountsPanel?.render();
-  $('language').value=BridgeI18n.language();
+  syncLanguageButtons();
   document.title=t('Codex 手机网关');
   if(snapshot){const pending=dirty;dirty=true;render(snapshot);dirty=pending;renderConnections();if(editedConnection)renderConnectionEditor(editedConnection);else updateDirty();}
   if(lastFeedback)feedback(...lastFeedback);
   tab(activeTab==='advanced'&&activeMaintenanceTab!=='general'?activeMaintenanceTab:activeTab);
   renderPairing();if(devicesState)renderDevices(devicesState);
 }
-$('language').value=BridgeI18n.language();
-$('language').onchange=async()=>{
-  $('language').disabled=true;
-  try{applyLanguage(await api.setLanguage($('language').value==='en'?'en':'zh-CN'));}
-  catch(error){$('language').value=BridgeI18n.language();feedback(error.message,true);}
-  finally{$('language').disabled=false;}
+for(const button of languageButtons)button.onclick=async()=>{
+  if(button.dataset.setLanguage===BridgeI18n.language())return;
+  for(const option of languageButtons)option.disabled=true;
+  try{applyLanguage(await api.setLanguage(button.dataset.setLanguage==='en'?'en':'zh-CN'));}
+  catch(error){feedback(error.message,true);}
+  finally{for(const option of languageButtons)option.disabled=false;}
 };
+syncLanguageButtons();
 BridgeI18n.apply();
 bindNetworkSettings();
+bindNetworkPairing();
 
 const updateMessages={idle:'检查是否有新版本。',checking:'正在检查更新…',current:'当前已是最新可用版本。',available:'有新版本可用。',skipped:'已跳过此版本。手动检查仍可更新。',downloading:'正在下载更新…',preparing:'正在验证并准备更新…',restarting:'即将重启应用…',downloaded:'更新包已校验并保存，请手动完成安装或替换。当前版本仍在运行。','installer-handoff':'更新包已校验并交给系统打开，请在安装器中完成安装。当前版本仍在运行。','manual-release':'已打开官方发布页，请手动下载并安装此版本。',unsupported:'当前系统或运行方式不支持应用内更新，请从发布页面下载新版。'};
 let updateBusy=false,updateChannel;
@@ -597,6 +740,11 @@ $('update-versions-download').onclick=async()=>{
 };
 $('update-versions-install').onclick=()=>{if(updateVersionsState.candidateId&&updateVersionsState.candidateId===snapshot?.update?.candidateId)return $('install-update').onclick();};
 document.querySelectorAll('[data-maintenance-tab]').forEach(button=>button.addEventListener('click',()=>{activeMaintenanceTab=button.dataset.maintenanceTab;if(activeMaintenanceTab==='updates'){loadUpdateCache();loadUpdateVersions();}}));
+function renderUpdateBanner(value){
+  if(!value)return;
+  const banner=$('update-banner'),hidden=value.state!=='available'||!!value.selected||activeTab==='advanced';
+  if(banner.hidden!==hidden)banner.hidden=hidden;
+}
 function renderUpdate(){
   const value=snapshot?.update;if(!value)return;
   const busy=['downloading','preparing','restarting'].includes(value.state)||updateBusy||updateCacheState.deleting;
@@ -606,7 +754,7 @@ function renderUpdate(){
   $('update-version').textContent=t('当前版本：')+value.current+(value.version?' → '+value.version:'');
   $('update-state').textContent=(value.canInstall===false?t('Test 版支持下载和缓存管理，请手动安装所选版本。')+'\n':'')+(value.selected&&value.state==='available'?t('已选择安装版本。'):value.message?t(value.message):t(value.skipped?'已跳过此版本。手动检查仍可更新。':value.selected&&!value.manualInstall&&value.state==='downloaded'?'所选安装包已校验并缓存，点击“切换版本并重启”完成安装。当前版本仍在运行。':value.manualRelease&&value.state==='available'?'此版本缺少签名的 Linux 更新包信息，请从官方发布页手动安装。':updateMessages[value.state]||''))+(value.path?'\n'+value.path:'');
   $('update-badge').hidden=value.state!=='available'||!!value.selected;
-  $('update-banner').hidden=value.state!=='available'||!!value.selected||activeTab==='advanced';
+  renderUpdateBanner(value);
   $('update-banner').textContent=t('发现新版本，点击查看：')+(value.version||'');
   $('check-update').disabled=busy||value.state==='checking'||value.state==='unsupported';
   $('skip-update').hidden=value.state!=='available'||value.skipped===true||!!value.selected;
@@ -796,6 +944,7 @@ let codexAccountEntry='desktop';
 document.addEventListener('bridge-client-config',event=>{const next=event.detail?.startsWith('codex:')?event.detail:'desktop';if(codexAccountEntry!==next){codexAccountEntry=next;accountsPanel?.clear();accountsPanel?.resetForm();}if(event.detail==='codex'||next!=='desktop')accountsPanel?.refresh();});
 const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({root:$('accounts-content'),desktop:true,configurationPlaceholder:codexPathExample,read:force=>api.accounts({entry:codexAccountEntry,action:'list',resetForecast:accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?(force?'refresh':true):false}),request:value=>api.accounts({...value,entry:codexAccountEntry}),onUpdate:value=>{if(codexAccountEntry==='desktop')desktopConnections?.renderAccount(value);}});
 if(accountsPanel){
+  if(quotaContinuationSetting)accountsPanel.desktopRuntime?.after(quotaContinuationSetting);
   if(desktopConnections)desktopConnections.onClientsRendered=()=>accountsPanel.resume();
   const visible=accountsPanel.visible.bind(accountsPanel);
   accountsPanel.visible=()=>visible()||(!document.hidden&&!$('clients-page').hidden&&!$('clients-page').classList.contains('configuration-open')&&!!desktopConnections?.managementClients().some(row=>row.id==='codex'&&row.enabled));

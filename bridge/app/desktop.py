@@ -1,4 +1,5 @@
 """Local desktop controller. No management API is exposed to the network."""
+import errno
 import http.client
 import json
 import os
@@ -9,7 +10,6 @@ import subprocess
 import sys
 import threading
 import time
-import zipfile
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qsl
@@ -17,11 +17,8 @@ from urllib.parse import urlsplit, parse_qsl
 from bridge.resources import project_root
 
 from bridge.features.auth.auth import Auth, password_record, session_hours, session_file_lock
-from bridge.app import network_settings
 from bridge.app.lifecycle import read_record, request_stop, request_pairing
 from bridge.features.notifications.channels import Notifications, read_json, read_status_json, write_json, settings, save_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
-from bridge.features.sessions.store import SessionStore, StoreUnavailable
-from bridge.clients.codex.remote import AppHosts
 import bridge.features.network.access as access
 import bridge.features.network.addresses as network
 import bridge.features.network.interfaces as interfaces
@@ -69,7 +66,8 @@ class Desktop:
             discovered = saved['discovered'] if inventory_current(saved, inputs) else discover_clients(inputs)
             runtime = p.get('codexBin')
             self.local_bridge = Bridge(Path(p['codexHome']).expanduser(), self.data_dir,
-                                       ipc_path=p.get('ipcPath') or None, codex_bin=runtime or None)
+                                       ipc_path=p.get('ipcPath') or None, codex_bin=runtime or None,
+                                       desktop_account_events=True)
             if not runtime:
                 reader = self.local_bridge.catalog_reader
                 current = reader.executable
@@ -231,7 +229,6 @@ class Desktop:
         from bridge.features.accounts.secrets import pending_migrations
         return {'preferences': preferences, 'auth': {'username': config['auth'].get('username', 'admin'), 'mode': config['auth']['mode'], 'sessionHours': config['auth'].get('sessionHours', 12)},
                 'origins': config.get('origins', []), 'notifications': {**notifications, 'token': '', 'hasToken': bool(notifications['token']), 'barkKey': '', 'hasBarkKey': bool(notifications['barkKey']), 'pushplusToken': '', 'hasPushplusToken': bool(notifications['pushplusToken']), **visible_webhook(notifications)},
-                'watches': self.notification_watches({'action': 'list'}, preferences=preferences)['watches'],
                 'notificationUrls': notification_urls,
                 'securityNotificationStatus': read_status_json(self.data_dir/'security-notifications.json', {}),
                 'addressNotificationStatus': read_status_json(self.data_dir/'address-notifications.json', {}),
@@ -241,11 +238,49 @@ class Desktop:
                 'networkInterfaces': rows, 'networkStatus': network_status,
                 'networkAdaptation': {**adaptation_settings(self.data_dir),
                                       'running': runtime['running']},
-                'runtime': runtime, 'urls': urls, 'externalStatus': external, 'cloudflared': cloudflared, 'quickTunnel': quick,
-                'cloud': self.cloud_status(runtime)}
+                'runtime': runtime, 'urls': urls, 'externalStatus': external, 'cloudflared': cloudflared, 'quickTunnel': quick}
 
-    def cloud_status(self, runtime):
+    def snapshot_stream(self, source, output):
+        from concurrent.futures import ThreadPoolExecutor
+
+        output_lock = threading.Lock()
+        readers = {
+            'snapshot': self.snapshot,
+            'devices': lambda: self.devices({'action': 'list'}, live_only=True),
+        }
+
+        def publish(action, result):
+            line = json.dumps({'action': action, **result}, ensure_ascii=False)
+            with output_lock:
+                print(line, file=output, flush=True)
+
+        def read(action):
+            try:
+                result = {'ok': True, 'result': readers[action]()}
+            except Exception as exc:
+                result = {'ok': False, 'error': str(exc), 'validation': getattr(exc, 'validation', None)}
+            publish(action, result)
+
+        # Port and process changes must remain visible while the device request waits on the gateway.
+        with ThreadPoolExecutor(max_workers=1) as devices:
+            for line in source:
+                try:
+                    value = json.loads(line)
+                    action = value.get('action') if isinstance(value, dict) else None
+                    if not isinstance(action, str) or action not in readers or value != {'action': action}:
+                        raise ValueError('不支持的状态查询')
+                except ValueError as exc:
+                    publish(None, {'ok': False, 'error': str(exc)})
+                    continue
+                if action == 'devices':
+                    devices.submit(read, action)
+                else:
+                    read(action)
+
+    def cloud_status(self, runtime=None):
         from bridge.features.network.cloud_profiles import CloudProfiles
+        if runtime is None:
+            runtime = self.status()
         value = CloudProfiles(self.data_dir).status()
         profiles = value.get('profiles', [])
         pid = runtime.get('pid')
@@ -309,6 +344,7 @@ class Desktop:
             return self._save(value)
 
     def _save(self, value):
+        from bridge.app import network_settings
         old_preferences = self.preferences()
         preferences = {**old_preferences, **{k: v for k, v in value['preferences'].items() if k in old_preferences}}
         incoming_preferences = value.get('preferences', {})
@@ -397,7 +433,8 @@ class Desktop:
         return args
 
     def network_settings(self, value):
-        return network_settings.apply(self, value)
+        from bridge.app.network_settings import apply
+        return apply(self, value)
 
     def check_startup(self, preferences, temporary, defer_legacy=False):
         if not Path(preferences['codexHome']).expanduser().is_dir():
@@ -444,18 +481,17 @@ class Desktop:
         migrate_legacy_interfaces(self.config_path)
         preferences = self.preferences()
         self.check_startup(preferences, temporary, defer_legacy)
-        if preferences['lan']:
-            rows = interfaces.enumerate_interfaces()
-            for address in network.bindings(preferences, rows):
-                probe = socket.socket()
+        rows = interfaces.enumerate_interfaces() if preferences['lan'] else []
+        for address in network.bindings(preferences, rows):
+            with socket.socket() as probe:
                 if os.name != "nt":
                     probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:
                     probe.bind((address, preferences['port']))
                 except OSError as exc:
+                    if exc.errno == errno.EADDRINUSE or getattr(exc, 'winerror', None) == 10048:
+                        raise FieldError('端口已被占用，请更换监听端口后重试', 'port') from exc
                     raise ValueError('所选网卡地址不可用或端口已被占用，请检查网卡与端口；不会自动开放其他网卡') from exc
-                finally:
-                    probe.close()
         command = [sys.executable] if getattr(sys, 'frozen', False) else [sys.executable, str(project_root()/'desktop.py')]
         command += ['serve', '--data-dir', str(self.data_dir), '--connection-secrets-stdin']
         if defer_legacy:
@@ -527,12 +563,14 @@ class Desktop:
     def account(self, value):
         return self.local_control('account', 'accountManagement', value)
 
-    def devices(self, value):
+    def devices(self, value, *, live_only=False):
         if self.status()['running']:
             record = read_record(self.data_dir/'gateway-control.json') or {}
             if not record.get('deviceManagement'):
                 raise ValueError('请重新启动网关以启用设备管理')
             return request_pairing(self.data_dir, {'action': 'devices', 'value': value})
+        if live_only:
+            return None
         if read_record(self.data_dir/'gateway-control.json'):
             raise ValueError('网关状态暂不可用，请稍后刷新设备列表')
         with closing(Auth(self.config()['auth'], self.data_dir)) as auth:
@@ -553,10 +591,14 @@ class Desktop:
         if not rows:
             return {'watches': rows}
         home = Path((preferences or self.preferences())['codexHome']).expanduser()
-        store = SessionStore(home) if any(row['host'] == 'local' for row in rows) else None
+        store = None
+        if any(row['host'] == 'local' for row in rows):
+            from bridge.features.sessions.store import SessionStore, StoreUnavailable
+            store = SessionStore(home)
         hosts = {}
         if any(row['host'] != 'local' for row in rows):
             if self.watch_hosts is None or self.watch_hosts.home != home:
+                from bridge.clients.codex.remote import AppHosts
                 self.watch_hosts = AppHosts(home)
             hosts = self.watch_hosts.hosts(cached=True)
         for row in rows:
@@ -618,6 +660,7 @@ class Desktop:
         return {'files': files, 'accessMode': entry['accessMode']}
 
     def export_deployment(self, value):
+        import zipfile
         files = access.deployment(access.select_connection(self.preferences(), value))
         path = self.data_dir/'固定入口部署.zip'
         with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:

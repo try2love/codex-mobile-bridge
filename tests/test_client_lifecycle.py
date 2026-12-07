@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from bridge.app.lifecycle import private_json
 from bridge.clients.manager import DesktopSessions, DesktopWorkspace
 from bridge.clients.discovery import DISCOVERY_REVISION, inventory_fingerprint, inventory_preferences
 from bridge.clients.errors import BridgeUnavailable
@@ -217,13 +218,22 @@ class ClientLifecycleTests(unittest.TestCase):
         previous = manager.client_snapshot
         manager.client_cache = None
         entered, release = threading.Event(), threading.Event()
+        published = threading.Event()
+        event_path = self.root/'client-status-event.json'
+
+        def notify(path, value):
+            private_json(path, value)
+            if path == event_path:
+                published.set()
+
         def hold_startup():
             with manager.client_lock:
                 entered.set()
                 release.wait(3)
         holder = threading.Thread(target=hold_startup)
         holder.start(); self.assertTrue(entered.wait(1))
-        with patch.object(manager, 'clients', wraps=manager.clients) as refresh:
+        with patch.object(manager, 'clients', wraps=manager.clients) as refresh, \
+                patch('bridge.clients.manager.private_json', side_effect=notify):
             try:
                 started = time.monotonic()
                 first = manager.clients_status()
@@ -235,13 +245,13 @@ class ClientLifecycleTests(unittest.TestCase):
                 cold = manager.clients_status()
                 self.assertEqual(cold, {'clients': [], 'pending': True})
                 self.assertTrue(manager.client_refreshing)
+                self.assertFalse(event_path.exists())
             finally:
                 release.set(); holder.join(2)
-            deadline = time.monotonic() + 3
-            while manager.client_refreshing and time.monotonic() < deadline:
-                time.sleep(0.01)
+            self.assertTrue(published.wait(3))
             self.assertEqual(refresh.call_count, 1)
             self.assertTrue(refresh.call_args.kwargs['refresh'])
+        self.assertEqual(set(json.loads(event_path.read_text(encoding='utf-8'))), {'revision'})
         ready = manager.clients_status()
         self.assertFalse(ready['pending'])
         self.assertEqual(len(ready['clients']), 3)
@@ -322,6 +332,7 @@ class ClientLifecycleTests(unittest.TestCase):
             while manager.client_refreshing and time.monotonic() < deadline:
                 time.sleep(0.01)
         self.assertIsNone(manager.client_snapshot)
+        self.assertFalse((self.root/'client-status-event.json').exists())
         with self.assertRaises(BridgeUnavailable):
             manager.clients_status()
 

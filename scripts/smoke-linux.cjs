@@ -102,7 +102,7 @@ async function main(){
     assert.equal(await client.evaluate("document.getElementById('update-channel').value"),metadata.version.includes('-')?'preview':'stable');
     assert.equal(await client.evaluate("document.getElementById('update-channel').disabled"),false);
     assert.equal(await client.evaluate('snapshot.runtime.running'),false);
-    await client.evaluate("document.getElementById('language').value='en';document.getElementById('language').dispatchEvent(new Event('change'))");
+    await client.evaluate("document.querySelector('[data-set-language=en]').click()");
     await until(()=>client.evaluate("document.documentElement.lang==='en'"),'English UI');
     for(const [width,height] of [[1100,850],[820,640]]){
       await client.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
