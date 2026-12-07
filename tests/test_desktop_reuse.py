@@ -64,6 +64,15 @@ class DesktopReuseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'product changes'):
             self.validate(['bridge/app/service.py'])
 
+    def test_intel_override_does_not_replace_linux_or_arm_packages(self):
+        source = 'c'*40
+        self.assertEqual(reuse.reuse_source('desktop-macOS-x64', '1', self.source, '', '', '3', source), ('3', source))
+        for name in ('desktop-Linux-x64', 'desktop-Linux-arm64', 'desktop-macOS-arm64'):
+            self.assertEqual(reuse.reuse_source(name, '1', self.source, '', '', '3', source), ('1', self.source))
+        for run, sha in [('3', ''), ('', source), ('3', 'branch')]:
+            with self.assertRaises(SystemExit):
+                reuse.reuse_source('desktop-macOS-x64', '1', self.source, '', '', run, sha)
+
     def test_wrong_source_or_workflow_is_rejected(self):
         for key, value in [('head_sha', 'c'*40), ('path', '.github/workflows/tests.yml'), ('status', 'in_progress')]:
             with self.subTest(key=key):
