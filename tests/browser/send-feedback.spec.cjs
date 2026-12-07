@@ -6,7 +6,9 @@ test.beforeEach(async({context,request,baseURL})=>{
  expect(await(await request.get('/__fixture_health')).json()).toEqual({fixture:'cmb-browser-regression'});
 });
 test('cloud recovery unlocks attachments only after fresh session authority arrives',async({page})=>{
- await page.goto('/?case=success');await expect(page.locator('#bootstrap-status')).toBeHidden();
+ await page.goto('/?case=success');
+ // CSS visibility can settle before the deferred shell has initialized its globals.
+ await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden===true);
  await page.evaluate(()=>BridgeFeatures.load('chat'));
  await page.evaluate(()=>{
   api=async()=>({models:[],skills:[]});$('login').hidden=true;$('app').hidden=false;
