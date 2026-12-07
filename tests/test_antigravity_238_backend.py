@@ -166,6 +166,50 @@ class Antigravity238BackendTests(unittest.TestCase):
             unknown_quota = cli.current_model_quota('app', 'MODEL_EXPLICIT_999')
             self.assertEqual(unknown_quota['quotaWindows'], [])
 
+    def test_first_detail_resolves_placeholder_without_changing_saved_selection(self):
+        _create_surface_db(self.root, [self._row(CID)])
+        _write_transcript(self.root, CID, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'hi'}])
+        adapter = Antigravity(self.bridge_dir, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        adapter._settings[sid] = {'model': 'MODEL_PLACEHOLDER_M537'}
+        configs = [{'modelId': 'gemini-pro-orchestrator-neon', 'label': 'Orchestrator (Neon)',
+                    'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M537'}}]
+        user = {'email': 'fixture@example.test', 'cascadeModelConfigData': {'clientModelConfigs': configs}}
+        calls = []
+
+        def rpc(method, *args, **kwargs):
+            calls.append(method)
+            if method == 'GetUserStatus':
+                return {'userStatus': user}
+            if method == 'RetrieveUserQuotaSummary':
+                return {'response': {'groups': []}}
+            raise AssertionError(method)
+
+        with mock.patch.object(adapter.cli, 'available', side_effect=lambda surface='app': surface == 'app'), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='fixture-pid-1'), \
+                mock.patch.object(adapter.cli, 'annotations_for', return_value={}), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.cli, 'context_window_metadata', return_value=None), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=rpc):
+            session = adapter.call('detail', sid)['session']
+            self.assertEqual(session['modelDisplayName'], 'Orchestrator (Neon)')
+            self.assertEqual(session['model'], 'gemini-pro-orchestrator-neon')
+            self.assertEqual(adapter._settings[sid]['model'], 'MODEL_PLACEHOLDER_M537')
+            self.assertIn('GetUserStatus', calls)
+
+            # Unknown identifiers remain literal, including after an online refresh.
+            adapter._settings[sid]['model'] = 'MODEL_PLACEHOLDER_M999'
+            session = adapter.call('detail', sid)['session']
+            self.assertEqual(session['modelDisplayName'], 'MODEL_PLACEHOLDER_M999')
+            self.assertEqual(session['model'], 'MODEL_PLACEHOLDER_M999')
+            calls.clear()
+            with mock.patch.object(adapter.cli, 'available', return_value=False):
+                session = adapter.call('detail', sid)['session']
+                self.assertTrue(session['readOnly'])
+                self.assertEqual(session['modelDisplayName'], 'MODEL_PLACEHOLDER_M999')
+                self.assertEqual(calls, [])
+
     def test_plan_execute_parsed_from_pbtxt_and_live_annotations_without_mutating_work_mode(self):
         cid2 = '22222222-3333-4444-8555-666666666666'
         _create_surface_db(self.root, [self._row(CID), self._row(cid2)])

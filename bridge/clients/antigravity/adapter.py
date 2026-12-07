@@ -836,7 +836,8 @@ class Antigravity:
         begin_turn = (lambda: self.hooks.begin_user_turn(key)) if self.hooks else None
         session = self._session(row, waiting_state=None if action == 'detail' else ({}, set()), queued_count=0)
         if action == 'detail':
-            if not session['readOnly'] and session.get('model') and not session.get('modelDisplayName'):
+            if not session['readOnly'] and session.get('model') and (
+                    not session.get('modelDisplayName') or session['modelDisplayName'] == session['model']):
                 try:
                     proj_model, proj_effort, display_name = self.cli.resolve_model_display(
                         surface, session['model'], session.get('effort') or '', refresh_if_unknown=True,
