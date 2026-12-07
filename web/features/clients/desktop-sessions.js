@@ -1145,6 +1145,8 @@ class DesktopSessionsView {
     const active=()=>!window.BridgeOfflineReads?.active()&&dialog.open&&sid===this.sid&&provider===this.provider&&generation===this.generation&&revision===this.modelSelectionRevision&&account===this.contextAccount&&(this.state?.modelCatalogIdentity||'')===identity;
     const effortNames={auto:'自动（模型默认）',none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'Max',ultra:'Ultra'};
     const choices=(host,values,selected,kind,disabled=false)=>{
+      const focused=host.contains(document.activeElement)?document.activeElement.value:null;
+      const restoreFocus=()=>{if(focused!==null)[...host.querySelectorAll('input')].find(input=>input.value===focused)?.focus();};
       host.replaceChildren();
       const isGroupedModel=kind==='model'&&rows.some(row=>row.orchestrator===true);
       if(kind==='model')host.classList.toggle('is-grouped',isGroupedModel);
@@ -1163,13 +1165,14 @@ class DesktopSessionsView {
         }
         container.append(choice);
       };
-      if(!isGroupedModel){for(const value of values)appendChoice(host,value);return;}
+      if(!isGroupedModel){for(const value of values)appendChoice(host,value);restoreFocus();return;}
       for(const value of values)if(value.orchestrator!==true&&value.id!=='__custom__')appendChoice(host,value);
       const group=this.node('div','ds-model-group');group.setAttribute('role','group');group.setAttribute('aria-label','Orchestrator');
       const head=this.node('div','ds-model-group-head');head.append(this.node('span','ds-model-group-title','Orchestrator'),this.translated('span','规划 + 执行','ds-model-group-subtitle'));group.append(head);
       for(const value of values)if(value.orchestrator===true)appendChoice(group,value);
       host.append(group);
       for(const value of values)if(value.id==='__custom__')appendChoice(host,value);
+      restoreFocus();
     };
     const renderEffort=()=>{const row=rows.find(item=>item.id===selectedModel),options=capabilities.effort===false?[]:(row?.efforts||[]).map(item=>typeof item==='string'?{id:item,name:item}:item).filter(item=>item.id),custom=capabilities.manualEffort===true;
       effortField.hidden=!options.length&&!custom;effort.replaceChildren(...options.map(item=>new Option(item.name||item.id,item.id)));if(selectedEffort!=='__custom__'&&!(edited&&selectedEffort)&&!options.some(item=>item.id===selectedEffort))selectedEffort=options.some(item=>item.id===(selectedModel===current?currentEffort:row?.defaultEffort))?(selectedModel===current?currentEffort:row.defaultEffort):options[0]?.id||'';effort.value=selectedEffort;effortOptions.style.setProperty('--effort-columns',options.length<=4?Math.max(1,options.length):options.length<=6?3:4);choices(effortOptions,[...options,...custom?[{id:'__custom__',name:BridgeI18n.t('手动输入')}]:[]],selectedEffort,'effort',saving);
