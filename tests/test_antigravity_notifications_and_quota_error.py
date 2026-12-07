@@ -1,4 +1,5 @@
 """Regression tests for Antigravity completion, quota-exhausted tail errors, and notification scanning."""
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -229,7 +230,7 @@ class AntigravityNotificationsAndQuotaErrorTests(unittest.TestCase):
 
         def fake_rpc(method, payload=None, *, surface='app', expected_identity=None, return_identity=False):
             if method == 'GetAllCascadeTrajectories':
-                with sqlite3.connect(str(app_root / 'conversation_summaries.db')) as conn:
+                with closing(sqlite3.connect(str(app_root / 'conversation_summaries.db'))) as conn:
                     sc = conn.execute('SELECT step_count FROM conversation_summaries WHERE conversation_id = ?', (CID,)).fetchone()[0]
                 return {'trajectorySummaries': {CID: {'status': 'CASCADE_RUN_STATUS_IDLE', 'stepCount': sc}}}
             if method == 'GetCascadeTrajectorySteps':
