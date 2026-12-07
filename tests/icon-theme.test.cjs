@@ -10,24 +10,23 @@ function fixture(platform){
   const nativeTheme=new EventEmitter();
   nativeTheme.shouldUseDarkColors=false;
   nativeTheme.shouldUseDarkColorsForSystemIntegratedUI=false;
-  const windows=[],trays=[],docks=[];
-  let window={isDestroyed:()=>false,setIcon:icon=>windows.push(icon)};
+  const windows=[],trays=[],docks=[],details=[];
+  let window={isDestroyed:()=>false,setIcon:icon=>windows.push(icon),setAppDetails:value=>details.push(value)};
   const nativeImage={createFromPath:filename=>({filename,template:false,setTemplateImage(value){this.template=value;}})};
-  const theme=createIconTheme({platform,nativeTheme,nativeImage,assetsDir:'assets',
+  const theme=createIconTheme({platform,nativeTheme,nativeImage,assetsDir:'assets',shellAssetsDir:'unpacked',getAppId:()=> 'example.bridge.review',
     app:{dock:{setIcon:icon=>docks.push(icon)}},getWindow:()=>window,getTray:()=>({setIcon:icon=>trays.push(icon)})});
-  return {nativeTheme,theme,windows,trays,docks,close(){window=null;}};
+  return {nativeTheme,theme,windows,trays,docks,details,close(){window=null;}};
 }
 
-test('Windows taskbar and tray follow system appearance independently of app appearance',()=>{
-  const f=fixture('win32');f.nativeTheme.shouldUseDarkColors=true;
-  f.theme.start();assert.equal(path.basename(f.windows.at(-1)),'icon.ico');
-  f.nativeTheme.shouldUseDarkColorsForSystemIntegratedUI=true;f.nativeTheme.emit('updated');
-  assert.equal(path.basename(f.windows.at(-1)),'icon-dark.ico');
-  assert.equal(f.windows.at(-1),f.trays.at(-1));
-  f.nativeTheme.shouldUseDarkColors=false;f.nativeTheme.emit('updated');
-  assert.equal(path.basename(f.windows.at(-1)),'icon-dark.ico');
-  f.nativeTheme.shouldUseDarkColorsForSystemIntegratedUI=false;f.nativeTheme.emit('updated');
-  assert.equal(path.basename(f.windows.at(-1)),'icon.ico');
+test('Windows window follows app appearance while taskbar and tray follow the shell',()=>{
+  const f=fixture('win32');f.theme.start();
+  for(const [app,shell] of [[true,false],[true,true],[false,true],[false,false]]){
+    f.nativeTheme.shouldUseDarkColors=app;
+    f.nativeTheme.shouldUseDarkColorsForSystemIntegratedUI=shell;f.nativeTheme.emit('updated');
+    assert.equal(path.basename(f.windows.at(-1)),app?'icon-dark.ico':'icon.ico');
+    assert.equal(path.basename(f.trays.at(-1)),shell?'icon-dark.ico':'icon.ico');
+    assert.deepEqual(f.details.at(-1),{appId:'example.bridge.review',appIconPath:path.join('unpacked',shell?'icon-dark.ico':'icon.ico'),appIconIndex:0});
+  }
   f.theme.dispose();
 });
 

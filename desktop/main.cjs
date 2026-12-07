@@ -30,8 +30,9 @@ const root=path.resolve(__dirname,'..');
 // An explicit data directory also keeps test caches inside the project.
 if(process.env.CMB_DATA_DIR)app.setPath('userData',path.join(path.resolve(process.env.CMB_DATA_DIR),'desktop-runtime'));
 let fileAccess;
+let applicationIdentity;
 let window,dataDir,tray,quitting=false,snapshotPending,lastSnapshot,updateQuitting=false;
-const iconTheme=createIconTheme({app,nativeTheme,nativeImage,platform:process.platform,assetsDir:path.join(__dirname,'assets'),getWindow:()=>window,getTray:()=>tray});
+const iconTheme=createIconTheme({app,nativeTheme,nativeImage,platform:process.platform,assetsDir:path.join(__dirname,'assets'),shellAssetsDir:app.isPackaged?path.join(process.resourcesPath,'icons'):path.join(__dirname,'assets'),getAppId:()=>applicationIdentity.appId,getWindow:()=>window,getTray:()=>tray});
 let installPending,installStatus={},updater,workerWrites=0,officialRemote,updateConfirmation=false,updateStarting=false,cacheDeleting=false,startupCleanup=Promise.resolve();
 const snapshotWorker=createSnapshotWorker();
 const managementWorker=createManagementWorker();
@@ -661,8 +662,8 @@ else{
       setupUpdater();register();
       fileAccess=createFileAccess({app,dialog,shell,getWindow:()=>window,t});
       if(process.platform==='win32'){
-        const identity=readApplicationIdentity({packaged:app.isPackaged,resources:process.resourcesPath,root});
-        app.setAppUserModelId(identity.appId);
+        applicationIdentity=readApplicationIdentity({packaged:app.isPackaged,resources:process.resourcesPath,root});
+        app.setAppUserModelId(applicationIdentity.appId);
       }
       const supportsTray=['win32','darwin'].includes(process.platform);
       const hidden=supportsTray&&loginStartup.hidden(process.argv,true);

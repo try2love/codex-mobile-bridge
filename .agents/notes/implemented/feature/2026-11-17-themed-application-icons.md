@@ -6,6 +6,8 @@ Status: implemented
 
 明亮和暗黑 SVG 已经存在，但 Windows/macOS 桌面、网页页头和安装资源仍引用旧 PNG/ICO。只替换静态资源不能在系统或网页外观改变时切换图标；Windows 的应用主题与任务栏主题还可以分别设置。
 
+Windows 窗口与系统外观的选择规则由[窗口与系统图标分层](../bug-fix/2026-12-07-desktop-icon-surfaces.md)修正；本篇其余资源生成和页面原位切换决定仍有效。
+
 ## Decision
 
 - 两份已确认的 SVG 是彩色图标的设计源。现有 `npm run icons:desktop` 使用项目已有 Electron 渲染器导出所有桌面、网页和官网尺寸，包括两套多尺寸 Windows ICO；不引入新的渲染依赖。

@@ -12,6 +12,7 @@ test('packaged identity follows the final build override, independently of sourc
   for(const id of ['example.bridge.review','example.bridge.next-test']){
     writeIdentity({appOutDir:root,electronPlatformName:'win32',packager:{appInfo:{id,productFilename:'Same visible name'}}});
     assert.equal(readApplicationIdentity({packaged:true,resources,root}).appId,id);
+    for(const name of ['icon.ico','icon-dark.ico'])assert.deepEqual(fs.readFileSync(path.join(resources,'icons',name)),fs.readFileSync(path.join(__dirname,'../desktop/assets',name)));
   }
   fs.unlinkSync(path.join(resources,'application-identity.json'));
   assert.throws(()=>readApplicationIdentity({packaged:true,resources,root}));
