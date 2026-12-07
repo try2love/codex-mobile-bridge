@@ -92,3 +92,59 @@ test('AgentsPanel marks task titles raw, expands swarm board & background task d
     ui.i18n.setLanguage('zh');
   }
 });
+
+test('AgentsPanel renders task subtitles, swarm plan.json overview alongside entries, and formatted timestamps',async()=>{
+  const ui=fixture();
+  ui.setHandler(async url=>{
+    if(url.includes('id=swarm%3Aboard')){
+      return {
+        task:{id:'swarm:board',kind:'swarm',title:'AGY 2.38 Swarm',status:'running',subtitle:'3 名成员 · 2 条留言'},
+        detail:{
+          kind:'swarm',
+          truncated:false,
+          text:'### AGY 2.38 Swarm\nAdapt 2.38 features.\n\n**工作分组**\n- **Perf**：Read latency (perf-store)',
+          entries:[{seq:1,agent:'coordinator',kind:'brief',time:'2026-12-06 06:41:57',text:'Start audit'}],
+        },
+      };
+    }
+    if(url.includes('id=sub-1')){
+      return {
+        task:{id:'sub-1',kind:'subagent',title:'agy238-features',status:'running',subtitle:'worker · gemini-4-hydrogen-high · 27 步'},
+        detail:{
+          kind:'subagent',
+          truncated:false,
+          text:'Swarm 成员：@agy238-features (worker · gemini-4-hydrogen-high)\nAudit 2.38',
+          entries:[{id:'step-1',role:'assistant',title:'回复',text:'Done check',timestamp:1796568000000}],
+        },
+      };
+    }
+    return {
+      tasks:[
+        {id:'swarm:board',kind:'swarm',title:'AGY 2.38 Swarm',status:'running',cancellable:false,expandable:true,subtitle:'3 名成员 · 2 条留言'},
+        {id:'sub-1',kind:'subagent',title:'agy238-features',status:'running',cancellable:true,expandable:true,subtitle:'worker · gemini-4-hydrogen-high · 27 步'},
+      ],
+    };
+  });
+  const panel=new ui.AgentsPanel(ui.workbench,{provider:'antigravity',id:'agy-app:1',host:'local'},ui.tab);
+  await new Promise(setImmediate);
+  const subtitles=panel.list.querySelectorAll(n=>n.className==='wb-task-subtitle');
+  assert.equal(subtitles.length,2);
+  assert.equal(subtitles[0].textContent,'3 名成员 · 2 条留言');
+  assert.equal(subtitles[0].dataset.raw,'1');
+
+  const triggers=panel.list.querySelectorAll(n=>n.className==='wb-task-trigger');
+  triggers[0].click();
+  await new Promise(setImmediate);
+  const overview=panel.detail.querySelectorAll(n=>n.className==='wb-task-overview');
+  assert.equal(overview.length,1);
+  assert.match(overview[0].textContent,/AGY 2\.38 Swarm/);
+  assert.match(overview[0].textContent,/工作分组/);
+  assert.match(panel.detail.textContent,/#1 · coordinator · brief · 2026-12-06 06:41:57/);
+  assert.match(panel.detail.textContent,/Start audit/);
+
+  triggers[1].click();
+  await new Promise(setImmediate);
+  assert.match(panel.detail.textContent,/Swarm 成员：@agy238-features/);
+  assert.match(panel.detail.textContent,/Done check/);
+  assert.doesNotMatch(panel.detail.textContent,/1796568000000/);
+});

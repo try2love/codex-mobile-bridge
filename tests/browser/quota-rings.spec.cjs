@@ -160,8 +160,10 @@ test('context dialog updates in place as readings and available operations chang
 });
 
 for(const provider of ['codex','antigravity'])test(`offline composer opens read-only snapshots for ${provider}`,async({page,context})=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto('/?case=session-menu');
   await expect(page.locator('#app')).toBeVisible();
+  await expect(page.locator('#bootstrap-status')).toBeHidden();
   const network=[];
   await context.route('**/api/**',route=>{
     const url=new URL(route.request().url());
@@ -190,7 +192,7 @@ for(const provider of ['codex','antigravity'])test(`offline composer opens read-
       currentId='offline-catalog';currentHost='local';
       workbench.open(currentId,currentHost);
       $('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');
-      state={id:currentId,access:{source:'history'},readOnly:true};
+      state={id:currentId,access:{source:'history'},readOnly:true,requests:[],submissions:[]};
       document.dispatchEvent(new CustomEvent('bridge-hot-offline',{detail:{active:true}}));
       syncCodexOfflineComposer();
       composerToolbar.sync();
@@ -228,6 +230,7 @@ for(const provider of ['codex','antigravity'])test(`offline composer opens read-
   await expect(empty).toContainText('本机暂无记录');
   await expect(empty).not.toContainText('本机同步模型');
   expect(network).toEqual([]);
+  expect(errors).toEqual([]);
 });
 
 test('cold offline composer loads persisted readings through the native storage port',async({page,context})=>{

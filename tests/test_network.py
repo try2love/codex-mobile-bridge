@@ -58,7 +58,7 @@ class SelectionTests(unittest.TestCase):
             with patch('bridge.app.desktop.interfaces.enumerate_interfaces', return_value=[]), \
                     patch('bridge.app.desktop.socket.socket') as sock, \
                     patch('bridge.app.desktop.subprocess.Popen') as spawn:
-                sock.return_value.bind.side_effect = OSError('address unavailable')
+                sock.return_value.__enter__.return_value.bind.side_effect = OSError('address unavailable')
                 with self.assertRaisesRegex(ValueError, '不会自动开放'):
                     desktop.start()
                 spawn.assert_not_called()

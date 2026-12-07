@@ -1,0 +1,381 @@
+/* Opt in so these controls can share a stylesheet with the settings forms. */
+:where(.ui-scope, .ui-segment, .ui-card) button,
+:where(.ui-dialog) :is(.btn, .dialog-close) {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+
+:is(.ui-scope, .ui-segment, .ui-card) button:focus-visible,
+.ui-dialog :is(.btn, .dialog-close):focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+}
+
+/* The 3px inset keeps the 9px thumb concentric with the 12px track. */
+.ui-segment {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--ui-radius-track);
+  background: var(--ui-surface-inset);
+}
+
+.ui-segment button {
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: var(--ui-radius-thumb);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ui-ink-summary);
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), color var(--ui-dur-fast) var(--ui-ease-out), box-shadow var(--ui-dur-fast) var(--ui-ease-out);
+}
+
+.ui-segment button[aria-pressed="true"] {
+  background: var(--ui-surface);
+  color: var(--ui-ink-primary);
+  font-weight: 600;
+  box-shadow: var(--ui-shadow-thumb);
+}
+
+.ui-card {
+  background: var(--ui-surface);
+  border-radius: var(--ui-radius-card);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: background-color var(--ui-dur-base) var(--ui-ease-out);
+}
+
+.ui-card .card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 10px;
+}
+
+.ui-card .card-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.ui-card .card-list {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 6px;
+}
+
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--ui-radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--ui-surface-inset);
+  color: var(--ui-ink-summary);
+}
+.ui-badge.is-blue { background: var(--ui-primary-soft); color: var(--ui-on-primary-soft); }
+.ui-badge.is-jade { background: var(--ui-jade-3); color: var(--ui-jade-11); }
+
+:where(.ui-scope, .ui-card) .card-action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 8px;
+  margin-right: -8px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ui-on-primary-soft);
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out);
+}
+:where(.ui-scope, .ui-card) .card-action-link:hover { background: var(--ui-primary-soft); }
+:where(.ui-scope, .ui-card) .card-action-link .chevron { color: currentColor; }
+
+:where(.ui-scope, .ui-card) .entity-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 20px;
+  min-height: 64px;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out);
+}
+
+:where(.ui-scope, .ui-card) .entity-row:hover {
+  background: color-mix(in srgb, var(--ui-ink-primary) 2%, transparent);
+}
+
+/* Inset hairline aligned strictly to text start: 20 + 34 + 12 = 66px */
+:where(.ui-scope, .ui-card) .entity-row + .entity-row::before,
+.ui-card .card-list:not([hidden]) + .card-list > .entity-row:first-child::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 66px;
+  right: 20px;
+  height: 1px;
+  background: var(--ui-hairline);
+}
+
+:where(.ui-scope, .ui-card) .row-leading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+:where(.ui-scope, .ui-card) .icon-tile {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--ui-radius-icon);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+:where(.ui-scope, .ui-card) .icon-tile svg {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:where(.ui-scope, .ui-card) .row-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+:where(.ui-scope, .ui-card) .row-title {
+  font-size: 15px;
+  font-weight: 550;
+  color: var(--ui-ink-primary);
+  line-height: 1.3;
+}
+
+:where(.ui-scope, .ui-card) .row-end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+:where(.ui-scope, .ui-card) .ghost-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ui-ink-summary);
+  display: grid;
+  place-items: center;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), color var(--ui-dur-fast) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out);
+}
+
+:where(.ui-scope, .ui-card) .ghost-icon-btn svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:where(.ui-scope, .ui-card) .ghost-icon-btn:hover { background: var(--ui-surface-inset); color: var(--ui-ink-primary); }
+:where(.ui-scope, .ui-card) .ghost-icon-btn:active { transform: scale(0.92); }
+
+:where(.ui-scope, .ui-card) .qr-pill-btn {
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-primary-soft);
+  color: var(--ui-on-primary-soft);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color var(--ui-dur-base) var(--ui-ease-out), color var(--ui-dur-base) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out);
+}
+
+:where(.ui-scope, .ui-card) .qr-pill-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:where(.ui-scope, .ui-card) .qr-pill-btn:hover:not(:disabled) { background: var(--ui-primary-soft-hover); }
+:where(.ui-scope, .ui-card) .qr-pill-btn:active:not(:disabled) { transform: scale(0.95); }
+:where(.ui-scope, .ui-card) .qr-pill-btn:disabled {
+  background: var(--ui-surface-inset);
+  color: var(--ui-ink-muted);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+:where(.ui-scope, .ui-card) .open-pill-btn {
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-surface-inset);
+  color: var(--ui-ink-secondary);
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), color var(--ui-dur-fast) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out);
+}
+
+:where(.ui-scope, .ui-card) .open-pill-btn svg {
+  width: 13.5px;
+  height: 13.5px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:where(.ui-scope, .ui-card) .open-pill-btn:hover { background: var(--ui-surface-hover); color: var(--ui-ink-primary); }
+:where(.ui-scope, .ui-card) .open-pill-btn:active { transform: scale(0.95); }
+
+:is(.ui-scope, .ui-card, .ui-dialog) .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: var(--ui-radius-control);
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), color var(--ui-dur-fast) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out), opacity var(--ui-dur-fast) var(--ui-ease-out);
+}
+
+:is(.ui-scope, .ui-card, .ui-dialog) .btn:active:not(:disabled) { transform: scale(0.96); }
+:is(.ui-scope, .ui-card, .ui-dialog) .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+:is(.ui-scope, .ui-card, .ui-dialog) .btn-primary { background: var(--ui-primary); color: var(--ui-on-primary); }
+:is(.ui-scope, .ui-card, .ui-dialog) .btn-primary:hover:not(:disabled) { background: var(--ui-primary-hover); }
+
+:is(.ui-scope, .ui-card, .ui-dialog) .btn-secondary {
+  background: light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.09));
+  color: var(--ui-ink-primary);
+  box-shadow: 0 1px 2px light-dark(rgba(20, 40, 80, 0.05), transparent),
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.90), rgba(255, 255, 255, 0.08));
+}
+:is(.ui-scope, .ui-card, .ui-dialog) .btn-secondary:hover:not(:disabled) {
+  background: light-dark(#FFFFFF, rgba(255, 255, 255, 0.15));
+  box-shadow: 0 2px 6px light-dark(rgba(20, 40, 80, 0.08), transparent),
+    inset 0 1px 0 light-dark(#FFFFFF, rgba(255, 255, 255, 0.12));
+}
+
+.ui-dialog {
+  color: var(--ui-ink-primary);
+  background: var(--ui-surface-elevated);
+  border: 0;
+  border-radius: var(--ui-radius-dialog);
+  box-shadow: var(--ui-shadow-dialog);
+}
+
+.ui-dialog::backdrop {
+  background: var(--ui-scrim);
+  backdrop-filter: blur(10px);
+  animation: ui-dialog-backdrop-in 160ms var(--ui-ease-out);
+}
+@keyframes ui-dialog-backdrop-in { from { opacity: 0; } }
+
+.ui-dialog .dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 6px 0 10px;
+}
+
+.ui-dialog .dialog-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ui-dialog .dialog-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.ui-dialog .dialog-head span {
+  font-size: 13px;
+  color: var(--ui-ink-summary);
+}
+
+.ui-dialog .dialog-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--ui-surface-inset);
+  color: var(--ui-ink-summary);
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  flex-shrink: 0;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), color var(--ui-dur-fast) var(--ui-ease-out);
+}
+.ui-dialog .dialog-close:hover { background: var(--ui-surface-hover); color: var(--ui-ink-primary); }
+
+.ui-dialog .dialog-note {
+  margin: 0;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--ui-ink-summary);
+  text-align: center;
+}
+
+.ui-dialog .dialog-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ui-dialog .dialog-actions .btn {
+  border-radius: 16px;
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+@media (max-width: 600px) {
+  :where(.ui-scope, .ui-card) .entity-row { gap: 8px; }
+}

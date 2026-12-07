@@ -30,9 +30,10 @@ not exposed as unauthenticated gateway HTTP administration endpoints.
 After a successful sign-in to a server that advertises web access, the desktop
 enables **Allow web access to this computer** for an account and gateway that
 have no recorded preference. An existing choice, including off, is preserved.
-The desktop displays `capabilities.web_client.origin` on the cloud card and at
-the top of **Overview → Phone access addresses**. Use **Copy** or **Open** on
-the address row; expand **Scan to sign in** below it for the QR code.
+The desktop displays `capabilities.web_client.origin` in **Network access → Cloud Relay**
+and at the top of **Overview → Connection addresses**. With multiple cloud
+profiles, click the gear next to an account to see its web address and permission switch.
+In Overview, click the address to copy it. Use **Open** to open it or **Scan** to show its QR code.
 Sign in in the browser using the same cloud account. The QR code contains only
 the HTTPS address. Turning the switch off hides the address; failures or an
 unavailable server entry offer **Refresh address**. The address is an entry

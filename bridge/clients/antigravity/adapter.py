@@ -1,5 +1,6 @@
 """Antigravity history, original-server writes and explicitly enabled hooks."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import logging
@@ -41,6 +42,7 @@ def _parse_slash_prefix(text):
 
 class Antigravity:
     concurrent_stop = True
+    supports_lightweight_detail = True
 
     def __init__(self, directory, home=None, model_catalog=None):
         self.directory = Path(directory).resolve()
@@ -50,6 +52,7 @@ class Antigravity:
         self.hooks = None
         self._lease = None
         self._lock = threading.RLock()
+        self._request_local = threading.local()
         self.settings_file = self.directory/'session-settings.json'
         try:
             value = json.loads(self.settings_file.read_text(encoding='utf-8'))
@@ -211,13 +214,45 @@ class Antigravity:
             self._lease = None
             return result
 
+    def _current_scope(self):
+        local = getattr(self, '_request_local', None)
+        stack = getattr(local, 'stack', None) if local is not None else None
+        return stack[-1] if stack else None
+
+    @contextmanager
+    def _request_scope(self):
+        local = getattr(self, '_request_local', None)
+        if local is None:
+            local = threading.local()
+            self._request_local = local
+        stack = getattr(local, 'stack', None)
+        if stack is None:
+            stack = []
+            local.stack = stack
+        scope = {'live': {}}
+        stack.append(scope)
+        try:
+            yield scope
+        finally:
+            stack.pop()
+
+    def _available(self, surface):
+        scope = self._current_scope()
+        if scope is not None:
+            live_cache = scope['live']
+            if surface not in live_cache:
+                live_cache[surface] = self.cli.available(surface)
+            return live_cache[surface]
+        return self.cli.available(surface)
+
     def status(self):
-        surfaces = self.store.surfaces()
-        live = any(self.cli.available(surface) for surface in SURFACE_LABELS)
-        return {'installed': bool(surfaces) or live, 'configured': bool(surfaces) or live, 'connected': live,
-                'historyAvailable': bool(surfaces),
-                'reason': '原生服务已连接' if live else ('可读取本机历史；实时操作需要电脑上相应的 Antigravity 原生服务' if surfaces else '原生服务尚未连接；请在电脑打开原客户端'),
-                'pluginEnabled': bool(self.hooks)}
+        with self._request_scope():
+            surfaces = self.store.surfaces()
+            live = any(self._available(surface) for surface in SURFACE_LABELS)
+            return {'installed': bool(surfaces) or live, 'configured': bool(surfaces) or live, 'connected': live,
+                    'historyAvailable': bool(surfaces),
+                    'reason': '原生服务已连接' if live else ('可读取本机历史；实时操作需要电脑上相应的 Antigravity 原生服务' if surfaces else '原生服务尚未连接；请在电脑打开原客户端'),
+                    'pluginEnabled': bool(self.hooks)}
 
     def account_scope(self, surface=None):
         if surface is not None:
@@ -230,7 +265,7 @@ class Antigravity:
             return hashlib.sha256(identity.encode()).hexdigest()
         accounts = []
         for surface in SURFACE_LABELS:
-            if not self.cli.available(surface):
+            if not self._available(surface):
                 continue
             try:
                 status = self.cli.user_status(surface, refresh=True)
@@ -245,7 +280,7 @@ class Antigravity:
         """Project native identities into the shared account panel, without reading credentials."""
         accounts, notices = [], []
         for surface, label in SURFACE_LABELS.items():
-            if not self.cli.available(surface):
+            if not self._available(surface):
                 notices.append(label+'：原生服务未连接')
                 continue
             try:
@@ -292,7 +327,7 @@ class Antigravity:
         cid = row['nativeId']
         surface = row['surfaceDirKey']
         if live is None:
-            live = self.cli.available(surface)
+            live = self._available(surface)
         waiting_by_cid, active_cids = waiting_state if waiting_state is not None else self._waiting_state(surface, live=live)
         hook_requests = self.hooks.pending_approvals_for(key) if self.hooks else []
         native_requests = list(waiting_by_cid.get(cid) or [])
@@ -310,13 +345,16 @@ class Antigravity:
         proj_model, proj_effort, display_name = self.cli.resolve_model_display(surface, raw_model, raw_effort)
         title = row.get('title')
         archived = bool(row.get('archived'))
+        plan_execute = bool(row.get('planExecute'))
         if live:
             ann = self.cli.annotations_for(cid, surface=surface)
             if ann.get('title'):
                 title = ann['title']
             if isinstance(ann.get('archived'), bool):
                 archived = ann['archived']
-        return {**row, 'title': title, 'archived': archived,
+            if isinstance(ann.get('planExecute'), bool):
+                plan_execute = ann['planExecute']
+        return {**row, 'title': title, 'archived': archived, 'planExecute': plan_execute,
                 'status': 'active' if active else 'idle', 'requests': requests,
                 'queuedCount': queued_count,
                 'model': proj_model, 'effort': proj_effort,
@@ -334,18 +372,19 @@ class Antigravity:
 
     def management(self):
         """Inspect each native source and existing per-session settings without starting it."""
-        found = {row['key']: row for row in self.store.surfaces()}
-        live = {surface: self.cli.available(surface) for surface in SURFACE_LABELS}
-        waiting = {surface: self._waiting_state(surface, live=live[surface]) for surface in SURFACE_LABELS}
-        sessions = [self._session(row, live=live[row['surfaceDirKey']], waiting_state=waiting[row['surfaceDirKey']])
-                    for row in self.store.list_sessions()]
-        return {'surfaces': [
-            {'id': surface, 'name': name, 'historyAvailable': surface in found,
-             'connected': live[surface],
-             'sessions': [row for row in sessions if row['surfaceDirKey'] == surface]}
-            for surface, name in SURFACE_LABELS.items()],
-            'plugin': {**inspect_plugin(self.directory, self.home), 'active': bool(self.hooks)},
-            'permissionOptions': PERMISSION_OPTIONS}
+        with self._request_scope():
+            found = {row['key']: row for row in self.store.surfaces()}
+            live = {surface: self._available(surface) for surface in SURFACE_LABELS}
+            waiting = {surface: self._waiting_state(surface, live=live[surface]) for surface in SURFACE_LABELS}
+            sessions = [self._session(row, live=live[row['surfaceDirKey']], waiting_state=waiting[row['surfaceDirKey']])
+                        for row in self.store.list_sessions()]
+            return {'surfaces': [
+                {'id': surface, 'name': name, 'historyAvailable': surface in found,
+                 'connected': live[surface],
+                 'sessions': [row for row in sessions if row['surfaceDirKey'] == surface]}
+                for surface, name in SURFACE_LABELS.items()],
+                'plugin': {**inspect_plugin(self.directory, self.home), 'active': bool(self.hooks)},
+                'permissionOptions': PERMISSION_OPTIONS}
 
     def record_path(self, sid):
         from bridge.features.workspace.workspace import Workspace
@@ -566,7 +605,7 @@ class Antigravity:
             raise ResumePreflightBlocked(str(exc)) from exc
 
     def _ensure_native_idle(self, row, key, cid, surface, *, waiting_msg, busy_msg, expected_identity=None):
-        if not self.cli.available(surface):
+        if not self._available(surface):
             raise ResumePreflightBlocked('原客户端服务未连接，请先打开 Antigravity 应用')
         native_busy = self._is_native_busy(row['surfaceRoot'], cid)
         try:
@@ -650,13 +689,17 @@ class Antigravity:
         return {'status': 'accepted'}
 
     def call(self, action, sid=None, body=None):
+        with self._request_scope() as scope:
+            return self._call_in_scope(action, sid=sid, body=body, scope=scope)
+
+    def _call_in_scope(self, action, *, sid=None, body=None, scope):
         body = body or {}
         turn_generation = self.cli.turn_generation() if action in ('send', 'goal', 'compact') else None
         if action == 'status':
             return self.status()
         if action in ('list', 'lifecycle'):
             rows = self.store.list_sessions()
-            live = {surface: self.cli.available(surface) for surface in {row['surfaceDirKey'] for row in rows}}
+            live = {surface: self._available(surface) for surface in {row['surfaceDirKey'] for row in rows}}
             waiting = {surface: self._waiting_state(surface, live=live[surface]) for surface in live}
             return {'connected': True, 'complete': True,
                     'sessions': [self._session(row, live=live[row['surfaceDirKey']], waiting_state=waiting[row['surfaceDirKey']]) for row in rows]}
@@ -667,12 +710,12 @@ class Antigravity:
                 surface = body['surface']
                 if surface not in SURFACE_LABELS:
                     raise ValueError('Antigravity 来源无效')
-                if self.cli.available(surface):
+                if self._available(surface):
                     return self._account(surface, body.get('refresh') is True)
                 return {'models': [], 'notice': '电脑原生服务尚未连接', 'capabilities': {'models': False, 'effort': False}}
             groups, errors = [], []
             for surface, label in SURFACE_LABELS.items():
-                if not self.cli.available(surface):
+                if not self._available(surface):
                     continue
                 try:
                     value = self._account(surface, body.get('refresh') is True)
@@ -749,7 +792,7 @@ class Antigravity:
                 title = self._validate_title(body.get('title'))
             except ValueError as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
-            if not self.cli.available(surface):
+            if not self._available(surface):
                 raise ResumePreflightBlocked('当前会话尚不能原生改名，请先打开原 Antigravity 应用')
             self.cli.update_annotations(cid, title=title, surface=surface)
             fresh_ann = self.cli.annotations_for(cid, surface=surface, fresh=True)
@@ -760,7 +803,7 @@ class Antigravity:
                 raise BridgeUnavailable('改名结果待核对，请检查原客户端；不会重复提交')
             return {'status': 'confirmed', 'result': {'id': key, 'title': title}}
         if action in ('archive-state', 'archive'):
-            live = self.cli.available(surface)
+            live = self._available(surface)
             if action == 'archive-state':
                 waiting_state = self._waiting_state(surface, live=live, fresh=True) if live else ({}, set())
                 session = self._session(row, live=live, waiting_state=waiting_state, queued_count=0)
@@ -808,6 +851,7 @@ class Antigravity:
                         self.cli.stop(cid, surface=surface, before_stop=lambda: self.hooks.request_stop(key))
                     else:
                         self.cli.stop(cid, surface=surface)
+                    scope['live'].pop(surface, None)
                 # A successful cancellation RPC is not evidence that every task
                 # or pending interaction has finished. Re-read before archiving.
                 try:
@@ -831,9 +875,23 @@ class Antigravity:
             self.cli.update_annotations(cid, archived=archived, surface=surface)
             return {'status': 'accepted'}
         begin_turn = (lambda: self.hooks.begin_user_turn(key)) if self.hooks else None
-        session = self._session(row, waiting_state=None if action == 'detail' else ({}, set()), queued_count=0)
+        session = (
+            self._session(
+                row,
+                live=self._available(surface),
+                waiting_state=None if action == 'detail' else ({}, set()),
+                queued_count=0,
+            )
+            if action in ('detail', 'catalog', 'access', 'work-mode', 'goal', 'compact', 'send')
+            else None
+        )
         if action == 'detail':
-            if not session['readOnly'] and session.get('model') and not session.get('modelDisplayName'):
+            background = body.get('background') is True
+            # UI detail retains its write-preflight identity; notification scans
+            # only need the native task state and never authorize a write.
+            draft_account_identity = '' if background else self.account_scope()
+            if not background and not session['readOnly'] and session.get('model') and (
+                    not session.get('modelDisplayName') or session['modelDisplayName'] == session['model']):
                 try:
                     proj_model, proj_effort, display_name = self.cli.resolve_model_display(
                         surface, session['model'], session.get('effort') or '', refresh_if_unknown=True,
@@ -846,9 +904,34 @@ class Antigravity:
                     pass
             page = self.store.read_transcript_page(row['surfaceRoot'], cid, limit=body.get('historyLimit') or 40,
                                                    before=body.get('historyBefore'), session_active=session['status'] == 'active')
+            if not session['readOnly'] and not body.get('historyBefore'):
+                raw_ls_steps = self.cli.step_count_for(cid, surface=surface)
+                expected_steps = max(
+                    row.get('stepCount') if isinstance(row.get('stepCount'), int) else 0,
+                    raw_ls_steps if isinstance(raw_ls_steps, int) else 0,
+                )
+                last_idx = page.get('_lastStepIndex')
+                if last_idx is None:
+                    last_idx = -1
+                if (isinstance(last_idx, int) and expected_steps > last_idx + 1
+                        and (expected_steps - (last_idx + 1)) <= 32):
+                    try:
+                        tail_errors = self.cli.tail_error_steps(
+                            cid, last_idx + 1, surface=surface, expected_step_count=expected_steps,
+                        )
+                    except (OSError, ValueError, BridgeUnavailable):
+                        tail_errors = []
+                    if tail_errors:
+                        page = self.store.read_transcript_page(
+                            row['surfaceRoot'], cid,
+                            limit=body.get('historyLimit') or 40,
+                            before=body.get('historyBefore'),
+                            session_active=session['status'] == 'active',
+                            extra_tail_steps=tail_errors,
+                        )
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
-            if not session['readOnly'] and not body.get('historyBefore'):
+            if not background and not session['readOnly'] and not body.get('historyBefore'):
                 try:
                     ctx_meta = self.cli.context_window_metadata(cid, surface=surface, step_count=row.get('stepCount'))
                 except (OSError, ValueError, BridgeUnavailable):
@@ -869,7 +952,7 @@ class Antigravity:
                     'readOnly': session['readOnly'],
                     'notice': '原生服务未连接，可继续阅读历史和编辑草稿；发送及模型设置暂不可用。' if session['readOnly'] else '',
                     'requests': session['requests'], 'queued': queued, 'capabilities': session['capabilities'],
-                    'submissions': queued, 'draftAccountIdentity': self.account_scope()}
+                    'submissions': queued, 'draftAccountIdentity': draft_account_identity}
         if action == 'catalog':
             section = str(body.get('section') or 'all')
             refresh = body.get('refresh') is True
@@ -901,7 +984,7 @@ class Antigravity:
             bg_tasks = []
             running = set()
             is_live = False
-            if self.cli.available(surface):
+            if self._available(surface):
                 try:
                     identity = self.cli.source_identity(surface)
                     bg_tasks = self.cli.list_background_tasks(cid, surface=surface, expected_identity=identity)
@@ -963,7 +1046,7 @@ class Antigravity:
         if action == 'image':
             return self.store.read_image(row['surfaceRoot'], cid, body.get('source'))
         if action == 'resume':
-            if not self.cli.available(surface):
+            if not self._available(surface):
                 raise BridgeUnavailable('请先在电脑打开原会话所属的 Antigravity 应用')
             return {'status': 'ready'}
         if action == 'access':

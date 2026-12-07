@@ -101,18 +101,42 @@ def is_user_turn_step(step):
 
 
 def _unquote_arg(val):
-    """Unwrap JSON-encoded string values stored inside transcript tool_calls.args."""
+    """Unwrap JSON-encoded string values (including truncated compact-log strings) inside tool_calls.args."""
     if not isinstance(val, str):
         return val
     text = val.strip()
-    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, str):
-                return parsed
-        except ValueError:
-            return text[1:-1]
+    if len(text) >= 2 and text[0] == '"':
+        if text[-1] == '"':
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, str):
+                    return parsed
+            except ValueError:
+                return text[1:-1]
+        else:
+            # Compact transcript.jsonl truncates long JSON-encoded arg strings before the closing quote.
+            for candidate in (text + '"', text[:-1] + '"'):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, str):
+                        return parsed
+                except ValueError:
+                    pass
+            return text[1:].replace('\\n', '\n').replace('\\t', '\t').replace('\\"', '"').replace('\\\\', '\\')
     return text
+
+
+def _parse_structured_arg(val):
+    """Decode JSON-encoded array/object tool arguments when stored as strings."""
+    val = _unquote_arg(val)
+    if isinstance(val, str):
+        text = val.strip()
+        if (text.startswith('[') and text.endswith(']')) or (text.startswith('{') and text.endswith('}')):
+            try:
+                return json.loads(text)
+            except ValueError:
+                return val
+    return val
 
 
 def _clean_args(args):
@@ -130,6 +154,16 @@ def _diff_preview(target, replacement):
         for line in replacement.splitlines()[:60]:
             lines.append('+ ' + line)
     return '\n'.join(lines)
+
+
+def _preview_lines(text, max_lines=40):
+    if not isinstance(text, str) or not text:
+        return ''
+    lines = text.splitlines()
+    preview = '\n'.join(lines[:max_lines])
+    if len(lines) > max_lines:
+        preview += '\n…'
+    return preview
 
 
 def summarize_tool_title(tool_call):
@@ -163,6 +197,65 @@ def summarize_tool_title(tool_call):
         raw_path = str(args.get('Path') or args.get('TargetFile') or '').strip()
         base = Path(raw_path).name if raw_path else 'file'
         return f'Wrote {base}'
+    if name == 'update_focus':
+        focus = str(args.get('focus') or '').strip()
+        return f'Focus: {focus[:60]}' if focus else 'Updated focus'
+    if name == 'update_steps':
+        steps = _parse_structured_arg(args.get('steps'))
+        if isinstance(steps, list) and steps:
+            done = sum(1 for item in steps if isinstance(item, dict) and item.get('status') == 'done')
+            return f'Updated steps ({done}/{len(steps)})'
+        return 'Updated steps'
+    if name == 'enter_plan_mode':
+        return 'Entered plan mode'
+    if name == 'exit_plan_mode':
+        return 'Exited plan mode'
+    if name == 'swarm':
+        action = str(args.get('action') or '').strip()
+        target = str(args.get('name') or args.get('title') or '').strip()
+        if action and target:
+            return f'Swarm {action}: {target[:40]}'
+        return f'Swarm {action}' if action else 'Swarm'
+    if name == 'post_message':
+        return 'Posted to swarm board'
+    if name == 'read_board':
+        since = args.get('since')
+        if since is not None and str(since).strip() != '':
+            return f'Read swarm board (since #{str(since).strip()})'
+        return 'Read swarm board'
+    if name == 'swarm_wait':
+        since = args.get('since')
+        if since is not None and str(since).strip() != '':
+            return f'Waiting on swarm board (since #{str(since).strip()})'
+        return 'Waiting on swarm board'
+    if name == 'invoke_subagent':
+        role = str(args.get('Role') or args.get('TypeName') or '').strip()
+        return f'Subagent: {role[:50]}' if role else 'Invoked subagent'
+    if name == 'send_message':
+        recipient = str(args.get('Recipient') or '').strip()
+        return f'Sent message to {recipient[:40]}' if recipient else 'Sent message'
+    if name == 'schedule':
+        cron = str(args.get('CronExpression') or '').strip()
+        if cron:
+            return f'Scheduled cron: {cron[:40]}'
+        secs = args.get('DurationSeconds')
+        if secs is not None and str(secs).strip() != '':
+            return f'Scheduled timer ({str(secs).strip()}s)'
+        return 'Scheduled task'
+    if name == 'manage_task':
+        action = str(args.get('Action') or '').strip()
+        tid = str(args.get('TaskId') or '').strip()
+        if action and tid:
+            return f'Task {action}: {tid[:40]}'
+        return f'Task {action}' if action else 'Managed task'
+    if name == 'search_web':
+        query = str(args.get('query') or '').strip()
+        return f'Searched web: {query[:50]}' if query else 'Searched web'
+    if name == 'ask_question':
+        return 'Asked question'
+    summary = str(args.get('toolSummary') or '').strip()
+    if summary:
+        return f'Ran {summary[:60]}'
     return f'Ran {name}'
 
 
@@ -181,25 +274,131 @@ def format_tool_call(tool_call):
         return f'{header}$ {cmd}'.strip()
     if name in ('edit_file', 'replace_file_content'):
         path = args.get('Path') or args.get('TargetFile') or ''
+        raw_edits = args.get('Edits')
+        edits = _parse_structured_arg(raw_edits)
+        if isinstance(edits, list) and edits:
+            parts = [f'文件：{path}']
+            for chunk in edits[:10]:
+                if isinstance(chunk, dict):
+                    diff = _diff_preview(chunk.get('Target', ''), chunk.get('Replacement', ''))
+                    if diff:
+                        parts.append(diff)
+            return '\n\n'.join(part for part in parts if part).strip()
+        if isinstance(raw_edits, str) and raw_edits.strip():
+            return f'文件：{path}\n{_preview_lines(raw_edits.strip(), 20)}'.strip()
         diff = _diff_preview(args.get('Target') or args.get('TargetContent', ''),
                              args.get('Replacement') or args.get('ReplacementContent', ''))
         return f'文件：{path}\n{diff}'.strip()
     if name == 'multi_replace_file_content':
         path = args.get('TargetFile') or args.get('Path') or ''
-        chunks = args.get('ReplacementChunks') or []
+        chunks = _parse_structured_arg(args.get('ReplacementChunks'))
         parts = [f'文件：{path}']
         if isinstance(chunks, list):
             for chunk in chunks[:10]:
                 if isinstance(chunk, dict):
                     parts.append(_diff_preview(chunk.get('TargetContent', ''), chunk.get('ReplacementContent', '')))
+        elif isinstance(chunks, str) and chunks.lstrip().startswith('['):
+            parts.append(_preview_lines(chunks.strip(), 20))
         return '\n\n'.join(part for part in parts if part).strip()
     if name in ('write_file', 'write_to_file'):
         path = args.get('Path') or args.get('TargetFile') or ''
         content = str(args.get('Content') or args.get('CodeContent') or '')
-        preview = '\n'.join(content.splitlines()[:40])
-        if len(content.splitlines()) > 40:
-            preview += '\n…'
+        preview = _preview_lines(content, 40)
         return f'写入文件：{path}\n{preview}'.strip()
+    if name == 'update_focus':
+        focus = str(args.get('focus') or '').strip()
+        return focus or name
+    if name == 'update_steps':
+        steps = _parse_structured_arg(args.get('steps'))
+        if isinstance(steps, list) and steps:
+            marks = {'done': '[x]', 'in_progress': '[~]', 'pending': '[ ]', 'skipped': '[-]', 'failed': '[!]'}
+            lines = []
+            for item in steps:
+                if isinstance(item, dict):
+                    mark = marks.get(str(item.get('status') or 'pending'), '[ ]')
+                    title = str(item.get('title') or '').strip()
+                    lines.append(f'{mark} {title}'.strip())
+            if lines:
+                return '\n'.join(lines)
+    if name == 'enter_plan_mode':
+        reason = str(args.get('reason') or '').strip()
+        if reason:
+            return _preview_lines(reason, 40)
+    if name == 'exit_plan_mode':
+        plan = str(args.get('plan') or '').strip()
+        if plan:
+            return _preview_lines(plan, 60)
+    if name == 'post_message':
+        text = str(args.get('text') or '').strip()
+        if text:
+            return text
+    if name == 'swarm':
+        parts = []
+        head = ' '.join(str(args.get(k) or '').strip() for k in ('action', 'name', 'title') if args.get(k))
+        if head:
+            parts.append(head)
+        meta = [f'{k}: {args[k]}' for k in ('workspace', 'model', 'fork', 'n') if args.get(k) not in (None, '')]
+        tasks = _parse_structured_arg(args.get('tasks'))
+        if isinstance(tasks, list) and tasks:
+            meta.append('tasks: ' + ', '.join(str(t) for t in tasks))
+        if meta:
+            parts.append(' · '.join(meta))
+        brief = str(args.get('brief') or '').strip()
+        if brief:
+            parts.append(_preview_lines(brief, 40))
+        if parts:
+            return '\n\n'.join(parts)
+    if name == 'invoke_subagent':
+        meta = [f'{k}: {args[k]}' for k in ('Role', 'TypeName', 'Model') if args.get(k)]
+        prompt = str(args.get('Prompt') or '').strip()
+        parts = []
+        if meta:
+            parts.append(' · '.join(meta))
+        if prompt:
+            parts.append(_preview_lines(prompt, 40))
+        if parts:
+            return '\n\n'.join(parts)
+    if name == 'send_message':
+        recipient = str(args.get('Recipient') or '').strip()
+        message = str(args.get('Message') or '').strip()
+        if recipient or message:
+            return (f'To: {recipient}\n{message}' if recipient else message).strip()
+    if name == 'schedule':
+        parts = []
+        if args.get('CronExpression'):
+            parts.append(f"Cron: {args['CronExpression']}")
+        elif args.get('DurationSeconds') is not None:
+            parts.append(f"Duration: {args['DurationSeconds']}s")
+        if args.get('TimerCondition'):
+            parts.append(f"Condition: {args['TimerCondition']}")
+        if args.get('Prompt'):
+            parts.append(str(args['Prompt']).strip())
+        if parts:
+            return '\n'.join(parts)
+    if name == 'ask_question':
+        questions = _parse_structured_arg(args.get('questions'))
+        if isinstance(questions, list) and questions:
+            blocks = []
+            for idx, q in enumerate(questions, 1):
+                if not isinstance(q, dict):
+                    continue
+                qtext = str(q.get('question') or '').strip()
+                opts = q.get('options')
+                block = [f'{idx}. {qtext}' if qtext else f'{idx}.']
+                if isinstance(opts, list):
+                    for opt in opts:
+                        if isinstance(opt, str):
+                            block.append(f'  - {opt}')
+                        elif isinstance(opt, dict):
+                            block.append(f"  - {opt.get('text') or opt.get('label') or ''}")
+                blocks.append('\n'.join(block))
+            if blocks:
+                return '\n\n'.join(blocks)
+    if name == 'search_web':
+        query = str(args.get('query') or '').strip()
+        domain = str(args.get('domain') or '').strip()
+        if query:
+            return f'{query}\nDomain: {domain}'.strip() if domain else query
     try:
         return json.dumps(args, ensure_ascii=False, indent=2)
     except (TypeError, ValueError):
@@ -306,7 +505,23 @@ def compute_turn_fork_points(steps, *, session_active=False):
     return points
 
 
-def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
+def advance_turn_status(previous, step):
+    """Fold native status without mistaking cleared/unknown steps for recovery."""
+    status = str(step.get('status') or 'DONE')
+    kind = str(step.get('type') or '')
+    if status == 'CLEARED':
+        return previous
+    if status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED') or kind == 'ERROR_MESSAGE':
+        return 'failed'
+    if kind == 'PLANNER_RESPONSE' and status == 'DONE':
+        return 'completed'
+    if status in ('RUNNING', 'PENDING', 'IN_PROGRESS') and previous != 'failed':
+        return 'inProgress'
+    return previous
+
+
+def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
+                    initial_turn_start=None, initial_turn_status='completed'):
     """Convert ordered transcript steps into (messages, turns, context_usage)."""
     messages = []
     turns = []
@@ -323,6 +538,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
     def ensure_turn(step_idx, status='completed'):
         nonlocal current_turn
         if current_turn is None:
+            if type(initial_turn_start) is int:
+                step_idx = initial_turn_start
+                status = initial_turn_status
             current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx}
             turns.append(current_turn)
         return current_turn
@@ -336,7 +554,17 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
         step_ts = _parse_iso_seconds(step.get('created_at'))
         if step_ts is not None:
             step_ts *= 1000
-        is_last = idx == len(steps) - 1
+
+        if step.get('_statusOnly') is True:
+            if step_type == 'USER_INPUT':
+                pending_tool_msgs.clear()
+                current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed',
+                                'messages': [], '_startStep': step_index}
+                turns.append(current_turn)
+            else:
+                turn = ensure_turn(step_index)
+                turn['status'] = advance_turn_status(turn['status'], step)
+            continue
 
         followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
         if step_type == 'USER_INPUT' or followup_text is not None:
@@ -358,10 +586,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
             continue
 
         turn = ensure_turn(step_index)
-        if step_status in ('RUNNING', 'PENDING', 'IN_PROGRESS') or (is_last and session_active):
-            turn['status'] = 'inProgress'
-        elif step_status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED'):
-            turn['status'] = 'failed'
+        turn['status'] = advance_turn_status(turn['status'], step)
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()
@@ -518,6 +743,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
         for idx_a, msg in enumerate(assistants):
             msg['phase'] = 'final_answer' if (turn_status == 'completed' and idx_a == len(assistants) - 1) else 'commentary'
         start_step = turn.pop('_startStep', None)
+        if isinstance(start_step, int):
+            turn['sequence'] = start_step
         if is_active_tail or start_step not in fork_points:
             continue
         fork_step = fork_points[start_step]

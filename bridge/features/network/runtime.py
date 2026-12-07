@@ -328,6 +328,26 @@ class RuntimeNetworkMonitor:
                     LOGGER.exception('Network route check failed')
             return list(self.active)
 
+    def apply_preferences(self, preferences):
+        """An explicit edit applies immediately even when automatic adaptation is off."""
+        rows = self.enumerator()
+        with self.lock:
+            old = self.preferences
+            self.preferences = dict(preferences)
+            self.interfaces = rows
+            self.active, error = self.manager.apply(self._desired())
+            if error:
+                self.preferences = old
+                self.active, _ = self.manager.apply(self._desired())
+                self._publish()
+                raise ValueError(error)
+            self._generation += 1
+            self.pending = list(self.active)
+            self.pending_since = self.clock()
+            self._retry_at = 0.0
+            self._retry_delay = self.RETRY_MIN
+            self._publish()
+
     def _wait_interval(self):
         with self.lock:
             now = self.clock()

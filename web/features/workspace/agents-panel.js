@@ -46,10 +46,11 @@ class AgentsPanel {
       const row=this.node('div','wb-agent-card'+(expandable?' wb-task-expandable':''));row.dataset.task=task.id;
       const title=this.workbench.raw(this.node('strong','',task.title||task.id));
       const meta=this.node('small','',[this.taskStatusLabel(task.status),task.kind==='swarm'?BridgeI18n.t('协作面板'):''].filter(Boolean).join(' · '));
+      const subtitle=task.subtitle?this.workbench.raw(this.node('small','wb-task-subtitle',task.subtitle)):null;
       if(expandable){
         const trigger=this.button('',()=>this.showTask(task));trigger.className='wb-task-trigger';
-        trigger.append(title,meta);row.append(trigger);
-      }else row.append(title,meta);
+        trigger.append(title,meta,...(subtitle?[subtitle]:[]));row.append(trigger);
+      }else row.append(title,meta,...(subtitle?[subtitle]:[]));
       if(task.cancellable&&this.workbench.stopTask){const stop=this.button(BridgeI18n.t('停止此任务'),async()=>{
         if(this.stopping||this.disposed)return;this.stopping=true;stop.disabled=true;
         try{const result=await this.workbench.stopTask(this.session,task.id);if(result)this.workbench.notify(BridgeI18n.t('已提交停止请求'));}
@@ -71,13 +72,24 @@ class AgentsPanel {
       const result=await this.workbench.request(this.url(task.id),undefined,controller.signal);if(controller.signal.aborted)return;
       const stamp=JSON.stringify([result,BridgeI18n.language()]);if(stamp===this.detailStamp)return;this.detailStamp=stamp;
       const scroll=this.detail.scrollTop,follow=this.detail.scrollHeight-this.detail.clientHeight-scroll<60;this.detail.replaceChildren();
-      const summary=result.task||task,detail=result.detail||{};
+      const summary=result.task||task,detail=result.detail||{},kind=detail.kind||summary.kind;
       this.detail.append(this.node('p','wb-status',this.taskStatusLabel(summary.status)));
       if(detail.truncated)this.detail.append(this.node('p','wb-status',BridgeI18n.t('内容较长，仅展示最新部分。')));
-      if(Array.isArray(detail.entries)&&detail.entries.length){
+      const hasText=typeof detail.text==='string'&&detail.text.length>0;
+      const hasEntries=Array.isArray(detail.entries)&&detail.entries.length>0;
+      if(hasText){
+        if(kind==='swarm'||kind==='subagent'){
+          const overview=this.workbench.raw(this.node('div','wb-task-overview'));
+          if(typeof renderMarkdown==='function')renderMarkdown(overview,detail.text,[],()=>'');
+          else overview.textContent=detail.text;
+          this.detail.append(overview);
+        }else this.detail.append(this.workbench.raw(this.node('pre','wb-task-log',detail.text)));
+      }
+      if(hasEntries){
         for(const entry of detail.entries){
           const body=this.node('div','wb-agent-message');
-          const header=[entry.seq!=null?'#'+entry.seq:'',entry.agent||entry.sender||entry.role||'',entry.kind||'',entry.time||entry.timestamp||''].filter(Boolean).join(' · ');
+          const stampText=entry.time||(typeof entry.timestamp==='number'&&Number.isFinite(entry.timestamp)?new Date(entry.timestamp).toLocaleString(typeof BridgeI18n==='undefined'?'zh-CN':BridgeI18n.locale()):entry.timestamp||'');
+          const header=[entry.seq!=null?'#'+entry.seq:'',entry.agent||entry.sender||entry.role||'',entry.kind||'',stampText].filter(Boolean).join(' · ');
           if(header)body.append(this.workbench.raw(this.node('small','',header)));
           const content=String(entry.text??entry.message??entry.content??'');
           if(content){
@@ -89,9 +101,7 @@ class AgentsPanel {
           }
           this.detail.append(body);
         }
-      }else if(typeof detail.text==='string'&&detail.text){
-        this.detail.append(this.workbench.raw(this.node('pre','wb-task-log',detail.text)));
-      }else{
+      }else if(!hasText){
         this.detail.append(this.node('p','wb-empty',BridgeI18n.t('暂无可展示的任务详情。')));
       }
       this.detail.scrollTop=follow?this.detail.scrollHeight:scroll;

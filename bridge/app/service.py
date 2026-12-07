@@ -346,7 +346,7 @@ class Bridge:
     def observation_enabled(self):
         return True
 
-    def __init__(self, codex_home, data_dir, host="local", alias=None, ipc_path=None, codex_bin=None, goal_rpc=None, owner_goal=None, cli_sessions=None, entry_label=None, owner_guard=None, observation_enabled=None):
+    def __init__(self, codex_home, data_dir, host="local", alias=None, ipc_path=None, codex_bin=None, goal_rpc=None, owner_goal=None, cli_sessions=None, entry_label=None, owner_guard=None, observation_enabled=None, *, desktop_account_events=False):
         self.host = host
         if observation_enabled is not None:
             self.observation_enabled = observation_enabled
@@ -396,7 +396,7 @@ class Bridge:
         self.uploads = Uploads(data_dir, (lambda *args: upload_file(alias, *args)) if alias else None)
         executable_getter = (lambda: self.catalog_reader.executable) if self.local else None
         self.account = Account(codex_home, data_dir, codex_bin, executable_getter=executable_getter) if self.local else None
-        self.accounts = Accounts(self) if self.local else None
+        self.accounts = Accounts(self, desktop_events=desktop_account_events) if self.local else None
         self.cli_access = CliAccess(self) if host == "local" else None
         self.wsl_accounts = None
         if host == 'local' and sys.platform == 'win32':

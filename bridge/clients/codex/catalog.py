@@ -41,6 +41,15 @@ class SkillPathChanged(ValueError):
     pass
 
 
+def _copy_json_value(value):
+    """Copy JSON containers recursively while returning immutable scalars directly."""
+    if isinstance(value, dict):
+        return {key: _copy_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_json_value(item) for item in value]
+    return value
+
+
 class ModelStore:
     """Durable catalog keyed by a digest of the execution identity."""
 
@@ -54,12 +63,22 @@ class ModelStore:
     @staticmethod
     def directory(value):
         """Share discovery metadata, never a conversation's current state."""
-        result = {key: copy.deepcopy(value[key]) for key in
-                  ('models', 'groups', 'modelSource', 'source', 'modelSourcesVersion', 'fastMode', 'usageSummary') if key in value}
-        if isinstance(result.get('groups'), list):
-            result['groups'] = [{key: item for key, item in group.items()
-                if key in ('id', 'name', 'label', 'surface', 'source', 'models', 'modelSourcesVersion', 'usageSummary')}
-                for group in result['groups'] if isinstance(group, dict)]
+        result = {}
+        for key in ('models', 'groups', 'modelSource', 'source', 'modelSourcesVersion', 'fastMode', 'usageSummary'):
+            if key not in value:
+                continue
+            if key == 'groups' and isinstance(value[key], list):
+                result['groups'] = [
+                    {
+                        item_key: _copy_json_value(item)
+                        for item_key, item in group.items()
+                        if item_key in ('id', 'name', 'label', 'surface', 'source', 'models', 'modelSourcesVersion', 'usageSummary')
+                    }
+                    for group in value[key]
+                    if isinstance(group, dict)
+                ]
+            else:
+                result[key] = _copy_json_value(value[key])
         return result
 
     def _connect(self):

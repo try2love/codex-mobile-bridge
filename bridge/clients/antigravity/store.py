@@ -8,13 +8,14 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import threading
 import time
 from urllib.parse import unquote, urlsplit
 
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
-    SURFACE_LABELS, compute_turn_fork_points, extract_user_text, gateway_id,
+    SURFACE_LABELS, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
     is_user_turn_step, normalize_steps, revert_message_id,
 )
 
@@ -27,8 +28,12 @@ SURFACE_DIRS = (
 _FRACTION_RE = re.compile(r'\.(\d+)')
 _MAX_FULL_FIELD_CHARS = 65536
 _MAX_ANNOTATION_BYTES = 65536
+_MAX_ANNOTATION_CACHE = 512
 _MAX_TASK_DETAIL_BYTES = 65536
 _TRANSCRIPT_CACHE_TTL = 1.0
+_PROJECTS_CACHE_TTL = 5.0
+_ANNOTATION_CACHE = OrderedDict()
+_ANNOTATION_CACHE_LOCK = threading.Lock()
 _PBTXT_ESCAPE_RE = re.compile(r'\\([0-7]{1,3}|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[abfnrtv\\\'"])')
 _PBTXT_SIMPLE_ESCAPES = {
     'a': b'\a', 'b': b'\b', 'f': b'\f', 'n': b'\n', 'r': b'\r', 't': b'\t', 'v': b'\v',
@@ -181,6 +186,12 @@ def _parse_annotation_pbtxt(text):
                 result['archived'] = True
             elif lower == 'false':
                 result['archived'] = False
+        elif field == 'plan_execute':
+            lower = val.lower()
+            if lower == 'true':
+                result['planExecute'] = True
+            elif lower == 'false':
+                result['planExecute'] = False
     return result
 
 
@@ -191,14 +202,27 @@ def _read_annotation_pbtxt(surface_root, conversation_id):
     ann_dir = Path(surface_root) / 'annotations'
     path = ann_dir / f'{conversation_id}.pbtxt'
     try:
-        if ann_dir.is_symlink() or path.is_symlink() or not path.is_file():
+        if ann_dir.is_symlink() or path.is_symlink():
             return {}, False
-        if path.stat().st_size > _MAX_ANNOTATION_BYTES:
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_ANNOTATION_BYTES:
             return {}, False
+        cache_key = (str(path), st.st_mtime_ns, st.st_size)
+        with _ANNOTATION_CACHE_LOCK:
+            cached = _ANNOTATION_CACHE.get(cache_key)
+            if cached is not None:
+                _ANNOTATION_CACHE.move_to_end(cache_key)
+                return dict(cached), True
         text = path.read_text(encoding='utf-8', errors='replace')
     except OSError:
         return {}, False
-    return _parse_annotation_pbtxt(text), True
+    parsed = _parse_annotation_pbtxt(text)
+    with _ANNOTATION_CACHE_LOCK:
+        _ANNOTATION_CACHE[cache_key] = dict(parsed)
+        _ANNOTATION_CACHE.move_to_end(cache_key)
+        while len(_ANNOTATION_CACHE) > _MAX_ANNOTATION_CACHE:
+            _ANNOTATION_CACHE.popitem(last=False)
+    return dict(parsed), True
 
 
 def read_annotation_pbtxt(surface_root, conversation_id):
@@ -290,6 +314,7 @@ class AntigravityStore:
         self.scratch_dir = Path(scratch_dir)
         self.home = Path(home).expanduser().resolve() if home else Path.home().resolve()
         self._transcript_cache = OrderedDict()
+        self._projects_cache = None
         self._cache_lock = threading.Lock()
         self._sid_index = OrderedDict()
         self._native_sids = OrderedDict()
@@ -366,7 +391,19 @@ class AntigravityStore:
 
     def _query_summaries_with_archived(self, db_path, sql, params=()):
         def read(conn):
-            rows = [dict(row) for row in conn.execute(sql, params)]
+            query_sql = sql
+            if '{columns}' in sql:
+                table_cols = {
+                    row[1]
+                    for row in conn.execute('PRAGMA table_info(conversation_summaries)')
+                }
+                cols = (
+                    f'{self._SUMMARY_COLUMNS}, last_user_input_time'
+                    if 'last_user_input_time' in table_cols
+                    else self._SUMMARY_COLUMNS
+                )
+                query_sql = sql.format(columns=cols)
+            rows = [dict(row) for row in conn.execute(query_sql, params)]
             ids = [row['conversation_id'] for row in rows]
             fts_archived = set()
             try:
@@ -400,10 +437,15 @@ class AntigravityStore:
         else:
             archived = cid in fts_archived
         updated_at = parse_timestamp(row.get('last_modified_time'))
+        raw_input_time = row.get('last_user_input_time')
+        input_ts = parse_timestamp(raw_input_time) if raw_input_time not in (None, '') else 0.0
+        last_user_input_at = (
+            input_ts if input_ts >= 1e12 else input_ts * 1000.0
+        ) if input_ts > 0.0 else None
         active = bool(row.get('not_fully_idle')) or str(row.get('status') or '').endswith('_RUNNING')
         backend = self._backend_for(dir_key, str(row.get('source') or ''))
         project_name = Path(cwd).name if cwd else SURFACE_LABELS.get(dir_key, 'Antigravity')
-        return {
+        summary = {
             'id': sid,
             'nativeId': cid,
             'surfaceDirKey': dir_key,
@@ -417,11 +459,15 @@ class AntigravityStore:
             'projectName': project_name,
             'updatedAt': updated_at,
             'archived': archived,
+            'planExecute': bool(annotation.get('planExecute')),
             'status': 'active' if active else 'idle',
             'notFullyIdle': bool(row.get('not_fully_idle')),
             'stepCount': int(row.get('step_count') or 0),
             'runtimeKnown': True,
         }
+        if last_user_input_at is not None:
+            summary['lastUserInputAt'] = last_user_input_at
+        return summary
 
     def _cold_brain_summary(self, surface, cid):
         sid = gateway_id(surface['key'], cid)
@@ -452,6 +498,7 @@ class AntigravityStore:
             'projectName': surface['name'],
             'updatedAt': mtime,
             'archived': bool(annotation.get('archived')),
+            'planExecute': bool(annotation.get('planExecute')),
             'status': 'idle',
             'notFullyIdle': False,
             'stepCount': 0,
@@ -464,7 +511,7 @@ class AntigravityStore:
         seen_native = set()
         index_updates = {}
         sql = (
-            f'SELECT {self._SUMMARY_COLUMNS} '
+            'SELECT {columns} '
             'FROM conversation_summaries '
             'WHERE nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = "") '
             'ORDER BY last_modified_time DESC LIMIT 300'
@@ -496,7 +543,7 @@ class AntigravityStore:
             db_path = root / 'conversation_summaries.db'
             rows, fts_archived = self._query_summaries_with_archived(
                 db_path,
-                f'SELECT {self._SUMMARY_COLUMNS} FROM conversation_summaries '
+                'SELECT {columns} FROM conversation_summaries '
                 'WHERE conversation_id = ? AND nesting_depth = 0 '
                 'AND (parent_conversation_id IS NULL OR parent_conversation_id = "") LIMIT 1',
                 (cid,),
@@ -543,7 +590,7 @@ class AntigravityStore:
             if cid:
                 rows, archived = self._query_summaries_with_archived(
                     db_path,
-                    f'SELECT {self._SUMMARY_COLUMNS} FROM conversation_summaries WHERE conversation_id = ? '
+                    'SELECT {columns} FROM conversation_summaries WHERE conversation_id = ? '
                     'AND nesting_depth = 0 AND (parent_conversation_id IS NULL OR parent_conversation_id = "")',
                     (cid,),
                 )
@@ -954,6 +1001,7 @@ class AntigravityStore:
 
         meta = self._load_task_metadata(surface_root, conversation_id)
         rows = self._discover_child_rows(surface_root, conversation_id, meta)
+        row_by_cid = {str(r.get('conversation_id') or ''): r for r in rows}
         running_set = set(running_cids or ())
         summary_by_id = {t['id']: dict(t) for t in (tasks or ()) if isinstance(t, dict) and t.get('id')}
 
@@ -961,6 +1009,16 @@ class AntigravityStore:
             if not meta['has_swarm']:
                 raise ValueError('当前会话没有 Swarm 留言板记录')
             members_map = meta['members_doc'].get('members') if isinstance(meta['members_doc'].get('members'), dict) else {}
+            if members_map and conversation_id not in row_by_cid:
+                db_path = Path(surface_root) / 'conversation_summaries.db'
+                parent_rows = self._query_db(
+                    db_path,
+                    'SELECT conversation_id, status, not_fully_idle, killed '
+                    'FROM conversation_summaries WHERE conversation_id = ? LIMIT 1',
+                    (conversation_id,),
+                )
+                if parent_rows:
+                    row_by_cid[conversation_id] = parent_rows[0]
             goal_obj = meta['plan'].get('goal') if isinstance(meta['plan'].get('goal'), dict) else {}
             plan_tasks = meta['plan'].get('tasks') if isinstance(meta['plan'].get('tasks'), dict) else {}
             threads = meta['plan'].get('threads') if isinstance(meta['plan'].get('threads'), list) else []
@@ -988,9 +1046,26 @@ class AntigravityStore:
                     role = str(info.get('role') or 'worker').strip()
                     model = str(info.get('applied_model') or info.get('model') or '').strip()
                     mcid = str(info.get('conversation_id') or '').strip()
-                    phase = 'RUNNING' if (mcid in running_set or info.get('phase') == 'RUNNING') else str(info.get('phase') or info.get('desired_state') or '')
-                    if info.get('killed'):
+                    member_row = row_by_cid.get(mcid) if mcid else None
+                    raw_member_status = str((member_row or {}).get('status') or '')
+                    db_running = bool(
+                        member_row and (member_row.get('not_fully_idle') or raw_member_status.endswith('_RUNNING'))
+                    )
+                    db_idle = bool(member_row and not db_running)
+                    if info.get('killed') or (member_row and member_row.get('killed')):
                         phase = 'KILLED'
+                    elif mcid and mcid in running_set:
+                        phase = 'RUNNING'
+                    else:
+                        phase = str(info.get('phase') or info.get('desired_state') or '').strip()
+                        if phase == 'RUNNING':
+                            if 'ERROR' in raw_member_status or 'FAIL' in raw_member_status:
+                                phase = 'FAILED'
+                            elif mcid == conversation_id:
+                                if not live or db_idle or not member_row:
+                                    phase = 'IDLE'
+                            elif not live or db_idle or (live and mcid):
+                                phase = 'IDLE'
                     brief = str(plan_tasks.get(name) or '').strip()
                     line = f'- **@{name}** ({role}' + (f' · {model}' if model else '') + (f' · {phase}' if phase else '') + ')'
                     if brief:
@@ -1061,7 +1136,6 @@ class AntigravityStore:
 
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', task_id) or task_id == conversation_id:
             raise ValueError('找不到属于当前会话的子代理任务')
-        row_by_cid = {str(r.get('conversation_id') or ''): r for r in rows}
         if task_id not in row_by_cid and task_id not in running_set:
             raise ValueError('找不到属于当前会话的子代理任务')
         target_row = row_by_cid.get(task_id) or {'conversation_id': task_id, 'status': 'CASCADE_RUN_STATUS_RUNNING'}
@@ -1090,21 +1164,63 @@ class AntigravityStore:
                 raw, truncated = self._read_bounded_tail(transcript_path, _MAX_TASK_DETAIL_BYTES)
                 text_data = raw.decode('utf-8', errors='replace')
                 if truncated:
-                    nl = text_data.find('\n')
-                    text_data = text_data[nl + 1:] if nl >= 0 else ''
-                steps = self._reconcile_steps_from_text(text_data)
-                messages, _, _ = normalize_steps(steps, session_active=is_active)
-                for msg in messages:
-                    entry = {
-                        'id': msg.get('id') or '',
-                        'role': msg.get('role') or 'activity',
-                        'text': msg.get('text') or '',
+                    # The final JSONL delimiter does not start another complete record.
+                    nl = text_data.rstrip('\r\n').find('\n')
+                    if nl >= 0:
+                        text_data = text_data[nl + 1:]
+                    else:
+                        stripped = text_data.strip()
+                        try:
+                            parsed_single = json.loads(stripped)
+                            text_data = stripped if isinstance(parsed_single, dict) else ''
+                        except ValueError:
+                            text_data = ''
+                            if stripped:
+                                entries.append({
+                                    'id': 'truncated-tail',
+                                    'role': 'activity',
+                                    'title': '日志尾部预览（单行超过 64 KiB）',
+                                    'text': stripped,
+                                })
+                steps = self._reconcile_steps_from_text(text_data) if text_data else []
+                if steps and transcript_path == compact_path:
+                    truncated_indices = {
+                        step['step_index']
+                        for step in steps
+                        if isinstance(step.get('truncated_fields'), list) and step['truncated_fields']
                     }
-                    if msg.get('title'):
-                        entry['title'] = msg['title']
-                    if msg.get('timestamp') is not None:
-                        entry['timestamp'] = msg['timestamp']
-                    entries.append(entry)
+                    if truncated_indices:
+                        full_path = self._confined_sys_path(surface_root, task_id, 'logs', 'transcript_full.jsonl')
+                        if full_path is not None and full_path.is_file():
+                            try:
+                                full_raw, full_truncated = self._read_bounded_tail(full_path, _MAX_TASK_DETAIL_BYTES)
+                                full_text = full_raw.decode('utf-8', errors='replace')
+                                if full_truncated:
+                                    full_nl = full_text.find('\n')
+                                    full_text = full_text[full_nl + 1:] if full_nl >= 0 else ''
+                                full_steps = self._reconcile_steps_from_text(full_text) if full_text else []
+                                hydrated = {
+                                    s['step_index']: _cap_large_fields(s)
+                                    for s in full_steps
+                                    if s.get('step_index') in truncated_indices
+                                }
+                                if hydrated:
+                                    steps = [hydrated.get(s.get('step_index'), s) for s in steps]
+                            except OSError:
+                                pass
+                if steps:
+                    messages, _, _ = normalize_steps(steps, session_active=is_active)
+                    for msg in messages:
+                        entry = {
+                            'id': msg.get('id') or '',
+                            'role': msg.get('role') or 'activity',
+                            'text': msg.get('text') or '',
+                        }
+                        if msg.get('title'):
+                            entry['title'] = msg['title']
+                        if msg.get('timestamp') is not None:
+                            entry['timestamp'] = msg['timestamp']
+                        entries.append(entry)
             except OSError:
                 entries = []
                 truncated = False
@@ -1202,10 +1318,17 @@ class AntigravityStore:
                 return revert_message_id(step)
         raise ValueError('目标不是当前原会话的用户消息')
 
-    def read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None, session_active=False):
+    def read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
+                             session_active=False, extra_tail_steps=None):
         """Read a reverse-paginated slice of transcript.jsonl with targeted full-line hydration."""
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', str(conversation_id or '')) or (Path(surface_root) / 'brain' / conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
+        if extra_tail_steps:
+            return self._read_transcript_page(
+                surface_root, conversation_id, limit=limit,
+                before=before, session_active=session_active,
+                extra_tail_steps=extra_tail_steps,
+            )
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
         key = (str(logs_dir), int(limit or 40), '' if before is None else str(before), bool(session_active))
         started = time.monotonic()
@@ -1237,20 +1360,13 @@ class AntigravityStore:
                     self._transcript_cache.popitem(last=False)
         return result
 
-    def _read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None, session_active=False):
+    def _read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
+                              session_active=False, extra_tail_steps=None):
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', conversation_id) or (Path(surface_root)/'brain'/conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
         compact_path = logs_dir / 'transcript.jsonl'
         full_path = logs_dir / 'transcript_full.jsonl'
-        if not compact_path.is_file():
-            return {
-                'messages': [],
-                'turns': [],
-                'history': {'hasMore': False, 'before': None},
-                'contextUsage': None,
-            }
-
         before_index = None
         if before is not None and str(before).strip() != '':
             try:
@@ -1258,7 +1374,8 @@ class AntigravityStore:
             except ValueError as exc:
                 raise ValueError('历史游标格式无效') from exc
 
-        all_steps = self._load_reconciled_steps(compact_path)
+        all_steps = self._load_reconciled_steps(compact_path) if compact_path.is_file() else []
+        last_step_index = all_steps[-1]['step_index'] if all_steps else None
         turn_fork_points = compute_turn_fork_points(all_steps, session_active=session_active)
         steps = [s for s in all_steps if before_index is None or s['step_index'] < before_index]
 
@@ -1280,6 +1397,16 @@ class AntigravityStore:
             if earlier_users:
                 start_pos = earlier_users[-1]
 
+        # A bounded page may start inside a native turn. Its identity still
+        # belongs to the original user boundary, not the moving page cursor.
+        initial_turn_start = steps[0]['step_index'] if steps else None
+        initial_turn_status = 'completed'
+        for prior in steps[:start_pos]:
+            if is_user_turn_step(prior):
+                initial_turn_start = prior['step_index']
+                initial_turn_status = 'completed'
+            else:
+                initial_turn_status = advance_turn_status(initial_turn_status, prior)
         has_more = start_pos > 0
         page = steps[start_pos:] if has_more else steps
         next_before = str(page[0]['step_index']) if has_more and page else None
@@ -1314,16 +1441,30 @@ class AntigravityStore:
             if hydrated:
                 page = [hydrated.get(step['step_index'], step) for step in page]
 
+        if before_index is None and extra_tail_steps:
+            tail = [
+                dict(step) for step in extra_tail_steps
+                if isinstance(step, dict)
+                and isinstance(step.get('step_index'), int)
+                and (last_step_index is None or step['step_index'] > last_step_index)
+            ]
+            if tail:
+                tail.sort(key=lambda item: item['step_index'])
+                page = list(page) + tail
+
         messages, turns, usage = normalize_steps(
             page,
             session_active=session_active and before_index is None,
             turn_fork_points=turn_fork_points,
+            initial_turn_start=initial_turn_start,
+            initial_turn_status=initial_turn_status,
         )
         return {
             'messages': messages,
             'turns': turns,
             'history': {'hasMore': has_more, 'before': next_before},
             'contextUsage': usage,
+            '_lastStepIndex': last_step_index,
         }
 
     @staticmethod
@@ -1429,8 +1570,28 @@ class AntigravityStore:
             'mediaType': mime,
         }
 
+    def _projects_db_stamp(self):
+        stamps = []
+        for key, rel in SURFACE_DIRS:
+            root = (self.home / rel).resolve()
+            sigs = []
+            for name in ('conversation_summaries.db', 'conversation_summaries.db-wal'):
+                try:
+                    st = (root / name).stat()
+                    sigs.append((st.st_mtime_ns, st.st_size))
+                except OSError:
+                    sigs.append(None)
+            stamps.append((key, str(root), tuple(sigs)))
+        return (str(self.home), tuple(stamps))
+
     def discover_projects(self):
         """Aggregate distinct local workspace directories from recent conversations."""
+        started = time.monotonic()
+        stamp = self._projects_db_stamp()
+        with self._cache_lock:
+            cached = self._projects_cache
+            if cached is not None and cached[0] == stamp and 0 <= started - cached[2] < _PROJECTS_CACHE_TTL:
+                return [dict(item) for item in cached[1]]
         projects = []
         seen = set()
         for session in self.list_sessions():
@@ -1449,4 +1610,7 @@ class AntigravityStore:
                 'host': 'local',
                 'surface': surface,
             })
+        if stamp == self._projects_db_stamp():
+            with self._cache_lock:
+                self._projects_cache = (stamp, [dict(item) for item in projects], started)
         return projects

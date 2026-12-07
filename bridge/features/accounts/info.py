@@ -1,19 +1,21 @@
 """Read-only per-account metadata and actual local connection identification."""
 import hashlib
 import os
+import secrets
 import threading
 import time
 
 from bridge.features.accounts.account import Account, AccountError
 from bridge.clients.codex.catalog import Catalog
-from bridge.features.notifications.channels import read_json
+from bridge.features.notifications.channels import read_json, write_json
 
 CURRENT_LOGIN_ID = 'current-login'
 
 
 class AccountInfo:
-    def __init__(self, manager):
+    def __init__(self, manager, *, desktop_events=False):
         self.manager = manager
+        self.desktop_events = desktop_events
         self.identity = None
         self.stamp = None
         self.probing = False
@@ -150,6 +152,20 @@ class AccountInfo:
             with self.manager.lock:
                 self.checked_at = time.time()
                 self.probing = False
+            self.notify_status()
+
+    def notify_status(self):
+        if not self.desktop_events:
+            return
+        manager = self.manager
+        closed = getattr(manager.bridge, 'closed', None)
+        if manager.independent or (closed is not None and closed.is_set()):
+            return
+        try:
+            write_json(manager.bridge.data_dir/'account-status-event.json', {'revision': secrets.token_hex(12)})
+        except (OSError, ValueError):
+            # The overview can still read the result on its next poll.
+            pass
 
     def request(self, value):
         manager = self.manager
@@ -228,6 +244,8 @@ class AccountInfo:
                     info[section] = result
                 else:
                     info.pop(section, None)
+            if section == 'usage':
+                self.notify_status()
             return
         from bridge.features.accounts.accounts import ManagedRPC, token_owner, private_bytes
         manager = self.manager
@@ -289,12 +307,15 @@ class AccountInfo:
         with manager.lock:
             if self.entries.get(row['id'], {}).get(section) is not pending:
                 return
-            if any(r['id'] == row['id'] for r in manager.index['accounts']):
-                if section == 'usage' and expected_route != self.route_key_for(row['id']):
-                    self.entries.get(row['id'], {}).pop(section, None)
-                    return
+            if not any(r['id'] == row['id'] for r in manager.index['accounts']):
+                return
+            if section == 'usage' and expected_route != self.route_key_for(row['id']):
+                self.entries.get(row['id'], {}).pop(section, None)
+            else:
                 if result['status'] == 'error':
                     result = {**self.entries.get(row['id'], {}).get(section, {}), **result}
                 if expected_route:
                     result['_routeCacheKey'] = expected_route
                 self.entries.setdefault(row['id'], {})[section] = result
+        if section == 'usage':
+            self.notify_status()

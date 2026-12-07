@@ -7,7 +7,7 @@ window.runHostFileReferenceChecks=async()=>{
  input.type='file';composer.value='已有草稿';chat.append(root,button,input,composer);document.body.append(chat);
  const session={id:'fixture',host:'local'},calls=[],notices=[],located=[];
  const workspace={current:session,composer,size:n=>String(n),fileIcon:()=>document.createElement('span'),notify:text=>notices.push(text),select:()=>{},
-  url:(s,action,path)=>'/fixture/workspace/'+action+'?path='+encodeURIComponent(path),
+  url:(s,action,path,scope='host')=>'/fixture/workspace/'+action+'?path='+encodeURIComponent(path)+'&scope='+scope,
   async request(url){calls.push(url);const path=new URL(url,location.href).searchParams.get('path');
    if(url.includes('/info'))return {kind:path==='folder'?'directory':'file',name:path.split('/').at(-1),path,absolutePath:'/project/'+path};
    if(url.includes('/files/'))return {name:'inside.txt',path:'inside.txt',size:4,clickDownloadMiB:1,locatable:true,kind:'file'};
@@ -17,16 +17,33 @@ window.runHostFileReferenceChecks=async()=>{
  const panel=new ChatAttachments({root,button,input,upload:()=>{throw Error('Unexpected upload');},onChange:()=>{},chooseReference:()=>BridgeFileActions.pickReference(workspace)});panel.open('local|fixture');workspace.attachReference=info=>panel.addReference(info);
  const find=text=>[...document.querySelectorAll('dialog[open] button')].find(n=>n.textContent===text);
  try{
-  button.click();check(!!find('从本机上传'),'paperclip preserves local upload option');check(document.querySelector('.attachment-menu[open]').getBoundingClientRect().height<180,'paperclip uses a compact menu');find('引用宿主机项目文件').click();await tick();
+  button.click();check(!!find('从本机上传'),'paperclip preserves local upload option');check(document.querySelector('.attachment-menu[open]').getBoundingClientRect().height<180,'paperclip uses a compact menu');find('引用宿主机文件').click();await tick();
   let dialog=document.querySelector('dialog.host-file-picker[open]');check(!!dialog.querySelector('[data-path="folder"]'),'paperclip opens host directory directly');
   await new Promise(requestAnimationFrame);const list=dialog.querySelector('.wb-file-list'),head=dialog.querySelector('.wb-search'),top=head.getBoundingClientRect().top;check(list.scrollHeight>list.clientHeight,'long directory is constrained to its own viewport');list.scrollTop=200;await new Promise(requestAnimationFrame);check(list.scrollTop>0&&head.getBoundingClientRect().top===top&&dialog.scrollTop===0,'only file rows scroll while search stays fixed');list.scrollTop=0;
   dialog.querySelector('[data-path="folder"]').click();await tick();find('引用此文件夹').click();await tick();
   check(composer.value==='已有草稿'&&panel.references()[0].path==='folder','folder is an attachment and leaves message text unchanged');
-  button.click();find('引用宿主机项目文件').click();await tick();document.querySelector('dialog[open] [data-path="folder"]').click();await tick();document.querySelector('dialog[open] [data-path="folder/inside.txt"]').click();await tick();
+  button.click();find('引用宿主机文件').click();await tick();document.querySelector('dialog[open] [data-path="folder"]').click();await tick();document.querySelector('dialog[open] [data-path="folder/inside.txt"]').click();await tick();
   check(composer.value==='已有草稿'&&panel.references()[1].absolutePath==='/project/folder/inside.txt'&&panel.ids().length===0,'file reference retains native identity without upload');
   check(calls.every(url=>url.startsWith('/fixture/workspace/')),'reference selection fetches metadata only');
-  button.click();const before=composer.value;panel.open('local|another');find('引用宿主机项目文件').click();await tick();check(!document.querySelector('dialog[open]')&&composer.value===before,'late attachment choice cannot target another chat');panel.open('local|fixture');
-  button.click();find('引用宿主机项目文件').click();await tick();document.querySelector('dialog[open] [data-path="folder"]').click();await tick();dialog=document.querySelector('dialog[open]');let finish;workspace.request=()=>new Promise(resolve=>finish=resolve);dialog.querySelector('[data-path="folder/inside.txt"]').click();workspace.current={};finish({path:'unexpected',kind:'file'});await tick();check(composer.value===before,'late metadata from a previous session cannot append a reference');dialog.close();await tick();workspace.current=session;
+  button.click();const before=composer.value;panel.open('local|another');find('引用宿主机文件').click();await tick();check(!document.querySelector('dialog[open]')&&composer.value===before,'late attachment choice cannot target another chat');panel.open('local|fixture');
+  button.click();find('引用宿主机文件').click();await tick();document.querySelector('dialog[open] [data-path="folder"]').click();await tick();dialog=document.querySelector('dialog[open]');let finish;workspace.request=()=>new Promise(resolve=>finish=resolve);dialog.querySelector('[data-path="folder/inside.txt"]').click();workspace.current={};finish({path:'unexpected',kind:'file'});await tick();check(composer.value===before,'late metadata from a previous session cannot append a reference');dialog.close();await tick();workspace.current=session;
+  workspace.request=async url=>{
+    calls.push(url);const query=new URL(url,location.href).searchParams,path=query.get('path')||'/project';
+    check(query.get('scope')==='host','host picker explicitly requests authorized host scope');
+    if(url.includes('/info'))return {path,absolutePath:path,projectPath:null,name:path.split('/').at(-1),kind:path.endsWith('.txt')?'file':'directory',size:4};
+    return {project:'/project',path,parentPath:path==='/'?null:'/',entries:path==='/'?[{name:'outside',path:'/outside',kind:'directory'}]:[],nextOffset:null};
+  };
+  button.click();find('引用宿主机文件').click();await tick();find('上一级').click();await tick();
+  document.querySelector('dialog[open] [data-path="/outside"]').click();await tick();find('引用此文件夹').click();await tick();
+  check(panel.references().some(ref=>ref.scope==='host'&&ref.absolutePath==='/outside'),'picker can reference a folder outside the current project');
+  button.click();find('引用宿主机文件').click();await tick();
+  const pathInput=document.querySelector('dialog[open] input[type="text"]');pathInput.value='/outside/outside.txt';pathInput.form.requestSubmit();await tick();
+  check(panel.references().some(ref=>ref.scope==='host'&&ref.absolutePath==='/outside/outside.txt'),'an explicit host file path becomes a reference without upload');
+  const hostRow=document.createElement('button');chat.append(hostRow);
+  BridgeFileActions.bindRow(hostRow,workspace,session,{name:'another.txt',path:'/outside/another.txt',kind:'file',projectPath:null});
+  hostRow.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+  check(!!find('引用到消息'),'host file page offers references for files outside the project');find('引用到消息').click();await tick();
+  check(panel.references().some(ref=>ref.scope==='host'&&ref.absolutePath==='/outside/another.txt')&&composer.value===before,'host file page preserves draft text and host reference identity');
   renderChatAttachments(chat,[{type:'file',name:'inside.txt',path:'/project/inside.txt'},{type:'file',name:'outside.txt',path:'/outside/outside.txt'}],{fileUrl:item=>item.path==='/project/inside.txt'?'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+'a'.repeat(64):null});
   const caption=chat.querySelector('.timeline-attachments small'),beforeCalls=calls.length,beforeNotices=notices.length;
   check([...caption.childNodes].some(node=>node.nodeType===Node.TEXT_NODE&&node.textContent==='outside.txt')&&

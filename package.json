@@ -35,7 +35,7 @@
     "appId": "io.github.try2love.codexmobilebridge",
     "productName": "Codex Mobile Bridge",
     "beforePack": "./scripts/verify-build.cjs",
-    "afterPack": "./scripts/verify-packaged-qr.cjs",
+    "afterPack": "./scripts/finalize-desktop-package.cjs",
     "afterSign": "./scripts/sign-zcode-launcher.cjs",
     "directories": {
       "output": "dist/desktop"

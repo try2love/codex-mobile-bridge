@@ -19,13 +19,26 @@ function renderLan(){
   $('lan-scope').disabled=false;
 }
 let networkApplying=false;
+function renderNetworkAddresses(value){
+  const {connections}=value.preferences;
+  renderLocalAddresses(value);
+  for(const node of $('connections').querySelectorAll('[data-fixed-entry]')){
+    const row=connections.find(item=>item.id===node.dataset.fixedEntry);
+    if(row)updateFixedEntry(node,row);
+  }
+  for(const node of $('connections').querySelectorAll('[data-quick-entry]')){
+    updateQuickEntry(node,connections.some(row=>row.id===node.dataset.quickEntry&&row.enabled));
+  }
+}
+function renderConnectionStatus(value){
+  for(const node of document.querySelectorAll('[data-connection-status]'))node.refreshStatus(value);
+}
 function syncNetwork(value){
   if(!value||networkApplying)return;
   const p=value.preferences;
   if(value.cloudflared?.available||quickSetupDataDir!==value.dataDir)quickSetupDataDir=null;
   $('local-access').checked=p.localAccess!==false;
   $('lan').checked=p.lan;
-  renderLocalAddresses(value);
   if(!$('port-dialog').open)input('port',p.port);
   if(!$('lan-dialog').open){
     input('lan-scope',p.lanInterfaces==null?'all':'selected');
@@ -37,15 +50,9 @@ function syncNetwork(value){
     if(signature!==savedConnections)renderConnections(p.connections||[]);
     savedConnections=signature;
   }
-  for(const node of $('connections').querySelectorAll('[data-fixed-entry]')){
-    const row=p.connections.find(item=>item.id===node.dataset.fixedEntry);
-    if(row)updateFixedEntry(node,row);
-  }
-  for(const node of $('connections').querySelectorAll('[data-quick-entry]')){
-    updateQuickEntry(node,p.connections.some(row=>row.id===node.dataset.quickEntry&&row.enabled));
-  }
+  renderNetworkAddresses(value);
   $('port-value').textContent=String(p.port);
-  for(const node of document.querySelectorAll('[data-connection-status]'))node.refreshStatus(value);
+  renderConnectionStatus(value);
   const fixed=new Set(p.connections.filter(row=>row.enabled).map(row=>row.publicUrl));
   const origins=value.origins.filter(url=>!fixed.has(url)).join('\n');
   for(const [id,saved] of [['cloudflared',p.cloudflared],['origins',origins]]){

@@ -1,5 +1,5 @@
 'use strict';
-// One controller for browser, mobile WebView, and the desktop overview.
+// One controller for browser, mobile WebView, and the desktop client settings.
 class QuotaContinuationToggle {
   constructor({input,error,status,tasks,exclude,read,write,visible=()=>true}){
     Object.assign(this,{input,error,status,tasks,exclude,read,write,visible});

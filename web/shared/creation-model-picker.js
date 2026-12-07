@@ -61,7 +61,13 @@ class CreationModelPicker {
   show(catalog,preserve=false,allowDefault=true){
     const previousModel=this.model.value,previousEffort=this.effortValue;
     this.catalog=catalog;this.rows=Array.isArray(catalog?.models)?catalog.models.filter(row=>row&&typeof row.id==='string'):[];this.capabilities=catalog?.capabilities||{};
-    this.model.replaceChildren(this.option('请选择模型',''),...this.rows.map(row=>this.option(row.name||row.id,row.id)),...(this.capabilities.manualModels?[this.option('手动输入模型','__manual__')]:[]));
+    const modelNodes=this.rows.some(row=>row.orchestrator===true)?(()=>{
+      const regular=this.rows.filter(row=>row.orchestrator!==true),orchestrators=this.rows.filter(row=>row.orchestrator===true),group=document.createElement('optgroup');
+      group.label='Orchestrator';group.setAttribute('label','Orchestrator');
+      group.append(...orchestrators.map(row=>this.option(row.plannerName||row.name||row.id,row.id)));
+      return [...regular.map(row=>this.option(row.name||row.id,row.id)),group];
+    })():this.rows.map(row=>this.option(row.name||row.id,row.id));
+    this.model.replaceChildren(this.option('请选择模型',''),...modelNodes,...(this.capabilities.manualModels?[this.option('手动输入模型','__manual__')]:[]));
     const defaults=this.rows.filter(row=>row.isDefault===true),proposed=preserve?previousModel:allowDefault?(catalog?.currentModel||(defaults.length===1?defaults[0].id:'')):'';
     this.model.value=this.rows.some(row=>row.id===proposed)||proposed==='__manual__'&&this.capabilities.manualModels?proposed:'';
     if(!preserve){this.manualModel.value='';this.manualEffort.value='';}

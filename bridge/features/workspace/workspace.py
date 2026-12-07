@@ -230,22 +230,7 @@ class Workspace:
                         'absolutePath': display_absolute_path(str(self.root.joinpath(*parts)))}
 
     def references(self, references):
-        """Resolve metadata only, against this session's current project boundary."""
-        if not isinstance(references, list) or len(references) > 10:
-            raise ValueError('每条消息最多添加 10 个不同附件')
-        result, seen = [], set()
-        for reference in references:
-            if not isinstance(reference, dict) or set(reference) != {'path', 'absolutePath'}:
-                raise ValueError('项目文件引用无效，请重新选择')
-            info = self.info(reference['path'])
-            if info['absolutePath'] != reference['absolutePath']:
-                raise ValueError('项目目录已变化，请重新选择引用文件')
-            if info['absolutePath'] in seen:
-                raise ValueError('不能重复引用同一文件或目录')
-            seen.add(info['absolutePath'])
-            result.append({'name': info['name'], 'path': info['absolutePath'],
-                           'kind': info['kind'], 'size': info['size'], 'image': None})
-        return result
+        return resolve_references(self.root, references)
 
     @contextmanager
     def archive(self, path, range_header='', if_range='', limit=None):
@@ -1011,8 +996,38 @@ def host_operation(root, action, params, history_path=None):
     return result
 
 
+def resolve_references(root, references, history_path=None):
+    """Revalidate explicit host references using the existing host browser boundary."""
+    if not isinstance(references, list) or len(references) > 10:
+        raise ValueError('每条消息最多添加 10 个不同附件')
+    result, seen = [], set()
+    for reference in references:
+        if not isinstance(reference, dict) or set(reference) not in (
+                {'path', 'absolutePath'}, {'path', 'absolutePath', 'scope'}):
+            raise ValueError('文件引用无效，请重新选择')
+        scope = reference.get('scope', 'project')
+        if scope == 'host':
+            if not isinstance(reference['path'], str) or not Path(reference['path']).is_absolute():
+                raise ValueError('宿主机文件引用需要完整路径')
+            info = host_operation(root, 'info', {'scope': 'host', 'path': reference['path']}, history_path)
+        elif scope == 'project':
+            info = Workspace(root).info(reference['path'])
+        else:
+            raise ValueError('文件引用范围无效，请重新选择')
+        if info['absolutePath'] != reference['absolutePath']:
+            raise ValueError('文件位置已变化，请重新选择引用文件')
+        if info['absolutePath'] in seen:
+            raise ValueError('不能重复引用同一文件或目录')
+        seen.add(info['absolutePath'])
+        result.append({'name': info['name'], 'path': info['absolutePath'],
+                       'kind': info['kind'], 'size': info['size'], 'image': None})
+    return result
+
+
 def operate(root, action, params, history_path=None):
     try:
+        if action == 'references':
+            return resolve_references(root, params['references'], history_path)
         if params.get('scope') == 'host':
             return host_operation(root, action, params, history_path)
         workspace = Workspace(root)
@@ -1025,7 +1040,6 @@ def operate(root, action, params, history_path=None):
         if action == 'git-action': return GitWorkspace(workspace).mutate(**params)
         if action == 'list': return workspace.listing(**params)
         if action == 'info': return workspace.info(params['path'])
-        if action == 'references': return workspace.references(params['references'])
         if action == 'archive-stream': return workspace.archive(**params)
         if action == 'preview': return workspace.read(params['path'])
         if action == 'download': return workspace.read(params['path'], download=True)

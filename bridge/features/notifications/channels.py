@@ -611,6 +611,16 @@ def channels(config):
     return result
 
 
+def _desktop_detail_reader(selected):
+    """Use only an explicitly implemented optional notification detail reader."""
+    if callable(getattr(type(selected), 'notification_detail', None)):
+        return selected.notification_detail
+    instance_dict = getattr(selected, '__dict__', None)
+    if isinstance(instance_dict, dict) and callable(instance_dict.get('notification_detail')):
+        return instance_dict['notification_detail']
+    return None
+
+
 class Notifications:
     def __init__(self, bridge, data_dir, origins=lambda: [], public_url=lambda: '', *, desktop_sessions=None):
         self.bridge, self.data_dir, self.origins = bridge, Path(data_dir), origins
@@ -931,10 +941,18 @@ class Notifications:
                 pending = previous['pending'] + [t['turnId'] for t in turns if t.get('turnId') in eligible and t.get('status') == 'completed']
                 current['pending'] = list(dict.fromkeys(pending))
                 # A reconnect may temporarily supply only an older page or no turns.
-                if previous['anchor'] is not None and anchor is None and not any(t.get('turnId') in previous['running'] or t.get('status') == 'inProgress' for t in turns):
+                if (previous['anchor'] is not None and anchor is None
+                        and not (ordered and type(previous.get('sequence')) is not int)
+                        and not any(t.get('turnId') in previous['running'] or t.get('status') == 'inProgress' for t in turns)):
                     current['anchor'] = previous['anchor']
                 present = {t.get('turnId') for t in turns}
-                current['running'] += [turn_id for turn_id in previous['running'] if turn_id not in present]
+                carried = [turn_id for turn_id in previous['running'] if turn_id not in present]
+                # A failed live turn can recover between polls without another
+                # observed inProgress snapshot. Retain eligibility, not an alert.
+                recovering = [t['turnId'] for t in turns if t.get('turnId') in eligible
+                              and t.get('status') in ('failed', 'blocked')
+                              and t.get('endReason') not in ('aborted', 'interrupted', 'forked')]
+                current['running'] += recovering + carried[:64]
             current['pending'] = [turn_id for turn_id in current['pending'] if not self.ledger.get(self._delivery_key(row, turn_id, completion=True, target=target), {}).get('delivered')]
             if current != previous:
                 self.completions[key] = current
@@ -971,18 +989,49 @@ class Notifications:
             if ordered and previous and type(previous.get('sequence')) is int:
                 newer = [t for t in turns if t['sequence'] > previous['sequence']]
             known = (previous or {}).get('turns', {})
+            pending = (previous or {}).get('pending') or ''
+            delivery = self._delivery_key(row, pending, completion='attention', target=target)
+            if self.ledger.get(delivery, {}).get('delivered'):
+                pending = ''
+            if ordered and previous and type(previous.get('sequence')) is not int and anchor is None and not newer:
+                # Re-baseline an unsequenced record whose old anchor scrolled off the tail page.
+                migrated_turns = {
+                    turn['turnId']: {
+                        'status': ('inProgress' if turn.get('willRetry') is True else turn.get('status')),
+                        'episode': known.get(turn['turnId'], {}).get('episode', 0),
+                        'sequence': turn['sequence'],
+                    }
+                    for turn in turns
+                }
+                self.attention[key] = {
+                    'anchor': turns[-1]['turnId'],
+                    'turns': dict(list(migrated_turns.items())[-128:]),
+                    'pending': pending,
+                    'title': row.get('title') or previous.get('title') or '聊天',
+                    'sequence': max(t['sequence'] for t in turns),
+                }
+                write_json(self.data_dir/'notification-attention.json', self.attention)
+                return [delivery] if pending else []
             # A truncated/older page is not a recovery or a new failure.
             if previous and anchor is None and not newer and not any(known.get(t['turnId'], {}).get('status') == 'inProgress' for t in turns):
                 return []
             eligible = {t['turnId'] for t in newer}
             observed = dict(known)
-            pending = ''
+            # A migrated pending failure may be outside this page. Preserve it
+            # until delivered, superseded by a new turn, or observed recovering.
+            pending = '' if newer else pending
+            try:
+                pending_turn = json.loads(pending)[0] if pending else None
+            except (ValueError, TypeError, IndexError):
+                pending_turn = None
             for turn in turns:
                 identifier = turn['turnId']
                 status = turn.get('status')
                 if turn.get('willRetry') is True:
                     status = 'inProgress'
                 failed = status in ('failed', 'blocked') and turn.get('endReason') not in ('aborted', 'interrupted', 'forked')
+                if identifier == pending_turn and not failed:
+                    pending = ''
                 old = known.get(identifier, {})
                 episode = old.get('episode', 0)
                 new_boundary = ordered and type(old.get('sequence')) is int and turn['sequence'] > old['sequence']
@@ -1378,7 +1427,10 @@ class Notifications:
                 self.desktop_read_order[key] = self.desktop_read_sequence
                 try:
                     read_started = time.monotonic()
-                    detail = selected.call(row['provider'], 'detail', row['id'])
+                    detail_reader = _desktop_detail_reader(selected)
+                    detail = (detail_reader(row['provider'], row['id'])
+                              if detail_reader is not None else
+                              selected.call(row['provider'], 'detail', row['id']))
                     logging.debug('notification stage=desktop-detail provider=%s work_ms=%.1f',
                                  row['provider'], (time.monotonic() - read_started) * 1000)
                     if detail.get('connected') is False or not isinstance(detail.get('turns'), list):

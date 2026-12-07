@@ -92,6 +92,22 @@ class NetworkSettingsTests(unittest.TestCase):
             stopped.set()
             worker.join()
 
+    def test_live_entry_edits_keep_gateway_instance_and_auth(self):
+        app = self.desktop
+        app.start(wait_ready=True)
+        original = app.status()['instanceId']
+        auth = app.config()['auth']
+        row = {'id': 'fixed', 'name': 'External', 'enabled': True,
+               'accessMode': 'external', 'publicUrl': 'https://fixture.example'}
+        app.network_settings({'setting': 'connection', 'id': 'fixed', 'previous': None, 'value': row})
+        self.assertEqual(app.status()['instanceId'], original)
+        saved = app.preferences()['connections'][0]
+        app.network_settings({'setting': 'connection', 'id': 'fixed', 'previous': saved, 'value': None})
+        self.assertEqual(app.status()['instanceId'], original)
+        app.network_settings({'setting': 'localAccess', 'value': False})
+        self.assertEqual(app.status()['instanceId'], original)
+        self.assertEqual(app.config()['auth'], auth)
+
     def test_live_restart_conflict_and_rollback(self):
         app = self.desktop
         app.start(wait_ready=True)

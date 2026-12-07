@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const host=fs.readFileSync(require.resolve('../shared/cloud/src/host.js'),'utf8');
-const origin='http://127.0.0.1:41001';
+const origin='http://127.0.0.1:41001',grant='a'.repeat(32);
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const response=()=>({ok:true,blob:async()=>new Blob(['image'],{type:'image/png'})});
@@ -19,7 +19,7 @@ function page(){
     static revokeObjectURL(url){revoked.push(url);}
   }
   class PageRequest extends Request {constructor(input,options){super(typeof input==='string'?new URL(input,origin):input,options);}}
-  const context={location:{origin,href:origin+'/#cmb-cloud=current-view',hash:'#cmb-cloud=current-view'},history:{replaceState(){}},
+  const context={location:new URL(origin+'/#cmb-cloud='+grant),history:{replaceState(){}},
     sessionStorage:{setItem(){},getItem(){return null;}},document:{},
     MutationObserver:class {constructor(callback){observers.push(callback);}observe(){}},
     addEventListener:(name,callback)=>{events[name]=callback;},URL:PageURL,Request:PageRequest,Headers,AbortController,Event,Blob,
@@ -31,7 +31,7 @@ function page(){
 test('cloud API images use only the current header and release their Blob on page exit',async()=>{
   const p=page(),image=new Image();p.set(image,'/api/sessions/thread/uploads/image/preview');await tick();
   const request=p.requests[0].request;
-  assert.equal(request.method,'GET');assert.equal(request.headers.get('X-CMB-Cloud-View'),'current-view');
+  assert.equal(request.method,'GET');assert.equal(request.headers.get('X-CMB-Cloud-View'),grant);
   assert.equal(request.redirect,'error');assert.equal(request.credentials,'omit');assert.equal(request.headers.get('Cookie'),null);
   assert.equal(new URL(request.url).search,'');assert.equal(new URL(request.url).hash,'');
   p.requests[0].resolve(response());await tick();assert.equal(image.src,p.created[0]);

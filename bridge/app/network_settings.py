@@ -142,6 +142,11 @@ def _apply(desktop, edit):
         temporary[edit['id']] = changed_secret['secrets']
     restart = runtime['running'] and (runtime_settings(old, prior_origins) != runtime_settings(new, origins)
                or bool(changed_secret and edit.get('value', {}).get('enabled')))
+    if runtime['running'] and record and record.get('networkSettingsManagement') and old['port'] == new['port']:
+        # The running owner commits or rolls back its own runtime and files.
+        # A timed-out reply is not permission to replay or undo a possibly completed edit.
+        return request_pairing(desktop.data_dir, {'action': 'network-settings', 'value': {
+            'instanceId': runtime['instanceId'], 'edit': edit}}, timeout=120)
     if restart:
         pending = prepare_restart(desktop, old, new, origins, temporary, record, runtime, edit.get('confirmation'))
         if pending:

@@ -1,7 +1,7 @@
 'use strict';
-const QRCode=require('qrcode');
 // Local rendering only. Do not send the bearer URL to a QR image service.
 function qrImage(url){
+  const QRCode=require('qrcode');
   return QRCode.toDataURL(url,{type:'image/png',errorCorrectionLevel:'M',margin:4,width:320});
 }
 async function pairingImage(grant){

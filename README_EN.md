@@ -290,7 +290,7 @@ The App provides:
 - **Overview:** start/stop the gateway, inspect entries, copy/open URLs and generate QR sign-in.
 - **Clients and access:** scan and configure Codex, Claude and DSH; manage lifecycle, accounts, quota and models, or start/stop the gateway.
 - **Network access:** LAN ports, Cloudflare, Tailscale, SSH servers, NAS/proxy entries and additional HTTPS addresses.
-- **Login and devices:** authentication, validity, trusted devices, login revocation and IP access rules.
+- **Sign-in & devices:** authentication, validity, trusted devices, login revocation and IP access rules.
 - **Notifications:** Bark, ntfy, PushPlus, mobile inbox, watched chats and delivery tests.
 - **App and maintenance:** startup/data directory, transfer threshold, Bridge updates, logs and advanced diagnostics.
 
@@ -302,10 +302,10 @@ Desktop builds bundle a pinned cloudflared binary for the target OS and architec
 
 ### QR sign-in
 
-1. Start the gateway and find a reachable phone address on the overview page.
-2. Expand **Scan to sign in** below that address. Each LAN, ready temporary HTTPS or configured fixed HTTPS entry has its own collapsible area; multiple areas can be expanded together. Loopback addresses such as `127.0.0.1` have no phone QR code.
-3. Scan with the phone camera and open the link in a browser to sign in without typing a password. The App checks that the entry points to this running gateway before generating a code.
-4. Each QR code expires after **5 minutes** and works **once**. Collapsing or refreshing revokes it; restarting the gateway invalidates all codes. Browser logins use the configured validity (12 hours by default; 0 disables automatic expiry), independently of QR expiry, and survive gateway restarts.
+1. Start the gateway. In **Overview → Connection addresses**, choose a LAN, remote HTTPS, or Tailscale address your phone can reach.
+2. Click **Scan** next to that address to open the **Scan to connect** dialog. **Local web** addresses such as `127.0.0.1` are for this computer only.
+3. Scan with the Bridge app to connect, or scan with your phone camera and open the link in a browser to sign in without typing a password. The desktop app generates the QR code after verifying that the address points to the running gateway.
+4. Each QR code expires after **5 minutes** and works **once**. Closing the dialog or refreshing the code revokes the old code. Restarting the gateway invalidates all codes. If the code expires or has been used, click **Refresh QR code** in the dialog. Browser logins follow the duration set in **Sign-in & devices** and survive gateway restarts. The default is 12 hours, and 0 disables automatic expiry.
 
 Treat the QR code as a short-lived login credential and keep screenshots private. It does not contain your username/password, disable password protection or create a network tunnel. Images are generated locally. Opening the ordinary URL still uses the configured login method. LAN reachability or a working public HTTPS entry is required; verify camera scanning and connectivity on your own phone.
 
@@ -700,6 +700,7 @@ The project as a whole is licensed under [GNU AGPLv3, version 3 only (`AGPL-3.0-
 - [Docker Compose documentation](https://docs.docker.com/compose/)
 - [Caddy documentation](https://caddyserver.com/docs/)
 - [Nginx proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
+- [Miuix](https://github.com/compose-miuix-ui/miuix) (desktop UI refined with design inspiration from Miuix)
 
 
 ### Choose which adapters allow access

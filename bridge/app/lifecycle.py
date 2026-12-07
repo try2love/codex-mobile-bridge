@@ -3,12 +3,13 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import secrets
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
-from bridge.features.accounts.account import AccountError
 
 
 def read_record(path):
@@ -36,6 +37,13 @@ def _remove_owned(path, record):
             time.sleep(.05)
 
 
+def _control_wait(directory, fallback):
+    if sys.platform == 'darwin':
+        from bridge.platforms.macos.directory_events import directory_wait
+        return directory_wait(directory, fallback)
+    return nullcontext(fallback)
+
+
 class GatewayControl:
     def __init__(self, data_dir):
         self.path = Path(data_dir) / 'gateway-control.json'
@@ -44,14 +52,15 @@ class GatewayControl:
         self.closed = threading.Event()
         self.worker = None
 
-    def start(self, shutdown, pairing=None, instance_id=None, auth=None, account=None, notifications=None, accounts=None, harness=None, desktop_sessions=None, cli_access=None, network_adaptation=None, cloud=None, restart_impact=None):
+    def start(self, shutdown, pairing=None, instance_id=None, auth=None, account=None, notifications=None, accounts=None, harness=None, desktop_sessions=None, cli_access=None, network_adaptation=None, cloud=None, restart_impact=None, network_settings=None):
+        from bridge.features.accounts.account import AccountError
         self.pairing_dir = Path(tempfile.mkdtemp(prefix=".pairing-", dir=self.path.parent))
-        self.record.update(restartImpact=restart_impact is not None, pairingDir=self.pairing_dir.name, instanceId=instance_id, deviceManagement=auth is not None,
+        self.record.update(networkSettingsManagement=network_settings is not None, restartImpact=restart_impact is not None, pairingDir=self.pairing_dir.name, instanceId=instance_id, deviceManagement=auth is not None,
                            desktopSessionsManagement=desktop_sessions is not None, harnessManagement=harness is not None, accountsManagement=accounts is not None, accountManagement=account is not None, cliAccessManagement=cli_access is not None, notificationManagement=notifications is not None, networkAdaptationManagement=network_adaptation is not None, cloudManagement=cloud is not None)
         self.request_path.unlink(missing_ok=True)
         private_json(self.path, self.record)
-        def watch():
-            while not self.closed.wait(.2):
+        def watch_requests(wait):
+            while not self.closed.is_set():
                 if read_record(self.request_path) == self.record:
                     shutdown()
                     return
@@ -95,11 +104,18 @@ class GatewayControl:
                                 result = {'ok': True, 'result': notifications(payload.get('value', {}))}
                             elif payload.get('action') == 'network-adaptation' and network_adaptation:
                                 result = {'ok': True, 'result': network_adaptation(payload.get('value', {}))}
+                            elif payload.get('action') == 'network-settings' and network_settings:
+                                result = {'ok': True, 'result': network_settings(payload.get('value', {}))}
                             else:
                                 result = {'ok': True, 'result': pairing(payload)}
                         except (ValueError, TypeError, OSError) as exc:
                             result = {'ok': False, 'error': str(exc)}
                         private_json(request.with_suffix('.response'), result)
+                wait(.2)
+
+        def watch():
+            with _control_wait(self.pairing_dir, self.closed.wait) as wait:
+                watch_requests(wait)
         self.worker = threading.Thread(target=watch, daemon=True)
         self.worker.start()
 
@@ -169,21 +185,22 @@ def request_pairing(data_dir, payload, timeout=5):
     identifier = secrets.token_hex(16)
     request = directory / (identifier + '.request')
     response = request.with_suffix('.response')
-    try:
-        private_json(request, {'control': record, 'payload': payload})
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if read_record(path) != record:
-                if payload.get('action') == 'restart-for-settings' and not path.exists():
-                    return {}
-                raise ValueError('网关已停止')
-            result = read_record(response)
-            if isinstance(result, dict):
-                if not result.get('ok'):
-                    raise ValueError(result.get('error', '扫码登录操作失败'))
-                return result['result']
-            time.sleep(.05)
-        raise ValueError('扫码登录操作超时，请重试')
-    finally:
-        request.unlink(missing_ok=True)
-        response.unlink(missing_ok=True)
+    with _control_wait(directory, time.sleep) as wait:
+        try:
+            private_json(request, {'control': record, 'payload': payload})
+            deadline = time.monotonic() + timeout
+            while (remaining := deadline - time.monotonic()) > 0:
+                if read_record(path) != record:
+                    if payload.get('action') == 'restart-for-settings' and not path.exists():
+                        return {}
+                    raise ValueError('网关已停止')
+                result = read_record(response)
+                if isinstance(result, dict):
+                    if not result.get('ok'):
+                        raise ValueError(result.get('error', '扫码登录操作失败'))
+                    return result['result']
+                wait(min(.05, remaining))
+            raise ValueError('扫码登录操作超时，请重试')
+        finally:
+            request.unlink(missing_ok=True)
+            response.unlink(missing_ok=True)

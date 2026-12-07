@@ -48,6 +48,8 @@ WRITES = {'send', 'stop', 'settings', 'respond', 'create', 'access', 'resume', '
 
 CLAUDE_HISTORY_NOTICE = '客户端尚未提供当前可选模型，历史模型仅供查看'
 
+ANTIGRAVITY_MODEL_REFRESH_SECONDS = 60
+
 LIFECYCLE_GATE_WAIT = 2
 
 
@@ -878,6 +880,10 @@ class DesktopSessions:
                      adapter.remote_cli.owned.get(sid))
         return bool(owned and getattr(owned, 'model_list_unsupported', False))
 
+    @staticmethod
+    def _model_refresh_seconds(provider):
+        return ANTIGRAVITY_MODEL_REFRESH_SECONDS if provider == 'antigravity' else MODEL_REFRESH_SECONDS
+
     def _cached_model_result(self, provider, sid, identity, persisted, *, error=None, unavailable=False):
         if self._model_identity(provider, sid) != identity:
             raise BridgeUnavailable('客户端账号或配置已变化，请重试')
@@ -888,7 +894,7 @@ class DesktopSessions:
             result['notice'] = '请先继续这条会话' if provider == 'claude' else '桌面客户端未连接'
         elif provider == 'claude':
             result['capabilities'] = self._cli_model_capabilities(sid, identity)
-        result['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= MODEL_REFRESH_SECONDS else 'fresh',
+        result['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= self._model_refresh_seconds(provider) else 'fresh',
                            'updatedAt': persisted[0], 'identity': identity}
         if error:
             result['modelError'] = error
@@ -901,11 +907,20 @@ class DesktopSessions:
     def _catalog_models(self, provider, sid, body):
         native_claude = provider == 'claude' and sid in self.adapters[provider].index
         if provider in ('deepseek', 'zcode', 'antigravity') or native_claude:
-            identity = self._model_identity(provider, sid)
-            surface = (self.adapters[provider].store.resolve_session(sid)['surfaceDirKey'] if provider == 'antigravity'
-                       else self.adapters[provider].index[sid]['backend'] if native_claude else None)
+            if provider == 'antigravity':
+                row = self.adapters[provider].store.resolve_session(sid)
+                if row is None:
+                    raise ValueError('找不到此 Antigravity 会话')
+                surface = row['surfaceDirKey']
+                identity = None
+            else:
+                identity = self._model_identity(provider, sid)
+                surface = self.adapters[provider].index[sid]['backend'] if native_claude else None
             value = self._desktop_model_directory(provider, surface, refresh=body.get('refresh') is True)
-            if self._model_identity(provider, sid) != identity or value.get('cache', {}).get('identity') != identity:
+            actual_identity = value.get('cache', {}).get('identity')
+            if provider == 'antigravity':
+                identity = actual_identity
+            if not identity or actual_identity != identity:
                 raise BridgeUnavailable('客户端账号或配置已变化，请重试')
             value = {**ModelStore.directory(value), **{key: value[key] for key in
                      ('cache', 'notice', 'modelError') if key in value}}
@@ -932,6 +947,9 @@ class DesktopSessions:
             elif native_claude:
                 native = self.adapters[provider].session_capabilities(surface)
                 value['capabilities'] = {key: native[key] for key in ('models', 'effort', 'manualModels', 'manualEffort')}
+            # Display projection and capability probes can read native state too.
+            if self._model_identity(provider, sid) != identity:
+                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
             return value
         identity = self._model_identity(provider, sid)
         refresh = body.get('refresh') is True
@@ -941,7 +959,7 @@ class DesktopSessions:
             persisted = None
         if persisted and not refresh:
             if (self._model_live(provider, sid) and not self._model_refresh_unsupported(provider, sid)
-                    and time.time() - persisted[0] >= MODEL_REFRESH_SECONDS):
+                    and time.time() - persisted[0] >= self._model_refresh_seconds(provider)):
                 self._start_model_refresh(provider, sid, identity)
             elif self._model_live(provider, sid) and not self._model_refresh_unsupported(provider, sid):
                 self._schedule_model_refresh(provider, sid, identity, persisted[0])
@@ -1018,7 +1036,7 @@ class DesktopSessions:
                 self.model_timers.pop(identity).cancel()
             if self.closed.is_set() or not self.enabled(provider) or self._model_refresh_unsupported(provider, sid) or identity in self.model_timers:
                 return
-            delay = max(60 if retry else 1, updated_at + MODEL_REFRESH_SECONDS - time.time())
+            delay = max(60 if retry else 1, updated_at + self._model_refresh_seconds(provider) - time.time())
             def due():
                 with self.model_lock:
                     self.model_timers.pop(identity, None)
@@ -1098,18 +1116,22 @@ class DesktopSessions:
                 return False
         return (adapter.directory/'endpoint.json').is_file()
 
-    def _account_model_result(self, provider, identity, persisted, error=None, surface=None):
+    def _verify_account_model_identity(self, provider, surface, identity, binding):
         if self._account_model_identity(provider, surface) != identity:
             raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+        with self.read_lock:
+            if self.closed.is_set() or self.binding_epochs[provider] != binding:
+                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+
+    def _account_model_result(self, provider, identity, persisted, error=None, surface=None, *, binding):
         value = ModelStore.directory(persisted[1])
-        value['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= MODEL_REFRESH_SECONDS else 'fresh',
+        value['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= self._model_refresh_seconds(provider) else 'fresh',
                           'updatedAt': persisted[0], 'identity': identity}
         if error:
             value['modelError'] = error
         elif provider == 'antigravity' and self._account_model_live(provider, surface=surface):
             value = self.adapters[provider].cli.overlay_live_quota(surface, value)
-        if self._account_model_identity(provider, surface) != identity:
-            raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+        self._verify_account_model_identity(provider, surface, identity, binding)
         return value
 
     def _account_models(self, provider, refresh=False, surface=None, *, refresh_if=None):
@@ -1123,9 +1145,14 @@ class DesktopSessions:
             except (OSError, sqlite3.DatabaseError, ValueError):
                 pass
             if persisted and not refresh:
-                if self._account_model_live(provider, surface=surface):
-                    self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
-                return self._account_model_result(provider, identity, persisted, surface=surface)
+                live = self._account_model_live(provider, surface=surface)
+                expired = (provider == 'antigravity' and live and
+                           time.time() - persisted[0] >= self._model_refresh_seconds(provider))
+                if not expired:
+                    if live:
+                        self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
+                    result = self._account_model_result(provider, identity, persisted, surface=surface, binding=binding)
+                    return result
         with self.model_lock:
             lock = self.model_locks.setdefault(identity, threading.Lock())
         with lock:
@@ -1135,21 +1162,23 @@ class DesktopSessions:
                 except (OSError, sqlite3.DatabaseError, ValueError):
                     persisted = None
                 if persisted:
-                    if refresh_if is None:
-                        return self._account_model_result(provider, identity, persisted, surface=surface)
                     live = self._account_model_live(provider, surface=surface)
-                    if not live or not refresh_if(persisted[1]):
-                        if live:
+                    expired = (provider == 'antigravity' and live and
+                               time.time() - persisted[0] >= self._model_refresh_seconds(provider))
+                    if not expired:
+                        if refresh_if is None or not live:
+                            if live:
+                                self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
+                            result = self._account_model_result(provider, identity, persisted, surface=surface, binding=binding)
+                            return result
+                        if not refresh_if(persisted[1]):
                             self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
-                        return self._account_model_result(provider, identity, persisted, surface=surface)
+                            result = self._account_model_result(provider, identity, persisted, surface=surface, binding=binding)
+                            return result
                     refresh = True
-            if refresh_if is not None:
-                # Resolve a cache miss against the same account after waiting for its lock.
-                if self._account_model_identity(provider, surface) != identity:
-                    raise BridgeUnavailable('客户端账号或配置已变化，请重试')
-                with self.read_lock:
-                    if self.closed.is_set() or self.binding_epochs[provider] != binding:
-                        raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+            # Disk reads, callbacks and waiting for another reader can all span
+            # an external account change, even without a gateway rebind.
+            self._verify_account_model_identity(provider, surface, identity, binding)
             try:
                 if provider == 'claude':
                     store = self._account_store(provider)
@@ -1179,33 +1208,27 @@ class DesktopSessions:
             except (OSError, ValueError, BridgeUnavailable):
                 # A rebind rejection is not a catalog outage, even when the
                 # restored credentials resolve to the same model identity.
-                with self.read_lock:
-                    if self.closed.is_set() or self.binding_epochs[provider] != binding:
-                        raise BridgeUnavailable('客户端账号或配置已变化，请重试')
-                if self._account_model_identity(provider, surface) != identity:
-                    raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+                self._verify_account_model_identity(provider, surface, identity, binding)
                 if persisted:
-                    return self._account_model_result(provider, identity, persisted, '模型目录刷新失败，已保留上次结果', surface=surface)
+                    result = self._account_model_result(provider, identity, persisted, '模型目录刷新失败，已保留上次结果', surface=surface, binding=binding)
+                    return result
                 return {'models': [], 'modelError': '模型目录暂不可用，可手动填写',
                         'cache': {'state': 'unavailable', 'updatedAt': None, 'identity': identity}}
-            if self._account_model_identity(provider, surface) != identity:
-                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+            self._verify_account_model_identity(provider, surface, identity, binding)
             if (value.get('modelError') or value.get('capabilities', {}).get('models') is False
                     or not isinstance(value.get('models'), list)
                     or not value.get('models') and not any(group.get('models') for group in value.get('groups', []) if isinstance(group, dict))):
                 if persisted:
-                    return self._account_model_result(provider, identity, persisted,
-                                                      value.get('modelError') or '模型目录刷新失败，已保留上次结果', surface=surface)
-                if self._account_model_identity(provider, surface) != identity:
-                    raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+                    result = self._account_model_result(provider, identity, persisted,
+                                                        value.get('modelError') or '模型目录刷新失败，已保留上次结果', surface=surface, binding=binding)
+                    return result
                 return {**value, 'cache': {'state': 'unavailable', 'updatedAt': None, 'identity': identity}}
             try:
                 updated_at = self.model_store.write(identity, ModelStore.directory(value))
                 self._schedule_account_model_refresh(provider, identity, updated_at, replace=True, surface=surface)
             except (OSError, sqlite3.DatabaseError):
                 updated_at = time.time()
-            if self._account_model_identity(provider, surface) != identity:
-                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+            self._verify_account_model_identity(provider, surface, identity, binding)
             return {**value, 'cache': {'state': 'fresh', 'updatedAt': updated_at, 'identity': identity}}
 
     def _schedule_account_model_refresh(self, provider, identity, updated_at, replace=False, surface=None):
@@ -1214,7 +1237,8 @@ class DesktopSessions:
                 self.model_timers.pop(identity).cancel()
             if self.closed.is_set() or not self.gateway_running or not self.enabled(provider) or identity in self.model_timers:
                 return
-            delay = max(1, updated_at + MODEL_REFRESH_SECONDS - time.time())
+            refresh_seconds = self._model_refresh_seconds(provider)
+            delay = max(1, updated_at + refresh_seconds - time.time())
             def due():
                 with self.model_lock:
                     self.model_timers.pop(identity, None)
@@ -1231,7 +1255,7 @@ class DesktopSessions:
                                 record = self.model_store.read(identity)
                                 if record:
                                     self._schedule_account_model_refresh(provider, identity,
-                                        max(record[0], time.time()-MODEL_REFRESH_SECONDS+300), surface=surface)
+                                        max(record[0], time.time()-refresh_seconds+min(refresh_seconds, 300)), surface=surface)
                         except (OSError, sqlite3.DatabaseError, ValueError, BridgeUnavailable):
                             pass
             timer = threading.Timer(delay, due)
@@ -1337,6 +1361,7 @@ class DesktopSessions:
     def _list_activity(self, provider, adapter, binding, rows):
         """Enrich list indicators asynchronously; never wait for transcripts on list load."""
         candidates = []
+        lightweight = getattr(adapter, 'supports_lightweight_detail', False) is True
         with self.read_lock:
             if self.closed.is_set() or self.binding_epochs[provider] != binding:
                 return
@@ -1347,7 +1372,13 @@ class DesktopSessions:
                 if cached:
                     row.update({name: value for name, value in cached[1].items() if name != 'lastUserInputAt' or name not in row})
                 if cached is None or cached[0] != signature or (cached[1].get('turnStatus') == 'inProgress' and row.get('status') != 'active'):
-                    candidates.append((key, signature))
+                    if (row.get('lastUserInputAt') is not None and row.get('status') != 'active'
+                            and not (cached and cached[1].get('turnStatus') == 'inProgress')):
+                        fields = {name: row[name] for name in ('turnId', 'turnStatus') if name in row}
+                        fields['lastUserInputAt'] = row['lastUserInputAt']
+                        self.activity[key] = (signature, fields)
+                    else:
+                        candidates.append((key, signature))
             # Keep only current-account/current-list presentation state.
             valid = {(provider, binding, row['id']) for row in rows}
             self.activity = {k: v for k, v in self.activity.items() if k[0] != provider or k in valid}
@@ -1363,7 +1394,8 @@ class DesktopSessions:
                         if self.closed.is_set() or self.binding_epochs[provider] != binding or self.adapters.get(provider) is not adapter:
                             return
                     try:
-                        detail = self._read(provider, 'detail', key[2])
+                        detail = (self._read(provider, 'detail', key[2], {'background': True})
+                                  if lightweight else self._read(provider, 'detail', key[2]))
                         if detail.get('connected') is False:
                             continue
                         row = detail.get('session') or {}
@@ -1405,14 +1437,20 @@ class DesktopSessions:
         rows = (adapter.remote_cli.wsl.project_environments(**scoped) if provider == 'claude' and
                 not self.config.get('enabled', {}).get('claude', False) and self._wsl_claude_enabled()
                 else adapter.project_environments(**scoped))
+        account_identity = None
+        account_identity_error = None
         result = []
         for row in rows:
             scope = row['scope']
             if row['surface'] != 'cli' or provider == 'antigravity':
-                try:
-                    scope += '|' + self._account_model_identity(provider)
-                except (OSError, ValueError, KeyError, TypeError, BridgeUnavailable):
+                if account_identity is None and account_identity_error is None:
+                    try:
+                        account_identity = self._account_model_identity(provider)
+                    except (OSError, ValueError, KeyError, TypeError, BridgeUnavailable) as exc:
+                        account_identity_error = exc
+                if account_identity_error is not None:
                     continue
+                scope += '|' + account_identity
             digest = hashlib.sha256(scope.encode()).hexdigest()[:24]
             result.append({**row, 'key': row['surface']+'|'+row['host']+'|'+digest})
         return result
@@ -1483,7 +1521,7 @@ class DesktopSessions:
                     return {**value, 'capabilities': {'models': True, 'effort': True, 'manualModels': True, 'manualEffort': True}}
             if persisted:
                 return {**_copy_read(persisted[1]), 'cache': {'identity': identity, 'updatedAt': persisted[0],
-                        'state': 'stale' if refresh or time.time()-persisted[0]>=MODEL_REFRESH_SECONDS else 'fresh'},
+                        'state': 'stale' if refresh or time.time()-persisted[0]>=self._model_refresh_seconds(provider) else 'fresh'},
                         **({'notice': '当前 CLI 未接入，已保留模型缓存；不会为刷新目录占用会话。'} if refresh and not found else {}),
                         'capabilities': {'models': True, 'effort': True, 'manualModels': True, 'manualEffort': True}}
             return {'models': [], 'cache': {'identity': identity, 'updatedAt': None, 'state': 'unavailable'},
@@ -2173,7 +2211,8 @@ class DesktopSessions:
                 result['projects'] = result.get('projects', []) + registered
                 result['environments'] = [self._public_project(row) for row in environments]
             if action == 'detail' and result.get('session'):
-                if (result.get('readOnly') is True or result['session'].get('readOnly') is True or
+                if (body.get('background') is True or
+                        result.get('readOnly') is True or result['session'].get('readOnly') is True or
                         provider == 'zcode' and result['session'].get('controlScope') == 'session' and
                         result.get('capabilities', {}).get('models') is False):
                     result['modelCatalogIdentity'] = result['draftAccountIdentity'] = ''
@@ -2420,6 +2459,13 @@ class DesktopSessions:
                 except (OSError, ValueError, BridgeUnavailable):
                     continue
         return rows
+
+    def notification_detail(self, provider, sid):
+        """Read desktop detail for notification scanning, preferring lightweight mode when supported."""
+        adapter = self.adapters[provider] if provider in self.adapters else None
+        if getattr(adapter, 'supports_lightweight_detail', False) is True:
+            return self.call(provider, 'detail', sid, {'background': True})
+        return self.call(provider, 'detail', sid)
 
     def _client_status(self, provider, *, probe=False):
         # Disabled native access must not probe a running App, CLI or SSH hosts.
@@ -3753,6 +3799,12 @@ class DesktopSessions:
         finally:
             with self.client_snapshot_lock:
                 self.client_refreshing = False
+            if self.gateway_running and self.instance is None and not self.closed.is_set():
+                try:
+                    private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
+                except OSError:
+                    # The desktop can still read the result on its next poll.
+                    pass
 
     def _claude_progress(self, row, native):
         row.update(connectionState='connected' if row['connected'] else 'idle', retryable=False)
