@@ -1,4 +1,4 @@
-"""Opt-in control, persistence and public-entry safety regressions."""
+"""Recovery defaults, explicit choices and public-entry safety regressions."""
 import json
 import http.client
 import sys
@@ -28,8 +28,8 @@ class ControlTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_old_profiles_default_off_and_status_does_not_create_settings(self):
-        self.assertEqual(settings(self.directory), {'enabled': False})
+    def test_unconfigured_profiles_default_on_without_writing_or_starting_monitor(self):
+        self.assertEqual(settings(self.directory), {'enabled': True})
         self.assertFalse(self.control.control({'action': 'status'})['enabled'])
         self.assertFalse((self.directory / 'network-adaptation.json').exists())
         self.monitor.set_enabled.assert_not_called()
@@ -45,11 +45,32 @@ class ControlTests(unittest.TestCase):
                 self.control.control(value)
         self.assertEqual(self.monitor.set_enabled.call_count, 2)
 
+    def test_missing_field_defaults_on_but_explicit_false_and_invalid_values_stay_off(self):
+        path = self.directory / 'network-adaptation.json'
+        for saved, expected in [({}, True), ({'enabled': False}, False), ({'enabled': True}, True),
+                                ({'enabled': 'false'}, False), ({'enabled': 1}, False), ([], False)]:
+            with self.subTest(saved=saved):
+                path.write_text(json.dumps(saved))
+                before = path.read_bytes()
+                self.assertEqual(settings(self.directory), {'enabled': expected})
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_stopped_desktop_reads_the_shared_default_without_starting_clients(self):
+        desktop = Desktop(self.directory)
+        desktop.status = lambda: {'running': False, 'portOccupied': False}
+        with patch.object(desktop, 'local_services', side_effect=AssertionError('activated')):
+            self.assertEqual(desktop.network_adaptation({'action': 'status'}),
+                             {'enabled': True, 'running': False})
+        self.assertFalse((self.directory / 'network-adaptation.json').exists())
+
     def test_runtime_failure_rolls_back_persisted_setting(self):
         self.monitor.set_enabled.side_effect = OSError('watcher unavailable')
-        with self.assertRaises(OSError):
-            self.control.control({'action': 'set', 'enabled': True})
-        self.assertFalse(settings(self.directory)['enabled'])
+        for previous in (True, False):
+            with self.subTest(previous=previous):
+                settings(self.directory, {'enabled': previous})
+                with self.assertRaises(OSError):
+                    self.control.control({'action': 'set', 'enabled': not previous})
+                self.assertEqual(settings(self.directory)['enabled'], previous)
 
     def test_stopped_desktop_setting_never_activates_clients(self):
         desktop = Desktop(self.directory)

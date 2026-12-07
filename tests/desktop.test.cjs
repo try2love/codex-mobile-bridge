@@ -1253,7 +1253,7 @@ test('selected adapter identity survives its address changing',async()=>{
   assert.equal(Object.hasOwn(ui.run('collect().preferences'),'lanAddresses'),false);
 });
 
-test('network recovery is a separate default-off live setting and does not overwrite general drafts',async()=>{
+test('network recovery preserves an explicit off choice and does not overwrite general drafts',async()=>{
   const ui=await renderer(),calls=[];ui.value.networkAdaptation={enabled:false};ui.value.runtime.running=true;
   ui.api.networkAdaptation=async payload=>{calls.push(payload);ui.value.networkAdaptation={enabled:payload.enabled};return ui.value.networkAdaptation;};
   await ui.poll();const box=ui.nodes.get('network-adaptation-enabled');assert.equal(box.checked,false);assert.equal(box.disabled,false);
