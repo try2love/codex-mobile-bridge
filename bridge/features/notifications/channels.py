@@ -947,7 +947,12 @@ class Notifications:
                     current['anchor'] = previous['anchor']
                 present = {t.get('turnId') for t in turns}
                 carried = [turn_id for turn_id in previous['running'] if turn_id not in present]
-                current['running'] += carried[:64]
+                # A failed live turn can recover between polls without another
+                # observed inProgress snapshot. Retain eligibility, not an alert.
+                recovering = [t['turnId'] for t in turns if t.get('turnId') in eligible
+                              and t.get('status') in ('failed', 'blocked')
+                              and t.get('endReason') not in ('aborted', 'interrupted', 'forked')]
+                current['running'] += recovering + carried[:64]
             current['pending'] = [turn_id for turn_id in current['pending'] if not self.ledger.get(self._delivery_key(row, turn_id, completion=True, target=target), {}).get('delivered')]
             if current != previous:
                 self.completions[key] = current

@@ -180,6 +180,21 @@ class AttentionNotifications(unittest.TestCase):
                 reopened.ledger[delivery] = {'delivered': delivered}
                 self.assertEqual(reopened._attention_pending(row, page, target), expected)
 
+    def test_completion_tracks_observed_failure_until_same_turn_recovers(self):
+        self.manager.defaults({'requests': True, 'completion': True})
+        row, target = {'id': 'native', 'host': 'desktop:antigravity'}, 'mobile:test'
+        def turns(status):
+            return [{'turnId': 'stable-turn', 'status': status, 'sequence': 20}]
+        self.assertEqual(self.manager._completion_pending(row, turns('inProgress'), target), [])
+        self.assertEqual(self.manager._completion_pending(row, turns('failed'), target), [])
+        completed = self.manager._completion_pending(row, turns('completed'), target)
+        self.assertEqual(len(completed), 1)
+        self.manager.ledger[completed[0]] = {'delivered': True}
+        self.assertEqual(self.manager._completion_pending(row, turns('completed'), target), [])
+        # An already failed historical turn is not a newly observed run.
+        self.assertEqual(self.manager._completion_pending(row, turns('failed'), 'new-target'), [])
+        self.assertEqual(self.manager._completion_pending(row, turns('completed'), 'new-target'), [])
+
     def test_push_payload_preserves_source_and_attention_copy(self):
         event = {'kind': 'attention', 'threadId': 'fixture', 'host': 'desktop:claude', 'sequence': 4}
         for kind in ('fcm', 'apns'):
