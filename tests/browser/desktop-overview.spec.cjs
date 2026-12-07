@@ -37,7 +37,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
     };
     let publish, completeStart, theme = 'light';
     const calls = {open: [], copy: [], pairing: [], clients: [], network: [], quota: [], themes: [], accounts: [], account: [],
-      devices: [], cloudStatus: [], cloud: [], watches: [], credentials: []};
+      devices: [], cloudStatus: [], cloud: [], watches: [], credentials: [], unsubscribed: 0};
     const clients = [
       {id: 'codex', name: 'Codex', entries: [
         {id: 'desktop', name: 'Codex', kind: 'desktop', installed: true, enabled: true, connected: true, icon: 'codex'},
@@ -77,7 +77,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
     };
     window.bridgeDesktop = {
       platform: 'darwin',
-      onEvents: callback => { publish = callback; },
+      onEvents: callback => { publish = callback; return () => { calls.unsubscribed++; }; },
       snapshot: async () => structuredClone(snapshot),
       language: async () => 'zh-CN',
       setLanguage: async language => language,
@@ -173,6 +173,18 @@ async function openOverview(page, browserName, {populated = false} = {}) {
 async function expectNoOverflow(locator) {
   expect(await locator.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
 }
+
+test('leaving the desktop document releases its subscription once without treating visibility as departure', async ({page, browserName}) => {
+  const check = await openOverview(page, browserName);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  expect(await page.evaluate(() => overviewFixture.calls.unsubscribed)).toBe(0);
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+  });
+  expect(await page.evaluate(() => overviewFixture.calls.unsubscribed)).toBe(1);
+  await check();
+});
 
 test('overview refreshes cloud status on scope and visibility changes without polling', async ({page, browserName}) => {
   const check = await openOverview(page, browserName, {populated: true});

@@ -581,7 +581,7 @@ const offEvents=api.onEvents?.(event=>{
   if(event.update&&snapshot){snapshot.update=event.update;renderUpdate();}
   if(event.cloudflaredInstall&&snapshot){snapshot.cloudflaredInstall=event.cloudflaredInstall;renderCloudflared();}
 });
-window.addEventListener('unload',()=>offEvents?.(),{once:true});
+window.addEventListener('pagehide',()=>offEvents?.(),{once:true});
 api.language().then(applyLanguage).catch(error=>feedback(error.message,true)).then(()=>refresh(true)).then(()=>{if(snapshot?.preferences.autoStart&&!snapshot.updateManaged&&!snapshot.runtime.running&&!snapshot.runtime.portOccupied)$('start').click();});
 function refreshVisibleGateway(){
   desktopOverview.widgets.syncVisibility();
