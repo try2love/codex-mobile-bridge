@@ -1751,7 +1751,7 @@ class AntigravityCli:
         if row.get('disabled') or row.get('tagTitle') == 'Unavailable' or mid.endswith('-disabled'):
             return False
         alias = row.get('modelOrAlias')
-        return isinstance(alias, dict) and bool(alias.get('model'))
+        return isinstance(alias, dict) and isinstance(alias.get('model'), str) and bool(alias['model'].strip())
 
 
     def _model(self, model, surface, effort=None, *, require_effort=False):

@@ -94,3 +94,13 @@ class ModelCollisions(unittest.TestCase):
                 catalog = cli._build_catalog_from_status({'cascadeModelConfigData': data})
                 self.assertEqual(catalog['models'][0]['efforts'], ['low', 'high'])
                 self.assertEqual(cli._resolve_from_catalog('native-low', None, catalog)[0], 'MODEL_LOW')
+
+    def test_malformed_native_enum_does_not_break_other_models(self):
+        valid = {'modelId': 'native', 'label': 'Native', 'modelOrAlias': {'model': 'MODEL_NATIVE'}}
+        for invalid in (['MODEL_BAD'], {'model': 'MODEL_BAD'}, True, 3, '   '):
+            with self.subTest(enum=invalid):
+                rows = [valid, {'modelId': 'broken', 'modelOrAlias': {'model': invalid}}]
+                cli = AntigravityCli()
+                catalog = cli._build_catalog_from_status({'cascadeModelConfigData': {'clientModelConfigs': rows}})
+                self.assertEqual([m['id'] for m in catalog['models']], ['native'])
+                self.assertEqual(cli._resolve_from_catalog('native', None, catalog)[0], 'MODEL_NATIVE')
