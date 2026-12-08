@@ -180,6 +180,7 @@ class SessionMenu {
   }
   node(tag,cls,text){const node=document.createElement(tag);node.className=cls||'';if(text!==undefined)node.textContent=text;return node;}
   icon(name){
+    if(window.BridgeUIIcons?.paths[name])return window.BridgeUIIcons.create(name);
     const paths={pin:'m8 3 8 0-1 6 3 3H6l3-3-1-6m4 9v8',pencil:'m4 16 12-12 4 4-12 12H4v-4m9-9 4 4',link:'m9 15 6-6m-7 3-2 2a4 4 0 0 0 6 6l3-3m-6-6 3-3a4 4 0 0 1 6 6l-2 2',folder:'M3 7V4h6l2 3h10v13H3V7',section:'M4 4h16v5H4zM4 14h16v6H4z',fork:'M6 3v12a5 5 0 0 0 5 5h7M6 8h7a5 5 0 0 0 5-5',list:'M8 5h12M8 12h12M8 19h12M3 5h1M3 12h1M3 19h1',info:'M12 8h.01M12 11v6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',copy:'M8 8h12v12H8zM16 8V4H4v12h4',back:'m14 5-7 7 7 7',chevron:'m9 5 7 7-7 7',close:'m6 6 12 12M18 6 6 18'};
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
     const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[name]||paths.info);svg.append(path);return svg;
@@ -384,7 +385,7 @@ class SessionMenu {
       if(c.notifications)this.row('聊天通知设置','info',button=>this.execute(()=>{this.close();return c.notifications();},button));
       if(c.cliNetwork)this.row('检查 CLI 网络','link',()=>this.openCliNetwork());
       if(c.releaseCli)this.row('释放 CLI 连接','link',()=>{this.close();c.releaseCli();});
-      if(window.BridgeChatCustomization)this.row('自定义界面','info',()=>{this.close();window.BridgeChatCustomization.open();});
+      if(window.BridgeChatCustomization)this.row('自定义界面','workspace',()=>{this.close();window.BridgeChatCustomization.open();});
       this.row('会话详情','info',()=>this.render('details'),{end:true});
       if(c.archive){this.separator();this.row(c.archived?'恢复会话':'停止任务并归档…','archive',button=>c.archived?this.execute(c.archive,button):this.render('archive'),{danger:!c.archived});}
       if(c.deletion)this.row('永久删除…','close',()=>this.render('delete'),{danger:true});

@@ -46,6 +46,9 @@
 .chat-process-copy[data-copied=true]::before{mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m5 12 5 5L20 7' fill='none' stroke='black' stroke-width='1.6'/%3E%3C/svg%3E")}
 .chat-compaction{display:flex;align-items:center;gap:8px;font-size:var(--message-size);line-height:1.6;color:var(--muted);text-align:start;margin:var(--message-gap) 0 0;font-variant-numeric:tabular-nums}
 .chat-turn-completion{min-height:28px;margin:var(--message-gap) 0 0;padding:0}
+.chat-turn-completion.chat-turn-locator{width:fit-content;max-width:100%;padding:4px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface);box-shadow:0 2px 8px #00000008;transition:background .2s,box-shadow .2s}
+.chat-turn-locator.is-locating{background:var(--user);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
+@media(prefers-reduced-motion:reduce){.chat-turn-completion.chat-turn-locator{transition:none}}
 .chat-review{container-type:inline-size;display:flex;flex-direction:column;min-height:0;height:100%;background:var(--page);color:var(--text);animation:chat-review-enter .24s ease-out}
 .chat-review-head{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);flex:none}
 .chat-review-head>strong{flex:1;min-width:0;font-size:.95em;font-weight:600}

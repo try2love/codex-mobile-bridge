@@ -4,7 +4,7 @@
   const labels={copy:'复制',quote:'引用',edit:'编辑并重新发送',fork:'从这里分支',time:'时间',files:'文件',terminal:'终端',git:'Git',sideChat:'侧边聊天',agents:'子智能体'};
   let settings=BridgeAppearance.get(),editor=null;
   const node=(tag,cls='',text)=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=t(text);return n;};
-  function button(text,click){const b=node('button','plain',text);b.type='button';b.onclick=click;return b;}
+  function button(text,click,label){const b=node('button','plain',text);b.type='button';b.onclick=click;if(label){b.setAttribute('aria-label',t(label));b.title=t(label);}return b;}
   const layoutOf=surface=>BridgeLayout.isCompactViewport(surface.clientWidth||innerWidth)?'narrow':'wide';
   function activeSurface(){return [...surfaces].find(n=>n.clientWidth&&n.clientHeight)||document.getElementById('chat');}
   function wrapCard(card,value){
@@ -26,38 +26,64 @@
     }
     surface.__workbench?.updateNavigation?.();
   }
-  function apply(value){settings=value;for(const surface of surfaces)applySurface(surface);if(editor)applySurface(editor.preview,editor.layout);}
+  function apply(value){settings=value;for(const surface of surfaces)applySurface(surface);if(editor){applySurface(editor.preview,editor.layout);editor.simulation?.refresh();}}
   const observer=new ResizeObserver(entries=>{for(const {target} of entries)if(target.clientWidth)applySurface(target);});
   function register(surface){if(surfaces.has(surface))return;surfaces.add(surface);observer.observe(surface);applySurface(surface);}
   function close(save=false){
     if(!editor)return;const state=editor;editor=null;
+    state.simulation.dispose();state.confirm?.remove();
     if(save)BridgeAppearance.commit({...BridgeAppearance.get(),chatLayouts:state.draft.chatLayouts});else{BridgeAppearance.cancelPreview();for(const [,reading] of state.reading){for(const [control,open] of reading.controls)control.__chatSetOpen?.(open);for(const [card,open,wrap] of reading.cards){if(card.tagName==='DETAILS')chatSetDisclosure(card,open);wrapCard(card,wrap!=='false');}}}
     state.dialog.classList.add('is-closing');
     const finish=()=>{state.dialog.close();state.dialog.remove();state.opener?.focus?.({preventScroll:true});};
     if(matchMedia('(prefers-reduced-motion: reduce)').matches)finish();else setTimeout(finish,160);
   }
-  function open(surface=activeSurface()){
+  function confirm(title,actions){
+    if(editor.confirm)return;
+    const state=editor,dialog=node('dialog','chat-customization-confirm'),heading=node('h2','',title),buttons=node('div','chat-customization-confirm-actions');
+    heading.id='chat-customization-confirm-title';dialog.setAttribute('aria-labelledby',heading.id);state.confirm=dialog;
+    const dismiss=()=>{dialog.close();dialog.remove();state.confirm=null;};
+    for(const [label,action,style] of actions){const b=button(label,()=>{dismiss();action?.();});if(style)b.classList.add(style);buttons.append(b);}
+    dialog.append(heading,buttons);document.body.append(dialog);
+    dialog.addEventListener('cancel',event=>{event.preventDefault();dismiss();});dialog.showModal();
+  }
+  function fullPreview(value){
+    const state=editor;state.full=value;state.dialog.classList.toggle('is-full-preview',value);
+    state.title.textContent=t(value?'示例会话':'自定义界面');state.exit.textContent=t(value?'退出预览':'取消');
+    state.exit.focus({preventScroll:true});
+  }
+  function requestExit(){
+    if(!editor)return;
+    if(editor.confirm){editor.confirm.dispatchEvent(new Event('cancel',{cancelable:true}));return;}
+    if(editor.full){fullPreview(false);return;}
+    if(JSON.stringify(editor.draft.chatLayouts)===JSON.stringify(editor.original.chatLayouts)){close();return;}
+    confirm('有未保存的设置',[['保存并退出',()=>close(true),'primary'],['放弃修改',()=>close(),'destructive'],['继续编辑']]);
+  }
+  async function open(surface=activeSurface()){
     if(editor){editor.dialog.focus();return;}
+    await BridgeFeatures.load('chat');
+    if(editor)return;
     const original=BridgeAppearance.get(),dialog=node('dialog','chat-customization'),head=node('header','chat-customization-head');
     const title=node('h2','','自定义界面');title.id='chat-customization-title';dialog.setAttribute('aria-labelledby',title.id);
-    head.append(title,button('取消',()=>close()));dialog.append(head);
+    const exit=button('取消',requestExit);head.append(title,exit);dialog.append(head);
     const scope=node('div','chat-customization-scope');scope.setAttribute('role','group');scope.setAttribute('aria-label',t('布局'));
-    const preview=node('div','chat-customization-preview');preview.setAttribute('aria-label',t('预览'));
-    for(const role of ['user','assistant']){
-      const message=node('div','message '+role),body=node('div','message-body');
-      const source=surface.querySelector('.message.'+role+' .message-body');body.textContent=(source?.textContent||t(role==='user'?'请查看这个文件。':'可以查看文件变更和执行过程。')).slice(0,100);
-      const actions=node('div','message-actions');for(const id of role==='user'?['copy','quote','edit']:['copy','quote','fork']){const b=button(labels[id],()=>{});b.classList.add('message-'+id);b.tabIndex=-1;b.setAttribute('aria-label',t(labels[id]));actions.append(b);}actions.append(node('time','message-time','12:30'));message.append(body,actions);preview.append(message);
-    }
-    preview.inert=true;
+    const preview=node('div','chat-customization-preview');preview.setAttribute('aria-label',t('示例会话'));
+    const previewControls=node('div','chat-preview-controls'),stateSelect=node('select');stateSelect.setAttribute('aria-label',t('示例运行状态'));
+    for(const [value,label] of [['inProgress','运行中'],['completed','已完成'],['interrupted','已停止'],['needsInput','等待回复'],['needsApproval','等待授权']]){const option=node('option','',label);option.value=value;stateSelect.append(option);}stateSelect.value='completed';
+    previewControls.append(stateSelect,button('全屏预览',()=>fullPreview(true)));
     const content=node('div','chat-customization-content'),footer=node('footer','chat-customization-footer');
     const reading=[...surfaces].map(surface=>[surface,{controls:[...surface.querySelectorAll('.chat-turn-completion')].map(n=>[n,n.__chatOpen]),cards:[...surface.querySelectorAll('.chat-activity-card')].map(n=>[n,n.open,n.dataset.wrap])}]);
-    editor={reading,original,draft:structuredClone(original),dialog,layout:layoutOf(surface),preview,content,opener:document.activeElement};
+    editor={reading,original,draft:structuredClone(original),dialog,title,exit,layout:layoutOf(surface),preview,content,opener:document.activeElement};
+    applySurface(preview,editor.layout);
+    editor.simulation=new ChatCustomizationPreview({surface:preview,node,button,layout:()=>editor.layout});
+    editor.simulation.onState=value=>stateSelect.value=value;stateSelect.onchange=()=>editor.simulation.setState(stateSelect.value);
     for(const [id,label] of [['narrow','窄屏'],['wide','宽屏']]){const b=button(label,()=>{editor.layout=id;render();});b.dataset.layout=id;scope.append(b);}
-    const reset=button('恢复默认',()=>{editor.draft.chatLayouts[editor.layout]=ChatPreferences.defaults(editor.layout);previewChange();render();});
+    const reset=button('恢复默认',()=>confirm(editor.layout==='narrow'?'恢复窄屏默认设置？':'恢复宽屏默认设置？',[
+      ['恢复默认',()=>{editor.draft.chatLayouts[editor.layout]=ChatPreferences.defaults(editor.layout);previewChange();render();},'primary'],['取消']
+    ]));
     const save=button('保存',()=>close(true));save.classList.add('primary');footer.append(reset,save);
-    dialog.append(scope,preview,content,footer);document.body.append(dialog);
-    dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
-    dialog.addEventListener('close',()=>{if(editor?.dialog===dialog)close();});
+    dialog.append(scope,previewControls,preview,content,footer);document.body.append(dialog);
+    dialog.addEventListener('cancel',event=>{event.preventDefault();requestExit();});
+    dialog.addEventListener('close',()=>{if(editor?.dialog===dialog){dialog.showModal();requestExit();}});
     render();dialog.showModal();
   }
   function previewChange(){
@@ -75,7 +101,7 @@
   function render(){
     const {dialog,content,layout,draft}=editor,p=draft.chatLayouts[layout],resolved=ChatPreferences.resolve(draft,layout);
     dialog.querySelectorAll('[data-layout]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.layout===layout)));
-    content.replaceChildren();applySurface(editor.preview,layout);
+    content.replaceChildren();applySurface(editor.preview,layout);editor.simulation.refresh();
     function section(title){const field=node('fieldset'),legend=node('legend','',title);field.append(legend);content.append(field);return field;}
     function select(parent,label,key,options){const row=node('label','chat-customization-row'),name=node('span','',label),input=node('select');input.setAttribute('aria-label',t(label));
       for(const [value,text] of options){const option=node('option','',text);option.value=value;input.append(option);}input.value=p[key]??'';

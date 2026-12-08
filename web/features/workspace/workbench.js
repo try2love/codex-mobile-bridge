@@ -81,7 +81,7 @@ class Workbench {
     this.layout.append(this.mainPane,this.divider,this.panel,this.dropZone);
     chat.querySelector('.chat-head').after(this.strip,this.layout);
     this.workspaceEntry=this.button('',()=>this.newTab(),'工作区');this.workspaceEntry.className='wb-workspace-entry';
-    const workspaceIcon=document.createElementNS('http://www.w3.org/2000/svg','svg');workspaceIcon.setAttribute('viewBox','0 0 24 24');workspaceIcon.setAttribute('aria-hidden','true');workspaceIcon.innerHTML='<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 10v10"/>';this.workspaceEntry.append(workspaceIcon);
+    this.workspaceEntry.append(window.BridgeUIIcons.create('workspace'));
     chat.querySelector('.chat-head').append(this.workspaceEntry);
     window.BridgeChatCustomization?.register(chat);
     this.splitButton=this.button('',()=>this.toggleSplit(),'在右侧分屏');
@@ -467,7 +467,7 @@ class Workbench {
     dialog.append(openPages);
     const choices=this.node('div','wb-tab-choices'),entries={files:['文件',()=>this.files()],git:['Git',()=>this.git()],terminal:['终端',()=>this.terminal()],sideChat:['侧边聊天',()=>this.sideChat()],agents:['子智能体',()=>this.agents()]};
     for(const id of this.chat.__chatPreferences?.toolOrder||['files','terminal','git','sideChat','agents']){
-      const [label,action]=entries[id],b=this.button('',()=>{dialog.close();action();},label);b.append(this.node('strong','',BridgeI18n.t(label)));
+      const [label,action]=entries[id],b=this.button('',()=>{dialog.close();action();},label);b.dataset.workspaceTool=id;b.append(window.BridgeUIIcons.create(id),this.node('strong','',BridgeI18n.t(label)));
       const capability=id==='terminal'?'terminal':id==='sideChat'?'sideChat':null;
       const unavailable=this.current.provider&&(id==='sideChat'||id==='agents'&&this.current.capabilities?.tasks!==true)
         ||this.current.access?.canUseSideChat===false&&['sideChat','agents'].includes(id)

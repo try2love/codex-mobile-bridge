@@ -368,7 +368,7 @@ class ChatTimeline {
     const paint=()=>{
       const reading=captureChatActivityState(node);
       const detail=this.details.get(row.key),text=detail?.text??row.text;
-      if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row));
+      if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row),this.container);
       else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
       if(activity)body.hidden=!text;
       more.hidden=detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;

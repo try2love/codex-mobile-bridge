@@ -51,7 +51,7 @@ test('preview cancels without writing and save survives reload with separate lay
   await expect(dialog.locator('[data-slider=metaSize] output')).toHaveText('22 px');
   expect(await page.evaluate(()=>localStorage.getItem('bridge-appearance'))).toBe(before);
   await page.screenshot({animations:'disabled',path:info.outputPath('customize.png')});
-  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();if(await page.getByRole('dialog',{name:'有未保存的设置'}).count())await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(dialog).toHaveCount(0);
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','16px');
   await page.evaluate(()=>BridgeChatCustomization.open());
   await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();await dialog.getByLabel('正文字号',{exact:true}).fill('21');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
@@ -76,9 +76,9 @@ test('workspace entry preserves tabs and reset only changes the selected layout'
   await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.getByRole('dialog',{name:'自定义界面'});
   await dialog.getByLabel('标签栏').selectOption(narrow?'pinned':'auto');
   await expect(page.locator('#chat .workbench-tabs')).toHaveAttribute('aria-hidden',String(!narrow));
-  await dialog.getByRole('button',{name:'恢复默认',exact:true}).click();
+  await dialog.getByRole('button',{name:'恢复默认',exact:true}).click();await page.locator('.chat-customization-confirm').getByRole('button',{name:'恢复默认',exact:true}).click();
   await expect(page.locator('#chat .workbench-tabs')).toHaveAttribute('aria-hidden',String(narrow));
-  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();if(await page.getByRole('dialog',{name:'有未保存的设置'}).count())await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(dialog).toHaveCount(0);
   await page.locator('#chat .wb-workspace-entry').click();await page.getByRole('button',{name:'fixture.js',exact:true}).click();
   await expect(page.locator('#chat .workbench-panel')).toHaveText('文件内容');
 });
@@ -96,7 +96,7 @@ test('process controls preview existing content and cancellation restores manual
   await expect(page.locator('#messages [data-part=input]')).toHaveAttribute('open');
   await dialog.getByLabel('代码自动换行',{exact:true}).uncheck();await expect(page.locator('#messages [data-part=output]')).toHaveAttribute('data-wrap','false');
   await dialog.getByLabel('显示 引用',{exact:true}).uncheck();await expect(page.locator('[data-key=user] .message-quote')).toBeHidden();
-  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();if(await page.getByRole('dialog',{name:'有未保存的设置'}).count())await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(dialog).toHaveCount(0);
   await expect(page.locator('#messages [data-part=output]')).toHaveAttribute('open');await expect(page.locator('#messages [data-part=output]')).toHaveAttribute('data-wrap','true');
   await expect(page.locator('#messages [data-part=output] .chat-process-action').first()).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('[data-key=user] .message-quote')).toBeVisible();
@@ -130,7 +130,7 @@ test('native appearance updates cannot persist an unconfirmed preview',async({pa
   const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('bridge-appearance')));
   expect(saved.theme).toBe('dark');expect(saved.chatLayouts.narrow.fontSize).toBeNull();expect(saved.chatLayouts.wide.fontSize).toBeNull();
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','23px');
-  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();if(await page.getByRole('dialog',{name:'有未保存的设置'}).count())await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(dialog).toHaveCount(0);
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','16px');await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
 });
 
@@ -146,4 +146,90 @@ test('one pointer drag crosses multiple action rows without losing capture',asyn
   expect(await dialog.locator('.chat-customization-order').first().locator('[data-item]').evaluateAll(nodes=>nodes.map(n=>n.dataset.item)),JSON.stringify(await page.evaluate(()=>dragTrace))).toEqual(['copy','quote','time','edit','fork']);
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts[document.getElementById('chat').dataset.chatLayout].actionOrder)).toEqual(['copy','quote','time','edit','fork']);
+});
+
+test('sample chat supports full preview, tools, local sends and safe exit',async({page},info)=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const before=await page.evaluate(()=>({settings:localStorage.getItem('bridge-appearance'),wrap:localStorage.getItem('bridge-git-wrap'),body:document.getElementById('messages').textContent}));
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  let dialog=page.locator('.chat-customization');const preview=dialog.locator('.chat-customization-preview');
+  await expect(preview.locator('[data-key=preview-user]')).toBeVisible();
+  await dialog.getByLabel('示例运行状态').selectOption('inProgress');
+  await dialog.getByRole('button',{name:'全屏预览',exact:true}).click();
+  await expect(dialog).toHaveClass(/is-full-preview/);
+  await expect(dialog.getByRole('button',{name:'退出预览',exact:true})).toBeVisible();
+  const clock=preview.locator('.chat-turn-locator');await expect(clock).toBeVisible();await clock.click();await expect(clock).toHaveClass(/is-locating/);
+  await expect(clock).not.toHaveClass(/is-locating/,{timeout:4000});
+  const command=preview.locator('[data-key=preview-command]');
+  if(!await command.isVisible())await preview.locator('.chat-process-group-toggle').first().click();
+  await expect(command).toBeVisible();
+  await expect(command.locator('[data-part=output]')).toHaveAttribute('open');
+  await command.locator('[data-part=output]>summary').click();await expect(command.locator('[data-part=output]')).not.toHaveAttribute('open');
+  await preview.locator('.chat-agent-link').click();await expect(preview.getByRole('region',{name:'子智能体'})).toBeVisible();
+  await preview.getByRole('button',{name:'关闭',exact:true}).click();
+  await dialog.getByLabel('示例运行状态').selectOption('completed');
+  await preview.locator('[data-key=preview-files]>summary').click();
+  await preview.locator('[data-key=preview-files] .edited-files-path').first().click();
+  await expect(preview.locator('.chat-diff-line.added')).toHaveCount(2);
+  await preview.getByRole('button',{name:'自动换行',exact:true}).or(preview.getByRole('button',{name:'原始行宽',exact:true})).click();
+  expect(await page.evaluate(()=>localStorage.getItem('bridge-git-wrap'))).toBe(before.wrap);
+  await preview.getByRole('button',{name:'关闭',exact:true}).click();
+  await preview.locator('[data-key=preview-user]').getByRole('button',{name:'引用',exact:true}).click();
+  await expect(preview.getByLabel('示例消息')).toHaveValue(/^> /);
+  await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
+  await preview.getByLabel('示例消息').fill('本地示例消息');await preview.getByRole('button',{name:'发送',exact:true}).click();
+  await expect(preview.locator('[data-key=preview-user] .message-body')).toHaveText('本地示例消息');
+  await expect(dialog.getByLabel('示例运行状态')).toHaveValue('inProgress');
+  await page.screenshot({animations:'disabled',path:info.outputPath('full-preview.png')});
+  await dialog.getByRole('button',{name:'退出预览',exact:true}).click();
+  await expect(dialog).not.toHaveClass(/is-full-preview/);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>({settings:localStorage.getItem('bridge-appearance'),wrap:localStorage.getItem('bridge-git-wrap'),body:document.getElementById('messages').textContent}))).toEqual(before);
+  expect(errors).toEqual([]);
+});
+
+test('dirty exit and reset require separate confirmation and preserve edits on cancel',async({page})=>{
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization');
+  await dialog.getByLabel('按钮样式').selectOption('both');
+  await page.keyboard.press('Escape');const confirmation=page.locator('.chat-customization-confirm');
+  await expect(confirmation).toHaveAccessibleName('有未保存的设置');await confirmation.getByRole('button',{name:'继续编辑',exact:true}).click();
+  await expect(dialog.getByLabel('按钮样式')).toHaveValue('both');
+  await dialog.getByRole('button',{name:'恢复默认',exact:true}).click();await confirmation.getByRole('button',{name:'取消',exact:true}).click();
+  await expect(dialog.getByLabel('按钮样式')).toHaveValue('both');
+  // Native back dispatches cancel on the first open dialog, even under a confirmation.
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await page.evaluate(()=>document.querySelector('dialog[open]').dispatchEvent(new Event('cancel',{cancelable:true})));
+  await expect(confirmation).toHaveCount(0);await expect(dialog).toBeVisible();
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await confirmation.getByRole('button',{name:'保存并退出',exact:true}).click();
+  expect(await page.evaluate(()=>BridgeChatCustomization.preferences(document.getElementById('messages')).actionStyle)).toBe('both');
+});
+
+test('workspace and message icons have matching paths and desktop tooltips',async({page})=>{
+  await page.locator('#chat .wb-workspace-entry').click();
+  for(const id of ['files','terminal','git','sideChat','agents'])await expect(page.locator('[data-workspace-tool='+id+'] svg')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  const fork=page.locator('[data-key=answer] .message-fork');await fork.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('从这里分支');
+  await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);
+  const mask=await fork.evaluate(n=>getComputedStyle(n,'::before').maskImage);expect(mask).toContain('data:image/svg+xml');
+  expect(await page.evaluate(()=>BridgeUIIcons.paths.quote)).toMatch(/H4z.*h-6z/);
+});
+
+test('new process cards and preview requests use the selected layout without real requests',async({page},info)=>{
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization'),preview=dialog.locator('.chat-customization-preview');
+  await dialog.getByRole('button',{name:'宽屏',exact:true}).click();await dialog.getByLabel('默认展开输出',{exact:true}).uncheck();
+  await dialog.getByLabel('示例运行状态').selectOption('inProgress');
+  await expect(preview.locator('[data-part=output]')).not.toHaveAttribute('open');
+  await dialog.getByRole('button',{name:'窄屏',exact:true}).click();await expect(preview.locator('[data-part=output]')).toHaveAttribute('open');
+  await dialog.getByRole('button',{name:'全屏预览',exact:true}).click();
+  await dialog.getByLabel('示例运行状态').selectOption('needsInput');
+  await expect(preview.getByRole('radio',{name:'窄屏',exact:true})).toBeChecked();
+  expect((await preview.boundingBox()).width).toBeLessThanOrEqual(430);
+  await preview.locator('.approval').scrollIntoViewIfNeeded();await page.screenshot({animations:'disabled',path:info.outputPath('preview-question.png')});
+  await preview.locator('.approval').getByRole('button',{name:'发送',exact:true}).click();await expect(dialog.getByLabel('示例运行状态')).toHaveValue('completed');
+  await dialog.getByLabel('示例运行状态').selectOption('needsApproval');
+  await preview.locator('.approval').scrollIntoViewIfNeeded();await page.screenshot({animations:'disabled',path:info.outputPath('preview-permission.png')});
+  await preview.locator('.approval').getByRole('button',{name:'拒绝',exact:true}).click();await expect(dialog.getByLabel('示例运行状态')).toHaveValue('interrupted');
+  await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
+  await dialog.getByRole('button',{name:'退出预览',exact:true}).click();
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();
 });

@@ -24,9 +24,10 @@
     "features/chat/session-transfer.js",
     "features/chat/history-transfer-task.js",
     "features/chat/history-transfer.js",
+    "features/chat/approval-ui.js",
     "shell/app.js"
   ],
-  "/bootstrap.js": ["features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js"],
+  "/bootstrap.js": ["features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js", "shared/interface-icons.js", "shared/control-hints.js"],
   "/cloud-web.js": "hosts/cloud-web.js",
   "/style.css": [
     "shell/style.css",
@@ -40,6 +41,7 @@
     "features/chat/composer-commands.css",
     "features/chat/message-management.css",
     "features/chat/session-menu.css",
+    "features/chat/approval-ui.css",
     "shared/visualize.css"
   ],
   "/activity.js": ["shared/updates.js", "features/chat/history-cache.js", "features/chat/sync-transport.js", "features/chat/activity.js", "features/chat/turn-presentation.js"],
@@ -110,7 +112,7 @@
   "/source-view.js": "features/workspace/source-view.js",
   "/code-syntax.js": "shared/code-syntax.js",
   "/vendor/prism/source-view.min.js": "vendor/prism/source-view.min.js",
-  "/presentation.js": ["features/settings/chat-preferences.js", "features/settings/presentation.js", "features/settings/chat-customization.js"],
+  "/presentation.js": ["features/settings/chat-preferences.js", "features/settings/presentation.js", "features/settings/chat-customization-preview.js", "features/settings/chat-customization.js"],
   "/i18n.js": "shared/i18n.js",
   "/markdown.js": [
     "shared/mermaid-renderer.js",

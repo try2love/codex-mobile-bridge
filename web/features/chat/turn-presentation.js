@@ -18,7 +18,7 @@ function chatActivityParts(text,meta){
   // Protocol offsets count Unicode characters, not JavaScript UTF-16 units.
   const chars=Array.from(text);return {input:chars.slice(0,length).join(''),output:chars.slice(offset).join('')};
 }
-function renderChatActivityBody(node,text,meta,readFull){
+function renderChatActivityBody(node,text,meta,readFull,presentationRoot=node){
   const parts=chatActivityParts(text,meta),split=parts.input!==undefined;
   if(node.__split!==split){node.replaceChildren();node.__split=split;}
   const sections=split?[['input',meta.kind==='commandExecution'?'命令':'输入'],['output','输出']]:[['body','内容']];
@@ -26,7 +26,7 @@ function renderChatActivityBody(node,text,meta,readFull){
     let card=node.querySelector('[data-part="'+key+'"]');
     if(!card){
       card=document.createElement(split?'details':'section');card.className='chat-activity-card';card.dataset.part=key;
-      const preferences=window.BridgeChatCustomization?.preferences(node);
+      const preferences=window.BridgeChatCustomization?.preferences(presentationRoot);
       if(split){card.open=key==='input'?preferences?.inputOpen!==false:preferences?.outputOpen!==false;}
       const head=document.createElement(split?'summary':'div');head.className='chat-activity-card-head';
       const title=document.createElement('span');title.textContent=BridgeI18n.t(label);head.append(title);

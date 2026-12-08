@@ -4858,7 +4858,28 @@ const en={
 "协作面板":"Swarm board",
 "内容较长，仅展示最新部分。":"Output is long; showing only the latest portion.",
 "暂无可展示的任务详情。":"No task details available to display.",
-"规划 + 执行":"Plan + Execute"
+"规划 + 执行":"Plan + Execute",
+"示例会话":"Sample chat",
+"示例运行状态":"Sample run state",
+"示例消息":"Sample message",
+"退出预览":"Exit preview",
+"有未保存的设置":"Unsaved changes",
+"保存并退出":"Save and exit",
+"继续编辑":"Keep editing",
+"恢复窄屏默认设置？":"Reset narrow layout?",
+"恢复宽屏默认设置？":"Reset wide layout?",
+"请优化移动端会话布局，并检查文件变更和子智能体状态。":"Improve the mobile chat layout and check file changes and subagent status.",
+"我先检查页面布局，再运行测试验证交互。":"I will inspect the layout, then run the interaction tests.",
+"保留用户输入和阅读位置，让窄屏和宽屏分别使用适合的布局。":"Preserve drafts and reading position while adapting the layout to narrow and wide screens.",
+"正在核对窄屏布局和键盘操作。":"Checking the narrow layout and keyboard navigation.",
+"运行已停止，可以继续修改并发送消息。":"The run has stopped. You can edit and send another message.",
+"已完成布局调整。\n\n- 输入与操作按钮分别排列。\n- 运行过程可以独立展开。\n- 文件变更和子智能体状态可直接查看。":"The layout is updated.\n\n- Message actions appear outside the bubble.\n- Execution steps expand independently.\n- File changes and subagent status are directly accessible.",
+"再检查一下宽屏上的显示效果。":"Check the layout on a wide screen, too.",
+"继续检查无障碍体验。":"Continue checking accessibility.",
+"已检查布局、键盘操作和阅读位置，未发现阻塞问题。":"Checked the layout, keyboard navigation, and reading position. No blocking issues found.",
+"回复…":"Reply…",
+"优先检查哪一种布局？":"Which layout should be checked first?",
+"等待回复":"Awaiting reply"
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}

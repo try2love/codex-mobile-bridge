@@ -205,7 +205,13 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     control.__chatSetOpen=toggle;
     control.__chatCollapse=()=>toggle(false);
     control.onclick=()=>{
-      if(locate){processNodes.find(node=>!node.hidden)?.scrollIntoView({block:'start'});return;}
+      if(locate){
+        const target=processNodes.find(node=>!node.hidden);
+        target?.scrollIntoView({block:'start'});
+        control.classList.add('is-locating');clearTimeout(control.__locateFeedback);
+        control.__locateFeedback=setTimeout(()=>control.classList.remove('is-locating'),2500);
+        return;
+      }
       toggle(!(control.__chatProcessOpen??defaultOpen));
     };
     const previousOpen=control.__chatOpen;update();
