@@ -54,7 +54,7 @@
 .chat-customization-order-row{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;border-radius:8px;background:var(--page)}
 .chat-customization-order-row>span{flex:1;min-width:0}
 .chat-customization-order-row>button{min-width:36px;padding:0}
-.chat-customization-drag{touch-action:none;cursor:grab;color:var(--muted)}
+.chat-customization-drag{touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;color:var(--muted)}
 .chat-customization-order-row.is-dragging{background:var(--surface);box-shadow:0 2px 10px #0001}
 .chat-customization-footer{border-top:1px solid var(--line);padding-bottom:max(10px,env(safe-area-inset-bottom))}
 .chat-customization-footer .primary{min-width:88px;border-radius:10px}
