@@ -1,7 +1,7 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
-test('native patch syntax, change colors and compact message spacing survive wrap and theme changes',async({page,context,baseURL},testInfo)=>{
+test('native patch syntax, change colors and shared message spacing survive wrap and theme changes',async({page,context,baseURL},testInfo)=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
   const compact=!testInfo.project.name.endsWith('wide');
@@ -46,13 +46,16 @@ test('native patch syntax, change colors and compact message spacing survive wra
   const gaps=await page.evaluate(()=>{
     const user=document.querySelector('.message.user'),assistant=document.querySelector('.message.assistant');
     const measure=node=>({bodyToActions:node.querySelector('.message-actions').getBoundingClientRect().top-node.querySelector('.message-body').getBoundingClientRect().bottom,
-      trailingParagraph:parseFloat(getComputedStyle(node.querySelector('.markdown-body').lastElementChild).marginBottom),buttonHeight:node.querySelector('.message-copy').getBoundingClientRect().height});
+      trailingParagraph:parseFloat(getComputedStyle(node.querySelector('.markdown-body').lastElementChild).marginBottom),buttonHeight:node.querySelector('.message-copy').getBoundingClientRect().height,
+      outerGap:parseFloat(getComputedStyle(node).marginBottom),configuredGap:parseFloat(getComputedStyle(node).getPropertyValue('--message-gap'))});
     return {user:measure(user),assistant:measure(assistant),bottom:parseFloat(getComputedStyle(user).paddingBottom),heading:parseFloat(getComputedStyle(assistant.querySelector('.who')).marginBottom)};
   });
-  expect(gaps.user.bodyToActions).toBe(compact?2:8);
-  expect(gaps.assistant.bodyToActions).toBe(compact?2:8);
-  expect(gaps.bottom).toBe(compact?4:12);expect(gaps.heading).toBe(compact?4:10);
-  if(compact){expect(gaps.user.trailingParagraph).toBe(0);expect(gaps.assistant.trailingParagraph).toBe(0);}
+  expect(gaps.user.bodyToActions).toBe(2);
+  expect(gaps.assistant.bodyToActions).toBe(2);
+  expect(gaps.bottom).toBe(4);expect(gaps.heading).toBe(4);
+  expect(gaps.user.trailingParagraph).toBe(0);expect(gaps.assistant.trailingParagraph).toBe(0);
+  expect(gaps.user.outerGap).toBeCloseTo(gaps.user.configuredGap*.6,1);
+  expect(gaps.assistant.outerGap).toBeCloseTo(gaps.assistant.configuredGap*.6,1);
   expect(gaps.user.buttonHeight).toBeGreaterThanOrEqual(32);
 });
 
