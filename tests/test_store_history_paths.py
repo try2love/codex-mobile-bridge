@@ -94,6 +94,45 @@ class StoreHistoryPathTests(unittest.TestCase):
         with patch.object(Path, 'samefile', side_effect=AssertionError('unneeded fallback')):
             self.assert_readable()
 
+    def test_native_index_recovers_complete_patch_evidence_outside_the_body_window(self):
+        from bridge.app.service import LiveSession
+        from bridge.features.sessions.timeline import Timeline
+        database=self.home/'thread_history_1.sqlite'
+        with closing(sqlite3.connect(database)) as db,db:
+            db.execute('CREATE TABLE thread_items(thread_id,turn_id,rollout_ordinal,item_json,item_id,item_type)')
+            db.execute('CREATE TABLE thread_turns(thread_id,turn_id,status,error_json,started_at,first_user_item_id)')
+            db.execute('CREATE TABLE thread_history_projection_state(thread_id,next_rollout_byte_offset)')
+            db.execute('INSERT INTO thread_history_projection_state VALUES(?,?)',('thread',self.rollout.stat().st_size))
+            db.executemany('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)',[
+                ('thread','edited','completed',None,1,'user'),('thread','current','inProgress',None,2,'next')])
+            patches=[{'type':'fileChange','id':name,'changes':[{'path':name+'.py','diff':'+new'}]} for name in ('earlier','tail')]
+            older=[patches[0],*[{'type':'commandExecution','id':'cmd-'+str(i),'output':'UNREAD_OLDER_COMMAND'} for i in range(100)],patches[1],
+                   {'type':'agentMessage','id':'final','text':'Done'}]
+            current=[{'type':'commandExecution','id':'current-tool','output':'Current'},
+                     {'type':'agentMessage','id':'current-message','text':'Current progress','phase':'commentary'}]
+            for order,(turn,item) in enumerate([*[('edited',item) for item in older],*[('current',item) for item in current]]):
+                db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?)',('thread',turn,order,json.dumps(item),item['id'],item['type']))
+        decode=json.loads
+        def bounded_decode(value,*args,**kwargs):
+            self.assertNotIn(b'UNREAD_OLDER_COMMAND' if isinstance(value,bytes) else 'UNREAD_OLDER_COMMAND',value)
+            return decode(value,*args,**kwargs)
+        with patch.object(self.store,'_history',side_effect=AssertionError('No full-turn fallback')), \
+                patch('bridge.features.sessions.store.json.loads',side_effect=bounded_decode):
+            saved=self.store.history('thread',item_limit=2)
+        self.assertEqual(saved['historyReadSource'],'native-index')
+        self.assertEqual([turn['turnId'] for turn in saved['turns']],['current'])
+        session=LiveSession('thread')
+        with session.condition:
+            session.set_history(saved)
+            session.state={'id':'thread','turns':[
+                {'turnId':'edited','status':'completed','items':older[-2:],'itemsPagination':{'hasLoadedOldest':False}},
+                {'turnId':'current','status':'inProgress','items':current}], 'turnsPagination':{'hasLoadedOldest':False}}
+            session.connected=True
+            view=session.view()
+        timeline=Timeline();timeline.update(view)
+        footer=next(row for row in timeline.rows if row.get('fileSummary'))
+        self.assertEqual([file['path'] for file in footer['fileSummary']['files']],['earlier.py','tail.py'])
+
     @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
     def test_windows_extended_path_uses_same_existing_rollout(self):
         extended = Path('\\\\?\\' + str(self.rollout))

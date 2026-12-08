@@ -393,6 +393,71 @@ class TimelineTests(unittest.TestCase):
         session.state['turnsPagination']['hasLoadedOldest'] = True
         self.assertEqual([t['id'] for t in session.view()['turns']], ['2'])
 
+    def test_complete_native_empty_file_changes_remove_the_saved_footer(self):
+        saved={'turnId':'edited','status':'completed','items':[
+            {'type':'fileChange','id':'patch','changes':[{'path':'old.py','diff':'+old'}]},
+            {'type':'agentMessage','id':'final','text':'Done'}]}
+        for explicit in (False,True):
+            with self.subTest(explicit=explicit):
+                session=LiveSession('chat')
+                with session.condition:
+                    session.set_history({'id':'chat','turns':[saved]})
+                    turn={'turnId':'edited','status':'completed','items':[saved['items'][-1]],
+                          'itemsPagination':{'hasLoadedOldest':not explicit}}
+                    if explicit:turn['_nativeFileChanges']=[]
+                    session.state={'id':'chat','turns':[turn]};session.connected=True
+                    result=session.view()
+                self.assertEqual(result['turns'][0]['fileChanges'],[])
+                timeline=Timeline();timeline.update(result)
+                self.assertFalse(any(row.get('fileSummary') for row in timeline.rows))
+                # A later sparse reconnect must not restore an older saved patch.
+                turn.pop('_nativeFileChanges',None)
+                turn['itemsPagination']={'hasLoadedOldest':False}
+                with session.condition:session.changed()
+                result=session.view()
+                self.assertEqual(result['turns'][0]['fileChanges'],[])
+                timeline.update(result)
+                self.assertFalse(any(row.get('fileSummary') for row in timeline.rows))
+
+    def test_complete_native_file_evidence_survives_sparse_reconnect_until_reset(self):
+        session=LiveSession('chat')
+        saved={'turnId':'edited','status':'completed','items':[
+            {'type':'fileChange','id':'patch','changes':[{'path':'old.py','diff':'+old'}]},
+            {'type':'agentMessage','id':'final','text':'Done'}]}
+        current={'turnId':'current','status':'inProgress','items':[{'type':'agentMessage','id':'now','text':'Working'}]}
+        with session.condition:
+            session.set_history({'id':'chat','turns':[saved,current]})
+            turn={'turnId':'edited','status':'completed','items':[saved['items'][-1]],
+                  'diff':'diff --git a/net.py b/net.py\n--- a/net.py\n+++ b/net.py\n@@ -1 +1 @@\n-old\n+new'}
+            session.state={'id':'chat','turns':[turn,current]};session.connected=True
+            result=session.view()
+        self.assertEqual(result['turns'][0]['fileChanges'],[{'path':'net.py','added':1,'removed':1}])
+        self.assertEqual(result['turns'][0]['fileChangesBasis'],'net')
+        timeline=Timeline();timeline.update(result)
+        self.assertTrue(any(row.get('fileSummary') for row in timeline.rows))
+        epoch=timeline.epoch
+        # A bounded reconnect can omit the completed turn itself, not only its items.
+        session.state={'id':'chat','turns':[current],'turnsPagination':{'hasLoadedOldest':False}}
+        with session.condition:session.changed()
+        result=session.view()
+        self.assertEqual(result['turns'][0]['fileChanges'],[{'path':'net.py','added':1,'removed':1}])
+        self.assertEqual(result['turns'][0]['fileChangesBasis'],'net')
+        timeline.update(result)
+        self.assertEqual(timeline.epoch,epoch)
+        # Full native evidence can remove the footer, including from the saved prefix.
+        turn.pop('diff');session.state={'id':'chat','turns':[turn,current]}
+        with session.condition:session.changed()
+        result=session.view()
+        self.assertEqual(result['turns'][0]['fileChanges'],[])
+        timeline.update(result)
+        self.assertFalse(any(row.get('fileSummary') for row in timeline.rows))
+        self.assertNotEqual(timeline.epoch,epoch)
+        session.state={'id':'chat','turns':[current],'turnsPagination':{'hasLoadedOldest':False}}
+        self.assertEqual(session.view()['turns'][0]['fileChanges'],[])
+        # A complete reset removes the turn rather than permanently retaining a footer.
+        session.state['turnsPagination']['hasLoadedOldest']=True
+        self.assertEqual([turn['id'] for turn in session.view()['turns']],['current'])
+
     def test_empty_incomplete_snapshot_does_not_clear_saved_history(self):
         session = LiveSession('chat')
         with session.condition:

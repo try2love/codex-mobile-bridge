@@ -367,7 +367,9 @@ class ChatTimelineSync {
             this.needsRefresh=false;await this.start(this.enabled?'live':'manual');
           }else{
             const page=await this.read('recent',{},'live');
-            if(page&&this.watching()&&(!page.sourceVersion||page.sourceVersion!==this.version))await this.mergeRecent(page,'live');
+            // A successful read also refreshes connection metadata and clears
+            // transient transport notices when the transcript is unchanged.
+            if(page&&this.watching())await this.mergeRecent(page,'live');
           }
           if(this.watching()){
             await this.reconcile();

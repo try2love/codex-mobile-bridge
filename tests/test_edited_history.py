@@ -66,6 +66,24 @@ class EditedHistoryTests(unittest.TestCase):
             self.assertEqual(result['historyReadSource'], 'native-index')
             self.assertEqual([t['turnId'] for t in result['turns']], ['earlier','keep','edited'][-size:])
             self.assertEqual(result['turnsPagination']['hasLoadedOldest'], size == 5)
+        # File evidence has its own query, but must use the exact same branch
+        # boundary, including old items updated after the replaced turn.
+        with db:
+            db.execute('ALTER TABLE thread_items ADD COLUMN item_type')
+            db.execute("UPDATE thread_items SET item_type='UserMessage'")
+            for key, turn, ordinal, updated, name in (
+                    (self.thread,'earlier',2,2,'earlier.py'),
+                    (self.thread,'earlier',2,6,'changed-after-edit.py'),
+                    (self.thread,'keep',4,4,'keep.py'),
+                    (self.thread,'replaced',6,6,'replaced.py'),
+                    (self.child,'edited',7,7,'edited.py')):
+                item={'id':name,'type':'fileChange','changes':[{'path':name,'diff':'+line'}]}
+                db.execute('INSERT INTO thread_items VALUES(?,?,?,?,?,?)',
+                           (key,turn,ordinal,updated,json.dumps(item),'FileChange'))
+        rows=self.store._index_tail(db,self.path,self.thread,self.path.stat().st_size,None,
+                                    file_changes=['earlier','keep','replaced','edited'])
+        self.assertEqual([json.loads(row[2])['changes'][0]['path'] for row in reversed(rows)],
+                         ['earlier.py','keep.py','edited.py'])
         # An unrelated or stale projection cannot supply the retained prefix.
         with db:
             db.execute("UPDATE thread_turns SET rollout_byte_offset=1 WHERE turn_id='replaced'")

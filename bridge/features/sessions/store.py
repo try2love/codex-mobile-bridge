@@ -900,7 +900,7 @@ class SessionStore:
                     matches.append(path)
         return matches[0] if len(matches) == 1 else None
 
-    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False, questions=False):
+    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False, questions=False, file_changes=None):
         # Newer rollouts can be branches: their filename supplies the physical
         # index key, while every segment's header identifies the logical chat.
         columns = {row[1] for row in conn.execute('PRAGMA table_info(thread_items)')}
@@ -909,12 +909,21 @@ class SessionStore:
             return []
         if questions and 'item_type' not in columns:
             return None
+        if file_changes is not None and 'item_type' not in columns:
+            return None
         fields = ['thread_id', 'turn_id', *([] if metadata else ['item_json']), *extras]
         message_filter = ("AND item_type IN ('AgentMessage','agentMessage','assistantMessage','UserMessage','userMessage','steeringUserMessage') "
                           if metadata else '')
         if questions:
             message_filter = ("AND item_type IN ('UserMessage','userMessage','steeringUserMessage') "
                               "AND instr(item_json, 'send_user_message_question_reply') > 0 ")
+        filter_args = ()
+        if file_changes is not None:
+            if not file_changes:
+                return []
+            filter_args = tuple(file_changes)
+            message_filter = ("AND item_type IN ('FileChange','fileChange') AND turn_id IN ("
+                              + ','.join('?' for _ in filter_args) + ') ')
         segment = thread_id
         header = self._segment_header(rollout)
         if header.get('history_base'):
@@ -944,7 +953,7 @@ class SessionStore:
             args = (segment,) if end is None else (segment, end, end)
             rows.extend(conn.execute('SELECT ' + ', '.join(fields) + ' FROM thread_items WHERE thread_id=? '
                                      + clause + message_filter + 'ORDER BY rollout_ordinal DESC LIMIT ?',
-                                     (*args, limit - len(rows) if limit is not None else -1)))
+                                     (*args, *filter_args, limit - len(rows) if limit is not None else -1)))
             if (limit is not None and len(rows) >= limit) or not header.get('history_base'):
                 return rows
             base = header['history_base']
@@ -1325,6 +1334,23 @@ class SessionStore:
                         # Legacy raw items need their call to keep row identities
                         # stable. Fall back to a complete-turn tail at this edge.
                         return None
+                completed = [key for key, value in headers.items() if value['status'] == 'completed']
+                patches = self._index_tail(conn, rollout, thread_id, rollout_stat.st_size, None,
+                                           file_changes=completed) if completed else []
+                if patches is not None:
+                    items = {key: [] for key in completed}
+                    for row in reversed(patches):
+                        item = json.loads(row['item_json'])
+                        if not isinstance(item, dict) or item.get('type') not in ('fileChange', 'FileChange'):
+                            return None
+                        items[row['turn_id']].append(item)
+                    for key, changes in items.items():
+                        # Native index patch rows are independent of the bounded
+                        # body window, and retain the same edit/fork boundaries.
+                        changes = native_file_changes(changes)
+                        if key in turns:
+                            turns[key].update(_nativeFileChanges=changes, _nativeFileChangesBasis='recorded')
+                        metadata_turns[key].update(fileChanges=changes, fileChangesBasis='recorded')
             message_times, completed_turns, labels, token_usage = self._indexed_message_times(
                 thread_id, rollout, rollout_stat, include_usage=True)
             for turn_id, (path, offset, end) in sources.items():

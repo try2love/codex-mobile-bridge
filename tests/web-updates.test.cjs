@@ -114,6 +114,66 @@ test('production chat timeline recovers the final update after a transient recen
   assert.equal(reads,2);assert.equal(merged,1);f.updates.suspend();await tick();
 });
 
+function observedChat(f,read){
+  const notices=[],rendered=[],writes=[];
+  f.window.BridgeChatSync={foreground:()=>true};
+  const Type=runInNewContext(readFileSync('web/features/chat/timeline-sync.js','utf8')+';ChatTimelineSync',f.context);
+  const host={abort:new AbortController(),active:()=>true,cached:false,following:false,
+    status:value=>notices.push(value),renderSync(page){
+      const meta=page.value?.meta||{};rendered.push(meta);notices.push(meta.connected?'已连接':'暂未连接');
+    }};
+  const sync=new Type({host,target:{updates:{kind:'session'},reconnectUrl:'/reconnect',request:async(...args)=>{writes.push(args);return {ok:true};}}});
+  sync.enabled=true;sync.read=read;
+  const page=connected=>({sourceVersion:'unchanged-transcript',index:[],rows:[],turns:[],meta:{connected,requests:[],access:{source:'desktop',canReconnect:true}}});
+  sync.accept(page(true));sync.updates();
+  return {sync,notices,rendered,writes,page};
+}
+
+test('a successful unchanged chat read clears a transient foreground connection notice',async()=>{
+  let push,reads=0;
+  const f=fixture({timelineText:value=>value,async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const chat=observedChat(f,async()=>{if(++reads===1)throw Object.assign(Error('brief network loss'),{status:503});return chat.page(true);});
+  f.updates.bind('fixture',()=>assert.fail('network recovery must not change identity'));await f.open();
+  push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  assert.equal(chat.notices.at(-1),'重新连接中');
+  for(let i=0;i<10;i++){push(': heartbeat\n\n');await tick();}
+  assert.equal(reads,1);await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(chat.notices.at(-1),'已连接');assert.equal(chat.writes.length,0);
+  chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('foreground owner recovery accepts fresh metadata even with an unchanged transcript version',async()=>{
+  let push,reads=0;
+  const f=fixture({timelineText:value=>value,Date,async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const chat=observedChat(f,async()=>({...chat.page(++reads!==1),sourceVersion:'current-projection'}));
+  f.updates.bind('fixture',()=>assert.fail('same owner recovery must not log out'));await f.open();
+  push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  assert.equal(chat.rendered.at(-1).connected,false);assert.equal(chat.writes.length,1);
+  assert.equal(chat.writes[0][0],'/reconnect');assert.deepEqual({...chat.writes[0][1]},{progressive:true});
+  assert.equal(chat.notices.at(-1),'暂未连接','a passive reconnect acknowledgement is not a connection proof');
+  await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(chat.rendered.at(-1).connected,true);assert.equal(chat.writes.length,1);
+  chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('a foreground heartbeat timeout reconnects subscriptions without disconnecting the native owner',async()=>{
+  const sockets=[];let reads=0;
+  const f=fixture({timelineText:value=>value,Math:{random:()=>0,min:Math.min},WebSocket:class{
+    constructor(){sockets.push(this);}send(){}close(){}
+    push(event){this.onmessage({data:JSON.stringify(event)});}
+  },fetch(){assert.fail('an established direct subscription must reconnect directly');}});
+  const chat=observedChat(f,async()=>{reads++;return chat.page(true);});
+  f.updates.bind('fixture',()=>assert.fail('heartbeat timeout is not revocation'));await f.open();
+  sockets[0].push({changed:[0],unavailable:[]});await tick();
+  const before=reads;await runTimer(f,40000);await runTimer(f,1000);await f.open();
+  assert.equal(sockets.length,2);assert.equal(chat.rendered.at(-1).connected,true);
+  sockets[1].push({changed:[0],unavailable:[]});await tick();
+  assert.equal(reads,before+1);assert.equal(chat.notices.at(-1),'已连接');assert.equal(chat.writes.length,0);
+  chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
 test('quota read failures retry even when the subscription only sends heartbeats',async()=>{
   const {QuotaContinuationToggle}=require('../web/shared/quota-continuation.js');
   let socket,reads=0;

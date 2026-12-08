@@ -110,6 +110,7 @@ class LiveSession:
         self.saved_title = None
         self.next_title_read = 0
         self.saved_file_changes = {}
+        self.native_file_changes = {}
         self.history_limit = 2
         self.sync_history_lock = threading.Lock()
         self.sync_history_revision = None
@@ -225,7 +226,7 @@ class LiveSession:
         self.saved_file_changes = {
             turn.get('turnId'): (turn['_nativeFileChanges'], turn.get('_nativeFileChangesBasis', 'recorded'))
             for turn in ordered_turns(state) if turn.get('status') == 'completed' and turn.get('_nativeFileChanges')}
-        for turn in self.saved_view['turns']:
+        for turn in [*self.saved_metadata.get('turns', []), *self.saved_view['turns']]:
             if turn.get('status') == 'completed' and turn.get('fileChanges'):
                 self.saved_file_changes.setdefault(turn['id'], (turn['fileChanges'], turn.get('fileChangesBasis', 'recorded')))
         self.changed()
@@ -257,10 +258,22 @@ class LiveSession:
                 result['status'] = 'notLoaded'
             if self.runtime == 'cli' and self.connected:
                 result['permissionMode'] = linux_permissions.current_mode(self.state)
+            if self.connected:
+                present = {turn.get('turnId') for turn in ordered_turns(source)}
+                if result['historyComplete']:
+                    self.native_file_changes = {key: value for key, value in self.native_file_changes.items() if key in present}
             for turn in result['turns']:
-                saved_changes = self.saved_file_changes.get(turn['id'])
-                if turn.get('status') == 'completed' and not turn.get('fileChanges') and saved_changes:
-                    turn['fileChanges'], turn['fileChangesBasis'] = saved_changes
+                complete = turn.pop('_fileChangesComplete', False)
+                if turn.get('status') != 'completed':
+                    self.native_file_changes.pop(turn['id'], None)
+                elif self.connected and complete:
+                    # A complete native empty result is evidence too. Keep it
+                    # ahead of an older saved patch when a reconnect pages again.
+                    self.native_file_changes[turn['id']] = (turn['fileChanges'], turn['fileChangesBasis'])
+                elif not complete:
+                    saved_changes = self.native_file_changes.get(turn['id'], self.saved_file_changes.get(turn['id']))
+                    if saved_changes is not None:
+                        turn['fileChanges'], turn['fileChangesBasis'] = saved_changes
             usage = result['contextUsage']
             if self.connected and self.recorded_context_usage and (usage is None or usage['cached']):
                 result['contextUsage'] = dict(self.recorded_context_usage)
@@ -302,6 +315,13 @@ class LiveSession:
                     result['turns'] = saved[:first] + turns if turns else saved
                     result['historyComplete'] = saved_prefix['historyComplete']
             result["savedHistoryMore"] = bool(self.saved_view and not result["historyComplete"] and not self.saved_view["historyComplete"])
+            for index, turn in enumerate(result['turns']):
+                turn.pop('_fileChangesComplete', None)
+                if self.connected and turn['id'] not in present and turn['id'] in self.native_file_changes:
+                    # A sparse native tail may need a saved prefix, but that
+                    # prefix cannot replace newer native file evidence.
+                    changes, basis = self.native_file_changes[turn['id']]
+                    result['turns'][index] = {**turn, 'fileChanges': changes, 'fileChangesBasis': basis}
             result["sequence"] = self.sequence
             result["connectionError"] = self.error
             result['attachedParent'] = self.attached_parent
@@ -4428,7 +4448,8 @@ class Bridge:
                 self._refresh_async(session)
         elif session.viewers == 0 and not queued and not session.watched and time.monotonic() - session.touched > 300:
             with self.lock:
-                if session.viewers != 0 or session.watched:
+                if (session.viewers != 0 or session.watched or time.monotonic() - session.touched <= 300
+                        or self.live.get(session.id) is not session):
                     return
                 self.live.pop(session.id, None)
             if (session.connected or session.discovering) and session.runtime != "cli":
@@ -4948,6 +4969,12 @@ class Bridge:
         session = self.session(thread_id, background=True, attach=False)
 
         def probe():
+            # Shared update streams replace the old per-chat polling viewers.
+            # Only their live source renews this lease; releasing the source
+            # stops renewal and leaves ordinary idle reclamation unchanged.
+            with self.lock:
+                if self.live.get(thread_id) is session:
+                    session.touched = time.monotonic()
             try:
                 revision = self.store.history_revision(thread_id)
             except (OSError, RemoteUnavailable, StoreUnavailable):

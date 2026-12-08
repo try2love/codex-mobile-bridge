@@ -459,6 +459,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             items_complete = items_complete and turn['items'].get('isComplete', True)
         authoritative_diff = isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ')
         omitted = skip
+        file_changes_complete = '_nativeFileChanges' in turn or not omitted and (items_complete or authoritative_diff)
         skip = 0
         occurrences = {}
         prefix_ordinals = {}
@@ -558,7 +559,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                        "diff": turn.get("diff"),
                        # A partial turn cannot establish complete totals. Defer its footer
                        # until backfill includes the whole turn; never scan omitted patches.
-                       "fileChanges": native_turn_file_changes(turn) if '_nativeFileChanges' in turn or (not omitted and (items_complete or authoritative_diff)) else [],
+                       "fileChanges": native_turn_file_changes(turn) if file_changes_complete else [],
+                       "_fileChangesComplete": file_changes_complete,
                        "fileChangesBasis": turn.get('_nativeFileChangesBasis') or ('net' if isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ') else 'recorded')})
     history = state.get("turnHistory", {}).get("history", {})
     settings = state.get('latestThreadSettings') or {}
