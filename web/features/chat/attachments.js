@@ -37,6 +37,7 @@ function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offli
     if(deferOriginals&&(!item.thumb||source.preview===source.original)){
       link.textContent=link.dataset.imageName;originalLinks.set(item,link);continue;
     }
+    const caption=document.createElement('a');caption.href=source.original;caption.target='_blank';caption.rel='noopener';caption.dataset.imagePreview=source.original;caption.dataset.imageName=link.dataset.imageName;caption.textContent=link.dataset.imageName;if(offlineTurnId)openOffline(caption,item);originalLinks.set(item,caption);
     const image=document.createElement('img');image.className='attachment-image';image.alt=item.name||t('图片附件');
     image.loading='lazy';image.decoding='async';if(globalThis.window?.BridgeCloudImageSource)window.BridgeCloudImageSource(image,source.preview);else image.src=source.preview;
     image.onerror=()=>link.remove();link.append(image);attachments.append(link);
@@ -46,9 +47,10 @@ function renderChatAttachments(node,items,{url,fileUrl,showToolImages=true,offli
   let count=0;
   items.forEach(item=>{
     const kind=item.type||item.kind,name=item.name||item.path?.split(/[\\/]/).pop()||kind||t('文件');
+    if(kind==='toolImage'&&!showToolImages)return;
     if(!offline()&&hasBodyLink(item,name))return;
     if(count++)label.append(document.createTextNode('、'));
-    if(originalLinks.has(item)){label.append(originalLinks.get(item));return;}
+    if(originalLinks.has(item)&&kind!=='file'){label.append(originalLinks.get(item));return;}
     if(offline()&&offlineTurnId){
       const button=document.createElement('button');
       button.type='button';button.className='plain';button.textContent=name;

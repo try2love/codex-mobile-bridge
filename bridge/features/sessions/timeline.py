@@ -56,6 +56,15 @@ def _message_text(message):
     return text + '\n\n' + output if output else text
 
 
+def _activity_parts(message):
+    """Boundaries in the existing paged body, measured in Unicode characters."""
+    if 'output' not in message:
+        return {}
+    length = _text_size(message.get('text') or '')
+    return {'activityInputLength': length,
+            'activityOutputOffset': length + (2 if message.get('output') else 0)}
+
+
 class Timeline:
     def __init__(self, image_cache=None):
         self.image_cache = image_cache
@@ -139,7 +148,7 @@ class Timeline:
                 size = sum(_text_size(part) for part in parts)
                 attachments = [{k: str(a[k])[:4096 if k == 'path' else 300] for k in ('type', 'name', 'path', 'desktopId') if k in a}
                                for a in (message.get('attachments') or [])[:20]]
-                version = hashlib.sha256(encoded([_content_identity(text), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
+                version = hashlib.sha256(encoded([_content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
                                                  _content_identity(message.get('_detailSource')), _content_identity(message.get('_filePatches')), message.get('agentEvent')])).hexdigest()[:24]
                 row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
@@ -147,6 +156,10 @@ class Timeline:
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
                            editable=turn.get('actionable', True) and first_user and message.get('kind') == 'userMessage',
                            forkable=turn.get('actionable', True) and message['role'] == 'assistant' and message.get('phase') != 'commentary' and turn.get('status') == 'completed')
+                row.update(_activity_parts(message))
+                if message.get('kind') == 'commandExecution' and message.get('_detailSource'):
+                    source = message['_detailSource'][0]
+                    row.update(_activity_parts({'text': source.get('command'), 'output': source.get('aggregatedOutput')}))
                 if turn.get('startedAt') is not None:
                     row['turnStartedAt'] = turn['startedAt']
                 if turn.get('completedAt') is not None:
@@ -353,6 +366,7 @@ class Timeline:
             from .model import normalize_state
             value = normalize_state({'turns': [{'items': self.detail_sources[row['key']]}]}, image_cache=self.image_cache)['turns'][0]['messages'][0]
             self.details[row['key']] = _message_text(value)
+            row.update(_activity_parts(value))
             self.detail_sources.pop(row['key'])
             if value.get('attachments'):
                 self.detail_image_evidence[row['key']] = [a for a in value['attachments']
@@ -364,6 +378,7 @@ class Timeline:
         offset = max(0, min(offset, size)) if version == row['version'] else 0
         end = min(size, offset + DETAIL_CHARS)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),
+                **{key: row[key] for key in ('activityInputLength', 'activityOutputOffset') if key in row},
                 **({'attachments': row['attachments']} if row.get('attachments') else {}),
                 'offset': offset, 'next': end if end < size else None}
 
@@ -393,6 +408,7 @@ class Timeline:
         for row in candidates:
             entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
             entry['detailCursor'] = self.cursor(row['key'])
+            entry.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             key = row['key']
             entry['hasDetail'] = bool(self.details.get(key) or key in self.detail_sources or row.get('attachments'))
             if sync:

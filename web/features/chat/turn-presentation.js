@@ -1,5 +1,71 @@
 'use strict';
 
+function chatProcessIcon(kind){
+  const paths={command:'m5 6 5 6-5 6m7 0h7',reasoning:'M9 18h6m-6 3h6M8 15a7 7 0 1 1 8 0l-1 3H9z',file:'M14 3H6v18h12V7zm0 0v5h4M9 12h6m-6 4h6',image:'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M8 8h.01',tool:'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8m-4-4v8',compact:'M5 3v5h5M19 3v5h-5M5 21v-5h5m9 5v-5h-5M5 8l4-4m10 4-4-4M5 16l4 4m10-4-4 4',wrap:'M4 6h16M4 11h12a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M4 16h3',chevron:'m9 5 7 7-7 7'};
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.classList.add('chat-process-icon');
+  const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[kind]||paths.tool);svg.append(path);return svg;
+}
+function chatActivityIconKind(row){
+  if(chatActivityKind(row)==='reasoning')return 'reasoning';
+  if(row.kind==='commandExecution')return 'command';
+  if(row.activityFiles?.length||row.fileSummary||row.kind==='fileChange')return 'file';
+  if(/image/i.test(row.kind||'')||row.attachments?.some(item=>/image/i.test(item.type||item.kind)))return 'image';
+  return 'tool';
+}
+function chatActivityParts(text,meta){
+  const length=meta.activityInputLength,offset=meta.activityOutputOffset;
+  if(!Number.isSafeInteger(length)||!Number.isSafeInteger(offset)||length<0||offset<length)return {body:text};
+  // Protocol offsets count Unicode characters, not JavaScript UTF-16 units.
+  const chars=Array.from(text);return {input:chars.slice(0,length).join(''),output:chars.slice(offset).join('')};
+}
+function renderChatActivityBody(node,text,meta,readFull){
+  const parts=chatActivityParts(text,meta),split=parts.input!==undefined;
+  if(node.__split!==split){node.replaceChildren();node.__split=split;}
+  const sections=split?[['input',meta.kind==='commandExecution'?'命令':'输入'],['output','输出']]:[['body','内容']];
+  for(const [key,label] of sections){
+    let card=node.querySelector('[data-part="'+key+'"]');
+    if(!card){
+      card=document.createElement(key==='input'?'details':'section');card.className='chat-activity-card';card.dataset.part=key;
+      if(key==='input'){card.open=true;}
+      const head=document.createElement(key==='input'?'summary':'div');head.className='chat-activity-card-head';
+      const title=document.createElement('span');title.textContent=BridgeI18n.t(label);head.append(title);
+      if(key==='input')head.prepend(chatProcessIcon('chevron'));
+      const wrap=document.createElement('button');wrap.type='button';wrap.className='plain chat-process-action';wrap.append(chatProcessIcon('wrap'));
+      const paintWrap=()=>{const on=card.dataset.wrap!=='false';wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');wrap.setAttribute('aria-pressed',String(on));};
+      card.dataset.wrap='true';paintWrap();wrap.onclick=event=>{event.preventDefault();card.dataset.wrap=String(card.dataset.wrap==='false');paintWrap();};
+      const copy=document.createElement('button');copy.type='button';copy.className='plain code-copy chat-process-action chat-process-copy';copy.textContent=BridgeI18n.t(key==='input'&&meta.kind==='commandExecution'?'复制命令':key==='output'?'复制输出':'复制内容');copy.setAttribute('aria-label',copy.textContent);copy.title=copy.textContent;
+      copy.onclick=event=>{event.preventDefault();window.BridgeClipboard?.copyWithFeedback(()=>node.__readPart(key),copy,()=>{copy.dataset.copied='true';clearTimeout(copy.__feedback);copy.__feedback=setTimeout(()=>delete copy.dataset.copied,2500);});};
+      head.append(wrap,copy);
+      const pre=document.createElement('pre');pre.className='activity-body';card.append(head,pre);node.append(card);
+      if(key==='input')animateChatDisclosure(card);
+    }
+    const pre=card.querySelector('.activity-body');if(pre.textContent!==parts[key])pre.textContent=parts[key];
+  }
+  node.__readPart=async key=>chatActivityParts(await readFull(),meta)[key]||'';
+}
+function chainChatProcessScroll(body){
+  const handoff=(event,delta)=>{
+    if(!event.cancelable||!delta||body.scrollHeight<=body.clientHeight)return;
+    const innerRoom=Math.max(0,delta<0?body.scrollTop:body.scrollHeight-body.clientHeight-body.scrollTop);
+    if(Math.abs(delta)<=innerRoom)return;
+    for(let parent=body.parentElement;parent;parent=parent.parentElement){
+      if(!/^(auto|scroll)$/.test(getComputedStyle(parent).overflowY))continue;
+      const room=delta<0?parent.scrollTop:parent.scrollHeight-parent.clientHeight-parent.scrollTop;
+      if(room<=0)continue;
+      event.preventDefault();body.scrollTop+=Math.sign(delta)*innerRoom;parent.scrollTop+=delta-Math.sign(delta)*innerRoom;return;
+    }
+  };
+  body.addEventListener('wheel',event=>{if(Math.abs(event.deltaX)>Math.abs(event.deltaY))return;handoff(event,event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?body.clientHeight:1));},{passive:false});
+  let touch=null;
+  body.addEventListener('touchstart',event=>{touch=event.touches.length===1?{x:event.touches[0].clientX,y:event.touches[0].clientY}:null;},{passive:true});
+  body.addEventListener('touchmove',event=>{
+    if(!touch||event.touches.length!==1)return;
+    const next=event.touches[0],dy=touch.y-next.clientY,dx=touch.x-next.clientX;touch={x:next.clientX,y:next.clientY};
+    if(Math.abs(dy)>Math.abs(dx)&&document.getSelection()?.isCollapsed!==false)handoff(event,dy);
+  },{passive:false});
+  body.addEventListener('touchend',()=>{touch=null;},{passive:true});
+}
+
 function chatSetDisclosure(details,open){
   details.__disclosureTarget=open;details.__disclosureAnimation?.cancel();
   const from=details.getBoundingClientRect().height;
@@ -41,7 +107,10 @@ function renderChatAgentEvent(row,onAgent){
   const node=document.createElement('div');node.className='chat-agent-event timeline-row';node.__chatMessage=row;
   for(const agent of row.agentEvent.agents){
     const button=document.createElement('button');button.type='button';button.className='chat-agent-link';
-    const dot=document.createElement('span');dot.className='chat-agent-dot';dot.setAttribute('aria-hidden','true');
+    const dot=chatProcessIcon('tool');dot.classList.add('chat-agent-symbol');
+    const identity=agent.id||agent.threadId||agent.name;let hash=0;for(const char of identity)hash=(hash*31+char.codePointAt(0))>>>0;
+    const shapes=['M12 3 21 12 12 21 3 12zM12 7l5 5-5 5-5-5z','M7 3h10l5 9-5 9H7l-5-9zM7 3l5 9-5 9m10-18-5 9 5 9M2 12h20','M4 4h16v16H4zM4 4l16 16M20 4 4 20M12 4v16M4 12h16','M12 2 22 18H2zM12 8l6 10M12 8 6 18M2 18l10-4 10 4'];
+    dot.querySelector('path').setAttribute('d',shapes[hash%shapes.length]);
     const name=document.createElement('span');name.className='chat-agent-name';name.textContent=agent.name.split('/').filter(Boolean).at(-1)||agent.name;
     const status=document.createElement('span');status.className='chat-agent-status';status.textContent=chatAgentLabel(row.agentEvent,agent);
     button.dataset.state=row.agentEvent.event==='observed'?agent.status:row.agentEvent.event;
@@ -76,6 +145,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const toggle=document.createElement('button');toggle.type='button';toggle.className='chat-process-group-toggle';
       const region=document.createElement('div');region.className='chat-process-group-region';
       const body=document.createElement('div');body.className='chat-process-group-body';region.append(body);inner.append(toggle,region);group.append(inner);
+      chainChatProcessScroll(body);
       Object.assign(group,{__body:body,__toggle:toggle,__region:region,__open:true});
       toggle.onclick=()=>{group.__open=!group.__open;group.__paint();};
     }
@@ -86,7 +156,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const open=!group.__compact||group.__prose||group.__count<2||group.__open;
       group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
-      group.__toggle.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;
+      const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;group.__toggle.replaceChildren(chatProcessIcon('tool'),label);
     };
     group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
     group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);

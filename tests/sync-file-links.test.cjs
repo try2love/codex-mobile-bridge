@@ -63,6 +63,15 @@ test('body reuse retains file metadata and upgrades older cached chunks once',as
  assert.equal(requests,1);
 });
 
+test('lazy activity boundaries survive cached body reuse and offline row projection',async()=>{
+ const f=await fixture(),params={key:f.row.key,offset:0,version:f.row.version};
+ const body={key:f.row.key,version:f.row.version,offset:0,text:'🧭\n\noutput',next:null,activityInputLength:1,activityOutputOffset:3};
+ await f.cache.write(f.scope,'body',params,body);
+ const cached=await f.cache.read(f.scope,'body',params),recent=await f.cache.read(f.scope,'recent',{});
+ assert.equal(cached.activityInputLength,1);assert.equal(cached.activityOutputOffset,3);
+ assert.equal(recent.rows[0].activityInputLength,1);assert.equal(recent.rows[0].activityOutputOffset,3);
+});
+
 test('a changed body version cannot persist new chunks with the old cached row preview',async()=>{
  const f=await fixture();let writes=0;
  f.cache.write=async()=>{writes++;};

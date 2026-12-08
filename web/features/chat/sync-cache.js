@@ -55,7 +55,7 @@
     }
   }
   const fields=(value,names)=>Object.fromEntries(names.filter(name=>value?.[name]!==undefined).map(name=>[name,value[name]]));
-  const rowFields='key version id role kind turnId turnStatus order status title text timestamp phase truncated totalChars textLength byteLength attachments fileSummary activityFiles agentEvent toolName model effort turnStartedAt turnCompletedAt turnCompletionKnown turnError originalQuestion interaction hasDetail processCursor detailCursor processCount count firstKey lastKey'.split(' ');
+  const rowFields='key version id role kind turnId turnStatus order status title text timestamp phase truncated totalChars textLength byteLength attachments fileSummary activityFiles activityInputLength activityOutputOffset agentEvent toolName model effort turnStartedAt turnCompletedAt turnCompletionKnown turnError originalQuestion interaction hasDetail processCursor detailCursor processCount count firstKey lastKey'.split(' ');
   const safeRow=row=>fields({...row,phase:row.phase||(row.role==='assistant'&&row.forkable===true?'final_answer':undefined)},rowFields);
   const contextFields=['contextUsage','contextUsageStatus','lastPromptContextUsage'];
   const safePage=page=>({
@@ -556,8 +556,11 @@
         if(wire.notModified)return part?.version===wire.version?part:null;
         const [owner]=await this.disk.get(scope,'row',[wire.key]);
         if(!owner||bans.has(owner.turnId))return wire;
-        const data={...fields(wire,['key','version','offset','text','next','attachments','files']),turnId:owner.turnId};
-        if(!await this.disk.change(scope,[record(scope,'chunk',pageKey(mode,{...params,offset:wire.offset}),data,owner.turnId,wire.key)],rev))return discard;
+        const boundaries=fields(wire,['activityInputLength','activityOutputOffset']);
+        const data={...fields(wire,['key','version','offset','text','next','attachments','files']),...boundaries,turnId:owner.turnId};
+        const ops=[record(scope,'chunk',pageKey(mode,{...params,offset:wire.offset}),data,owner.turnId,wire.key)];
+        if(owner.version===wire.version&&Object.keys(boundaries).length){Object.assign(owner,boundaries);ops.push(record(scope,'row',wire.key,owner,owner.turnId));}
+        if(!await this.disk.change(scope,ops,rev))return discard;
         if(native()&&gen===this.generation&&this.active(scope))await this.event('merge',{...options,syncedAt:Date.now(),complete:false,
           turns:[{id:owner.turnId,questionTime:0,messages:[{key:wire.key,version:wire.version,role:owner.role,text:owner.text||'',
             order:owner.order||0,row:safeRow(owner),bodyPart:fields(wire,['offset','text','next'])}]}],deletedKeys:[]}).catch(()=>{});

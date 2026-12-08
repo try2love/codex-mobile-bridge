@@ -42,7 +42,7 @@
         if (text.length > 262144) throw new Error('内容过长，请分段复制');
         if (nativePrompt(command, text) !== 'copied') throw new Error('复制失败，请重试');
         button.textContent = translate('已复制');
-        setTimeout(() => { button.textContent = label; }, 1500);
+        setTimeout(() => { button.textContent = label; }, 2500);
       } catch (error) {
         button.textContent = label;
         document.dispatchEvent(new CustomEvent('bridge-message-error', { detail: error.message }));

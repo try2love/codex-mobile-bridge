@@ -255,7 +255,7 @@ function captureChatActivityState(node){
   const details=node?.tagName==='DETAILS'?node:node?.querySelector('details.activity');
   if(!details)return null;
   const body=details.querySelector('.activity-body');
-  return {open:details.open,top:body?.scrollTop||0,left:body?.scrollLeft||0};
+  return {open:details.open,top:body?.scrollTop||0,left:body?.scrollLeft||0,cards:[...details.querySelectorAll('.chat-activity-card')].map(card=>({part:card.dataset.part,open:card.open,wrap:card.dataset.wrap,top:card.querySelector('pre').scrollTop,left:card.querySelector('pre').scrollLeft}))};
 }
 function restoreChatActivityState(node,state){
   if(!state)return;
@@ -269,6 +269,7 @@ function restoreChatActivityState(node,state){
   if(state.open)details.__loadActivityBody?.();
   const body=details.querySelector('.activity-body');
   if(body){body.scrollTop=state.top;body.scrollLeft=state.left;}
+  for(const saved of state.cards||[]){const card=details.querySelector('[data-part="'+saved.part+'"]');if(!card)continue;if(card.tagName==='DETAILS')card.open=saved.open;card.dataset.wrap=saved.wrap;const wrap=card.querySelector('.chat-process-action');if(wrap){const on=saved.wrap!=='false';wrap.setAttribute('aria-pressed',String(on));wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');}const pre=card.querySelector('pre');pre.scrollTop=saved.top;pre.scrollLeft=saved.left;}
 }
 // Desktop adapters already delivered bounded native pages. Reuse that text
 // only when the reader opens the activity; do not build hidden output bodies.
@@ -313,10 +314,11 @@ function chatActivityLabel(row){
   if(row.activityFiles?.length)return t('已编辑')+' '+row.activityFiles.map(file=>file.path).join('、');
   if(row.kind==='commandExecution'&&text)return t('已运行')+' '+text;
   if(['fileChange','FileChange'].includes(row.kind)&&text)return t('已编辑')+' '+text;
-  return t(row.title||'执行过程');
+  return t(row.title||'执行过程')+(text?' '+text:'');
 }
 function renderChatActivityLabel(heading,row){
   heading.replaceChildren();
+  if(typeof chatProcessIcon==='function')heading.append(chatProcessIcon(chatActivityIconKind(row)));
   const label=document.createElement('span');label.className='chat-activity-text';
   label.textContent=chatActivityLabel(row);label.title=label.textContent;
   if(row.activityFiles?.length){

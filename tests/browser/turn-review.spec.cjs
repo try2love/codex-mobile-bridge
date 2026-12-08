@@ -1,6 +1,65 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
+test('process cards use density, exact copies, bounded scrolling and safe native trailers',async({page,context,baseURL},testInfo)=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  const compact=!testInfo.project.name.endsWith('wide');
+  await page.evaluate(async compact=>{
+    await BridgeFeatures.load('chat');
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('process-fixture','local',{cwd:'/fixture'});
+    const viewport=document.getElementById('timeline'),container=document.getElementById('messages');container.replaceChildren();
+    window.processCommand='printf "你好 🧭" '+'long_argument_'.repeat(50)+'\nsecond command';
+    window.processOutput=Array.from({length:50},(_,i)=>'output '+i+' '+ 'content '.repeat(10)).join('\n');
+    const row={key:'command',version:'1',turnId:'t',turnStatus:'inProgress',role:'activity',kind:'commandExecution',text:processCommand+'\n\n'+processOutput,activityInputLength:Array.from(processCommand).length,activityOutputOffset:Array.from(processCommand).length+2};
+    window.fixtureTimeline=new ChatTimeline({viewport,container,request:async()=>({}),url:()=>'',renderText:renderMarkdown});fixtureTimeline.rows.set('command',{row});
+    const command=fixtureTimeline.renderRow(row,true);command.dataset.key=row.key;
+    const second=fixtureTimeline.renderRow({...row,key:'command2',text:'echo done',activityInputLength:9,activityOutputOffset:9},false);second.dataset.key='command2';
+    container.append(...groupChatProcessNodes(container,[command,second],{compact}));
+    const answer=fixtureTimeline.renderRow({key:'answer',role:'assistant',phase:'commentary',text:'Visible explanation\n\n'+Array.from({length:60},()=> 'Answer content.').join('\n\n')},false);answer.dataset.key='answer';container.append(answer);
+    window.clipboardCopies=[];BridgeClipboard.copy=async getText=>{clipboardCopies.push(await getText());return true;};
+  },compact);
+  await expect(page.locator('[data-key=command] > summary .chat-process-icon')).toBeVisible();
+  expect(await page.locator('[data-key=command] > summary .chat-activity-text').evaluate(n=>n.scrollWidth>n.clientWidth)).toBe(true);
+  const command=page.locator('[data-key=command]');
+  await command.getByRole('button',{name:'复制命令',exact:true}).click();
+  await command.getByRole('button',{name:'复制输出',exact:true}).click();
+  expect(await page.evaluate(()=>clipboardCopies[0]===processCommand&&clipboardCopies[1]===processOutput)).toBe(true);
+  await expect(command.locator('.chat-process-copy[data-copied=true]')).toHaveCount(2);
+  await expect(command.locator('.chat-process-copy[data-copied=true]')).toHaveCount(0,{timeout:4000});
+  const input=command.locator('[data-part=input]');
+  await input.getByRole('button',{name:'取消自动换行',exact:true}).click();
+  expect(await input.locator('pre').evaluate(n=>n.scrollWidth>n.clientWidth)).toBe(true);
+  await input.locator('summary').click();await expect(input).not.toHaveAttribute('open');
+  await input.locator('summary').click();await expect(input).toHaveAttribute('open');await expect.poll(()=>input.evaluate(n=>!!n.__disclosureAnimation)).toBe(false);
+  for(const [density,gap] of [['compact',4],['standard',6],['relaxed',8]]){
+    const values=await page.evaluate(density=>{
+      document.documentElement.dataset.density=density;document.documentElement.style.setProperty('--message-size','19px');
+      const answer=document.querySelector('[data-key=answer]');return {gap:parseFloat(getComputedStyle(answer).marginTop),font:getComputedStyle(answer.querySelector('.message-copy')).fontSize,who:getComputedStyle(answer.querySelector('.who')).fontSize};
+    },density);
+    expect(values).toEqual({gap,font:'19px',who:'19px'});
+  }
+  if(compact){
+    const group=page.locator('.chat-process-group-body').first();
+    expect(await group.evaluate(n=>n.getBoundingClientRect().height/innerHeight)).toBeCloseTo(.35,2);
+    await group.evaluate(n=>n.scrollTop=n.scrollHeight);await group.hover();
+    const before=await page.locator('#timeline').evaluate(n=>n.scrollTop);await page.mouse.wheel(0,180);
+    await expect.poll(()=>page.locator('#timeline').evaluate(n=>n.scrollTop)).toBeGreaterThan(before);
+    await group.evaluate(n=>n.scrollTop=0);await group.hover();const middle=await page.locator('#timeline').evaluate(n=>n.scrollTop);await page.mouse.wheel(0,-120);
+    await expect.poll(()=>page.locator('#timeline').evaluate(n=>n.scrollTop)).toBeLessThan(middle);
+  }
+  const sanitized=await page.evaluate(()=>{
+    const n=document.createElement('div');n.__visualizeAssistant=true;n.__chatAttachments=[{type:'localImage',path:'/fixture/image.png'}];
+    renderMarkdown(n,'Visible answer\n\n<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2\n</citation_entries>\n<rollout_ids>\nx\n</rollout_ids>\n</oai-mem-citation>');
+    const text=n.textContent;renderMarkdown(n,'Image\n\n<image name=[Image #1] path="/fixture/image.png">\n</image>');
+    renderChatAttachments(n,[{type:'localImage',name:'image.png',path:'/fixture/image.png',desktopId:'image'}],{url:()=>({original:'/authorized/image',preview:'/authorized/thumb'})});
+    return {text,images:n.querySelector('small a')?.getAttribute('href'),raw:n.textContent.includes('<image')};
+  });
+  expect(sanitized).toEqual({text:'Visible answer',images:'/authorized/image',raw:false});
+});
+
 test('native patch syntax, change colors and shared message spacing survive wrap and theme changes',async({page,context,baseURL},testInfo)=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
@@ -47,15 +106,15 @@ test('native patch syntax, change colors and shared message spacing survive wrap
     const user=document.querySelector('.message.user'),assistant=document.querySelector('.message.assistant');
     const measure=node=>({bodyToActions:node.querySelector('.message-actions').getBoundingClientRect().top-node.querySelector('.message-body').getBoundingClientRect().bottom,
       trailingParagraph:parseFloat(getComputedStyle(node.querySelector('.markdown-body').lastElementChild).marginBottom),buttonHeight:node.querySelector('.message-copy').getBoundingClientRect().height,
-      outerGap:parseFloat(getComputedStyle(node).marginBottom),configuredGap:parseFloat(getComputedStyle(node).getPropertyValue('--message-gap'))});
+      outerGap:parseFloat(getComputedStyle(node).marginTop),configuredGap:parseFloat(getComputedStyle(node).getPropertyValue('--message-gap'))});
     return {user:measure(user),assistant:measure(assistant),bottom:parseFloat(getComputedStyle(user).paddingBottom),heading:parseFloat(getComputedStyle(assistant.querySelector('.who')).marginBottom)};
   });
-  expect(gaps.user.bodyToActions).toBe(2);
-  expect(gaps.assistant.bodyToActions).toBe(2);
-  expect(gaps.bottom).toBe(4);expect(gaps.heading).toBe(4);
+  expect(gaps.user.bodyToActions).toBe(6);
+  expect(gaps.assistant.bodyToActions).toBe(6);
+  expect(gaps.bottom).toBe(6);expect(gaps.heading).toBe(6);
   expect(gaps.user.trailingParagraph).toBe(0);expect(gaps.assistant.trailingParagraph).toBe(0);
-  expect(gaps.user.outerGap).toBeCloseTo(gaps.user.configuredGap*.6,1);
-  expect(gaps.assistant.outerGap).toBeCloseTo(gaps.assistant.configuredGap*.6,1);
+  expect(gaps.user.outerGap).toBe(0);
+  expect(gaps.assistant.outerGap).toBeCloseTo(gaps.assistant.configuredGap,1);
   expect(gaps.user.buttonHeight).toBeGreaterThanOrEqual(32);
 });
 

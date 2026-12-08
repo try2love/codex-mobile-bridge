@@ -325,7 +325,7 @@ class ChatTimeline {
     if(row.kind==='syncProcessPage'){const node=renderChatProcessPager(row,(...args)=>this.sync.processAction(...args));node.__chatMessage=row;return node;}
     if(row.agentEvent)return renderChatAgentEvent(row,this.onAgent);
     if(row.kind==='contextCompaction'){
-      const node=document.createElement('p');node.className='chat-compaction timeline-row';node.__chatMessage=row;node.textContent=timelineText('已整理上下文');return node;
+      const node=document.createElement('p');node.className='chat-compaction timeline-row';node.__chatMessage=row;node.append(chatProcessIcon('compact'),timelineText('上下文已自动压缩'));return node;
     }
     const activity=chatActivityKind(row)==='reasoning'||row.role==='activity'||row.role==='fileChanges';
     const toolImages=activity&&this.rowHasProcessImages(row);
@@ -345,7 +345,7 @@ class ChatTimeline {
       animateChatDisclosure(content);
       return node;
     }
-    const body=document.createElement(activity?'pre':'div');body.className=activity?'activity-body':'message-body';
+    const body=document.createElement('div');body.className=activity?'chat-activity-detail':'message-body';
     body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=row.key;
     body.__visualizeAssistant=row.role==='assistant';
     body.__visualizeContext={key:JSON.stringify([this.cacheKey,this.url('visualizations'),row.key]),url:id=>this.url('visualizations/'+id),signal:this.abort.signal,canCompose:()=>!this.cached&&!this.abort.signal.aborted&&this.active()};
@@ -368,7 +368,8 @@ class ChatTimeline {
     const paint=()=>{
       const reading=captureChatActivityState(node);
       const detail=this.details.get(row.key),text=detail?.text??row.text;
-      body.replaceChildren();if(activity)body.textContent=text;else this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));
+      if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row));
+      else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
       if(activity)body.hidden=!text;
       more.hidden=detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;
       more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
@@ -383,7 +384,7 @@ class ChatTimeline {
         const detail=await this.readDetails(row,prior?.next||0);
         if(!detail||this.abort.signal.aborted||!node.isConnected||this.rows.get(row.key)?.row.version!==detail.version)return;
         for(const file of detail.files||[])this.files.set(file.id,file);
-        this.details.set(row.key,{version:detail.version,text:(detail.offset?prior?.text||'':'')+detail.text,next:detail.next,attachments:detail.attachments??prior?.attachments});
+        this.details.set(row.key,{version:detail.version,text:(detail.offset?prior?.text||'':'')+detail.text,next:detail.next,attachments:detail.attachments??prior?.attachments,activityInputLength:detail.activityInputLength??prior?.activityInputLength,activityOutputOffset:detail.activityOutputOffset??prior?.activityOutputOffset});
         if(activity&&!toolImages&&this.rowHasProcessImages(row)){
           const reading=captureChatActivityState(node),replacement=this.renderRow(row,reading?.open);
           replacement.dataset.key=row.key;replacement.hidden=node.hidden;
@@ -439,11 +440,13 @@ class ChatTimeline {
     this.refreshActions();
     this.container.querySelectorAll('.message-copy').forEach(n=>n.textContent=timelineText('复制'));
     this.container.querySelectorAll('.message-quote').forEach(n=>n.textContent=timelineText('引用'));
-    this.container.querySelectorAll('.code-copy').forEach(n=>n.textContent=timelineText('复制代码'));
+    this.container.querySelectorAll('.code-copy:not(.chat-process-copy)').forEach(n=>n.textContent=timelineText('复制代码'));
     this.historyStatus();
     for(const [key,entry] of this.nodes){
       const row=this.rows.get(key)?.row;if(!row)continue;
       if(row.kind==='syncProcessPage'){entry.node.textContent=chatProcessPagerLabel(row);continue;}
+      if(row.kind==='contextCompaction'){entry.node.replaceChildren(chatProcessIcon('compact'),timelineText('上下文已自动压缩'));continue;}
+      if(row.agentEvent){const statuses=entry.node.querySelectorAll('.chat-agent-status');row.agentEvent.agents.forEach((agent,index)=>{if(statuses[index])statuses[index].textContent=chatAgentLabel(row.agentEvent,agent);});continue;}
       const node=entry.node,activity=chatActivityKind(row)==='reasoning'||row.role==='activity'||row.role==='fileChanges',heading=activity?(node.tagName==='DETAILS'?node.firstElementChild:node.querySelector('details.activity > summary')):node.firstElementChild;
       if(row.fileSummary){const label=node.querySelector('.edited-files-label');if(label)label.textContent=fileChangeLabel(row);const basis=node.querySelector('.edited-files-basis');if(basis)basis.textContent=timelineText('累计修改');}
       else if(heading){if(activity)renderChatActivityLabel(heading,row);else heading.textContent=chatMessageHeading(row,'CODEX');}

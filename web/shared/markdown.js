@@ -19,7 +19,7 @@
       // Only server-authorized file URLs may pass the parser's local-URL filter.
       // Rendering still replaces them with authenticated gateway routes below.
       markdown.validateLink = reference => validate(reference) || /^file:\/\//i.test(reference) && artifacts.has(reference);
-      try { return markdown.parse(source, {}); }
+      try { return markdown.parse(source, {chatAssistant:node.__visualizeAssistant===true,chatImagePaths:(node.__chatAttachments||[]).filter(item=>/image/i.test(item.type||item.kind||'')).map(item=>item.path).filter(Boolean)}); }
       finally { markdown.validateLink = validate; }
     }
     function target(reference) {
