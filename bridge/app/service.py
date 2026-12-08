@@ -3619,11 +3619,11 @@ class Bridge:
         uuid.UUID(thread_id)
         with self.lock:
             session = self.live.get(thread_id)
-        if session is None:
-            with self.lock:
-                session = self.live.setdefault(thread_id, LiveSession(thread_id, question_skips=self.question_skips))
+            if session is None:
+                session = self.live[thread_id] = LiveSession(thread_id, question_skips=self.question_skips)
+            # Mark the lookup before idle eviction can retire this same object.
+            session.touched = time.monotonic()
         self._load_session_origin(session)
-        session.touched = time.monotonic()
         if background:
             if attach:
                 self._refresh_async(session, force)
@@ -4451,12 +4451,16 @@ class Bridge:
                 if (session.viewers != 0 or session.watched or time.monotonic() - session.touched <= 300
                         or self.live.get(session.id) is not session):
                     return
+                # A follow is a socket-level subscription, not a LiveSession
+                # generation. Release it before another lookup can create and
+                # subscribe the replacement; otherwise this old unfollow would
+                # revoke the new, already connected session's native authority.
+                if (session.connected or session.discovering) and session.runtime != "cli":
+                    try:
+                        self.ipc.follow(session.id, session.owner, False, host=self.native_host)
+                    except IPCError:
+                        pass
                 self.live.pop(session.id, None)
-            if (session.connected or session.discovering) and session.runtime != "cli":
-                try:
-                    self.ipc.follow(session.id, session.owner, False, host=self.native_host)
-                except IPCError:
-                    pass
 
     def _maintain(self):
         delay = 3
@@ -4520,7 +4524,9 @@ class Bridge:
         try:
             return self.ipc.request(method, {"conversationId": session.id, **params}, target=session.owner, host=self.native_host, timeout=timeout)["result"]
         except IPCError as exc:
-            if str(exc) in ('no-client-found', 'client-disconnected', 'server-closed', 'request-timeout') or str(exc).startswith(('桌面连接已断开', '桌面响应超时')):
+            unverified_owner = (getattr(exc, 'not_sent', False) and
+                                str(exc) in ('原生桌面 owner 尚未核验', '原生桌面 owner 已变化'))
+            if unverified_owner or str(exc) in ('no-client-found', 'client-disconnected', 'server-closed', 'request-timeout') or str(exc).startswith(('桌面连接已断开', '桌面响应超时')):
                 self._invalidate(session, '桌面执行连接不可用，可点击“重建连接”恢复；未确认操作不会自动重发。',
                                  runtime='desktop', reason='desktop_owner_unavailable')
             raise
