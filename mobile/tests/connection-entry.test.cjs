@@ -111,6 +111,8 @@ test('password recovery is reachable before probe completion and is not hijacked
  for(const signature of ['private void openComputer(String address,String suffix,boolean userRequested)','void showConnectionError(','void gatewayMenu(']){
   assert.match(method(android,signature),/使用密码登录/);
  }
+ const menu=method(android,'void gatewayMenu('),connectedMenu=menu.slice(menu.indexOf('menu.separator();'));
+ assert.doesNotMatch(connectedMenu,/使用密码登录/);
  assert.match(method(android,'private void openDocument('),/passwordLoginPending="login=password"\.equals/);
  assert.match(method(android,'private void openDocument('),/if\(cloudView\|\|passwordLoginPending\)web.loadUrl\(url\);else loadWithRecovery/);
  assert.match(method(android,'void rememberConnection()'),/^\s*if\(passwordLoginPending\)return/);

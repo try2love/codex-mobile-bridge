@@ -680,7 +680,6 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   menu.add(L("外观与显示"),"ic_menu_palette",()->webAction("[data-open-appearance]"));
   menu.add(L("手机设置"),"ic_menu_settings",this::settings);
   menu.separator();
-  if(!cloudView)menu.add(L("使用密码登录"),"ic_menu_user_round",()->passwordLogin(current.getUrl()));
   menu.add(L("刷新页面"),"ic_menu_refresh_cw",()->{if(web==current&&generation==ticket){routeAttempted=false;if(pageReady&&!offlineBridge.networkAvailable()){offlineBridge.publish();return;}if(origin.equals(pageOrigin))current.reload();else connect(origin+current.getUrl().substring(pageOrigin.length()));}});
   final String uuDevice=uu.scope;
   if(uu.enabled()&&uuContext())current.evaluateJavascript("window.BridgeUURemote?.menu("+uu.settings("read")+")||[]", value->{
