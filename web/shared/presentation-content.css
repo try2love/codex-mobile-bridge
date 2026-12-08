@@ -9,6 +9,7 @@
 .timeline-row{margin:var(--message-gap) 0 0}
 .message{font-size:var(--message-size);line-height:var(--message-leading);margin:var(--message-gap) 0 0}
 .message.user{background:var(--user);padding:var(--message-gap) 14px;border-radius:20px;margin-left:min(15%,70px)}
+#messages>.message.user:not(:first-child){margin-top:var(--turn-gap)}
 .message.user .who{display:none}
 .message .who{font-size:var(--message-size);letter-spacing:0;margin-bottom:var(--message-gap);color:var(--muted)}
 .message.assistant{padding:0;color:var(--text)}

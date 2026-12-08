@@ -1,7 +1,7 @@
 'use strict';
 
 function chatProcessIcon(kind){
-  const paths={command:'m5 6 5 6-5 6m7 0h7',reasoning:'M9 18h6m-6 3h6M8 15a7 7 0 1 1 8 0l-1 3H9z',file:'M14 3H6v18h12V7zm0 0v5h4M9 12h6m-6 4h6',image:'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M8 8h.01',tool:'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8m-4-4v8',compact:'M5 3v5h5M19 3v5h-5M5 21v-5h5m9 5v-5h-5M5 8l4-4m10 4-4-4M5 16l4 4m10-4-4 4',wrap:'M4 6h16M4 11h12a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M4 16h3',chevron:'m9 5 7 7-7 7'};
+  const paths={command:'m5 6 5 6-5 6m7 0h7',reasoning:'M9 18h6m-6 3h6M8 15a7 7 0 1 1 8 0l-1 3H9z',file:'M14 3H6v18h12V7zm0 0v5h4M9 12h6m-6 4h6',image:'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M8 8h.01',tool:'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8m-4-4v8',compact:'M3 3l6 6M4 9h5V4M21 3l-6 6m0-5v5h5M3 21l6-6m-5 0h5v5M21 21l-6-6m0 5v-5h5',wrap:'M4 6h16M4 11h12a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M4 16h3',chevron:'m9 5 7 7-7 7'};
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.classList.add('chat-process-icon');
   const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[kind]||paths.tool);svg.append(path);return svg;
 }
@@ -25,11 +25,11 @@ function renderChatActivityBody(node,text,meta,readFull){
   for(const [key,label] of sections){
     let card=node.querySelector('[data-part="'+key+'"]');
     if(!card){
-      card=document.createElement(key==='input'?'details':'section');card.className='chat-activity-card';card.dataset.part=key;
-      if(key==='input'){card.open=true;}
-      const head=document.createElement(key==='input'?'summary':'div');head.className='chat-activity-card-head';
+      card=document.createElement(split?'details':'section');card.className='chat-activity-card';card.dataset.part=key;
+      if(split){card.open=true;}
+      const head=document.createElement(split?'summary':'div');head.className='chat-activity-card-head';
       const title=document.createElement('span');title.textContent=BridgeI18n.t(label);head.append(title);
-      if(key==='input')head.prepend(chatProcessIcon('chevron'));
+      if(split)head.prepend(chatProcessIcon('chevron'));
       const wrap=document.createElement('button');wrap.type='button';wrap.className='plain chat-process-action';wrap.append(chatProcessIcon('wrap'));
       const paintWrap=()=>{const on=card.dataset.wrap!=='false';wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');wrap.setAttribute('aria-pressed',String(on));};
       card.dataset.wrap='true';paintWrap();wrap.onclick=event=>{event.preventDefault();card.dataset.wrap=String(card.dataset.wrap==='false');paintWrap();};
@@ -37,7 +37,7 @@ function renderChatActivityBody(node,text,meta,readFull){
       copy.onclick=event=>{event.preventDefault();window.BridgeClipboard?.copyWithFeedback(()=>node.__readPart(key),copy,()=>{copy.dataset.copied='true';clearTimeout(copy.__feedback);copy.__feedback=setTimeout(()=>delete copy.dataset.copied,2500);});};
       head.append(wrap,copy);
       const pre=document.createElement('pre');pre.className='activity-body';card.append(head,pre);node.append(card);
-      if(key==='input')animateChatDisclosure(card);
+      if(split)animateChatDisclosure(card);
     }
     const pre=card.querySelector('.activity-body');if(pre.textContent!==parts[key])pre.textContent=parts[key];
   }

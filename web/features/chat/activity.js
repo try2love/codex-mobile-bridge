@@ -294,7 +294,10 @@ function renderChatFileSummary(content,row,onFile){
       for(const [index,file] of row.fileSummary.files.entries()){
         const item=document.createElement('li'),path=document.createElement(onFile?'button':'span'),counts=document.createElement('span');
         if(onFile){path.type='button';path.onclick=()=>onFile(file.path,row,index);}
-        path.textContent=file.path;path.className='edited-files-path';if(typeof chatFilename==='function')chatFilename(path,file.path);counts.textContent='+'+file.added+' −'+file.removed;counts.className='edited-files-stats';item.append(path,counts);list.append(item);
+        path.textContent=file.path;path.className='edited-files-path';if(typeof chatFilename==='function')chatFilename(path,file.path);
+        const added=document.createElement('span');added.className='edited-files-added';added.textContent='+'+file.added;
+        const removed=document.createElement('span');removed.className='edited-files-removed';removed.textContent='−'+file.removed;
+        counts.className='edited-files-stats';counts.append(added,removed);item.append(path,counts);list.append(item);
         if(onFile)path.classList.add('plain');
       }
       content.append(list);

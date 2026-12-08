@@ -35,6 +35,15 @@ test('process cards use density, exact copies, bounded scrolling and safe native
   expect(await input.locator('pre').evaluate(n=>n.scrollWidth>n.clientWidth)).toBe(true);
   await input.locator('summary').click();await expect(input).not.toHaveAttribute('open');
   await input.locator('summary').click();await expect(input).toHaveAttribute('open');await expect.poll(()=>input.evaluate(n=>!!n.__disclosureAnimation)).toBe(false);
+  const output=command.locator('[data-part=output]');
+  await expect(output.locator('summary')).toBeVisible();
+  await output.locator('summary').click();await expect(output).not.toHaveAttribute('open');
+  await expect(input).toHaveAttribute('open');
+  await output.getByRole('button',{name:'复制输出',exact:true}).click();
+  await expect(output).not.toHaveAttribute('open');
+  expect(await page.evaluate(()=>clipboardCopies.at(-1)===processOutput)).toBe(true);
+  await output.locator('summary').click();await expect(output).toHaveAttribute('open');
+  await expect.poll(()=>output.evaluate(n=>!!n.__disclosureAnimation)).toBe(false);
   for(const [density,gap] of [['compact',4],['standard',6],['relaxed',8]]){
     const values=await page.evaluate(density=>{
       document.documentElement.dataset.density=density;document.documentElement.style.setProperty('--message-size','19px');
@@ -50,6 +59,13 @@ test('process cards use density, exact copies, bounded scrolling and safe native
     await expect.poll(()=>page.locator('#timeline').evaluate(n=>n.scrollTop)).toBeGreaterThan(before);
     await group.evaluate(n=>n.scrollTop=0);await group.hover();const middle=await page.locator('#timeline').evaluate(n=>n.scrollTop);await page.mouse.wheel(0,-120);
     await expect.poll(()=>page.locator('#timeline').evaluate(n=>n.scrollTop)).toBeLessThan(middle);
+    await command.locator(':scope > summary').click();await expect(command).not.toHaveAttribute('open');
+    const contentHeight=await group.evaluate(n=>[...n.children].reduce((sum,child)=>sum+child.getBoundingClientRect().height+parseFloat(getComputedStyle(child).marginTop),0));
+    expect(await group.evaluate(n=>n.getBoundingClientRect().height)).toBeCloseTo(contentHeight,0);
+    expect(contentHeight).toBeLessThan(100);
+    const parent=page.locator('.chat-process-group').first();
+    await parent.locator('.chat-process-group-toggle').click();
+    await expect.poll(()=>parent.locator('.chat-process-group-region').evaluate(n=>n.getBoundingClientRect().height)).toBeLessThan(1);
   }
   const sanitized=await page.evaluate(()=>{
     const n=document.createElement('div');n.__visualizeAssistant=true;n.__chatAttachments=[{type:'localImage',path:'/fixture/image.png'}];
@@ -59,6 +75,48 @@ test('process cards use density, exact copies, bounded scrolling and safe native
     return {text,images:n.querySelector('small a')?.getAttribute('href'),raw:n.textContent.includes('<image')};
   });
   expect(sanitized).toEqual({text:'Visible answer',images:'/authorized/image',raw:false});
+});
+
+test('completed file summary keeps readable counts and separates the next input',async({page,context,baseURL},testInfo)=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('footer-fixture','local',{cwd:'/fixture'});
+    const container=document.getElementById('messages');container.replaceChildren();
+    const timeline=new ChatTimeline({viewport:document.getElementById('timeline'),container,request:async()=>({}),url:()=>'',renderText:renderMarkdown,onFile:(path,row,index)=>{window.selectedFile={path,key:row.key,index};}});
+    const files=[{path:'src/'+('long_filename_'.repeat(12))+'.py',added:12,removed:5},{path:'src/app.js',added:3,removed:1}];
+    for(const row of [{key:'compact',role:'activity',kind:'contextCompaction',turnId:'first'},
+      {key:'done',role:'assistant',text:'Changes are ready.',turnId:'first',phase:'final_answer'},
+      {key:'footer',role:'fileChanges',turnId:'first',fileSummary:{count:2,added:15,removed:6,basis:'net',files}},
+      {key:'input',role:'user',turnId:'second',text:'Please continue.'}]){
+      const node=timeline.renderRow(row,true);node.dataset.key=row.key;container.append(node);
+    }
+  });
+  const footer=page.locator('.edited-files-card');
+  await expect(footer.locator('.chat-filename-extension')).toHaveText(['.py','.js']);
+  for(const theme of ['light','dark']){
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    const counts=await footer.locator('li').first().evaluate(node=>({
+      added:getComputedStyle(node.querySelector('.edited-files-added')).color,
+      removed:getComputedStyle(node.querySelector('.edited-files-removed')).color,
+      name:[node.querySelector('button'),...node.querySelector('button').children].map(n=>getComputedStyle(n).textDecorationLine),
+      accent:getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+      error:getComputedStyle(document.documentElement).getPropertyValue('--error').trim()
+    }));
+    const resolved=await page.evaluate(({accent,error})=>{const n=document.createElement('span');document.body.append(n);n.style.color=accent;const a=getComputedStyle(n).color;n.style.color=error;const e=getComputedStyle(n).color;n.remove();return {a,e};},counts);
+    expect(counts.added).toBe(resolved.a);expect(counts.removed).toBe(resolved.e);
+    expect(counts.name.every(value=>value==='none')).toBe(true);
+  }
+  for(const [density,pt] of [['compact',6],['standard',8],['relaxed',10]]){
+    const gap=await page.evaluate(density=>{document.documentElement.dataset.density=density;const before=document.querySelector('[data-key=footer]'),after=document.querySelector('[data-key=input]');return after.getBoundingClientRect().top-before.getBoundingClientRect().bottom;},density);
+    expect(gap).toBeCloseTo(pt*4/3,1);
+  }
+  await footer.locator('button.edited-files-path').nth(1).click();
+  expect(await page.evaluate(()=>selectedFile)).toEqual({path:'src/app.js',key:'footer',index:1});
+  await page.screenshot({path:testInfo.outputPath('polished-files.png')});
 });
 
 test('native patch syntax, change colors and shared message spacing survive wrap and theme changes',async({page,context,baseURL},testInfo)=>{
