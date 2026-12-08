@@ -105,7 +105,7 @@
     for(const id of values.filter(id=>allowed.includes(id))){const row=node('div','chat-customization-order-row');row.dataset.item=id;
       const drag=button('⠿',()=>{});drag.classList.add('chat-customization-drag');drag.setAttribute('aria-label',t('拖动排序')+' '+t(labels[id]));
       drag.onpointerdown=e=>{if(e.button!==0)return;drag.setPointerCapture(e.pointerId);row.classList.add('is-dragging');};
-      drag.onpointermove=e=>{if(!drag.hasPointerCapture(e.pointerId))return;const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.chat-customization-order-row');if(target?.parentElement===list)reorder(id,target.dataset.item);};
+      drag.onpointermove=e=>{if(!drag.hasPointerCapture(e.pointerId))return;const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.chat-customization-order-row');if(target?.parentElement===list){reorder(id,target.dataset.item);drag.setPointerCapture(e.pointerId);row.classList.add('is-dragging');}};
       drag.onpointerup=e=>{if(drag.hasPointerCapture(e.pointerId))drag.releasePointerCapture(e.pointerId);row.classList.remove('is-dragging');};drag.onlostpointercapture=()=>row.classList.remove('is-dragging');
       const name=node('span','',labels[id]);row.append(drag,name);
       if(hiddenKey){const visible=node('input');visible.type='checkbox';visible.checked=!editor.draft.chatLayouts[editor.layout][hiddenKey].includes(id);visible.setAttribute('aria-label',t('显示')+' '+t(labels[id]));visible.onchange=()=>{const hidden=editor.draft.chatLayouts[editor.layout][hiddenKey];change(hiddenKey,visible.checked?hidden.filter(x=>x!==id):[...hidden,id]);};row.append(visible);}

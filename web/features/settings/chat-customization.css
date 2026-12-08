@@ -41,7 +41,7 @@
 .chat-customization-preview .message{margin-top:var(--message-gap)}
 .chat-customization-preview .message.user{margin-left:20px}
 .chat-customization-preview .message-body{max-height:4.8em;overflow:hidden}
-.chat-customization-content{padding:0 16px 16px;overflow:auto;overscroll-behavior:contain;min-height:0}
+.chat-customization-content{padding:0 16px 16px;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;min-height:0}
 .chat-customization fieldset{margin:16px 0 0;padding:0;border:0;min-width:0}
 .chat-customization legend{font-size:14px;font-weight:600;margin-bottom:8px;padding:0}
 .chat-customization-row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;font-size:14px}

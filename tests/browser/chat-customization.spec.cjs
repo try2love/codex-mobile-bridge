@@ -133,3 +133,17 @@ test('native appearance updates cannot persist an unconfirmed preview',async({pa
   await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
   await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','16px');await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
 });
+
+test('one pointer drag crosses multiple action rows without losing capture',async({page})=>{
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.getByRole('dialog',{name:'自定义界面'});
+  await page.evaluate(()=>{window.dragTrace=[];for(const type of ['pointerdown','pointermove','lostpointercapture'])document.addEventListener(type,e=>{if(!e.target.closest?.('.chat-customization-order'))return;const button=document.querySelector('[data-item=time] .chat-customization-drag');dragTrace.push({type,y:e.clientY,capture:button.hasPointerCapture(e.pointerId),hit:document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-item]')?.dataset.item,order:[...button.closest('.chat-customization-order').children].map(n=>n.dataset.item)});});});
+  const handle=dialog.getByRole('button',{name:'拖动排序 时间',exact:true});await handle.scrollIntoViewIfNeeded();
+  const from=await handle.boundingBox(),fourth=await dialog.locator('[data-item=fork]').boundingBox(),third=await dialog.locator('[data-item=edit]').boundingBox();
+  const x=from.x+from.width/2;
+  await page.mouse.move(x,from.y+from.height/2);await page.mouse.down();
+  await page.mouse.move(x,fourth.y+fourth.height/2);
+  await page.mouse.move(x,third.y+third.height/2);await page.mouse.up();
+  expect(await dialog.locator('.chat-customization-order').first().locator('[data-item]').evaluateAll(nodes=>nodes.map(n=>n.dataset.item)),JSON.stringify(await page.evaluate(()=>dragTrace))).toEqual(['copy','quote','time','edit','fork']);
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts[document.getElementById('chat').dataset.chatLayout].actionOrder)).toEqual(['copy','quote','time','edit','fork']);
+});
