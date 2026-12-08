@@ -89,13 +89,13 @@ async function runChatReadingStateChecks(){
       apply(rows);await frame();
       const footer=root.querySelector('.chat-turn-completion');
       const wide=timeline&&!timeline.compact;
-      check(footer?.textContent===BridgeI18n.t('已完成，用时 {minutes} 分钟 {seconds} 秒').replace('{minutes}',2).replace('{seconds}',5)+(wide?' ▴':' ▾'),provider+' completion uses the native 125 second interval');
+      check(footer?.textContent===BridgeI18n.t('已完成，用时 {minutes} 分钟 {seconds} 秒').replace('{minutes}',2).replace('{seconds}',5),provider+' completion uses the native 125 second interval');
       check(wide?footer.nextElementSibling===getNode('turn-answer'):footer.nextElementSibling===(getNode('turn-tool').__chatProcessGroup||getNode('turn-tool')),provider+' completion follows the selected layout');
       check(process().classList.contains('chat-process-collapsed')===!wide&&!getNode('turn-answer').classList.contains('chat-process-collapsed'),provider+' process completion respects width');
       if(!wide)footer.click();
       check(!process().classList.contains('chat-process-collapsed')&&footer.getAttribute('aria-expanded')==='true',provider+' manual expansion reveals the same process node');
       const language=BridgeI18n.language();BridgeI18n.setLanguage('en');timeline?.relabel();view?.relabel();
-      check(root.querySelector('.chat-turn-completion').textContent==='Completed in 2 min 5 sec ▴',provider+' completion translates without changing native clocks');
+      check(root.querySelector('.chat-turn-completion').textContent==='Completed in 2 min 5 sec',provider+' completion translates without changing native clocks');
       BridgeI18n.setLanguage(language);timeline?.relabel();view?.relabel();
       apply(rows);await frame();
       check(root.querySelectorAll('.chat-turn-completion').length===1&&root.querySelector('.chat-turn-completion')===footer,provider+' repeated refresh reuses exactly one footer');

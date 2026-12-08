@@ -682,6 +682,8 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
       return rows.filter(row=>/^Step \d{3}$/.test(row?.text||'')).length;
     });
     expect(diskCount).toBe(100);
+    const processKey=await page.evaluate(turn=>[...chatTimeline.sync.processes.values()].find(group=>group.turnId===turn)?.cursor,turn);
+    expect(processKey).toBeTruthy();
     await open('Other transfer fixture');await expect(page.locator('#messages')).toContainText('Other session answer');
     let offset=payloads.length;
     await append(appendSteps(101,120));
@@ -691,8 +693,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     expect(saved.process.filter(row=>/^Step \d{3}$/.test(row.text||''))).toHaveLength(100);
     await open('Transfer HTTP fixture');
     await expect(contents).toHaveText(steps(1,120));
-    const onePage=await Promise.all(payloads.slice(offset));
-    const bodyText=onePage.flatMap(({mode,body})=>mode==='body'?[body.text]:body.rows.map(row=>row.text));
+    const reopenedPages=await Promise.all(payloads.slice(offset));
+    const onePage=reopenedPages.filter(({url})=>url.get('key')===processKey);
+    const bodyText=reopenedPages.flatMap(({mode,body})=>mode==='body'?[body.text]:body.rows.map(row=>row.text));
     expect(bodyText).toEqual(steps(101,120));
     expect(onePage).toHaveLength(1);
     expect(onePage[0].url.has('before')).toBe(false);
@@ -751,9 +754,10 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
         requestAnimationFrame(()=>{
           const answer=[...messages.querySelectorAll('.message.assistant')].find(node=>node.textContent.includes(finalText));
           const samples=[...messages.querySelectorAll('.chat-turn-completion')].filter(node=>/^用时 /.test(node.getAttribute('aria-label')||''));
-          const control=samples[0],firstStep=control?.nextElementSibling;
+          const control=samples[0],firstGroup=control?.nextElementSibling;
+          const firstStep=firstGroup?.querySelector('[data-key^="process-earlier:"]');
           window.firstAnswerFrame={running:control?.__chatTurn?.status==='inProgress',count:samples.length,
-            beforeSteps:firstStep?.classList.contains('chat-process-page')&&firstStep.dataset.key.startsWith('process-earlier:'),
+            beforeSteps:!!firstGroup?.classList.contains('chat-process-group')&&!!firstStep?.classList.contains('chat-process-page'),
             clickable:!!answer&&!!control&&!control.disabled};
           window.answerDurationControl=control;
         });
@@ -791,7 +795,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await jump.click();
     await expect(final).toBeInViewport();
     await expect(finished).toHaveAttribute('aria-expanded','false');
-    await expect(contents).toHaveCount(0);
+    await expect(contents.first()).toBeHidden();
+    await expect(contents.last()).toBeHidden();
+    await expect(contents).toHaveText(steps(1,165));
     // Durability is asynchronous; zero retransmission applies to committed cache.
     await page.evaluate(async()=>{await BridgeChatSyncCache.pending.get(chatTimeline.syncTarget.scope);});
     offset=payloads.length;
@@ -832,7 +838,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await append([event('task_complete',3809000,follow)]);
     const followDone=page.getByRole('button',{name:'已完成，用时 9 秒',exact:true});
     await expect(followDone).toBeInViewport();
-    await expect(followDone).toHaveAttribute('aria-expanded','false');
+    const wide=info.project.name.endsWith('wide');
+    await expect(followDone).toHaveAttribute('aria-expanded',String(wide));
+    if(wide){await followDone.click();await expect(followContents.first()).toBeHidden();}
     await followDone.click();
     await expect(followContents).toHaveText(followSteps);
     await latest();

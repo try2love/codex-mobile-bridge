@@ -122,7 +122,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     }
     turns.set(id,turn);
   }
-  const existing=new Map([...container.children].map(node=>[node.dataset.key,node]));
+  const existing=new Map([...container.querySelectorAll('[data-key]')].map(node=>[node.dataset.key,node]));
   if(responsive)for(const [key,node] of container.__chatControls||[])existing.set(key,node);
   const controls=new Map();
   const before=new Map(),after=new Map(),outcomes=new Set();
@@ -168,16 +168,22 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       after.set(tail.key,outcome);
     }
     const selected=document.getSelection?.();
-    const selecting=selected&&!selected.isCollapsed&&processNodes.some(node=>(existing.get(node.dataset.key)||node).contains(selected.anchorNode));
+    const selecting=selected&&!selected.isCollapsed&&processNodes.some(node=>{
+      const prior=existing.get(node.dataset.key)||node;
+      return !prior.hidden&&!prior.closest?.('.chat-process-collapsed,.is-closed')&&prior.contains(selected.anchorNode);
+    });
     const region=finished&&!following&&viewport?.getBoundingClientRect();
     const reading=region&&processNodes.some(node=>{
       const prior=existing.get(node.dataset.key);
-      if(!prior||prior.hidden)return false;
+      if(!prior||prior.hidden||prior.closest?.('.chat-process-collapsed,.is-closed'))return false;
       const rect=prior.getBoundingClientRect();
       return rect.bottom>region.top&&rect.top<region.bottom;
     });
-    if(!responsive&&(selecting||reading))control.__chatProcessOpen=true;
-    if(!responsive&&finished&&(reading||selecting))control.__chatRetained=true;
+    if(selecting||reading){
+      control.__chatProcessOpen=true;
+      if(responsive)control.__chatLayoutOpen[control.__chatLayout]=true;
+    }
+    if(finished&&(reading||selecting))control.__chatRetained=true;
     const defaultOpen=stopped||responsive&&!compact;
     const update=()=>{
       const open=!foldable||(control.__chatProcessOpen??defaultOpen);control.__chatOpen=open;
@@ -186,7 +192,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       outcome?.classList.toggle('chat-process-collapsed',!open);
       control.disabled=!foldable&&!locate;
       if(foldable)control.setAttribute('aria-expanded',String(open));else control.removeAttribute('aria-expanded');
-      const text=label+(foldable?(open?' ▴':' ▾'):locate?' ▾':'');
+      const text=label;
       if(control.textContent!==text)control.textContent=text;
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
     };
@@ -199,9 +205,10 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       if(locate){processNodes.find(node=>!node.hidden)?.scrollIntoView({block:'start'});return;}
       toggle(!(control.__chatProcessOpen??defaultOpen));
     };
-    update();
+    const previousOpen=control.__chatOpen;update();
     chatTurnClocks(control,running&&live?()=>{label=chatTurnCompletionLabel(turn,{live:true})||runningLabel;update();}:null);
-    if(finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
+    if(responsive&&previousOpen!==control.__chatOpen)onDisclosure?.(turn.id,control.__chatOpen);
+    else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
     if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
     else if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
   }

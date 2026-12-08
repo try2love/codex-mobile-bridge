@@ -36,12 +36,20 @@ async function runTurnFoldBrowserChecks(){
     check(control.textContent.includes('2')&&control.textContent.includes('5'),'completion uses native 125 second duration');
     if(!timeline.compact){control.click();await wait();}
     check(!visible('tool-0'),'explicit parent collapse conceals only process');
+    check(!/[▴▾]/.test(control.textContent),'turn labels do not use action-direction triangles');
+    const closedArrow=getComputedStyle(control,'::after').transform;
     control.click();await wait();
+    check(closedArrow!==getComputedStyle(control,'::after').transform,'disclosure arrow reflects expanded state');
     check(node('tool-0').open&&node('tool-1').open,'parent reopen retains multiple independent children');
     check(node('tool-0').querySelector('.activity-body').scrollTop===inner,'parent reopen retains child output scroll');
     if(timeline.compact)check(group.scrollTop===groupTop,'parent reopen retains group scroll');
     const stable=node('tool-0');apply(complete);await wait();
     check(node('tool-0')===stable,'unchanged source preserves tool DOM');
+    const selection=document.getSelection(),range=document.createRange();range.selectNodeContents(first.querySelector('.activity-body'));
+    selection.removeAllRanges();selection.addRange(range);timeline.following=false;
+    control.click();await wait();apply(complete);await wait();
+    check(!visible('tool-0')&&control.getAttribute('aria-expanded')==='false','explicit collapse stays closed on refresh while not following, even with an old selection');
+    selection.removeAllRanges();control.click();await wait();timeline.following=true;
     const keys=[...container.querySelectorAll('.timeline-row[data-key]')].map(node=>node.dataset.key);
     check(keys.join(',')===rows.map(row=>row.key).join(','),'grouping preserves native chronological order');
     if(!timeline.compact)check(control.nextElementSibling===node('answer'),'wide duration sits immediately before final answer');
@@ -55,6 +63,22 @@ async function runTurnFoldBrowserChecks(){
     apply(complete.map(row=>({...row,turnCompletionKnown:false})),true);await wait();
     check(visible('tool-0')&&!container.querySelector('.chat-turn-completion'),'unverified completion cannot conceal process');
     check(root.scrollWidth<=root.clientWidth+1,'process does not create horizontal page overflow');
+    const compactStyle=getComputedStyle(node('compact'));
+    check(['start','left'].includes(compactStyle.textAlign),'compaction is aligned with chat content');
+    check(parseFloat(compactStyle.marginTop)<=6&&parseFloat(compactStyle.marginBottom)<=8,'compaction uses compact event spacing');
+    const segmented=[rows[1],rows[2],{...rows[0],key:'commentary',role:'assistant',phase:'commentary',text:'A short progress update'},
+      {...rows[3],key:'next-action'}, {...rows[4],key:'next-turn',turnId:'second-turn'}]
+      .map((row,order)=>({...row,order,turnStatus:'inProgress'}));
+    apply(segmented,true);await wait();
+    check(container.querySelectorAll('.chat-process-group').length===4,'commentary and native turn boundaries separate process groups');
+    const prose=node('commentary').closest('.chat-process-group');
+    check(prose.classList.contains('is-prose')&&prose.__toggle.hidden,'progress prose has no redundant nested disclosure');
+    check(node('next-action').closest('.chat-process-group').__toggle.hidden,'single action has only its own disclosure');
+    if(timeline.compact){
+      const section=node('thought').closest('.chat-process-group');section.__toggle.click();await wait();
+      apply([{...rows[5],key:'prepended',order:-1},...segmented]);await wait();
+      check(node('thought').closest('.chat-process-group')===section&&section.classList.contains('is-closed'),'backfilled first action preserves the existing group and its fold state');
+    }
     return {passed:checks.length,checks};
   }finally{timeline.dispose();root.remove();}
 }
