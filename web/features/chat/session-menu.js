@@ -384,6 +384,7 @@ class SessionMenu {
       if(c.notifications)this.row('聊天通知设置','info',button=>this.execute(()=>{this.close();return c.notifications();},button));
       if(c.cliNetwork)this.row('检查 CLI 网络','link',()=>this.openCliNetwork());
       if(c.releaseCli)this.row('释放 CLI 连接','link',()=>{this.close();c.releaseCli();});
+      if(window.BridgeChatCustomization)this.row('自定义界面','info',()=>{this.close();window.BridgeChatCustomization.open();});
       this.row('会话详情','info',()=>this.render('details'),{end:true});
       if(c.archive){this.separator();this.row(c.archived?'恢复会话':'停止任务并归档…','archive',button=>c.archived?this.execute(c.archive,button):this.render('archive'),{danger:!c.archived});}
       if(c.deletion)this.row('永久删除…','close',()=>this.render('delete'),{danger:true});

@@ -1,10 +1,11 @@
 'use strict';
 // Appearance is local to this browser; no desktop or account settings are changed.
+const ChatLayoutPreferences=typeof ChatPreferences==='undefined'?require('./chat-preferences.js'):ChatPreferences;
 const ChatAppearance=(()=>{
-  const defaults={theme:'system',accent:'#4664ed',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true};
+  const defaults={theme:'system',accent:'#4664ed',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true,chatLayouts:ChatLayoutPreferences.layouts()};
   function normalize(value={}){
     if(!value||typeof value!=='object')value={};
-    return {theme:['system','light','dark'].includes(value.theme)?value.theme:defaults.theme,
+    return {chatLayouts:ChatLayoutPreferences.layouts(value.chatLayouts),theme:['system','light','dark'].includes(value.theme)?value.theme:defaults.theme,
       accent:/^#[0-9a-f]{6}$/i.test(value.accent)?value.accent:defaults.accent,
       fontSize:Number.isInteger(value.fontSize)&&value.fontSize>=10&&value.fontSize<=32?value.fontSize:defaults.fontSize,
       codeSize:Number.isInteger(value.codeSize)&&value.codeSize>=8&&value.codeSize<=28?value.codeSize:defaults.codeSize,
@@ -44,7 +45,7 @@ if(typeof document!=='undefined')(()=>{
   const get=id=>document.getElementById(id),root=document.documentElement;
   const key='bridge-appearance',system=window.matchMedia('(prefers-color-scheme: dark)');
   let saved;try{saved=JSON.parse(localStorage.getItem(key));}catch{}
-  let settings=ChatAppearance.normalize(saved);
+  let settings=ChatAppearance.normalize(saved),previewSettings=null;
   const composer=get('composer');
   function preserveReading(change){
     const timeline=typeof chatTimeline==='undefined'?null:chatTimeline;
@@ -69,7 +70,8 @@ if(typeof document!=='undefined')(()=>{
     });
   }
   function save(notify=true){try{localStorage.setItem(key,JSON.stringify(settings));}catch{}if(notify)document.dispatchEvent(new CustomEvent('bridge-appearance-change',{detail:{...settings}}));}
-  function apply(){
+  function apply(values=previewSettings||settings){
+    const settings=values;
     const dark=settings.theme==='dark'||settings.theme==='system'&&(window.BridgeNativeTheme?.dark??system.matches);
     const colors=ChatAppearance.colors(settings.accent,dark);
     root.dataset.theme=dark?'dark':'light';root.dataset.density=settings.density;root.dataset.listDensity=settings.listDensity;
@@ -98,6 +100,7 @@ if(typeof document!=='undefined')(()=>{
     for(const [id,value] of Object.entries({theme:settings.theme,accent:settings.accent,font:settings.fontSize,code:settings.codeSize,density:settings.density}))get('appearance-'+id).value=value;
     get('appearance-font-value').textContent=settings.fontSize+' px';get('appearance-code-value').textContent=settings.codeSize+' px';
     listControls();
+    window.BridgeChatCustomization?.apply(settings);
     get('appearance-activity').checked=settings.showActivity;get('appearance-reasoning').checked=settings.showReasoning;get('appearance-process').checked=settings.showProcess;
     document.querySelectorAll('[data-accent]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.accent===settings.accent.toLowerCase())));
   }
@@ -108,6 +111,7 @@ if(typeof document!=='undefined')(()=>{
     }
     get('appearance-list-density').value=settings.listDensity;
   }
+  window.BridgeAppearance={get:()=>structuredClone(settings),preview:values=>preserveReading(()=>{previewSettings=ChatAppearance.normalize(values);apply();}),cancelPreview:()=>preserveReading(()=>{previewSettings=null;apply();}),commit:values=>preserveReading(()=>{previewSettings=null;settings=ChatAppearance.normalize(values);apply();save();})};
   function change(values){preserveReading(()=>{settings=ChatAppearance.normalize({...settings,...values});apply();save();if(Object.hasOwn(values,'theme'))document.dispatchEvent(new CustomEvent('bridge-theme-change',{detail:{theme:settings.theme}}));});}
   function nativeTheme(){
     const value=window.BridgeNativeTheme;

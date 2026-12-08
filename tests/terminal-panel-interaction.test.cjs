@@ -29,9 +29,10 @@ test('PTY shell stays beside live status below the screen, including cmd hint',(
   p.workbench.node=node;p.workbench.button=(label,click)=>Object.assign(node('button','',label),{click});
   p.tab.body={children:[],classList:{add(){},toggle(){}},append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;}};
   p.workbench.paint=()=>{};p.layout=()=>{};
-  f.context.TerminalFont={control:()=>({label:node('span','font')}),size:()=>14,register(){}};
+  f.context.TerminalFont={control:()=>({label:node('span','font')}),size:()=>14,register(){},unregister(){}};
   f.context.Terminal=class {constructor(){this.parser={registerOscHandler(){}};this.options={};}loadAddon(){}open(){}onWriteParsed(){}attachCustomWheelEventHandler(){}onData(){}onResize(){}write(){}reset(){}};
   f.context.FitAddon={FitAddon:class {}};f.context.ResizeObserver=class {observe(){}};
+  p.term=null;
   p.render({shell:'C:\\Windows\\System32\\cmd.exe'});
   const [head,hint,screen,,,,footer]=p.tab.body.children;
   assert.equal(head.children.includes(p.location),false);
@@ -44,7 +45,8 @@ test('PTY shell stays beside live status below the screen, including cmd hint',(
   p.status.textContent='Temporary connection error';
   assert.equal(footer.children[1],p.location);
   p.apply({cursor:1,running:true,shell:'/very/long/path/to/zsh',cwd:'/project'});
-  assert.equal(p.location.title,'/very/long/path/to/zsh');
+  assert.equal(p.location.title,'/project — /very/long/path/to/zsh');
+  assert.equal(p.location.textContent,'/project');
   assert.match(p.status.textContent,/连续会话/);
 });
 
@@ -57,20 +59,46 @@ function cachedTerminal(){
   return {f,calls};
 }
 
+test('missing project offers an explicit home terminal and keeps the chat directory',async()=>{
+  const {f}=cachedTerminal(),p=f.panel,requests=[],footer=f.node();
+  p.hadId=false;p.directory='project';p.session={cwd:'/missing-project'};p.status.parentElement=footer;
+  p.url=extra=>'/terminal?mode=pty'+(extra||'');
+  p.workbench.request=async(url,body)=>{
+    requests.push({url,body});
+    if(!body&&!url.includes('directory=home'))throw Object.assign(Error('project gone'),{status:409,code:'terminal_project_unavailable'});
+    return {mode:'pty',running:true,cwd:'/home/same-user',host:'original-host'};
+  };
+  await p.load();assert.equal(requests.length,1);assert.equal(p.directory,'project');
+  const home=footer.children[0];assert.equal(home.textContent,'打开普通终端');
+  await home.click();assert.equal(requests.length,3);
+  assert.match(requests[1].url,/directory=home/);
+  assert.equal(requests[2].body.action,'open');assert.equal(requests[2].body.directory,'home');
+  assert.equal(requests[2].body.id,'pty-id');assert.equal(p.session.cwd,'/missing-project');
+});
+
+test('auth, permission and remote failures never offer a home terminal',async()=>{
+  for(const error of [Object.assign(Error('unauthorized'),{status:401}),Object.assign(Error('forbidden'),{status:403}),Object.assign(Error('missing chat'),{status:404}),Error('SSH unavailable')]){
+    const {f}=cachedTerminal(),p=f.panel,footer=f.node(),requests=[];
+    p.hadId=false;p.status.parentElement=footer;
+    p.workbench.request=async(url,body)=>{requests.push({url,body});throw error;};
+    await p.load();assert.equal(footer.children.length,0);assert.equal(requests.length,1);assert.equal(requests[0].body,undefined);
+  }
+});
+
 test('explicit terminal open restores a live cached PTY without creating another',async()=>{
   const {f,calls}=cachedTerminal(),requests=[];
-  f.panel.workbench.request=async(url,body)=>{requests.push({url,body});return body?{}:requests.length===1?{mode:'pty'}:{running:true,cursor:3,output:'saved'};};
+  f.panel.workbench.request=async(url,body)=>{requests.push({url,body});return body?{}:{running:true,cursor:3,output:'saved',shell:'/bin/sh',cwd:'/original'};};
   await f.panel.load();
   assert.equal(f.panel.id,'pty-id');assert.equal(f.panel.running,true);
-  assert.equal(requests.length,2);assert.deepEqual(calls,['apply','duplex','subscribe','focus']);
+  assert.equal(requests.length,1);assert.deepEqual(calls,['apply','duplex','subscribe','focus']);
 });
 
 test('explicit open replaces only a typed missing cached PTY',async()=>{
   const {f,calls}=cachedTerminal(),requests=[];
   f.panel.workbench.request=async(url,body)=>{
     requests.push({url,body});
-    if(requests.length===1)return {mode:'pty'};
-    if(requests.length===2)throw Object.assign(Error('PTY gone'),{status:404,code:'terminal_missing'});
+    if(requests.length===2)return {mode:'pty'};
+    if(requests.length===1)throw Object.assign(Error('PTY gone'),{status:404,code:'terminal_missing'});
     return {running:true,cursor:0};
   };
   await f.panel.load();
@@ -87,9 +115,9 @@ test('cached PTY auth, missing thread and network failures never create a replac
     Object.assign(Error('thread gone'),{status:404}),
     Error('offline')]){
     const {f,calls}=cachedTerminal(),requests=[];
-    f.panel.workbench.request=async(url,body)=>{requests.push({url,body});if(requests.length===1)return {mode:'pty'};throw error;};
+    f.panel.workbench.request=async(url,body)=>{requests.push({url,body});throw error;};
     await f.panel.load();
-    assert.equal(requests.length,2);assert.equal(f.panel.id,'pty-id');
+    assert.equal(requests.length,1);assert.equal(f.panel.id,'pty-id');
     assert.equal(calls.includes('save'),false);
     if(!error.status){assert.equal(f.panel.running,true);assert.equal(calls.includes('subscribe'),true);}
     else assert.equal(f.panel.running,false);
@@ -102,14 +130,13 @@ test('cached PTY resumes the same id after a temporary read failure',async()=>{
   let offline=true;
   f.panel.workbench.request=async(url,body)=>{
     requests.push({url,body});
-    if(requests.length===1)return {mode:'pty'};
     if(offline)throw Error('offline');
     return {running:true,cursor:4,output:'continued'};
   };
   await f.panel.load();assert.equal(f.panel.running,true);
   offline=false;await f.panel.readOutput();
   assert.equal(f.panel.id,'pty-id');assert.equal(f.panel.running,true);
-  assert.equal(requests.length,3);assert.equal(requests.some(request=>request.body?.action==='open'),false);
+  assert.equal(requests.length,2);assert.equal(requests.some(request=>request.body?.action==='open'),false);
   assert.ok(calls.includes('duplex'));
 });
 

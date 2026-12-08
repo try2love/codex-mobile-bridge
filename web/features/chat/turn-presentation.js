@@ -26,13 +26,14 @@ function renderChatActivityBody(node,text,meta,readFull){
     let card=node.querySelector('[data-part="'+key+'"]');
     if(!card){
       card=document.createElement(split?'details':'section');card.className='chat-activity-card';card.dataset.part=key;
-      if(split){card.open=true;}
+      const preferences=window.BridgeChatCustomization?.preferences(node);
+      if(split){card.open=key==='input'?preferences?.inputOpen!==false:preferences?.outputOpen!==false;}
       const head=document.createElement(split?'summary':'div');head.className='chat-activity-card-head';
       const title=document.createElement('span');title.textContent=BridgeI18n.t(label);head.append(title);
       if(split)head.prepend(chatProcessIcon('chevron'));
       const wrap=document.createElement('button');wrap.type='button';wrap.className='plain chat-process-action';wrap.append(chatProcessIcon('wrap'));
       const paintWrap=()=>{const on=card.dataset.wrap!=='false';wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');wrap.setAttribute('aria-pressed',String(on));};
-      card.dataset.wrap='true';paintWrap();wrap.onclick=event=>{event.preventDefault();card.dataset.wrap=String(card.dataset.wrap==='false');paintWrap();};
+      card.dataset.wrap=String(preferences?.codeWrap!==false);paintWrap();wrap.onclick=event=>{event.preventDefault();card.dataset.wrap=String(card.dataset.wrap==='false');paintWrap();};
       const copy=document.createElement('button');copy.type='button';copy.className='plain code-copy chat-process-action chat-process-copy';copy.textContent=BridgeI18n.t(key==='input'&&meta.kind==='commandExecution'?'复制命令':key==='output'?'复制输出':'复制内容');copy.setAttribute('aria-label',copy.textContent);copy.title=copy.textContent;
       copy.onclick=event=>{event.preventDefault();window.BridgeClipboard?.copyWithFeedback(()=>node.__readPart(key),copy,()=>{copy.dataset.copied='true';clearTimeout(copy.__feedback);copy.__feedback=setTimeout(()=>delete copy.dataset.copied,2500);});};
       head.append(wrap,copy);

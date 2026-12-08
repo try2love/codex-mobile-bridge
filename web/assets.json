@@ -110,7 +110,7 @@
   "/source-view.js": "features/workspace/source-view.js",
   "/code-syntax.js": "shared/code-syntax.js",
   "/vendor/prism/source-view.min.js": "vendor/prism/source-view.min.js",
-  "/presentation.js": "features/settings/presentation.js",
+  "/presentation.js": ["features/settings/chat-preferences.js", "features/settings/presentation.js", "features/settings/chat-customization.js"],
   "/i18n.js": "shared/i18n.js",
   "/markdown.js": [
     "shared/mermaid-renderer.js",
@@ -141,7 +141,8 @@
     "hosts/mobile-footer.css",
     "hosts/mobile-controls.css",
     "features/chat/composer-toolbar.css",
-    "features/chat/history-transfer.css"
+    "features/chat/history-transfer.css",
+    "features/settings/chat-customization.css"
   ],
   "/host.js": [
     "hosts/environment.js",

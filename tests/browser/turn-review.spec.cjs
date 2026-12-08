@@ -46,7 +46,7 @@ test('process cards use density, exact copies, bounded scrolling and safe native
   await expect.poll(()=>output.evaluate(n=>!!n.__disclosureAnimation)).toBe(false);
   for(const [density,gap] of [['compact',4],['standard',6],['relaxed',8]]){
     const values=await page.evaluate(density=>{
-      document.documentElement.dataset.density=density;document.documentElement.style.setProperty('--message-size','19px');
+      BridgeAppearance.preview({...BridgeAppearance.get(),density,fontSize:19});
       const answer=document.querySelector('[data-key=answer]');return {gap:parseFloat(getComputedStyle(answer).marginTop),agentGap:parseFloat(getComputedStyle(document.querySelector('.chat-agent-event')).marginTop),font:getComputedStyle(answer.querySelector('.message-copy')).fontSize,who:getComputedStyle(answer.querySelector('.who')).fontSize};
     },density);
     expect(values).toEqual({gap,agentGap:gap,font:'19px',who:'19px'});
@@ -111,7 +111,7 @@ test('completed file summary keeps readable counts and separates the next input'
     expect(counts.name.every(value=>value==='none')).toBe(true);
   }
   for(const [density,pt] of [['compact',6],['standard',8],['relaxed',10]]){
-    const gap=await page.evaluate(density=>{document.documentElement.dataset.density=density;const before=document.querySelector('[data-key=footer]'),after=document.querySelector('[data-key=input]');return after.getBoundingClientRect().top-before.getBoundingClientRect().bottom;},density);
+    const gap=await page.evaluate(density=>{BridgeAppearance.preview({...BridgeAppearance.get(),density});const before=document.querySelector('[data-key=footer]'),after=document.querySelector('[data-key=input]');return after.getBoundingClientRect().top-before.getBoundingClientRect().bottom;},density);
     expect(gap).toBeCloseTo(pt*4/3,1);
   }
   await footer.locator('button.edited-files-path').nth(1).click();
@@ -166,7 +166,7 @@ test('native patch syntax, change colors and shared message spacing survive wrap
     const measure=node=>({bodyToActions:node.querySelector('.message-actions').getBoundingClientRect().top-node.querySelector('.message-body').getBoundingClientRect().bottom,
       trailingParagraph:parseFloat(getComputedStyle(node.querySelector('.markdown-body').lastElementChild).marginBottom),buttonHeight:node.querySelector('.message-copy').getBoundingClientRect().height,
       outerGap:parseFloat(getComputedStyle(node).marginTop),configuredGap:parseFloat(getComputedStyle(node).getPropertyValue('--message-gap'))});
-    return {user:measure(user),assistant:measure(assistant),bottom:parseFloat(getComputedStyle(user).paddingBottom),heading:parseFloat(getComputedStyle(assistant.querySelector('.who')).marginBottom)};
+    return {user:measure(user),assistant:measure(assistant),bottom:parseFloat(getComputedStyle(user.querySelector('.message-body')).paddingBottom),heading:parseFloat(getComputedStyle(assistant.querySelector('.who')).marginBottom)};
   });
   expect(gaps.user.bodyToActions).toBe(6);
   expect(gaps.assistant.bodyToActions).toBe(6);

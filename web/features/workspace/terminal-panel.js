@@ -6,40 +6,43 @@ class TerminalPanel {
     this.visibility=()=>{if(document.hidden)this.readController?.abort();};
     document.addEventListener('visibilitychange',this.visibility);
     this.key='pty:'+session.key;
-    try{this.id=sessionStorage.getItem(this.key);}catch{}
+    try{this.id=sessionStorage.getItem(this.key);this.directory=sessionStorage.getItem(this.key+':directory')==='home'?'home':'project';}catch{}
     this.hadId=!!this.id;this.id ||= uuid();this.save();
     this.tab.name=BridgeI18n.t('终端 · 连接中');this.workbench.paint();
     this.load();
   }
-  save(){try{sessionStorage.setItem(this.key,this.id);}catch{}}
+  save(){try{sessionStorage.setItem(this.key,this.id);sessionStorage.setItem(this.key+':directory',this.directory||'project');}catch{}}
   url(extra=''){return this.workbench.endpoint(this.session,'terminal')+'&mode=pty'+extra;}
   async load(){
     try{
-      const info=await this.workbench.request(this.url());if(this.disposed)return;
-      if(info.mode==='command'){
-        this.fallback=new CommandTerminalPanel(this.workbench,this.session,this.tab);return;
-      }
-      this.render(info);
       if(this.hadId){
         try{
           const result=await this.workbench.request(this.url('&id='+this.id+'&after='+this.cursor+'&waitMs=0'));
           if(this.disposed)return;
-          this.apply(result);this.startDuplex();this.watchOutput();this.focusOnSelect();return;
+          this.render(result);this.apply(result);this.startDuplex();this.watchOutput();this.focusOnSelect();return;
         }catch(e){
           if(this.disposed)return;
-          if(e.status===404&&e.code==='terminal_missing'){
-            this.hadId=false;this.id=uuid();this.save();
-          }else if(![401,403,404].includes(e.status)){
-            this.running=true;this.status.textContent=BridgeI18n.t(e.message);this.watchOutput();return;
-          }else throw e;
+          if(e.status===404&&e.code==='terminal_missing'){this.hadId=false;this.id=uuid();this.save();}
+          else if(![401,403,404].includes(e.status)){this.render({});this.running=true;this.status.textContent=BridgeI18n.t(e.message);this.watchOutput();return;}
+          else throw e;
         }
       }
-      const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows});
+      const info=await this.workbench.request(this.url(this.directory==='home'?'&directory=home':''));if(this.disposed)return;
+      if(info.mode==='command'){this.fallback=new CommandTerminalPanel(this.workbench,this.session,this.tab);return;}
+      this.render(info);
+      const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows,...(this.directory==='home'?{directory:'home'}:{})});
       if(this.disposed){if(!this.hadId)this.workbench.request(this.url(),{action:'close',id:this.id}).catch(()=>{});return;}
       this.apply(result);this.startDuplex();this.watchOutput();this.focusOnSelect();
-    }catch(e){if(!this.disposed){if(!this.status)this.render({});this.status.textContent=BridgeI18n.t(e.message);this.reopen.hidden=false;this.tab.name=BridgeI18n.t('终端 · 未连接');this.workbench.paint();}}
+    }catch(e){if(!this.disposed){
+      if(!this.status)this.render({});this.status.textContent=BridgeI18n.t(e.message);this.reopen.hidden=false;this.tab.name=BridgeI18n.t('终端 · 未连接');this.workbench.paint();
+      if(e.code==='terminal_project_unavailable'&&!this.hadId){
+        const home=this.workbench.button('打开普通终端',()=>{home.disabled=true;this.directory='home';this.save();return this.load();});home.className='wb-terminal-home';this.status.parentElement.append(home);
+      }
+    }}
   }
+
   render(info){
+    this.observer?.disconnect();this.term?.dispose();TerminalFont.unregister(this);
     const n=(...a)=>this.workbench.node(...a),b=(...a)=>this.workbench.button(...a);
     this.tab.body.replaceChildren();this.tab.body.classList.add('wb-pty');
     const head=n('div','wb-terminal-head wb-terminal-font-head');
@@ -50,7 +53,7 @@ class TerminalPanel {
     this.shellHint=n('small','wb-terminal-shell-hint',BridgeI18n.t('跨盘切换示例：cd /d D:\\（进入 D 盘根目录）。'));this.shellHint.hidden=!/(^|[\\/])cmd(?:\.exe)?$/i.test(info.shell||'');
     this.screen=n('div','wb-terminal-screen');this.screen.setAttribute("data-i18n-aria-label",'交互终端');this.screen.setAttribute('aria-label',BridgeI18n.t('交互终端'));
     this.status=n('p','wb-status');this.status.setAttribute('role','status');
-    this.location=n('small','wb-terminal-shell-location',info.shell||BridgeI18n.t('连接终端…'));this.location.title=info.shell||'';
+    this.location=n('small','wb-terminal-shell-location',info.cwd||info.shell||BridgeI18n.t('连接终端…'));this.location.title=[info.host,info.cwd,info.shell].filter(Boolean).join(' — ');
     const footer=n('div','wb-terminal-footer');footer.append(this.status,this.location,this.reopen);
     const keys=n('div','wb-terminal-keys');
     for(const [label,value] of [['Ctrl+C','\x03'],['Tab','\t'],['Enter','\r'],['Esc','\x1b'],['↑','\x1b[A'],['↓','\x1b[B'],['←','\x1b[D'],['→','\x1b[C']])keys.append(b(label,()=>this.shortcut(label,value)));
@@ -379,7 +382,7 @@ class TerminalPanel {
     if(result.output)this.term.write(result.output,rendered);else rendered?.();
     this.cursor=result.cursor;this.running=result.running;
     const label=BridgeI18n.t(result.running?'终端 · 已连接':'终端 · 已退出');if(this.tab.name!==label){this.tab.name=label;this.workbench.paint();}
-    this.location.textContent=result.shell||BridgeI18n.t('终端');this.location.title=result.shell||'';
+    this.location.textContent=result.cwd||result.shell||BridgeI18n.t('终端');this.location.title=[result.host,result.cwd,result.shell].filter(Boolean).join(' — ');
     if(!this.inputError&&!this.queueFull)this.status.textContent=result.running?BridgeI18n.t('连续会话 · 关闭标签将结束终端'):result.message||BridgeI18n.t('终端已退出');
     this.send.disabled=!this.running||this.inputError;this.reopen.hidden=this.running;this.layout();
   }
@@ -405,13 +408,13 @@ class TerminalPanel {
       // Close the previous id even after a lost open response; never orphan a shell.
       try{await this.workbench.request(this.url(),{action:'close',id:this.id});}catch(e){if(e.status!==404)throw e;}
       this.id=uuid();this.save();this.cursor=0;this.operations=[];this.inputError=false;this.retry.hidden=true;this.clearCompletion();this.term.reset();
-      const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows});if(!this.disposed){this.apply(result);this.startDuplex();this.watchOutput();}
+      const result=await this.workbench.request(this.url(),{action:'open',id:this.id,cols:this.term.cols,rows:this.term.rows,...(this.directory==='home'?{directory:'home'}:{})});if(!this.disposed){this.apply(result);this.startDuplex();this.watchOutput();}
     }catch(e){if(!this.disposed)this.status.textContent=BridgeI18n.t(e.message);}
     finally{this.restarting=false;this.watchOutput();}
   }
   dispose(){
     this.disposed=true;clearTimeout(this.reconnectTimer);this.duplex?.close();TerminalFont.unregister(this);document.removeEventListener('visibilitychange',this.visibility);this.readController?.abort();clearTimeout(this.flushTimer);clearTimeout(this.resizeTimer);this.pendingResize=null;this.watchOutput();this.observer?.disconnect();this.term?.dispose();this.fallback?.dispose();
     if(!this.fallback)this.workbench.request(this.url(),{action:'close',id:this.id}).catch(()=>{});
-    try{sessionStorage.removeItem(this.key);}catch{}
+    try{sessionStorage.removeItem(this.key);sessionStorage.removeItem(this.key+':directory');}catch{}
   }
 }

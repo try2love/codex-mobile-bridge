@@ -47,6 +47,7 @@ Markdown 只识别顶层完整的原生尾部元数据：assistant 的 memory ci
 ## Related decisions
 
 - [会话交互样稿](../testing/2026-12-08-codex-conversation-prototype.md)：部分重叠，本次把已确认交互接入生产；样稿继续用于独立体验。
+- [会话布局自定义](2026-12-08-chat-layout-customization.md)：在此默认交互上增加窄宽屏独立偏好与可撤销预览，不改变原生轮次、补丁和子任务的数据来源。
 - [恢复逐条中间过程](../simplification/2026-11-19-unfold-native-chat-process.md)：Codex 外层展示由本决定替代，其他 Agent 逐条展示和安全边界继续保留。
 - [历史整轮折叠](../bug-fix/2026-11-19-native-turn-process-disclosure.md)：本次使用现有 sync 分层契约，不恢复历史撤销的聚合读取实现。
 - 活跃笔记中原生接入、任务保护、平台签名和网络绑定决定不受本次 UI 变更影响。

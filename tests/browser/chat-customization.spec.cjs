@@ -1,0 +1,135 @@
+'use strict';
+const {test,expect}=require('@playwright/test');
+
+async function chat(page){
+  await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('layout-fixture','local',{cwd:'/fixture'});
+    const container=document.getElementById('messages');container.replaceChildren();
+    const rows=[{key:'user',role:'user',version:'1',text:'请检查会话界面的布局，保留配置和草稿。',timestamp:new Date().toISOString(),turnId:'one',editable:true},
+      {key:'answer',role:'assistant',version:'1',text:'正文与操作区分别排列。\n\n'+Array(12).fill('可以展开过程，也可以继续阅读回复。').join('\n\n'),timestamp:new Date().toISOString(),turnId:'one',forkable:true}];
+    window.customActions=[];
+    window.customTimeline=new ChatTimeline({container,viewport:document.getElementById('timeline'),renderText:renderMarkdown,request:async()=>({}),url:()=>'/fixture',canEdit:()=>true,onAction:action=>customActions.push(action)});
+    customTimeline.meta={latestUserTurnId:'one',status:'idle'};
+    for(const row of rows){customTimeline.rows.set(row.key,{row});const node=customTimeline.renderRow(row,false);node.dataset.key=row.key;customTimeline.nodes.set(row.key,{node});container.append(node);}
+    customTimeline.refreshActions();document.getElementById('message').value='保留未发送草稿';
+  });
+}
+test.beforeEach(async({page,context,baseURL})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
+});
+
+test('message content and actions share the text size outside the bubble',async({page},info)=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  const user=page.locator('[data-key=user]'),answer=page.locator('[data-key=answer]');
+  const sizes=await user.evaluate(n=>{const css=x=>getComputedStyle(n.querySelector(x));return {body:css('.message-body').fontSize,action:css('.message-copy').fontSize,time:css('.message-time').fontSize,bubble:css('.message-body').backgroundColor,outer:getComputedStyle(n).backgroundColor,align:css('.message-actions').justifyContent};});
+  expect(sizes.body).toBe(sizes.action);expect(sizes.body).toBe(sizes.time);expect(sizes.outer).toBe('rgba(0, 0, 0, 0)');expect(sizes.bubble).not.toBe(sizes.outer);expect(sizes.align).toBe('end');
+  await expect(answer.locator('.message-actions')).toHaveCSS('justify-content','start');
+  await user.getByRole('button',{name:'引用',exact:true}).click();
+  await user.getByRole('button',{name:'编辑并重新发送',exact:true}).click();
+  await answer.getByRole('button',{name:'从这里分支',exact:true}).click();
+  expect(await page.evaluate(()=>customActions)).toEqual(['edit','fork']);
+  await page.evaluate(()=>{BridgeClipboard.copy=async(getText,button,ack)=>{window.copiedText=await getText();ack?.();return true;};});
+  await user.getByRole('button',{name:'复制',exact:true}).click();await expect(user.locator('.message-copy')).toHaveAttribute('data-copied','true');
+  expect(await page.evaluate(()=>copiedText)).toContain('保留配置和草稿');await expect(user.locator('.message-copy')).not.toHaveAttribute('data-copied','true',{timeout:4000});
+  expect(errors).toEqual([]);
+  await page.screenshot({animations:'disabled',path:info.outputPath('messages.png')});
+});
+
+test('preview cancels without writing and save survives reload with separate layouts',async({page},info)=>{
+  const narrow=info.project.name.endsWith('narrow'),layout=narrow?'narrow':'wide';
+  const before=await page.evaluate(()=>localStorage.getItem('bridge-appearance'));
+  await page.locator('#chat .wb-workspace-entry').click();await page.getByRole('button',{name:'自定义界面',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'自定义界面'});
+  await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();
+  await dialog.getByLabel('正文字号',{exact:true}).fill('22');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
+  await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','22px');
+  await expect(dialog.getByLabel('操作与时间字号',{exact:true})).toHaveValue('22');
+  await expect(dialog.locator('[data-slider=metaSize] output')).toHaveText('22 px');
+  expect(await page.evaluate(()=>localStorage.getItem('bridge-appearance'))).toBe(before);
+  await page.screenshot({animations:'disabled',path:info.outputPath('customize.png')});
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','16px');
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();await dialog.getByLabel('正文字号',{exact:true}).fill('21');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
+  await dialog.getByLabel('按钮样式').selectOption('both');await dialog.getByRole('button',{name:'上移 时间',exact:true}).click();
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(layout=>JSON.parse(localStorage.getItem('bridge-appearance')).chatLayouts[layout],layout)).toMatchObject({fontSize:21,actionStyle:'both',actionOrder:['copy','quote','edit','time','fork']});
+  await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
+  await page.reload();await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
+  await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','21px');
+  await page.setViewportSize(narrow?{width:1440,height:900}:{width:390,height:844});
+  await expect(page.locator('#chat')).toHaveAttribute('data-chat-layout',narrow?'wide':'narrow');
+  await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','16px');
+  await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
+});
+
+test('workspace entry preserves tabs and reset only changes the selected layout',async({page},info)=>{
+  const narrow=info.project.name.endsWith('narrow');
+  await expect(page.locator('#chat .workbench-tabs')).toHaveAttribute('aria-hidden',String(narrow));
+  await page.evaluate(()=>{const body=document.createElement('div');body.textContent='文件内容';workbench.current.files.push({id:'file:fixture',name:'fixture.js',body});workbench.select('file:fixture');});
+  await expect(page.locator('#chat .workbench-tabs')).toHaveAttribute('aria-hidden','false');
+  await page.getByRole('tab',{name:'聊天',exact:true}).click();await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.getByRole('dialog',{name:'自定义界面'});
+  await dialog.getByLabel('标签栏').selectOption(narrow?'pinned':'auto');
+  await expect(page.locator('#chat .workbench-tabs')).toHaveAttribute('aria-hidden',String(!narrow));
+  await dialog.getByRole('button',{name:'恢复默认',exact:true}).click();
+  await expect(page.locator('#chat .workbench-tabs')).toHaveAttribute('aria-hidden',String(narrow));
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await page.locator('#chat .wb-workspace-entry').click();await page.getByRole('button',{name:'fixture.js',exact:true}).click();
+  await expect(page.locator('#chat .workbench-panel')).toHaveText('文件内容');
+});
+
+
+test('process controls preview existing content and cancellation restores manual reading state',async({page})=>{
+  await page.evaluate(()=>{
+    const activity=document.createElement('details');activity.className='activity';activity.open=true;
+    const body=document.createElement('div');body.className='chat-activity-detail';activity.append(body);document.getElementById('messages').prepend(activity);
+    renderChatActivityBody(body,'pwd\n\n/fixture',{kind:'commandExecution',activityInputLength:3,activityOutputOffset:5},()=> 'pwd\n\n/fixture');
+  });
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.getByRole('dialog',{name:'自定义界面'});
+  await dialog.getByLabel('默认展开输出',{exact:true}).uncheck();
+  await expect(page.locator('#messages [data-part=output]')).not.toHaveAttribute('open');
+  await expect(page.locator('#messages [data-part=input]')).toHaveAttribute('open');
+  await dialog.getByLabel('代码自动换行',{exact:true}).uncheck();await expect(page.locator('#messages [data-part=output]')).toHaveAttribute('data-wrap','false');
+  await dialog.getByLabel('显示 引用',{exact:true}).uncheck();await expect(page.locator('[data-key=user] .message-quote')).toBeHidden();
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#messages [data-part=output]')).toHaveAttribute('open');await expect(page.locator('#messages [data-part=output]')).toHaveAttribute('data-wrap','true');
+  await expect(page.locator('#messages [data-part=output] .chat-process-action').first()).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('[data-key=user] .message-quote')).toBeVisible();
+});
+
+test('large text and English controls remain usable in dark mode',async({page},info)=>{
+  await page.evaluate(()=>{
+    BridgeI18n.setLanguage('en');
+    const settings=BridgeAppearance.get(),layout=document.getElementById('chat').dataset.chatLayout;
+    settings.theme='dark';Object.assign(settings.chatLayouts[layout],{fontSize:32,actionStyle:'both'});BridgeAppearance.commit(settings);
+    document.getElementById('timeline').scrollTop=0;
+  });
+  const overflow=await page.locator('[data-key=user] .message-actions').evaluate(n=>n.scrollWidth-n.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  const dialog=page.getByRole('dialog',{name:'Customize layout'});await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+  const save=dialog.getByRole('button',{name:'Save',exact:true});await expect(save).toBeVisible();
+  const bounds=await save.boundingBox();expect(bounds.y+bounds.height).toBeLessThanOrEqual(page.viewportSize().height);
+  await dialog.locator('.chat-customization-content').evaluate(n=>n.scrollTop=n.scrollHeight);
+  await expect(dialog.getByLabel('Tab bar',{exact:true})).toBeVisible();
+  await page.screenshot({animations:'disabled',path:info.outputPath('customize-dark-en.png')});
+  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await expect(dialog).toHaveCount(0);
+});
+
+test('native appearance updates cannot persist an unconfirmed preview',async({page})=>{
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.getByRole('dialog',{name:'自定义界面'});
+  await dialog.getByLabel('跟随外观设置',{exact:true}).first().uncheck();
+  await dialog.getByLabel('正文字号',{exact:true}).fill('23');await dialog.getByLabel('正文字号',{exact:true}).dispatchEvent('input');
+  await page.evaluate(()=>{window.BridgeNativeTheme={theme:'dark',dark:true};document.dispatchEvent(new CustomEvent('bridge-native-theme'));});
+  const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('bridge-appearance')));
+  expect(saved.theme).toBe('dark');expect(saved.chatLayouts.narrow.fontSize).toBeNull();expect(saved.chatLayouts.wide.fontSize).toBeNull();
+  await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','23px');
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+  await expect(page.locator('[data-key=user] .message-body')).toHaveCSS('font-size','16px');await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+});

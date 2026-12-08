@@ -148,7 +148,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       control.__chatLayoutOpen||={};
       if(control.__chatAnswer!==turn.answerKey)control.__chatLayoutOpen={};
       control.__chatLayout=compact?'compact':'wide';
-      if(finished)control.__chatLayoutOpen.compact=false;
+      if(finished&&window.BridgeChatCustomization?.preferences(container)?.processDefault!=='open')control.__chatLayoutOpen.compact=false;
       control.__chatProcessOpen=control.__chatLayoutOpen[control.__chatLayout];
     }else if(control.__chatAnswer!==turn.answerKey||running)control.__chatProcessOpen=undefined;
     control.__chatAnswer=turn.answerKey;
@@ -185,7 +185,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       if(responsive)control.__chatLayoutOpen[control.__chatLayout]=true;
     }
     if(finished&&(reading||selecting))control.__chatRetained=true;
-    const defaultOpen=stopped||responsive&&!compact;
+    const preference=window.BridgeChatCustomization?.preferences(container)?.processDefault;
+    const defaultOpen=preference==='open'?true:preference==='closed'?false:stopped||responsive&&!compact;
     const update=()=>{
       const open=!foldable||(control.__chatProcessOpen??defaultOpen);control.__chatOpen=open;
       if(responsive)setChatProcessVisibility(processNodes,open);
@@ -201,6 +202,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       if(responsive)control.__chatLayoutOpen[control.__chatLayout]=open;
       control.__chatProcessOpen=open;control.__chatRetained=false;update();onDisclosure?.(turn.id,open);
     };
+    control.__chatSetOpen=toggle;
     control.__chatCollapse=()=>toggle(false);
     control.onclick=()=>{
       if(locate){processNodes.find(node=>!node.hidden)?.scrollIntoView({block:'start'});return;}
