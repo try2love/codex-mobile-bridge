@@ -18,6 +18,7 @@ test('process cards use density, exact copies, bounded scrolling and safe native
     const command=fixtureTimeline.renderRow(row,true);command.dataset.key=row.key;
     const second=fixtureTimeline.renderRow({...row,key:'command2',text:'echo done',activityInputLength:9,activityOutputOffset:9},false);second.dataset.key='command2';
     container.append(...groupChatProcessNodes(container,[command,second],{compact}));
+    container.append(renderChatAgentEvent({agentEvent:{event:'completed',agents:[{id:'fixture-agent',name:'reviewer',status:'completed'}]}}));
     const answer=fixtureTimeline.renderRow({key:'answer',role:'assistant',phase:'commentary',text:'Visible explanation\n\n'+Array.from({length:60},()=> 'Answer content.').join('\n\n')},false);answer.dataset.key='answer';container.append(answer);
     window.clipboardCopies=[];BridgeClipboard.copy=async getText=>{clipboardCopies.push(await getText());return true;};
   },compact);
@@ -37,9 +38,9 @@ test('process cards use density, exact copies, bounded scrolling and safe native
   for(const [density,gap] of [['compact',4],['standard',6],['relaxed',8]]){
     const values=await page.evaluate(density=>{
       document.documentElement.dataset.density=density;document.documentElement.style.setProperty('--message-size','19px');
-      const answer=document.querySelector('[data-key=answer]');return {gap:parseFloat(getComputedStyle(answer).marginTop),font:getComputedStyle(answer.querySelector('.message-copy')).fontSize,who:getComputedStyle(answer.querySelector('.who')).fontSize};
+      const answer=document.querySelector('[data-key=answer]');return {gap:parseFloat(getComputedStyle(answer).marginTop),agentGap:parseFloat(getComputedStyle(document.querySelector('.chat-agent-event')).marginTop),font:getComputedStyle(answer.querySelector('.message-copy')).fontSize,who:getComputedStyle(answer.querySelector('.who')).fontSize};
     },density);
-    expect(values).toEqual({gap,font:'19px',who:'19px'});
+    expect(values).toEqual({gap,agentGap:gap,font:'19px',who:'19px'});
   }
   if(compact){
     const group=page.locator('.chat-process-group-body').first();

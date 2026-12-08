@@ -23,7 +23,7 @@
 .chat-filename{display:inline-flex;min-width:0;max-width:100%;align-items:baseline}
 .chat-filename-base{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-filename-extension{flex:none;white-space:nowrap}
-.chat-agent-event{display:flex;flex-direction:column;align-items:stretch;margin:0;gap:var(--message-gap)}
+.chat-agent-event{display:flex;flex-direction:column;align-items:stretch;margin:var(--message-gap) 0 0;gap:var(--message-gap)}
 .chat-agent-link{display:flex;align-items:center;gap:9px;width:100%;max-width:100%;min-height:28px;padding:0;border:0;background:transparent;color:var(--text);font:inherit;font-size:var(--message-size);text-align:left}
 .chat-agent-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-agent-status{font-size:inherit;color:var(--muted);flex:none}
