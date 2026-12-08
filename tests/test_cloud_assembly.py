@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import bridge.app.cloud as assembly
 from bridge.features.auth.auth import Auth
 from bridge.features.auth.pairing import Pairing
+from bridge.features.sessions.display_preferences import DisplayPreferences
 from bridge.features.network.cloud_connector import Connector
 
 
@@ -41,6 +42,7 @@ class CloudAssemblyTests(unittest.TestCase):
             pairing=Pairing(auth, origins), hosts={'direct.example.test'},
             secure_hosts={'direct.example.test'}, instance_id='synthetic-direct-instance',
             transfer_directory=self.directory, mobile_updates=Mock(), notifications=None,
+            display_preferences=DisplayPreferences(self.directory),
             desktop_sessions=None, desktop_uploads=Mock(), harness=Mock(),
             ui_language_path=self.directory / 'ui-language.json',
             slots=threading.BoundedSemaphore(48), terminal_sockets=threading.BoundedSemaphore(8))
@@ -64,7 +66,7 @@ class CloudAssemblyTests(unittest.TestCase):
         factory.assert_called_once_with(
             ('127.0.0.1', 0), self.gateway.bridge,
             {'auth': {'mode': 'password', 'sessionHours': 0}, 'origins': [], 'localAccess': True},
-            self.gateway.web_dir, updates=None)
+            self.gateway.web_dir, updates=None, display_preferences=self.gateway.display_preferences)
         self.assertIs(result, listener)
         for name in SERVICES:
             self.assertIs(getattr(listener, name), getattr(self.gateway, name), name)
@@ -90,6 +92,7 @@ class CloudAssemblyTests(unittest.TestCase):
         self.assertNotEqual(server.auth.cookie_name, self.gateway.auth.cookie_name)
         self.assertNotEqual(server.instance_id, self.gateway.instance_id)
         self.assertEqual(server.display_gateway_id, self.gateway.auth.gateway_id)
+        self.assertIs(server.display_preferences, self.gateway.display_preferences)
         self.assertNotEqual(server.auth.session_sync, self.gateway.auth.session_sync)
         self.assertEqual(server.secure_hosts, set())
         self.assertFalse(server.mobile_updates_owner)
@@ -140,7 +143,7 @@ class CloudAssemblyTests(unittest.TestCase):
             self.assertNotIn('displayPreferences', auth())
             token, _ = server.auth.new_session('127.0.0.1', 'BridgeMobile/0.1-Android')
             value = auth(server.auth.cookie_name + '=' + token)
-            self.assertEqual(value['displayPreferences'], {'version': 1, 'gatewayId': self.gateway.auth.gateway_id})
+            self.assertEqual(value['displayPreferences'], {'version': 1, 'gatewayId': self.gateway.auth.gateway_id, 'sync': True})
             self.assertEqual(value['sessionSync']['gatewayId'], 'cloud-history-only')
             self.assertIsNone(self.gateway.auth.get(token))
         finally:

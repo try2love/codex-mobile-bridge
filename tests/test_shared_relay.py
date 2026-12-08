@@ -143,6 +143,20 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 validate('POST', path)
 
+    def test_display_preferences_only_allows_exact_get_and_post(self):
+        for method in ('GET', 'POST'):
+            validate(method, '/api/display-preferences', 0 if method == 'GET' else 20)
+            for path in ('/api/display-preferences?', '/api/display-preferences?key=appearance',
+                         '/api/display-preferences/', '/api/display-preferences/private',
+                         '/api/display-preferences/../accounts', '/api/display-preferences%3fkey=appearance'):
+                with self.subTest(method=method, path=path), self.assertRaises((ValueError, PermissionError)):
+                    validate(method, path)
+        for method in ('PUT', 'DELETE', 'PATCH', 'HEAD'):
+            with self.subTest(method=method), self.assertRaises(ValueError):
+                validate(method, '/api/display-preferences')
+        with self.assertRaises(ValueError):
+            validate('GET', '/api/display-preferences', 1)
+
 
 try:
     import aiohttp

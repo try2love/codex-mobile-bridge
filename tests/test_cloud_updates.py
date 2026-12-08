@@ -13,8 +13,10 @@ from unittest.mock import Mock
 from bridge.app.cloud import create_cloud_server
 from bridge.api.httpd import GatewayServer
 from bridge.api.cloud_updates import PATH, parse_spec
+from bridge.features.auth.auth import Auth
 from bridge.features.network.updates import UpdateBroker
 from bridge.features.notifications.events import MobileEvents
+from bridge.features.sessions.display_preferences import DisplayPreferences
 
 
 class CloudUpdatesTests(unittest.TestCase):
@@ -73,7 +75,9 @@ class CloudUpdatesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             mobile = MobileEvents(directory)
             manager = SimpleNamespace(data_dir=directory, mobile=mobile)
-            gateway = SimpleNamespace(bridge=Mock(), web_dir=Path(__file__).resolve().parents[1] / 'web', notifications=manager, slots=threading.BoundedSemaphore(48), terminal_sockets=threading.BoundedSemaphore(8))
+            gateway = SimpleNamespace(bridge=Mock(), web_dir=Path(__file__).resolve().parents[1] / 'web',
+                auth=Auth({'mode': 'none'}), display_preferences=DisplayPreferences(directory),
+                notifications=manager, slots=threading.BoundedSemaphore(48), terminal_sockets=threading.BoundedSemaphore(8))
             server = create_cloud_server(gateway)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()

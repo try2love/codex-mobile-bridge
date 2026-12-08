@@ -23,6 +23,7 @@ from bridge.features.network.cloud_profiles import CloudConnectors, CloudProfile
 from bridge.features.network.cloud_web import WebScope
 from bridge.features.notifications.channels import read_json, write_json
 from bridge.features.notifications.cloud import CloudNotifications
+from bridge.features.sessions.display_preferences import DisplayPreferences
 from bridge.features.updates.gateway import configuration_snapshot
 
 
@@ -440,6 +441,7 @@ class CloudRuntimeProfilesTests(CloudProfilesFixture):
             bridge=Mock(), web_dir=ROOT / 'web', auth=auth, origins=origins,
             pairing=Pairing(auth, origins), hosts=set(), secure_hosts=set(), instance_id='synthetic-direct',
             transfer_directory=self.directory, mobile_updates=Mock(), notifications=None,
+            display_preferences=DisplayPreferences(self.directory),
             desktop_sessions=None, desktop_uploads=Mock(), harness=Mock(),
             ui_language_path=self.directory / 'ui-language.json',
             slots=threading.BoundedSemaphore(48), terminal_sockets=threading.BoundedSemaphore(8))

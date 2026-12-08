@@ -17,7 +17,7 @@ MAX_BODY = 60000
 UUID = re.compile(r'[0-9a-f-]{36}')
 PROVIDERS = {'codex', 'claude', 'deepseek', 'zcode', 'antigravity'}
 KINDS = {
-    'clients': set(), 'notifications': set(), 'quota-continuation': set(), 'activity': {'hosts'},
+    'clients': set(), 'notifications': set(), 'quota-continuation': set(), 'display-preferences': set(), 'activity': {'hosts'},
     'list': {'provider', 'entry'},
     **{kind: {'provider', 'entry', 'host', 'id'} for kind in ('session', 'queue', 'agents')},
     'terminal': {'provider', 'entry', 'host', 'id', 'terminal', 'mode'},
@@ -36,7 +36,7 @@ def parse_specs(body):
         kind = spec.get('kind') if isinstance(spec, dict) else None
         if not isinstance(kind, str) or kind not in KINDS or set(spec) != KINDS[kind] | {'kind'}:
             raise ValueError('Invalid update subscription')
-        if kind in ('clients', 'notifications', 'quota-continuation'):
+        if kind in ('clients', 'notifications', 'quota-continuation', 'display-preferences'):
             continue
         if kind == 'activity':
             groups = spec['hosts']

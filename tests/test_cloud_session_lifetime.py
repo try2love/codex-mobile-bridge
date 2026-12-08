@@ -16,8 +16,9 @@ import aiohttp
 from bridge.app.cloud import create_cloud_server
 from bridge.features.auth.auth import Auth
 from bridge.features.network.cloud_account import scope
-from bridge.features.network.cloud_connector import Connector
+from bridge.features.network.cloud_connector import Connector, validate_request
 from bridge.features.notifications.channels import write_json
+from bridge.features.sessions.display_preferences import DisplayPreferences
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +100,7 @@ class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.directory = Path(self.temporary.name)
         self.gateway = SimpleNamespace(bridge=Mock(), web_dir=ROOT / 'web',
             auth=Auth({'mode': 'none', 'sessionHours': 12}),
+            display_preferences=DisplayPreferences(self.directory),
             ui_language_path=self.directory / 'ui-language.json',
             slots=threading.BoundedSemaphore(48), terminal_sockets=threading.BoundedSemaphore(8))
         self.connector = Connector(self.directory, self.gateway)
@@ -155,6 +157,22 @@ class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
         start, raw = await self.forward_raw(method, path, body)
         self.assertEqual(start['status'], 200)
         return json.loads(raw)
+
+    async def test_display_preferences_pass_cloud_framing_and_keep_gateway_scope(self):
+        path = '/api/display-preferences'
+        payload = json.dumps({'key': 'appearance', 'value': {'fontSize': 22}}).encode()
+        for method, body in (('POST', payload), ('GET', b'')):
+            validate_request({'kind': 'request', 'id': str(uuid.uuid4()), 'method': method,
+                              'path': path, 'content_type': 'application/json', 'headers': {}, 'length': len(body)})
+            result = await self.forward(method, path, body)
+            self.assertEqual(result['gatewayId'], self.gateway.auth.gateway_id)
+            self.assertEqual(result['values'], {'appearance': {'fontSize': 22}})
+        self.assertEqual(self.gateway.display_preferences.snapshot()['values'], result['values'])
+        self.assertEqual((await self.forward())['displayPreferences'],
+                         {'version': 1, 'gatewayId': self.gateway.auth.gateway_id, 'sync': True})
+        self.set_access(False)
+        with self.assertRaises(PermissionError):
+            await self.forward('POST', path, payload)
 
     async def test_paired_download_retains_native_chunk_integrity_and_unicode_filename(self):
         import hashlib

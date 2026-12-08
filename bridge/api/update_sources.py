@@ -15,6 +15,9 @@ def _catalog_rows(rows):
 
 def source_for(server, spec, owner):
     kind = spec['kind']
+    if kind == 'display-preferences':
+        store = server.display_preferences
+        return store.version, store.wait, 1
     if kind == 'quota-continuation':
         return server.bridge.accounts.monitor.continuation.public, None, 1
     if kind == 'notifications':

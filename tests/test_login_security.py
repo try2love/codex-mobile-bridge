@@ -208,7 +208,7 @@ class LoginHttpTests(unittest.TestCase):
         identity = self.server.display_gateway_id
         self.server.auth.session_sync = {'version': 1, 'gatewayId': 'separate-cloud-history'}
         auth = self.request('/api/auth', headers={'Cookie': cookie})[2]
-        self.assertEqual(auth['displayPreferences'], {'version': 1, 'gatewayId': identity})
+        self.assertEqual(auth['displayPreferences'], {'version': 1, 'gatewayId': identity, 'sync': True})
         self.assertEqual(auth['sessionSync']['gatewayId'], 'separate-cloud-history')
         self.assertNotIn('displayPreferences', self.request('/api/auth', headers={'Cookie': cookie + 'invalid'})[2])
 

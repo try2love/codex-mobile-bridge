@@ -41,6 +41,7 @@ from bridge.clients.errors import DesktopInternalError
 from bridge.features.sessions.goal import GoalError
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
 from bridge.features.sessions.store import StoreUnavailable
+from bridge.features.sessions.display_preferences import DisplayPreferences
 from bridge.clients.codex.remote import RemoteUnavailable
 from bridge.features.sessions.create import ArchiveRejected, CreationError
 from bridge.features.accounts.account import AccountError
@@ -104,7 +105,9 @@ class GatewayServer(ThreadingHTTPServer):
     def local_access(self, value):
         self.access_policy['localAccess'] = value
 
-    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None):
+    def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, *, transfer_usage=None, updates=None, display_preferences=None):
+        self.display_preferences = (shared.display_preferences if shared is not None else
+                                    display_preferences if display_preferences is not None else DisplayPreferences(data_dir))
         self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
         self.auth_owner = shared is None
@@ -607,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "loginStatus": self.server.auth.login_status(self.client()["ip"]),
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
-                                         **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id}} if session else {}),
+                                         **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id, 'sync': True}} if session else {}),
                                          **({'updateTopics': sorted(update_api.KINDS)} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),
@@ -647,6 +650,15 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.authorized(write)
             if not auth:
                 return
+            if path == '/api/display-preferences':
+                if '?' in self.path:
+                    raise ValueError('显示设置不接受查询参数')
+                store = self.server.display_preferences
+                try:
+                    result = store.update(self.read_json()) if write else store.snapshot()
+                except RecursionError:
+                    raise ValueError('显示设置层级过深') from None
+                return self.output(200, {'gatewayId': self.server.display_gateway_id, **result})
             if path == cloud_updates.PATH:
                 return cloud_updates.serve(self, parse_qs(urlsplit(self.path).query, keep_blank_values=True), write, auth)
             if path == update_api.PATH:
