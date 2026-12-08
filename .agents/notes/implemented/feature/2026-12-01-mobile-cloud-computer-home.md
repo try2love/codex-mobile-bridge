@@ -2,6 +2,8 @@
 
 Status: implemented
 
+已配对电脑的本机移除与目录内菜单边界见[手机按设备移除本地云配对](../bug-fix/2026-12-08-mobile-cloud-local-forget.md)，不调用桌面的远端设备删除。
+
 ## 问题
 
 云电脑摘要使用稳定的 `archiveOrigin`，旧 Android 首页却将 Agent 图标交给普通网关打开函数。该函数把内部身份保存进 `origins`，产生一张不可访问的 `.cloud.codexbridge.invalid` 电脑卡片。iOS 的同类图标缺少正确的云路由。旧首页还把连接操作放在列表后方，直连和云电脑分别排列，连接失败也可能更新最近时间。

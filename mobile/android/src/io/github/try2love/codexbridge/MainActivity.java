@@ -34,6 +34,10 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  JSONObject offlineAppearance(String address)throws Exception {
   if(address==null)return null;
   return displayStorage.submit(()->{
+   if(GatewayURL.cloudArchive(address)){
+    Object value=DisplayStorage.execute(new java.io.File(getNoBackupFilesDir(),"display-cache"),address+"\0cloud",prefs.getString("display-gateway:"+address,""),new JSONObject().put("op","read").put("key","appearance"));
+    return value instanceof JSONObject?(JSONObject)value:null;
+   }
    JSONObject record=GatewayChannels.record(prefs,address);
    String id=record==null?"":record.optString("deviceId");
    DeviceBinding.Credential credential=id.isEmpty()?null:DeviceBinding.load(this,GatewayChannels.vault(id));
@@ -557,10 +561,17 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(passwordLoginPending)return;
   final int document=documentEpoch;
   if(cloudView){
-   if(!userConnectionRequested||cloudDownloadGrant==null)return;
+   if(cloudDownloadGrant==null)return;
    final String address=origin,archive=cloudArchiveOrigin;final int ticket=generation;final CloudDownloadGrant grant=cloudDownloadGrant;
    worker.execute(()->{try{JSONObject auth=EventClient.request(address,"/api/auth",null,null,grant::authorize);runOnUiThread(()->{
-    if(ticket==generation&&document==documentEpoch&&cloudView&&grant==cloudDownloadGrant&&pageReady&&!recentDocumentFailed&&!navigationFailed&&web!=null&&GatewayURL.isChatPage(web.getUrl(),pageOrigin)&&auth.optBoolean("authenticated"))rememberSuccessfulConnection(archive);
+    if(ticket==generation&&document==documentEpoch&&cloudView&&grant==cloudDownloadGrant&&pageReady&&!recentDocumentFailed&&!navigationFailed&&web!=null&&GatewayURL.isChatPage(web.getUrl(),pageOrigin)&&auth.optBoolean("authenticated")){
+     String id=DisplayStorage.gateway(auth),key="display-gateway:"+archive;
+     if(!id.isEmpty()&&GatewayURL.cloudArchive(archive)&&!id.equals(prefs.getString(key,""))){
+      prefs.edit().putString(key,id).apply();
+      web.evaluateJavascript("document.dispatchEvent(new Event('bridge-display-identity'))",null);
+     }
+     rememberSuccessfulConnection(archive);
+    }
    });}catch(Exception ignored){}});
    return;
   }
@@ -1014,12 +1025,13 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     if(prompt.equals("codexbridge-display:"+clipboardToken)){
      if(view!=web||!resumed||!view.hasWindowFocus()||!GatewayURL.sameOrigin(url,pageOrigin)||!GatewayURL.sameOrigin(view.getUrl(),pageOrigin)||value==null){result.cancel();return true;}
      final String address=origin,document=pageOrigin,cloudStorage=cloudView?cloudArchiveOrigin+"\0cloud":null;final CloudDownloadGrant storageGrant=cloudDownloadGrant;final int screen=generation;
+     final String displayGateway=cloudStorage==null?"":prefs.getString("display-gateway:"+cloudArchiveOrigin,"");
      final JSONObject command;try{command=new JSONObject(value);if(!command.getString("id").matches("[0-9]+"))throw new JSONException("id");}catch(Exception invalid){result.cancel();return true;}
      result.confirm("queued");
      displayStorage.execute(()->{
       Object reply=JSONObject.NULL;boolean ok=false;
       try{
-       if(cloudStorage!=null&&storageGrant!=null){storageGrant.authorize(address+"/api/auth");reply=DisplayStorage.execute(new java.io.File(getNoBackupFilesDir(),"display-cache"),cloudStorage,command);ok=true;}
+       if(cloudStorage!=null&&storageGrant!=null){storageGrant.authorize(address+"/api/auth");reply=DisplayStorage.execute(new java.io.File(getNoBackupFilesDir(),"display-cache"),cloudStorage,displayGateway,command);ok=true;}
        else{JSONObject record=GatewayChannels.record(prefs,address);String id=record==null?"":record.optString("deviceId");
         DeviceBinding.Credential credential=id.isEmpty()?null:DeviceBinding.load(MainActivity.this,GatewayChannels.vault(id));
         if(credential!=null){reply=DisplayStorage.execute(new java.io.File(getNoBackupFilesDir(),"display-cache"),id+"\0"+credential.token,command);ok=true;}}
@@ -1230,6 +1242,15 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  void cloudAccountsChanged(String... profiles){if(web==null){home();return;}if(cloudView)for(String profile:profiles)if(profile.equals(cloudProfile)){home();return;}}
  void closeCloudProfile(String profile){if(cloudView&&profile.equals(cloudProfile))home();}
  void cloudProfileSignedOut(String profile){for(String address:prefs.getStringSet("cloud-archives:"+profile,Collections.emptySet()))offlineBridge.status(address,"loggedOut");}
+ void cloudBindingForgotten(String profile,String binding,String address){
+  if(GatewayURL.cloudArchive(address)){
+   offlineBridge.status(address,"loggedOut");
+   String key="cloud-archives:"+profile;Set<String> archives=new HashSet<>(prefs.getStringSet(key,Collections.emptySet()));archives.remove(address);
+   prefs.edit().putStringSet(key,archives).remove("last-opened:"+address).remove("recent-connected:"+address).remove("cloud-notification-route:"+address).apply();
+  }
+  MonitorService.bindingsChanged();
+  if(cloudView&&profile.equals(cloudProfile)&&binding.equals(cloudBinding))home();
+ }
  TextView computerTitle(String name){TextView title=text(name,17);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setPadding(0,dp(5),dp(8),dp(5));return title;}
  View computerStatusDot(boolean known,boolean online){View dot=new View(ui.context);android.graphics.drawable.GradientDrawable shape=new android.graphics.drawable.GradientDrawable();shape.setShape(android.graphics.drawable.GradientDrawable.OVAL);shape.setColor(known&&online?(ui.dark?0xff73cda6:0xff23815b):android.graphics.Color.TRANSPARENT);if(!known||!online)shape.setStroke(ui.dp(1.5f),homeMutedColor());dot.setBackground(shape);dot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);return dot;}
  void cloudProgress(String name){clear();header(true);status.setVisibility(View.GONE);LinearLayout panel=column();panel.setGravity(Gravity.CENTER_VERTICAL);panel.setPadding(dp(24),0,dp(24),0);entryProgress=panel;root.addView(panel,new LinearLayout.LayoutParams(-1,0,1));panel.addView(text(L("正在连接 · ")+name,20));panel.addView(button(L("取消"),this::home));}

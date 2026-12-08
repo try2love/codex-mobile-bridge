@@ -140,6 +140,7 @@ class GatewayServer(ThreadingHTTPServer):
             # mutable tunnel origins, with a single notification manager.
             for name in ('bridge', 'cli_connections', 'harness', 'desktop_sessions', 'desktop_uploads', 'history_transfer', 'notifications', 'network_adaptation', 'instance_id', 'auth', 'origins', 'pairing', 'hosts', 'secure_hosts', 'web_dir', 'slots', 'terminal_sockets', 'ui_language_path'):
                 setattr(self, name, getattr(shared, name))
+        self.display_gateway_id = shared.display_gateway_id if shared is not None else self.auth.gateway_id
         self._resources_closed = False
         try:
             super().__init__(address, Handler)
@@ -606,6 +607,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "loginStatus": self.server.auth.login_status(self.client()["ip"]),
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
+                                         **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id}} if session else {}),
                                          **({'updateTopics': sorted(update_api.KINDS)} if session else {}),
                                          **({'enabledClients': self.server.desktop_sessions.navigation_clients() if self.server.desktop_sessions else ['codex']} if session else {}),
                                          **({'listCacheIdentity': hashlib.sha256((self.server.instance_id + '\0' + session['csrf']).encode()).hexdigest()} if session else {}),

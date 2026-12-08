@@ -18,10 +18,13 @@ parser.add_argument('--store-pass-env', default='CMB_ANDROID_STORE_PASSWORD')
 parser.add_argument('--work-dir', type=Path, default=ROOT / '.tmp/android-cloud-home-tests')
 parser.add_argument('--case', choices=['paired-light', 'paired-dark-narrow'], action='append')
 parser.add_argument('--home-only', action='store_true', help='Run home layout, screenshots and native entry/action taps.')
+parser.add_argument('--removal-only', action='store_true', help='Run local cloud-device removal, cancellation, failure and account-isolation checks.')
 parser.add_argument('--downloads', action='store_true', help='Tap workspace and chat downloads and save them with Android DocumentsUI.')
 args = parser.parse_args()
 if args.downloads:
     PACKAGE = 'io.github.try2love.codexbridge.clouddownloadtests'
+elif args.removal_only:
+    PACKAGE = 'io.github.try2love.codexbridge.cloudremovaltests'
 if not args.serial.startswith('emulator-') or not args.serial[9:].isdigit():
     parser.error('Select an existing Android emulator explicitly.')
 if not args.keystore.is_file() or not os.environ.get(args.store_pass_env):
@@ -72,7 +75,7 @@ for name in ['gen', 'classes', 'dex']:
 run(build_tools / 'aapt2', 'compile', '--dir', source / 'res', '-o', work / 'resources.zip')
 run(build_tools / 'aapt2', 'link', '-I', android, '--manifest', manifest, '--java', work / 'gen', '-o', work / 'base.apk', work / 'resources.zip')
 java = [file for file in (source / 'src').rglob('*.java') if file.name != 'CloudNative.java']
-java += list((work / 'gen').rglob('*.java')) + [ROOT / 'mobile/tests/AndroidCloudHomeTests.java', ROOT / 'mobile/tests/AndroidCloudDownloadFixture.java']
+java += list((work / 'gen').rglob('*.java')) + [ROOT / 'mobile/tests/AndroidCloudHomeTests.java', ROOT / 'mobile/tests/AndroidCloudDownloadFixture.java', ROOT / 'mobile/tests/DisplayStorageTests.java']
 run(jdk / 'bin/javac', '--release', '8', '-encoding', 'UTF-8', '-classpath', str(android) + os.pathsep + str(tools / 'zxing-core-3.5.3.jar'), '-d', work / 'classes', *java)
 run(build_tools / 'd8', '--lib', android, '--min-api', '26', '--output', work / 'dex', *list((work / 'classes').rglob('*.class')), tools / 'zxing-core-3.5.3.jar')
 shell = work / 'offline-shell'
@@ -104,7 +107,7 @@ try:
         device('shell', 'wm', 'size', '840x1800' if narrow else 'reset')
         device('shell', 'settings', 'put', 'system', 'font_scale', '1.3' if narrow else '1.0')
         device('shell', 'cmd', 'uimode', 'night', 'yes' if narrow else 'no')
-        scope = ['-e', 'scope', 'downloads'] if args.downloads else ['-e', 'scope', 'home'] if args.home_only else []
+        scope = ['-e', 'scope', 'downloads'] if args.downloads else ['-e', 'scope', 'removal'] if args.removal_only else ['-e', 'scope', 'home'] if args.home_only else []
         output = device('shell', 'am', 'instrument', '-w', '-r', '-e', 'theme', 'dark' if narrow else 'light', '-e', 'language', 'en' if narrow else 'zh', '-e', 'name', case, *scope, PACKAGE + '/io.github.try2love.codexbridge.AndroidCloudHomeTests').decode()
         (work / (case + '.log')).write_text(output)
         print(output)

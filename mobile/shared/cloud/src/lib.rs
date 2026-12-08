@@ -288,6 +288,23 @@ async fn action(
         .context("云配置已删除，请刷新")?
         .clone();
     match op {
+        "forgetBinding" => {
+            let binding = field(&input, "binding")?;
+            let gateway = field(&input, "gateway")?;
+            let (peer, _) = vault.bindings.get(binding).context("云设备尚未登记")?;
+            ensure!(peer.binding_id == binding && peer.gateway_id == gateway
+                && peer.origin == vault.origin && peer.account_id == vault.account,
+                "云设备身份不匹配");
+            let archive = local_state::archive_origin(&id, peer);
+            vault.bindings.remove(binding);
+            vault.aliases.remove(gateway);
+            store.profiles.insert(id.clone(), vault);
+            // Persist first: a failed local write must leave the live binding usable.
+            // This is not cloud logout or remote revocation; drafts stay on this phone.
+            save(&store)?;
+            web::close_binding(&id, binding).await;
+            return Ok(json!({"profile":id,"binding":binding,"gateway":gateway,"archiveOrigin":archive}));
+        }
         "rename" => {
             let gateway = field(&input, "gateway")?;
             ensure!(vault.known.contains_key(gateway), "电脑不属于此云配置");
@@ -867,3 +884,78 @@ mod logout_tests {
 
 #[cfg(test)]
 mod relay_coexistence_tests;
+
+#[cfg(test)]
+mod forget_binding_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn fixture() -> (Profiles, String, RelayConnection) {
+        let profile = profile_id(OFFICIAL, "account-a");
+        let peer = RelayConnection { origin: OFFICIAL.into(), account_id: "account-a".into(),
+            gateway_id: "desktop-a".into(), binding_id: "binding-a".into(), desktop_public_key: "fixture-key".into() };
+        let mut other = peer.clone(); other.gateway_id = "desktop-b".into(); other.binding_id = "binding-b".into();
+        // Deliberately unusable credentials: forgetting must never renew or call the cloud.
+        let vault = Vault { origin: OFFICIAL.into(), account: "account-a".into(), credentials: "offline-fixture".into(),
+            bindings: BTreeMap::from([(peer.binding_id.clone(), (peer.clone(), "pairing-key-a".into())),
+                                     (other.binding_id.clone(), (other, "pairing-key-b".into()))]),
+            aliases: BTreeMap::from([("desktop-a".into(), "Alias A".into()), ("desktop-b".into(), "Alias B".into())]),
+            known: BTreeMap::from([("desktop-a".into(), "Desktop A".into()), ("desktop-b".into(), "Desktop B".into())]),
+            ..Default::default() };
+        let mut another = vault.clone(); another.account = "account-b".into();
+        for (peer, _) in another.bindings.values_mut() { peer.account_id = another.account.clone(); }
+        (Profiles { profiles: BTreeMap::from([(profile.clone(), vault),
+            (profile_id(OFFICIAL, "account-b"), another)]) }, profile, peer)
+    }
+
+    #[tokio::test]
+    async fn forgetting_one_binding_is_local_and_keeps_other_devices_accounts_and_drafts() {
+        let _scope = crate::web::fixture_scope().lock().await;
+        let (store, profile, peer) = fixture();
+        let other_profile = profile_id(OFFICIAL, "account-b");
+        let other_before = serde_json::to_value(&store.profiles[&other_profile]).unwrap();
+        let other_binding = store.profiles[&profile].bindings["binding-b"].clone();
+        let root = fixture_root().join(format!("forget-binding-{}", uuid::Uuid::new_v4()));
+        let drafts = local_state::Store::open(root.to_str().unwrap(), &profile, &peer).unwrap();
+        let key = "composer-v1:draft:[\"gateway\",\"codex\",\"account\",\"local\",\"thread\"]";
+        drafts.apply(json!({"key":key,"value":"unsent"}).to_string().as_bytes()).unwrap();
+        let saved = Mutex::new(Vec::new());
+        let result = action(json!({"op":"forgetBinding","profile":profile,"gateway":peer.gateway_id,"binding":peer.binding_id}), store,
+            |state| { *saved.lock().unwrap() = serde_json::to_vec(state)?; Ok(()) }).await.unwrap();
+        let saved = Profiles::decode(&saved.lock().unwrap()).unwrap();
+        let selected = &saved.profiles[&profile];
+        assert!(!selected.bindings.contains_key(&peer.binding_id));
+        assert_eq!(serde_json::to_value(&selected.bindings["binding-b"]).unwrap(), serde_json::to_value(other_binding).unwrap());
+        assert_eq!(serde_json::to_value(&saved.profiles[&other_profile]).unwrap(), other_before);
+        assert_eq!(selected.credentials, "offline-fixture"); assert!(!selected.signed_out);
+        assert!(!selected.aliases.contains_key("desktop-a")); assert_eq!(selected.aliases["desktop-b"], "Alias B");
+        assert!(selected.known.contains_key("desktop-a"));
+        assert_eq!(result["archiveOrigin"], local_state::archive_origin(&profile, &peer));
+        assert_eq!(drafts.snapshot().unwrap()[key], "unsent");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn forgetting_rejects_wrong_profile_gateway_or_binding_without_a_write() {
+        for (field_name, value) in [("profile", "absent"), ("gateway", "desktop-b"), ("binding", "absent")] {
+            let (store, profile, peer) = fixture();
+            let mut input = json!({"op":"forgetBinding","profile":profile,"gateway":peer.gateway_id,"binding":peer.binding_id});
+            input[field_name] = json!(value);
+            assert!(action(input, store, |_| panic!("identity mismatch must not persist")).await.is_err());
+        }
+        let (mut store, profile, peer) = fixture();
+        store.profiles.get_mut(&profile).unwrap().bindings.get_mut(&peer.binding_id).unwrap().0.account_id = "another-account".into();
+        assert!(action(json!({"op":"forgetBinding","profile":profile,"gateway":peer.gateway_id,"binding":peer.binding_id}), store,
+            |_| panic!("binding provenance mismatch must not persist")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn forgetting_reports_local_write_failure_instead_of_success() {
+        let (store, profile, peer) = fixture();
+        let original = serde_json::to_vec(&store).unwrap();
+        let result = action(json!({"op":"forgetBinding","profile":profile,"gateway":peer.gateway_id,"binding":peer.binding_id}), store,
+            |_| bail!("fixture write failed")).await;
+        assert_eq!(result.unwrap_err().to_string(), "fixture write failed");
+        assert!(Profiles::decode(&original).unwrap().profiles[&profile].bindings.contains_key(&peer.binding_id));
+    }
+}

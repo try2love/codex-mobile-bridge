@@ -49,6 +49,19 @@ class AuthTests(unittest.TestCase):
         if os.name != 'nt':
             self.assertEqual((self.directory / 'auth-sessions.json').stat().st_mode & 0o777, 0o600)
 
+    def test_display_gateway_identity_survives_session_and_login_policy_changes(self):
+        auth = self.auth()
+        identity = auth.gateway_id
+        draft = auth.draft_identity
+        auth.new_session('192.0.2.8', 'BridgeMobile/0.1-Android')
+        self.assertRegex(identity, r'^[0-9a-f]{32}$')
+        self.assertEqual(self.auth().gateway_id, identity)
+        self.config.update(mode='password', username='another login', hash='changed')
+        changed = self.auth()
+        self.assertEqual(changed.gateway_id, identity)
+        self.assertNotEqual(changed.draft_identity, draft)
+        self.assertNotEqual(Auth(self.config).gateway_id, identity)
+
     def test_finite_deadline_does_not_slide_on_visit_or_restart(self):
         self.config['sessionHours'] = 2
         with patch('bridge.features.auth.auth.time.time', return_value=1000):

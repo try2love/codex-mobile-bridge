@@ -464,7 +464,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         for row in value["devices"] as? [[String: Any]] ?? [] { if let item = cloudComputer(row) { rows.addArrangedSubview(item) } }
         for error in value["errors"] as? [String] ?? [] { rows.addArrangedSubview(label(MobileStrings.text(error), size: 14, secondary: true)) }
     }
-    private func cloudComputer(_ row: [String: Any]) -> UIView? {
+    private func cloudComputer(_ row: [String: Any], home: Bool = false) -> UIView? {
         guard let binding = row["binding_id"] as? String, let profile = row["profile"] as? String,
               let gateway = row["gateway"] as? [String: Any], let gatewayId = gateway["id"] as? String,
               let name = row["name"] as? String else { return nil }
@@ -482,12 +482,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         title.contentHorizontalAlignment = .leading; title.configuration?.titleLineBreakMode = .byWordWrapping
         title.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
         let rename = button(MobileStrings.text("重命名"), symbol: "pencil") { [weak self] in self?.cloudTask { [weak self] in self?.renameCloud(profile, gateway: gatewayId, name: name) } }
-        let manage = computerManagement(name, actions: [
+        var actions: [UIAction] = []
+        if home { actions.append(
             UIAction(title: MobileStrings.text("管理云服务"), image: UIImage(systemName: "cloud.fill")) { [weak self] _ in self?.cloudTask { [weak self] in
                 guard let self else { return }; if let profile = self.cloudProfiles.first(where: { $0["id"] as? String == profile }) { self.manageCloud(profile) } else { self.cloudDirectory() }
-            } },
+            } }) }
+        actions.append(
             UIAction(title: MobileStrings.text(paired ? "重新配对" : "扫码配对"), image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in self?.cloudTask { [weak self] in self?.pairCloud(profile, gateway: gatewayId, binding: binding, name: name) } }
-        ])
+        )
+        if paired { actions.append(UIAction(title: MobileStrings.text("移除这台电脑"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            self?.confirmForgetCloud(profile, gateway: gatewayId, binding: binding, name: name)
+        }) }
+        let manage = computerManagement(name, actions: actions)
         let apps = UIStackView(); apps.axis = .horizontal; apps.spacing = 0
         let heading = computerHeading(title, apps: apps)
         let status = label("", size: 13); paintComputerState(status, online: online)
@@ -505,6 +511,44 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             computerNotifications[address] = apps; updateComputerNotifications(computerSnapshots[address], address: address)
         }
         return item
+    }
+    private func confirmForgetCloud(_ profile: String, gateway: String, binding: String, name: String) {
+        let dialog = UIAlertController(title: MobileStrings.text("移除这台电脑？"),
+            message: name + "\n\n" + MobileStrings.text("仅移除此手机上的配对和电脑条目，保留缓存与草稿。云账号和电脑端不受影响。"), preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+        dialog.addAction(UIAlertAction(title: MobileStrings.text("移除"), style: .destructive) { [weak self] _ in
+            self?.cloudAction(["op": "forgetBinding", "profile": profile, "gateway": gateway, "binding": binding], failed: { [weak self] message in
+                guard let self else { return }
+                let error = UIAlertController(title: nil, message: MobileStrings.text(message), preferredStyle: .alert)
+                error.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .default))
+                (self.cloudPage?.presentingViewController != nil ? self.cloudPage?.topViewController : self)?.present(error, animated: true)
+            }) { [weak self] value in
+                guard let self else { return }
+                if let route = self.defaults.dictionary(forKey: self.lastCloudKey), route["profile"] as? String == profile, route["binding"] as? String == binding {
+                    self.defaults.set(["home": true], forKey: self.lastCloudKey)
+                }
+                if let address = value["archiveOrigin"] as? String, CloudConnection.isArchiveOrigin(address) {
+                    var archives = self.cloudArchives; archives.removeValue(forKey: address); self.defaults.set(archives, forKey: "cloud-archives-v1")
+                    self.defaults.removeObject(forKey: "last-opened:" + address); self.defaults.removeObject(forKey: "recent-connected:" + address)
+                    self.cloudNotificationConnections.removeValue(forKey: address); self.computerSnapshots.removeValue(forKey: address)
+                    self.pollTasks.removeValue(forKey: address)?.cancel()
+                    OfflineArchive.queue.async { [offlineArchive = self.offlineArchive] in
+                        if let account = try? offlineArchive.account(address: address) { try? offlineArchive.status(account, "loggedOut") }
+                    }
+                }
+                if var directory = self.cloudLastDirectory, let devices = directory["devices"] as? [[String: Any]] {
+                    directory["devices"] = devices.map { row in
+                        var row = row
+                        if row["profile"] as? String == profile && row["binding_id"] as? String == binding { row.removeValue(forKey: "archiveOrigin") }
+                        return row
+                    }
+                    self.renderCloud(directory)
+                }
+                if self.cloudConnection?.profile == profile && self.cloudConnection?.binding == binding { self.retireCloud(); self.home() }
+                self.retryCloudNotificationSources()
+            }
+        })
+        (cloudPage?.presentingViewController != nil ? cloudPage?.topViewController : self)?.present(dialog, animated: true)
     }
     private func cloudTask(_ action: @escaping () -> Void) {
         if let cloudPage, cloudPage.presentingViewController != nil { cloudPage.dismiss(animated: true) { [weak self] in self?.cloudDirectoryClosed(); action() } } else { action() }
@@ -1857,7 +1901,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let cloud = homeCloudDevices
         for address in recentComputers {
             if let device = cloud.first(where: { cloudComputerKey($0) == address }) {
-                if let item = cloudComputer(device) { rows.addArrangedSubview(item) }; continue
+                if let item = cloudComputer(device, home: true) { rows.addArrangedSubview(item) }; continue
             }
             if address.hasPrefix("dsh:") { rows.addArrangedSubview(dshComputer(String(address.dropFirst(4)))); continue }
             let open: () -> Void = { [weak self] in self?.openSaved(address) }
@@ -2023,7 +2067,23 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private func rememberConnection() {
-        if cloudView { return }
+        if cloudView {
+            guard let cloud = cloudConnection else { return }
+            let ticket = generation, address = documentAddress
+            fetchCloud(cloud, route: "/api/auth") { result in
+                guard ticket == self.generation, self.cloudConnection?.authority == cloud.authority,
+                      self.cloudConnection?.archiveOrigin == cloud.archiveOrigin, self.pageReady,
+                      self.connectionError == nil, self.documentAddress == address,
+                      let current = self.web?.url, GatewayURL.same(current, address),
+                      case .success(let auth) = result, let identity = DisplayStorage.gateway(auth) else { return }
+                let key = "display-gateway:" + cloud.archiveOrigin
+                if self.defaults.string(forKey: key) != identity {
+                    self.defaults.set(identity, forKey: key)
+                    self.web?.evaluateJavaScript("document.dispatchEvent(new Event('bridge-display-identity'))", completionHandler: nil)
+                }
+            }
+            return
+        }
         let address = origin, ticket = generation, revision = bindingRevision
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { sentCookies in
             let sent = sentCookies.filter { self.cookieMatches($0, address: address, discover: true) }
@@ -2356,12 +2416,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let requestID = command["id"] as? String, requestID.range(of: "^[0-9]+$", options: .regularExpression) != nil,
                   let identity = cloudConnection?.archiveOrigin ?? gatewayIdentity(origin) else { completionHandler(nil); return }
             let address = documentAddress, screen = generation, token = clipboardToken
-            let cloudDisplay = cloudConnection.map { "cloud\0" + $0.archiveOrigin }
+            // The old global `cloud` prefix cannot identify which computer last
+            // saved a preference. Keep it untouched; new fallback is per device.
+            let cloudDisplay = cloudConnection.map { $0.archiveOrigin + "\0cloud" }
+            let displayGateway = cloudConnection.flatMap { defaults.string(forKey: "display-gateway:" + $0.archiveOrigin) }
             completionHandler("queued")
             DisplayStorage.queue.async {
                 var result: Any = NSNull(); var ok = false
                 if let cloudDisplay {
-                    do { result = try DisplayStorage.execute(binding: cloudDisplay, command: command); ok = true } catch {}
+                    do { result = try DisplayStorage.execute(binding: cloudDisplay, gateway: displayGateway, command: command); ok = true } catch {}
                 } else if let credential = DeviceBinding.load(GatewayChannels.vault(identity)) {
                     do { result = try DisplayStorage.execute(binding: identity + "\0" + credential.token, command: command); ok = true } catch {}
                 }
@@ -3222,6 +3285,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard OfflineArchive.composerActions.contains(action) || ["list", "session", "reconnect", "attachment", "attachmentOpen"].contains(action) else { return }
         let address = readerAddress, authenticated = readerAuthenticated
         let displayIdentity = address.flatMap { gatewayIdentity($0) }
+        let displayCloud = address.flatMap { CloudConnection.isArchiveOrigin($0) ? $0 : nil }
+        let displayGateway = displayCloud.flatMap { defaults.string(forKey: "display-gateway:" + $0) }
         let nativeTheme: [String: Any] = ["theme": theme, "dark": traitCollection.userInterfaceStyle == .dark]
         if let address, !knownConnection(address) || removingOfflineRoutes.contains(address) { home(); return }
         let sessionId = input["sessionId"] as? String, before = input["before"] as? String
@@ -3242,8 +3307,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         if let payload = try self?.offlinePayload(offlineArchive, account: account, action: action, input: input) {
                             result = payload
                             if action == "list" {
-                                let bound = displayIdentity.flatMap { identity -> [String: Any]? in
-                                    DisplayStorage.queue.sync {
+                                let bound: [String: Any]? = DisplayStorage.queue.sync {
+                                    if let displayCloud {
+                                        return (try? DisplayStorage.execute(binding: displayCloud + "\0cloud", gateway: displayGateway,
+                                            command: ["op": "read", "key": "appearance"])) as? [String: Any]
+                                    }
+                                    return displayIdentity.flatMap { identity -> [String: Any]? in
                                         guard let credential = DeviceBinding.load(GatewayChannels.vault(identity)) else { return nil }
                                         return (try? DisplayStorage.execute(binding: identity + "\0" + credential.token,
                                             command: ["op": "read", "key": "appearance"])) as? [String: Any]
@@ -3796,6 +3865,7 @@ enum MobileStrings {
         "登录": "Sign in",
         "管理": "Manage",
         "管理云服务": "Manage cloud service",
+        "仅移除此手机上的配对和电脑条目，保留缓存与草稿。云账号和电脑端不受影响。": "Remove only this phone’s pairing and computer entry. Keep cached chats and drafts. The cloud account and computer are unchanged.",
         "重新登录": "Sign in again",
         "编辑登录配置": "Edit sign-in settings",
         "退出云账号": "Sign out of cloud account",

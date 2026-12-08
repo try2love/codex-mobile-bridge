@@ -2,10 +2,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const code=fs.readFileSync(require.resolve('../shared/web/mobile-ui.js'),'utf8').split('// Private display storage')[1];
 function page(store,local={}){
- const handlers=new Map(),events=[],storage=new Map(Object.entries(local));let context;
+ const handlers=new Map(),events=[],commands=[],storage=new Map(Object.entries(local));let context;
  const document={addEventListener(name,fn){const list=handlers.get(name)||[];list.push(fn);handlers.set(name,list);},dispatchEvent(event){events.push(event);for(const fn of handlers.get(event.type)||[])fn(event);}};
- const window={prompt(_,raw){const c=JSON.parse(raw);queueMicrotask(()=>{let value;if(c.op==='read')value=store.get(c.key)??null;if(c.op==='write'){store.set(c.key,c.value);value=true;}window.BridgeMobileStorage.receive('__BRIDGE_CLIPBOARD_TOKEN__',{id:c.id,ok:true,value});});return 'queued';}};window.top=window;window.addEventListener=document.addEventListener;window.dispatchEvent=document.dispatchEvent;
- context={window,document,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},Event:class{constructor(type){this.type=type;}},setTimeout,clearTimeout};vm.runInNewContext('/*'+code.slice(0,code.indexOf('\n'))+'*/'+code.slice(code.indexOf('\n')),context);return {window,document,events,storage};
+ const window={prompt(_,raw){const c=JSON.parse(raw);commands.push(c);queueMicrotask(()=>{let value;if(c.op==='read')value=store.get(c.key)??null;if(c.op==='write'){if(c.explicit!==false||!store.has(c.key))store.set(c.key,c.value);value=true;}window.BridgeMobileStorage.receive('__BRIDGE_CLIPBOARD_TOKEN__',{id:c.id,ok:true,value});});return 'queued';}};window.top=window;window.addEventListener=document.addEventListener;window.dispatchEvent=document.dispatchEvent;
+ context={window,document,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},Event:class{constructor(type){this.type=type;}},setTimeout,clearTimeout};vm.runInNewContext('/*'+code.slice(0,code.indexOf('\n'))+'*/'+code.slice(code.indexOf('\n')),context);return {window,document,events,storage,commands};
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 test('separate LAN and public documents reuse preferences under one native binding',async()=>{
@@ -29,4 +29,16 @@ test('toolbar layout persists across a fresh transfer document and ignores a lat
  assert.deepEqual(JSON.parse(transfer.storage.get('bridge-composer-preferences')).layout.bottomLeft,['quota','model']);
  const changed=page(store);changed.window.dispatchEvent({type:'bridge-composer-preferences-change',detail:{layout:{bottomLeft:['context']}}});await tick();
  assert.equal(changed.events.some(e=>e.type==='bridge-composer-preferences-restored'),false);
+});
+
+test('automatic origin migration is distinct from an explicit save and verified identity refreshes the visible preference',async()=>{
+ const store=new Map(),p=page(store,{'bridge-appearance':JSON.stringify({fontSize:16})});await tick();
+ assert.equal(p.commands.find(c=>c.op==='write'&&c.key==='appearance').explicit,false);
+ store.set('appearance',{fontSize:22});
+ p.document.dispatchEvent({type:'bridge-display-identity'});await tick();
+ assert.equal(JSON.parse(p.storage.get('bridge-appearance')).fontSize,22);
+ p.document.dispatchEvent({type:'bridge-appearance-change',detail:{fontSize:24}});await tick();
+ assert.equal(p.commands.filter(c=>c.op==='write'&&c.key==='appearance').at(-1).explicit,true);
+ store.set('appearance',{fontSize:12});p.document.dispatchEvent({type:'bridge-display-identity'});await tick();
+ assert.equal(p.events.filter(e=>e.type==='bridge-appearance-restored').at(-1).detail.fontSize,22,'late native identity does not overwrite a user edit');
 });

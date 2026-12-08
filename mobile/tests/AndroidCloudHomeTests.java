@@ -127,13 +127,20 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             .put("label",row.getText().toString());
     }
     private boolean activeText(String title) {
-        return !getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(app.L(title)).isEmpty();
+        android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+        return root!=null&&!root.findAccessibilityNodeInfosByText(app.L(title)).isEmpty();
     }
-    private void clickActive(String title) {
-        android.view.accessibility.AccessibilityNodeInfo node=getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(app.L(title)).get(0);
-        while(node!=null&&!node.isClickable())node=node.getParent();
-        if(node==null||!node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))throw new AssertionError("Active control is not clickable "+title);
+    private void clickActive(String title)throws Exception {
+        until(()->activeText(title));
+        android.view.accessibility.AccessibilityNodeInfo node=null;
+        for(android.view.accessibility.AccessibilityNodeInfo candidate:getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(app.L(title)))
+            if(app.L(title).contentEquals(candidate.getText()==null?"":candidate.getText())){node=candidate;break;}
+        if(node==null||!node.isEnabled()||!node.isVisibleToUser())throw new AssertionError("Active control is not available "+title);
+        android.graphics.Rect bounds=new android.graphics.Rect();node.getBoundsInScreen(bounds);
+        if(bounds.isEmpty())throw new AssertionError("Active control has no touch bounds "+title);
+        tap(bounds.centerX(),bounds.centerY());
         waitForIdleSync();
+        getUiAutomation().waitForIdle(150,3000);
     }
     private void assertCardLayout(String key,String manageTitle)throws Exception {
         LinearLayout computer=(LinearLayout)card(key),heading=(LinearLayout)computer.getChildAt(0);
@@ -292,11 +299,80 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             return result.poll(2,java.util.concurrent.TimeUnit.SECONDS);
         }catch(Exception error){throw new RuntimeException(error);}
     }
+    private View directoryCard(CloudServicePage page,String name) {
+        View view=label(page.getWindow().getDecorView(),name);
+        while(view!=null&&label(view,"管理")==null)view=view.getParent() instanceof View?(View)view.getParent():null;
+        if(view==null)throw new AssertionError("Cloud directory card missing: "+name);
+        return view;
+    }
+    private void cloudDisplayPreferences()throws Exception {
+        String gateway=CloudNative.repeat('7',32);
+        File storage=new File(app.getNoBackupFilesDir(),"display-cache");
+        DisplayStorage.execute(storage,gateway+"\0synthetic-direct",new JSONObject().put("op","write").put("key","appearance").put("explicit",true).put("value",new JSONObject().put("fontSize",23)));
+        CloudNative.displayGateway=gateway;
+        tap(card(CloudNative.A));until(()->Boolean.TRUE.equals(field(app,"pageReady")));
+        until(()->gateway.equals(app.prefs.getString("display-gateway:"+CloudNative.A,"")));
+        check(CloudNative.grantedAuth>0,"cloud display identity is learned by the native authorized auth request");
+        until(()->"\"function\"".equals(js("typeof window.BridgeMobileStorage?.request")));
+        js("window.__displayRead=null;window.BridgeMobileStorage.request('read','appearance').then(v=>window.__displayRead=v)");
+        until(()->"23".equals(js("window.__displayRead?.fontSize")));
+        check(true,"cloud WebView bridge restores the same gateway's direct appearance");
+        js("window.__displayWrite=false;window.BridgeMobileStorage.request('write','appearance',{fontSize:25},true).then(v=>window.__displayWrite=v)");
+        until(()->"true".equals(js("window.__displayWrite")));
+        Object current=DisplayStorage.execute(storage,gateway+"\0rotated-direct",new JSONObject().put("op","read").put("key","appearance"));
+        check(current instanceof JSONObject&&((JSONObject)current).getInt("fontSize")==25,"cloud explicit save is restored by a rotated direct binding");
+        app.prefs.edit().remove("display-gateway:"+CloudNative.A).apply();CloudNative.authenticated=false;
+        runOnMainSync(app::rememberConnection);SystemClock.sleep(200);waitForIdleSync();
+        check(!app.prefs.contains("display-gateway:"+CloudNative.A),"unauthenticated auth metadata never creates a canonical preference mapping");
+        CloudNative.authenticated=true;
+        runOnMainSync(()->{try{java.lang.reflect.Field intent=app.getClass().getDeclaredField("userConnectionRequested");intent.setAccessible(true);intent.set(app,false);}catch(Exception error){throw new RuntimeException(error);}app.rememberConnection();});
+        until(()->gateway.equals(app.prefs.getString("display-gateway:"+CloudNative.A,"")));
+        check(true,"restored cloud connections also refresh verified preference identity");
+        runOnMainSync(app::home);until(()->card(CloudNative.A)!=null);CloudNative.displayGateway="";
+    }
+    private void cloudRemoval(String direct)throws Exception {
+        int initialOpens=CloudNative.opens;
+        result.put("productionDisplayStorageAssertions",DisplayStorageTests.run(new File(app.getFilesDir(),"display-preference-tests-"+System.nanoTime())));
+        CloudNative.extraProfile=true;
+        CloudComputers cloud=(CloudComputers)field(app,"cloud");
+        runOnMainSync(cloud::refresh);until(()->card(CloudNative.E)!=null);
+        SharedPreferences prefs=app.prefs;
+        DeviceBinding.save(app,direct,"codex_mobile_session",CloudNative.repeat('d',43));
+        String directCookie=DeviceBinding.load(app,direct).cookie();
+        String last=new JSONObject().put("profile","fixture-profile").put("binding","binding-a").put("name",CloudNative.NAME).toString();
+        prefs.edit().putString("last-cloud-view",last).putStringSet("cloud-archives:fixture-profile",new HashSet<>(Arrays.asList(CloudNative.A,CloudNative.B))).putStringSet("cloud-archives:other-profile",new HashSet<>(Arrays.asList(CloudNative.E))).apply();
+        OfflineArchive archive=new OfflineArchive(app);OfflineArchive.Account account=archive.bind(CloudNative.A,"Retained cloud computer","cloud-gateway","cloud-identity");archive.saveAppearance(account,new JSONObject().put("fixture","retained-cloud-cache"));archive.close();
+        runOnMainSync(app::cloudAccount);waitForIdleSync();
+        CloudServicePage page=(CloudServicePage)field(cloud,"page");
+        JSONObject profile=CloudNative.directory().getJSONArray("profiles").getJSONObject(0);
+        runOnMainSync(()->page.manage(profile));waitForIdleSync();
+        tap(label(directoryCard(page,CloudNative.NAME),"管理"));
+        until(()->activeText("移除这台电脑"));
+        check(!activeText("管理云服务")&&activeText("重新配对")&&activeText("移除这台电脑"),"cloud directory menu omits self-navigation and offers local removal");
+        clickActive("移除这台电脑");until(()->activeText("移除"));check(activeText(CloudNative.NAME),"local removal confirmation identifies the computer");
+        clickActive("取消");check(CloudNative.forgotten.isEmpty()&&page.isShowing()&&card(CloudNative.A)!=null,"cancel leaves the pairing and cloud management page unchanged");
+        CloudNative.failForget=true;
+        tap(label(directoryCard(page,CloudNative.NAME),"管理"));clickActive("移除这台电脑");clickActive("移除");until(()->CloudNative.forgetAttempts==1);clickActive("好");
+        check(CloudNative.forgotten.isEmpty()&&last.equals(prefs.getString("last-cloud-view",""))&&card(CloudNative.A)!=null,"failed local write keeps pairing and saved route available for retry");
+        CloudNative.failForget=false;
+        tap(label(directoryCard(page,CloudNative.NAME),"管理"));clickActive("移除这台电脑");clickActive("移除");until(()->CloudNative.forgotten.size()==1&&card(CloudNative.A)==null);
+        check(page.isShowing()&&field(cloud,"page")==page,"successful removal refreshes the current cloud page without navigating");
+        check("home".equals(prefs.getString("last-cloud-view","")),"removing the saved cloud binding clears only its resume route");
+        check(!prefs.contains("cloud-notification-route:"+CloudNative.A)&&prefs.contains("cloud-notification-route:"+CloudNative.archive('f')),"forgotten notifications cannot restore the deleted route and other cached routes remain");
+        check(card(CloudNative.B)!=null&&card(CloudNative.E)!=null&&prefs.getStringSet("cloud-archives:fixture-profile",Collections.emptySet()).contains(CloudNative.B)&&prefs.getStringSet("cloud-archives:other-profile",Collections.emptySet()).contains(CloudNative.E),"other cloud device and same binding ID in another account are retained");
+        check(prefs.getStringSet("origins",Collections.emptySet()).contains(direct)&&DeviceBinding.load(app,direct).cookie().equals(directCookie),"cloud removal never touches direct connection credentials");
+        archive=new OfflineArchive(app);account=archive.forAddress(CloudNative.A);check(account!=null&&"retained-cloud-cache".equals(archive.appearance(account).getString("fixture")),"local removal preserves production offline cache records");archive.close();
+        tap(label(directoryCard(page,CloudNative.NAME),"管理"));check(activeText("扫码配对")&&!activeText("移除这台电脑"),"forgotten computer remains discoverable with an explicit pairing action");sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);waitForIdleSync();
+        String otherRoute=new JSONObject().put("profile","other-profile").put("binding","binding-a").put("name","Other account computer").toString();prefs.edit().putString("last-cloud-view",otherRoute).apply();
+        tap(label(directoryCard(page,"离线云电脑"),"管理"));clickActive("移除这台电脑");clickActive("移除");until(()->CloudNative.forgotten.size()==2&&card(CloudNative.B)==null);
+        check(otherRoute.equals(prefs.getString("last-cloud-view",""))&&card(CloudNative.E)!=null,"offline cloud removal retains another account's saved route");
+        check(CloudNative.destructiveCalls==0&&CloudNative.pairRequests==0&&CloudNative.opens==initialOpens,"local removals never logout, revoke, pair or open remote devices");capture("cloud-device-removal");
+    }
     public void onStart() {
         try {
             result.put("scope",options.getString("scope","full"));
             boolean downloads="downloads".equals(options.getString("scope"));
-            check((downloads?"io.github.try2love.codexbridge.clouddownloadtests":PACKAGE).equals(getTargetContext().getPackageName()),"isolated fixture package");
+            check((downloads?"io.github.try2love.codexbridge.clouddownloadtests":"removal".equals(options.getString("scope"))?"io.github.try2love.codexbridge.cloudremovaltests":PACKAGE).equals(getTargetContext().getPackageName()),"isolated fixture package");
             if(downloads)CloudNative.downloadFixture=new AndroidCloudDownloadFixture(getTargetContext().getAssets());
             CloudNative.start();
 
@@ -331,6 +407,10 @@ public final class AndroidCloudHomeTests extends Instrumentation {
             OfflineArchive.Account retained=archive.forAddress(polluted);
             check(retained!=null&&"preserved-offline".equals(archive.appearance(retained).getString("fixture")),"migration preserves production offline database");
             archive.close();
+
+            if("removal".equals(options.getString("scope"))) {
+                cloudDisplayPreferences();cloudRemoval(direct);writePassed();return;
+            }
 
             // Check the shared list and native home presentation.
             check(keys().subList(0,3).equals(Arrays.asList(CloudNative.A,direct,CloudNative.B)),"mixed cloud and direct recent ordering");
@@ -632,16 +712,22 @@ public final class AndroidCloudHomeTests extends Instrumentation {
 }
 /** The only replacement is the cloud account boundary. All UI and routing code is production. */
 final class CloudNative {
-    static final String A=archive('a'),B=archive('b'),C=archive('c'),D=archive('d');
+    static final String A=archive('a'),B=archive('b'),C=archive('c'),D=archive('d'),E=archive('e');
     static final String NAME="研究工作站 · 上海办公室 Mac Studio";
     static volatile int opens,pairRequests,devicesRequests,destructiveCalls,authRequests,grantedAuth,failedDocuments,successfulDocuments,documentStatus=200;
     static volatile boolean authenticated=true;
+    static boolean extraProfile,failForget;
+    static int forgetAttempts;
+    static final Set<String> forgotten=new HashSet<>();
     static String lastProfile,lastBinding;
     static final java.util.concurrent.ConcurrentLinkedQueue<String> requests=new java.util.concurrent.ConcurrentLinkedQueue<>();
     private static ServerSocket server;
     static AndroidCloudDownloadFixture downloadFixture;
+    static String displayGateway="";
     CloudNative(Context context) {
     }
+    static void networkChanged() {}
+    static String diagnostics() { return "[]"; }
     static String repeat(char value,int count) {
         char[] chars=new char[count];
         Arrays.fill(chars,value);
@@ -694,6 +780,7 @@ final class CloudNative {
             if(!api&&status>=400)failedDocuments++;
             if(!api&&status==200)successfulDocuments++;
             String body=auth?"{\"authenticated\":"+authenticated+",\"cookieName\":\"codex_mobile_session\",\"csrf\":\"fixture\"}":api?"{\"enabled\":true,\"events\":[],\"clients\":[],\"streamId\":\"fixture\",\"cursor\":0}":"<!doctype html><meta name='viewport' content='width=device-width'><title>Fixture</title><main id='app'>Connected fixture</main>";
+            if(auth&&!displayGateway.isEmpty())body=new JSONObject(body).put("displayPreferences",new JSONObject().put("version",1).put("gatewayId",displayGateway)).toString();
             byte[] bytes=body.getBytes("UTF-8");
             OutputStream out=client.getOutputStream();
             out.write(("HTTP/1.1 "+status+" "+(status==200?"OK":"Unavailable")+"\r\nContent-Type: "+(api?"application/json":"text/html")+"; charset=utf-8\r\nContent-Length: "+bytes.length+"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
@@ -710,9 +797,13 @@ final class CloudNative {
     }
     static JSONObject directory()throws Exception {
         JSONArray devices=new JSONArray().put(device("a",NAME,"active",true,A)).put(device("b","离线云电脑","active",false,B)).put(device("c","连接关闭的电脑","disabled",true,C)).put(device("d","状态待确认的电脑","active",JSONObject.NULL,D)).put(device("unpaired","未配对电脑","unpaired",true,null)).put(device("pending","待配对电脑","pending",true,null)).put(device("revoked","已撤销电脑","revoked",true,null));
-        return new JSONObject().put("profiles",new JSONArray().put(new JSONObject().put("id","fixture-profile").put("serverType","official").put("login","research@example.invalid"))).put("devices",devices).put("errors",new JSONArray());
+        JSONArray profiles=new JSONArray().put(new JSONObject().put("id","fixture-profile").put("serverType","official").put("login","research@example.invalid"));
+        if(extraProfile){profiles.put(new JSONObject().put("id","other-profile").put("serverType","custom").put("customOrigin","https://other.invalid").put("login","other@example.invalid"));devices.put(device("a","Other account computer","active",true,E).put("profile","other-profile"));}
+        for(int i=0;i<devices.length();i++){JSONObject row=devices.getJSONObject(i);if(forgotten.contains(row.getString("profile")+"\n"+row.getString("binding_id")))row.remove("archiveOrigin");}
+        return new JSONObject().put("profiles",profiles).put("devices",devices).put("errors",new JSONArray());
     }
     static String sources()throws Exception {
+        if(forgotten.contains("fixture-profile\nbinding-a"))return "{\"sources\":[]}";
         return new JSONObject().put("sources",new JSONArray().put(new JSONObject().put("profile","fixture-profile").put("binding","binding-a").put("name",NAME).put("archiveOrigin",A).put("entry",base()+"/#cmb-cloud="+repeat('9',32)).put("authority",repeat('9',32)))).toString();
     }
     static void call(Context context,JSONObject command,java.util.function.Consumer<JSONObject> done,java.util.function.Consumer<String> failed) {
@@ -727,6 +818,16 @@ final class CloudNative {
     }
     JSONObject run(JSONObject command)throws Exception {
         String op=command.optString("op");
+        if(op.equals("forgetBinding")){
+            forgetAttempts++;if(failForget)throw new IOException("Fixture local write failed");
+            String profile=command.getString("profile"),binding=command.getString("binding");
+            JSONArray devices=directory().getJSONArray("devices");
+            for(int i=0;i<devices.length();i++){
+                JSONObject row=devices.getJSONObject(i);
+                if(profile.equals(row.getString("profile"))&&binding.equals(row.getString("binding_id"))&&command.getString("gateway").equals(row.getJSONObject("gateway").getString("id"))){forgotten.add(profile+"\n"+binding);return new JSONObject().put("profile",profile).put("binding",binding).put("archiveOrigin",row.getString("archiveOrigin"));}
+            }
+            throw new IOException("Fixture target mismatch");
+        }
         if(Arrays.asList("remove","logout","pair").contains(op))destructiveCalls++;
         if(op.equals("open")) {
             opens++;

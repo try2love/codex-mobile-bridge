@@ -27,7 +27,7 @@ class ConnectionDiscovery:
 
     @property
     def gateway_id(self):
-        return hashlib.sha256(self.gateway.auth.cookie_name.encode()).hexdigest()[:32]
+        return self.gateway.auth.gateway_id
 
     def mobile_routes(self, token):
         auth = self.gateway.auth

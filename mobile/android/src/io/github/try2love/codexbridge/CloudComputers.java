@@ -30,7 +30,7 @@ final class CloudComputers {
  private void call(JSONObject cmd,Consumer<JSONObject> done,Consumer<String> failed){
   int current=generation;
   CloudNative.call(app,cmd,value->{
-   if(Arrays.asList("login","pair","logout","remove").contains(cmd.optString("op")))CloudNotificationSources.invalidate();
+   if(Arrays.asList("login","pair","logout","remove","forgetBinding").contains(cmd.optString("op")))CloudNotificationSources.invalidate();
    if(generation==current&&!app.isDestroyed())done.accept(value);
   },error->{if(generation==current&&!app.isDestroyed())failed.accept(app.L(error));});
  }
@@ -153,11 +153,31 @@ final class CloudComputers {
    TextView source=app.text(kind+" · "+device.optString("sourceLogin"),13);source.setTextColor(app.homeMutedColor());app.add(source,card,8);
    if(pending&&!device.optString("safety").isEmpty())app.add(app.text(device.optString("safety"),13),card,4);
    if(device.has("proofError"))app.add(app.text(app.L(device.optString("proofError")),13),card,4);
-   app.add(app.computerActions(()->rename(profile,gateway.optString("id"),name),"管理云服务",anchor->{
-    PopupMenu menu=new PopupMenu(anchor.getContext(),anchor,android.view.Gravity.END);menu.getMenu().add(0,0,0,app.L("管理云服务"));menu.getMenu().add(0,1,1,app.L(paired?"重新配对":"扫码配对"));menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)showPage(profile);else pairing.run();return true;});menu.show();
+   app.add(app.computerActions(()->rename(profile,gateway.optString("id"),name),home?"管理云服务":"管理",anchor->{
+    PopupMenu menu=new PopupMenu(anchor.getContext(),anchor,android.view.Gravity.END);
+    if(home)menu.getMenu().add(0,0,0,app.L("管理云服务"));
+    menu.getMenu().add(0,1,1,app.L(paired?"重新配对":"扫码配对"));
+    if(paired)menu.getMenu().add(0,2,2,app.L("移除这台电脑"));
+    menu.setOnMenuItemClickListener(item->{if(item.getItemId()==0)showPage(profile);else if(item.getItemId()==2)forget(profile,gateway.optString("id"),id,name);else pairing.run();return true;});menu.show();
    }),card,0);
    card.setOnClickListener(t->{if(disabled&&paired)showPage(profile);else if(active&&paired)open(profile,id,name);else if(online)pairing.run();else app.message(app.L(known?"这台电脑当前离线，请上线后配对":"电脑状态未知，请刷新状态"));});card.setFocusable(true);card.setContentDescription(app.L(disabled&&paired?"管理云服务":"连接 ")+name+" · "+connectivity+" · "+pairingState);
    return card;
+ }
+ private void forget(String profile,String gateway,String binding,String name){
+  new AlertDialog.Builder(app).setTitle(app.L("移除这台电脑？")).setMessage(name+"\n\n"+app.L("仅移除此手机上的配对和电脑条目，保留缓存与草稿。云账号和电脑端不受影响。"))
+   .setNegativeButton(app.L("取消"),null).setPositiveButton(app.L("移除"),(d,w)->
+    call(command("forgetBinding","profile",profile,"gateway",gateway,"binding",binding),v->{
+     try{JSONObject route=new JSONObject(app.prefs.getString(LAST,"{}"));if(profile.equals(route.optString("profile"))&&binding.equals(route.optString("binding")))rememberHome();}catch(JSONException ignored){}
+     if(lastDirectory!=null){
+      JSONArray devices=lastDirectory.optJSONArray("devices");
+      if(devices!=null)for(int i=0;i<devices.length();i++){
+       JSONObject row=devices.optJSONObject(i);if(row!=null&&profile.equals(row.optString("profile"))&&binding.equals(row.optString("binding_id")))row.remove("archiveOrigin");
+      }
+      render(lastDirectory);
+     }
+     app.cloudBindingForgotten(profile,binding,v.optString("archiveOrigin"));
+     if(page!=null&&page.isShowing())page.refreshDirectory();
+    })).show();
  }
  void directory(LinearLayout target,String profile){
   if(lastDirectory!=null){fillDirectory(target,profile);return;}

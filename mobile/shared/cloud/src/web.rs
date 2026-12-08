@@ -170,6 +170,21 @@ pub(crate) async fn close_profile(profile: &str) {
     }
     retain_profile_transports(profile, &BTreeMap::new()).await;
 }
+pub(crate) async fn close_binding(profile: &str, binding: &str) {
+    let key = (profile.to_owned(), binding.to_owned());
+    retain_notifications(|candidate| candidate != &key).await;
+    let view = {
+        let mut current = current().lock().await;
+        if current.as_ref().is_some_and(|view| view.lease.key == key) {
+            current.take()
+        } else {
+            None
+        }
+    };
+    if let Some(view) = view { close_view(view).await; }
+    let retired = relays().lock().await.remove(&key);
+    if let Some(retired) = retired { retired.revoked.cancel(); retired.relay.pause().await; }
+}
 #[derive(Clone)]
 pub(crate) struct Entry { pub url: String, pub authority: String }
 pub(crate) async fn open(profile: String, binding: String, fingerprint: String, relay: Arc<Relay>, drafts: crate::local_state::Store) -> Result<Entry> {
@@ -552,6 +567,39 @@ mod tests {
         }
         assert!(!notification_route(&Method::POST,"/api/mobile/events"));
         assert!(!notification_route(&Method::DELETE,"/api/mobile/events/read"));
+    }
+    #[tokio::test]
+    async fn forgetting_a_binding_closes_only_its_workbench_and_notification_grant() {
+        let _scope = fixture_scope().lock().await;
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use serde_json::json;
+        let root = crate::fixture_root().join(format!("forget-view-{}", uuid::Uuid::new_v4()));
+        let peer = crate::api::types::RelayConnection { origin: "https://fixture.invalid".into(),
+            account_id: uuid::Uuid::new_v4().to_string(), gateway_id: uuid::Uuid::new_v4().to_string(),
+            binding_id: uuid::Uuid::new_v4().to_string(), desktop_public_key: STANDARD.encode([9;32]) };
+        let raw = json!({"connection":peer,"installation_id":uuid::Uuid::new_v4(),"device_token":"d".repeat(43),
+            "control_private":STANDARD.encode([7;32]),"control_public":STANDARD.encode(crate::cloud_crypto::public_key(&[7;32]).unwrap()),
+            "preview_private":STANDARD.encode([5;32]),"preview_public":STANDARD.encode(crate::cloud_crypto::public_key(&[5;32]).unwrap()),
+            "desktop_preview_public":"","device_name":"Phone","pairing_code":""}).to_string();
+        let relay = Arc::new(Relay::new(&peer, &raw).unwrap());
+        let target = notification_source("forget-profile".into(), peer.binding_id.clone(), "fixture".into(), relay.clone()).await.unwrap();
+        let other_device = notification_source("forget-profile".into(), "other-binding".into(), "fixture".into(), relay.clone()).await.unwrap();
+        let other_account = notification_source("other-profile".into(), peer.binding_id.clone(), "fixture".into(), relay.clone()).await.unwrap();
+        let view = open("forget-profile".into(), peer.binding_id.clone(), "fixture".into(), relay,
+            crate::local_state::Store::open(root.to_str().unwrap(), "forget-profile", &peer).unwrap()).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        close_binding("other-profile", "absent").await;
+        assert_eq!(client.get(format!("{}api/auth", view.url.split('#').next().unwrap())).send().await.unwrap().status(), 403);
+        close_binding("forget-profile", &peer.binding_id).await;
+        assert!(client.get(view.url.split('#').next().unwrap()).send().await.is_err());
+        assert!(client.get(target.url.split('#').next().unwrap()).send().await.is_err());
+        assert!(current().lock().await.is_none());
+        assert!(!relays().lock().await.contains_key(&("forget-profile".into(), peer.binding_id.clone())));
+        for retained in [&other_device, &other_account] {
+            assert_eq!(client.get(retained.url.split('#').next().unwrap()).send().await.unwrap().status(), 403);
+        }
+        close_profile("forget-profile").await; close_profile("other-profile").await;
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn loopback_requires_the_current_view_grant_and_keeps_profile_state_separate() {

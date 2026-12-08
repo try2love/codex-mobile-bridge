@@ -481,26 +481,28 @@
 (() => {
   if(window.top!==window||window.BridgeMobileStorage)return;
   const token='__BRIDGE_CLIPBOARD_TOKEN__',pending=new Map();let serial=0;
-  function request(op,key,value){return new Promise(resolve=>{
+  function request(op,key,value,explicit){return new Promise(resolve=>{
     const id=String(++serial),timer=setTimeout(()=>{pending.delete(id);resolve(undefined);},5000);
     pending.set(id,result=>{clearTimeout(timer);resolve(result);});
-    try{if(window.prompt('codexbridge-display:'+token,JSON.stringify({id,op,key,...(value===undefined?{}:{value})}))==='queued')return;}catch{}
+    try{if(window.prompt('codexbridge-display:'+token,JSON.stringify({id,op,key,...(value===undefined?{}:{value}),...(explicit===undefined?{}:{explicit})}))==='queued')return;}catch{}
     pending.get(id)?.(undefined);pending.delete(id);
   });}
   window.BridgeMobileStorage={request,receive(secret,response){if(secret!==token)return;const done=pending.get(response?.id);pending.delete(response?.id);done?.(response.ok?response.value:undefined);}};
   function preference(key, localKey, changed, restored, events) {
-    let edited=false;
-    events.addEventListener(changed,event=>{edited=true;request('write',key,event.detail);});
+    let edited=false,restoreGeneration=0;
+    events.addEventListener(changed,event=>{edited=true;request('write',key,event.detail,true);});
     async function restore(){
+      const generation=++restoreGeneration;
       const value=await request('read',key);
+      if(generation!==restoreGeneration)return;
       if(!edited&&value&&typeof value==='object'){
         try{localStorage.setItem(localKey,JSON.stringify(value));}catch{}
         events.dispatchEvent(new CustomEvent(restored,{detail:value}));
       }else if(value===null&&!edited){
-        try{const local=JSON.parse(localStorage.getItem(localKey));if(local)await request('write',key,local);}catch{}
+        try{const local=JSON.parse(localStorage.getItem(localKey));if(local)await request('write',key,local,false);}catch{}
       }
     }
-    document.addEventListener('bridge-authenticated',restore);restore();
+    document.addEventListener('bridge-authenticated',restore);document.addEventListener('bridge-display-identity',restore);restore();
   }
   preference('appearance','bridge-appearance','bridge-appearance-change','bridge-appearance-restored',document);
   preference('composer-preferences','bridge-composer-preferences','bridge-composer-preferences-change','bridge-composer-preferences-restored',window);
