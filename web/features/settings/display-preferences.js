@@ -40,8 +40,10 @@ window.BridgeDisplayPreferences=(()=>{
         const item=context.pending[key];
         const snapshot=await context.request('/api/display-preferences',{key,value:item.value,...(item.ifAbsent?{ifAbsent:true}:{})});
         if(current!==context||snapshot?.gatewayId!==context.id)break;
-        if(context.pending[key]===item)delete context.pending[key];
-        receive(context,snapshot);
+        if(context.pending[key]===item){delete context.pending[key];persist(context);}
+        // Another entry may have saved after this POST but before its response.
+        // Acknowledged edits must not remain queued or replace the newer state.
+        if(!receive(context,snapshot))await refresh();
       }
     }catch{
       // Keep explicit offline edits durable. A later foreground/update reconnect
@@ -50,7 +52,8 @@ window.BridgeDisplayPreferences=(()=>{
   }
   async function refresh(){
     const context=current;
-    if(!context||context.reading||navigator.onLine===false)return;
+    if(!context||navigator.onLine===false)return;
+    if(context.reading){context.dirty=true;return;}
     context.reading=true;
     try{
       const snapshot=await context.request('/api/display-preferences');
@@ -66,7 +69,10 @@ window.BridgeDisplayPreferences=(()=>{
         persist(context);
       }
       await flush(context);
-    }catch{return false;}finally{context.reading=false;}
+    }catch{return false;}finally{
+      context.reading=false;
+      if(current===context&&context.dirty){context.dirty=false;void refresh();}
+    }
   }
   function suspend(){unsubscribe?.();unsubscribe=null;current=null;}
   function bind(auth,request){

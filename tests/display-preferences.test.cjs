@@ -59,3 +59,32 @@ test('first authenticated empty server imports an existing native preference',as
   c.window.BridgeMobileStorage={request:async(op,key)=>op==='read'&&key==='appearance'?{fontSize:21}:undefined};
   await c.api.bind(proof('a'),g.request);assert.equal(g.values.appearance.fontSize,21);
 });
+
+test('an update during the initial read triggers one fresh read after it settles',async()=>{
+  const c=client(),g=gateway('a',{appearance:{fontSize:18}});let notify,release,reads=0;
+  c.window.BridgeUpdates={listen:(_,fn)=>{notify=fn;return ()=>{};}};
+  const original=g.snapshot();
+  const bound=c.api.bind(proof('a'),(path,body)=>{
+    if(!body&&++reads===1)return new Promise(done=>release=()=>done(original));
+    return g.request(path,body);
+  });
+  await g.request('/api/display-preferences',{key:'appearance',value:{fontSize:24}});
+  await notify();release();await bound;await tick();
+  assert.equal(reads,2);assert.equal(c.restored.at(-1).fontSize,24);
+});
+
+test('a newer remote read before an old save response never requeues the acknowledged edit',async()=>{
+  const c=client(),g=gateway('a',{appearance:{fontSize:18}});let release;
+  await c.api.bind(proof('a'),async(path,body)=>{
+    const result=await g.request(path,body);
+    return body?new Promise(done=>release=()=>done(result)):result;
+  });
+  c.edit({fontSize:20});await tick();
+  await g.request('/api/display-preferences',{key:'appearance',value:{fontSize:24}});
+  await c.api.refresh();release();await tick();
+  const saved=JSON.parse(c.storage.get('bridge-display-preferences:a'));
+  assert.deepEqual(saved.pending,{});assert.equal(c.restored.at(-1).fontSize,24);
+  const writes=g.calls.filter(Boolean).length;
+  const reloaded=client(c.storage);await reloaded.api.bind(proof('a'),g.request);
+  assert.equal(g.calls.filter(Boolean).length,writes);assert.equal(g.values.appearance.fontSize,24);
+});
