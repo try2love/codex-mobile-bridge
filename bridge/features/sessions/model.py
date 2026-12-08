@@ -426,6 +426,18 @@ def prepend_saved_process(live_turns, saved_turns):
         matches = [i for i, message in enumerate(saved['messages'])
                    if (message.get('id'), message['kind']) == (first['id'], first['kind'])]
         if len(matches) != 1:
+            # Rollout tool rows can use different identities from a native
+            # window. Its verified native input is independent of that boundary;
+            # restore only it, never an old answer or a claim of complete history.
+            originals = [message for message in saved['messages']
+                         if message.get('_firstUser') and message.get('_nativeOriginal')]
+            if len(originals) == 1 and not any(
+                    message.get('id') == originals[0]['id'] or
+                    message['kind'] == 'userMessage' and message.get('interaction') != 'response'
+                    for message in turn['messages']):
+                turn['messages'] = [originals[0], *[
+                    dict(message, _firstUser=False) if message.get('_firstUser') else message
+                    for message in turn['messages']]]
             continue
         prefix = saved['messages'][:matches[0]]
         messages = turn['messages']
@@ -473,6 +485,18 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                     preceding_calls[key[0]] = item
                 prefix_ordinals[key] = prefix_ordinals.get(key, 0) + 1
         first_user_id = next((id(item) for item in items if item.get('type') in ('userMessage', 'steeringUserMessage')), None)
+        native_original = None
+        if turn.get('_nativeUserMessages'):
+            # Model response IDs and accepted native user IDs can differ. Only
+            # a unique same-turn event with the same visible input proves reuse.
+            initial = next((item for item in items if id(item) == first_user_id), None)
+            original = normalize_item(initial) if initial and initial.get('type') == 'userMessage' else None
+            if original and original.get('interaction') != 'response':
+                evidence = [normalize_item(item) for item in turn['_nativeUserMessages']]
+                matches = [message for message in evidence if all(
+                    message.get(field) == original.get(field) for field in ('text', 'attachments', 'interaction'))]
+                if len(matches) == 1:
+                    native_original = matches[0]['id']
         items = items[omitted:]
         # A result at the page boundary still belongs to its call. Include only
         # those calls, not every large body between the call and the boundary.
@@ -525,6 +549,10 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 message['timestamp'] = started_at
                 message['_timestampSource'] = 'native-turn-start'
             message['_firstUser'] = first_user
+            if first_user and native_original:
+                message['id'] = native_original
+                message['_nativeOriginal'] = True
+                message.pop('_syntheticId', None)
             if item_limit is not None:
                 message['_historyCarry'] = id(item) in carry_ids
                 key = (message.get('id'), message['kind'])

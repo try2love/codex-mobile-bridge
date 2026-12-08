@@ -1532,6 +1532,9 @@ class SessionStore:
                     # The response_item supplies display text; this separate
                     # persisted event supplies the native acceptance identity.
                     persisted_user_ids.append(item.get('client_id'))
+                    if isinstance(item.get('id'), str) and item['id'] and isinstance(item.get('content'), list):
+                        current.setdefault('_nativeUserMessages', []).append({
+                            'id': item['id'], 'type': 'userMessage', 'content': item['content']})
                 if (isinstance(item, dict) and item.get('type') == 'Extension' and
                         item.get('kind') == 'image_gen.generation' and current is not None and
                         payload.get('thread_id') == thread_id and payload.get('turn_id') == current['turnId']):
