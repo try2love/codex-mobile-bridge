@@ -2,7 +2,7 @@
 .chat-process-group{display:grid;grid-template-rows:1fr;opacity:1;visibility:visible;margin:0 0 calc(var(--message-gap,18px)*.55);transition:grid-template-rows .24s ease,opacity .2s ease,visibility .24s,margin .24s}
 .chat-process-group.chat-process-collapsed{display:grid!important;grid-template-rows:0fr;opacity:0;visibility:hidden;margin-block:0}
 .chat-process-group-inner{min-height:0;overflow:hidden}
-.chat-process-group-toggle{display:flex;align-items:center;gap:9px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:calc(var(--message-size,16px)*.875);min-height:44px;padding:8px 0;text-align:left}
+.chat-process-group-toggle{display:flex;align-items:center;gap:9px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:calc(var(--message-size,16px)*.875);min-height:36px;padding:4px 0;text-align:left}
 .chat-process-group-toggle[hidden]{display:none}
 .chat-process-group-region{display:grid;grid-template-rows:1fr;transition:grid-template-rows .22s ease,opacity .22s}
 .chat-process-group.is-closed .chat-process-group-region{grid-template-rows:0fr;opacity:0}
@@ -12,7 +12,7 @@
 .chat-process-group.is-prose .chat-process-group-body,.chat-process-group.is-single .chat-process-group-body{max-height:none;overflow:visible}
 .chat-process-group.is-prose:not(.is-wide) .message{font-size:calc(var(--message-size,16px)*.875);color:var(--muted);line-height:1.65}
 .chat-process-group.is-prose:not(.is-wide) .who{display:none}
-.chat-process-group:not(.is-wide) .activity>summary{display:flex;align-items:center;gap:8px;min-height:40px;padding:8px 0;list-style:none;color:var(--muted);font-size:calc(var(--message-size,16px)*.875)}
+.chat-process-group:not(.is-wide) .activity>summary{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 0;list-style:none;color:var(--muted);font-size:calc(var(--message-size,16px)*.875)}
 .chat-process-group:not(.is-wide) .activity>summary::-webkit-details-marker{display:none}
 .chat-process-group:not(.is-wide) .activity>summary .chat-activity-text{min-width:0;overflow-wrap:anywhere}
 .chat-process-group.is-wide .chat-process-group-toggle{display:none}
@@ -29,10 +29,17 @@
 .chat-agent-link[data-state=completed] .chat-agent-dot{background:currentColor;color:#64886c}
 .chat-agent-link[data-state=started] .chat-agent-dot,.chat-agent-link[data-state=running] .chat-agent-dot{background:currentColor}
 .chat-compaction{font-size:calc(var(--message-size,16px)*.8125);line-height:1.6;color:var(--muted);text-align:start;margin:4px 0 6px;font-variant-numeric:tabular-nums}
-.chat-review{display:flex;flex-direction:column;min-height:0;height:100%;background:var(--page);color:var(--text);animation:chat-review-enter .24s ease-out}
+.chat-compact-layout>.message{margin-block:calc(var(--message-gap,24px)*.6)}
+.chat-compact-layout .chat-turn-completion{min-height:36px;margin:2px 0 4px;padding:4px 0}
+.chat-compact-layout .chat-process-group:not(.chat-process-collapsed){margin-bottom:calc(var(--message-gap,24px)*.3)}
+.chat-compact-layout .chat-agent-event{gap:2px;margin:0;align-items:stretch}
+.chat-compact-layout .chat-agent-link{width:100%;min-height:34px;padding:3px 0}
+.chat-review{container-type:inline-size;display:flex;flex-direction:column;min-height:0;height:100%;background:var(--page);color:var(--text);animation:chat-review-enter .24s ease-out}
 .chat-review-head{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line);flex:none}
-.chat-review-head>strong{margin-right:auto;font-size:.95em;font-weight:600}
-.chat-review-icon{min-width:40px;min-height:40px;padding:4px!important;font-size:19px!important}
+.chat-review-head>strong{flex:1;min-width:0;font-size:.95em;font-weight:600}
+.chat-review-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:40px;min-height:40px;padding:4px!important;font-size:19px!important}
+.chat-review-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.chat-review-icon[aria-pressed=true]{background:var(--soft);border-radius:8px}
 .chat-review-body{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;padding:8px 12px 24px;scrollbar-width:thin}
 .chat-diff-file{border-bottom:1px solid var(--line);margin:0}
 .chat-diff-heading{display:flex;gap:10px;align-items:center;min-height:50px;cursor:pointer;list-style:none;font-size:.88em}
@@ -43,9 +50,13 @@
 .chat-diff-hunk{margin:0 0 12px}
 .chat-diff-hunk-heading{font:12px/1.6 ui-monospace,monospace;color:var(--muted);padding:8px 6px;background:var(--surface);cursor:pointer;overflow-wrap:anywhere}
 .chat-diff-lines{overflow-x:auto;font:var(--code-size,13px)/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:4}
-.chat-diff-line{display:flex;min-width:max-content;white-space:pre}
+.chat-diff-line{display:flex;min-width:100%;width:max-content;white-space:pre}
 .chat-diff-number{display:inline-block;width:3em;flex:none;text-align:right;padding-right:.8em;user-select:none;color:var(--muted);font-variant-numeric:tabular-nums}
 .chat-diff-line code{display:block;padding:0 .65em 0 .2em;font:inherit;color:inherit;background:none}
+.chat-diff-lines.is-unlocated .chat-diff-number{display:none}
+.chat-review[data-wrap=true] .chat-diff-lines{overflow-x:hidden}
+.chat-review[data-wrap=true] .chat-diff-line{width:auto;min-width:0}
+.chat-review[data-wrap=true] .chat-diff-line code{min-width:0;flex:1;white-space:pre-wrap;overflow-wrap:anywhere}
 .chat-diff-line.added{background:light-dark(#eaf5ee,#203829)}
 .chat-diff-line.removed{background:light-dark(#fbeeee,#432929)}
 .chat-diff-line.meta{color:var(--muted)}
@@ -64,5 +75,17 @@
 .chat-review.is-closing{opacity:0;transform:translateY(14px);transition:opacity .18s ease,transform .18s ease}
 #chat.workbench-active.chat-review-overlay .wb-main-pane{display:flex!important;visibility:visible!important}
 .chat-review-overlay .wb-layout{position:relative}
+@container(max-width:720px){
+  .chat-review-head{gap:2px;padding:6px 10px}
+  .chat-review-body{padding:4px 10px 16px}
+  .chat-diff-heading{min-height:40px;gap:6px}
+  .chat-diff-full-path{font-size:11px;line-height:1.45;padding:0 0 6px}
+  .chat-diff-hunk{margin-bottom:8px}
+  .chat-diff-hunk-heading{padding:5px 6px}
+  .chat-diff-number{width:2.6em;padding-right:.55em}
+  .chat-review-actions{padding:6px 0 8px}
+  .chat-review-agent-summary{padding:8px 0 12px}
+  .chat-review-agent-message{margin-bottom:16px}
+}
 @keyframes chat-review-enter{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.chat-process-group,.chat-process-group-region,.chat-process-group-toggle::after,.chat-process-group .activity>summary::after,.chat-review,.chat-review-info{transition-duration:.001ms;animation-duration:.001ms}}

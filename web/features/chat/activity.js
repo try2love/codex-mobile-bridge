@@ -107,6 +107,7 @@ function chatTurnProcessRow(row){
     row.role==='assistant'&&row.phase==='commentary');
 }
 function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,responsive=false,compact=true}={}){
+  container.classList.toggle('chat-compact-layout',responsive&&compact);
   const turns=new Map(),nodeByKey=new Map(nodes.map(node=>[node.dataset.key,node])),managed=new Set();
   for(const [index,row] of rows.entries()){
     const key=String(row.key??row.id??index);

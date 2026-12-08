@@ -31,7 +31,7 @@ test('turn diff and child details retain chat, draft, file extension and viewpor
     window.reviewEvidence={calls:[],row:{key:'native-footer',version:'native-v1',turnId:'old-turn',fileSummary:{count:2,added:2,removed:2,basis:'net',files:[{path,added:1,removed:1},{path:'deleted.py',added:0,removed:1}]}}};
     window.openTurnReview=()=>workbench.reviewTurn({row:reviewEvidence.row,index:0,readPatch:async(row,fileIndex,offset)=>{
       reviewEvidence.calls.push({key:row.key,version:row.version,fileIndex,offset});
-      return {key:row.key,version:row.version,fileIndex,offset,available:true,text:fileIndex===0?'@@ -1 +1 @@\n-old\n+native turn patch':'@@ -1 +0,0 @@\n-deleted',next:null};
+      return {key:row.key,version:row.version,fileIndex,offset,available:true,text:fileIndex===0?'@@ -1 +1 @@\n-old\n+native turn patch '+('long_identifier_'.repeat(45)):'@@ -1 +0,0 @@\n-deleted',next:null};
     }});
     openTurnReview();
   });
@@ -40,10 +40,29 @@ test('turn diff and child details retain chat, draft, file extension and viewpor
   expect(await page.evaluate(()=>workbench.splitMode)).toBe(testInfo.project.name.endsWith('wide'));
   expect(await page.evaluate(()=>getComputedStyle(workbench.mainPane).display)).not.toBe('none');
   await expect(page.locator('#message')).toHaveValue('Unsent review draft');
+  const wrap=page.locator('.chat-review-icon[aria-pressed]');
+  const compact=!testInfo.project.name.endsWith('wide');
+  await expect(wrap).toHaveAttribute('aria-pressed',String(compact));
+  if(compact)await wrap.click();
+  const horizontal=await page.locator('.chat-diff-lines').first().evaluate(node=>{
+    window.savedPatchNodes=[...node.children];window.savedPatchText=node.textContent;
+    node.scrollLeft=80;return {scroll:node.scrollLeft,overflow:node.scrollWidth-node.clientWidth};
+  });
+  expect(horizontal.overflow).toBeGreaterThan(80);expect(horizontal.scroll).toBe(80);
+  const patchReads=await page.evaluate(()=>reviewEvidence.calls.length);
+  await wrap.click();
+  expect(await page.locator('.chat-diff-lines').first().evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await page.locator('.chat-diff-lines').first().evaluate(node=>node.textContent===savedPatchText&&savedPatchNodes.every((line,i)=>line===node.children[i]))).toBe(true);
+  await expect(page.locator('.chat-diff-file[open]')).toHaveCount(1);
+  await wrap.click();
+  expect(await page.locator('.chat-diff-lines').first().evaluate(node=>node.scrollLeft)).toBe(80);
+  await wrap.click();
+  expect(await page.evaluate(()=>reviewEvidence.calls.length)).toBe(patchReads);
   const before=await page.evaluate(()=>{window.savedReviewBody=workbench.panel.firstElementChild;return reviewEvidence.calls.length;});
   const wide=testInfo.project.name.endsWith('wide');await page.setViewportSize(wide?{width:390,height:844}:{width:1440,height:900});
   await expect.poll(()=>page.evaluate(()=>workbench.splitMode)).toBe(!wide);
   expect(await page.evaluate(()=>savedReviewBody===workbench.panel.firstElementChild)).toBe(true);
+  await expect(wrap).toHaveAttribute('aria-pressed','true');
   expect(await page.evaluate(()=>reviewEvidence.calls.length)).toBe(before);
   await page.locator('.chat-diff-file').nth(1).locator('summary').first().click();
   await expect(page.locator('.chat-diff-line.removed').last()).toContainText('-deleted');
@@ -52,6 +71,10 @@ test('turn diff and child details retain chat, draft, file extension and viewpor
   await page.locator('.chat-review-head button[aria-label="关闭"]').click();
   await expect(page.locator('.chat-review')).toHaveCount(0);
   await expect(page.locator('#message')).toHaveValue('Unsent review draft');
+  await page.evaluate(()=>openTurnReview());
+  await expect(page.locator('.chat-review-icon[aria-pressed]')).toHaveAttribute('aria-pressed','true');
+  await page.locator('.chat-review-head button[aria-label="关闭"]').click();
+  await expect(page.locator('.chat-review')).toHaveCount(0);
   await page.evaluate(()=>workbench.reviewTurn({row:reviewEvidence.row,agent:{id:'child-only',name:'review'},readAgent:async id=>{
     reviewEvidence.agent=id;return {historyComplete:true,turns:[{status:'completed',messages:[{role:'assistant',text:'Recorded child result'}]}]};
   }}));

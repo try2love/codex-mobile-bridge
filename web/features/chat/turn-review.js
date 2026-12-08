@@ -8,15 +8,42 @@ class ChatTurnReview {
     this.controller=new AbortController();this.files=new Map();
     const head=this.node('div','chat-review-head');
     head.append(this.node('strong','',BridgeI18n.t(agent?'子智能体':'本轮文件变更')));
-    const info=this.button('ⓘ',()=>chatInfo(agent?'状态来自原生事件或最近保存的任务记录，不代表实时心跳。查看详情不会启动或接管任务。':row.fileSummary.basis==='recorded'?'补丁来自这一轮原生记录，可能包含多次修改的累计结果。不会读取当前工作区差异。':'补丁来自这一轮原生变更，不会读取当前工作区差异。'),BridgeI18n.t('关于此记录'));
-    info.className='plain chat-review-icon';head.append(info);
+    const info=this.iconButton('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',()=>chatInfo(agent?'状态来自原生事件或最近保存的任务记录，不代表实时心跳。查看详情不会启动或接管任务。':row.fileSummary.basis==='recorded'?'补丁来自这一轮原生记录，可能包含多次修改的累计结果。不会读取当前工作区差异。':'补丁来自这一轮原生变更，不会读取当前工作区差异。'),BridgeI18n.t('关于此记录'));
+    head.append(info);
     if(!agent){
-      const collapse=this.button('⇤',()=>{for(const value of this.files.values())chatSetDisclosure(value.card,false);},BridgeI18n.t('收起所有文件'));collapse.className='plain chat-review-icon';head.append(collapse);
+      this.wrapped=workbench.chat.clientWidth<=720;
+      try{const saved=localStorage.getItem('bridge-git-wrap');if(saved!==null)this.wrapped=saved==='true';}catch{}
+      this.wrap=this.iconButton('<path d="M4 6h16M4 11h12a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M4 16h3"/>',()=>this.setWrap(!this.wrapped),BridgeI18n.t('自动换行'));head.append(this.wrap);
+      const collapse=this.iconButton('<path d="m8 10 4-4 4 4M8 18l4-4 4 4"/>',()=>{for(const value of this.files.values())chatSetDisclosure(value.card,false);},BridgeI18n.t('收起所有文件'));head.append(collapse);
     }
-    const close=this.button('×',()=>workbench.close(tab.id),BridgeI18n.t('关闭'));close.className='plain chat-review-icon';head.append(close);
+    const close=this.iconButton('<path d="m6 6 12 12M18 6 6 18"/>',()=>workbench.close(tab.id),BridgeI18n.t('关闭'));head.append(close);
     this.body=this.node('div','chat-review-body');tab.body.append(head,this.body);
+    if(this.wrap)this.paintWrap();
     tab.body.addEventListener('keydown',event=>{if(event.key==='Escape'){event.stopPropagation();workbench.close(tab.id);}});
     if(agent)this.loadAgent();else this.renderFiles();
+  }
+  iconButton(markup,action,label){
+    const button=this.button('',action,label);button.className='plain chat-review-icon';
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
+    icon.innerHTML=markup;button.append(icon);return button;
+  }
+  paintWrap(){
+    this.tab.body.dataset.wrap=String(this.wrapped);
+    const label=this.wrapped?'原始行宽':'自动换行';
+    this.wrap.dataset.i18nTitle=this.wrap.dataset.i18nAriaLabel=label;
+    this.wrap.title=BridgeI18n.t(label);this.wrap.setAttribute('aria-label',BridgeI18n.t(label));
+    this.wrap.setAttribute('aria-pressed',String(this.wrapped));
+  }
+  setWrap(wrapped){
+    const bounds=this.body.getBoundingClientRect();
+    const anchor=[...this.body.querySelectorAll('.chat-diff-line')].find(line=>{const rect=line.getBoundingClientRect();return rect.bottom>bounds.top&&rect.top<bounds.bottom;});
+    const offset=anchor?.getBoundingClientRect().top;
+    const blocks=[...this.body.querySelectorAll('.chat-diff-lines')];
+    if(wrapped)for(const block of blocks)block.__unwrappedLeft=block.scrollLeft;
+    this.wrapped=wrapped;this.paintWrap();
+    if(!wrapped)for(const block of blocks)block.scrollLeft=block.__unwrappedLeft||0;
+    if(anchor)this.body.scrollTop+=anchor.getBoundingClientRect().top-offset;
+    try{localStorage.setItem('bridge-git-wrap',String(wrapped));}catch{}
   }
   renderFiles(){
     this.row.fileSummary.files.forEach((file,index)=>{
@@ -57,6 +84,7 @@ class ChatTurnReview {
         const heading=this.node('summary','chat-diff-hunk-heading',lines[0].startsWith('@@')?lines.shift():BridgeI18n.t('补丁'));
         const code=this.node('div','chat-diff-lines');
         let old=0,current=0;const match=heading.textContent.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);if(match){old=Number(match[1]);current=Number(match[2]);}
+        code.classList.toggle('is-unlocated',!match);
         for(const line of lines){
           const type=line.startsWith('+')&&!line.startsWith('+++')?'added':line.startsWith('-')&&!line.startsWith('---')?'removed':line.startsWith(' ')?'context':'meta';
           const row=this.node('div','chat-diff-line '+type);
