@@ -71,6 +71,39 @@ class RecoveryTests(unittest.TestCase):
             request.assert_called_once()
         self.assertFalse(session.connected)
 
+    def test_idle_release_never_initializes_an_absent_or_closed_legacy_route(self):
+        ipc = self.bridge.ipc
+        with patch.object(ipc, '_legacy_connection', side_effect=AssertionError('retirement must not connect')):
+            for legacy in (None, DesktopIPC('/fixture/not-connected')):
+                session = self.bridge.session(THREAD)
+                session.touched = time.monotonic() - 301
+                ipc.hosted = True
+                ipc.legacy_owners.add(session.owner)
+                ipc.legacy = legacy
+                try:
+                    self.bridge._maintain_session(session)
+                    self.assertNotIn(THREAD, self.bridge.live)
+                finally:
+                    ipc.hosted = False
+                    ipc.legacy_owners.clear()
+                    ipc.legacy = None
+
+    def test_idle_release_uses_the_existing_legacy_subscription(self):
+        ipc = self.bridge.ipc
+        session = self.bridge.session(THREAD)
+        session.touched = time.monotonic() - 301
+        ipc.hosted = True
+        ipc.legacy_owners.add(session.owner)
+        legacy = ipc.legacy = Mock()
+        try:
+            with patch.object(ipc, '_legacy_connection', side_effect=AssertionError('must not reconnect')):
+                self.bridge._maintain_session(session)
+            legacy.follow.assert_called_once_with(THREAD, session.owner, False, self.bridge.native_host)
+        finally:
+            ipc.hosted = False
+            ipc.legacy = None
+            ipc.legacy_owners.clear()
+
     def test_uncertain_write_is_never_replayed_as_an_owner_recovery(self):
         session = self.bridge.session(THREAD)
         with patch.object(self.bridge.ipc, 'request', side_effect=IPCError('桌面响应超时')) as request:

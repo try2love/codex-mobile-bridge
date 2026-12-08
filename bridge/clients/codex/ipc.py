@@ -285,7 +285,17 @@ class DesktopIPC:
 
     def follow(self, session_id, owner, enabled=True, host="local"):
         if self.hosted and (owner in self.legacy_owners or host != 'local'):
-            return self._legacy_connection().follow(session_id, owner, enabled, host)
+            if enabled:
+                client = self._legacy_connection()
+            else:
+                # A closed connection has no subscription left to release.
+                # Idle retirement holds the session registry lock; reconnecting
+                # here could wait for an event reader that needs that same lock.
+                with self.lock:
+                    client = self.legacy
+                if client is None:
+                    return
+            return client.follow(session_id, owner, enabled, host)
         message = {"type": "broadcast", "sourceClientId": self.client_id,
                    "method": "thread-stream-following-changed", "version": 1,
                    "params": {"hostId": host, "conversationId": session_id, "following": enabled}}
