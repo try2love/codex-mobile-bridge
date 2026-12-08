@@ -1,6 +1,15 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
+async function messageGeometry(page,key){
+  return page.locator('[data-key="'+key+'"]').evaluate(n=>{
+    const rect=x=>{const r=x.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width};};
+    const body=n.querySelector('.message-body'),actions=n.querySelector('.message-actions');
+    const visible=[...actions.children].filter(x=>x.getBoundingClientRect().width&&getComputedStyle(x).display!=='none');
+    return {row:rect(n),body:rect(body),actions:visible.map(rect),overflow:n.scrollWidth-n.clientWidth};
+  });
+}
+
 async function chat(page){
   await page.evaluate(async()=>{
     await BridgeFeatures.load('chat');
@@ -20,6 +29,59 @@ async function chat(page){
 test.beforeEach(async({page,context,baseURL})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
+});
+
+test('user pictures and short bubbles follow their visible action width',async({page},info)=>{
+  await page.evaluate(()=>{
+    customTimeline.url=()=>'/icon-ui.png';
+    for(const key of ['user','answer']){
+      const row=customTimeline.rows.get(key).row;if(key==='user')row.text='好';row.attachments=[{type:'image',uploadId:'picture',name:key+'.png'}];
+      const old=document.querySelector('[data-key='+key+']'),next=customTimeline.renderRow(row,false);next.dataset.key=key;old.replaceWith(next);customTimeline.nodes.set(key,{node:next});
+    }
+    customTimeline.refreshActions();
+  });
+  const image=page.locator('[data-key=user] .attachment-image');await image.scrollIntoViewIfNeeded();await expect(image).toBeVisible();
+  await expect.poll(()=>image.evaluate(n=>n.complete&&n.naturalWidth>0)).toBe(true);
+  const picture=await image.boundingBox(),initial=await messageGeometry(page,'user');
+  expect(Math.abs(picture.x+picture.width-initial.row.right)).toBeLessThanOrEqual(1);
+  const check=async()=>{const g=await messageGeometry(page,'user');expect(g.overflow).toBeLessThanOrEqual(1);expect(Math.abs(g.body.right-g.row.right)).toBeLessThanOrEqual(1);for(const action of g.actions)expect(g.body.left).toBeLessThanOrEqual(action.left+1);return g;};
+  await check();await page.screenshot({animations:'disabled',path:info.outputPath('user-short-image.png')});
+  await page.evaluate(()=>document.querySelector('[data-key=user] .timeline-attachments').remove());
+  const all=await check();
+  await page.evaluate(()=>{const p=BridgeAppearance.get(),layout=document.getElementById('chat').dataset.chatLayout;Object.assign(p.chatLayouts[layout],{hiddenActions:['quote','edit','fork','time']});BridgeAppearance.commit(p);});
+  const copyOnly=await check();expect(copyOnly.body.width).toBeLessThan(all.body.width);
+  await page.screenshot({animations:'disabled',path:info.outputPath('user-copy-only.png')});
+  await page.evaluate(()=>{const p=BridgeAppearance.get(),layout=document.getElementById('chat').dataset.chatLayout;Object.assign(p.chatLayouts[layout],{hiddenActions:[],actionOrder:['time','edit','quote','copy','fork'],actionStyle:'both',metaSize:28,userAlign:'center'});BridgeAppearance.commit(p);});
+  await check();await expect(page.locator('[data-key=user] .message-actions')).toHaveCSS('justify-content','center');
+  await page.screenshot({animations:'disabled',path:info.outputPath('user-large-actions.png')});
+  await page.evaluate(()=>{document.querySelector('[data-key=user] .message-body').textContent='这是一条较长的用户消息，需要在窄屏和宽屏保留完整内容。'.repeat(15);});
+  const long=await check();expect(long.body.width).toBeGreaterThan(copyOnly.body.width);
+  await page.screenshot({animations:'disabled',path:info.outputPath('user-long-message.png')});
+  await page.evaluate(()=>{const body=document.querySelector('[data-key=user] .message-body');body.replaceChildren();renderMarkdown(body,'![图片](/fixture/picture.png)',[{reference:'/fixture/picture.png',image:true}],()=>'/icon-ui.png');});
+  const inlineImage=page.locator('[data-key=user] .artifact-image');await inlineImage.scrollIntoViewIfNeeded();await expect.poll(()=>inlineImage.evaluate(n=>n.complete&&n.naturalWidth>0)).toBe(true);
+  expect(await inlineImage.evaluate(n=>{const body=n.closest('.message-body');return Math.abs(n.getBoundingClientRect().right-body.getBoundingClientRect().right+parseFloat(getComputedStyle(body).paddingRight));})).toBeLessThanOrEqual(1);
+  await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
+  await page.locator('[data-key=answer] .attachment-image').scrollIntoViewIfNeeded();
+  const assistant=await page.locator('[data-key=answer]').boundingBox(),assistantImage=await page.locator('[data-key=answer] .attachment-image').boundingBox();
+  expect(Math.abs(assistantImage.x-assistant.x)).toBeLessThanOrEqual(1);
+});
+
+test('workspace and sorting labels pair each icon with text on one row',async({page},info)=>{
+  await page.locator('#chat .wb-workspace-entry').click();
+  const choices=page.locator('.wb-tab-choices [data-workspace-tool]');await expect(choices).toHaveCount(5);
+  const horizontal=async locator=>locator.evaluateAll(nodes=>nodes.map(n=>{const icon=n.querySelector('svg'),label=n.querySelector('strong, .chat-customization-order-label');if(!icon||!label)return false;const a=icon.getBoundingClientRect(),b=label.getBoundingClientRect();return a.width>0&&b.width>0&&a.right<=b.left+1&&a.top<b.bottom&&a.bottom>b.top;}));
+  expect(await horizontal(choices)).toEqual(Array(5).fill(true));
+  await page.screenshot({animations:'disabled',path:info.outputPath('workspace-labels.png')});
+  await page.getByRole('button',{name:'自定义界面',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'自定义界面'}),rows=dialog.locator('.chat-customization-order-row');
+  await rows.first().scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(10);expect(await horizontal(rows)).toEqual(Array(10).fill(true));
+  await dialog.getByRole('button',{name:'上移 时间',exact:true}).click();
+  await dialog.getByLabel('显示 引用',{exact:true}).uncheck();
+  expect(await horizontal(rows)).toEqual(Array(10).fill(true));
+  await page.screenshot({animations:'disabled',path:info.outputPath('action-order-icons.png')});
+  await rows.last().scrollIntoViewIfNeeded();await page.screenshot({animations:'disabled',path:info.outputPath('tool-order-icons.png')});
+  expect(await dialog.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
 });
 
 test('message content and actions share the text size outside the bubble',async({page},info)=>{
@@ -211,6 +273,8 @@ test('workspace and message icons have matching paths and desktop tooltips',asyn
   await expect(page.getByRole('tooltip')).toHaveText('从这里分支');
   await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);
   const mask=await fork.evaluate(n=>getComputedStyle(n,'::before').maskImage);expect(mask).toContain('data:image/svg+xml');
+  const paths=await page.evaluate(()=>({shared:BridgeUIIcons.paths.fork,menu:SessionMenu.prototype.icon.call({},'fork').querySelector('path').getAttribute('d')}));
+  expect(paths.menu).toBe(paths.shared);expect(decodeURIComponent(mask)).toContain(paths.shared);
   expect(await page.evaluate(()=>BridgeUIIcons.paths.quote)).toMatch(/H4z.*h-6z/);
 });
 

@@ -133,7 +133,7 @@
       drag.onpointerdown=e=>{if(e.button!==0)return;drag.setPointerCapture(e.pointerId);row.classList.add('is-dragging');};
       drag.onpointermove=e=>{if(!drag.hasPointerCapture(e.pointerId))return;const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.chat-customization-order-row');if(target?.parentElement===list){reorder(id,target.dataset.item);drag.setPointerCapture(e.pointerId);row.classList.add('is-dragging');}};
       drag.onpointerup=e=>{if(drag.hasPointerCapture(e.pointerId))drag.releasePointerCapture(e.pointerId);row.classList.remove('is-dragging');};drag.onlostpointercapture=()=>row.classList.remove('is-dragging');
-      const name=node('span','',labels[id]);row.append(drag,name);
+      const name=node('span','chat-customization-order-name');name.append(BridgeUIIcons.create(id),node('span','chat-customization-order-label',labels[id]));row.append(drag,name);
       if(hiddenKey){const visible=node('input');visible.type='checkbox';visible.checked=!editor.draft.chatLayouts[editor.layout][hiddenKey].includes(id);visible.setAttribute('aria-label',t('显示')+' '+t(labels[id]));visible.onchange=()=>{const hidden=editor.draft.chatLayouts[editor.layout][hiddenKey];change(hiddenKey,visible.checked?hidden.filter(x=>x!==id):[...hidden,id]);};row.append(visible);}
       for(const [direction,delta,label] of [['up',-1,'上移'],['down',1,'下移']]){const b=button(direction==='up'?'↑':'↓',()=>reorder(id,values[values.indexOf(id)+delta]));b.dataset.move=direction;b.setAttribute('aria-label',t(label)+' '+t(labels[id]));row.append(b);}list.append(row);
     }
