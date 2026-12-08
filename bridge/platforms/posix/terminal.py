@@ -8,6 +8,7 @@ from pathlib import Path
 import select
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -16,6 +17,38 @@ import uuid
 
 MAX_OUTPUT = 512 * 1024
 IDLE_SECONDS = 3600
+
+
+class TerminalProjectUnavailable(ValueError):
+    pass
+
+
+def terminal_directory(root, directory='project'):
+    """Resolve only the selected user's project or OS home on this host."""
+    if directory not in ('project', 'home'):
+        raise ValueError('无效终端目录范围')
+    if directory == 'home':
+        if os.name == 'nt':
+            root = str(Path.home())
+        else:
+            import pwd
+            try:
+                root = pwd.getpwuid(os.getuid()).pw_dir
+            except KeyError:
+                raise ValueError('无法核验当前用户的主目录') from None
+    error = TerminalProjectUnavailable if directory == 'project' else ValueError
+    message = '聊天项目目录不可用' if directory == 'project' else '当前用户的主目录不可用'
+    if not isinstance(root, str) or not root or '\x00' in root or not Path(root).is_absolute():
+        raise error(message)
+    path = Path(root)
+    try:
+        if not stat.S_ISDIR(path.stat().st_mode):
+            raise error(message)
+    except (FileNotFoundError, NotADirectoryError):
+        raise error(message) from None
+    if not os.access(path, os.X_OK):
+        raise PermissionError('没有权限进入终端目录')
+    return str(path.resolve()) if directory == 'home' else root
 
 
 def default_shell():

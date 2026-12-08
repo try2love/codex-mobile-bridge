@@ -199,7 +199,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                              _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed') is True,
                              'plan': True, 'goal': True, 'goalEdit': False, 'create': True}}
     if not project_available:
-        value['notice'] = '原项目目录已不可用；文字会话仍可继续，项目文件、终端和 Git 暂不可用。'
+        value['notice'] = '原项目目录已不可用；文字会话仍可继续，项目文件和 Git 暂不可用。'
     return value
 
 

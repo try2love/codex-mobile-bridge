@@ -21,6 +21,39 @@ class TerminalSessionMissing(KeyError):
     pass
 
 
+class TerminalProjectUnavailable(ValueError):
+    pass
+
+
+def directory_root(root, directory='project', *, reader=None):
+    from bridge.platforms.posix.terminal import terminal_directory, TerminalProjectUnavailable as MissingProject
+    if directory not in ('project', 'home'):
+        raise ValueError('无效终端目录范围')
+    if reader is None:
+        try:
+            return terminal_directory(root, directory)
+        except MissingProject as error:
+            raise TerminalProjectUnavailable(str(error)) from None
+    # This source is standalone: SSH/WSL must resolve the target user's home,
+    # never map a remote path onto the gateway filesystem.
+    from bridge.resources import source_text
+    source = source_text('platforms/posix/terminal.py')
+    source += ('\ntry:\n result={"cwd":terminal_directory(' + repr(root) + ', ' + repr(directory) + ')}\n'
+               'except TerminalProjectUnavailable as error:\n result={"error":str(error),"projectUnavailable":True}\n'
+               'except PermissionError as error:\n result={"error":str(error),"permission":True}\n'
+               'except (ValueError,OSError) as error:\n result={"error":str(error)}\n'
+               'print(json.dumps(result))\n')
+    result = reader(source)
+    if result.get('error'):
+        error = (TerminalProjectUnavailable if result.get('projectUnavailable') else
+                 PermissionError if result.get('permission') else ValueError)
+        raise error(result['error'])
+    cwd = result.get('cwd')
+    if not isinstance(cwd, str) or not cwd.startswith('/') or '\x00' in cwd:
+        raise ValueError('远程终端目录未能核验')
+    return cwd
+
+
 class CommandJob:
     def __init__(self, root, command):
         self.lock = threading.RLock(); self.changed = threading.Event()
@@ -213,6 +246,9 @@ class TerminalManager:
         with self.lock:
             if key in self.closed: raise ValueError('此终端已关闭，请打开新终端')
             if key in self.sessions: return self.sessions[key].read()
+            # An existing PTY retains its directory, even if the original
+            # project disappeared or a later open request selected home.
+            if callable(root): root = root()
             if not root or (not alias and session_factory is None and not Path(root).is_dir()): raise ValueError('聊天项目目录不可用')
             active = [k for k, job in self.sessions.items() if not job.done.is_set()]
             if len(active) >= 16 or sum(k[0] == owner for k in active) >= 4: raise ValueError('请先关闭其他终端')

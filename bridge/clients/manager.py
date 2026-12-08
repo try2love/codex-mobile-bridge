@@ -4410,7 +4410,7 @@ class DesktopSessions:
                 self.client_cache = None
             return self._accounts_public(provider, result)
 
-    def workspace_bridge(self, provider, sid, *, host_files=False, path=''):
+    def workspace_bridge(self, provider, sid, *, host_files=False, path='', terminal=False):
         # Obtain the root from the desktop, never from a browser-supplied path.
         self.require_enabled(provider)
         if not isinstance(sid, str) or not sid or len(sid) > 512:
@@ -4442,10 +4442,13 @@ class DesktopSessions:
                 # Keep the stale session cwd out of host navigation. Its saved
                 # native record supplies the initial host directory instead.
                 root = None
-            else:
+            elif not terminal:
                 raise BridgeUnavailable('ZCode 原会话项目目录已失效，请重新选择有效项目')
         if provider == 'claude' and str(row.get('host', '')).startswith('wsl-claude:'):
             return WslClaudeWorkspace(self, sid, row)
+        if terminal and (row.get('host') not in (None, 'local') or
+                         (provider == 'claude' and row.get('backend') == 'cowork')):
+            raise ValueError('此接入暂不支持手机终端')
         history_path = None
         if host_files:
             if row.get('host') not in (None, 'local'):
@@ -4462,8 +4465,8 @@ class DesktopSessions:
                         reader = getattr(self.adapters[provider], 'record_path', None)
                         row['_recordPath'] = reader(sid) if reader else None
                     history_path = row['_recordPath']
-        else:
-            Workspace(root)  # Project-scoped writes/terminals require an original local project.
+        elif not terminal:
+            Workspace(root)  # Project file operations keep their original root boundary.
         return DesktopWorkspace(self, provider, sid, root, history_path=history_path, epoch=epoch)
 
     def antigravity_management(self, value):
@@ -4754,7 +4757,9 @@ class DesktopWorkspace:
         from bridge.app.service import Bridge
         with self.manager.locks[self.provider]:
             self.manager.require_enabled(self.provider)
-        return Bridge.terminal(self, self.identifier, owner, action, params)
+            if self.epoch is not None and (self.manager.binding_epochs[self.provider] != self.epoch or self.manager.binding_changes[self.provider]):
+                raise BridgeUnavailable('客户端状态已变化，请重试')
+            return Bridge.terminal(self, self.identifier, owner, action, params)
 
 
 class WslClaudeWorkspace:

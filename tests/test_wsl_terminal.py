@@ -12,7 +12,7 @@ class WslTerminalTests(unittest.TestCase):
         self.terminals = WslTerminals()
         self.thread, self.identifier = str(uuid.uuid4()), str(uuid.uuid4())
         self.entry = SimpleNamespace(host='wsl:fixture', row={'distribution': 'Ubuntu', 'user': 'fixture', 'home': '/home/fixture/独立配置'},
-                                     store=Mock())
+                                     store=Mock(), read=Mock(return_value={'cwd': '/home/fixture/项目'}))
         self.entry.store.get.return_value = {'cwd': '/home/fixture/项目'}
         self.session = Mock()
         self.session.done.is_set.return_value = False
@@ -47,6 +47,31 @@ class WslTerminalTests(unittest.TestCase):
         with self.assertRaises(TerminalSessionMissing): self.call('input', owner='other', inputId='x', data='secret')
         self.session.write.assert_not_called()
 
+    def test_home_retains_original_wsl_distribution_user_and_config(self):
+        project = self.entry.store.get.return_value.copy()
+        self.entry.read.return_value = {'cwd': '/home/fixture'}
+        info = self.call('info', directory='home')
+        self.assertEqual(info['cwd'], '/home/fixture')
+        self.assertEqual(info['host'], 'wsl:fixture')
+        self.assertEqual(info['directory'], 'home')
+        self.assertEqual(self.entry.read.call_args.args[0], 'wsl:fixture')
+        with patch('bridge.features.endpoints.wsl_terminal.RemoteTerminalSession', return_value=self.session) as factory:
+            self.call('open', directory='home', cols=80, rows=24)
+        self.assertEqual(factory.call_args.args, (None, '/home/fixture', 80, 24))
+        with patch('bridge.features.endpoints.wsl_terminal.wsl.command', return_value=['wsl.exe', 'python3']) as command:
+            argv = factory.call_args.kwargs['transport']('print("fixture")')
+        command.assert_called_once_with('Ubuntu', 'fixture')
+        self.assertIn(self.entry.row['home'], argv[-1])
+        self.assertEqual(self.entry.store.get.return_value, project)
+
+    def test_unreachable_wsl_never_uses_local_home_or_restarts_existing_terminal(self):
+        self.open()
+        self.entry.read.side_effect = OSError('WSL stopped')
+        self.assertEqual(self.call('open', directory='home', cols=80, rows=24)['output'], '中文')
+        self.session.stop.assert_not_called()
+        with self.assertRaisesRegex(OSError, 'WSL stopped'):
+            self.call('info', directory='home')
+
     def test_unknown_input_result_is_not_replayed(self):
         self.open()
         self.session.write.side_effect = TimeoutError('unknown')
@@ -67,8 +92,10 @@ class WslTerminalTests(unittest.TestCase):
 
     def test_invalid_root_and_poll_parameters(self):
         self.entry.store.get.return_value = {'cwd': 'C:\\project'}
+        self.entry.read.return_value = {'error': '聊天项目目录不可用', 'projectUnavailable': True}
         with self.assertRaises(ValueError): self.call('open', cols=80, rows=24)
         self.entry.store.get.return_value = {'cwd': '/tmp/project'}
+        self.entry.read.return_value = {'cwd': '/tmp/project'}
         self.open()
         with self.assertRaises(ValueError): self.call('poll', after=True)
         with self.assertRaises(ValueError): self.call('poll', waitMs=1001)

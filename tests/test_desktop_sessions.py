@@ -533,6 +533,35 @@ class HttpAdapters(unittest.TestCase):
     request = test_bridge.HttpTests.request
     login = test_bridge.HttpTests.login
 
+    def test_missing_project_only_offers_explicit_home_and_keeps_existing_pty(self):
+        from http.cookies import SimpleCookie
+        temp = tempfile.TemporaryDirectory(dir=ROOT/'.tmp'); self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve(); missing = root/'removed'
+        manager = DesktopSessions(root/'gateway'); self.addCleanup(manager.close)
+        manager.config['enabled'] = {'zcode':True}; self.server.desktop_sessions = manager
+        row = {'id':'native','host':'local','cwd':str(missing)}
+        manager.call = Mock(return_value={'sessions':[row]})
+        route = '/api/desktop-sessions/zcode/terminal?sessionId=native'
+        headers = self.login()
+        response = self.request('GET',route,headers=headers)
+        self.assertEqual(response[0],409)
+        self.assertEqual(response[2]['code'],'terminal_project_unavailable')
+        with patch('bridge.platforms.posix.terminal.terminal_directory',return_value=str(root)):
+            response = self.request('GET',route+'&directory=home',headers=headers)
+        self.assertEqual(response[0],200);self.assertEqual(response[2]['cwd'],str(root))
+        self.assertEqual(response[2]['directory'],'home')
+        bridge = manager.workspace_bridge('zcode','native',terminal=True)
+        owner = self.server.auth.key(next(iter(SimpleCookie(headers['Cookie']).values())).value)
+        identifier = str(uuid.uuid4()); session = Mock()
+        session.read.return_value = {'running':True,'cwd':str(missing),'shell':'original-shell','output':'kept'}
+        manager.terminals.sessions[(owner,bridge.identifier,identifier)] = session
+        response = self.request('GET',route+'&mode=pty&id='+identifier,headers=headers)
+        self.assertEqual(response[0],200);self.assertEqual(response[2]['cwd'],str(missing))
+        self.assertEqual(response[2]['host'],'local');self.assertEqual(response[2]['shell'],'original-shell')
+        session.stop.assert_not_called()
+        self.assertNotEqual(self.request('GET',route.replace('/terminal?','/workspace/git-status?'),headers=headers)[0],200)
+        self.assertEqual(row,{'id':'native','host':'local','cwd':str(missing)})
+
     def test_client_cannot_supply_resolved_host_references(self):
         manager = self.server.desktop_sessions = Mock()
         headers = self.login()

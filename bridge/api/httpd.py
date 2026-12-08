@@ -44,7 +44,7 @@ from bridge.features.sessions.store import StoreUnavailable
 from bridge.clients.codex.remote import RemoteUnavailable
 from bridge.features.sessions.create import ArchiveRejected, CreationError
 from bridge.features.accounts.account import AccountError
-from bridge.features.terminals.manager import TerminalSessionMissing
+from bridge.features.terminals.manager import TerminalSessionMissing, TerminalProjectUnavailable
 from bridge.api.html_preview import SHELL_PATH, SHELL_FILE, SHELL_CSP
 from bridge.api.visualize import SHELL_PATH as VISUALIZE_SHELL_PATH, SHELL_CSP as VISUALIZE_CSP, shell_bytes as visualization_shell_bytes
 from bridge.api.mermaid_render import SHELL_PATH as MERMAID_SHELL_PATH, shell_csp as mermaid_shell_csp, shell_bytes as mermaid_shell_bytes, is_public_renderer_script
@@ -676,12 +676,14 @@ class Handler(BaseHTTPRequestHandler):
                 # Browser WebSocket cannot set a custom header. The CSRF secret
                 # is sent as a subprotocol, never as a URL or cookie substitute.
                 self.check_request(True)
+                if 'directory' in query:
+                    raise ValueError('已有终端连接不能更改目录范围')
                 if desktop_socket:
                     if self.server.desktop_sessions is None:
                         return self.output(503, {'error': '桌面会话接入不可用'})
                     sid = query.get('sessionId', [''])[0]
                     manager, _, _ = self.desktop_context(desktop_socket[1], query)
-                    bridge = manager.workspace_bridge(desktop_socket[1], sid)
+                    bridge = manager.workspace_bridge(desktop_socket[1], sid, terminal=True)
                     thread = bridge.identifier
                     enabled = lambda: manager.require_enabled(desktop_socket[1]) is None
                 else:
@@ -1404,7 +1406,8 @@ class Handler(BaseHTTPRequestHandler):
                 sid = query.get('sessionId', [''])[0]
                 manager, _, _ = self.desktop_context(provider, query)
                 host_files = query.get('scope') == ['host'] and ((not write and operation in ('workspace', 'workspace/info', 'workspace/preview', 'workspace/download')) or (write and operation == 'workspace/upload'))
-                bridge = manager.workspace_bridge(provider, sid, **({'host_files': True, 'path': query.get('path', [''])[0]} if host_files else {}))
+                bridge = manager.workspace_bridge(provider, sid, **({'terminal': True} if operation == 'terminal' else
+                    {'host_files': True, 'path': query.get('path', [''])[0]} if host_files else {}))
                 path = '/api/sessions/' + bridge.identifier + '/' + operation
             else:
                 bridge = self.server.bridge.for_host(query.get("host", ["local"])[0])
@@ -1457,12 +1460,18 @@ class Handler(BaseHTTPRequestHandler):
                 owner = self.server.auth.key(self.token())
                 if write:
                     body = self.read_json()
-                    if set(body) - {'action', 'id', 'command', 'inputId', 'data', 'cols', 'rows', 'text', 'selectionStart'} or body.get('action') not in ('start', 'stop', 'open', 'input', 'resize', 'close', 'complete'):
+                    if set(body) - {'action', 'id', 'command', 'inputId', 'data', 'cols', 'rows', 'text', 'selectionStart', 'directory'} or body.get('action') not in ('start', 'stop', 'open', 'input', 'resize', 'close', 'complete'):
                         raise ValueError('无效终端操作')
+                    if 'directory' in body and (body['action'] != 'open' or body['directory'] not in ('project', 'home')):
+                        raise ValueError('无效终端目录范围')
                     return self.output(200, bridge.terminal(terminal_match[1], owner, body['action'], body))
                 identifier = query.get('id', [''])[0]
+                directory = query.get('directory', ['project'])
+                if len(directory) != 1 or directory[0] not in ('project', 'home') or (identifier and 'directory' in query):
+                    raise ValueError('无效终端目录范围')
                 return self.output(200, bridge.terminal(terminal_match[1], owner, ('poll' if query.get('mode') == ['pty'] else 'read') if identifier else 'info',
-                                   {'id': identifier, 'after': int(query.get('after', ['0'])[0]), 'waitMs': int(query.get('waitMs', ['0'])[0])}))
+                                   {'id': identifier, 'after': int(query.get('after', ['0'])[0]), 'waitMs': int(query.get('waitMs', ['0'])[0]),
+                                    **({'directory': directory[0]} if not identifier else {})}))
             workspace_match = re.fullmatch(r"/api/sessions/([0-9a-f-]{36})/workspace(?:/(info|preview|download|upload|git-status|git-diff|git-history|git-commit|git-history-diff|git-branches|git-action))?", path)
             if workspace_match:
                 thread_id, operation = workspace_match.groups()
@@ -1756,6 +1765,9 @@ class Handler(BaseHTTPRequestHandler):
         except TerminalSessionMissing as exc:
             self.close_connection = True
             self.output(404, {"error": str(exc.args[0]), "code": "terminal_missing"})
+        except TerminalProjectUnavailable as exc:
+            self.close_connection = True
+            self.output(409, {"error": str(exc), "code": "terminal_project_unavailable"})
         except KeyError:
             self.close_connection = True
             self.output(404, {"error": "找不到这个会话"})

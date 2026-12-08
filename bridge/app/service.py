@@ -4790,16 +4790,26 @@ class Bridge:
     @operation(entry_only=True)
     def terminal(self, thread_id, owner, action, params):
         uuid.UUID(thread_id)
+        from bridge.features.terminals.manager import directory_root
+        directory = params.get('directory', 'project')
+        if directory not in ('project', 'home') or ('directory' in params and action not in ('info', 'open')):
+            raise ValueError('无效终端目录范围')
+        def root():
+            project = self.store.get(thread_id).get('cwd')
+            if isinstance(self.store, RemoteStore):
+                return directory_root(project, directory, reader=lambda source: ssh_read(self.store.alias, source))
+            if not self.local:
+                raise ValueError('此接入暂不支持手机终端')
+            return directory_root(project, directory)
         if action == 'info':
-            root = self.store.get(thread_id).get('cwd')
             from bridge.platforms.posix.terminal import default_shell
-            return {'cwd': root, 'host': self.host, 'mode': 'pty',
+            return {'cwd': root(), 'host': self.host, 'mode': 'pty', 'directory': directory,
                     'shell': default_shell() if self.local else None}
         identifier = params.get('id', '')
         if action == 'open':
-            root = self.store.get(thread_id).get('cwd')
-            return self.terminals.open_session(owner, thread_id, identifier, root, params.get('cols'), params.get('rows'),
-                                                self.store.alias if isinstance(self.store, RemoteStore) else None)
+            result = self.terminals.open_session(owner, thread_id, identifier, root, params.get('cols'), params.get('rows'),
+                                                 self.store.alias if isinstance(self.store, RemoteStore) else None)
+            return {**result, 'host': self.host, 'mode': 'pty'}
         if action in ('input', 'resize', 'close', 'poll', 'complete'):
             session = self.terminals.session(owner, thread_id, identifier)
             if action == 'input': return session.write(params.get('inputId'), params.get('data'))
@@ -4813,7 +4823,7 @@ class Bridge:
             if type(after) is not int or not 0 <= after <= 10**12: raise ValueError('无效输出游标')
             wait_ms = params.get('waitMs', 0)
             if type(wait_ms) is not int or not 0 <= wait_ms <= 1000: raise ValueError('无效等待时间')
-            return session.read(after, wait_ms)
+            return {**session.read(after, wait_ms), 'host': self.host, 'mode': 'pty'}
         if action == 'start':
             root = self.store.get(thread_id).get('cwd')
             return self.terminals.start(owner, thread_id, identifier, root, params.get('command'),
