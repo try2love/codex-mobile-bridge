@@ -333,6 +333,18 @@ class ChatTimelineSync {
     if(!this.loop)this.updates();else void this.readChange();
   }
   watching(){return this.active()&&!this.target.offline&&!window.OfflineChatReader?.enabled;}
+  async recoverConnection(){
+    const meta=this.value?.session||this.value?.meta,access=meta?.access;
+    if(!this.watching()||this.host.cached||!this.target.reconnectUrl||meta?.connected!==false||access?.source!=='desktop'||access.canReconnect===false||access.readOnly)return true;
+    if(meta.connecting||meta.activating)return false;
+    const now=Date.now();
+    if(this.recoveryAt!==undefined&&now-this.recoveryAt<15000)return false;
+    this.recoveryAt=now;
+    // Rejoin the current owner. Foreground recovery must never activate a
+    // different desktop chat, launch a CLI, rebuild transport or replay a send.
+    await this.target.request(this.target.reconnectUrl,{progressive:true},this.abort.signal,this.target.authorized);
+    return false;
+  }
   updates(){
     if(this.loop||!this.target?.updates||this.abort.signal.aborted)return;
     this.unlisten=window.BridgeUpdates?.listen(this.target.updates,()=>this.readChange(),{
@@ -357,7 +369,10 @@ class ChatTimelineSync {
             const page=await this.read('recent',{},'live');
             if(page&&this.watching()&&(!page.sourceVersion||page.sourceVersion!==this.version))await this.mergeRecent(page,'live');
           }
-          if(this.watching())await this.reconcile();
+          if(this.watching()){
+            await this.reconcile();
+            if(await this.recoverConnection()===false)return false;
+          }
         }catch(error){
           if(!this.watching())return;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}

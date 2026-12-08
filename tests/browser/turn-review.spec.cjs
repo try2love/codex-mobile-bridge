@@ -1,6 +1,22 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
+test('password fallback is reachable even with an authenticated gateway session',async({page,context,baseURL})=>{
+  const writes=[];
+  await context.route('**/*',route=>{
+    if(new URL(route.request().url()).origin!==baseURL)return route.abort();
+    if(route.request().method()==='POST')writes.push(new URL(route.request().url()).pathname);
+    return route.continue();
+  });
+  await page.goto('/?case=session-menu&login=password#saved-chat~local');
+  await expect(page.locator('#credentials')).toBeVisible();
+  await expect(page.locator('#app')).toBeHidden();
+  await expect(page.locator('#password')).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('login')).toBe(false);
+  expect(new URL(page.url()).hash).toBe('#saved-chat~local');
+  expect(writes.filter(path=>/logout|revoke|pair/.test(path))).toEqual([]);
+});
+
 test('turn diff and child details retain chat, draft, file extension and viewport state',async({page,context,baseURL},testInfo)=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);

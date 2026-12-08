@@ -3,6 +3,7 @@
   const reader=window.OfflineChatReader;
   if(!reader||reader.cold)return;
   let visit,opening,proof,retry,networkAvailable,health;
+  const foreground=()=>!document.hidden&&window.BridgeChatForeground!==false;
 
   function route(){return typeof browserNavigation==='undefined'?null:browserNavigation.read();}
   function timeline(selected){
@@ -58,7 +59,7 @@
   }
   function schedule(){
     clearTimeout(retry);
-    if(visit&&!document.hidden&&networkAvailable!==false&&navigator.onLine!==false)
+    if(visit&&foreground()&&networkAvailable!==false&&navigator.onLine!==false)
       retry=setTimeout(()=>{void reconnect().catch(()=>{});},8000);
   }
   async function enterOffline(){
@@ -130,13 +131,14 @@
     return reader.request(path);
   }
   async function reconnect(){
-    if(proof)return proof;
+    if(proof)return proof.promise;
     const v=visit;
-    if(!v||document.hidden)return false;
+    if(!v||!foreground())return false;
+    const pending={abort:new AbortController()};proof=pending;
     const attempt=async()=>{
       const selected=route(),view=timeline(selected);
-      const current=()=>stillHere(v)&&!document.hidden&&(v.preview||JSON.stringify(route())===JSON.stringify(selected));
-      const abort=new AbortController(),deadline=setTimeout(()=>abort.abort(),7000);
+      const current=()=>proof===pending&&!pending.abort.signal.aborted&&stillHere(v)&&foreground()&&(v.preview||JSON.stringify(route())===JSON.stringify(selected));
+      const abort=pending.abort,deadline=setTimeout(()=>abort.abort(),7000);
       try{
         const auth=await api('/api/auth',undefined,abort.signal,current,true);
         if(!current())return false;
@@ -145,6 +147,7 @@
         if(auth.sessionSync?.version!==1||auth.sessionSync.gatewayId!==v.owner.gatewayId||auth.sessionSync.identity!==v.owner.identity){
           const preview=v.preview;finished();if(preview)clearListSnapshot();showLogin();csrf=auth.csrf;await enter(auth);return false;
         }
+        if(auth.csrf&&csrf!==auth.csrf){csrf=auth.csrf;window.BridgeUpdates?.bind(csrf,authLost,auth.updateTopics);}
         if(v.preview){
           finished();csrf=auth.csrf;await enter(auth);return true;
         }
@@ -173,14 +176,14 @@
         }
         void window.BridgeOfflineComposer?.flush();
         return true;
-      }catch{return false;}finally{clearTimeout(deadline);if(visit===v)schedule();}
+      }catch{return false;}finally{clearTimeout(deadline);if(proof===pending&&visit===v)schedule();}
     };
-    proof=attempt().finally(()=>{proof=null;});
-    return proof;
+    pending.promise=attempt().finally(()=>{if(proof===pending)proof=null;});
+    return pending.promise;
   }
   function change(available){
     networkAvailable=available;
-    if(document.hidden)return;
+    if(!foreground())return;
     if(!available){clearTimeout(retry);void enterOffline();}
     else if(visit)void reconnect();
   }
@@ -188,13 +191,18 @@
   window.addEventListener('online',()=>change(true));
   window.addEventListener('codexbridge-native-offline-state',event=>{
     const available=event.detail?.networkAvailable;
-    if(typeof available==='boolean'&&available!==networkAvailable)change(available);
+    if(typeof available==='boolean')change(available);
   });
-  document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){clearTimeout(retry);return;}
+  function resume(){
+    if(!foreground()){
+      clearTimeout(retry);retry=null;
+      const previous=proof;proof=null;previous?.abort.abort();return;
+    }
     if(networkAvailable===false||navigator.onLine===false)void enterOffline();
     else if(visit)void reconnect();
-  });
+  }
+  document.addEventListener('visibilitychange',resume);
+  for(const name of ['bridge-chat-foreground','pageshow'])window.addEventListener(name,resume);
   document.addEventListener('bridge-auth-lost',()=>{if(visit)finished();});
   document.addEventListener('bridge-offline-leave',leaveLayout);
   document.addEventListener('bridge-chat-visible',()=>{

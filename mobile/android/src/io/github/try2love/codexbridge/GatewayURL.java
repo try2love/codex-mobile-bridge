@@ -29,11 +29,17 @@ public final class GatewayURL {
     public static String cookiePath(String base){return base.substring(httpOrigin(base).length())+"/";}
     public static String apiPath(String url,String base)throws Exception {String path=new URI(url).getRawPath();String prefix=cookiePath(base);return path.startsWith(prefix)?"/"+path.substring(prefix.length()):"";}
     public static boolean sameOrigin(String url,String origin){try{URI u=new URI(url);return u.getRawUserInfo()==null&&httpOrigin(url).equals(httpOrigin(origin))&&u.getRawPath()!=null&&u.getRawPath().startsWith(cookiePath(origin))&&!u.getRawPath().contains("%")&&!u.getRawPath().contains("/../");}catch(Exception e){return false;}}
-    /** Only internal navigation accepts an allowlisted provider query. Manual addresses stay strict. */
+    /** Only internal navigation accepts an allowlisted provider or explicit sign-in query. Manual addresses stay strict. */
     public static String targetBase(String value)throws Exception {
         URI u=new URI(value);String query=u.getRawQuery();
-        if(query!=null&&!query.matches("client=(codex|claude|deepseek|zcode|antigravity)"))throw new Exception("聊天链接无效");
+        if(query!=null&&!query.matches("client=(codex|claude|deepseek|zcode|antigravity)|login=password"))throw new Exception("聊天链接无效");
         String raw=value.split("[?#]",2)[0];return origin(raw);
+    }
+    static String passwordLogin(String base,String requested)throws Exception {
+        if(!origin(base).equals(base)||cloudArchive(base))throw new Exception("聊天链接无效");
+        String hash=requested==null?null:new URI(requested).getRawFragment();
+        if(hash!=null&&(hash.startsWith("pair=")||hash.startsWith("cmb-cloud=")))hash=null;
+        return base+"/?login=password"+(hash==null?"":"#"+hash);
     }
     public static boolean isChatPage(String url,String base){try{return base.equals(targetBase(url));}catch(Exception invalid){return false;}}
     static String[] offlineTarget(String base,String provider,String host,String id)throws Exception {

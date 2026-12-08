@@ -83,3 +83,68 @@ test('Android keeps the private offline anchor out of external URL validation an
  assert.match(method(android,'private void connect(String target,JSONObject offlineAnchor)'),/GatewayURL\.targetBase\(target\).*\?offlineAnchor=.*connectDocument\(url,target,base\)/s);
  assert.match(method(android,'public void onPageFinished(WebView view,String target)'),/target\.equals\(offlineTarget\).*epoch==documentEpoch.*GatewayURL\.isChatPage\(loaded,document\).*offlineBridge\.attach/s);
 });
+
+// Execute the production queue and probe callback without Android view adapters.
+function openingRoutes(moveChannel){
+ const entry=method(android,'private void openComputer(String address,String suffix,boolean userRequested)');
+ const javascript=value=>value.replaceAll('progress.put(', 'progress.set(').replaceAll('url.equals(address)', 'url===address')
+  .replaceAll('accepted->{', 'accepted=>{').replaceAll('current.getAsBoolean()', 'current()').replaceAll('String url=', 'const url=')
+  .replaceAll('boolean started=', 'const started=').replaceAll('verified.isEmpty()', '(verified.length===0)')
+  .replaceAll('verified.removeFirst()', 'verified.shift()').replaceAll('verified.contains(', 'verified.includes(')
+  .replaceAll('verified.addLast(', 'verified.push(').replaceAll('attempted.contains(', 'attempted.has(')
+  .replaceAll('this.run()', 'advance.run()').replaceAll('bindingUnchanged.getAsBoolean()', 'bindingUnchanged()');
+ const calls=[],scope={progress:new Map(),loginRequired:new Set(),incomplete:new Set(),verified:[],attempted:new Set(),render:{run(){}},moved:[false],address:'https://saved.example',suffix:'/#chat',d:{},current:()=>true,bindingUnchanged:()=>true,
+  connect:value=>calls.push(['connect',value]),moveChannel:(...args)=>{calls.push(['move',args[2]]);return moveChannel(...args);}};
+ vm.createContext(scope);
+ vm.runInContext('const advance={run(){'+javascript(method(entry,'public void run()'))+'}};function sample(url,ms,select){'+javascript(method(entry,'(url,ms,select)->'))+'}',scope);
+ return {scope,calls};
+}
+
+test('initial route selection continues after the first verified route cannot use its saved binding',()=>{
+ const {scope,calls}=openingRoutes(()=>false);
+ scope.sample('https://conflicted.example',12,true);scope.sample('https://saved.example',40,false);
+ assert.deepEqual(calls,[['move','https://conflicted.example'],['connect','https://saved.example/#chat']]);
+ assert.deepEqual([...scope.loginRequired],['https://conflicted.example']);
+});
+
+test('password recovery is reachable before probe completion and is not hijacked by native auth recovery',()=>{
+ for(const signature of ['private void openComputer(String address,String suffix,boolean userRequested)','void showConnectionError(','void gatewayMenu(']){
+  assert.match(method(android,signature),/使用密码登录/);
+ }
+ assert.match(method(android,'private void openDocument('),/passwordLoginPending="login=password"\.equals/);
+ assert.match(method(android,'private void openDocument('),/if\(cloudView\|\|passwordLoginPending\)web.loadUrl\(url\);else loadWithRecovery/);
+ assert.match(method(android,'void rememberConnection()'),/^\s*if\(passwordLoginPending\)return/);
+ assert.match(method(android,'private boolean checkChannels(String requested,boolean failure,String reason)'),/if\(passwordLoginPending\)return true/);
+ assert.match(android,/codexbridge-auth-lost:[^]*?if\(!cloudView&&!passwordLoginPending/);
+ assert.match(android,/codexbridge-session:[^]*?passwordLoginPending=false;authLossAttempted=false/);
+});
+
+test('initial route selection queues other proven candidates while a cookie write is in flight',()=>{
+ const {scope,calls}=openingRoutes(()=>true);
+ scope.sample('https://unreachable.example',-1,false);scope.sample('https://working.example',12,true);scope.sample('https://saved.example',40,false);
+ assert.deepEqual(calls,[['move','https://working.example']]);
+ assert.deepEqual([...scope.verified],['https://saved.example']);
+});
+
+test('an asynchronous cookie failure immediately advances a candidate whose proof already arrived',()=>{
+ let completion;const {scope,calls}=openingRoutes((a,d,url,requested,opening,current,failure,settled)=>{completion=settled;return true;});
+ scope.sample('https://failed-write.example',12,true);scope.sample('https://saved.example',40,false);completion(false);
+ assert.deepEqual([...scope.incomplete],['https://failed-write.example']);
+ assert.deepEqual(calls,[['move','https://failed-write.example'],['connect','https://saved.example/#chat']]);
+});
+
+test('failed candidates are tried once and an obsolete page cannot advance its queue',()=>{
+ const pending=[];const {scope,calls}=openingRoutes((a,d,url,requested,opening,current,failure,settled)=>{pending.push(settled);return true;});
+ scope.sample('https://first.example',12,true);scope.sample('https://second.example',40,false);scope.sample('https://first.example',12,false);
+ pending.shift()(false);assert.deepEqual(calls,[['move','https://first.example'],['move','https://second.example']]);
+ scope.sample('https://first.example',12,false);scope.sample('https://saved.example',50,false);scope.current=()=>false;pending.shift()(false);
+ assert.equal(calls.length,2);assert.deepEqual([...scope.attempted],['https://first.example','https://second.example']);
+});
+
+test('queued route proofs cannot authorize a newer login root',()=>{
+ let completion;const {scope,calls}=openingRoutes((a,d,url,requested,opening,current,failure,settled)=>{completion=settled;return true;});
+ scope.sample('https://first.example',12,true);scope.sample('https://second.example',40,false);scope.bindingUnchanged=()=>false;completion(false);
+ assert.deepEqual(calls,[['move','https://first.example']]);
+ assert.deepEqual([...scope.incomplete],['https://first.example','https://second.example']);
+ assert.equal(scope.verified.length,0);
+});

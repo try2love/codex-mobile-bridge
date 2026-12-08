@@ -310,9 +310,12 @@ function clearQuoteComposer(){if(typeof codexQuotes!=='undefined')codexQuotes?.r
 function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();$('mobile-binding-status').hidden=true;if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
 async function start(pairingToken=null){
   window.BridgeBootstrap?.waitingForAuth();
-  if(pairingToken===null&&await window.BridgeHotOffline?.startCloud())return;
+  const address=new URL(location.href),passwordLogin=pairingToken===null&&address.searchParams.get('login')==='password';
+  if(passwordLogin){address.searchParams.delete('login');history.replaceState(null,'',address.pathname+address.search+address.hash);}
+  if(!passwordLogin&&pairingToken===null&&await window.BridgeHotOffline?.startCloud())return;
   const auth=window.BridgeBootstrap?.readAuth?await window.BridgeBootstrap.readAuth(signal=>api('/api/auth',undefined,signal)):await api('/api/auth');
   if(['en','zh'].includes(auth.uiLanguage)){$('phone-language').value=auth.uiLanguage;$('phone-language').onchange();}
+  if(passwordLogin){csrf=auth.csrf;showLogin(auth.passwordless,auth.loginStatus);return;}
   if(pairingToken!==null){
     try{window.BridgeBootstrap?.pairingSubmitted();const result=await api('/api/pair',{token:pairingToken});csrf=result.csrf;await enter();return;}
     catch(error){
@@ -1234,7 +1237,7 @@ const offline=window.OfflineChatReader?.enabled;
 syncCodexOfflineComposer();
 const updates={kind:'session',provider:'codex',entry:isCodexEntry(host)?host:'',host,id};
 const syncTarget=(offline||syncScope)&&window.BridgeChatSync?{scope:syncScope,offline,legacyScope:cacheKey,provider:'codex',title:known?.title,updates,
-  url:sessionUrl(id,'sync',host),request:api,authorized:()=>listIdentity===authIdentity&&!$('app').hidden}:undefined;
+  url:sessionUrl(id,'sync',host),reconnectUrl:sessionUrl(id,'reconnect',host),request:api,authorized:()=>listIdentity===authIdentity&&!$('app').hidden}:undefined;
 const initialSync=syncTarget?window.BridgeChatSync.begin(syncTarget,active):null;
 try{if(window.BridgeFeatures)await window.BridgeFeatures.load('chat');}
 catch(error){

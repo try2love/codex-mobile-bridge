@@ -3,6 +3,7 @@ import android.content.Context;
 final class MobileStrings {
  private static final java.util.Map<String,String> values=new java.util.HashMap<>();
  static {
+  values.put("使用密码登录","Sign in with password");values.put("需验证登录","Sign-in required");values.put("连接未完成","Connection incomplete");
   values.put("云服务","Cloud service");values.put("官方云服务","Official cloud");values.put("自建云服务","Self-hosted cloud");
   values.put("国内直连最佳","Best for direct access in China");
   values.put("更多选项","More options");

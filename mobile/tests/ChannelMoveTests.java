@@ -8,7 +8,7 @@ public class ChannelMoveTests extends Context {
  final Prefs prefs=new Prefs();final WebView web=new WebView();final Handler homeHandler=new Handler();final OfflineBridge offlineBridge=new OfflineBridge();
  int channelTicket=1;String origin,pageOrigin,arrivingVia="";boolean pageReady=true;
  final Map<String,String> channelCookieOwners=new HashMap<>();
- Peer pendingPeer;final List<String> connected=new ArrayList<>();
+ boolean submitted;Peer pendingPeer;final List<String> connected=new ArrayList<>();
  static class Prefs implements SharedPreferences,SharedPreferences.Editor {
   final Map<String,Object> data=new HashMap<>();public String getString(String k,String d){return data.get(k) instanceof String?(String)data.get(k):d;}
   @SuppressWarnings("unchecked") public Set<String> getStringSet(String k,Set<String>d){return data.get(k) instanceof Set?new HashSet<>((Set<String>)data.get(k)):d;}
@@ -34,7 +34,7 @@ public class ChannelMoveTests extends Context {
   DeviceBinding.save(this,GatewayChannels.vault(ID),NAME,ROOT);DeviceBinding.save(this,from,NAME,ROOT);
   CookieManager.seed(from,NAME+"="+ROOT+"; Path=/; HttpOnly"+(from.startsWith("https://")?"; Secure":""));
  }
- void begin(String to,boolean opening){moveChannel(origin,GatewayChannels.record(prefs,origin),to,origin+"/#draft",opening,()->true,false);CookieManager.drain();}
+ void begin(String to,boolean opening){submitted=moveChannel(origin,GatewayChannels.record(prefs,origin),to,origin+"/#draft",opening,()->true,false);CookieManager.drain();}
  boolean finish(){Peer peer=pendingPeer;pendingPeer=null;return peer!=null&&peer.commit.getAsBoolean();}
  static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
  static String cookie(String address){return BindingSelection.cookie(CookieManager.getInstance().getCookie(address+"/"),NAME);}
@@ -46,8 +46,8 @@ public class ChannelMoveTests extends Context {
    check(DeviceBinding.load(f,pair[1]).token.equals(GatewayChannels.token(ROOT,pair[0],pair[1])),"exact target credential");cases++;
   }
   for(boolean opening:new boolean[]{true,false}){
-   ChannelMoveTests foreign=new ChannelMoveTests(SOURCE,SAME,true);foreign.begin(SAME,opening);check(CookieManager.writes==0&&foreign.pendingPeer==null,"foreign gateway never overwritten");cases++;
-   ChannelMoveTests unknown=new ChannelMoveTests(SOURCE,OTHER,false);CookieManager.seed(OTHER,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");unknown.begin(OTHER,opening);check(CookieManager.writes==0&&unknown.pendingPeer==null,"unknown cookie never overwritten");cases++;
+   ChannelMoveTests foreign=new ChannelMoveTests(SOURCE,SAME,true);foreign.begin(SAME,opening);check(!foreign.submitted&&CookieManager.writes==0&&foreign.pendingPeer==null&&foreign.connected.isEmpty(),"foreign gateway never overwritten or auto-opened");cases++;
+   ChannelMoveTests unknown=new ChannelMoveTests(SOURCE,OTHER,false);CookieManager.seed(OTHER,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");unknown.begin(OTHER,opening);check(!unknown.submitted&&CookieManager.writes==0&&unknown.pendingPeer==null&&unknown.connected.isEmpty(),"unknown cookie rejects this route without consuming the next candidate");cases++;
   }
   ChannelMoveTests hidden=new ChannelMoveTests(HTTP,"http://10.248.248.248:8788",false);CookieManager.seed(SOURCE,NAME+"="+NEW+"; Path=/; Secure; HttpOnly");hidden.begin("http://10.248.248.248:8788",true);check(CookieManager.writes==0,"hidden secure unknown rejected");cases++;
   for(boolean opening:new boolean[]{true,false}){
@@ -77,6 +77,19 @@ public class ChannelMoveTests extends Context {
   CookieManager.afterSet=old.rollback;identical.begin(SAME,false);int count=CookieManager.writes;old.rollback.run();check(CookieManager.writes==count&&identical.finish()&&identical.channelCookieOwners.isEmpty(),"new same-token owner survives old rollback");cases++;
   ChannelMoveTests queued=new ChannelMoveTests(SOURCE,SAME,false);queued.begin(SAME,false);Peer previous=queued.pendingPeer;queued.pendingPeer=null;queued.channelTicket++;previous.rollback.run();
   check(queued.channelCookieOwners.isEmpty(),"rollback releases only its own claims after enqueue");queued.channelTicket++;queued.begin(SAME,false);check(queued.finish()&&queued.channelCookieOwners.isEmpty(),"new operation before rollback callback survives");cases++;
+  ChannelMoveTests stable=new ChannelMoveTests(SOURCE,HTTP,false);
+  String stableName="codex_mobile_session_"+"7".repeat(24);
+  CookieManager.seed("http://10.248.248.248:8787",stableName+"="+NEW+"; Path=/; HttpOnly");
+  stable.begin(HTTP,true);
+  check(stable.submitted&&stable.connected.equals(List.of(HTTP+"/#draft")),"Test route starts without requiring the stable gateway cookie");
+  check(BindingSelection.cookie(CookieManager.getInstance().getCookie("http://10.248.248.248:8787/"),stableName).equals(stableName+"="+NEW),"same-host stable 8787 namespace unchanged");cases++;
+  String login=GatewayURL.passwordLogin(SOURCE,SOURCE+"/#aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee~local");
+  check(login.equals(SOURCE+"/?login=password#aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee~local")&&GatewayURL.targetBase(login).equals(SOURCE),"explicit login preserves the requested chat");cases++;
+  check(GatewayURL.passwordLogin(SOURCE,SOURCE+"/#pair="+ROOT).equals(SOURCE+"/?login=password"),"password fallback does not replay a pairing token");cases++;
+  for(String url:new String[]{SOURCE+"/?login=password&token=secret",SOURCE+"/?login=other"}){
+   try{GatewayURL.targetBase(url);throw new AssertionError("arbitrary auth query accepted");}catch(Exception expected){}cases++;
+  }
+  try{GatewayURL.connection(login);throw new AssertionError("manual addresses gained internal login query");}catch(Exception expected){}cases++;
   System.out.println("PASS exact Android moveChannel: "+cases+" cases; JDK CookieManager, not Android WebView acceptance");
  }
  // PRODUCTION_MOVE_CHANNEL

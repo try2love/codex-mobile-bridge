@@ -27,3 +27,5 @@ Android 用户反馈运行状态已更新，正文和过程仍停留在旧内容
 此前的[实时展示与缓存持久化分离](2026-11-23-live-chat-cache-isolation.md)保持有效，本次修复负责只读来源变化与前台恢复。
 
 [网关业务更新订阅](../architecture/2026-11-30-gateway-update-subscriptions.md)负责唤醒在线校准，继续使用本篇的版本和过程恢复规则。
+
+[手机绑定入口与前台静默恢复](2026-12-08-mobile-binding-and-foreground-recovery.md)补齐原生前台事件、热离线身份证明取消及已有桌面 owner 的被动重连，保留本篇的读取和计时规则。
