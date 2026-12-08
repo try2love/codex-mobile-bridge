@@ -84,16 +84,25 @@ class ChatTurnReview {
         const heading=this.node('summary','chat-diff-hunk-heading',lines[0].startsWith('@@')?lines.shift():BridgeI18n.t('补丁'));
         const code=this.node('div','chat-diff-lines');
         let old=0,current=0;const match=heading.textContent.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);if(match){old=Number(match[1]);current=Number(match[2]);}
+        const headers=/^(diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |rename (from|to) )/;
+        const patch=!!match||lines.some(line=>line.startsWith('+')||line.startsWith('-'))&&lines.every(line=>!line||/^[ +\-\\]/.test(line)||headers.test(line));
+        const records=[];
         code.classList.toggle('is-unlocated',!match);
+        if(lines.at(-1)==='')lines.pop();
         for(const line of lines){
-          const type=line.startsWith('+')&&!line.startsWith('+++')?'added':line.startsWith('-')&&!line.startsWith('---')?'removed':line.startsWith(' ')?'context':'meta';
+          const meta=(!match&&headers.test(line))||line.startsWith('\\ No newline');
+          const type=meta?'meta':patch&&line.startsWith('+')?'added':patch&&line.startsWith('-')?'removed':patch&&!line.startsWith(' ')?'meta':'context';
+          const prefix=patch&&!meta&&/^[ +\-]/.test(line)?line[0]:'',source=prefix?line.slice(1):line;
           const row=this.node('div','chat-diff-line '+type);
           const a=this.node('span','chat-diff-number',old&&['removed','context'].includes(type)?String(old++):'');
           const b=this.node('span','chat-diff-number',current&&['added','context'].includes(type)?String(current++):'');
           a.setAttribute('aria-hidden','true');b.setAttribute('aria-hidden','true');
-          row.append(a,b,this.node('code','',line||' '));code.append(row);
+          const text=this.node('code','',source);
+          row.append(a,b,this.node('span','chat-diff-sign',prefix),text);code.append(row);
+          records.push({type,source,node:text});
         }
         hunk.append(heading,code);animateChatDisclosure(hunk);content.append(hunk);
+        this.highlightPatch(code,records,entry.file.path);
       });
     }else if(entry.loaded&&!entry.available)content.append(this.node('p','chat-review-state',BridgeI18n.t('此记录未保存补丁')));
     const actions=this.node('div','chat-review-actions');
@@ -103,6 +112,36 @@ class ChatTurnReview {
     }
     if(entry.text){const copy=this.button(BridgeI18n.t('复制补丁'),()=>window.BridgeClipboard?.copy(()=>entry.text,copy));copy.disabled=entry.next!==null;actions.append(copy);}
     content.append(actions);this.body.scrollTop=top;
+  }
+  highlightPatch(container,records,path){
+    const syntax=window.BridgeCodeSyntax,language=syntax?.languageFor(path.split('.').pop());
+    if(!language||!syntax.eligible(records.map(row=>row.source).join('\n')))return;
+    const highlight=()=>{
+      if(this.disposed||!container.isConnected)return;
+      // Tokenize each side independently so a removed multiline string/comment
+      // cannot leak its syntax state into the added version.
+      for(const removed of [true,false]){
+        const rows=records.filter(row=>row.type!=='meta'&&row.type!==(removed?'added':'removed'));
+        const targets=rows.map(row=>removed&&row.type==='context'?null:row.node);
+        for(const node of targets)node?.replaceChildren();
+        let index=0;
+        const append=(tokens,classes=[])=>{
+          for(const token of Array.isArray(tokens)?tokens:[tokens]){
+            if(typeof token!=='string'){append(token.content,[...classes,['token',token.type,...[].concat(token.alias||[])].join(' ')]);continue;}
+            const parts=token.split('\n');
+            parts.forEach((part,i)=>{
+              if(i)index++;
+              let parent=targets[index];if(!parent||!part)return;
+              for(const cls of classes){const span=this.node('span',cls);parent.append(span);parent=span;}
+              parent.append(document.createTextNode(part));
+            });
+          }
+        };
+        append(syntax.tokenize(rows.map(row=>row.source).join('\n'),language));
+      }
+    };
+    if(window.Prism)highlight();
+    else window.BridgeFeatures?.load('syntax').then(highlight).catch(()=>{});
   }
   async loadAgent(){
     this.body.replaceChildren(this.node('p','chat-review-state',BridgeI18n.t('正在读取任务记录…')));

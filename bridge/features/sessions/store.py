@@ -235,6 +235,17 @@ def native_file_changes(items):
             if not isinstance(change, dict) or not isinstance(change.get('path'), str):
                 continue
             diff = change.get('diff', change.get('unified_diff', ''))
+            # Native App add/delete events put the entire file in `diff`.
+            # Its leading +/- characters are source text, not patch markers.
+            kind = change.get('kind')
+            kind = kind.get('type') if isinstance(kind, dict) else None
+            if kind in ('add', 'delete') and isinstance(diff, str) and diff:
+                lines = diff.splitlines()
+                count = len(lines)
+                header = f'@@ -0,0 +1,{count} @@' if kind == 'add' else f'@@ -1,{count} +0,0 @@'
+                prefix = '+' if kind == 'add' else '-'
+                ending = '\n' if diff.endswith(('\n', '\r')) else '\n\\ No newline at end of file\n'
+                diff = header + '\n' + '\n'.join(prefix + line for line in lines) + ending
             content_diff = not diff and change.get('type') in ('add', 'delete') and isinstance(change.get('content'), str)
             if content_diff:
                 prefix = '+' if change['type'] == 'add' else '-'

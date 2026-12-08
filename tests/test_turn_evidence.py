@@ -4,9 +4,32 @@ import unittest
 from bridge.features.sessions.model import normalize_state
 from bridge.features.sessions.timeline import Timeline, DETAIL_CHARS
 from bridge.features.sessions.sync import body, parse_query
+from bridge.features.sessions.store import native_file_changes
 
 
 class TurnEvidenceTests(unittest.TestCase):
+    def test_native_add_delete_diff_is_file_content_not_patch_syntax(self):
+        source = '# Notes\n-item\n+++literal\n@@ source, not a hunk\nlast'
+        for kind, prefix in [('add', '+'), ('delete', '-')]:
+            with self.subTest(kind=kind):
+                change = native_file_changes([{'type': 'fileChange', 'status': 'completed', 'changes': [
+                    {'path': 'notes.md', 'kind': {'type': kind}, 'diff': source}]}])[0]
+                self.assertEqual((change['added'], change['removed']), (5, 0) if kind == 'add' else (0, 5))
+                lines = change['diff'].splitlines()
+                self.assertEqual(lines[0], '@@ -0,0 +1,5 @@' if kind == 'add' else '@@ -1,5 +0,0 @@')
+                self.assertEqual(lines[1:6], [prefix + line for line in source.splitlines()])
+                self.assertEqual(lines[6], '\\ No newline at end of file')
+
+    def test_created_then_updated_file_preserves_order_and_native_counts(self):
+        update = '@@ -1 +1 @@\n-old\n+new\n'
+        changes = native_file_changes([
+            {'type': 'fileChange', 'id': 'create', 'changes': [{'path': 'file.js', 'kind': {'type': 'add'}, 'diff': 'old\n\n'}]},
+            {'type': 'fileChange', 'id': 'edit', 'changes': [{'path': 'file.js', 'kind': {'type': 'update'}, 'diff': update}]},
+        ])
+        self.assertEqual(len(changes), 1)
+        self.assertEqual((changes[0]['added'], changes[0]['removed']), (3, 1))
+        self.assertEqual(changes[0]['diff'], '@@ -0,0 +1,2 @@\n+old\n+\n\n' + update)
+
     def test_patch_chunks_are_scoped_to_turn_and_file_and_invalidate_equal_count_edits(self):
         patch = '@@ -1 +1 @@\n-old\n+' + 'x' * (DETAIL_CHARS * 2)
         turns = [{'id': name, 'status': 'completed', 'messages': [], 'fileChanges': [

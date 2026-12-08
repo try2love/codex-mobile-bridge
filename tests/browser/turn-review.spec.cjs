@@ -1,6 +1,61 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
+test('native patch syntax, change colors and compact message spacing survive wrap and theme changes',async({page,context,baseURL},testInfo)=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  const compact=!testInfo.project.name.endsWith('wide');
+  await page.evaluate(async compact=>{
+    await BridgeFeatures.load('chat');
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('syntax-review','local',{cwd:'/fixture'});
+    const timeline=new ChatTimeline({viewport:document.getElementById('timeline'),container:document.getElementById('messages'),request:async()=>({}),url:()=>'',renderText:renderMarkdown});
+    const container=document.getElementById('messages');container.replaceChildren();container.classList.toggle('chat-compact-layout',compact);
+    for(const role of ['user','assistant'])container.append(timeline.renderRow({key:role,role,kind:role==='user'?'userMessage':'agentMessage',text:'First paragraph.\n\nSecond paragraph.',model:'gpt-5',effort:'high',timestamp:1700000000000},false));
+    window.patchSource=['diff --git a/source.cjs b/source.cjs','--- a/source.cjs','+++ b/source.cjs','@@ -1,4 +1,4 @@','-/* previous comment','-const retired = 1;','-*/','-const label = "old";','+const next = `first','+second`;','+// current comment','+const label = "<img src=x onerror=alert(1)>";','@@ -5 +5 @@','---old;','+++next;'].join('\n');
+    window.patchReads=0;window.patchSplit=patchSource.indexOf('onerror')+3;
+    workbench.reviewTurn({row:{key:'colors',version:'v1',fileSummary:{basis:'recorded',files:[{path:'source.cjs',added:5,removed:5}]}},index:0,readPatch:async()=>{
+      const first=++patchReads===1;return {available:true,text:first?patchSource.slice(0,patchSplit):patchSource.slice(patchSplit),next:first?patchSplit:null};
+    }});
+  },compact);
+  await expect(page.locator('.chat-diff-line.added .token.keyword').first()).toHaveText('const');
+  await expect(page.getByRole('button',{name:'复制补丁',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'加载后续补丁',exact:true}).click();
+  await expect(page.getByRole('button',{name:'复制补丁',exact:true})).toBeEnabled();
+  await expect(page.locator('.chat-diff-line.added')).toHaveCount(5);
+  await expect(page.locator('.chat-diff-line.removed')).toHaveCount(5);
+  await expect(page.locator('.chat-diff-line.removed').nth(1).locator('.token.comment')).toContainText('const retired');
+  await expect(page.locator('.chat-diff-line.added').nth(1).locator('.token.string').first()).toContainText('second');
+  await expect(page.locator('.chat-diff-line.added').last()).toContainText('+++next;');
+  expect(await page.locator('.chat-diff-content img').count()).toBe(0);
+  for(const theme of ['light','dark']){
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    const colors=await page.evaluate(()=>{
+      const added=document.querySelector('.chat-diff-line.added'),removed=document.querySelector('.chat-diff-line.removed');
+      return {added:getComputedStyle(added).backgroundColor,removed:getComputedStyle(removed).backgroundColor,keyword:getComputedStyle(added.querySelector('.token.keyword')).color,code:getComputedStyle(added.querySelector('code')).color};
+    });
+    expect(colors.added).toBe(theme==='light'?'rgb(231, 243, 235)':'rgb(32, 56, 41)');
+    expect(colors.removed).toBe(theme==='light'?'rgb(251, 233, 235)':'rgb(67, 41, 41)');
+    expect(colors.keyword).not.toBe(colors.code);
+  }
+  await page.evaluate(()=>{window.BridgeClipboard.copy=getText=>{window.copiedPatch=getText();};});
+  await page.getByRole('button',{name:'复制补丁',exact:true}).click();
+  expect(await page.evaluate(()=>copiedPatch===patchSource&&patchReads===2)).toBe(true);
+  await page.locator('.chat-review-head button[aria-label="关闭"]').click();await expect(page.locator('.chat-review')).toHaveCount(0);
+  const gaps=await page.evaluate(()=>{
+    const user=document.querySelector('.message.user'),assistant=document.querySelector('.message.assistant');
+    const measure=node=>({bodyToActions:node.querySelector('.message-actions').getBoundingClientRect().top-node.querySelector('.message-body').getBoundingClientRect().bottom,
+      trailingParagraph:parseFloat(getComputedStyle(node.querySelector('.markdown-body').lastElementChild).marginBottom),buttonHeight:node.querySelector('.message-copy').getBoundingClientRect().height});
+    return {user:measure(user),assistant:measure(assistant),bottom:parseFloat(getComputedStyle(user).paddingBottom),heading:parseFloat(getComputedStyle(assistant.querySelector('.who')).marginBottom)};
+  });
+  expect(gaps.user.bodyToActions).toBe(compact?2:8);
+  expect(gaps.assistant.bodyToActions).toBe(compact?2:8);
+  expect(gaps.bottom).toBe(compact?4:12);expect(gaps.heading).toBe(compact?4:10);
+  if(compact){expect(gaps.user.trailingParagraph).toBe(0);expect(gaps.assistant.trailingParagraph).toBe(0);}
+  expect(gaps.user.buttonHeight).toBeGreaterThanOrEqual(32);
+});
+
 test('password fallback is reachable even with an authenticated gateway session',async({page,context,baseURL})=>{
   const writes=[];
   await context.route('**/*',route=>{
