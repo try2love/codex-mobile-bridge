@@ -260,6 +260,34 @@ class DeepSeekMigrationTests(unittest.TestCase):
             self.assertEqual({path: path.read_bytes() for path in before}, before)
             self.assertFalse(self.new_path.exists())
 
+    def test_record_location_revision11_predecessor_is_reused_without_writes(self):
+        from bridge.clients.deepseek import setup
+        source = self.old.directory/'mobile-host.mjs'
+        content = b'// shipped 069ba77e revision 11 connector with record-path reads'
+        source.write_bytes(content)
+        original_sha = hashlib.sha256
+        for predecessor in ('09ee614a174ee873c084a6e414e25fd02a24d91f8e78c66989b057992ffb5ef0',
+                            'b01095441868d1cd719be1fc207a46fed569111892eed877c9aab13fda6a045d'):
+            with self.subTest(source_sha256=predecessor):
+                before = {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                          for path in (*self.old.directory.iterdir(), self.profile)}
+                def digest(value):
+                    return Mock(hexdigest=lambda: predecessor) if value == content else original_sha(value)
+                with patch.object(setup.hashlib, 'sha256', side_effect=digest):
+                    adapter = DeepSeek(self.new_path, self.home)
+                    discovered = adapter.discover_existing()
+                    self.assertTrue(discovered['reused'])
+                    self.assertFalse(discovered['updateRequired'])
+                    self.assertFalse(discovered['restartRequired'])
+                    self.assertTrue(adapter.ensure_installed()['reused'])
+                    self.assertEqual(adapter.directory, self.old.directory)
+                    self.assertEqual(adapter.receipts_path, self.old.directory.parent/'requests.sqlite')
+                self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                                          for path in before})
+                self.assertFalse(self.new_path.exists())
+        with self.assertRaisesRegex(ValueError, '已有 Harness 接入无法验证'):
+            DeepSeek(self.new_path, self.home).discover_existing()
+
     def test_current_source_lf_and_crlf_are_reused_as_current_without_writes(self):
         source = self.old.directory/'mobile-host.mjs'
         current = Path(__file__).resolve().parents[1]/'bridge/clients/deepseek/host.mjs'

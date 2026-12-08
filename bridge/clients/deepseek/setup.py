@@ -84,7 +84,10 @@ COMPATIBLE_OFFICIAL_SOURCES = ('1608bf0b7b4c1f6e2927a1103467b3c56dfaef4d80c68213
                                'd9b394e55b8436209ead3a953da0d374cb08f2454848718db0eb6a59e7ee9a1f',
                                # Revision 11 before saved-record path reads (069ba77e), LF and CRLF.
                                '0c6a9586ecb2e52c6392f576dda7c1bddb1629ceb41e757bef27c905869db228',
-                               'bdc236e7f02cc59a9a23b917683849d1a14473e8145dad14af6e7ae2934c2c71')
+                               'bdc236e7f02cc59a9a23b917683849d1a14473e8145dad14af6e7ae2934c2c71',
+                               # Revision 11 with saved-record paths (069ba77e), before internal-error classification.
+                               '09ee614a174ee873c084a6e414e25fd02a24d91f8e78c66989b057992ffb5ef0',
+                               'b01095441868d1cd719be1fc207a46fed569111892eed877c9aab13fda6a045d')
 
 def without_empty_array(text):
     """Remove only an otherwise empty YAML document's array tokens.
