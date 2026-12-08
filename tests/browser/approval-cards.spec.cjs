@@ -4,12 +4,14 @@ test.beforeEach(async({page})=>{
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
   await page.evaluate(async()=>{await BridgeFeatures.load('chat');document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');currentId='approval-fixture';currentHost='local';window.sent=[];api=async(url,body)=>{sent.push(body);return {status:'accepted'};};});
 });
-test('question cards show radio choices, free text and explicit submission',async({page},info)=>{
+test('question cards keep compact choices, optional free text and explicit submission',async({page},info)=>{
   await page.evaluate(()=>renderApprovals([{id:'choice',method:'bridge/requestUserInputAsync',supported:true,params:{questions:[{id:'layout',question:'希望先检查哪一种会话布局？',options:[{label:'窄屏',description:'适用于手机。'},{label:'宽屏',description:'适用于平板和电脑。'}]}]}}]));
-  const card=page.locator('#approvals .approval');await expect(card.getByRole('radio',{name:'窄屏 适用于手机。'})).toBeChecked();
-  await card.getByRole('radio',{name:'宽屏 适用于平板和电脑。'}).check();expect(await page.evaluate(()=>sent)).toEqual([]);
+  const card=page.locator('#approvals .approval'),choices=card.getByRole('combobox');await expect(choices).toHaveValue('');
+  await expect(card.locator('.approval-reply-region')).toHaveJSProperty('inert',true);
+  expect(await card.locator('.approval-reply-region').evaluate(n=>n.getBoundingClientRect().height)).toBe(0);
+  await choices.selectOption('宽屏');expect(await page.evaluate(()=>sent)).toEqual([]);
   await page.screenshot({animations:'disabled',path:info.outputPath('question-card.png')});
-  await card.getByRole('textbox',{name:'输入你的回复'}).fill('先检查横屏');await expect(card.locator('input:checked')).toHaveCount(0);
+  await choices.selectOption('__custom__');await card.getByRole('textbox',{name:'输入你的回复'}).fill('先检查横屏');
   await card.getByRole('button',{name:'发送',exact:true}).click();
   expect(await page.evaluate(()=>sent)).toEqual([{requestId:'choice',response:{answers:{layout:['先检查横屏']}}}]);
   await expect(card.getByRole('button',{name:'发送',exact:true})).toBeDisabled();

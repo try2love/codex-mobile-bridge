@@ -3,7 +3,6 @@
 // Presentation only. Request IDs, decision scopes, submission and replay guards
 // stay with the owning chat controller.
 const ChatApprovalUI=(()=>{
-  let serial=0;
   const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
   function heading(card,label,question=false){
     const head=node('h3','approval-heading'),icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -15,16 +14,16 @@ const ChatApprovalUI=(()=>{
   function question(value){
     const field=node('fieldset','approval-question');field.dataset.question=value.id;
     field.append(node('legend','',value.question||value.header||value.id));
-    const options=node('div','approval-options'),name='approval-choice-'+(++serial),inputs=[];
     const custom=node('textarea','approval-reply');custom.rows=2;custom.placeholder=BridgeI18n.t('回复…');custom.setAttribute('aria-label',BridgeI18n.t('输入你的回复'));
-    for(const [index,option] of (value.options||[]).entries()){
-      const label=node('label','approval-option'),input=node('input');input.type='radio';input.name=name;input.value=option.label;input.checked=index===0;
-      const text=node('span','approval-option-text');text.append(node('span','',option.label));if(option.description)text.append(node('small','',option.description));
-      input.onchange=()=>{custom.value='';};inputs.push(input);label.append(input,text);options.append(label);
-    }
-    custom.oninput=()=>{if(custom.value.length)for(const input of inputs)input.checked=false;};
-    if(!inputs.length)custom.required=true;
-    field.append(options,custom);field.answer=()=>custom.value.trim()?custom.value:inputs.find(input=>input.checked)?.value||'';
+    if(value.options?.length){
+      const select=node('select','approval-select');select.setAttribute('aria-label',value.question||value.header||value.id);
+      select.append(new Option(BridgeI18n.t('请选择…'),''));
+      for(const option of value.options)select.append(new Option(option.label+(option.description?' — '+option.description:''),option.label));
+      select.append(new Option(BridgeI18n.t('自行填写'),'__custom__'));
+      const region=node('div','approval-reply-region'),inner=node('div');inner.append(custom);region.append(inner);region.inert=true;
+      select.onchange=()=>{const open=select.value==='__custom__';region.classList.toggle('is-open',open);region.inert=!open;};
+      field.append(select,region);field.answer=()=>select.value==='__custom__'?custom.value:select.value;
+    }else{custom.required=true;field.append(custom);field.answer=()=>custom.value;}
     return field;
   }
   return {heading,question};

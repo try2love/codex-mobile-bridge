@@ -1463,6 +1463,7 @@ function renderAsyncApproval(request, previous){
       actions.append(skip);field.append(actions);
     }
     field.querySelector('button[type="submit"]')?.remove();
+    const select=field.querySelector('select');if(select){select.options[0].textContent=t('请选择…');select.options[select.options.length-1].textContent=t('自行填写');}
     const reply=field.querySelector('textarea');reply.placeholder=t('回复…');reply.setAttribute('aria-label',t('输入你的回复'));
     field.querySelector('[data-action="skip-question"]').textContent=t('跳过');
     field.querySelector('[data-action="skip-question"]').onclick=()=>submit({action:'skip',questionId:question.id});

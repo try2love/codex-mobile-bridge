@@ -106,6 +106,21 @@ function chatTurnProcessRow(row){
   return !row.fileSummary&&(row.role==='user'&&row.interaction==='response'||row.role==='activity'||chatActivityKind(row)==='reasoning'||
     row.role==='assistant'&&row.phase==='commentary');
 }
+function refreshChatStickyLocator(viewport){
+  if(!viewport?.addEventListener||typeof requestAnimationFrame==='undefined')return;
+  if(!viewport.__chatLocatorUpdate){
+    viewport.__chatLocatorUpdate=()=>{
+      const top=viewport.getBoundingClientRect().top+viewport.clientTop+(parseFloat(getComputedStyle(viewport).paddingTop)||0);
+      for(const control of viewport.querySelectorAll('.chat-turn-locator')){
+        const edge=top+(parseFloat(getComputedStyle(control).top)||0);
+        control.classList.toggle('is-stuck',viewport.scrollTop>0&&control.getBoundingClientRect().top<=edge+1);
+      }
+    };
+    viewport.addEventListener('scroll',viewport.__chatLocatorUpdate,{passive:true});
+  }
+  // Turn controls are assembled before insertion. Read geometry next frame.
+  requestAnimationFrame(viewport.__chatLocatorUpdate);
+}
 function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,responsive=false,compact=true}={}){
   container.classList.toggle('chat-compact-layout',responsive&&compact);
   const turns=new Map(),nodeByKey=new Map(nodes.map(node=>[node.dataset.key,node])),managed=new Set();
@@ -197,6 +212,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       const text=label;
       if(control.textContent!==text)control.textContent=text;
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
+      if(locate)refreshChatStickyLocator(viewport);
     };
     const toggle=open=>{
       if(responsive)control.__chatLayoutOpen[control.__chatLayout]=open;
@@ -207,7 +223,15 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     control.onclick=()=>{
       if(locate){
         const target=processNodes.find(node=>!node.hidden);
-        target?.scrollIntoView({block:'start'});
+        if(viewport&&control.isConnected&&typeof getComputedStyle==='function'){
+          // Measure the original flow position, not its currently pinned box.
+          // Restore sticky positioning before the browser can paint a frame.
+          const position=control.style.position;control.style.position='static';
+          const top=control.getBoundingClientRect().top,spacing=parseFloat(getComputedStyle(control).marginTop)||6;
+          control.style.position=position;
+          viewport.scrollTop+=top-viewport.getBoundingClientRect().top-viewport.clientTop-(parseFloat(getComputedStyle(viewport).paddingTop)||0)-spacing;
+          refreshChatStickyLocator(viewport);
+        }else target?.scrollIntoView({block:'start'});
         control.classList.add('is-locating');clearTimeout(control.__locateFeedback);
         control.__locateFeedback=setTimeout(()=>control.classList.remove('is-locating'),2500);
         return;

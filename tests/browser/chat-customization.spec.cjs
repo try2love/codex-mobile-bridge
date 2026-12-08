@@ -222,7 +222,7 @@ test('new process cards and preview requests use the selected layout without rea
   await dialog.getByRole('button',{name:'窄屏',exact:true}).click();await expect(preview.locator('[data-part=output]')).toHaveAttribute('open');
   await dialog.getByRole('button',{name:'全屏预览',exact:true}).click();
   await dialog.getByLabel('示例运行状态').selectOption('needsInput');
-  await expect(preview.getByRole('radio',{name:'窄屏',exact:true})).toBeChecked();
+  await preview.getByRole('combobox',{name:'优先检查哪一种布局？'}).selectOption('窄屏');
   expect((await preview.boundingBox()).width).toBeLessThanOrEqual(430);
   await preview.locator('.approval').scrollIntoViewIfNeeded();await page.screenshot({animations:'disabled',path:info.outputPath('preview-question.png')});
   await preview.locator('.approval').getByRole('button',{name:'发送',exact:true}).click();await expect(dialog.getByLabel('示例运行状态')).toHaveValue('completed');
@@ -232,4 +232,17 @@ test('new process cards and preview requests use the selected layout without rea
   await expect(page.locator('#message')).toHaveValue('保留未发送草稿');
   await dialog.getByRole('button',{name:'退出预览',exact:true}).click();
   await dialog.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();
+});
+
+test('run timer only gains a background after sticking to the viewport edge',async({page},info)=>{
+  await page.setViewportSize({width:info.project.name.endsWith('narrow')?390:1280,height:540});
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization');
+  await dialog.getByLabel('示例运行状态').selectOption('inProgress');await dialog.getByRole('button',{name:'全屏预览',exact:true}).click();
+  const viewport=dialog.locator('.chat-preview-timeline'),timer=viewport.locator('.chat-turn-locator');
+  await viewport.evaluate(n=>{n.style.paddingTop='17px';n.scrollTop=0;});await expect(timer).not.toHaveClass(/is-stuck/);await expect(timer).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await viewport.evaluate(n=>n.scrollTop=n.scrollHeight);
+  await expect(timer).toHaveClass(/is-stuck/);await expect(timer).not.toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await page.screenshot({animations:'disabled',path:info.outputPath('timer-stuck.png')});
+  await timer.click();await expect(timer).not.toHaveClass(/is-stuck/);await expect(timer).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await page.screenshot({animations:'disabled',path:info.outputPath('timer-inline.png')});
 });
