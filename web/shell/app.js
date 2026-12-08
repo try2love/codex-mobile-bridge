@@ -354,6 +354,7 @@ async function enter(authInfo,{preview=false}={}){
   const verified=authInfo?.authenticated?authInfo:await api('/api/auth');
   if(!verified.authenticated)throw Error(t('登录状态暂不可用'));
   if(!preview){
+    void window.BridgeDisplayPreferences?.bind(verified,api);
     await window.BridgeChatSyncCache?.bind(verified);
     window.BridgeHotOffline?.rememberCloud(verified);
     void window.BridgeHistoryTransfer?.connect(api,{open:historyTransferRequested});historyTransferRequested=false;

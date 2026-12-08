@@ -22,6 +22,16 @@ test('a delayed restore cannot overwrite a user edit',async()=>{
  assert.equal(p.events.some(e=>e.type==='bridge-appearance-restored'),false);
 });
 
+test('gateway synchronization wins over an in-flight native cache restore',async()=>{
+ const p=page(new Map([['appearance',{fontSize:12}]]));
+ p.window.BridgeDisplayPreferences={active:()=>true};await tick();
+ assert.equal(p.events.some(e=>e.type==='bridge-appearance-restored'),false);
+ const before=p.commands.length;p.document.dispatchEvent({type:'bridge-display-identity'});await tick();
+ assert.equal(p.commands.length,before);
+ p.document.dispatchEvent({type:'bridge-appearance-change',detail:{fontSize:24}});await tick();
+ assert.equal(p.commands.at(-1).op,'write');assert.equal(p.commands.at(-1).value.fontSize,24);
+});
+
 test('toolbar layout persists across a fresh transfer document and ignores a late restore after editing',async()=>{
  const store=new Map(),first=page(store);await tick();
  first.window.dispatchEvent({type:'bridge-composer-preferences-change',detail:{layout:{bottomLeft:['quota','model']}}});await tick();

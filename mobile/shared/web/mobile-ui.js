@@ -492,9 +492,10 @@
     let edited=false,restoreGeneration=0;
     events.addEventListener(changed,event=>{edited=true;request('write',key,event.detail,true);});
     async function restore(){
+      if(window.BridgeDisplayPreferences?.active())return;
       const generation=++restoreGeneration;
       const value=await request('read',key);
-      if(generation!==restoreGeneration)return;
+      if(generation!==restoreGeneration||window.BridgeDisplayPreferences?.active())return;
       if(!edited&&value&&typeof value==='object'){
         try{localStorage.setItem(localKey,JSON.stringify(value));}catch{}
         events.dispatchEvent(new CustomEvent(restored,{detail:value}));

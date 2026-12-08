@@ -1,5 +1,6 @@
 'use strict';
-// Appearance is local to this browser; no desktop or account settings are changed.
+// Appearance is cached locally; authenticated gateways can share display settings
+// across entry URLs without changing native client or account settings.
 const ChatLayoutPreferences=typeof ChatPreferences==='undefined'?require('./chat-preferences.js'):ChatPreferences;
 const ChatAppearance=(()=>{
   const defaults={theme:'system',accent:'#4664ed',fontSize:16,codeSize:13,density:'standard',listFontSize:null,listDensity:'standard',listSessionGap:null,listHeaderGap:0,showReasoning:true,showProcess:true,showToolImages:true,showActivity:true,showComputer:true,showPushplus:true,showAccounts:true,showFileThumbnails:true,chatLayouts:ChatLayoutPreferences.layouts()};

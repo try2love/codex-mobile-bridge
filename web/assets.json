@@ -25,6 +25,7 @@
     "features/chat/history-transfer-task.js",
     "features/chat/history-transfer.js",
     "features/chat/approval-ui.js",
+    "features/settings/display-preferences.js",
     "shell/app.js"
   ],
   "/bootstrap.js": ["features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js", "shared/interface-icons.js", "shared/control-hints.js"],
