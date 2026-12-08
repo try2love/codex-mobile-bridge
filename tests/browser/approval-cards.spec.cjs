@@ -7,6 +7,7 @@ test.beforeEach(async({page})=>{
 test('question cards keep compact choices, optional free text and explicit submission',async({page},info)=>{
   await page.evaluate(()=>renderApprovals([{id:'choice',method:'bridge/requestUserInputAsync',supported:true,params:{questions:[{id:'layout',question:'希望先检查哪一种会话布局？',options:[{label:'窄屏',description:'适用于手机。'},{label:'宽屏',description:'适用于平板和电脑。'}]}]}}]));
   const card=page.locator('#approvals .approval'),choices=card.getByRole('combobox');await expect(choices).toHaveValue('');
+  expect(Math.round((await choices.boundingBox()).height)).toBeGreaterThanOrEqual(44);
   await expect(card.locator('.approval-reply-region')).toHaveJSProperty('inert',true);
   expect(await card.locator('.approval-reply-region').evaluate(n=>n.getBoundingClientRect().height)).toBe(0);
   await choices.selectOption('宽屏');expect(await page.evaluate(()=>sent)).toEqual([]);

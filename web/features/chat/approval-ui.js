@@ -22,7 +22,8 @@ const ChatApprovalUI=(()=>{
       select.append(new Option(BridgeI18n.t('自行填写'),'__custom__'));
       const region=node('div','approval-reply-region'),inner=node('div');inner.append(custom);region.append(inner);region.inert=true;
       select.onchange=()=>{const open=select.value==='__custom__';region.classList.toggle('is-open',open);region.inert=!open;};
-      field.append(select,region);field.answer=()=>select.value==='__custom__'?custom.value:select.value;
+      const choice=node('div','approval-choice');choice.append(select);
+      field.append(choice,region);field.answer=()=>select.value==='__custom__'?custom.value:select.value;
     }else{custom.required=true;field.append(custom);field.answer=()=>custom.value;}
     return field;
   }
