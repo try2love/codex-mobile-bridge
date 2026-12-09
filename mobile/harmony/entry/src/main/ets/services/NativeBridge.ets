@@ -3,6 +3,9 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { DocumentGuard } from './DocumentGuard';
 import { NativePreferences } from './NativePreferences';
+import { GatewayHttp } from './GatewayHttp';
+import { DeviceBinding } from './DeviceBinding';
+import { ArchiveObject } from './OfflineArchive';
 
 interface DisplayRequest {
   id: string;
@@ -19,6 +22,8 @@ export class NativeBridge {
   private guard: DocumentGuard;
   private prefs: NativePreferences;
   private token: string;
+  private displayBinding: string = '';
+  private displayIdentity: Promise<string> | null = null;
   channels: ((value: string) => string | null) | undefined = undefined;
   offline: ((value: string) => string | null) | undefined = undefined;
   systemBars: ((top: string, bottom: string, current: () => boolean) => void) | undefined = undefined;
@@ -88,15 +93,35 @@ export class NativeBridge {
   }
 
   private async display(command: DisplayRequest, generation: number): Promise<void> {
-    let value: Object | null = null;
-    if (command.op === 'write') {
-      if (!command.value || typeof command.value !== 'object' || Array.isArray(command.value)) { return; }
-      await this.prefs.save(command.key, JSON.stringify(command.value)); value = true;
-    } else {
-      const raw = this.prefs.read(command.key); value = raw ? JSON.parse(raw) as Object : null;
+    const base = this.guard.base, cookie = DeviceBinding.cookies(base);
+    const current = (): boolean => this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation) && DeviceBinding.cookies(base) === cookie;
+    let value: Object | null = null, ok = true;
+    try {
+      if (!cookie || !current()) { return; }
+      const binding = JSON.stringify([generation, base, cookie]);
+      if (this.displayBinding !== binding || !this.displayIdentity) {
+        this.displayBinding = binding;
+        this.displayIdentity = new GatewayHttp(5000).json(base, '/api/auth', cookie).then(result => {
+          const auth = result as ArchiveObject, display = auth['displayPreferences'] as ArchiveObject;
+          if (!current() || auth['authenticated'] !== true) { throw new Error('登录已变化'); }
+          return display?.['version'] === 1 && typeof display['gatewayId'] === 'string' && /^[a-f0-9]{32}$/.test(display['gatewayId'] as string) ?
+            'gateway:' + display['gatewayId'] : 'origin:' + base;
+        });
+      }
+      const scope = await this.displayIdentity;
+      if (!current()) { return; }
+      if (command.op === 'write') {
+        if (!command.value || typeof command.value !== 'object' || Array.isArray(command.value)) { return; }
+        await this.prefs.save(command.key, JSON.stringify(command.value), scope); value = true;
+      } else {
+        const raw = this.prefs.read(command.key, scope); value = raw ? JSON.parse(raw) as Object : null;
+      }
+    } catch {
+      if (!current()) { return; }
+      this.displayIdentity = null; ok = false;
     }
-    if (!this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation)) { return; }
-    const reply = JSON.stringify({ id: command.id, ok: true, value });
+    if (!current()) { return; }
+    const reply = JSON.stringify({ id: command.id, ok, value });
     await this.controller.runJavaScript('window.BridgeMobileStorage?.receive(' + JSON.stringify(this.token) + ',' + reply + ')');
   }
 }
