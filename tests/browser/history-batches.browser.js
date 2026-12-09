@@ -66,8 +66,7 @@ async function runHistoryBatchBrowserChecks(){
       const user=getNode('supplement'),tools=[...container.querySelectorAll('[data-key]')].filter(node=>node.dataset.key.startsWith('tool-'));
       check(user.parentElement===container&&user.getBoundingClientRect().height>0,provider+' user supplement stays in its chronological position');
       check(tools.length===200&&tools.every((node,index)=>node===getNode('tool-'+(index+1))),provider+' all loaded native activities retain their chronological order and identity');
-      if(provider==='codex')check(tools.every(node=>node.closest('.chat-process-group')?.parentElement===container)&&!user.closest('.chat-process-group'),provider+' process grouping preserves every native tool and the independent user supplement');
-      else check(!container.querySelector('.chat-activity-group')&&tools.every(node=>node.parentElement===container),provider+' all loaded activities remain direct native rows');
+      check(tools.every(node=>node.closest('.chat-process-group')?.parentElement===container)&&!user.closest('.chat-process-group'),provider+' shared process grouping preserves every native tool and the independent user supplement');
       check(getNode('tool-1').isConnected&&getNode('tool-200').isConnected,provider+' loaded history is not hidden in a local group page');
       check(timeline?timeline.meta.requests[0].id===pending.id:view.state.requests[0].id===pending.id&&view.requests.children.length>0,provider+' historical reads never replace current approvals');
       check(!notices.length,provider+' history completes without a retry or error notice');

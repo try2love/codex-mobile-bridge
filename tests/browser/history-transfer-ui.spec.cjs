@@ -173,8 +173,9 @@ test('complete transferred history remains readable offline with every intermedi
   await page.locator('#sessions .session').filter({hasText:'Complete transferred offline chat'}).click();
   const messages=page.locator('#messages');
   await expect(messages.getByText('Offline final answer sentinel',{exact:true})).toBeVisible();
-  const fold=messages.locator('.chat-turn-completion');await expect(fold).toHaveAttribute('aria-expanded','false');
-  await fold.click();
+  const fold=messages.locator('.chat-turn-completion');
+  await expect(fold).toHaveAttribute('aria-expanded',info.project.name.endsWith('-wide')?'true':'false');
+  if(await fold.getAttribute('aria-expanded')!=='true')await fold.click();
   await expect(messages.getByText('Saved commentary sentinel',{exact:true})).toBeVisible();
   await expect(messages.getByText('Saved choice sentinel',{exact:true})).toBeVisible();
   const tool=messages.locator('details.activity').filter({hasText:'Saved tool output sentinel'});

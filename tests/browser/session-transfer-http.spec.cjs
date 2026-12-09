@@ -149,14 +149,18 @@ test('an Android foreground chat recovers a changed process cursor without reloa
     });
     await page.goto(origin);
     await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+    const baseline=recentReads;
     await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
     await expect(page.locator('#messages')).toContainText('Answer 89');
     await page.evaluate(()=>window.recoveryDocumentMarker='same-document');
-    const baseline=recentReads;
-    await page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last().click();
+    const completion=page.locator('#messages').getByRole('button',{name:'已完成',exact:true}).last();
+    if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
+    const steps=page.locator('#messages .activity:not(.chat-process-collapsed)'),next=page.locator('#messages').getByRole('button',{name:'加载后续过程',exact:true});
+    await expect.poll(async()=>await steps.count()===24||await next.isVisible()).toBe(true);
+    if(await steps.count()<24)await next.click();
     await expect(page.locator('#messages .activity:not(.chat-process-collapsed)')).toHaveCount(24);
     await expect(page.locator('#messages').getByRole('button',{name:/读取失败，点击重试|加载后续过程/})).toHaveCount(0);
-    expect(recentReads).toBeGreaterThan(baseline);expect(processReads).toBeGreaterThan(1);
+    expect(recentReads).toBeGreaterThan(baseline+1);expect(processReads).toBeGreaterThan(1);
     expect(await page.evaluate(()=>window.recoveryDocumentMarker)).toBe('same-document');
     // Android can publish repeated foreground=true storage/network facts. They
     // must not continually restart recent reads or abort the current watch.
@@ -190,7 +194,7 @@ test('process metadata remains visible and native read-only status stays below c
       document.getElementById('messages').append(holder);
     });
     const fixture=page.locator('#metadata-fixture'),assistant=fixture.locator('.message.assistant');
-    await expect(assistant.locator('.who')).toHaveText('CODEX · recorded-model high');
+    await expect(assistant.locator('.who')).toHaveText('CODEX recorded-model high');
     await expect(assistant.locator('.who time')).toHaveCount(0);
     const time=assistant.locator('.message-actions time');await expect(time).toHaveAttribute('datetime',new Date(1700000000000).toISOString());
     expect(await time.evaluate(node=>node.previousElementSibling?.textContent)).toBe('引用');
@@ -335,19 +339,20 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         return payload(await response);
       }
       async function processPages(){
-        const first=syncResponse(page,'process');
-        const next=page.waitForResponse(response=>{
-          const url=new URL(response.url());
-          return url.pathname.endsWith('/sync')&&url.searchParams.get('mode')==='process'&&url.searchParams.has('after');
-        });
-        await chat.getByRole('button',{name:'已完成',exact:true}).last().click();
+        const completion=chat.getByRole('button',{name:'已完成',exact:true}).last();
+        if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
+        const next=chat.getByRole('button',{name:'加载后续过程',exact:true});
+        await expect.poll(async()=>await loadedSteps.count()===24||await next.isVisible()).toBe(true);
+        if(await loadedSteps.count()<24)await next.click();
         await expect(loadedSteps).toHaveCount(24);
         await expect(chat.getByRole('button',{name:'加载后续过程'})).toHaveCount(0);
-        return [await payload(await first),await payload(await next)];
+        const requests=pages.filter(value=>value.mode==='process');
+        expect(requests).toHaveLength(2);
+        return Promise.all(requests.map(value=>payload(value.response)));
       }
       async function body(){
         const tool=loadedSteps.last();
-        await tool.locator('summary').click();
+        await tool.locator(':scope > summary').click();
         await expect(tool.locator('.activity-body')).toContainText('Long detail marker');
         await tool.getByRole('button',{name:'继续加载正文'}).click();
         await expect(tool.locator('.activity-body')).toContainText('SECOND CHUNK');

@@ -43,12 +43,12 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
       const response=await route.fetch();bodyReady();await bodyGate;await route.fulfill({response});
     });
     try{
-      await native.locator('summary').click();await bodyStarted;
+      await native.locator(':scope > summary, :scope > .activity > summary').click();await bodyStarted;
       await completion.click();releaseBody();
       await expect.poll(()=>page.evaluate(()=>chatTimeline.details.size)).toBe(1);
       await expect(native).not.toBeVisible();
       await completion.click();
-      await tool.locator('summary').click();
+      await tool.locator(':scope > summary, :scope > .activity > summary').click();
     }finally{
       releaseBody();
     }
@@ -76,12 +76,12 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
       expect(await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open)).toBe(true);
     }
     expect(details.length).toBe(2);
-    await tool.locator('[data-image-preview]').click();
+    await tool.locator('[data-image-preview]').filter({has:page.locator('img')}).click();
     await expect(page.locator('#image-preview-dialog')).toBeVisible();
     await page.evaluate(()=>document.getElementById('image-preview-dialog').close());
     await screenshots(false);await expect(processImages).toHaveCount(0);await expect(uploaded).toHaveCount(1);
     const before=imageReads.length;
-    for(const row of [native,tool]){await row.locator('summary').click();await row.locator('summary').click();}
+    for(const row of [native,tool]){await row.locator(':scope > summary, :scope > .activity > summary').click();await row.locator(':scope > summary, :scope > .activity > summary').click();}
     await expect(processImages).toHaveCount(0);expect(imageReads.length).toBe(before);expect(details.length).toBe(2);
     await screenshots(true);await expect(processImages).toHaveCount(2);
     if(await page.locator('#back').isVisible())await page.locator('#back').click();
@@ -104,7 +104,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     await expect(completion).toHaveAttribute('aria-expanded','true');
     for(const row of [native,tool]){
       await expect(row).toHaveCount(1);
-      if(!await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open))await row.locator('summary').click();
+      if(!await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open))await row.locator(':scope > summary, :scope > .activity > summary').click();
       await expect(row.locator('img')).toHaveCount(1);
       await expect.poll(()=>row.locator('img').evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
     }

@@ -42,11 +42,17 @@ async function runChatReadingStateChecks(){
         node.open=true;
       }
       await frame();await frame();
-      for(const [id,top] of Object.entries(positions)){
-        const body=getNode(id).querySelector('.activity-body');body.scrollTop=top;
-        check(body.scrollTop===top,provider+' '+id+' is independently scrollable');
-      }
       viewport.scrollTop=140;await frame();
+      const innerPositions=new Map();
+      for(const [id,top] of Object.entries(positions)){
+        // Narrow process cards scroll as a group; wide cards use the chat's
+        // outer viewport. Retain the actual scroll owner in either layout.
+        for(let body=getNode(id).querySelector('.activity-body');body&&body!==viewport;body=body.parentElement){
+          if(!/^(auto|scroll)$/.test(getComputedStyle(body).overflowY)||body.scrollHeight<=body.clientHeight)continue;
+          body.scrollTop=top;innerPositions.set(body,body.scrollTop);
+          check(body.scrollTop>0,provider+' '+id+' process viewport is scrollable');break;
+        }
+      }
       const outerTop=viewport.scrollTop,original=getNode('thought');
       const mutations=[];const observer=new MutationObserver(records=>mutations.push(...records));observer.observe(container,{childList:true});
       for(let i=0;i<3;i++)apply(rows);
@@ -54,9 +60,10 @@ async function runChatReadingStateChecks(){
       check(!mutations.length,provider+' unchanged refresh does not detach any message');
       check(getNode('thought')===original,provider+' unchanged message identity is stable');
       check(Math.abs(viewport.scrollTop-outerTop)<2,provider+' unchanged refresh retains outer reading position');
-      const retained=label=>{for(const [id,top] of Object.entries(positions)){
-        const node=getNode(id);check(node.open&&node.querySelector('.activity-body').scrollTop===top,provider+' '+label+' retains '+id+' expansion and inner position');
-      }};
+      const retained=label=>{
+        for(const id of Object.keys(positions))check(getNode(id).open,provider+' '+label+' retains '+id+' expansion');
+        for(const [body,top] of innerPositions)check(body.isConnected&&Math.abs(body.scrollTop-top)<2,provider+' '+label+' retains process scroll owner and position');
+      };
       retained('unchanged refresh');
       rows=[...rows,row('newer',4)];apply(rows);await frame();retained('appending a reply');
       rows=[row('older',-1),...rows];apply(rows);await frame();retained('prepending history');
@@ -74,7 +81,8 @@ async function runChatReadingStateChecks(){
       await frame();await frame();retained('metadata refresh');
       rows=rows.map(message=>message.id==='thought'?{...message,text:'Short summary',version:'v3'}:message);
       apply(rows);await frame();await frame();
-      check(getNode('thought').open&&getNode('thought').querySelector('.activity-body').scrollTop===0,provider+' shrinking summary clamps to its actual range');
+      check(getNode('thought').open&&getNode('thought').querySelector('.activity-body').textContent==='Short summary',provider+' shrinking summary retains expansion and its actual content');
+      for(const [body] of innerPositions)check(body.scrollTop<=Math.max(0,body.scrollHeight-body.clientHeight),provider+' shrinking content clamps its actual scroll owner');
       if(view){view.prepareChat('different-chat');apply(rows);}else apply(rows,true);
       await frame();check(!getNode('tool').open&&getNode('tool').querySelector('.activity-body').scrollTop===0,provider+' new conversation does not inherit expansion or scroll');
       const start=1700000000000;
@@ -88,7 +96,7 @@ async function runChatReadingStateChecks(){
       rows=rows.map(message=>({...message,turnStatus:'completed',turnCompletedAt:start+125000,...(message.id==='turn-answer'?{phase:'final_answer'}:{})}));
       apply(rows);await frame();
       const footer=root.querySelector('.chat-turn-completion');
-      const wide=timeline&&!timeline.compact;
+      const wide=timeline?!timeline.compact:!view.compact;
       check(footer?.textContent===BridgeI18n.t('已完成，用时 {minutes} 分钟 {seconds} 秒').replace('{minutes}',2).replace('{seconds}',5),provider+' completion uses the native 125 second interval');
       check(wide?footer.nextElementSibling===getNode('turn-answer'):footer.nextElementSibling===(getNode('turn-tool').__chatProcessGroup||getNode('turn-tool')),provider+' completion follows the selected layout');
       check(process().classList.contains('chat-process-collapsed')===!wide&&!getNode('turn-answer').classList.contains('chat-process-collapsed'),provider+' process completion respects width');
