@@ -16,16 +16,16 @@ function runI18nTests(){
     const select=$('approvals').querySelector('select');select.value='__custom__';select.dispatchEvent(new Event('change'));
     const fields=$('approvals').querySelectorAll('textarea');fields[0].value='保留自定义输入';fields[1].value='保留自由输入';$('message').value='保留消息草稿';
     change('en');
-    check($('approvals').querySelector('h3').textContent==='Codex needs your reply','Approval controls switch to English');
+    check($('approvals').querySelector('h3').textContent==='Question','Approval controls switch to English');
     check($('approvals').querySelector('select').value==='__custom__','Custom selection survives');
-    check(!$('approvals').querySelector('textarea').hidden,'Custom answer stays visible');
+    check(!$('approvals').querySelector('.approval-reply-region').inert,'Custom answer stays visible');
     check([...$('approvals').querySelectorAll('textarea')].map(n=>n.value).join('|')==='保留自定义输入|保留自由输入','Both answers survive');
     check($('chat-title').textContent==='中文聊天内容'&&$('approvals').textContent.includes('原问题保持'),'Chat title and question are not translated');
     check($('message').value==='保留消息草稿','Message draft survives');
     check(messageContent()===content,'Markdown and formulas are not rerendered');
     submittedRequestIds.add('i18n-question');change('zh');
     check(BridgeI18n.t('')==='', 'Empty UI text stays empty');
-    check($('approvals').querySelector('h3').textContent==='Codex 需要你的回复','Controls switch back to Chinese');
+    check($('approvals').querySelector('h3').textContent==='问题','Controls switch back to Chinese');
     check($('approvals').querySelector('button').disabled,'Submitted approval stays disabled after language change');
     check(requests===0,'Switching languages sends no requests');
   }finally{

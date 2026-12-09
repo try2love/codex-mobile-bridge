@@ -39,7 +39,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     '.github/workflows/browser-acceptance.yml',
                     'tests/browser/activity-groups.browser.js', 'tests/browser/history-batches.browser.js',
                     'tests/browser/chat-reading-state.browser.js', 'tests/browser/process-images.spec.cjs',
-                    'tests/browser/history-transfer-ui.spec.cjs',
+                    'tests/browser/history-transfer-ui.spec.cjs', 'tests/browser/i18n.browser.js',
                     'tests/test_wsl_manual_profiles.py', 'tests/test_cli_network_recovery.py',
                     'tests/test_wsl_entries.py', 'tests/browser/critical.spec.cjs',
                     'tests/browser/composer-toolbar.spec.cjs', 'tests/browser/quota-rings.spec.cjs', 'tests/browser/chat-list-density.browser.js',

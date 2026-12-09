@@ -18,6 +18,14 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+test('approval language switch preserves answers and drafts without requests',async({page})=>{
+  await ready(page);
+  await page.evaluate(()=>BridgeUpdates.suspend());
+  await page.evaluate(readFileSync(path.join(__dirname,'i18n.browser.js'),'utf8'));
+  const result=await page.evaluate(()=>runI18nTests());
+  expect(result.passed).toBe(11);
+});
+
 test('select choices retain focus without a residual outline in every host',async({browser,baseURL})=>{
   const results=[];
   for(const [host,userAgent] of [['browser',undefined],['ios','BridgeMobile/1.0-iOS'],['android','BridgeMobile/1.0-Android'],['harmony','BridgeMobile/1.0-HarmonyOS']]){
