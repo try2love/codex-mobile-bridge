@@ -117,7 +117,14 @@ def registered_cli(record):
     """Auxiliary callers inherit the override but never become Desktop owners."""
     if record.get('cliRelative') is not None:
         return bundled_cli(record['application'], record['cliRelative'])
-    from .discovery import cached_runtime_candidates
+    from .discovery import cached_runtime_candidates, is_cached_runtime
+    # An automatically discovered download is not an explicit native override.
+    # Prefer this App's runtime; downloads remain a fallback for cache-only Apps.
+    if is_cached_runtime(record['cli']):
+        try:
+            return bundled_cli(record['application'])
+        except ValueError:
+            pass
     candidates = cached_runtime_candidates(record['cli'])
     cli = candidates[0] if candidates else Path(record['cli'])
     if not cli.is_file():

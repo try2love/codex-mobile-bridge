@@ -54,15 +54,22 @@ def runtime_candidates(executable):
             yield folder/name
 
 
-def cached_runtime_candidates(selected=None, *, env=None):
-    """The App's downloaded native runtimes, preserving explicit outside CLIs."""
+def runtime_cache_root(env=None):
     env=os.environ if env is None else env
     local=Path(env.get('LOCALAPPDATA', str(Path.home()/'AppData/Local')))
-    root=local/'OpenAI/Codex/bin'
-    if selected is not None:
-        selected=Path(selected)
-        if selected.parent.parent!=root or selected.name.casefold()!='codex.exe':
-            return []
+    return local/'OpenAI/Codex/bin'
+
+
+def is_cached_runtime(selected, *, env=None):
+    selected=Path(selected)
+    return selected.parent.parent==runtime_cache_root(env) and selected.name.casefold()=='codex.exe'
+
+
+def cached_runtime_candidates(selected=None, *, env=None):
+    """Fallback downloads, never evidence of the runtime a live App selected."""
+    root=runtime_cache_root(env)
+    if selected is not None and not is_cached_runtime(selected, env=env):
+        return []
     versions=[]
     for path in root.glob('*/codex.exe'):
         try:
@@ -76,10 +83,8 @@ def codex_runtime_stamp(executable, previous=None, env=None):
     if not executable:
         return None
     executable = Path(executable)
-    env = os.environ if env is None else env
-    local = Path(env.get('LOCALAPPDATA', str(Path.home()/'AppData/Local')))
-    root = local/'OpenAI/Codex/bin'
-    if executable.parent.parent != root or executable.name.casefold() != 'codex.exe':
+    root = runtime_cache_root(env)
+    if not is_cached_runtime(executable, env=env):
         return None
     try:
         value = root.stat()

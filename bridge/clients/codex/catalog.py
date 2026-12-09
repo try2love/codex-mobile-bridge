@@ -363,7 +363,8 @@ class Catalog:
         self._automatic_runtime = not executable and executable_getter is None
         self._executable = Path(executable) if executable else None
         if self._automatic_runtime:
-            self._executable = self.find_runtime()
+            self._executable = self._discover_runtime()
+        self._runtime_source_stamp = self._desktop_runtime_stamp()
         self._runtime_directory_stamp = self._windows_runtime_stamp()
         self.cache = {}
         self.lock = threading.Lock()
@@ -389,15 +390,17 @@ class Catalog:
         # A Windows updater can retain the old version while adding a new one.
         if self._automatic_runtime:
             stamp = self._windows_runtime_stamp()
+            source_stamp = self._desktop_runtime_stamp()
             try:
                 available = self._executable and self._executable.is_file()
             except OSError:
                 return self._executable
-            if not available or stamp != self._runtime_directory_stamp:
-                discovered = self.find_runtime()
+            if not available or stamp != self._runtime_directory_stamp or source_stamp != self._runtime_source_stamp:
+                discovered = self._discover_runtime()
                 if discovered or not available:
                     self._executable = discovered
                 self._runtime_directory_stamp = self._windows_runtime_stamp()
+                self._runtime_source_stamp = source_stamp
         return self._executable
 
     @executable.setter
@@ -406,13 +409,15 @@ class Catalog:
         self._automatic_runtime = not value
         self._executable = Path(value) if value else None
         self._runtime_directory_stamp = self._windows_runtime_stamp()
+        self._runtime_source_stamp = self._desktop_runtime_stamp()
 
     def follow_runtime(self, previous, current):
         """Adopt a known installation update without replacing an explicit path."""
         previous = Path(previous) if previous else None
         if not self._automatic_runtime or self._executable != previous or not current:
             return False
-        current = Path(current)
+        from .desktop_runtime_selection import active_cli
+        current = active_cli(self.home) or Path(current)
         try:
             available = current.is_file()
         except OSError:
@@ -421,7 +426,21 @@ class Catalog:
             return False
         self._executable = current
         self._runtime_directory_stamp = self._windows_runtime_stamp()
+        self._runtime_source_stamp = self._desktop_runtime_stamp()
         return True
+
+    def _discover_runtime(self):
+        from .desktop_runtime_selection import active_cli
+        return active_cli(self.home) or self.find_runtime()
+
+    def _desktop_runtime_stamp(self):
+        if not self._automatic_runtime:
+            return None
+        from .desktop_runtime_selection import record_stamp
+        try:
+            return record_stamp(self.home)
+        except OSError:
+            return getattr(self, '_runtime_source_stamp', None)
 
     def _windows_runtime_stamp(self):
         if os.name != 'nt' or not self._automatic_runtime or not self._executable:
@@ -563,9 +582,8 @@ class Catalog:
         if os.name == 'nt':
             from bridge.platforms.windows.discovery import cached_runtime_candidates
             local = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local')))
-            candidates = cached_runtime_candidates()
-            candidates += [local / 'Programs/Codex/resources/codex.exe',
-                           local / 'Programs/ChatGPT/resources/codex.exe']
+            candidates = [local / 'Programs/Codex/resources/codex.exe',
+                          local / 'Programs/ChatGPT/resources/codex.exe']
             for candidate in candidates:
                 if candidate.is_file():
                     return candidate
@@ -582,6 +600,9 @@ class Catalog:
                         return candidate
             except (OSError, subprocess.TimeoutExpired):
                 pass
+            for candidate in cached_runtime_candidates():
+                if candidate.is_file():
+                    return candidate
             executable = shutil.which('codex.exe')
             return Path(executable) if executable else None
         for app in ("ChatGPT", "Codex"):

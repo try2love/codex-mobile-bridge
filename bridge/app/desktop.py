@@ -71,9 +71,9 @@ class Desktop:
             if not runtime:
                 reader = self.local_bridge.catalog_reader
                 current = reader.executable
-                # Keep Windows' cached CLI preference and nonstandard bundle fallback.
-                if os.name != 'nt' or not current:
-                    reader.follow_runtime(current, discovered['codex'].get('runtime'))
+                # The selected installation wins over a default-path discovery;
+                # follow_runtime still preserves explicit and live App sources.
+                reader.follow_runtime(current, discovered['codex'].get('runtime'))
             self.local_sessions = DesktopSessions(self.data_dir, self.local_bridge)
         return self.local_bridge, self.local_sessions
 

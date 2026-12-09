@@ -37,7 +37,9 @@ def inherited_cli(arguments):
     config = _read(directory(home)/'settings.json')
     if config.get('version') != VERSION or config.get('home') != str(home):
         raise ValueError('原生辅助调用配置不匹配')
-    cli = codex_launch.registered_cli(config)
+    from .desktop_runtime_selection import active_cli
+    active = active_cli(home)
+    cli = str(active) if active is not None else codex_launch.registered_cli(config)
     if (Path(cli).resolve() == Path(sys.executable).resolve() or
             codex_launch.owned_launcher(cli,directory(home))):
         raise ValueError('原生辅助调用不能重新进入网关')
@@ -122,14 +124,17 @@ def ordinary_run(configuration, arguments):
     selected_app = codex_launch.selected_application(parent['image'], record)
     from .desktop_runtime import takeover_disabled
     disabled = takeover_disabled(home)
-    if selected_app and record.get('cliRelative') is not None:
-        cli = codex_launch.bundled_cli(parent['image'], record['cliRelative'])
+    from .desktop_runtime_selection import active_cli
+    if selected_app:
+        active = active_cli(home, application=parent['image'])
+        cli = str(active) if active is not None else codex_launch.registered_cli(
+            {**record, 'application': parent['image']})
     else:
         try:
-            cli = (codex_launch.registered_cli(record) if selected_app else
-                   codex_launch.bundled_cli(parent['image']))
+            cli = codex_launch.bundled_cli(parent['image'])
         except ValueError:
-            cli = codex_launch.registered_cli(record)
+            active = active_cli(home)
+            cli = str(active) if active is not None else codex_launch.registered_cli(record)
     current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
     sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
     if current_home != home or sqlite_home != home or not selected_app or disabled:

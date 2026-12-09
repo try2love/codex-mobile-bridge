@@ -30,4 +30,6 @@ Codex App 启动的接入适配器可以比桌面网关运行更久。适配器�
 
 ## 关联决定
 
+后续独立副本已推广到 Windows/Linux；[副本角色核验与 CLI 来源](../bug-fix/2026-12-09-codex-retained-runtime-peer-and-selection.md)补充 Windows 不同程序路径之间的安全连接规则。本篇原始验证范围仍为 macOS，不以当时结果证明其他系统已通过。
+
 [持久普通启动修复](../bug-fix/2026-12-01-persistent-codex-launch-repair.md)部分重叠：保留独立登记修复、未知任务保护和旧进程占用预检，本篇替代其中延后独立副本的选择。[普通 GUI 启动](../feature/2026-11-22-codex-ordinary-launch.md)保留分派器和用户环境约束。[Windows/Linux 普通启动](../feature/2026-11-22-codex-windows-linux-ordinary-launch.md)平台范围不同，不改变。检索未发现同范围未决提案。

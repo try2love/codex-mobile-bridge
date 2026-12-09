@@ -51,6 +51,35 @@ class RuntimeRefreshTests(unittest.TestCase):
             self.assertEqual(Catalog(self.root, self.old).executable, self.old)
             find.assert_not_called()
 
+    def test_windows_download_cache_does_not_override_the_installed_app_runtime(self):
+        local = self.root/'Local'
+        cached = local/'OpenAI/Codex/bin/cached/codex.exe'
+        bundled = local/'Programs/Codex/resources/codex.exe'
+        for path in (cached, bundled):
+            path.parent.mkdir(parents=True); path.touch()
+        os.utime(cached, (200, 200)); os.utime(bundled, (100, 100))
+        with patch.object(catalog_module, 'os', SimpleNamespace(name='nt', environ={'LOCALAPPDATA': str(local)})), \
+             patch.dict(os.environ, {'LOCALAPPDATA': str(local)}), \
+             patch.object(catalog_module, 'sys', SimpleNamespace(platform='win32')), \
+             patch.object(catalog_module.subprocess, 'run') as query:
+            self.assertEqual(Catalog.find_runtime(), bundled)
+            query.assert_not_called()
+
+    def test_windows_store_app_runtime_precedes_an_older_download_cache(self):
+        local = self.root/'Local'
+        cached = local/'OpenAI/Codex/bin/cached/codex.exe'
+        package = self.root/'WindowsApps/OpenAI.Codex_current'
+        bundled = package/'app/resources/codex.exe'
+        for path in (cached, bundled):
+            path.parent.mkdir(parents=True); path.touch()
+        with patch.object(catalog_module, 'os', SimpleNamespace(name='nt', environ={'LOCALAPPDATA': str(local)})), \
+             patch.dict(os.environ, {'LOCALAPPDATA': str(local)}), \
+             patch.object(catalog_module, 'sys', SimpleNamespace(platform='win32')), \
+             patch.object(catalog_module.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(catalog_module.subprocess, 'run', return_value=SimpleNamespace(stdout=str(package))) as query:
+            self.assertEqual(Catalog.find_runtime(), bundled)
+            query.assert_called_once()
+
     def test_known_installation_update_follows_automatic_runtime_without_clearing_model_caches(self):
         with patch.object(Catalog, 'find_runtime', return_value=self.old) as find:
             reader = Catalog(self.root)
@@ -154,7 +183,7 @@ class RuntimeRefreshTests(unittest.TestCase):
                 self.assertEqual(explicit.executable, selected)
             find.assert_called_once_with()
 
-    def test_windows_version_root_change_uses_existing_local_discovery_without_powershell(self):
+    def test_windows_cache_fallback_rechecks_installation_only_when_source_changes(self):
         local = self.root/'Local'; root = local/'OpenAI/Codex/bin'
         old, new = root/'old/codex.exe', root/'new/codex.exe'
         old.parent.mkdir(parents=True); old.touch()
@@ -162,9 +191,12 @@ class RuntimeRefreshTests(unittest.TestCase):
         with patch.object(catalog_module, 'os', windows), \
                 patch.dict('os.environ', windows.environ), \
                 patch.object(catalog_module, 'sys', SimpleNamespace(platform='win32')), \
-                patch.object(catalog_module.subprocess, 'run', side_effect=AssertionError('No PowerShell')) as run:
+                patch.object(catalog_module.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(catalog_module.subprocess, 'run', return_value=SimpleNamespace(stdout='')) as run:
             reader = Catalog(self.root)
-            self.assertEqual(reader.executable, old)
+            for _ in range(3):
+                self.assertEqual(reader.executable, old)
+            self.assertEqual(run.call_count, 1)
             before = root.stat()
             new.parent.mkdir(); new.touch()
             latest = old.stat().st_mtime_ns+1_000_000_000
@@ -172,7 +204,9 @@ class RuntimeRefreshTests(unittest.TestCase):
             os.utime(root, ns=(before.st_atime_ns, before.st_mtime_ns+1_000_000))
             self.assertEqual(reader.executable, new)
             self.assertTrue(old.is_file())
-            run.assert_not_called()
+            for _ in range(3):
+                self.assertEqual(reader.executable, new)
+            self.assertEqual(run.call_count, 2)
 
     def test_windows_empty_version_directory_is_rechecked_when_its_runtime_arrives(self):
         local = self.root/'Local'; root = local/'OpenAI/Codex/bin'
@@ -183,7 +217,8 @@ class RuntimeRefreshTests(unittest.TestCase):
                 patch.dict('os.environ', windows.environ), \
                 patch.object(catalog_module, 'sys', SimpleNamespace(platform='win32')), \
                 patch.object(Catalog, 'find_runtime', wraps=Catalog.find_runtime) as find, \
-                patch.object(catalog_module.subprocess, 'run', side_effect=AssertionError('No PowerShell')) as run:
+                patch.object(catalog_module.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(catalog_module.subprocess, 'run', return_value=SimpleNamespace(stdout='')) as run:
             reader = Catalog(self.root)
             self.assertEqual(reader.executable, old)
             new.parent.mkdir()
@@ -205,7 +240,7 @@ class RuntimeRefreshTests(unittest.TestCase):
             self.assertEqual(reader.executable, new)
             self.assertEqual(reader.executable, new)
             self.assertEqual(find.call_count, 4)
-            run.assert_not_called()
+            self.assertEqual(run.call_count, 4)
 
     def test_windows_runtime_query_errors_preserve_the_previous_stamp_runtime_and_caches(self):
         local = self.root/'Local'; root = local/'OpenAI/Codex/bin'

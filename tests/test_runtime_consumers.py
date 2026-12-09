@@ -161,7 +161,7 @@ class RuntimeConsumerTests(unittest.TestCase):
                     reader.executable = automatic
                     desktop.local_services()
                     self.assertEqual(bridge.call_args.kwargs['codex_bin'], expected)
-                    if not configured and automatic is None:
-                        reader.follow_runtime.assert_called_once_with(None, str(self.old))
+                    if not configured:
+                        reader.follow_runtime.assert_called_once_with(automatic, str(self.old))
                     else:
                         reader.follow_runtime.assert_not_called()
