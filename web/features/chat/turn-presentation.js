@@ -178,6 +178,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
     if(!run.length)return;
     const key='process-group:'+run[0].dataset.key;
     let group=groups.get(key)||run.map(node=>node.__chatProcessGroup).find(value=>value&&value.__prose===prose&&![...next.values()].includes(value));
+    const reading=group?{activities:[],groupTop:group.__body.scrollTop,groupLeft:group.__body.scrollLeft}:null;
     if(!group){
       group=document.createElement('div');group.className='chat-process-group';group.dataset.key=key;
       const inner=document.createElement('div');inner.className='chat-process-group-inner';
@@ -207,6 +208,9 @@ function groupChatProcessNodes(container,nodes,{compact}){
     const top=group.__body.scrollTop,left=group.__body.scrollLeft;
     syncChatMessageNodes(group.__body,run);group.__body.scrollTop=top;group.__body.scrollLeft=left;
     group.__paint();if(resized&&compact)group.__body.scrollTop=group.__compactScroll||0;setChatProcessVisibility([group],control?.__chatOpen??!closed);
+    // Removing preceding messages can move WebKit's inner scroll anchor.
+    // Restore retained group offsets after the outer list finishes syncing.
+    if(reading&&!resized)container.__chatPendingReading.set(group,reading);
     next.set(key,group);result.push(group);run=[];
   };
   for(const node of nodes){
