@@ -58,6 +58,8 @@ def _message_text(message):
 
 def _activity_parts(message):
     """Boundaries in the existing paged body, measured in Unicode characters."""
+    if 'activityInputLength' in message and 'activityOutputOffset' in message:
+        return {key: message[key] for key in ('activityInputLength', 'activityOutputOffset')}
     if 'output' not in message:
         return {}
     length = _text_size(message.get('text') or '')

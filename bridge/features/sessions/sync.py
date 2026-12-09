@@ -266,6 +266,7 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             item = {field: row[field] for field in
                     ('key', 'version', 'role', 'kind', 'title', 'toolName', 'status', 'turnId', 'turnStatus',
                      'phase', 'timestamp', 'interaction', 'originalQuestion', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort', 'agentEvent') if field in row}
+            item.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             if assistant_output(row):
                 item.update(model=row.get('model'), effort=row.get('effort'))
             item.update(order=row['order'] - group[0]['order'], detailCursor=row['key'])

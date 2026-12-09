@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
-    SURFACE_LABELS, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
+    SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
     is_user_turn_step, normalize_steps, revert_message_id,
 )
 
@@ -1401,12 +1401,15 @@ class AntigravityStore:
         # belongs to the original user boundary, not the moving page cursor.
         initial_turn_start = steps[0]['step_index'] if steps else None
         initial_turn_status = 'completed'
+        initial_turn_completion_known = False
         for prior in steps[:start_pos]:
             if is_user_turn_step(prior):
                 initial_turn_start = prior['step_index']
                 initial_turn_status = 'completed'
+                initial_turn_completion_known = False
             else:
                 initial_turn_status = advance_turn_status(initial_turn_status, prior)
+                initial_turn_completion_known = advance_turn_completion_known(initial_turn_completion_known, initial_turn_status, prior)
         has_more = start_pos > 0
         page = steps[start_pos:] if has_more else steps
         next_before = str(page[0]['step_index']) if has_more and page else None
@@ -1458,6 +1461,7 @@ class AntigravityStore:
             turn_fork_points=turn_fork_points,
             initial_turn_start=initial_turn_start,
             initial_turn_status=initial_turn_status,
+            initial_turn_completion_known=initial_turn_completion_known,
         )
         return {
             'messages': messages,

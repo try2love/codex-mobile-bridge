@@ -350,6 +350,7 @@ const en={
   "思考与执行": "Thoughts and actions",
   "已整理上下文": "Context compacted",
   "上下文已自动压缩": "Context automatically compacted",
+  "上下文已压缩": "Context compacted",
   "复制命令": "Copy command",
   "复制输出": "Copy output",
   "命令": "Command",

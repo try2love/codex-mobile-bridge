@@ -431,8 +431,11 @@ def messages(records):
                     visible = True
         elif kind in ('tool/call', 'tool/result', 'todo/write'):
             tool = data.get('name') or data.get('toolName')
+            text = json.dumps(data, ensure_ascii=False, indent=2)
             result.append({'id': str(event.get('seq')), 'role': 'activity', 'kind': kind,
-                           'title': tool or kind, 'text': json.dumps(data, ensure_ascii=False, indent=2),
+                           'title': tool or kind, 'text': text,
+                           **({'activityInputLength': len(text), 'activityOutputOffset': len(text)} if kind == 'tool/call' else
+                              {'activityInputLength': 0, 'activityOutputOffset': 0} if kind == 'tool/result' else {}),
                            **({'toolName': tool[:160]} if isinstance(tool, str) and tool else {})})
         # Presentation metadata follows native boundaries, including a user
         # supplement inside a turn. It does not change write/approval routing.

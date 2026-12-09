@@ -1697,20 +1697,22 @@ class DesktopSessions:
             if not turns or turns[-1]['id'] != boundary:
                 turns.append({'id': boundary, 'messages': [], 'actionable': False,
                               'status': message.get('turnStatus'),
-                              'completionKnown': message.get('turnStatus') in ('completed', 'interrupted', 'failed')})
+                              'completionKnown': message.get('turnCompletionKnown') is not False and
+                              message.get('turnStatus') in ('completed', 'interrupted', 'failed')})
             if message.get('turnStatus'):
                 turns[-1]['status'] = message['turnStatus']
-                turns[-1]['completionKnown'] = message['turnStatus'] in ('completed', 'interrupted', 'failed')
+                turns[-1]['completionKnown'] = (message.get('turnCompletionKnown') is not False and
+                                               message['turnStatus'] in ('completed', 'interrupted', 'failed'))
             normalized = dict(message, kind=message.get('kind') or message.get('type') or message.get('role', 'unknown'))
             turns[-1]['messages'].append(normalized)
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]
-        for turn in turns[:-1]:
-            if not turn.get('status') and any(row.get('phase') == 'final_answer' for row in turn['messages']):
-                turn.update(status='completed', completionKnown=True)
         if turns and not turns[-1].get('status'):
-            turns[-1]['status'] = session.get('turnStatus') or ('inProgress' if session.get('status') == 'active' else 'completed')
+            turns[-1]['status'] = session.get('turnStatus') or ('inProgress' if session.get('status') == 'active' else 'unknown')
+        for turn in turns:
+            if not turn.get('status'):
+                turn['status'] = 'unknown'
         return turns
 
     def sync_watch_source(self, provider, sid):

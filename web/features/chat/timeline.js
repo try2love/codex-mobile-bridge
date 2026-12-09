@@ -322,30 +322,9 @@ class ChatTimeline {
     return page;
   }
   renderRow(row,open){
-    if(row.kind==='syncProcessPage'){const node=renderChatProcessPager(row,(...args)=>this.sync.processAction(...args));node.__chatMessage=row;return node;}
-    if(row.agentEvent)return renderChatAgentEvent(row,this.onAgent);
-    if(row.kind==='contextCompaction'){
-      const node=document.createElement('p');node.className='chat-compaction timeline-row';node.__chatMessage=row;node.append(chatProcessIcon('compact'),timelineText('上下文已自动压缩'));return node;
-    }
-    const activity=chatActivityKind(row)==='reasoning'||row.role==='activity'||row.role==='fileChanges';
-    const toolImages=activity&&this.rowHasProcessImages(row);
-    const node=document.createElement(activity&&!toolImages?'details':'div');
-    node.__chatMessage=row;
-    node.className=toolImages?'tool-images timeline-row':activity?'activity timeline-row':'message timeline-row '+row.role;
-    const content=toolImages?document.createElement('details'):node;
-    if(toolImages){content.className='activity';node.append(content);}
-    const heading=document.createElement(activity?'summary':'span');heading.className=activity?'':'who';
-    heading.textContent=activity?chatActivityLabel(row):chatMessageHeading(row,'CODEX');content.append(heading);
-    if(activity&&!row.fileSummary)renderChatActivityLabel(heading,row);
-    if(row.fileSummary){
-      renderChatFileSummary(content,row,(path,value,index)=>this.onFile?.(path,value,index,this));
-      // File cards expand the supplied summary only, including old cached rows
-      // which may still advertise a patch body. Never request their details.
-      content.open=!!open;
-      animateChatDisclosure(content);
-      return node;
-    }
-    const body=document.createElement('div');body.className=activity?'chat-activity-detail':'message-body';
+    const presentation=createChatMessagePresentation(row,{open,agentName:'CODEX',onProcess:(...args)=>this.sync.processAction(...args),onAgent:this.onAgent,onFile:(path,value,index)=>this.onFile?.(path,value,index,this),toolImages:this.rowHasProcessImages(row)});
+    const {node,content,body,activity,toolImages}=presentation;
+    if(presentation.complete)return node;
     body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=row.key;
     body.__visualizeAssistant=row.role==='assistant';
     body.__visualizeContext={key:JSON.stringify([this.cacheKey,this.url('visualizations'),row.key]),url:id=>this.url('visualizations/'+id),signal:this.abort.signal,canCompose:()=>!this.cached&&!this.abort.signal.aborted&&this.active()};
@@ -397,12 +376,7 @@ class ChatTimeline {
     };
     more.onclick=load;content.append(body,more);paint();
     if(row.offlinePartial)content.append(renderChatPartialOfflineNote());
-    if(!activity&&(row.role==='user'||row.role==='assistant')){
-      const actions=document.createElement('div');actions.className='message-actions';
-      const copy=document.createElement('button');copy.type='button';copy.className='plain message-copy';copy.textContent=timelineText('复制');copy.onclick=()=>window.BridgeMessageUI?.copy(()=>this.fullText(row),copy);actions.append(copy);node.append(actions);
-      const quote=document.createElement('button');quote.type='button';quote.className='plain message-quote';quote.textContent=timelineText('引用');quote.onclick=()=>node.dispatchEvent(new CustomEvent('bridge-compose-quote',{bubbles:true,detail:{getText:()=>this.fullText(row),source:row.key}}));actions.append(quote);
-      renderChatMessageTime(actions,row.timestamp);window.BridgeMessageUI?.label(node);
-    }
+    if(!activity&&['user','assistant'].includes(row.role))renderChatMessageActions(node,row,{readText:()=>this.fullText(row)});
 
     if(activity){content.open=!!open;content.ontoggle=()=>{if(content.open&&!this.details.has(row.key)&&(!this.sync||row.truncated))load();};animateChatDisclosure(content);}
     return node;
@@ -430,7 +404,7 @@ class ChatTimeline {
     for(const [key,{node}] of this.nodes){
       const row=this.rows.get(key)?.row,bar=node.querySelector('.message-actions');if(!bar||!row)continue;
       if(!this.onAction)continue;
-      const add=(action,label,disabled)=>{const cls=action==='fork'?'message-fork':'message-edit';let b=bar.querySelector('.'+cls);if(!b){b=document.createElement('button');b.type='button';b.className='plain '+cls;bar.insertBefore(b,bar.querySelector('.message-time'));}b.textContent=timelineText(label);b.disabled=disabled;b.onclick=()=>this.onAction(action,row,this);};
+      const add=(action,label,disabled)=>setChatMessageAction(bar,{className:action==='fork'?'message-fork':'message-edit',label,disabled,onClick:()=>this.onAction(action,row,this)});
       for(const action of bar.querySelectorAll('.message-edit,.message-fork'))action.hidden=!this.canEdit();
       if(row.editable&&this.canEdit()){const latest=this.meta?.latestUserTurnId===row.turnId;add(latest?'edit':'edit-fork',latest?'编辑并重新发送':'编辑并新建分支',row.turnStatus==='inProgress'||latest&&this.meta?.status==='active');}
       if(row.forkable&&this.canEdit())add('fork','从这里分支',false);
@@ -447,7 +421,7 @@ class ChatTimeline {
     for(const [key,entry] of this.nodes){
       const row=this.rows.get(key)?.row;if(!row)continue;
       if(row.kind==='syncProcessPage'){entry.node.textContent=chatProcessPagerLabel(row);continue;}
-      if(row.kind==='contextCompaction'){entry.node.replaceChildren(chatProcessIcon('compact'),timelineText('上下文已自动压缩'));continue;}
+      if(row.kind==='contextCompaction'){entry.node.replaceChildren(chatProcessIcon('compact'),timelineText(row.title||'上下文已自动压缩'));continue;}
       if(row.agentEvent){const statuses=entry.node.querySelectorAll('.chat-agent-status');row.agentEvent.agents.forEach((agent,index)=>{if(statuses[index])statuses[index].textContent=chatAgentLabel(row.agentEvent,agent);});continue;}
       const node=entry.node,activity=chatActivityKind(row)==='reasoning'||row.role==='activity'||row.role==='fileChanges',heading=activity?(node.tagName==='DETAILS'?node.firstElementChild:node.querySelector('details.activity > summary')):node.firstElementChild;
       if(row.fileSummary){const label=node.querySelector('.edited-files-label');if(label)label.textContent=fileChangeLabel(row);const basis=node.querySelector('.edited-files-basis');if(basis)basis.textContent=timelineText('累计修改');}

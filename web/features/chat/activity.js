@@ -303,12 +303,6 @@ function restoreChatActivityState(node,state){
   if(body){body.scrollTop=state.top;body.scrollLeft=state.left;}
   for(const saved of state.cards||[]){const card=details.querySelector('[data-part="'+saved.part+'"]');if(!card)continue;if(card.tagName==='DETAILS')card.open=saved.open;card.dataset.wrap=saved.wrap;const wrap=card.querySelector('.chat-process-action');if(wrap){const on=saved.wrap!=='false';wrap.setAttribute('aria-pressed',String(on));wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');}const pre=card.querySelector('pre');pre.scrollTop=saved.top;pre.scrollLeft=saved.left;}
 }
-// Desktop adapters already delivered bounded native pages. Reuse that text
-// only when the reader opens the activity; do not build hidden output bodies.
-function deferChatActivityBody(details,body,text){
-  details.__loadActivityBody=()=>{if(body.textContent!==text)body.textContent=text;};
-  details.addEventListener('toggle',()=>{if(details.open)details.__loadActivityBody();});
-}
 function renderChatFileSummary(content,row,onFile){
   const translate=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source),heading=content.children[0];
       content.classList.add('edited-files-card');

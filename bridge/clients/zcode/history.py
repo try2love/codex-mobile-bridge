@@ -169,10 +169,12 @@ def _process_part(part, parent):
     if value['type'] == 'tool':
         state = value.get('state') if isinstance(value.get('state'), dict) else {}
         tool = str(value.get('tool') or '工具')
-        fields = [field if isinstance(field, str) else json.dumps(field, ensure_ascii=False)
-                  for field in (state.get('input'), state.get('output'), state.get('error')) if field]
+        fields = [field if isinstance(field, str) else json.dumps(field, ensure_ascii=False) if field else ''
+                  for field in (state.get('input'), state.get('output'), state.get('error'))]
         row.update(role='activity', kind='toolCall', toolName=tool[:160], title=tool[:160],
-                   status=state.get('status'), text='\n\n'.join(fields))
+                   status=state.get('status'), text='\n\n'.join(field for field in fields if field),
+                   activityInputLength=len(fields[0]),
+                   activityOutputOffset=len(fields[0]) + (2 if fields[0] and any(fields[1:]) else 0))
     if parent.get('turnId'):
         row['turnId'] = parent['turnId']
     return row

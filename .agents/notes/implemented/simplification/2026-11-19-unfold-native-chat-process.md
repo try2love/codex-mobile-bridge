@@ -2,7 +2,7 @@
 
 Status: implemented
 
-Codex 生产展示的后续决定见[窄宽屏过程与当轮审阅](../feature/2026-12-08-codex-responsive-turn-review.md)；本记录保留当时的范围与取舍。
+Codex 生产展示的后续决定见[窄宽屏过程与当轮审阅](../feature/2026-12-08-codex-responsive-turn-review.md)；跨 Agent 的后续呈现见[共享会话呈现与原生语义边界](../architecture/2026-12-09-shared-agent-conversation.md)。本记录保留当时的范围与取舍。
 
 ## 问题
 

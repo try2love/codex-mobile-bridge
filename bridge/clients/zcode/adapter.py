@@ -114,9 +114,13 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             if reply_models:
                 message.update(reply_models.get(row.get('entityId'), {}))
         if row['kind'] == 'toolCall':
-            message.update(title=row.get('toolName', '执行过程'), text='\n'.join(
-                value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-                for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error')) if value))
+            fields = [value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ''
+                      for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error'))]
+            message.update(title=row.get('toolName', '执行过程'), text='\n'.join(value for value in fields if value),
+                           activityInputLength=len(fields[0]),
+                           activityOutputOffset=len(fields[0]) + (1 if fields[0] and any(fields[1:]) else 0))
+            if isinstance(row.get('toolName'), str) and row['toolName']:
+                message['toolName'] = row['toolName'][:160]
         if row.get('attachments'):
             message['attachments'] = attachments(snapshot['sessionId'], row['attachments'], row.get('sourceCommandId'))
         if row.get('entityId'):

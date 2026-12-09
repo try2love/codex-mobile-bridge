@@ -520,8 +520,22 @@ def advance_turn_status(previous, step):
     return previous
 
 
+def advance_turn_completion_known(previous, status, step):
+    """Presentation evidence is separate from the legacy notification status."""
+    native_status, kind = step.get('status'), step.get('type')
+    if native_status == 'CLEARED':
+        return previous
+    if status == 'failed':
+        return previous or kind == 'ERROR_MESSAGE' or native_status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED')
+    if kind == 'PLANNER_RESPONSE':
+        return native_status == 'DONE' and not step.get('tool_calls')
+    if kind in ('GENERIC', 'TOOL_RESPONSE') or native_status in ('RUNNING', 'PENDING', 'IN_PROGRESS'):
+        return False
+    return previous
+
+
 def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
-                    initial_turn_start=None, initial_turn_status='completed'):
+                    initial_turn_start=None, initial_turn_status='completed', initial_turn_completion_known=False):
     """Convert ordered transcript steps into (messages, turns, context_usage)."""
     messages = []
     turns = []
@@ -541,7 +555,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             if type(initial_turn_start) is int:
                 step_idx = initial_turn_start
                 status = initial_turn_status
-            current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx}
+            current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx,
+                            'completionKnown': initial_turn_completion_known if type(initial_turn_start) is int else False}
             turns.append(current_turn)
         return current_turn
 
@@ -559,11 +574,12 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             if step_type == 'USER_INPUT':
                 pending_tool_msgs.clear()
                 current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed',
-                                'messages': [], '_startStep': step_index}
+                                'messages': [], '_startStep': step_index, 'completionKnown': False}
                 turns.append(current_turn)
             else:
                 turn = ensure_turn(step_index)
                 turn['status'] = advance_turn_status(turn['status'], step)
+                turn['completionKnown'] = advance_turn_completion_known(turn['completionKnown'], turn['status'], step)
             continue
 
         followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
@@ -578,7 +594,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 msg['revertMessageId'] = revert_message_id({**step, 'step_index': step_index})
             if attachments:
                 msg['attachments'] = attachments
-            current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed', 'messages': [msg], '_startStep': step_index}
+            current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed', 'messages': [msg], '_startStep': step_index,
+                            'completionKnown': False}
             turns.append(current_turn)
             messages.append(msg)
             if step_ts is not None:
@@ -587,6 +604,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         turn = ensure_turn(step_index)
         turn['status'] = advance_turn_status(turn['status'], step)
+        turn['completionKnown'] = advance_turn_completion_known(turn['completionKnown'], turn['status'], step)
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()
@@ -628,6 +646,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                         'title': summarize_tool_title(tc),
                         'text': format_tool_call(tc),
                     }
+                    msg.update(activityInputLength=len(msg['text']), activityOutputOffset=len(msg['text']))
+                    if isinstance(tc, dict) and isinstance(tc.get('name'), str) and tc['name']:
+                        msg['toolName'] = tc['name'][:160]
                     messages.append(msg)
                     turn['messages'].append(msg)
                     pending_tool_msgs.append(msg)
@@ -666,6 +687,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 if pending_tool_msgs:
                     target_msg = pending_tool_msgs.pop(0)
                     if preview:
+                        target_msg['activityOutputOffset'] = len(target_msg['text']) + len('\n\n--- Output ---\n')
                         target_msg['text'] = f"{target_msg['text']}\n\n--- Output ---\n{preview}".strip()
                     if attachments:
                         target_msg.setdefault('attachments', []).extend(attachments)
@@ -675,6 +697,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                         'role': 'activity', 'timestamp': step_ts,
                         'title': '工具输出',
                         'text': preview,
+                        'activityInputLength': 0, 'activityOutputOffset': 0,
                     }
                     if attachments:
                         msg['attachments'] = attachments
@@ -731,6 +754,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         is_active_tail = bool(session_active and idx_t == len(turns) - 1)
         turn_status = 'inProgress' if is_active_tail else ('completed' if turn['status'] == 'inProgress' else turn['status'])
         turn['status'] = turn_status
+        if is_active_tail:
+            turn['completionKnown'] = False
         turn_msgs = turn.get('messages') or []
         # Step timestamps describe individual entries in a potentially partial
         # page. They do not establish the native turn's start or completion.
@@ -740,6 +765,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 continue
             msg['turnId'] = turn_id
             msg['turnStatus'] = turn_status
+            msg['turnCompletionKnown'] = turn['completionKnown']
         for idx_a, msg in enumerate(assistants):
             msg['phase'] = 'final_answer' if (turn_status == 'completed' and idx_a == len(assistants) - 1) else 'commentary'
         start_step = turn.pop('_startStep', None)

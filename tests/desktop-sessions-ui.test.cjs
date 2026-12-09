@@ -37,7 +37,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
   add(option){this.append(option);if(this.children.length===1)this.value=option.value;}
   setAttribute(k,v){this.attributes[k]=String(v);if(k==='class')this.className=v;if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=v;}
   getAttribute(k){return this.attributes[k];}removeAttribute(k){delete this.attributes[k];}addEventListener(type,fn){this['on'+type]=fn;}removeEventListener(type,fn){if(this['on'+type]===fn)this['on'+type]=null;}
-  matches(selector){return selector.split(',').some(s=>{s=s.trim();if(s==='input:checked')return this.tagName==='INPUT'&&this.checked;if(s.startsWith('.'))return s.slice(1).split('.').every(name=>this.classList.contains(name));if(s.startsWith('#'))return this.id===s.slice(1);const attr=s.match(/^\[([^=\]]+)(?:="?([^"\]]+)"?)?\]$/);if(attr)return attr[2]===undefined?this.attributes[attr[1]]!==undefined:this.attributes[attr[1]]===attr[2];return this.tagName===s.toUpperCase();});}
+  matches(selector){return selector.split(',').some(s=>{s=s.trim();if(s==='input:checked')return this.tagName==='INPUT'&&this.checked;if(s.startsWith('.'))return s.slice(1).split('.').every(name=>this.classList.contains(name));if(s.startsWith('#'))return this.id===s.slice(1);const attr=s.match(/^\[([^=\]]+)(?:="?([^"\]]+)"?)?\]$/);if(attr){const value=attr[1].startsWith('data-')?this.dataset[attr[1].slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]:this.attributes[attr[1]];return attr[2]===undefined?value!==undefined:value===attr[2];}return this.tagName===s.toUpperCase();});}
   closest(selector){return this.matches(selector)?this:this.parentElement?.closest(selector)||null;}
   querySelectorAll(selector){return this.children.flatMap(n=>[...(n.matches(selector)?[n]:[]),...n.querySelectorAll(selector)]);}querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
   showModal(){this.open=true;}close(){this.open=false;this.onclose?.();}focus(){document.activeElement=this;}select(){}setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;}click(){return this.onclick?.({preventDefault(){}});}contains(n){return n===this||this.children.some(c=>c.contains(n));}
@@ -46,7 +46,7 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
  const root=new Node('div');root.className='app';document.body.append(root);const select=new Node('select'),calls=[],notices=[];let uploadHandler=async()=>({ok:true,status:200,json:async()=>({image:true,size:16,name:'image.png'})}),handler=async(url,body)=>body?{status:'accepted'}:url.includes('/detail')?{session:{id:'a',title:'Chat',model:'model-a',effort:'high',status:'idle',capabilities:{send:true,queue:true,steer:true}},messages:[]}:url.includes('/workspace')?{entries:[],total:0,project:'/project'}:{sessions:[]};
  const context=vm.createContext({ComposerToolbar:class{addChoices(){return [];}requestSync(){}resizeInput(){}actionMode(){return this.sendState?.().running?this.controls.sendMode.value:'send';}constructor({input,controls,sendState}){this.input=input;this.controls=controls;this.sendState=sendState;}sync(){}setCollapsed(value){this.input.closest('.ds-composer-body').hidden=value;}anchor(id){return this.controls[id];}},document,window:{addEventListener:(type,fn)=>listeners['window:'+type]=fn,removeEventListener:(type,fn)=>{if(listeners['window:'+type]===fn)delete listeners['window:'+type];},dispatchEvent:event=>listeners['window:'+event.type]?.(event)},navigator:{},location:{pathname:'/'},history:{replaceState(){}},localStorage:{get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},sessionStorage:{get length(){return sessionStore.size;},key:i=>[...sessionStore.keys()][i],getItem:k=>sessionStore.get(k),setItem:(k,v)=>sessionStore.set(k,v),removeItem:k=>sessionStore.delete(k)},crypto:{getRandomValues:array=>webcrypto.getRandomValues(array)},Uint8Array,TextEncoder,Option:class extends Node{constructor(text,value){super('option');this.textContent=text;this.value=value;this.setAttribute('value',value);}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},AbortController,URLSearchParams,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},getComputedStyle:()=>({getPropertyValue:()=>8}),setTimeout(){return 1;},clearTimeout(){},fetch:async(url,options)=>{calls.push({url,upload:options});return uploadHandler(url,options);},renderMarkdown:(node,text)=>node.textContent=text,CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8').match(/^function uuid\(\).*$/m)[0],context);
- for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
  require('./fixtures/codex-entry-predicates.cjs')(context);
  const View=vm.runInContext('DesktopSessionsView',context),view=new View({root,select,request:(url,body,signal)=>{calls.push({url,body});return handler(url,body,signal);},notify:text=>notices.push(text),onSelect(){},csrf:()=>'csrf-test',onUnauthorized(){}});
  return {view,root,document,calls,notices,storage,sessionStore,setHandler:fn=>handler=fn,setUploadHandler:fn=>uploadHandler=fn,run:s=>vm.runInContext(s,context),text:n=>n.textContent};
@@ -69,6 +69,7 @@ test('online desktop sync keeps writable state without showing offline reader st
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),0);
  assert.equal(ui.view.canMutate(),true);
+ assert.equal(ui.view.syncTimeline.compact,false);ui.view.conversation.clientWidth=390;assert.equal(ui.view.syncTimeline.compact,true);
  ui.run('window.OfflineChatReader.enabled=true');
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),1);
@@ -138,7 +139,7 @@ test('native details expose each intermediate row without process-directory requ
   {id:'final',role:'assistant',text:'Final reply'},
  ];
  const calls=ui.calls.length;view.applyDetail({session:{id:'a',title:'A',status:'active'},messages:rows});
- assert.deepEqual(view.messageList.children.filter(node=>node.dataset.key).map(node=>node.dataset.key),rows.map(row=>row.id));
+ assert.deepEqual(view.messageList.querySelectorAll('.timeline-row').map(node=>node.dataset.key),rows.map(row=>row.id));
  assert.equal(view.messageList.querySelector('.chat-activity-group'),null);
  assert.equal(view.messageList.querySelector('.chat-process-page'),null);
  const tool=view.messageNodes.get('tool').node;tool.open=true;tool.ontoggle();
@@ -205,7 +206,7 @@ test('native context reuses activity folding and retains explicit expansion afte
  const message={id:'context',role:'activity',kind:'context',title:'上下文',text:'Exact native context'};
  const detail={connected:true,session:{id:'a',title:'Chat',status:'idle'},messages:[message]};
  view.applyDetail(detail);const node=view.messageNodes.get('context').node;
- assert.equal(node.tagName,'DETAILS');assert.equal(!!node.open,false);assert.equal(node.querySelector('.activity-body').textContent,'');
+ assert.equal(node.tagName,'DETAILS');assert.equal(!!node.open,false);assert.equal(node.querySelector('.chat-activity-detail').textContent,'');
  node.open=true;node.ontoggle();assert.match(node.textContent,/Exact native context/);view.applyDetail(detail);assert.equal(view.messageNodes.get('context').node,node);assert.equal(node.open,true);
 });
 test('native history images use the shared preview markup and survive unchanged refreshes',async()=>{
@@ -760,7 +761,7 @@ test('form submission respects the session send capability',async()=>{
  const ui=await opened();ui.view.state.capabilities.send=false;ui.view.updateComposer();ui.view.input.value='must not send';await ui.view.form.onsubmit({preventDefault(){}});assert.equal(ui.calls.some(c=>c.body),false);
 });
 test('question cards submit exact native question keys and do not invent Harness denial',async()=>{
- const ui=await opened();ui.view.renderRequests([{id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}}]);const form=ui.view.requests.querySelector('form'),inputs=form.querySelectorAll('input');inputs[1].checked=true;inputs[2].value='custom detail';await form.onsubmit({preventDefault(){}});await Promise.resolve();const body=ui.calls.find(c=>c.body).body;assert.equal(body.requestId,'q1');assert.equal(body.decision,'accept');assert.deepEqual(Array.from(body.answers['native-id'].answers),['B','custom detail']);
+ const ui=await opened();ui.view.renderRequests([{id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}}]);const form=ui.view.requests.querySelector('form');form.querySelector('select').value='B';form.querySelector('textarea').value='custom detail';await form.onsubmit({preventDefault(){}});await Promise.resolve();const body=ui.calls.find(c=>c.body).body;assert.equal(body.requestId,'q1');assert.equal(body.decision,'accept');assert.deepEqual(Array.from(body.answers['native-id'].answers),['B','custom detail']);
  await ui.view.choose('deepseek');await ui.view.open('a');ui.view.renderRequests([{id:'q2',tool:'Question',needsInput:true,input:{questions:[]}}]);assert.equal(ui.view.requests.querySelectorAll('button').length,1);ui.view.renderRequests([{id:'approval',tool:'Write',needsInput:false,input:{reason:'write a file'}}]);await ui.view.requests.querySelectorAll('button')[1].click();assert.equal(ui.calls.filter(c=>c.body).at(-1).body.decision,'decline');
 });
 test('skills send only selectable installed skills and preserve failed-send selection',async()=>{
@@ -780,7 +781,7 @@ test('Claude request-size limit stays in attachment help and rejects oversized i
  }
 });
 test('history updates retain expanded activities and honor visibility settings',async()=>{
- const ui=await opened();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'before'}]);ui.view.messageList.children[0].open=true;ui.view.messageList.children[0].ontoggle();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'after'},{id:'thought',role:'reasoning',text:'summary'}]);assert.equal(ui.view.messageList.children[0].open,true);ui.document.documentElement.dataset.showProcess='false';ui.document.documentElement.dataset.showReasoning='false';ui.view.renderMessages(ui.view.lastMessages);assert.ok(ui.view.messageList.children.every(n=>n.hidden));
+ const ui=await opened();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'before'}]);ui.view.messageNodes.get('step').node.open=true;ui.view.messageNodes.get('step').node.ontoggle();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'after'},{id:'thought',role:'reasoning',text:'summary'}]);assert.equal(ui.view.messageNodes.get('step').node.open,true);ui.document.documentElement.dataset.showProcess='false';ui.document.documentElement.dataset.showReasoning='false';ui.view.renderMessages(ui.view.lastMessages);assert.ok([...ui.view.messageNodes.values()].every(({node})=>node.hidden));
 });
 
 test('skill selection clears after acceptance and expired choices cannot be submitted',async()=>{
@@ -788,7 +789,11 @@ test('skill selection clears after acceptance and expired choices cannot be subm
  await ui.view.skills();dialog=ui.document.querySelector('dialog');check=dialog.querySelector('.skill-option').querySelector('input');check.checked=true;check.onchange();dialog.close();available=false;await ui.view.skills();assert.ok(ui.view.skillPills.children[0].classList.contains('invalid'));const count=ui.calls.filter(c=>c.body).length;ui.view.input.value='do not submit expired skill';await ui.view.submit();assert.equal(ui.calls.filter(c=>c.body).length,count);assert.match(ui.view.error.textContent,/失效/);
 });
 test('request updates and language changes preserve answers already entered',async()=>{
- const ui=await opened(),question={id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}};ui.view.renderRequests([question]);let inputs=ui.view.requests.querySelector('form').querySelectorAll('input');inputs[1].checked=true;inputs[2].value='written answer';ui.view.renderRequests([question,{id:'approval',tool:'Write',input:{reason:'write'}}]);inputs=ui.view.requests.querySelector('form').querySelectorAll('input');assert.equal(inputs[1].checked,true);assert.equal(inputs[2].value,'written answer');ui.view.state.requests=[question];ui.view.relabel();inputs=ui.view.requests.querySelector('form').querySelectorAll('input');assert.equal(inputs[1].checked,true);assert.equal(inputs[2].value,'written answer');
+ const ui=await opened(),question={id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}};
+ ui.view.renderRequests([question]);const original=ui.view.requests.querySelector('form');original.querySelector('select').value='B';original.querySelector('textarea').value='written answer';original.querySelector('textarea').focus();
+ ui.view.renderRequests([question,{id:'approval',tool:'Write',input:{reason:'write'}}]);assert.equal(ui.view.requests.querySelector('form'),original);assert.equal(ui.document.activeElement,original.querySelector('textarea'));
+ ui.view.state.requests=[question];ui.run("BridgeI18n.setLanguage('en')");ui.view.relabel();const form=ui.view.requests.querySelector('form');assert.equal(form.querySelector('select').value,'B');assert.equal(form.querySelector('textarea').value,'written answer');
+
 });
 
 
@@ -1879,19 +1884,18 @@ test('interactive questions support canSkip, exclusiveWriteIn and explicit canCa
   {id:'1',question:'Optional note',multiSelect:true,canSkip:true,options:[{id:'x',label:'Check X'}]}
  ]}};
  ui.view.renderRequests([req]);
- const form=ui.view.requests.querySelector('form'),allInputs=form.querySelectorAll('input');
- const radios=allInputs.filter(n=>n.type==='radio'),checkboxes=allInputs.filter(n=>n.type==='checkbox'),texts=allInputs.filter(n=>n.type!=='radio'&&n.type!=='checkbox');
- // exclusiveWriteIn clears radio when typing and clears write-in when selecting radio
- radios[0].checked=true;radios[0].onchange();texts[0].value='Custom';texts[0].oninput();assert.equal(radios[0].checked,false);
- radios[1].checked=true;radios[1].onchange();assert.equal(texts[0].value,'');
- // second question skip checkbox clears inputs and submits skipped:true
+ const form=ui.view.requests.querySelector('form'),select=form.querySelector('select'),texts=form.querySelectorAll('textarea'),checkboxes=form.querySelectorAll('input');
+ // Native exclusive write-ins are one answer; choosing a fixed option clears custom text.
+ select.value='Option A';select.onchange();texts[0].value='Custom';texts[0].oninput();assert.equal(select.value,'__custom__');
+ select.value='Option B';select.onchange();assert.equal(texts[0].value,'');
+ // The second question can explicitly skip, clearing its checked option.
  checkboxes[1].checked=true;checkboxes[2].checked=true;checkboxes[2].onchange();assert.equal(checkboxes[1].checked,false);
  await form.onsubmit({preventDefault(){}});
  await new Promise(setImmediate);
  const acceptWrite=ui.calls.filter(c=>c.body).at(-1).body;
  assert.equal(acceptWrite.decision,'accept');
  assert.deepEqual(JSON.parse(JSON.stringify(acceptWrite.answers)),{'0':{answers:['Option B']},'1':{answers:[],skipped:true}});
- const buttons=form.querySelectorAll('button');assert.equal(buttons.length,2);assert.equal(buttons[1].textContent,'取消');
+ const buttons=form.querySelector('.ds-request-actions').querySelectorAll('button');assert.equal(buttons.length,2);assert.equal(buttons[1].textContent,'取消');
  await buttons[1].click();
  await new Promise(setImmediate);
  assert.equal(ui.calls.filter(c=>c.body).at(-1).body.decision,'decline');
@@ -1905,11 +1909,12 @@ test('schema questions restrict fixed choices without changing other question wr
  ]}};
  ui.view.renderRequests([req]);
  let form=ui.view.requests.querySelector('form');
- assert.equal(form.querySelectorAll('input').length,3);
- form.answerInputs[0].area.querySelectorAll('input')[0].checked=true;
- form.answerInputs[1].custom.value='preserved draft';
+ assert.equal(form.querySelectorAll('input').length,2);
+ assert.equal(form.answerInputs[0].field.querySelector('textarea'),null);
+ form.answerInputs[0].field.querySelectorAll('input')[0].checked=true;
+ form.answerInputs[1].field.querySelector('textarea').value='preserved draft';
  ui.view.renderRequests([req]);form=ui.view.requests.querySelector('form');
- assert.equal(form.answerInputs[1].custom.value,'preserved draft');
+ assert.equal(form.answerInputs[1].field.querySelector('textarea').value,'preserved draft');
  await form.onsubmit({preventDefault(){}});await new Promise(setImmediate);
  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.filter(c=>c.body).at(-1).body.answers)),{choices:{answers:['1']},note:{answers:['preserved draft']}});
 });
