@@ -896,8 +896,11 @@ def server_arguments(arguments, socket_path):
         elif token == '--listen=stdio://':
             i += 1
         elif (token == '--listen' or token.startswith('--listen=') or
-              token in ('--print-startup-config', '--help', '-h', '--version', '-V') or
+              token in ('--print-startup-config', '--startup-oauth', '--startup-sign-out',
+                        '--help', '-h', '--version', '-V') or
               auxiliary_position and token in ('proxy', 'daemon', 'generate-ts', 'generate-json-schema')):
+            # Startup actions finish without initialize, even while App stdin
+            # stays open. Match actions, not metadata such as --startup-client-info.
             return None  # Auxiliary commands and explicit other transports stay native.
         else:
             # Feature additions may add startup flags while keeping the same
