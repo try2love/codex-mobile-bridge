@@ -141,6 +141,20 @@ test('old runtime registration errors remain visible without the new status obje
  assert.equal(ui.panel.runtimeRegistration.hidden,true);
 });
 
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} distinguishes registration from this Codex process loading`,()=>{
+ const ui=fixture(desktop),base={...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'waiting'},launchRegistration:{state:'ready'},currentLaunch:{state:'not-loaded'}}};
+ ui.panel.accept(base);
+ assert.match(ui.panel.runtimeRegistration.textContent,/组件尚未加载/);
+ ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,currentLaunch:{state:'loaded'}}});
+ assert.match(ui.panel.runtimeRegistration.textContent,/本次 Codex 已加载/);
+ assert.doesNotMatch(ui.panel.runtimeRegistration.textContent,/尚未加载/);
+ ui.language();assert.match(ui.panel.runtimeRegistration.textContent,/process has loaded/);
+ ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,disabled:true,currentLaunch:{state:'loaded'}}});
+ assert.equal(ui.panel.runtimeRegistration.hidden,true);
+ assert.equal(ui.panel.runtimeRegistration.textContent,'');
+ assert.equal(ui.requests.length,0);
+});
+
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} offers a confirmed retry only for unavailable native task state`,async()=>{
  const ui=fixture(desktop),state={...ui.value(),desktopRuntime:{supported:true},switch:{phase:'failed',operation:'desktopRuntime',taskStateUnavailable:true}};
  ui.panel.accept(state);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);assert.equal(ui.panel.forceInitializeRuntime.disabled,false);

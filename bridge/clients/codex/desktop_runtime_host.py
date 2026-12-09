@@ -21,6 +21,39 @@ from bridge.clients.codex.app_server import AppServerMessageTooLarge as MessageT
 MAX_LINE = 64 * 1024 * 1024
 
 
+class DesktopInput:
+    """One bounded byte reader, including bytes after the first handshake.
+
+    A native child may exit while its App keeps stdin open. Daemon threads must
+    not hold CPython's buffered stdin lock while the interpreter finalizes.
+    """
+    def __init__(self, fd=None):
+        self.fd = sys.stdin.fileno() if fd is None else fd
+        self.pending = bytearray()
+
+    def read1(self, limit):
+        if self.pending:
+            result = bytes(self.pending[:limit])
+            del self.pending[:limit]
+            return result
+        return os.read(self.fd, limit)
+
+    def readline(self, limit):
+        while True:
+            end = self.pending.find(b'\n')
+            if end >= 0 or len(self.pending) >= limit:
+                count = min(end + 1 if end >= 0 else limit, limit)
+                result = bytes(self.pending[:count])
+                del self.pending[:count]
+                return result
+            data = os.read(self.fd, min(65536, limit - len(self.pending)))
+            if not data:
+                result = bytes(self.pending)
+                self.pending.clear()
+                return result
+            self.pending.extend(data)
+
+
 def _forward_input(stream, transport, emit, stop):
     """Reject one invalid/oversized request without disconnecting the App."""
     while not stop.is_set():
@@ -86,7 +119,8 @@ def run(configuration, arguments):
         app, host = desktop_owner(parent, value['application'])
     except ValueError:
         os.execv(cli, [cli, *arguments])
-    first = sys.stdin.buffer.readline(MAX_LINE + 1)
+    input_stream = DesktopInput()
+    first = input_stream.readline(MAX_LINE + 1)
     if len(first) > MAX_LINE:
         raise ValueError('Desktop initialization is too large')
     try:
@@ -96,29 +130,37 @@ def run(configuration, arguments):
     primary = (initialize.get('method') == 'initialize' and
                initialize.get('params', {}).get('clientInfo', {}).get('name') == 'Codex Desktop')
     if not primary:
-        return _passthrough(cli, arguments, first)
+        return _passthrough(cli, arguments, first, input_stream=input_stream)
     if os.environ.get('CODEX_SQLITE_HOME') and Path(os.environ['CODEX_SQLITE_HOME']).resolve() != home:
         # A different storage boundary is not an authorized default-home runtime.
-        return _passthrough(cli, arguments, first)
+        return _passthrough(cli, arguments, first, input_stream=input_stream)
     with exclusive_lock(home, 'runtime'):
         if host is not None or sys.platform == 'linux':
             from bridge.clients.codex.desktop_host import serve
-            return serve(value, app, host, arguments, initialize)
+            return serve(value, app, host, arguments, initialize, input_stream=input_stream)
         private_directory(endpoint.parent)
-        return _serve(value, app, server_args, endpoint, initialize, generation)
+        return _serve(value, app, server_args, endpoint, initialize, generation, input_stream=input_stream)
 
 
-def _passthrough(cli, arguments, first):
+def _passthrough(cli, arguments, first, *, input_stream=None):
     """Preserve an auxiliary stdio caller after examining its first message."""
     env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
     env['CODEX_CLI_PATH'] = cli
-    child = subprocess.Popen([cli, *arguments], stdin=subprocess.PIPE, env=env)
+    input_stream = input_stream if input_stream is not None else DesktopInput()
+    child = subprocess.Popen([cli, *arguments], stdin=subprocess.PIPE, env=env, bufsize=0)
     stop = threading.Event()
     def input_loop():
+        def write(data):
+            remaining = memoryview(data)
+            while remaining:
+                count = child.stdin.write(remaining)
+                if not count:
+                    raise EOFError('Auxiliary native stdin closed')
+                remaining = remaining[count:]
         try:
-            child.stdin.write(first); child.stdin.flush()
-            while data := sys.stdin.buffer.read1(65536):
-                child.stdin.write(data); child.stdin.flush()
+            write(first)
+            while data := input_stream.read1(65536):
+                write(data)
         except (OSError, ValueError):
             pass
         finally:
@@ -138,7 +180,7 @@ def _passthrough(cli, arguments, first):
             signal.signal(sig, handler)
 
 
-def _serve(config, app, arguments, endpoint, initialize, generation):
+def _serve(config, app, arguments, endpoint, initialize, generation, *, input_stream=None):
     root = directory(config['home'])
     active = root / 'active.json'
     if active.exists():
@@ -223,7 +265,7 @@ def _serve(config, app, arguments, endpoint, initialize, generation):
         def input_loop():
             try:
                 transport.send(initialize)
-                _forward_input(sys.stdin.buffer, transport, emit, stop)
+                _forward_input(input_stream if input_stream is not None else DesktopInput(), transport, emit, stop)
             except (OSError, ValueError, RuntimeError) as exc:
                 if not stop.is_set():
                     errors.append(exc)

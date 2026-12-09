@@ -78,6 +78,33 @@ class OrdinaryLaunchTests(unittest.TestCase):
             self.assertTrue(runtime.enable_ordinary_launch(self.home, self.application))
             self.assertEqual(len(install.call_args.args), 1)
 
+    @unittest.skipIf(os.name == 'nt', 'macOS registration update ordering')
+    def test_loaded_job_is_updated_before_final_environment_write(self):
+        from bridge.platforms.macos import codex_launch
+        order = []
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'ordinary_launch_helper', return_value=self.helper), \
+                patch.object(codex_launch, 'get_environment', return_value=None), \
+                patch.object(codex_launch, 'install_login_environment', side_effect=lambda *_: order.append('job')), \
+                patch.object(codex_launch, 'set_environment', side_effect=lambda *_: order.append('environment')):
+            self.assertTrue(runtime.enable_ordinary_launch(self.home, self.application))
+        self.assertEqual(order, ['job', 'environment'])
+
+    @unittest.skipIf(os.name == 'nt', 'macOS registration update ordering')
+    def test_external_environment_changed_during_job_update_is_preserved(self):
+        from bridge.platforms.macos import codex_launch
+        environment = [None]
+        def update(*_):
+            environment[0] = '/external/new-override'
+        with patch.object(runtime.sys, 'platform', 'darwin'), \
+                patch.object(runtime, 'ordinary_launch_helper', return_value=self.helper), \
+                patch.object(codex_launch, 'get_environment', side_effect=lambda: environment[0]), \
+                patch.object(codex_launch, 'install_login_environment', side_effect=update), \
+                patch.object(codex_launch, 'set_environment') as write:
+            with self.assertRaisesRegex(ValueError, '保留原配置'):
+                runtime.enable_ordinary_launch(self.home, self.application)
+        write.assert_not_called()
+
     def test_other_platforms_and_changed_app_are_not_registered(self):
         with patch.object(runtime.sys, 'platform', 'freebsd'):
             self.assertFalse(runtime.enable_ordinary_launch(self.home, self.application))
@@ -94,7 +121,9 @@ class OrdinaryLaunchTests(unittest.TestCase):
         launch_agents = self.home/'Library/LaunchAgents'
         launch_agents.mkdir(parents=True, exist_ok=True)
         launch_agents.chmod(0o700)
-        with patch.object(codex_launch.Path, 'home', return_value=self.home):
+        with patch.object(codex_launch.Path, 'home', return_value=self.home), \
+                patch.object(codex_launch, '_login_service', return_value=None), \
+                patch.object(codex_launch, '_sync_login_environment'):
             codex_launch.install_login_environment(launcher)
             target = self.home/'Library/LaunchAgents'/(codex_launch.LABEL+'.plist')
             value = plistlib.loads(target.read_bytes())
@@ -257,6 +286,46 @@ class OrdinaryLaunchTests(unittest.TestCase):
                 target.write_text(json.dumps(value))
                 with self.assertRaisesRegex(ValueError, '记录无法核验'):
                     runtime.ordinary_launch_status(self.home)
+
+    @unittest.skipIf(os.name == 'nt', 'macOS actual attachment evidence')
+    @patch.object(runtime.sys, 'platform', 'darwin')
+    def test_registration_ready_does_not_prove_this_app_loaded_the_component(self):
+        runtime.record_ordinary_launch_status(self.home, ready=True)
+        self.assertEqual(runtime.current_launch_status(self.home), {'state': 'not-loaded'})
+
+    @unittest.skipIf(os.name == 'nt', 'macOS actual attachment evidence')
+    @patch.object(runtime.sys, 'platform', 'darwin')
+    def test_loaded_status_checks_live_processes_and_endpoint_without_exposing_token(self):
+        generation = str(uuid.uuid4())
+        app = {'pid': 11, 'parent': 1, 'image': str(self.application)}
+        adapter = {'pid': 12, 'parent': 11, 'image': '/fixture/adapter'}
+        native = {'pid': 13, 'parent': 12, 'image': self.config['cli']}
+        record = {**self.config, 'ready': True, 'app': app, 'adapter': adapter, 'runtime': native,
+                  'generation': generation, 'socket': str(runtime.socket_path(self.home, generation)),
+                  'transport': 'desktop-stdio', 'controlToken': 'a' * 64}
+        runtime._write(self.root / 'active.json', json.dumps(record))
+        identities = {11: app, 12: adapter, 13: native}
+        with patch.object(runtime, 'process_identity', side_effect=identities.__getitem__), \
+                patch.object(runtime, 'verified_socket', return_value=('fixture socket', 1)), \
+                patch.object(runtime, 'connect') as connect:
+            self.assertEqual(runtime.current_launch_status(self.home),
+                {'state': 'loaded', 'appPid': 11, 'adapterPid': 12, 'runtimePid': 13})
+            identities[13] = {**native, 'parent': 99}
+            self.assertEqual(runtime.current_launch_status(self.home), {'state': 'unavailable'})
+            identities[13] = native
+            record['home'] = '/another/profile'
+            runtime._write(self.root / 'active.json', json.dumps(record))
+            self.assertEqual(runtime.current_launch_status(self.home), {'state': 'unavailable'})
+            connect.assert_not_called()
+
+    @unittest.skipIf(os.name == 'nt', 'macOS actual attachment evidence')
+    @patch.object(runtime.sys, 'platform', 'darwin')
+    def test_broken_or_released_attachment_is_not_loaded(self):
+        runtime._write(self.root / 'active.json', '[]')
+        self.assertEqual(runtime.current_launch_status(self.home), {'state': 'unavailable'})
+        runtime._write(self.root / 'takeover.json', json.dumps({
+            'version': 1, 'home': str(self.home), 'enabled': False}))
+        self.assertEqual(runtime.current_launch_status(self.home), {'state': 'disabled'})
 
 
 if __name__ == '__main__':

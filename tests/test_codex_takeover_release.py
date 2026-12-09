@@ -69,7 +69,9 @@ class TakeoverReleaseTests(unittest.TestCase):
         launch_agents=self.home/'Library/LaunchAgents'
         launch_agents.mkdir(parents=True, exist_ok=True)
         launch_agents.chmod(0o700)
-        with patch.object(macos.Path,'home',return_value=self.home):
+        with patch.object(macos.Path,'home',return_value=self.home), \
+             patch.object(macos,'_login_service',return_value=None), \
+             patch.object(macos,'_sync_login_environment'):
             macos.install_login_environment(launcher)
             self.assertTrue(macos.remove_login_environment(self.root))
             macos.install_login_environment(launcher)
