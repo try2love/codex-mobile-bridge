@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import urllib.request
 
 BASE = '4fff15109d6a67d88e42c9577a76db5f843e0ea8'
@@ -79,14 +80,25 @@ def main():
         ['git', 'diff', '--name-only', source, build_source], text=True).splitlines()
     if set(build_changes) - ACCEPTANCE_FILES:
         raise SystemExit('Candidate build differs from product beyond acceptance-only files: ' + repr(build_changes))
+    native_windows = os.environ.get('WINDOWS_NATIVE_ONLY') == 'true'
     if (run['path'] != '.github/workflows/desktop.yml'
-            or run['status'] != 'completed' or run['conclusion'] != 'success'):
+            or run['status'] != 'completed' or not native_windows and run['conclusion'] != 'success'):
         raise SystemExit('Candidate must be a successful Desktop builds run of the frozen product commit')
+    if native_windows:
+        if (os.environ.get('SOURCE_ONLY') != 'true' or sys.platform != 'win32'
+                or os.environ.get('GITHUB_ACTIONS') != 'true'
+                or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
+            raise SystemExit('Platform-only verification is limited to hosted Windows native acceptance')
+        jobs = api('/actions/runs/' + str(int(os.environ['CANDIDATE_RUN_ID'])) + '/jobs?per_page=100')['jobs']
+        windows = [job for job in jobs if job['name'] == 'package (windows-latest, x64)']
+        if len(windows) != 1 or windows[0]['status'] != 'completed' or windows[0]['conclusion'] != 'success':
+            raise SystemExit('Windows native acceptance requires one successful Windows package job')
     changed = subprocess.check_output(['git', 'diff', '--name-only', source, 'HEAD'], text=True).splitlines()
     if set(changed) - ACCEPTANCE_FILES:
         raise SystemExit('Workflow checkout differs from product beyond acceptance-only files: ' + repr(changed))
     if os.environ.get('SOURCE_ONLY') == 'true':
-        print('Verified exact candidate build and acceptance-only checkout before signing')
+        print('Verified successful Windows package and acceptance-only checkout' if native_windows
+              else 'Verified exact candidate build and acceptance-only checkout before signing')
         return
     work = Path('.tmp/published-upgrade')
     suffix = os.environ['OLD_ASSET_SUFFIX']

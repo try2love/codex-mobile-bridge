@@ -61,6 +61,35 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         self.rejected('Unexpected frozen product version', version='2.2.2-preview.3')
         self.rejected('Unexpected frozen product version', version='2.2.2-preview.4')
 
+    def test_native_acceptance_can_use_a_passed_windows_job_without_waiving_release_gates(self):
+        run = {'head_sha': 'a'*40, 'path': '.github/workflows/desktop.yml',
+               'status': 'completed', 'conclusion': 'failure'}
+        job = {'name': 'package (windows-latest, x64)', 'status': 'completed', 'conclusion': 'success'}
+        env = {'SOURCE_REF': 'a'*40, 'CANDIDATE_RUN_ID': '123', 'SOURCE_ONLY': 'true',
+               'WINDOWS_NATIVE_ONLY': 'true', 'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}
+        cases = [(env, [job], None),
+                 ({**env, 'WINDOWS_NATIVE_ONLY': 'false'}, [job], 'successful Desktop builds'),
+                 ({**env, 'SOURCE_ONLY': 'false'}, [job], 'limited to hosted Windows'),
+                 ({**env, 'RUNNER_ENVIRONMENT': 'self-hosted'}, [job], 'limited to hosted Windows'),
+                 (env, [], 'one successful Windows'),
+                 (env, [job, job], 'one successful Windows'),
+                 (env, [{**job, 'conclusion': 'failure'}], 'one successful Windows'),
+                 (env, [{**job, 'name': 'package (macos-26, arm64, mac-arm64)'}], 'one successful Windows')]
+        for environment, jobs, error in cases:
+            with self.subTest(environment=environment, jobs=jobs), \
+                    patch.dict(os.environ, environment, clear=True), \
+                    patch.object(prepare.sys, 'platform', 'win32'), \
+                    patch.object(prepare.subprocess, 'run'), \
+                    patch.object(prepare.subprocess, 'check_output', side_effect=[json.dumps({'version': prepare.VERSION}).encode(), '']), \
+                    patch.object(prepare, 'api', side_effect=[run, {'jobs': jobs}]), \
+                    patch.object(prepare.urllib.request, 'urlretrieve') as download:
+                if error:
+                    with self.assertRaisesRegex(SystemExit, error):
+                        prepare.main()
+                else:
+                    prepare.main()
+                download.assert_not_called()
+
     def test_unbuilt_product_changes_are_rejected(self):
         self.rejected('differs from product', changed='bridge/app/service.py\n')
         self.rejected('differs from product', changed='tests/browser/unreviewed-fixture.spec.cjs\n')
