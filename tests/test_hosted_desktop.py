@@ -146,7 +146,7 @@ class HostedAcceptTests(unittest.TestCase):
             def __init__(self,target,**kwargs):self.target=target
             def start(self):
                 if self.target.__name__=='accept':self.target()
-        def require_peer(connection,*,server):
+        def require_peer(connection,*,server,verify_image):
             self.assertTrue(server)
             if connection.label=='bad' and failure=='peer':raise PermissionError('untrusted peer')
         def byte_stream(connection,*,duplicate):
@@ -684,8 +684,10 @@ class HostedSessionTests(unittest.TestCase):
         ipc = DesktopIPC('/fixture/old.sock', event, codex_home=self.temp.name)
         self.addCleanup(ipc.close)
         with patch('bridge.clients.codex.ipc.connect_stream', return_value=left), \
-             patch.object(runtime, 'hosted_endpoint', return_value=endpoint):
+             patch.object(runtime, 'hosted_endpoint', return_value=endpoint), \
+             patch.object(runtime, 'verify_hosted_peer') as verify:
             ipc.connect()
+            verify.assert_called_once_with(left, endpoint)
             self.assertEqual(ipc.owner('t'), owner)
             ipc.follow('t', owner)
             self.assertTrue(delivered.wait(2))
@@ -731,8 +733,10 @@ class HostedSessionTests(unittest.TestCase):
                 state=state, owner=actual_owner)))
         endpoint = {'path': '/fixture/host.sock', 'generation': 'fixture-generation', 'controlToken': 'a' * 64}
         with patch('bridge.clients.codex.ipc.connect_stream', return_value=left), \
-                patch.object(runtime, 'hosted_endpoint', return_value=endpoint) as endpoint_lookup:
+                patch.object(runtime, 'hosted_endpoint', return_value=endpoint) as endpoint_lookup, \
+                patch.object(runtime, 'verify_hosted_peer') as verify:
             bridge.assert_desktop_idle(timeout=3, identifiers={'t'}, validate_state=validate, allow_quota_error=True)
+        verify.assert_called_once_with(left, endpoint)
         self.assertTrue(endpoint_lookup.called)
         self.assertTrue(observed)
         self.assertTrue(all(row and row['turnId'] == 'quota-turn' and row['owner'] == owner for row in observed))

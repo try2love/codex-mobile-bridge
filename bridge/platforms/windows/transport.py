@@ -84,6 +84,11 @@ class WindowsPipe:
     def shutdown(self, how=None):
         self.close()
 
+    def fileno(self):
+        if self.closed:
+            raise OSError('Desktop pipe is closed')
+        return self.handle
+
     def close(self):
         with self.condition:
             if self.closed:

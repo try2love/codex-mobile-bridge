@@ -200,10 +200,19 @@ def write_private(path, content):
         temporary.unlink(missing_ok=True)
 
 
-def require_peer(conn, *, server, expected=None):
+def require_peer(conn, *, server, expected=None, verify_image=None):
     peer = identity(peer_pid(conn, server=server))
-    if peer['image'] != identity(os.getpid())['image'] or expected is not None and any(peer.get(key) != expected.get(key) for key in ('pid', 'created', 'session', 'image')):
+    if expected is not None and any(peer.get(key) != expected.get(key) for key in ('pid', 'created', 'session', 'image')):
         raise PermissionError('本机服务与当前网关进程不匹配')
+    if verify_image is None:
+        if peer['image'] != identity(os.getpid())['image']:
+            raise PermissionError('本机服务与当前网关进程不匹配')
+    else:
+        # Only the owning protocol can authorize a relocated role. The OS still
+        # supplies the PID, user/session and birth; callers cannot claim them.
+        verify_image(peer)
+        if identity(peer['pid']) != peer:
+            raise PermissionError('本机服务进程在核验期间已变化')
     return peer
 
 

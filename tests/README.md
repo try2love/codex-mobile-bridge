@@ -80,6 +80,8 @@ macOS 普通启动的源码回归为 `test_codex_ordinary_launch.py`。原生分
 
 `node scripts/smoke-wsl-app-ui.cjs` 在独立 Edge 配置目录中加载真实 Web 页面和合成 API，实际执行 `tests/browser/codex-entries.browser.js`，检查独立应用管理、列表隔离、Magpie 模型名称、草稿保留，以及 WSL 手机新建独立聊天、目录浏览器、选择父目录新建文件夹、新建项目和显式翻页。默认使用 Windows Edge，也可用 `CMB_BROWSER` 指定 Chromium 可执行文件；只启动自己的浏览器进程，截图和结果放在 `.tmp/`，不连接真实网关或 Codex。原生共享服务的隔离验证仍由 `scripts/smoke-wsl-shared-server.py --codex <明确的 Linux 运行时>` 单独执行。
 
+独立运行时副本回归使用 `test_codex_runtime_peers.py`、`test_codex_runtime_selection.py` 和 `test_codex_startup_probes.py`。`scripts/smoke-codex-retained-peer.py` 需在 Windows 冻结为 onedir 后，在获准的交互桌面以 `--area <全新隔离目录>` 运行，实际检查两条命名管道、不同安装路径、内容升级、无关副本拒绝及恢复连接。它使用合成原生执行器，不读取真实 Codex 配置或修改登录环境，也不代表真实 App GUI 验收。临时交互任务遵守上文授权与清理边界。
+
 ## 手机与打包
 
 `mobile/tests/` 中 Java/Swift 用例由相应 `scripts/test-mobile-*`、`scripts/test-ios-*` 驱动，可能编译测试程序；只在本次任务允许且环境具备时执行。Web 资源验证不代替 Android WebView 或 iOS WKWebView 的原生交互验证。

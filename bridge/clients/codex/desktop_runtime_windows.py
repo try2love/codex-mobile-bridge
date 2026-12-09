@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import logging
 import threading
 import time
 import uuid
@@ -57,7 +58,16 @@ def _verify(record):
 
 class MetadataClient:
     def __init__(self, profile, record):
-        self.service = LocalService(profile, NAME)
+        from .desktop_runtime import require_adapter_image, settings
+        def verify_peer(peer):
+            _verify(record)
+            if any(peer.get(key) != record['adapter'].get(key) for key in ('pid', 'created', 'session', 'image')):
+                raise ValueError('原生元数据连接进程与当前记录不匹配')
+            config = settings(record['home'])
+            if config is None:
+                raise ValueError('原生元数据连接配置已变化')
+            require_adapter_image(config, peer)
+        self.service = LocalService(profile, NAME, peer_verifier=verify_peer)
         self.record = record
         self.closed = False
 
@@ -248,7 +258,9 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
     def handle(connection):
         try:
             with connection:
-                native.require_peer(connection, server=True)
+                from .desktop_runtime import require_gateway_image
+                native.require_peer(connection, server=True,
+                                    verify_image=lambda peer: require_gateway_image(config, peer))
                 pipe = native.byte_stream(connection)
                 deadline = time.monotonic() + 95
                 message = read_packet(lambda size: pipe.recv(size, timeout=deadline-time.monotonic()))
@@ -272,8 +284,8 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                 except (OSError, ValueError, AppServerError, EOFError) as exc:
                     response = {'ok': False, 'error': str(exc), 'notSent': not dispatched or isinstance(exc, AppServerRequestNotSent)}
                 write_packet(lambda data: pipe.send(data, timeout=5), response)
-        except (OSError, ValueError, EOFError, KeyError, TypeError):
-            pass
+        except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
+            logging.getLogger(__name__).warning('Codex local metadata peer rejected: %s', exc)
         finally:
             slots.release()
 

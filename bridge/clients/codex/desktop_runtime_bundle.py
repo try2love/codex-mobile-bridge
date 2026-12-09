@@ -60,6 +60,16 @@ def verify(root, executable, private_directory):
     return executable
 
 
+def require_matching_bundle(adapter, peer):
+    """The adapter's private retained bundle has already been verified."""
+    adapter, peer = Path(adapter), Path(peer)
+    if (peer.name.casefold() != adapter.name.casefold() or
+            not (peer.parent / '_internal').is_dir() or
+            (peer.parent / '_internal').is_symlink() or
+            _digest(peer.parent, _signature(peer.parent)) != adapter.parent.name):
+        raise ValueError('网关程序与已核验的完整运行时副本不匹配')
+
+
 def install(root, executable, private_directory):
     """Caller holds the per-home bundle lock and verifies the private root."""
     executable = Path(executable).resolve()

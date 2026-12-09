@@ -3,7 +3,7 @@ import os
 import socket
 import time
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch

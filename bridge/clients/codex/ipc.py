@@ -178,6 +178,13 @@ class DesktopIPC:
                     if remaining <= 0:
                         raise IPCError("桌面读取超时；尚未取得实时会话状态。")
                     sock = connect_stream(self.path, timeout=min(5, remaining))
+                if hosted:
+                    from bridge.clients.codex.desktop_runtime import verify_hosted_peer
+                    try:
+                        verify_hosted_peer(sock, hosted)
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        sock.close()
+                        raise IPCError('原生桌面连接对端身份无法核验，请查看网关诊断。') from exc
             except OSError as exc:
                 raise IPCError("桌面 App 未连接，请打开 Codex App。") from exc
             with self.lock:

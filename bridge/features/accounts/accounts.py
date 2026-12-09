@@ -1443,13 +1443,16 @@ class Accounts:
 
     def wait_ready(self, app, row=None, *, native_runtime=False):
         end = time.monotonic()+35
+        stage, last_error = '桌面启动', '尚未发现所选桌面进程'
         while time.monotonic() < end:
             try:
                 if not app.processes():
                     time.sleep(.5)
                     continue
+                stage = '桌面连接'
                 self.bridge.ipc.connect()
                 if native_runtime:
+                    stage = '原生共享连接'
                     # Desktop IPC can be available before the shared handshake.
                     from bridge.clients.codex.desktop_runtime import connect
                     client = connect(self.home, self.runtime)
@@ -1457,6 +1460,7 @@ class Accounts:
                         raise ValueError('未能确认 Codex 原生共享连接')
                     client.close()
                 if row:
+                    stage = '目标账号'
                     with ManagedRPC(self.home, self.runtime) as rpc:
                         config = rpc.request('config/read', {'includeLayers': False}).get('config', {})
                         provider = config.get('model_provider') or 'openai'
@@ -1475,9 +1479,10 @@ class Accounts:
                                     or config.get('model') != row['model']):
                                 raise ValueError('API 接入配置未生效')
                 return
-            except Exception:
+            except Exception as exc:
+                last_error = str(exc) or type(exc).__name__
                 time.sleep(.5)
-        raise ValueError('未能确认桌面连接和目标账号，请检查电脑端')
+        raise ValueError(f'未能确认桌面连接和目标账号（{stage}）：{last_error}')
 
     def invalidate(self):
         for bridge in [self.bridge, *self.bridge.remote_bridges.values()]:

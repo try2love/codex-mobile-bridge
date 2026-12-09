@@ -693,12 +693,14 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *
                     stream = None
                     try:
                         try:
-                            local_service.require_peer(connection, server=True)
+                            local_service.require_peer(connection, server=True,
+                                verify_image=lambda peer: runtime.require_gateway_image(config, peer))
                             stream = local_service.byte_stream(connection, duplicate=True)
                         finally:
                             connection.close()
-                    except (OSError, EOFError, ValueError):
+                    except (OSError, EOFError, ValueError) as exc:
                         # Reject only this peer; keep accepting valid followers.
+                        logging.getLogger(__name__).warning('Codex local peer rejected: %s', exc)
                         if stream is not None:
                             try:
                                 stream.close()

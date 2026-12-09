@@ -374,6 +374,10 @@ def _configure(home, application, cli):
         active.unlink()
     value = {'version': VERSION, 'home': str(Path(home).resolve()),
              'application': os.path.normcase(str(Path(application).resolve())), 'cli': str(Path(cli).resolve())}
+    if getattr(sys, 'frozen', False):
+        # Bind the replaceable installation separately from its retained reader.
+        # A later upgrade at this location must not retire the App-owned writer.
+        value['gatewayExecutable'] = str(Path(sys.executable).resolve())
     if sys.platform == 'win32':
         value.update(launcher_settings(application))
         value['command'] = _runtime_command(home)
@@ -420,6 +424,46 @@ def _shell_launcher_script(home, cli, *, command=None):
     if sys.platform == 'linux':
         script += 'if [ ! -x '+shlex.quote(command[0])+' ]; then exec '+shlex.quote(cli)+' "$@"; fi\n'
     return script+'exec ' + shlex.join(command) + ' "$@"\n'
+
+
+def _peer_adapter(config):
+    command = config.get('command')
+    if command is not None and (not isinstance(command, list) or len(command) not in (1, 2)
+                                or not all(isinstance(part, str) and part for part in command)):
+        raise ValueError('原生接入启动命令无法核验')
+    adapter = Path(command[0] if command else config.get('launcher') or sys.executable)
+    if command is not None and len(command) == 1:
+        from .desktop_runtime_bundle import verify
+        verify(directory(config['home']) / 'bundles', adapter, private_directory)
+    return adapter
+
+
+def require_adapter_image(config, peer):
+    """Shared retained-role proof; native transport additionally checks PID/birth."""
+    adapter = _peer_adapter(config)
+    if os.path.normcase(peer['image']) != os.path.normcase(str(adapter.resolve())):
+        raise ValueError('原生接入进程与登记的运行时副本不匹配')
+
+
+def require_gateway_image(config, peer):
+    """Allow the registered installation or an identical complete generation."""
+    adapter = _peer_adapter(config)
+    image = Path(peer['image'])
+    if (not image.is_file() or image.is_symlink() or
+            os.path.normcase(str(image.resolve())) != os.path.normcase(str(image))):
+        raise ValueError('网关进程程序路径已变化')
+    command = config.get('command')
+    if command is None or len(command) != 1:
+        if os.path.normcase(str(image)) != os.path.normcase(str(adapter.resolve())):
+            raise ValueError('网关进程与原生接入来源不匹配')
+        return
+    source = config.get('gatewayExecutable')
+    if source and os.path.normcase(str(image)) == os.path.normcase(source):
+        return  # Exact installation authority survives an in-place upgrade.
+    # Legacy records have no installation authority. Prove all dependencies,
+    # without migrating settings or copying a new bundle during a read.
+    from .desktop_runtime_bundle import require_matching_bundle
+    require_matching_bundle(adapter, image)
 
 
 def launcher_settings(application):
@@ -863,6 +907,19 @@ def hosted_endpoint(home):
     identity = verified_socket(expected) if sys.platform != 'win32' else None
     return {'path': expected, 'generation': record['generation'], 'controlToken': record['controlToken'],
             'record': record, 'identity': identity}
+
+
+def verify_hosted_peer(stream, hosted):
+    """Bind a Windows pipe to the recorded adapter before sending its secret."""
+    if sys.platform != 'win32':
+        return  # POSIX already verifies the private socket and its inode.
+    from bridge.platforms.windows import local_service
+    record = hosted['record']
+    value = settings(record['home'])
+    if value is None:
+        raise ValueError('原生接入配置已变化')
+    local_service.require_peer(stream, server=False, expected=record['adapter'],
+        verify_image=lambda peer: require_adapter_image(value, peer))
 
 
 def server_arguments(arguments, socket_path):

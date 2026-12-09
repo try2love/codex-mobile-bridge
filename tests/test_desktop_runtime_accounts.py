@@ -220,6 +220,8 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.manager.wait_ready.side_effect = ready
         self.run_initialization()
         self.assertEqual(self.manager.state['phase'], 'failed')
+        self.assertIn('原生共享连接', self.manager.state['error'])
+        self.assertIn('handshake pending', self.manager.state['error'])
         self.assertEqual(desktop_runtime.preparation(self.home)['state'], 'pending')
         self.app.start.assert_called_once()
         self.mocks['stop'].assert_called_once()

@@ -52,10 +52,11 @@ def write_packet(write, value):
 
 
 class LocalService:
-    def __init__(self, profile, name):
+    def __init__(self, profile, name, *, peer_verifier=None):
         if not re.fullmatch('[a-z-]+', name):
             raise ValueError('本机服务名称无效')
         self.profile, self.name = Path(profile).resolve(), name
+        self.peer_verifier = peer_verifier
         self.record = self.profile/'.local-services'/name/'ipc.json' if os.name == 'nt' else self.profile/(name+'-ipc.json')
 
     def _exchange(self, request, timeout=130):
@@ -69,7 +70,11 @@ class LocalService:
                         or not re.fullmatch(r'\\\\\.\\pipe\\cmb-rpc-[a-z-]+-[0-9a-f]{32}', record.get('endpoint', ''))):
                     raise ValueError('本机服务记录与当前资料目录不匹配')
                 with native.local_connect(record['endpoint'], timeout=min(timeout, 5)) as stream:
-                    native.require_peer(stream, server=False, expected=record['owner'])
+                    if self.peer_verifier is None:
+                        native.require_peer(stream, server=False, expected=record['owner'])
+                    else:
+                        native.require_peer(stream, server=False, expected=record['owner'],
+                                            verify_image=self.peer_verifier)
                     pipe = native.byte_stream(stream);deadline = time.monotonic() + timeout
                     def send(data):
                         nonlocal dispatched
