@@ -191,7 +191,9 @@ test('process metadata remains visible and native read-only status stays below c
       const rows=[{role:'assistant',phase:'commentary'},{role:'user',interaction:'steer',originalQuestion:false},{role:'reasoning',kind:'reasoning'},{role:'activity',kind:'commandExecution'}];
       const holder=document.createElement('div');holder.id='metadata-fixture';
       for(const [index,row] of rows.entries())holder.append(chatTimeline.renderRow({...row,key:'metadata-'+index,model:'recorded-model',effort:'high',timestamp:1700000000000,text:'Intermediate '+index,turnStatus:'completed'}));
-      document.getElementById('messages').append(holder);
+      // The live timeline owns its children and removes synthetic rows on a
+      // refresh. Keep this renderer probe beside it until its checks finish.
+      document.getElementById('messages').after(holder);
     });
     const fixture=page.locator('#metadata-fixture'),assistant=fixture.locator('.message.assistant');
     await expect(assistant.locator('.who')).toHaveText('CODEX recorded-model high');
@@ -203,6 +205,7 @@ test('process metadata remains visible and native read-only status stays below c
       await expect(activity.locator('summary')).not.toContainText('recorded-model');await expect(activity.locator('time')).toHaveCount(0);
     }
     await expect(fixture).not.toContainText('未记录');
+    await fixture.evaluate(node=>node.remove());
     await page.evaluate(()=>window.dispatchEvent(new Event('offline')));
     const notice=page.locator('#notice');await expect(notice).toContainText('只读');await expect(notice).toHaveClass(/offline-readonly-notice/);
     await expect(page.locator('#composer #notice')).toHaveCount(0);await expect(page.locator('#composer')).toBeVisible();await expect(page.locator('#message')).toHaveCSS('visibility','visible');
@@ -353,9 +356,10 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       async function body(){
         const tool=loadedSteps.last();
         await tool.locator(':scope > summary').click();
-        await expect(tool.locator('.activity-body')).toContainText('Long detail marker');
+        const output=tool.locator('[data-part="output"] .activity-body, [data-part="body"] .activity-body');
+        await expect(output).toContainText('Long detail marker');
         await tool.getByRole('button',{name:'继续加载正文'}).click();
-        await expect(tool.locator('.activity-body')).toContainText('SECOND CHUNK');
+        await expect(output).toContainText('SECOND CHUNK');
       }
       async function fileActions(){
         const anchor=chat.locator('.message-body a').filter({hasText:'report.md'});

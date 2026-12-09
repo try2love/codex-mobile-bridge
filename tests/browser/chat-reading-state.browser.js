@@ -62,7 +62,7 @@ async function runChatReadingStateChecks(){
       check(Math.abs(viewport.scrollTop-outerTop)<2,provider+' unchanged refresh retains outer reading position');
       const retained=label=>{
         for(const id of Object.keys(positions))check(getNode(id).open,provider+' '+label+' retains '+id+' expansion');
-        for(const [body,top] of innerPositions)check(body.isConnected&&Math.abs(body.scrollTop-top)<2,provider+' '+label+' retains process scroll owner and position');
+        for(const [body,top] of innerPositions)check(body.isConnected&&Math.abs(body.scrollTop-top)<2,provider+' '+label+' retains process scroll owner and position '+JSON.stringify({expected:top,actual:body.scrollTop,connected:body.isConnected,height:body.clientHeight,content:body.scrollHeight}));
       };
       retained('unchanged refresh');
       rows=[...rows,row('newer',4)];apply(rows);await frame();retained('appending a reply');
@@ -84,7 +84,9 @@ async function runChatReadingStateChecks(){
       check(getNode('thought').open&&getNode('thought').querySelector('.activity-body').textContent==='Short summary',provider+' shrinking summary retains expansion and its actual content');
       for(const [body] of innerPositions)check(body.scrollTop<=Math.max(0,body.scrollHeight-body.clientHeight),provider+' shrinking content clamps its actual scroll owner');
       if(view){view.prepareChat('different-chat');apply(rows);}else apply(rows,true);
-      await frame();check(!getNode('tool').open&&getNode('tool').querySelector('.activity-body').scrollTop===0,provider+' new conversation does not inherit expansion or scroll');
+      await frame();check(!getNode('tool').open,provider+' new conversation does not inherit expansion');
+      getNode('tool').open=true;await frame();await frame();
+      check(getNode('tool').querySelector('.activity-body')?.scrollTop===0&&getNode('tool').__chatProcessGroup.__body.scrollTop===0,provider+' newly opened conversation content does not inherit scroll');
       const start=1700000000000;
       const process=()=>getNode('turn-tool').__chatProcessGroup||getNode('turn-tool');
       rows=[row('turn-user',0,'user','First task'),row('turn-tool',1,'activity','Tool result'),row('turn-answer',2,'assistant','Final answer')]
