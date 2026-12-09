@@ -72,6 +72,18 @@ test('lazy activity boundaries survive cached body reuse and offline row project
  assert.equal(recent.rows[0].activityInputLength,1);assert.equal(recent.rows[0].activityOutputOffset,3);
 });
 
+test('operation identity survives saved history and lazy body metadata without storing arbitrary fields',async()=>{
+ const f=await fixture();
+ const row={...f.row,role:'activity',kind:'commandExecution',toolName:'exec_command',activityType:'file-read',commandActions:[{type:'read'}],privateToolInput:'must not persist'};
+ await f.cache.write(f.scope,'recent',{}, {...f.page,version:'icons',rows:[row],index:[row]});
+ const first=(await f.cache.read(f.scope,'recent',{})).rows[0];
+ assert.equal(first.activityType,'file-read');assert.deepEqual(Array.from(first.commandActions,action=>action.type),['read']);assert.equal(first.privateToolInput,undefined);
+ const params={key:row.key,version:row.version,offset:0};
+ await f.cache.write(f.scope,'body',params,{key:row.key,version:row.version,offset:0,text:'output',next:null,activityType:'file-read',commandActions:[{type:'read'}]});
+ const body=await f.cache.read(f.scope,'body',params),recent=(await f.cache.read(f.scope,'recent',{})).rows[0];
+ assert.equal(body.activityType,'file-read');assert.equal(recent.activityType,'file-read');assert.deepEqual(Array.from(recent.commandActions,action=>action.type),['read']);
+});
+
 test('a changed body version cannot persist new chunks with the old cached row preview',async()=>{
  const f=await fixture();let writes=0;
  f.cache.write=async()=>{writes++;};

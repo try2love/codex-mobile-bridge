@@ -311,7 +311,7 @@ function renderChatFileSummary(content,row,onFile){
       const stats=document.createElement('span');stats.className='edited-files-stats';
       const added=document.createElement('span');added.className='edited-files-added';added.textContent='+'+row.fileSummary.added;
       const removed=document.createElement('span');removed.className='edited-files-removed';removed.textContent='−'+row.fileSummary.removed;
-      stats.append(added,removed);heading.append(label);
+      stats.append(added,removed);heading.append(chatProcessIcon('file-diff'),label);
       if(row.fileSummary.basis==='recorded'){
         const basis=document.createElement('small');basis.className='edited-files-basis';basis.textContent=translate('累计修改');heading.append(basis);
       }
@@ -345,9 +345,9 @@ function chatActivityLabel(row){
   if(['fileChange','FileChange'].includes(row.kind)&&text)return t('已编辑')+' '+text;
   return t(row.title||'执行过程')+(text?' '+text:'');
 }
-function renderChatActivityLabel(heading,row){
+function renderChatActivityLabel(heading,row,provider='codex'){
   heading.replaceChildren();
-  if(typeof chatProcessIcon==='function')heading.append(chatProcessIcon(chatActivityIconKind(row)));
+  if(typeof chatProcessIcon==='function')heading.append(chatProcessIcon(chatActivityIconKind(row,provider)));
   const label=document.createElement('span');label.className='chat-activity-text';
   label.textContent=chatActivityLabel(row);label.title=label.textContent;
   if(row.activityFiles?.length){

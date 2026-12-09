@@ -857,7 +857,7 @@ class DesktopSessionsView {
   renderMessage(message){
     const toolImages=message.attachments?.some(item=>item.type==='toolImage'||message.role==='activity'&&['localImage','image'].includes(item.type));
     const timeline=this.syncTimeline,session=this.workbench.current;
-    const presentation=createChatMessagePresentation(message,{agentName:this.clientStates?.find(client=>client.id===this.provider)?.name||this.provider,
+    const presentation=createChatMessagePresentation(message,{provider:ClientIdentity.family(this.provider),agentName:this.clientStates?.find(client=>client.id===this.provider)?.name||this.provider,
       onProcess:(...args)=>this.syncTimeline?.sync.processAction(...args),toolImages,
       onFile:timeline&&message.detailCursor?(path,row,index)=>{
         if(this.syncTimeline!==timeline||this.workbench.current!==session)return;

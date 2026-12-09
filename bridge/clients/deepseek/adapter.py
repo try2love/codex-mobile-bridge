@@ -398,7 +398,7 @@ def messages(records):
                 metadata['timestamp'] = event['time']
             source_kind = (message.get('source') or {}).get('kind')
             if kind == 'user/message' and isinstance(source_kind, str) and source_kind and source_kind != 'user':
-                metadata.update(role='activity', kind='context', title='上下文')
+                metadata.update(role='activity', kind='context', activityType='context', title='上下文')
             if kind == 'assistant/message':
                 selection = data.get('modelSelection') or {}
                 source = message.get('source') or {}
@@ -434,6 +434,7 @@ def messages(records):
             text = json.dumps(data, ensure_ascii=False, indent=2)
             result.append({'id': str(event.get('seq')), 'role': 'activity', 'kind': kind,
                            'title': tool or kind, 'text': text,
+                           **({'activityType': 'tool-output'} if kind == 'tool/result' and not (isinstance(tool, str) and tool) else {'activityType': 'plan'} if kind == 'todo/write' else {}),
                            **({'activityInputLength': len(text), 'activityOutputOffset': len(text)} if kind == 'tool/call' else
                               {'activityInputLength': 0, 'activityOutputOffset': 0} if kind == 'tool/result' else {}),
                            **({'toolName': tool[:160]} if isinstance(tool, str) and tool else {})})

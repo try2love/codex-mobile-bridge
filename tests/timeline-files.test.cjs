@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const context=vm.createContext({window:{},BridgeI18n:{t:value=>value}});
 vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
-vm.runInContext(fs.readFileSync('web/features/chat/turn-presentation.js','utf8'),context);
+for(const file of ['web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),context);
 const relative=vm.runInContext('timelineFilePath',context);
 test('explicit host file actions preserve the captured host and legacy image route',()=>{
@@ -38,8 +38,9 @@ test('summary file controls preserve literal text and only dispatch the supplied
   replaceChildren(...children){this.children=children;}
   querySelector(selector){return this.children.find(node=>node.tagName===selector);}
   addEventListener(){}
+  setAttribute(name,value){this[name]=value;}
  }
- context.document={createElement:tag=>new Node(tag)};
+ context.document={createElement:tag=>new Node(tag),createElementNS:(ns,tag)=>new Node(tag)};
  const Type=vm.runInContext('ChatTimeline',context),calls=[];
  const ui=Object.assign(Object.create(Type.prototype),{details:new Map(),onFile:path=>calls.push(path)});
  const path='<img src=x onerror=alert(1)>.py';

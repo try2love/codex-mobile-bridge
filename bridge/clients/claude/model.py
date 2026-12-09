@@ -186,7 +186,7 @@ def transcript(value):
                         content='\n'.join('-'+s for s in str(params.get('old_string','')).splitlines())+'\n'+'\n'.join('+'+s for s in str(params['new_string']).splitlines())
                     if name == 'MultiEdit' and isinstance(params.get('edits'), list):
                         content='\n\n'.join('\n'.join('-'+s for s in str(e.get('old_string','')).splitlines())+'\n'+'\n'.join('+'+s for s in str(e.get('new_string','')).splitlines()) for e in params['edits'] if isinstance(e,dict))
-                    if content is not None:result.append({'id':str(event_id)+':code:'+str(part),'role':'activity','kind':'code','title':params.get('file_path','文件变更'),'language':'diff' if name!='Write' else '', 'changeType':'write' if name=='Write' else 'edit', 'text':str(content)})
+                    if content is not None:result.append({'id':str(event_id)+':code:'+str(part),'role':'activity','kind':'code','activityType':'file-edit','title':params.get('file_path','文件变更'),'language':'diff' if name!='Write' else '', 'changeType':'write' if name=='Write' else 'edit', 'text':str(content)})
             elif block.get('type') == 'tool_result':
                 flush();content=block.get('content','')
                 if isinstance(content,list):content='\n'.join(str(b.get('text','')) for b in content if isinstance(b,dict))
@@ -206,7 +206,7 @@ def transcript(value):
                 if content:result.append({'id':str(event_id)+':result:'+str(part),'role':'activity','kind':'step','title':'执行结果','text':str(content)[:30000],
                                           **({'status':status} if status else {}),
                                           'activityInputLength':0, 'activityOutputOffset':0,
-                                          **({'toolName':call['toolName']} if call is not None and call.get('toolName') else {}), **({'tasks':task_snapshot()} if created else {})})
+                                          **({'toolName':call['toolName']} if call is not None and call.get('toolName') else {'activityType':'tool-output'}), **({'tasks':task_snapshot()} if created else {})})
             elif block.get('type') in ('image', 'input_image'):
                 flush()
                 source = block.get('imageRef') or ({'event': event.get('uuid') or message.get('id'), 'part': part}

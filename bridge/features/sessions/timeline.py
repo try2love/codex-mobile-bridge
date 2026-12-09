@@ -113,6 +113,7 @@ class Timeline:
                 added = sum(change['added'] for change in changes)
                 removed = sum(change['removed'] for change in changes)
                 summary = {'id': 'native-file-changes', 'kind': 'fileChanges', 'role': 'fileChanges',
+                           'activityType': 'file-diff',
                            'fileSummary': {'count': len(changes), 'added': added, 'removed': removed, 'basis': turn.get('fileChangesBasis', 'recorded'),
                                            'files': [{k: c[k] for k in ('path', 'added', 'removed')} for c in changes]},
                            'text': '', '_filePatches': [c.get('diff', '') for c in changes]}
@@ -150,9 +151,13 @@ class Timeline:
                 size = sum(_text_size(part) for part in parts)
                 attachments = [{k: str(a[k])[:4096 if k == 'path' else 300] for k in ('type', 'name', 'path', 'desktopId') if k in a}
                                for a in (message.get('attachments') or [])[:20]]
-                version = hashlib.sha256(encoded([_content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
-                                                 _content_identity(message.get('_detailSource')), _content_identity(message.get('_filePatches')), message.get('agentEvent')])).hexdigest()[:24]
-                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
+                version_fields = [_content_identity(text), _activity_parts(message), turn.get('model'), turn.get('effort'), attachments, message.get('fileSummary'), message.get('activityFiles'),
+                                  _content_identity(message.get('_detailSource')), _content_identity(message.get('_filePatches')), message.get('agentEvent')]
+                activity_metadata = {field: message[field] for field in ('toolName', 'activityType', 'commandActions') if field in message}
+                if activity_metadata:
+                    version_fields.append(activity_metadata)
+                version = hashlib.sha256(encoded(version_fields)).hexdigest()[:24]
+                row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'interaction', 'toolName', 'activityType', 'commandActions', 'activityFiles', 'agentEvent', 'forkMessageId', 'editMessageId', 'revertStepIndex', 'revertMessageId') if k in message}
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
                            text=_text_slice(parts, 0, preview_limit),
                            truncated=(activity and bool(text)) or size > TEXT_PREVIEW, turnStatus=turn.get('status'),
@@ -362,6 +367,7 @@ class Timeline:
             offset = max(0, min(offset, size)) if version == row['version'] else 0
             end = min(size, offset + DETAIL_CHARS)
             return {'key': row['key'], 'version': row['version'], 'fileIndex': fileIndex,
+                    **{field: row[field] for field in ('activityType', 'commandActions') if field in row},
                     'text': _text_slice((text,), offset, end), 'offset': offset,
                     'next': end if end < size else None, 'available': bool(size)}
         if row['key'] in self.detail_sources:
@@ -369,6 +375,7 @@ class Timeline:
             value = normalize_state({'turns': [{'items': self.detail_sources[row['key']]}]}, image_cache=self.image_cache)['turns'][0]['messages'][0]
             self.details[row['key']] = _message_text(value)
             row.update(_activity_parts(value))
+            row.update({field: value[field] for field in ('activityType', 'commandActions') if field in value})
             self.detail_sources.pop(row['key'])
             if value.get('attachments'):
                 self.detail_image_evidence[row['key']] = [a for a in value['attachments']
@@ -380,6 +387,7 @@ class Timeline:
         offset = max(0, min(offset, size)) if version == row['version'] else 0
         end = min(size, offset + DETAIL_CHARS)
         return {'key': row['key'], 'version': row['version'], 'text': _text_slice(parts, offset, end),
+                **{field: row[field] for field in ('activityType', 'commandActions') if field in row},
                 **{key: row[key] for key in ('activityInputLength', 'activityOutputOffset') if key in row},
                 **({'attachments': row['attachments']} if row.get('attachments') else {}),
                 'offset': offset, 'next': end if end < size else None}
@@ -408,7 +416,7 @@ class Timeline:
         candidates = reversed(rows[max(0, end - limit):end]) if backward else rows[start:start + limit]
         selected, size = [], 0
         for row in candidates:
-            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
+            entry = {field: row[field] for field in ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'status', 'turnId', 'turnStatus', 'timestamp', 'interaction', 'phase', 'originalQuestion', 'model', 'effort', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'agentEvent') if field in row}
             entry['detailCursor'] = self.cursor(row['key'])
             entry.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             key = row['key']

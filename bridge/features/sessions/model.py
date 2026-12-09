@@ -156,9 +156,49 @@ def user_display_text(text):
     return text[boundary:].strip("\r\n")
 
 
+def native_activity_type(item):
+    """Use native operation tags; command text and patch contents are not evidence."""
+    kind = item.get('type')
+    if kind in ('fileChange', 'FileChange'):
+        changes = item.get('changes')
+        changes = list(changes.values()) if isinstance(changes, dict) else changes
+        if not isinstance(changes, list) or not changes:
+            return 'file-diff'
+        operations = set()
+        for change in changes:
+            if not isinstance(change, dict):
+                return 'file-diff'
+            native = change.get('kind', change.get('type'))
+            operation = native.get('type') if isinstance(native, dict) else native
+            move_path = (native if isinstance(native, dict) else change).get('move_path')
+            if not isinstance(operation, str):
+                return 'file-diff'
+            category = {'add': 'file-create', 'delete': 'file-delete', 'update': 'file-edit'}.get(operation)
+            if category == 'file-edit' and isinstance(move_path, str) and move_path:
+                category = 'file-move'
+            if category is None:
+                return 'file-diff'
+            operations.add(category)
+        return next(iter(operations)) if len(operations) == 1 else 'file-diff'
+    if kind == 'webSearch':
+        action = item.get('action')
+        action_type = action.get('type') if isinstance(action, dict) else None
+        return {'search': 'web-search', 'openPage': 'web-read', 'findInPage': 'web-read'}.get(action_type) if isinstance(action_type, str) else None
+    return {'plan': 'plan', 'planImplementation': 'plan', 'sleep': 'wait',
+            'subAgentActivity': 'agent', 'collabAgentToolCall': 'collaboration'}.get(kind)
+
+
 def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False):
     kind = item.get("type", "unknown")
     row = {"id": item.get("id"), "kind": kind, "status": item.get("status")}
+    activity_type = native_activity_type(item)
+    if activity_type:
+        row['activityType'] = activity_type
+    if kind == 'commandExecution' and isinstance(item.get('commandActions'), list):
+        # The native parser is best-effort. Preserve all positions, including
+        # unknown actions, without copying the command body into metadata.
+        row['commandActions'] = [{'type': action['type']} if isinstance(action, dict) and isinstance(action.get('type'), str) else {}
+                                 for action in item['commandActions']]
     if item.get("timestamp") is not None:
         row["timestamp"] = item["timestamp"]
         if item.get('_timestampSource'):

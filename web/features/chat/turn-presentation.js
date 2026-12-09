@@ -1,16 +1,13 @@
 'use strict';
 
 function chatProcessIcon(kind){
-  const paths={command:'m5 6 5 6-5 6m7 0h7',reasoning:'M9 18h6m-6 3h6M8 15a7 7 0 1 1 8 0l-1 3H9z',file:'M14 3H6v18h12V7zm0 0v5h4M9 12h6m-6 4h6',image:'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M8 8h.01',tool:'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 12h8m-4-4v8',compact:'M3 3l6 6M4 9h5V4M21 3l-6 6m0-5v5h5M3 21l6-6m-5 0h5v5M21 21l-6-6m0 5v-5h5',wrap:'M4 6h16M4 11h12a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M4 16h3',chevron:'m9 5 7 7-7 7'};
-  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.classList.add('chat-process-icon');
-  const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[kind]||paths.tool);svg.append(path);return svg;
+  const controls={wrap:'M4 6h16M4 11h12a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M4 16h3',chevron:'m9 5 7 7-7 7'};
+  if(!Object.hasOwn(controls,kind))return window.BridgeProcessIcons.create(kind);
+  const svg=window.BridgeProcessIcons.create('process');svg.removeAttribute('data-process-icon');
+  svg.querySelector('path').setAttribute('d',controls[kind]);return svg;
 }
-function chatActivityIconKind(row){
-  if(chatActivityKind(row)==='reasoning')return 'reasoning';
-  if(row.kind==='commandExecution')return 'command';
-  if(row.activityFiles?.length||row.fileSummary||row.kind==='fileChange')return 'file';
-  if(/image/i.test(row.kind||'')||row.attachments?.some(item=>/image/i.test(item.type||item.kind)))return 'image';
-  return 'tool';
+function chatActivityIconKind(row,provider='codex'){
+  return ChatActivityIcons.classify(row,provider);
 }
 function chatActivityParts(text,meta){
   const length=meta.activityInputLength,offset=meta.activityOutputOffset;
@@ -109,7 +106,7 @@ function renderChatAgentEvent(row,onAgent){
   const node=document.createElement('div');node.className='chat-agent-event timeline-row';node.__chatMessage=row;
   for(const agent of row.agentEvent.agents){
     const button=document.createElement(onAgent?'button':'span');if(onAgent)button.type='button';button.className='chat-agent-link';
-    const dot=chatProcessIcon('tool');dot.classList.add('chat-agent-symbol');
+    const dot=chatProcessIcon('agent');dot.classList.add('chat-agent-symbol');
     const identity=agent.id||agent.threadId||agent.name;let hash=0;for(const char of identity)hash=(hash*31+char.codePointAt(0))>>>0;
     const shapes=['M12 3 21 12 12 21 3 12zM12 7l5 5-5 5-5-5z','M7 3h10l5 9-5 9H7l-5-9zM7 3l5 9-5 9m10-18-5 9 5 9M2 12h20','M4 4h16v16H4zM4 4l16 16M20 4 4 20M12 4v16M4 12h16','M12 2 22 18H2zM12 8l6 10M12 8 6 18M2 18l10-4 10 4'];
     dot.querySelector('path').setAttribute('d',shapes[hash%shapes.length]);
@@ -123,7 +120,7 @@ function renderChatAgentEvent(row,onAgent){
 
 // Shared presentation only. Controllers retain native reads, write authority,
 // request identity and attachment URLs; a row never invents those capabilities.
-function createChatMessagePresentation(row,{open=false,agentName='',onProcess,onAgent,onFile,toolImages=false}={}){
+function createChatMessagePresentation(row,{open=false,agentName='',provider='codex',onProcess,onAgent,onFile,toolImages=false}={}){
   if(row.kind==='syncProcessPage'){
     const node=renderChatProcessPager(row,onProcess);node.__chatMessage=row;return {node,complete:true};
   }
@@ -140,7 +137,7 @@ function createChatMessagePresentation(row,{open=false,agentName='',onProcess,on
   if(toolImages){content.className='activity';node.append(content);}
   const heading=document.createElement(activity?'summary':'span');heading.className=activity?'':'who';
   heading.textContent=activity?chatActivityLabel(row):chatMessageHeading(row,agentName);content.append(heading);
-  if(activity&&!row.fileSummary)renderChatActivityLabel(heading,row);
+  if(activity&&!row.fileSummary)renderChatActivityLabel(heading,row,provider);
   if(row.fileSummary){
     renderChatFileSummary(content,row,onFile);content.open=!!open;animateChatDisclosure(content);
     return {node,content,activity,complete:true};
@@ -198,7 +195,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const open=!group.__compact||group.__prose||group.__count<2||group.__open;
       group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
-      const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;group.__toggle.replaceChildren(chatProcessIcon('tool'),label);
+      const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
     };
     group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
     group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);

@@ -111,3 +111,63 @@ test('responsive groups keep manual reading and separate unknown from completed 
   await expect(root.locator('.chat-turn-completion')).toContainText('12');
   await expect(group).toHaveClass(/chat-process-collapsed/);await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
 });
+
+test('semantic icons stay centered and distinct in the shared production renderer',async({page},info)=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));await openAgent(page,'claude');
+  const result=await page.evaluate(()=>{
+    const f=agentFixture;
+    const kinds=['Read','Grep','Glob','Bash','Write','Skill','WebSearch','Task','future_tool'];
+    f.messages=kinds.map((toolName,i)=>({id:'icon-'+i,role:'activity',kind:'tool',toolName,title:toolName,text:'原生记录',turnId:'icons',version:'1'}));
+    f.view.renderMessages(f.messages);
+    return kinds.map((_,i)=>f.view.messageNodes.get('icon-'+i).node.querySelector('summary svg').dataset.processIcon);
+  });
+  expect(result).toEqual(['file-read','text-search','file-search','command','file-edit','skill','web-search','agent','tool']);
+  const root=page.locator('[data-agent-fixture]');
+  for(const fontSize of [14,20,26]){
+    await page.evaluate(fontSize=>BridgeAppearance.preview({...BridgeAppearance.get(),fontSize}),fontSize);
+    const geometry=await root.locator('[data-key^="icon-"] > summary').evaluateAll(nodes=>nodes.map(node=>{
+      const a=node.querySelector('svg').getBoundingClientRect(),b=node.querySelector('.chat-activity-text').getBoundingClientRect();
+      return {center:Math.abs(a.top+a.height/2-b.top-b.height/2),size:a.width,font:parseFloat(getComputedStyle(node).fontSize)};
+    }));
+    for(const value of geometry){expect(value.center).toBeLessThanOrEqual(1);expect(value.size).toBeCloseTo(value.font,0);}
+  }
+  const first=root.locator('[data-key=icon-0]');await first.locator('summary').click();await expect(first).toHaveAttribute('open');
+  await page.evaluate(()=>{const f=agentFixture;f.messages[0]={...f.messages[0],activityType:'file-create',version:'2'};f.view.renderMessages(f.messages);});
+  await expect(first).toHaveAttribute('open');await expect(first.locator('summary > svg')).toHaveAttribute('data-process-icon','file-create');
+  await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+  await page.screenshot({path:info.outputPath('semantic-process-icons.png'),animations:'disabled'});
+  expect(errors).toEqual([]);expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
+
+test('all approved glyphs and permission icons use the same vectors in light and dark',async({page},info)=>{
+  await openAgent(page,'antigravity');
+  await page.evaluate(()=>{
+    const root=document.createElement('section');root.dataset.iconCatalog='';root.style.cssText='position:fixed;inset:0;overflow:auto;padding:20px;z-index:100;background:var(--page);color:var(--text);display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-content:start';
+    for(const [key,value] of Object.entries(BridgeProcessIcons.icons)){
+      const row=document.createElement('div');row.style.cssText='display:flex;align-items:center;gap:10px;height:34px;font-size:18px';row.append(BridgeProcessIcons.create(key),value.label);root.append(row);
+    }
+    document.body.append(root);
+  });
+  await expect(page.locator('[data-icon-catalog] svg')).toHaveCount(37);
+  for(const scheme of ['light','dark']){
+    await page.emulateMedia({colorScheme:scheme});await page.screenshot({path:info.outputPath('icon-catalog-'+scheme+'.png'),animations:'disabled',fullPage:false});
+  }
+  await page.evaluate(()=>document.querySelector('[data-icon-catalog]').remove());
+  await page.evaluate(()=>agentFixture.view.renderRequests([{id:'native-pending',tool:'运行命令',input:{command:'test'},decisions:[{id:'deny',label:'拒绝'},{id:'allow',label:'允许'}]}]));
+  await expect(page.locator('.approval-heading svg')).toHaveAttribute('data-process-icon','permission');
+});
+
+for(const [provider,names,icons] of [
+  ['deepseek',['read','terminal_send','web_search','todo_write','schedule_create'],['file-read','terminal-input','web-search','plan','schedule']],
+  ['zcode',['Read','Bash','Agent','TodoRead','Skill'],['file-read','command','agent','plan','skill']],
+  ['antigravity',['read_file','swarm','read_board','post_message','update_focus'],['file-read','collaboration','board-read','board-write','focus']],
+])test(provider+' maps its verified native identities in the production view',async({page})=>{
+  await openAgent(page,provider);
+  const rendered=await page.evaluate(names=>{
+    const f=agentFixture;f.messages=names.map((toolName,index)=>({id:'native-'+index,role:'activity',toolName,title:toolName,text:'原生输出',turnId:'native'}));f.view.renderMessages(f.messages);
+    return names.map((_,index)=>f.view.messageNodes.get('native-'+index).node.querySelector('summary svg').dataset.processIcon);
+  },names);
+  expect(rendered).toEqual(icons);
+  await expect(page.locator('[data-agent-fixture] .ds-composer textarea')).toHaveValue('保留本地草稿');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});

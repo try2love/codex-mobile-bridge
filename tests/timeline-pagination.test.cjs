@@ -9,7 +9,7 @@ test('chat readiness follows fresh content rendering and excludes pending, cache
  ui.apply(page,false,false,true);ui.apply(page,false,true);ui.abort.abort();ui.apply(page);assert.equal(ready,1);
 });
 function fixture(){
- const ctx=vm.createContext({window:{},AbortController,URLSearchParams,BridgeI18n:{t:s=>s}});vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/features/chat/turn-presentation.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),ctx);
+ const ctx=vm.createContext({window:{},AbortController,URLSearchParams,BridgeI18n:{t:s=>s}});vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);for(const file of ['web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),ctx);
  const type=vm.runInContext('ChatTimeline',ctx),pending=[],rows=new Map([['recent',{row:{key:'recent'}}]]);
  const ui=Object.assign(Object.create(type.prototype),{cached:false,busy:false,hasMore:true,abort:new AbortController(),generation:1,before:'a.recent',epoch:'a',retryCount:0,rows,
   historyStatus(){},capture(){return {key:'recent',offset:0};},following:false,active:()=>true,
@@ -70,7 +70,7 @@ for(const className of ['activity-body'])for(const gesture of ['wheel','touch'])
 function persistentFixture(){
  const writes=[],meta=[],window={BridgeChatHistoryCache:{read:()=>new Promise(resolve=>cachedResolve=resolve),write:(...args)=>writes.push(args)}};let cachedResolve,freshResolve;
  const ctx=vm.createContext({window,AbortController,URLSearchParams,clearTimeout,setTimeout,BridgeI18n:{t:s=>s},syncChatMessageNodes(container,nodes){container.children=nodes;}});
- vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);vm.runInContext(fs.readFileSync('web/features/chat/turn-presentation.js','utf8'),ctx);
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),ctx);for(const file of ['web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
  ctx.syncChatMessageNodes=(container,nodes)=>{container.children=nodes;};
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync('web/features/chat/timeline.js','utf8'),ctx);const Type=vm.runInContext('ChatTimeline',ctx);

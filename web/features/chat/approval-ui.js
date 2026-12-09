@@ -5,11 +5,8 @@
 const ChatApprovalUI=(()=>{
   const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
   function heading(card,label,question=false){
-    const head=node('h3','approval-heading'),icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
-    icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
-    const path=document.createElementNS(icon.namespaceURI,'path');
-    path.setAttribute('d',question?'M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4m0 3h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18':'M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6zM8 12l3 3 5-6');
-    icon.append(path);head.append(icon,node('span','',BridgeI18n.t(label)));card.append(head);return head;
+    const head=node('h3','approval-heading'),icon=window.BridgeProcessIcons.create(question?'question':'permission');
+    head.append(icon,node('span','',BridgeI18n.t(label)));card.append(head);return head;
   }
   function question(value,{exclusiveWriteIn=true}={}){
     const field=node('fieldset','approval-question');field.dataset.question=value.id;

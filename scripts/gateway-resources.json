@@ -48,6 +48,8 @@
   "bridge/clients/deepseek/plugin/README.md",
   "bridge/clients/LICENSE.coding-mobile",
   "web/features/workspace/source-view.js",
+  "web/shared/process-icons.js",
+  "web/features/chat/activity-icons.js",
   "web/features/chat/turn-presentation.js",
   "web/features/chat/turn-presentation.css",
   "web/features/chat/turn-review.js",
