@@ -817,6 +817,16 @@ test('DSH missing connector repair previews paths and requires the explicit repa
  await cancelled.panel.recoverDeepseek(true);assert.equal(cancelled.calls.some(row=>row.action==='deepseek-recovery-confirm'),false);
 });
 
+test('DSH legacy source repair explains in-place preservation before the existing confirmation',async()=>{
+ const ui=fixture();ui.english();ui.panel.clients=[];
+ ui.setHandler(async body=>body.action==='deepseek-recovery-preview'?{token:'source-repair',canRecover:true,configurationRepair:true,sourceRepair:true,oldDirectory:'F:/original/deepseek',newDirectory:'F:/original/deepseek'}:body.action==='status'?{backends:{}}:{clients:[]});
+ await ui.panel.recoverDeepseek(true);
+ assert.match(ui.prompts[0],/original directory/);assert.match(ui.prompts[0],/Credentials and bindings will be preserved/);
+ assert.doesNotMatch(ui.prompts[0],/directory is missing|[\u4e00-\u9fff]/);
+ const confirmed=ui.calls.find(row=>row.action==='deepseek-recovery-confirm');
+ assert.equal(confirmed.confirmConfigurationRepair,true);assert.equal(confirmed.token,'source-repair');
+});
+
 
 test('Antigravity management keeps exact manual model after catalog refresh failure',async()=>{
  const ui=fixture(),client={id:'antigravity',name:'Antigravity',enabled:true,capabilities:{management:true}};ui.panel.clients=[client];let fail=false;

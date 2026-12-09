@@ -54,7 +54,7 @@ class DeepSeekTransportTests(unittest.TestCase):
             def do_POST(self):
                 owner.bodies.append(json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0')))))
                 owner.received.append((self.path, self.headers.get('Authorization')))
-                data = json.dumps({'sessions': [], 'error': 'Fixture rejected'}).encode()
+                data = json.dumps({'connected': True, 'bridgeRevision': 11, 'sessions': [], 'error': 'Fixture rejected'}).encode()
                 self.send_response(owner.status)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
@@ -70,9 +70,14 @@ class DeepSeekTransportTests(unittest.TestCase):
         self.target = self.server(Target)
         self.source = self.server(Handler)
         directory = Path(self.temp.name)
-        (directory/'connection.json').write_text(json.dumps({'token': 'fixture-secret'}))
+        (directory/'connection.json').write_text(json.dumps({'token': 'fixture-secret', 'endpoint': str(directory/'endpoint.json')}))
+        (directory/'connection.json').chmod(0o600)
         (directory/'endpoint.json').write_text(json.dumps({'port': self.source.server_port}))
         self.adapter = DeepSeek(directory, directory/'home')
+        profile = self.adapter.home/'profiles/desktop/cordis.patch.yml'
+        profile.parent.mkdir(parents=True)
+        profile.write_text('[]')
+        self.adapter.ensure_installed()
 
     def test_redirects_never_forward_connector_credentials(self):
         for code in (301, 302, 303, 307, 308):
@@ -135,7 +140,7 @@ class DeepSeekTransportTests(unittest.TestCase):
         body = {'id': 'fixture-id', 'text': '检查文件', 'resolvedReferences': [
             {'path': '/project/中文 文件.md', 'kind': 'file'}, {'path': '/project/folder', 'kind': 'directory'}]}
         self.adapter.call('send', 'native-chat', body)
-        self.assertEqual(self.bodies, [{'action': 'send', 'sid': 'native-chat', 'body': {
+        self.assertEqual(self.bodies, [{'action': 'status', 'sid': None, 'body': {}}, {'action': 'send', 'sid': 'native-chat', 'body': {
             'id': 'fixture-id', 'text': '检查文件\n\n@"/project/中文 文件.md"\n@/project/folder/'}}])
         self.assertIn('resolvedReferences', body)
 

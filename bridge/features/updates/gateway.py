@@ -291,7 +291,10 @@ def backup_configuration(data_dir, payload):
                 os.chmod(destination, 0o600)
                 stream.write(raw)
             records[name] = {'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
-        write_json(backup / 'backup.json', {'schema': 1, 'transition': transition, 'files': records})
+        from bridge.clients.deepseek.provenance import checkpoint_configurations
+        connectors = checkpoint_configurations(files, data)
+        write_json(backup / 'backup.json', {'schema': 1, 'transition': transition, 'files': records,
+                                          'connectorHandoff': connectors})
     except Exception:
         shutil.rmtree(backup)
         raise

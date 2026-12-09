@@ -282,12 +282,18 @@ class DeepSeekRecovery:
         allowed = not snapshot['unrecognized'] and len(state['mainPids']) <= 1
         repair = None
         repair_error = None
-        if restart and not connector_ready and not state['pids'] and isinstance(adapter, DeepSeek):
+        if (restart and not connector_ready and not state['pids'] and not state['running']
+                and not state.get('unknown', True) and isinstance(adapter, DeepSeek)):
             from bridge.clients.deepseek.orphan import inspect
             try:
                 repair = inspect(adapter, snapshot['home'])
             except (OSError, ValueError) as error:
                 repair_error = str(error)
+                from bridge.clients.deepseek.repair import inspect as inspect_source
+                try:
+                    repair = inspect_source(adapter, snapshot['home'])
+                except (OSError, ValueError) as source_error:
+                    repair_error = str(source_error)
         token = secrets.token_hex(24)
         self.pending = {'token': token, 'expires': time.monotonic()+300, 'snapshot': snapshot,
                         'restart': restart, 'allowed': allowed, 'unknown': evidence['unknown'],
@@ -298,7 +304,7 @@ class DeepSeekRecovery:
                 'requiresUnknownConfirmation': evidence['unknown'] and repair is None,
                 'canRecover': allowed and (connector_ready or repair is not None) and not evidence['busy'],
                 **({'configurationRepair': True, 'oldDirectory': str(repair['old']),
-                    'newDirectory': repair['directory']} if repair else {}),
+                    'newDirectory': repair['directory'], 'sourceRepair': repair.get('kind') == 'source'} if repair else {}),
                 **({'message': repair_error or CONNECTOR_UNKNOWN} if not connector_ready and not repair else {})}
 
     def confirm(self, descriptor, adapter, value):
@@ -317,7 +323,11 @@ class DeepSeekRecovery:
                     raise ValueError('Harness 已运行，尚未替换接入配置，请退出后重新预览')
             check_stopped()
             self.pending = None
-            adapter.repair_missing_connector(pending['repair'], check_stopped)
+            if pending['repair'].get('kind') == 'source':
+                from bridge.clients.deepseek.repair import repair
+                repair(adapter, pending['repair'], check_stopped)
+            else:
+                adapter.repair_missing_connector(pending['repair'], check_stopped)
             return pending['restart']
         evidence, connector_ready = _recovery_evidence(adapter, snapshot)
         if evidence['busy']: raise ValueError(BUSY)

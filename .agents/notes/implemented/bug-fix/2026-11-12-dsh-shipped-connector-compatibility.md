@@ -30,6 +30,8 @@ Test 12 在 Mac 和 Windows 都显示“已有 Harness 接入无法验证”，�
 
 ## 影响
 
+后续[安装来源登记](../architecture/2026-12-09-dsh-installation-provenance.md)替代本篇的持续补表机制。本篇保留旧故障与当时的真实验证证据；新代码不再含这些指纹，首次迁移缺乏来源登记的旧安装走确认修复，不能沿用本篇“直接复用”的旧版结论。
+
 现有修订 11 绑定可继续复用；新增记录位置能力仍取决于原生 host 版本。与[独立插件兼容契约](../feature/2026-10-29-dsh-mobile-and-plugin-compatibility.md)部分重叠：独立插件的版本握手不变，本修复只覆盖旧官方接入的源码白名单。缺文件的[连接修复](2026-11-11-dsh-missing-connector-repair.md)是另一种故障，不触发该修复。其他提案不变。
 
 `069ba77e` 与当前 host 仅内部异常响应分类不同：旧版对 TypeError 等返回 HTTP 400 和原错误消息，当前版返回 HTTP 500、internal 标记和概括消息。接受旧摘要保留其原异常语义，不表示已部署新的异常分类；回环监听、Bearer 校验、Origin 拒绝和原生操作边界相同。显式重启或客户端原本停止时，既有升级路径仍可更新 host；连接兼容本身不重写源码、token、安装记录或 Harness patch。

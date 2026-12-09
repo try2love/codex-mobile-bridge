@@ -13,7 +13,8 @@ from bridge.app.lifecycle import private_json
 from bridge.clients.errors import BridgeUnavailable, DesktopInternalError, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions, display_file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
-from bridge.clients.deepseek.setup import MARKER, insertion, verified_directory, legacy_account_configured, without_empty_array
+from bridge.clients.deepseek.setup import MARKER, insertion, require_directory, connector_identity, legacy_account_configured, without_empty_array
+from bridge.clients.deepseek import provenance
 
 PLUGIN_ID = re.compile(r'''["']?id["']?\s*:\s*["']?codex-mobile-desktop(?:["'\s,}]|$)''')
 BRIDGE_REVISION = 11
@@ -81,7 +82,7 @@ class DeepSeek:
         """Restore a verified previous Bridge connector without taking it over."""
         text = (self.home/'profiles/desktop/cordis.patch.yml').read_text('utf-8')
         block = insertion(text)
-        verified = verified_directory(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
+        verified = require_directory(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
         if not verified or (directory is not None and Path(directory).resolve() != verified[0]):
             raise ValueError('已有 Harness 接入无法验证，尚未修改配置')
         self.directory, self.legacy_protocol = verified
@@ -91,6 +92,20 @@ class DeepSeek:
                 'updateRequired': self.legacy_protocol, 'reused': True,
                 'sourceDirectory': str(self.directory), 'protocolReady': True, 'legacyProtocol': self.legacy_protocol}
 
+    def checkpoint_installation(self):
+        self.use_existing()
+        return provenance.checkpoint(self)
+
+    def _record_installation(self, content, *, previous=None, pending_endpoint=None):
+        _, metadata = provenance.packaged_source()
+        credentials = json.loads((self.directory/'connection.json').read_text('utf-8'))
+        entry = json.loads(self._line()[2:])
+        if previous and previous['identity'] != provenance.identity(self.home, self.directory, entry, credentials):
+            raise provenance.ProvenanceError('Harness 接入身份在安装期间变化，尚未登记')
+        return provenance.write_receipt(self.home, self.directory, json.loads(self._line()[2:]), credentials, content,
+                                        protocol=metadata['protocol'], revision=metadata['revision'],
+                                        previous=previous, pending_endpoint=pending_endpoint)
+
     def update_existing(self):
         """Update a verified reused connector only for a confirmed restart.
 
@@ -99,14 +114,22 @@ class DeepSeek:
         manager's idle check and exit first. Unknown sources are never replaced.
         """
         self.use_existing(self.directory)
+        previous = provenance.checkpoint(self)
         target = self.directory/'mobile-host.mjs'
         content = Path(__file__).with_name('host.mjs').read_bytes()
-        changed = target.read_bytes() != content
+        before = target.read_bytes()
+        changed = before != content
+        endpoint = self.directory/'endpoint.json'
+        pending = json.loads(endpoint.read_text('utf-8')) if changed and endpoint.is_file() else previous.get('pendingEndpoint')
         if changed:
             temp = target.with_suffix('.tmp')
             temp.write_bytes(content)
             temp.chmod(0o600)
+            if target.read_bytes() != before:
+                temp.unlink()
+                raise provenance.ProvenanceError('Harness 接入源码在更新期间变化，尚未替换')
             temp.replace(target)
+        self._record_installation(content, previous=previous, pending_endpoint=pending)
         self.legacy_protocol = False
         return {'installed': True, 'changed': changed, 'restartRequired': True,
                 'reused': True, 'sourceDirectory': str(self.directory)}
@@ -125,7 +148,7 @@ class DeepSeek:
         line = self._line()
         block = insertion(text)
         owned = bool(block and block[0] == json.loads(line[2:]) and len(PLUGIN_ID.findall(text)) == 1)
-        verified = verified_directory(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
+        verified = require_directory(block[0], self.home) if block and len(PLUGIN_ID.findall(text)) == 1 else None
         source = Path(__file__).with_name('host.mjs')
         # A previous preview may own an active Host. Reuse its verified transport
         # and receipt ledger without replacing its loaded source or credentials.
@@ -162,6 +185,8 @@ class DeepSeek:
         record = self.directory/'installation.json'
         if not record.exists() or not owned:
             private_json(record, {'home': str(self.home), 'line': line})
+        previous = provenance.read_receipt(self.home, self.directory)
+        self._record_installation(content, previous=previous, pending_endpoint=(previous or {}).get('pendingEndpoint'))
         changed = not owned or source_changed or config_changed
         return {'installed': True, 'changed': changed, 'restartRequired': changed}
 
@@ -189,6 +214,7 @@ class DeepSeek:
         config = self.directory/'connection.json'
         private_json(config, {'token': secrets.token_urlsafe(32), 'endpoint': str(self.directory/'endpoint.json')})
         record.unlink()
+        provenance.receipt_path(self.home, self.directory).unlink(missing_ok=True)
         return {'installed': False, 'restartRequired': True}
 
     def record_path(self, sid):
@@ -199,6 +225,34 @@ class DeepSeek:
         return path if isinstance(path, str) and Path(path).is_absolute() else None
 
     def call(self, action, sid=None, body=None):
+        receipt = None
+        expected_endpoint = None
+        if not getattr(self, 'manual', False):
+            installation = self.installation_status()
+            if not installation['installed'] and not installation['conflict']:
+                raise BridgeUnavailable(self.connection_error())
+            reused = self.reused
+            self.use_existing(self.directory)
+            self.reused = reused
+            entry = json.loads(self._line()[2:])
+            directory, credentials, content = connector_identity(entry, self.home)
+            receipt = provenance.verify(self.home, directory, entry, credentials, content)
+            if action not in ('status', 'list', 'detail', 'catalog', 'lifecycle', 'record-location', 'history-image'):
+                try:
+                    expected_endpoint = json.loads((self.directory/'endpoint.json').read_text('utf-8'))
+                except (OSError, ValueError) as exc:
+                    raise BridgeUnavailable(self.connection_error()) from exc
+                status = self.call('status')
+                if status.get('connected') is not True:
+                    raise BridgeUnavailable(self.connection_error())
+                native_quit = (action == 'quit' and receipt['protocol'] == provenance.PROTOCOL and
+                               type(status.get('bridgeRevision')) is int and status.get('nativeQuit') is True and
+                               status.get('bridgeRevision') in LIFECYCLE_REVISIONS and not status.get('updateReason'))
+                if status.get('updateRequired') and not native_quit:
+                    raise ResumePreflightBlocked(status.get('updateReason') or UPDATE_REASON)
+                current = connector_identity(entry, self.home)
+                if current != (directory, credentials, content) or provenance.verify(self.home, directory, entry, current[1], current[2]) != receipt:
+                    raise ResumePreflightBlocked('Harness 接入在核验期间变化，本次操作未发送，请重新检查')
         if action == 'create' and body and 'model' in body and self.call('status').get('createModels') is not True:
             raise ResumePreflightBlocked('Harness 接入需要更新后才能预设新会话模型；尚未创建会话')
         if action == 'send' and body and body.get('resolvedReferences'):
@@ -211,6 +265,8 @@ class DeepSeek:
         try:
             config = json.loads((self.directory/'connection.json').read_text())
             endpoint = json.loads((self.directory/'endpoint.json').read_text())
+            if expected_endpoint is not None and (endpoint != expected_endpoint or config != credentials):
+                raise ResumePreflightBlocked('Harness 运行实例或凭据已变化，本次操作未发送，请重新检查')
             port = endpoint['port']
             if not isinstance(port, int) or not 1 <= port <= 65535:
                 raise ValueError('Harness 端口无效')
@@ -263,12 +319,10 @@ class DeepSeek:
             value.update(configured=configured, configurationEvidence='stored-account-and-catalog' if configured else 'unknown',
                          protocolReady=True, legacyProtocol=True, reused=self.reused)
         if action == 'status':
-            if self.legacy_protocol and value.get('bridgeRevision') == BRIDGE_REVISION:
-                # Another gateway may have safely updated the shared source and
-                # restarted this host since this adapter was constructed. Recheck
-                # ownership and the on-disk source before clearing stale state.
-                self.use_existing(self.directory)
-            value['updateRequired'] = self.legacy_protocol or value.get('bridgeRevision') != BRIDGE_REVISION
+            revision = value.get('bridgeRevision')
+            value['updateRequired'] = self.legacy_protocol or type(revision) is not int or revision not in provenance.SUPPORTED_REVISIONS
+            if receipt and (revision != receipt['revision'] or receipt.get('pendingEndpoint') == endpoint):
+                value.update(updateRequired=True, updateReason='Harness 磁盘接入已更新，原进程尚未重新加载；请结束任务后重新接入')
         return value
 
     def project_environments(self):

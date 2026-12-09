@@ -99,6 +99,7 @@ def repair(adapter, expected, check_stopped, write_json):
         write_json(adapter.directory/'connection.json', {
             'token': secrets.token_urlsafe(32), 'endpoint': str(adapter.directory/'endpoint.json')})
         write_json(adapter.directory/'installation.json', {'home': str(adapter.home), 'line': adapter._line()})
+        adapter._record_installation(source.read_bytes())
     check_stopped()
     _plain_path(current['patch'])
     if current['patch'].read_bytes() != current['raw']:

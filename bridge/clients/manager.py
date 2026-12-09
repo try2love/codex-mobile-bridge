@@ -316,13 +316,13 @@ class DesktopSessions:
     def _make_deepseek(self):
         binding = self.config.get('deepseekManualBinding')
         if binding:
-            from bridge.clients.deepseek.manual import ManualDeepSeek
+            from bridge.clients.deepseek.manual import ManualDeepSeek, PluginUpgradeRequired
             try:
                 adapter = ManualDeepSeek(binding['file'], binding['instanceId'])
                 self.deepseek_restore_error = None
                 return adapter
             except (OSError, ValueError, TypeError, KeyError) as exc:
-                self.deepseek_restore_error = '手动 DSH 绑定无法验证，请重新绑定；不会切换到其他实例'
+                self.deepseek_restore_error = str(exc) if isinstance(exc, PluginUpgradeRequired) else '手动 DSH 绑定无法验证，请重新绑定；不会切换到其他实例'
                 raise BridgeUnavailable(self.deepseek_restore_error) from exc
         adapter = DeepSeek(self.directory/'deepseek',
                            str(self.instance.profile.home) if self.instance else self.config.get('deepseekHome'))
@@ -331,7 +331,8 @@ class DesktopSessions:
                 adapter.use_existing(self.config['deepseekAdapterDirectory'])
                 self.deepseek_restore_error = None
             except (OSError, ValueError, TypeError) as exc:
-                self.deepseek_restore_error = '已有 Harness 接入无法验证，请重新扫描'
+                from bridge.clients.deepseek.provenance import ProvenanceError
+                self.deepseek_restore_error = str(exc) if isinstance(exc, ProvenanceError) else '已有 Harness 接入无法验证，请重新扫描'
                 self.config.setdefault('setup', {})['deepseek'] = {'setupStatus': 'failed', 'reason': self.deepseek_restore_error}
                 raise BridgeUnavailable(self.deepseek_restore_error) from exc
         return adapter
