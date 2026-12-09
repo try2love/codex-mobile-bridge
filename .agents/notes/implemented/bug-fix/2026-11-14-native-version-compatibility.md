@@ -28,7 +28,7 @@ Claude Windows 会话占用记录按已知 `procStart` 字符串及进程创建 
 
 Claude 本机/SSH/WSL 命令回归先复现多带新参数后，84 项定向测试通过；Mac 已安装 Claude 2.1.292 在隔离空配置中，使用 stdio 审批参数完成真实 initialize、模型目录和设置读取，关闭 stdin 后退出码 0；未发送模型请求、未读取正式账号。
 
-同类扫描结果：DSH 的 bridge revision/插件包格式、Antigravity 的安装来源与哈希、ZCode 的应用身份/协议字段，以及 Claude 文件归档的格式与二进制证据表，保护的是不同契约；本轮未发现足以移除这些检查的证据，保留，不以本次版本兼容为由一并放宽。
+同类扫描结果：DSH 的 bridge revision/插件包格式、Antigravity 的安装来源与哈希、ZCode 的应用身份/协议字段，以及 Claude 文件归档的格式与二进制证据表，保护的是不同契约；当时未发现足以移除这些检查的证据。后续 [DSH 来源登记](../architecture/2026-12-09-dsh-installation-provenance.md)与 [Claude 本机原生验收](../architecture/2026-12-09-claude-native-archive-capability.md)分别替换其内容允许表，仍保留来源和行为保护；并非以一般版本兼容为由放宽。
 
 ## 影响
 

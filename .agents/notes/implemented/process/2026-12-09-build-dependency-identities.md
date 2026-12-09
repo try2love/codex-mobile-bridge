@@ -26,5 +26,5 @@ Android 测试 JSON 依赖在五个脚本中重复定义摘要，TLS verifier AA
 
 ## 记录审计
 
-- [来源与能力提案](../../proposed/architecture/2026-12-09-client-provenance-and-capabilities.md)：部分落地，本篇承担构建锁定部分；Claude 原生验收仍独立。
+- [来源与能力分离](../../implemented/architecture/2026-12-09-client-provenance-and-capabilities.md)：分项实现，本篇承担构建锁定部分；Claude 原生验收由独立记录说明。
 - 其他活跃笔记没有独立的重复依赖摘要决定，无需新增通用供应链框架。

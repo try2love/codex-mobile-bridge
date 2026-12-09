@@ -45,6 +45,6 @@ DSH 生产适配代码不再含源码指纹常量。代价是尚无来源登记�
 
 ## 记录审计
 
-- [来源与能力提案](../../proposed/architecture/2026-12-09-client-provenance-and-capabilities.md)：部分落地，本篇实现 DSH 边界；Claude 原生能力验收与构建锁定仍由提案说明。
+- [来源与能力分离](../../implemented/architecture/2026-12-09-client-provenance-and-capabilities.md)：分项实现，本篇实现 DSH 边界；Claude 原生能力验收与构建锁定由关联记录说明。
 - [插件源码边界](2026-10-29-dsh-plugin-source-boundary.md)：原独立源码来源与许可保留，持续追加源码摘要的维护规则由本篇替代。
 - [已发布源码兼容](../bug-fix/2026-11-12-dsh-shipped-connector-compatibility.md)：保留此前真实故障证据，生产兼容判断由本篇替代。

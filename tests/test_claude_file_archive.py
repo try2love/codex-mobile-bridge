@@ -181,7 +181,7 @@ class FileArchiveTests(unittest.TestCase):
         self.assertFalse(archive.state(self.directory,self.path,self.native)['archived'])
 
     def test_unknown_runtime_disabled_without_launch(self):
-        with patch.object(archive,'VERIFIED_PICKER_VERSIONS',{}),patch.object(archive.subprocess,'run') as run:
+        with patch.object(archive.subprocess,'run') as run:
             self.assertFalse(archive.supported('/synthetic/claude',{}))
         run.assert_not_called()
 
@@ -259,77 +259,93 @@ class ProcessCensusTests(unittest.TestCase):
             with self.assertRaises(ValueError):archive.assert_no_cli('/selected/claude')
 
 
+@unittest.skipUnless(os.name == 'posix', 'Capability receipts use POSIX ownership')
 class RuntimeProofTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]/'.tmp'
+        root.mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix='archive-proof-', dir=root)
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.directory = self.work/'profile';self.directory.mkdir()
+        self.binary = self.work/'synthetic-native';self.binary.write_bytes(b'synthetic program')
+        self.env = {'CLAUDE_CONFIG_DIR': str(self.directory)}
+        self.checks = {name: True for name in archive.ARCHIVE_CHECKS}
+        domain = patch.object(archive, '_domain', return_value='synthetic-host')
+        domain.start();self.addCleanup(domain.stop)
+
+    def record(self):
+        identity = archive.capability_identity(self.binary)
+        return archive.record_capability(self.directory, self.binary, identity, self.checks)
+
     def test_windows_native_archive_remains_disabled(self):
-        with patch.object(archive.sys, 'platform', 'win32'), \
-             patch.object(archive.subprocess, 'run') as run:
-            self.assertFalse(archive.supported('/not-launched', {}))
+        with patch.object(archive.sys, 'platform', 'win32'), patch.object(archive.subprocess, 'run') as run:
+            self.assertFalse(archive.supported(str(self.binary), self.env))
+            with self.assertRaises(ValueError): self.record()
             run.assert_not_called()
-        archive._domain.cache_clear()
-        try:
-            with patch.object(archive.sys, 'platform', 'win32'), self.assertRaises(ValueError):
-                archive._domain()
-        finally:
-            archive._domain.cache_clear()
 
-    def test_exact_native_digest_and_version_both_required(self):
-        import hashlib
-        with tempfile.TemporaryDirectory() as temporary:
-            binary=Path(temporary)/'synthetic-native';binary.write_bytes(b'synthetic program')
-            digest=hashlib.sha256(binary.read_bytes()).hexdigest()
-            proof={('darwin','fixture-version'):digest}
-            with patch.object(archive.sys,'platform','darwin'),patch.object(archive,'VERIFIED_PICKER_VERSIONS',proof),patch.object(archive.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='fixture-version (Claude Code)')) as run:
-                self.assertTrue(archive.supported(str(binary),{}))
-                for _ in range(10):
-                    self.assertTrue(archive.supported(str(binary),{}))
-                run.assert_called_once()
-                binary.write_bytes(b'changed unverified distribution')
-                run.reset_mock()
-                self.assertFalse(archive.supported(str(binary),{}))
-                run.assert_not_called()
+    def test_missing_receipt_never_starts_cli_or_grants_capability(self):
+        with patch.object(archive.subprocess, 'run') as run:
+            self.assertFalse(archive.supported(str(self.binary), self.env))
+            self.assertFalse(archive.supported(str(self.binary), {}))
+            run.assert_not_called()
+        self.assertFalse((self.directory/'bridge-capabilities').exists())
 
-    def test_version_failures_are_not_cached_and_replacement_invalidates_success(self):
-        import hashlib
-        with tempfile.TemporaryDirectory() as temporary:
-            binary = Path(temporary)/'synthetic-native'
-            binary.write_bytes(b'synthetic program')
-            proof = {('darwin', 'fixture-version'): hashlib.sha256(binary.read_bytes()).hexdigest()}
-            with patch.object(archive.sys, 'platform', 'darwin'), patch.object(archive, 'VERIFIED_PICKER_VERSIONS', proof), \
-                    patch.object(archive.subprocess, 'run') as run:
-                run.return_value = SimpleNamespace(returncode=1, stdout='')
-                self.assertFalse(archive.supported(str(binary), {}))
-                run.return_value = SimpleNamespace(returncode=0, stdout='fixture-version')
-                self.assertTrue(archive.supported(str(binary), {}))
-                replacement = binary.with_suffix('.new')
-                replacement.write_bytes(binary.read_bytes())
-                replacement.replace(binary)
-                self.assertTrue(archive.supported(str(binary), {}))
-                self.assertEqual(run.call_count, 3)
+    def test_private_receipt_is_passive_and_binary_replacement_invalidates_it(self):
+        self.record()
+        with patch.object(archive.subprocess, 'run') as run:
+            for _ in range(3): self.assertTrue(archive.supported(str(self.binary), self.env))
+            replacement = self.binary.with_suffix('.new')
+            replacement.write_bytes(self.binary.read_bytes());replacement.replace(self.binary)
+            self.assertFalse(archive.supported(str(self.binary), self.env))
+            run.assert_not_called()
+        self.record()
+        self.assertTrue(archive.supported(str(self.binary), self.env))
+        self.binary.write_bytes(b'another version with identical version text')
+        self.assertFalse(archive.supported(str(self.binary), self.env))
 
-    def test_program_change_during_version_probe_is_not_cached(self):
-        import hashlib
-        with tempfile.TemporaryDirectory() as temporary:
-            binary = Path(temporary)/'synthetic-native'
-            binary.write_bytes(b'synthetic program')
-            proof = {('darwin', 'fixture-version'): hashlib.sha256(binary.read_bytes()).hexdigest()}
-            def version(*args, **kwargs):
-                binary.write_bytes(b'changed program')
-                return SimpleNamespace(returncode=0, stdout='fixture-version')
-            with patch.object(archive.sys, 'platform', 'darwin'), patch.object(archive, 'VERIFIED_PICKER_VERSIONS', proof), \
-                    patch.object(archive.subprocess, 'run', side_effect=version):
-                self.assertFalse(archive.supported(str(binary), {}))
+    def test_receipt_cannot_cross_host_platform_profile_or_validator(self):
+        receipt = self.record()
+        original = json.loads(receipt.read_text())
+        for field, value in [('validatorRevision', archive.ARCHIVE_VALIDATOR_REVISION+1),
+                             ('checks', {**self.checks, 'hiddenAll': False}), ('schema', 2)]:
+            receipt.write_text(json.dumps({**original, field: value}))
+            self.assertFalse(archive.supported(str(self.binary), self.env), field)
+        receipt.write_text(json.dumps(original))
+        with patch.object(archive, '_domain', return_value='other-host'):
+            self.assertFalse(archive.supported(str(self.binary), self.env))
+        with patch.object(archive.sys, 'platform', 'linux' if os.sys.platform == 'darwin' else 'darwin'):
+            self.assertFalse(archive.supported(str(self.binary), self.env))
+        import shutil
+        other = self.work/'copied-profile';shutil.copytree(self.directory, other)
+        self.assertFalse(archive.supported(str(self.binary), {'CLAUDE_CONFIG_DIR': str(other)}))
+
+    def test_receipt_corruption_permissions_and_symlinks_disable_capability(self):
+        receipt = self.record();original = receipt.read_bytes()
+        receipt.write_text('invalid json')
+        self.assertFalse(archive.supported(str(self.binary), self.env))
+        receipt.write_bytes(original);receipt.chmod(0o644)
+        self.assertFalse(archive.supported(str(self.binary), self.env))
+        receipt.chmod(0o600);receipt.parent.chmod(0o755)
+        self.assertFalse(archive.supported(str(self.binary), self.env))
+        receipt.parent.chmod(0o700)
+        target = self.work/'copied-receipt';receipt.replace(target);receipt.symlink_to(target)
+        self.assertFalse(archive.supported(str(self.binary), self.env))
+        with self.assertRaises(ValueError): self.record()
+
+    def test_incomplete_or_stale_native_acceptance_cannot_issue_receipt(self):
+        identity = archive.capability_identity(self.binary)
+        with self.assertRaises(ValueError):
+            archive.record_capability(self.directory, self.binary, identity, {'isolated': True})
+        self.binary.write_bytes(b'changed while native test ran')
+        with self.assertRaises(ValueError):
+            archive.record_capability(self.directory, self.binary, identity, self.checks)
+        self.assertFalse((self.directory/'bridge-capabilities').exists())
 
     def test_binary_update_during_hash_disables_capability(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            binary=Path(temporary)/'synthetic-native';binary.write_bytes(b'synthetic program')
-            with patch.object(archive.sys,'platform','darwin'),patch.object(archive,'VERIFIED_PICKER_VERSIONS',{('darwin','fixture-version'):'synthetic'}),patch.object(archive,'_binary_hash',side_effect=ValueError('program changed')),patch.object(archive.subprocess,'run') as run:
-                self.assertFalse(archive.supported(str(binary),{}))
-                run.assert_not_called()
-
-    def test_mac_proof_does_not_enable_linux(self):
-        with patch.object(archive.sys,'platform','linux'),patch.object(archive,'VERIFIED_PICKER_VERSIONS',{('darwin','2.1.292'):'synthetic'}),patch.object(archive.subprocess,'run') as run:
-            self.assertFalse(archive.supported('/not-launched',{}))
-            run.assert_not_called()
+        self.record()
+        with patch.object(archive, '_binary_hash', side_effect=ValueError('program changed')):
+            self.assertFalse(archive.supported(str(self.binary), self.env))
 
 
 @unittest.skipUnless(os.name == 'posix', 'Durable Linux archive fixture uses a POSIX filesystem')
