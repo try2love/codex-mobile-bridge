@@ -27,7 +27,7 @@ jobs:
       - run: npx playwright install --with-deps chromium webkit
       - name: Verify focused regressions
         env:
-          BROWSER_GREP: ${{ inputs.grep || 'shared chat reading state|approval language switch' }}
+          BROWSER_GREP: ${{ inputs.grep || 'shared chat reading state|approval language switch|手机离线页面' }}
         run: npm run test:browser -- --grep "$BROWSER_GREP"
       - uses: actions/upload-artifact@v4
         if: failure()
