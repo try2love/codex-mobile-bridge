@@ -375,7 +375,7 @@ def main():
             raise RuntimeError('Fresh official App did not start')
         # Let the real first-launch menu become accessible; no real sign-in is performed.
         time.sleep(8)
-        candidate_version = json.loads((ROOT/'package.json').read_text())['version']
+        candidate_version = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))['version']
         packages = list((ROOT/'.tmp/windows-official-artifact').rglob(
             f'Codex-Mobile-Bridge-{candidate_version}-Windows-x64-Setup.exe'))
         if len(packages) != 1:
