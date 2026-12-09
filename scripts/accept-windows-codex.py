@@ -349,10 +349,25 @@ def main():
         def unchanged_fixture(*, native_runtime=False):
             changes = [name for name, contents in fixtures.items() if (home/name).read_bytes() != contents]
             if native_runtime and 'config.toml' in changes:
+                launch = desktop_runtime._read(desktop_runtime.directory(home)/'ordinary-launch.json')
+                dispatcher = launch.get('dispatcher')
+                helpers = list(distribution.rglob('codex-launcher.exe'))
+                if (launch.get('home') != str(home.resolve())
+                        or launch.get('application') != os.path.normcase(str(executable.resolve()))
+                        or not isinstance(dispatcher, str)
+                        or not desktop_runtime.owned_cli_override(home, dispatcher, ())
+                        or len(helpers) != 1 or Path(dispatcher).read_bytes() != helpers[0].read_bytes()):
+                    raise RuntimeError('Native GUI dispatcher does not match this installed gateway and profile')
+                current = tomllib.loads((home/'config.toml').read_text(encoding='utf-8'))
+                configured = config_leaves(current).get('mcp_servers.node_repl.env.CODEX_CLI_PATH')
+                result['nativeLaunchReferences'] = {
+                    'configMatchesDispatcher': configured == dispatcher,
+                    'configMatchesAdapter': configured == desktop_runtime.settings(home)['launcher'],
+                    'configMatchesNativeCli': configured == str(runtime),
+                }
                 result['nativeRuntimeConfigChanges'] = preserved_user_configuration(
                     tomllib.loads(fixtures['config.toml'].decode('utf-8')),
-                    tomllib.loads((home/'config.toml').read_text(encoding='utf-8')),
-                    desktop_runtime.settings(home)['launcher'])
+                    current, dispatcher)
                 changes.remove('config.toml')
             sessions = len(list(home.glob('sessions/**/*.jsonl')))
             if changes or sessions or LocalApi.posts:
