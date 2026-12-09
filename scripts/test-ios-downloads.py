@@ -112,6 +112,7 @@ start = app_source.index('            WKWebsiteDataStore.default().httpCookieSto
 end = app_source.index('            if self.origin == target', start)
 cookie_cleanup = app_source[start:end]
 fixture = r'''import Foundation
+enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 CLOUD_TYPE
 final class Document { var url: URL? }
 final class WKWebsiteDataStore {
@@ -211,12 +212,12 @@ try:
                     str(ROOT/'mobile/tests/DownloadManagerTests.swift'), str(WORK/'CloudCredentialController.swift'), '-o', str(WORK/'download-tests')], check=True)
     subprocess.run([str(WORK/'download-tests'), f'http://127.0.0.1:{server.server_port}', str(scratch)], check=True, timeout=60)
     assert not redirected, 'Downloader leaked a request to the redirect target'
-    assert all(agent == 'BridgeMobile/0.1-iOS' for _, _, _, _, agent in requests)
+    assert all(agent == 'BridgeMobile/2.2.3-preview.4-iOS' for _, _, _, _, agent in requests)
     resumed = [row for row in requests if row[0] == 'pause' and row[1] > 0]
     assert resumed and all(row[2] == '"fixture"' and row[3] == 'codex_mobile_session=renewed' for row in resumed)
     assert sum(row[0] == 'revoked' for row in requests) == 1, 'Resume sent a request without current credentials'
     assert not any(row[0] == 'cancel-before-auth' for row in requests), 'Delayed credentials started a cancelled task'
-    assert all(row[4] == 'BridgeMobile/0.1-iOS' for row in cloud_requests)
+    assert all(row[4] == 'BridgeMobile/2.2.3-preview.4-iOS' for row in cloud_requests)
     cloud_resumed = [row for row in cloud_requests if row[0] == 'pause' and row[1] > 0]
     assert cloud_resumed and all(row[2] == '"fixture"' and row[3] == 'bridge_dev_web_client=renewed' for row in cloud_resumed)
     assert sum(row[0] == 'revoked' for row in cloud_requests) == 1

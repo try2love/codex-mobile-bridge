@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 import Security
 import Darwin
 
-private enum MobileClientIdentity {
+enum MobileClientIdentity {
     static let userAgent: String = {
         var hardware = utsname()
         let identified = uname(&hardware) == 0

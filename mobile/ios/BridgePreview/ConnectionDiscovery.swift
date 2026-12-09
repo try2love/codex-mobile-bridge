@@ -39,7 +39,7 @@ final class ConnectionDiscovery: NSObject, URLSessionTaskDelegate, @unchecked Se
         if let key { request.setValue(key, forHTTPHeaderField: "X-Discovery-Key") }
         if let cookie {
             request.setValue(cookie, forHTTPHeaderField:"Cookie")
-            request.setValue("BridgeMobile/0.1-iOS",forHTTPHeaderField:"User-Agent")
+            request.setValue(MobileClientIdentity.userAgent,forHTTPHeaderField:"User-Agent")
             if let body {
                 request.httpMethod="POST"; request.httpBody=try JSONSerialization.data(withJSONObject:body)
                 request.setValue("application/json",forHTTPHeaderField:"Content-Type")

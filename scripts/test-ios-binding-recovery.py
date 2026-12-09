@@ -25,6 +25,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(302); self.send_header('Location', '/capture'); self.send_header('Content-Length', '0'); self.end_headers(); return
         if self.path == '/capture':
             raise AssertionError('Recovery followed a redirect')
+        assert self.headers.get('User-Agent') == 'BridgeMobile/2.2.3-preview.4-iOS'
         relay = self.path.startswith('/d/fixture/')
         legacy = Handler.mode == 'legacy'
         selected = 'codex_mobile_session' if relay or legacy else NAME
@@ -45,6 +46,7 @@ try:
     redirect = source[source.index('final class NoRedirect:'):source.index('// Foreground-only')]
     main = '''import Foundation
 import Security
+enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 ''' + binding + '\n' + redirect + '''
 let address = CommandLine.arguments[1]
 private let scoped = DeviceBinding.Credential(name: "codex_mobile_session_0123456789abcdef01234567", token: "valid-device-binding")

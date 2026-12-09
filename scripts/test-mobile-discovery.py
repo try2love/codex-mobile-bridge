@@ -22,7 +22,7 @@ public class JSONObject {
  public String toString(){String id="fixture-"+UUID.randomUUID();wire.put(id,this);return id;}
 }''',
 'org/json/JSONArray.java': '''package org.json; import java.util.*; public class JSONArray {List<String> rows=new ArrayList<>();public JSONArray put(String v){rows.add(v);return this;}public int length(){return rows.size();}public String getString(int i){return rows.get(i);}}''',
-'io/github/try2love/codexbridge/EventClient.java': '''package io.github.try2love.codexbridge;final class EventClient {static String sessionCookie(String value){return value==null?"":value;}}''',
+'io/github/try2love/codexbridge/EventClient.java': '''package io.github.try2love.codexbridge;final class EventClient {static final String USER_AGENT="BridgeMobile/2.2.3-preview.4-Android";static String sessionCookie(String value){return value==null?"":value;}}''',
 'io/github/try2love/codexbridge/DiscoveryTests.java': r'''package io.github.try2love.codexbridge;
 import java.net.*;import java.io.*;import java.nio.charset.StandardCharsets;import java.util.*;import javax.crypto.Mac;import javax.crypto.spec.SecretKeySpec;import org.json.*;
 public class DiscoveryTests {
@@ -77,6 +77,7 @@ subprocess.run([str(jdk/'bin/java'),'-cp',str(WORK),'io.github.try2love.codexbri
 key=hashlib.sha256(b'fixture-mobile-cookie').hexdigest();device='a'*32;nonce='1'*64;target='https://next.example'
 code=hmac.new(key.encode(),(device+'\n'+target+'\n'+nonce).encode(),hashlib.sha256).hexdigest()
 swift='''import Foundation
+enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 @main struct Tests {static func main() {
  let key=KEY, device=DEVICE, target=TARGET, nonce=NONCE, code=CODE
  for status in [404,410,502,503,504,530] { precondition(ConnectionDiscovery.retryableStatus(status)) }

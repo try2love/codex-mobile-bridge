@@ -210,7 +210,7 @@ final class DownloadManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
         var request = URLRequest(url: url); request.cachePolicy = .reloadIgnoringLocalCacheData
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue(GatewayURL.httpOrigin(value.origin), forHTTPHeaderField: "Origin")
-        request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         requestedEnd = min(Self.limit, value.received + Self.chunk) - 1
         request.setValue("bytes=\(value.received)-\(requestedEnd)", forHTTPHeaderField: "Range")
