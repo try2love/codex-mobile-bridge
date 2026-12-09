@@ -4133,9 +4133,9 @@ class Bridge:
             endpoint_changed = not _transport_rebuilt and session.runtime == 'desktop' and self.ipc.endpoint_changed()
             replace_transport = endpoint_changed or (not _transport_rebuilt and session.runtime == 'desktop' and
                 not self.ipc.hosted and not session.connected and session.rebuild_recommended)
-            if session.connected and not replace_transport:
-                return session
             with session.condition:
+                if session.connected and not replace_transport:
+                    return session
                 session.activating = True
                 session.changed()
             try:
