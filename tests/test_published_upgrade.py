@@ -198,7 +198,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
         code = textwrap.dedent(workflow.split("python3 - <<'PY'\n", 1)[1].split('\n          PY', 1)[0])
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             output = Path(folder)/'matrix'
-            for target, count in [('all', 5), ('Windows', 1), ('remaining', 2), ('unrecognized', 0)]:
+            for target, count in [('all', 5), ('Windows', 1), ('remaining', 2), ('hosted-without-mac-arm', 4), ('unrecognized', 0)]:
                 with self.subTest(target=target):
                     output.unlink(missing_ok=True)
                     result = subprocess.run([sys.executable, '-B', '-'], input=code, text=True, capture_output=True,
@@ -210,7 +210,8 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     rows = json.loads(output.read_text(encoding='utf-8').removeprefix('matrix='))['include']
                     self.assertEqual(len(rows), count)
-                    expected = {'Windows': {'desktop-Windows-x64'}, 'remaining': {'desktop-Windows-x64', 'desktop-macOS-arm64'}}
+                    expected = {'Windows': {'desktop-Windows-x64'}, 'remaining': {'desktop-Windows-x64', 'desktop-macOS-arm64'},
+                                'hosted-without-mac-arm': {'desktop-Windows-x64', 'desktop-macOS-x64', 'desktop-Linux-x64', 'desktop-Linux-arm64'}}
                     self.assertEqual({row['artifact'] for row in rows}, expected.get(target,
                         {'desktop-macOS-arm64', 'desktop-macOS-x64', 'desktop-Windows-x64', 'desktop-Linux-x64', 'desktop-Linux-arm64'}))
                     if target == 'remaining':

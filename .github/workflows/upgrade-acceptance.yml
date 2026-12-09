@@ -35,7 +35,7 @@ on:
       target_os:
         description: Acceptance platforms
         type: choice
-        options: [all, Windows, remaining]
+        options: [all, Windows, remaining, hosted-without-mac-arm]
         default: all
 permissions:
   contents: read
@@ -93,7 +93,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           target = os.environ['TARGET_OS']
-          if target not in ('all', 'Windows', 'remaining'):
+          if target not in ('all', 'Windows', 'remaining', 'hosted-without-mac-arm'):
               raise SystemExit('Unsupported acceptance platform')
           rows = [
               {'os': 'macos-26', 'arch': 'arm64', 'artifact': 'desktop-macOS-arm64', 'suffix': 'macOS-arm64.zip'},
@@ -106,6 +106,8 @@ jobs:
               rows = [row for row in rows if row['os'] == 'windows-latest']
           elif target == 'remaining':
               rows = [row for row in rows if row['os'] in ('windows-latest', 'macos-26')]
+          elif target == 'hosted-without-mac-arm':
+              rows = [row for row in rows if row['artifact'] != 'desktop-macOS-arm64']
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('matrix=' + json.dumps({'include': rows}) + '\n')
           PY

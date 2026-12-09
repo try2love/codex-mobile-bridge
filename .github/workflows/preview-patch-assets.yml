@@ -52,6 +52,15 @@ jobs:
             assert.ok(Number.isSafeInteger(plan[key])&&plan[key]>0);
             const run=api('/actions/runs/'+plan[key]);assert.equal(run.head_sha,source,key);assert.equal(run.path,'.github/workflows/'+file);assert.equal(run.status,'completed');assert.equal(run.conclusion,'success',key);
           }
+          if(plan.localMac===true){
+            const jobs=api('/actions/runs/'+plan.desktopRun+'/jobs?per_page=100').jobs;
+            assert.equal(jobs.find(job=>job.name==='local-assembly / local-mac')?.conclusion,'success','Signed local Mac build and all seven upgrade baselines must pass');
+            const upgrades=api('/actions/runs/'+plan.upgradeRun+'/jobs?per_page=100').jobs;
+            for(const artifact of ['desktop-Windows-x64','desktop-macOS-x64','desktop-Linux-x64','desktop-Linux-arm64']){
+              const matches=upgrades.filter(job=>job.name.startsWith('upgrade (')&&job.name.includes(artifact+','));
+              assert.equal(matches.length,1,'Required hosted upgrade platform: '+artifact);assert.equal(matches[0].conclusion,'success');
+            }
+          }
           const nativeJobs=api('/actions/runs/'+plan.nativeRun+'/jobs?per_page=100').jobs;
           assert.equal(nativeJobs.find(job=>job.name==='native-codex')?.conclusion,'success','Real Windows Codex upgrade must pass');
           const release=api('/releases/'+plan.releaseId);

@@ -23,6 +23,9 @@ on:
       build_target:
         type: string
         default: all
+      local_mac_plan:
+        type: string
+        default: ''
       reuse_run_id:
         type: string
         default: ''
@@ -73,8 +76,12 @@ on:
       build_target:
         description: Build all or selected platforms with verified reuse of unaffected packages
         type: choice
-        options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse]
+        options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse, local-mac-reuse]
         default: all
+      local_mac_plan:
+        description: Signed local Mac receipt import (local-mac-reuse only)
+        type: string
+        default: ''
       reuse_run_id:
         description: Completed upstream Desktop run with successful jobs for every reused platform
         type: string
@@ -115,6 +122,11 @@ permissions:
   contents: read
   actions: read
 jobs:
+  local-assembly:
+    if: inputs.build_target == 'local-mac-reuse' && inputs.acceptance_only != true && inputs.native_codex_acceptance != true
+    uses: ./.github/workflows/preview4-desktop-assembly.yml
+    with:
+      local_mac_plan: ${{ inputs.local_mac_plan }}
   native-codex:
     if: inputs.native_codex_acceptance == true && inputs.acceptance_only != true
     runs-on: windows-latest
@@ -178,7 +190,7 @@ jobs:
       candidate_run_id: ${{ inputs.candidate_run_id }}
       target_os: ${{ inputs.acceptance_target_os }}
   package:
-    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true
+    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'local-mac-reuse'
     strategy:
       fail-fast: false
       matrix:
@@ -308,7 +320,7 @@ jobs:
           path: dist/vnt/bridge-vnt-source.tar.gz
 
   linux:
-    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse' && inputs.build_target != 'linux-reuse'
+    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse' && inputs.build_target != 'linux-reuse' && inputs.build_target != 'local-mac-reuse'
     strategy:
       fail-fast: false
       matrix:

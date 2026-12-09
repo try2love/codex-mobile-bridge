@@ -277,11 +277,11 @@ test('credential acceptance cannot count an accepted switch or unrelated worker 
 });
 test('published-package installer refuses a daily workstation before any install or fixture write',()=>{
   const result=spawnSync(process.execPath,[script],{env:{...process.env,GITHUB_ACTIONS:'false',RUNNER_ENVIRONMENT:'github-hosted'},encoding:'utf8'});
-  assert.equal(result.status,1);assert.match(result.stderr,/Only run against an ephemeral GitHub-hosted runner/);
+  assert.equal(result.status,1);assert.match(result.stderr,/Local acceptance requires explicit release selection/);
 });
 test('published-package installer refuses a self-hosted runner',()=>{
   const result=spawnSync(process.execPath,[script],{env:{...process.env,GITHUB_ACTIONS:'true',RUNNER_ENVIRONMENT:'self-hosted'},encoding:'utf8'});
-  assert.equal(result.status,1);assert.match(result.stderr,/Self-hosted\/daily machines are excluded/);
+  assert.equal(result.status,1);assert.match(result.stderr,/Local acceptance requires explicit release selection/);
 });
 test('owned GUI signal exit completes without a numeric exit code',async()=>{
   const child=new EventEmitter();Object.assign(child,{exitCode:null,signalCode:null,killed:false});

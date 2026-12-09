@@ -1,6 +1,7 @@
 'use strict';
 // Official P3/P4 -> production Updater -> CI candidate; older baselines bootstrap manually.
-// Hosted runners only. Debugger transport uses official bytes and the shipped key.
+// Hosted runners, or an explicitly selected isolated Mac ARM64 checkout.
+// Debugger transport uses official bytes and the shipped key.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {spawn,execFileSync}=require('node:child_process'),net=require('node:net');
 const {createHash,createPublicKey,randomUUID}=require('node:crypto');
@@ -524,9 +525,17 @@ async function upgradeThroughOriginalUpdater(files,data,work,directory,worker,ba
   }
   return {...evidence,...receipt,legacy:pending||null};
 }
+function acceptanceEnvironment(env=process.env,platform=process.platform,arch=process.arch,cwd=process.cwd(),root=path.resolve(__dirname,'..')){
+  if(env.GITHUB_ACTIONS==='true'&&env.RUNNER_ENVIRONMENT==='github-hosted')return 'github-hosted';
+  assert.equal(env.CMB_LOCAL_MAC_ACCEPTANCE,candidateVersion,'Local acceptance requires explicit release selection');
+  assert.equal(platform,'darwin','Local exception is macOS only');assert.equal(arch,'arm64','Local exception is ARM64 only');
+  assert.equal(path.resolve(cwd),root,'Run only inside the isolated source checkout');
+  assert.ok(root.split(path.sep).includes('.tmp'),'Local acceptance requires a temporary source checkout');
+  assert.equal(env.CMB_LOCAL_MAC_ACCEPTANCE_ROOT,root,'Local exception must name the exact isolated checkout');
+  return 'local-mac-arm64';
+}
 async function main(){
-  assert.equal(process.env.GITHUB_ACTIONS,'true','Only run against an ephemeral GitHub-hosted runner');
-  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted','Self-hosted/daily machines are excluded');
+  const environment=acceptanceEnvironment();
   assert.ok(['darwin','win32','linux'].includes(process.platform));
   assert.equal(require('../package.json').version,candidateVersion);
   const {chromium}=require('@playwright/test'),directory=path.resolve('.tmp/published-upgrade'),results=[];
@@ -575,7 +584,8 @@ async function main(){
         for(const [id,bytes] of accountBytes)assert.deepEqual(await fs.readFile(path.join(data,'accounts',id,'api.json')),bytes,'saved synthetic account credential bytes');
         if(seed)drafts.push({scope,text:draftText});
         if(preview)drafts.push({scope:{...scope,session:'synthetic-preview-created-chat'},text:previewText});
-        const browser=await chromium.launchPersistentContext(profile,{headless:true,userAgent:'BridgeMobile/0.1-Android'});
+        const browser=await chromium.launchPersistentContext(profile,{headless:true,userAgent:'BridgeMobile/0.1-Android',
+          ...(environment==='local-mac-arm64'?{channel:'chrome'}:{})});
         try{
           if(seed){const phone=phones[0],split=phone.cookie.indexOf('=');await browser.addCookies([{name:phone.cookie.slice(0,split),value:phone.cookie.slice(split+1),url:phone.entry,expires:Math.floor(Date.now()/1000)+86400,httpOnly:true,sameSite:'Lax'}]);}
           const page=await browser.newPage();await page.goto(phones[0].entry,{waitUntil:'networkidle'});
@@ -657,8 +667,8 @@ async function main(){
         results.push(result);await fs.writeFile(path.join(work,'result.json'),JSON.stringify(result,null,2)+'\n');console.log('PASS official '+baseline+' bootstrap and stable return');
       }finally{if(worker)await worker('stop').catch(error=>console.error('Owned gateway cleanup: '+error.message));}
     }
-    await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:true,results,nativeUiLimitation:nativeLimit||null},null,2)+'\n');
+    await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:true,environment,results,nativeUiLimitation:nativeLimit||null},null,2)+'\n');
   }catch(error){await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:false,results,error:error.message,nativeUiLimitation:nativeLimit||null},null,2)+'\n');throw error;}
 }
-module.exports={acceptanceBaselines,checkFixtureUpdate,changeUpdateChannel,installerHandoffEvidence,click,confirmation,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreview4Proof,selectSameVersionHotfix};
+module.exports={acceptanceEnvironment,acceptanceBaselines,checkFixtureUpdate,changeUpdateChannel,installerHandoffEvidence,click,confirmation,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreview4Proof,selectSameVersionHotfix};
 if(require.main===module)main().catch(error=>{console.error(error);process.exitCode=1;});
