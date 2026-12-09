@@ -35,6 +35,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/test_desktop_core_regressions.py', 'tests/test_goal_rpc.py',
                     'tests/test_notification_delivery_isolation.py',
                     'tests/test_deepseek_migration.py', 'tests/browser/cloud-web.spec.cjs',
+                    'tests/test_cli_proxy_recovery.py',
                     '.github/workflows/browser-acceptance.yml',
                     'tests/browser/activity-groups.browser.js', 'tests/browser/history-batches.browser.js',
                     'tests/browser/chat-reading-state.browser.js', 'tests/browser/process-images.spec.cjs',

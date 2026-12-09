@@ -34,7 +34,11 @@ class CliProxyRecoveryTests(unittest.TestCase):
         self.processes[0].drop.add('thread/loaded/list')
         request = self.client.request
         def bounded(method, params=None, **kwargs):
-            return request(method, params, **{**kwargs, 'timeout': .1})
+            # Only deliberately dropped replies need an accelerated timeout.
+            # Healthy fixture threads must not depend on 100 ms scheduling.
+            if self.client.process and method in self.client.process.drop:
+                kwargs['timeout'] = .1
+            return request(method, params, **kwargs)
         self.bounded = patch.object(self.client, 'request', side_effect=bounded)
         self.bounded.start()
 
