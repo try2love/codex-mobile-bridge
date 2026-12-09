@@ -141,8 +141,10 @@ class DeliveryIsolation(unittest.TestCase):
                     home.mkdir()
                     adapter.home = home
                     desktop.config['discovered'] = {'deepseek': {'installed': True, 'dataDirectory': str(home)}}
-                    adapter.directory.mkdir(parents=True, exist_ok=True)
-                    (adapter.directory/'connection.json').write_text('{"token":"fixture"}')
+                    profile = home/'profiles/desktop/cordis.patch.yml'
+                    profile.parent.mkdir(parents=True)
+                    profile.write_text('[]\n')
+                    adapter.ensure_installed()
                     (adapter.directory/'endpoint.json').write_text('{"port":32123}')
                     class Opener:
                         def open(self, request, timeout):

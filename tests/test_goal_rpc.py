@@ -165,7 +165,9 @@ class RuntimeDiscoveryTests(unittest.TestCase):
             candidate=local/'OpenAI/Codex/bin/0.1/codex.exe'
             candidate.parent.mkdir(parents=True);candidate.write_text('fake')
             fake_os=SimpleNamespace(name='nt',environ={'LOCALAPPDATA':str(local)})
-            fake_subprocess=SimpleNamespace(CREATE_NO_WINDOW=0x08000000,run=lambda *args,**kwargs:None)
+            from subprocess import TimeoutExpired
+            fake_subprocess=SimpleNamespace(CREATE_NO_WINDOW=0x08000000, TimeoutExpired=TimeoutExpired,
+                                            run=lambda *args,**kwargs:SimpleNamespace(stdout='', returncode=0))
             with patch('bridge.clients.codex.catalog.os',fake_os), \
                  patch.dict('os.environ', fake_os.environ), \
                  patch('bridge.clients.codex.catalog.sys.platform','nt'), \

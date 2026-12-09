@@ -321,10 +321,13 @@ class HttpUpdatesNotificationsHardeningTests(unittest.TestCase):
         # DeepSeek adapter HTTP 500 -> DesktopInternalError + closes HTTPError
         from bridge.clients.deepseek.adapter import DeepSeek
         ds_dir = Path(self.temp.name) / 'ds'
-        ds_dir.mkdir()
-        (ds_dir / 'connection.json').write_text(json.dumps({'token': 'tok'}))
+        ds_home = Path(self.temp.name) / 'ds-home'
+        profile = ds_home / 'profiles/desktop/cordis.patch.yml'
+        profile.parent.mkdir(parents=True)
+        profile.write_text('[]\n')
+        ds = DeepSeek(ds_dir, ds_home)
+        ds.ensure_installed()
         (ds_dir / 'endpoint.json').write_text(json.dumps({'port': 12345}))
-        ds = DeepSeek(ds_dir)
         err500 = _FakeHTTPError(500, json.dumps({'error': 'boom', 'internal': True}).encode())
         with patch('urllib.request.build_opener') as opener:
             opener.return_value.open.side_effect = err500

@@ -35,12 +35,13 @@ class AddressTests(unittest.TestCase):
 
 
 class DesktopTests(unittest.TestCase):
-    def test_local_services_keep_automatic_runtime_source_and_windows_cache_preference(self):
+    def test_local_services_follow_selected_app_runtime_and_preserve_explicit_source(self):
         old, discovered = self.directory/'old-runtime', self.directory/'discovered-runtime'
         old.touch(); discovered.touch()
         for platform, automatic, explicit, expected in (
-            ('posix', old, '', discovered), ('nt', old, '', old),
-            ('nt', None, '', discovered), ('posix', old, str(old), old)):
+            ('posix', old, '', discovered), ('nt', old, '', discovered),
+            ('nt', None, '', discovered), ('posix', old, str(old), old),
+            ('nt', old, str(old), old)):
             with self.subTest(platform=platform, automatic=automatic, explicit=explicit):
                 desktop = Desktop(self.directory)
                 preferences = {'codexHome': str(self.directory), 'codexBin': explicit, 'ipcPath': ''}
