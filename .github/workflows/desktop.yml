@@ -41,6 +41,12 @@ on:
       reuse_mac_intel_source_ref:
         type: string
         default: ''
+      reuse_windows_run_id:
+        type: string
+        default: ''
+      reuse_windows_source_ref:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       source_ref:
@@ -91,6 +97,14 @@ on:
         default: ''
       reuse_mac_intel_source_ref:
         description: Exact source for the Intel Mac override (both override inputs required)
+        type: string
+        default: ''
+      reuse_windows_run_id:
+        description: Optional successful original Windows package run
+        type: string
+        default: ''
+      reuse_windows_source_ref:
+        description: Exact source for the Windows override (both override inputs required)
         type: string
         default: ''
   push:
@@ -407,6 +421,8 @@ jobs:
           REUSE_MAC_ARM_SOURCE_REF: ${{ inputs.reuse_mac_arm_source_ref }}
           REUSE_MAC_INTEL_RUN_ID: ${{ inputs.reuse_mac_intel_run_id }}
           REUSE_MAC_INTEL_SOURCE_REF: ${{ inputs.reuse_mac_intel_source_ref }}
+          REUSE_WINDOWS_RUN_ID: ${{ inputs.reuse_windows_run_id }}
+          REUSE_WINDOWS_SOURCE_REF: ${{ inputs.reuse_windows_source_ref }}
         run: python -B scripts/reuse-desktop-artifacts.py
       - uses: actions/upload-artifact@v4
         with:
