@@ -84,6 +84,34 @@ class AttentionNotifications(unittest.TestCase):
         self.fail_turn(willRetry=False)
         self.assertEqual(len(self.scan()[0]), 1)
 
+    def test_truncated_codex_history_observes_new_run_and_quota_failure(self):
+        self.session.state['turns'] = [{'turnId': 'old-page', 'status': 'completed'}]
+        self.scan()
+        # The current native page no longer contains the durable anchor.
+        self.session.state['turns'] = [{'turnId': 'new-run', 'status': 'inProgress'}]
+        self.assertEqual(self.scan()[0], [])
+        self.fail_turn('new-run', error={'message': '你已达到使用上限。请充值后继续，或稍后再试。',
+                                         'codexErrorInfo': 'usageLimitExceeded'})
+        events, send = self.scan()
+        self.assertEqual([event['kind'] for event in events], ['attention'])
+        self.assertEqual(send.call_args.kwargs['event'], 'task.attention')
+        self.assertNotIn('usageLimitExceeded', str(events))
+        self.assertEqual(len(self.scan()[0]), 1)
+        reopened = Notifications(self.source, self.directory)
+        self.addCleanup(reopened.close)
+        reopened.scan()
+        self.assertEqual(len(reopened.mobile.read()['events']), 1)
+
+    def test_truncated_old_failed_page_is_not_a_new_interruption(self):
+        self.session.state['turns'] = [{'turnId': 'current', 'status': 'completed'}]
+        self.scan()
+        self.fail_turn('older-page')
+        self.assertEqual(self.scan()[0], [])
+        self.session.state['turns'] = [{'turnId': 'new-run', 'status': 'inProgress'}]
+        self.scan()
+        self.session.state['turns'][0]['status'] = 'interrupted'
+        self.assertEqual(self.scan()[0], [])  # A deliberate stop is not an error.
+
     def test_request_policy_off_blocks_failure_even_with_completion_on(self):
         self.manager.defaults({'requests': False, 'completion': True})
         self.scan()

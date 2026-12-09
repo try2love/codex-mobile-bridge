@@ -1013,7 +1013,13 @@ class Notifications:
                 write_json(self.data_dir/'notification-attention.json', self.attention)
                 return [delivery] if pending else []
             # A truncated/older page is not a recovery or a new failure.
-            if previous and anchor is None and not newer and not any(known.get(t['turnId'], {}).get('status') == 'inProgress' for t in turns):
+            # A live run is also a safe new baseline when pagination has removed
+            # the old anchor. Otherwise a long Codex chat remains permanently
+            # frozen at its first page and never observes later failures.
+            # Unseen terminal history alone still cannot create an alert.
+            if previous and anchor is None and not newer and not any(
+                    t.get('status') == 'inProgress' or t.get('willRetry') is True
+                    or known.get(t['turnId'], {}).get('status') == 'inProgress' for t in turns):
                 return []
             eligible = {t['turnId'] for t in newer}
             observed = dict(known)
