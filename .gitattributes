@@ -1,2 +1,4 @@
 # Keep archived note bytes stable for their SHA-256 seals on every platform.
 /.agents/notes/archived/** text eol=lf
+# Generated SVG checks compare exact bytes across platform checkouts.
+/assets/process-icons/*.svg text eol=lf

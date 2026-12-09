@@ -15,6 +15,7 @@ BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),
              ('2.2.3-preview.3', 'previous-preview', True))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
+                    '.gitattributes',  # Generated SVG checkout line endings; stored assets are unchanged.
                     'README.md', 'README_EN.md',
                     'scripts/accept-windows-codex.py', 'tests/test_windows_official_acceptance.py',
                     'scripts/smoke-macos.cjs', 'tests/macos-smoke-readiness.test.cjs',
