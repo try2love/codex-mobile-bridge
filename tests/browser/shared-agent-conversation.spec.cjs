@@ -35,6 +35,7 @@ for(const provider of ['claude','deepseek','zcode','antigravity']){
     await expect(root.locator('.chat-process-group')).toHaveCount(1);
     await expect(command.locator(':scope > summary')).toHaveCSS('display','flex');
     await command.locator(':scope > summary').click();await expect(command).toHaveAttribute('open');
+    await expect.poll(()=>command.evaluate(node=>!node.__disclosureAnimation)).toBe(true);
     await expect(command.locator('[data-part=input] pre')).toHaveText(await page.evaluate(()=>agentFixture.command));
     await command.getByRole('button',{name:'复制命令',exact:true}).click();await command.getByRole('button',{name:'复制输出',exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>agentFixture.copies)).toEqual(await page.evaluate(()=>[agentFixture.command,agentFixture.output]));
