@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -32,22 +33,31 @@ def previous_gateway(work):
     destination = work / 'previous-preview'
     destination.mkdir()
     name = f'Codex-Mobile-Bridge-{BASELINE}-Windows-x64-Setup.exe'
+    assets = [asset for asset in release.get('assets', []) if asset.get('name') == name]
+    if len(assets) != 1:
+        raise RuntimeError('Expected exactly one official baseline installer')
+    installer = assets[0]
+    if (installer.get('state') != 'uploaded' or not isinstance(installer.get('size'), int)
+            or installer['size'] <= 0 or not re.fullmatch(r'sha256:[0-9a-f]{64}', installer.get('digest', ''))
+            or installer.get('browser_download_url') != f'https://github.com/{repo}/releases/download/{tag}/{name}'):
+        raise RuntimeError('Official baseline installer identity is incomplete')
     subprocess.run(['gh', 'release', 'download', tag, '--repo', repo, '--dir', str(destination),
                     '--pattern', name, '--pattern', 'bridge-update.json'], check=True)
-    # Use the shipped signature verifier before installing the old public bytes.
+    # Historical manifests sign the automatic-update ZIP, not the NSIS installer.
+    # Verify the release signature and GitHub's authenticated installer digest.
     script = '''const fs=require('node:fs'),path=require('node:path');
 const {manifest}=require('./desktop/features/updates/updater.cjs');
 const info=manifest(fs.readFileSync(path.join(process.argv[1],'bridge-update.json')),
 fs.readFileSync('desktop/features/updates/update-public-key.pem'),
-{current:process.argv[2],expected:process.argv[2],platform:'win32',arch:'x64',format:'exe',intent:'switch-version'});
-if(!info.asset)throw Error('Signed baseline installer is missing');
+{current:process.argv[2],expected:process.argv[2],platform:'win32',arch:'x64',format:'zip',intent:'switch-version'});
+if(!info.asset)throw Error('Signed baseline update archive is missing');
 console.log(JSON.stringify(info.asset));'''
-    asset = json.loads(subprocess.check_output(['node', '-e', script, str(destination), BASELINE],
-                                               cwd=ROOT, text=True, encoding='utf-8'))
+    subprocess.check_output(['node', '-e', script, str(destination), BASELINE],
+                            cwd=ROOT, text=True, encoding='utf-8')
     package = destination / name
-    if (asset['name'] != name or package.stat().st_size != asset['size']
-            or hashlib.sha256(package.read_bytes()).hexdigest() != asset['sha256']):
-        raise RuntimeError('Published baseline installer differs from its signed manifest')
+    if (package.stat().st_size != installer['size']
+            or 'sha256:' + hashlib.sha256(package.read_bytes()).hexdigest() != installer['digest']):
+        raise RuntimeError('Published baseline installer differs from its authenticated release digest')
     return package
 
 
