@@ -36,12 +36,15 @@ async function runChatReadingStateChecks(){
       apply=messages=>view.applyDetail(detail(messages));getNode=id=>view.messageNodes.get(id).node;
       viewport=container=view.messages;
     }
-    const observations=[];
+    const observations=[];let tracing=false;
     const observe=phase=>{
-      observations.push({phase,outer:viewport.scrollTop,reading:view?.reading,groups:[...root.querySelectorAll('.chat-process-group-body')].map(body=>({top:body.scrollTop,height:body.clientHeight,keys:[...body.children].map(node=>node.dataset.key)}))});
-      if(observations.length>16)observations.shift();
+      observations.push({phase,outer:viewport.scrollTop,reading:view?.reading,groups:[...root.querySelectorAll('.chat-process-group-body')].map(body=>({height:body.clientHeight,top:body.scrollTop,keys:[...body.children].map(node=>node.dataset.key)}))});
+      if(observations.length>28)observations.shift();
     };
-    diagnostic=()=>({provider,observations});
+    diagnostic=()=>({provider,overflowAnchorSupported:CSS.supports('overflow-anchor','none'),observations});
+    const groupNodes=groupChatProcessNodes,syncNodes=syncChatMessageNodes;
+    groupChatProcessNodes=(...args)=>{if(tracing)observe('group-before');const result=groupNodes(...args);if(tracing)observe('group-after');return result;};
+    syncChatMessageNodes=(...args)=>{if(tracing)observe('sync-before:'+args[0].className);const result=syncNodes(...args);if(tracing)observe('sync-after:'+args[0].className);return result;};
     viewport.addEventListener('scroll',()=>observe('outer-scroll'));
     const render=apply;apply=(...args)=>{observe('before-render');const value=render(...args);observe('after-render');return value;};
     try{
@@ -81,7 +84,7 @@ async function runChatReadingStateChecks(){
       rows=[row('older',-1),...rows];apply(rows);await frame();retained('prepending history');
       rows=rows.map(message=>message.id==='tool'?{...message,order:.5}:message).sort((a,b)=>a.order-b.order);
       apply(rows);await frame();await frame();retained('reordering rows');
-      if(view){rows=rows.filter(message=>message.id!=='before');apply(rows);await frame();retained('removing a different row');}
+      if(view){tracing=true;rows=rows.filter(message=>message.id!=='before');apply(rows);await frame();retained('removing a different row');tracing=false;}
       rows=rows.map(message=>message.id==='thought'?{...message,text:message.text+'\nNew thought line',version:'v2'}:message);
       apply(rows);await frame();await frame();retained('growing an expanded summary');
       check(getNode('thought').textContent.includes('New thought line'),provider+' updated summary is rendered');
@@ -126,7 +129,7 @@ async function runChatReadingStateChecks(){
       apply(rows);await frame();
       check(root.querySelectorAll('.chat-turn-completion').length===1&&root.querySelector('.chat-turn-completion')===footer,provider+' a completed turn without steps does not add a footer');
       if(timeline){timeline.setVisibility({showProcess:false});timeline.setVisibility({showProcess:true});check(root.querySelectorAll('.chat-turn-completion').length===1,provider+' process visibility preserves completion metadata');}
-    }finally{view?.clear();timeline?.dispose();root.remove();}
+    }finally{groupChatProcessNodes=groupNodes;syncChatMessageNodes=syncNodes;view?.clear();timeline?.dispose();root.remove();}
   }
   return {width:innerWidth,passed:checks.length,checks};
 }
