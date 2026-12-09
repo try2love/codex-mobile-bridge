@@ -64,6 +64,13 @@ class DesktopReuseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'product changes'):
             self.validate(['bridge/app/service.py'])
 
+    def test_mac_arm_reuse_accepts_verified_current_and_prior_runner_labels(self):
+        self.name = 'desktop-macOS-arm64'
+        self.artifact['name'] = self.name
+        for runner in ('macos-15', 'macos-26'):
+            self.job['name'] = f'package ({runner}, arm64, mac-arm64)'
+            self.validate()
+
     def test_intel_override_does_not_replace_linux_or_arm_packages(self):
         source = 'c'*40
         self.assertEqual(reuse.reuse_source('desktop-macOS-x64', '1', self.source, '', '', '3', source), ('3', source))

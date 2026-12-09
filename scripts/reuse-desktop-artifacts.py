@@ -15,7 +15,7 @@ prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
 PLATFORMS = {
     'desktop-Windows-x64': ('package (windows-latest, x64)', ('Windows-x64-Setup.exe', 'Windows-x64.zip')),
-    'desktop-macOS-arm64': ('package (macos-15, arm64, mac-arm64)', ('macOS-arm64.dmg', 'macOS-arm64.zip')),
+    'desktop-macOS-arm64': ('package (macos-26, arm64, mac-arm64)', ('macOS-arm64.dmg', 'macOS-arm64.zip')),
     'desktop-macOS-x64': ('package (macos-15-intel, x64, mac)', ('macOS-x64.dmg', 'macOS-x64.zip')),
     'desktop-Linux-x64': ('linux (ubuntu-22.04, x64, amd64, x86_64)', ('Linux-amd64.deb', 'Linux-x86_64.AppImage')),
     'desktop-Linux-arm64': ('linux (ubuntu-22.04-arm, arm64, arm64, arm64)', ('Linux-arm64.deb', 'Linux-arm64.AppImage')),
@@ -30,7 +30,10 @@ def validate(run, source, jobs, artifacts, name, changed):
     if set(changed) - prepare.ACCEPTANCE_FILES:
         raise SystemExit('Reuse would include product changes: ' + repr(changed))
     job_name, _ = PLATFORMS[name]
-    matching = [job for job in jobs if job['name'] == job_name]
+    names = {job_name}
+    if name == 'desktop-macOS-arm64':
+        names.add('package (macos-15, arm64, mac-arm64)')
+    matching = [job for job in jobs if job['name'] in names]
     job = max(matching, key=lambda row: row['id']) if matching else {}
     if job.get('status') != 'completed' or job.get('conclusion') != 'success' or job.get('head_sha') != source:
         raise SystemExit('Upstream platform job did not succeed: ' + job_name)
