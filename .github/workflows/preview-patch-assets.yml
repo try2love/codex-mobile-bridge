@@ -43,7 +43,10 @@ jobs:
           };
           for(const sha of [plan.desktopSource,plan.ciSource,plan.cloudSource,plan.upgradeSource,plan.nativeSource])acceptanceDifference(plan.source,sha);
           acceptanceDifference(plan.source,'HEAD');
-          assert.equal(plan.mobileSource,plan.source,'Mobile packages must use the frozen product inputs');
+          acceptanceDifference(plan.mobileSource,plan.source);
+          const mobileChanges=git(['diff','--name-only',plan.mobileSource,plan.source]);
+          assert.ok(!mobileChanges.split('\n').some(file=>/^(mobile|bridge|web|native|desktop)\//.test(file)),
+            'Reused mobile packages must have identical product inputs');
           const api=route=>JSON.parse(cp.execFileSync('gh',['api','repos/'+repo+route],{encoding:'utf8'}));
           for(const [key,file,source] of [['desktopRun','desktop.yml',plan.desktopSource],['ciRun','tests.yml',plan.ciSource],['cloudRun','tests.yml',plan.cloudSource],['harmonyRun','harmony.yml',plan.mobileSource],['upgradeRun','upgrade-acceptance.yml',plan.upgradeSource],['nativeRun','desktop.yml',plan.nativeSource]]){
             assert.ok(Number.isSafeInteger(plan[key])&&plan[key]>0);
