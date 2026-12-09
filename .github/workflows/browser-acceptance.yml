@@ -2,7 +2,7 @@ name: Focused browser acceptance
 on:
   push:
     branches: [try2love/release-v2.2.3-preview.4-final]
-    paths: ['.github/workflows/browser-acceptance.yml', 'tests/browser/**', 'web/features/chat/turn-presentation.js']
+    paths: ['.github/workflows/browser-acceptance.yml', 'tests/browser/**', 'web/features/chat/turn-presentation.*']
   workflow_dispatch:
     inputs:
       grep:
