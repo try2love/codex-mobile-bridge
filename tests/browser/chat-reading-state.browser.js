@@ -51,7 +51,8 @@ async function runChatReadingStateChecks(){
         node.open=true;
       }
       await frame();await frame();
-      viewport.scrollTop=140;await frame();
+      viewport.scrollTop=140;viewport.dispatchEvent(new Event('scroll'));await frame();
+      check((view?.reading?.following??timeline?.following)===false,provider+' reading fixture has left follow-latest mode');
       const innerPositions=new Map();
       for(const [id,top] of Object.entries(positions)){
         // Narrow process cards scroll as a group; wide cards use the chat's

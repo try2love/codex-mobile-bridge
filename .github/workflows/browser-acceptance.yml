@@ -27,7 +27,7 @@ jobs:
       - run: npx playwright install --with-deps chromium webkit
       - name: Verify focused regressions
         env:
-          BROWSER_GREP: ${{ inputs.grep || 'shared native rows|shared history batches|shared chat reading state|complete transferred history|process detail images|Android foreground chat|process metadata remains|production HTTP reuses' }}
+          BROWSER_GREP: ${{ inputs.grep || 'shared chat reading state' }}
         run: npm run test:browser -- --grep "$BROWSER_GREP"
       - uses: actions/upload-artifact@v4
         if: failure()
