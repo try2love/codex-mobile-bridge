@@ -70,6 +70,21 @@ class MobileUpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.service.prepare(value)
         self.assertTrue(all(call.args[0] == API for call in self.service._open.call_args_list))
 
+    def test_one_release_query_keeps_android_downloads_and_platform_notices_separate(self):
+        from bridge.features.updates.release_catalog import PLATFORM_ASSETS, release_assets
+        value = row()
+        value['assets'] = [{'name': asset_name('2.0.3', platform), 'browser_download_url': asset_url('2.0.3', platform),
+                            'size': 123, 'digest': 'sha256:' + SHA} for platform in PLATFORM_ASSETS]
+        parsed = release_assets([value])
+        self.assertEqual({r['platform'] for r in parsed}, set(PLATFORM_ASSETS))
+        self.service._open = Mock(return_value=Response(json.dumps([value]).encode()))
+        self.assertEqual(len(self.service.release_catalog()), 3)
+        self.assertEqual(len(self.service.releases()), 1)
+        self.assertNotIn('platform', self.service.check('2.0.2')['release'])
+        self.service._open.assert_called_once_with(API)
+        value['assets'][1]['browser_download_url'] = 'https://elsewhere.invalid/ios.zip'
+        self.assertEqual({r['platform'] for r in release_assets([value])}, {'Android', 'HarmonyOS'})
+
     def test_unverifiable_new_release_is_not_reported_as_up_to_date(self):
         missing = row()
         missing['assets'][0]['digest'] = None

@@ -30,12 +30,12 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(urlsplit(self.path).query)
         if self.path.startswith('/control'):
             with state['changed']:
-                for key in ('cursor', 'status', 'unread', 'streamStatus'):
+                for key in ('cursor', 'status', 'unread', 'streamStatus', 'appUpdate'):
                     if key in query: state[key] = int(query[key][0])
                 if 'stream' in query: state['stream'] = query['stream'][0]
                 if 'hold' in query: state['hold'] = True; state['release'].clear()
                 if 'release' in query: state['release'].set()
-                if {'cursor', 'stream', 'status', 'unread', 'change'} & query.keys():
+                if {'cursor', 'stream', 'status', 'unread', 'change', 'appUpdate'} & query.keys():
                     state['revision'] += 1
                     state['changed'].notify_all()
             body = json.dumps({'requests': state['requests']}).encode()
@@ -75,7 +75,10 @@ class Handler(BaseHTTPRequestHandler):
                    'title': 'Codex 需要你处理' if i == 201 else '任务提醒', 'body': '消息内容' * 30}
                   for i in range(max(1, state['cursor'] - 199), state['cursor'] + 1) if i > after]
         summary = [{'provider': 'claude', 'kind': 'request' if state['cursor'] % 2 == 0 else 'completion', 'sequence': state['cursor']}]
-        body = json.dumps({'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}, ensure_ascii=False).encode()
+        value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
+        if state.get('appUpdate') and query.get('appUpdates') == ['1']:
+            value['appUpdate'] = {'schema': 1, 'platform': 'iOS', 'releases': []}
+        body = json.dumps(value, ensure_ascii=False).encode()
         row['responseBodyBytes'] = len(body)
         self.send_response(state['status']); self.send_header('Content-Length', str(len(body)))
         self.send_header('Content-Type', 'application/json')
@@ -112,6 +115,7 @@ redirect = section('final class NoRedirect:', '// Foreground-only')
 # lifecycle and shared URLSession setup remain intact.
 platform = r'''
 import Foundation
+enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 enum CloudDiagnostics { static func record(_ stage: String, _ state: String, started: Date? = nil) {} }
 final class UIApplication { enum State { case active, background }; static let shared = UIApplication(); var applicationState = State.active }
 final class CookieStore {
@@ -142,7 +146,8 @@ struct UNNotificationRequest { let identifier: String; let content: UNMutableNot
 final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var delivered: [String] = []; var titles: [String] = []; func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) { titles.append(request.content.title); delivered.append(request.identifier); completion?(nil) } }
 struct Downloads { func pause() {} }
 struct ConnectionDiscovery { func cancel() {}; static func descriptor(_ auth: [String: Any], secret: String) -> [String: Any] { auth } }
-final class FixtureWeb: NSObject { func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }
+final class FixtureWeb: NSObject { var url: URL?; func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }
+enum DisplayStorage { static func gateway(_ auth: [String: Any]) -> String? { nil } }
 final class UURemote { var scope = ""; static func device(_ name: String) -> String { name } }
 enum DeviceBinding {
     struct Credential { let name: String; let token: String }
@@ -178,6 +183,9 @@ var routeAttempted = false
     func renderCloud(_ data: [String: Any]) {}
     var pendingEntry: (address: String, url: URL, interrupted: Bool)?
     var web: FixtureWeb?
+    var documentAddress: String { cloudConnection?.archiveOrigin ?? origin }
+    var pageReady = false
+    var connectionError: String?
     var recentAuthenticated = false
     func rememberRecentConnection() {}
     func openComputer(_ address: String, _ url: URL, userInitiated: Bool = true) { pendingEntry = nil }
@@ -198,6 +206,10 @@ var routeAttempted = false
     let uu = UURemote()
     var uuAvailability = ""
     let defaults = MemoryDefaults()
+    let appUpdates = (enabled: true, placeholder: false)
+    var appUpdateSnapshots = 0
+    func receiveAppUpdate(_ snapshot: [String: Any]) { appUpdateSnapshots += 1 }
+    func showPendingAppUpdate() {}
     var foregroundBaselines = Set<String>()
     var loading: Bool { !polling.isEmpty }
     var polling = Set<String>()
@@ -220,7 +232,7 @@ methods = '''
     func checkComputers() {}
     func stopComputerChecks() {}
     func registerNativePush() {}
-    func syncLiveActivity() {}
+    nonisolated func syncLiveActivity() {}
     func follow() { sync() }
     func reloadCloudSources() { cancelSync(); sync() }
     func retryCloudSources() { retryCloudNotificationSources() }
@@ -254,7 +266,7 @@ try:
                     str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
     subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=60)
     for server in servers:
-        assert all(row['agent'] == 'BridgeMobile/0.1-iOS' and row['origin'] == f'http://127.0.0.1:{server.server_port}' for row in server.state['requests'])
+        assert all(row['agent'] == 'BridgeMobile/2.2.3-preview.4-iOS' and row['origin'] == f'http://127.0.0.1:{server.server_port}' for row in server.state['requests'])
     (WORK / 'requests.json').write_text(json.dumps([s.state['requests'] for s in servers], indent=2))
 finally:
     (WORK / 'requests.json').write_text(json.dumps([s.state['requests'] for s in servers], indent=2))

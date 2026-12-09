@@ -31,6 +31,8 @@ final class View { var window: Bool? }
 final class BridgeController {
     var viewIfLoaded: View? = View()
     var routes: [String] = []
+    var updateTaps = 0
+    func openAppUpdateNotification() { updateTaps += 1 }
     func openNotification(_ origin: String, thread: String?, host: String) {
         routes.append(origin + "/" + (thread ?? "") + "/" + host)
     }
@@ -78,6 +80,13 @@ check(reverse.controller.routes.count == 1, "scene callback should not duplicate
 reverse.userNotificationCenter(center, didReceive: response("third")) {}
 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
 check(reverse.controller.routes.count == 2, "later distinct callback should route")
+let update = UNNotificationResponse(notification: UNNotification(request: UNNotificationRequest(
+    identifier: "bridge-app-update", content: UNNotificationContent(userInfo: ["appUpdate": true]))), actionIdentifier: "default")
+reverse.receiveNotification(update, fromScene: true)
+check(reverse.controller.updateTaps == 1 && reverse.controller.routes.count == 2, "update tap opens the stored release instead of a chat")
+reverse.userNotificationCenter(center, didReceive: update) {}
+RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+check(reverse.controller.updateTaps == 1, "update scene and delegate callbacks are deduplicated")
 print("iOS notification routing passed")
 '''
 (WORK / 'main.swift').write_text(fixture)

@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-网关的 `MobileUpdates` 持有单个 `ReleaseAnnouncements`。第一台有效 Android 订阅或获授权的云通知快照请求启动观察；网关每小时复用既有 GitHub 发布查询，失败五分钟后重试。手机不新增版本轮询。发布状态私有、原子地保存在 `mobile-updates/release-announcements.json`；重连先返回缓存，后台检查完成后再通知。只有经过既有版本、资产名称、大小和动态 SHA-256 校验的候选进入通知。
+网关的 `MobileUpdates` 持有单个 `ReleaseAnnouncements`。第一台有效手机订阅或获授权的云通知快照请求启动观察；网关每小时复用既有 GitHub 发布查询，失败五分钟后重试。手机不新增版本轮询。发布状态私有、原子地保存在 `mobile-updates/release-announcements.json`；重连先返回缓存，后台检查完成后再通知。只有经过既有版本、资产名称、大小和动态 SHA-256 校验的候选进入通知。
 
 直连 Android 在既有 `/api/mobile/events` 上声明 `appUpdates=1`。服务端使用已认证登录的 `clientInfo.appVersion`、`platform`、`kind` 筛选；通知读取与 WebView 共用真实安装版本的 User-Agent，升级不会创建新绑定。版本信息只用于筛选，不增加认证权限。
 
@@ -19,6 +19,14 @@ Status: implemented
 首页发现未提醒版本显示原生弹窗；会话中收到更新走独立 `app-updates` 系统通知频道，不覆盖聊天、草稿或权限卡。系统权限或频道关闭时保留候选，回到前台补收。弹窗横向排列 `GitHub Releases ↗`、`Update`、`Skip`，中文使用“更新”“跳过”；更新操作复用现有手机下载、电脑下载和安装校验流程，返回或关闭只结束本次提醒。大字号下按钮栏可横向滚动，保持同一行及点击高度。
 
 设置保留手动检查，并提供已发现版本入口与独立的“更新提醒”开关。任务通知关闭不会同时关闭更新提醒。后台接收继续由用户选择的原前台服务承载；不自动启用服务，不将长连接描述成应用被强制停止后仍能送达的厂商推送。
+
+### iOS 与 HarmonyOS
+
+跨平台发布识别集中到 `bridge/features/updates/release_catalog.py`：一次 GitHub 查询识别 Android APK、iOS 源码包和 HarmonyOS 未签名 HAP，Windows、Linux 和 macOS 网关共用。直连快照按已认证设备的平台筛选；云快照保留旧 Android `releases` 字段，并在 `platforms` 下携带另外两端各最多两个候选。原 Android 下载 API 仍只接受 APK，不把源码或未签名 HAP 当作可直接安装包。
+
+iOS 和 HarmonyOS 在既有前台通知接收器请求 `appUpdates=1`，独立保存候选、已显示和跳过版本。关闭任务提醒不会关闭更新提醒；更新不写任务游标、未读和草稿。iOS 原生 HTTP 使用实际安装版本的 User-Agent，保持同一设备绑定。系统通知未获授权时保留候选供首页补收；点击更新通知只打开本机验证过的版本，不消费外部 URL 或聊天参数。
+
+两端都采用同行的 GitHub Releases、更新、跳过操作。iOS 的“更新”进入现有自行签名安装指引；HarmonyOS 进入当前 bundle 的 AppGallery 检查和系统更新窗口，官方商店未分发该 bundle 时明确显示没有可用更新。版本发布提醒与可安装能力分开，不绕过签名、商店或设备限制。没有 APNs／华为推送服务配置时，两端仅承诺前台接收与重新连接补收，不能承诺锁屏或进程终止后的推送。
 
 ## Related decisions
 
@@ -37,5 +45,7 @@ Status: implemented
 
 - 发现新版后立即沿已有通知流发出信号；发现本身最多受网关一小时检查周期影响，不是 Release 发布瞬间的 webhook 推送。网关关闭或后台服务停止时在重连补收。
 - 网关与 Android 都需要包含本次功能；新 App 连接旧网关仍支持原通知和手动检查，但不会获得新增的版本快照。
+- iOS／HarmonyOS 同样需要新网关提供各自平台目录。旧 Android 仍能读取兼容字段，不需要同时升级全部手机。
 - 后端测试覆盖版本筛选、缓存恢复、单观察者、故障保留、关闭竞态、真实 HTTP 认证与版本刷新、云快照加密、任务未读隔离。Android 回环通知测试覆盖失效唤醒、真实版本标识和闲置静默。
 - `scripts/test-android-app-updates.py` 使用独立应用标识验证生产 Activity、实际通知频道、去重持久化、前台补收、按钮同行和原下载方式入口；不会清空现有 Test 数据。模拟器验收不能代替国内各厂商的锁屏、电池管理和真机长期后台验收。
+- 跨平台回归覆盖真实 Swift HTTP 直连／云授权、通知点击去重、各平台候选筛选和持久化。Windows Python 3.9／3.11 各 34 项通过。HarmonyOS 完整 ArkTS 与 OHOS 原生库编译通过，输出未签名 HAP；iOS 全量 Swift 类型校验与 Rust 库编译通过，但完整资源编译受现有 SDK／模拟器构建号不匹配阻止。上述结果不等同于 iPhone／鸿蒙真机安装和后台送达。

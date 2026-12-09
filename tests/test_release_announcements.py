@@ -35,7 +35,7 @@ class ReleaseAnnouncementTests(unittest.TestCase):
         self.directory.cleanup()
 
     def test_login_device_version_platform_and_channel_filter(self):
-        for info in ({}, None, device(kind='browser'), device(platform='iOS'), device('invalid')):
+        for info in ({}, None, device(kind='browser'), device(platform='unsupported'), device('invalid')):
             self.assertEqual(self.service.snapshot(Mock(), info)['releases'], [])
         self.assertIsNone(self.service.worker)
         self.fetch.assert_not_called()
@@ -43,6 +43,26 @@ class ReleaseAnnouncementTests(unittest.TestCase):
         self.assertEqual([r['version'] for r in self.service.snapshot(Mock(), device())['releases']], ['2.2.3'])
         self.assertEqual(len(self.service.snapshot(Mock(), device('2.2.3-preview.1'))['releases']), 2)
         self.assertEqual(self.service.snapshot(Mock(), device('2.3.0'))['releases'], [])
+
+    def test_platform_candidates_share_observer_without_cross_platform_updates(self):
+        self.fetch.return_value = [release(), release(platform='iOS'), release('2.2.4-preview.1', platform='HarmonyOS')]
+        self.service.refresh()
+        ios = self.service.snapshot(Mock(), device(platform='iOS'))
+        harmony = self.service.snapshot(Mock(), device('2.2.3-preview.1', platform='HarmonyOS'))
+        self.assertEqual(ios['platform'], 'iOS')
+        self.assertEqual([r['version'] for r in ios['releases']], ['2.2.3'])
+        self.assertEqual([r['version'] for r in harmony['releases']], ['2.2.4-preview.1'])
+        cloud = self.service.catalog(Mock())
+        self.assertEqual([r['version'] for r in cloud['releases']], ['2.2.3'])
+        self.assertEqual(cloud['platforms']['iOS'], ios['releases'])
+        self.assertEqual(cloud['platforms']['HarmonyOS'], harmony['releases'])
+        restored = ReleaseAnnouncements(self.directory.name, self.fetch, version_key)
+        try:
+            self.assertEqual(restored.snapshot(Mock(), device(platform='iOS'))['releases'], ios['releases'])
+        finally:
+            restored.close()
+            if restored.worker:
+                restored.worker.join(2)
 
     def test_one_worker_for_all_devices_and_cloud_snapshot(self):
         fetched = threading.Event()

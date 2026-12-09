@@ -10,7 +10,7 @@ function fixture(){
     async request(base,path,_cookie,_limit,consume){requests.push({base,path});if(streamStatus!==200){consume(new TextEncoder().encode('{"error":"Unavailable"}\n').buffer);return {status:streamStatus};}receive=consume;return new Promise(resolve=>{this.stop=()=>{receive=null;resolve({status:200});};receive(new TextEncoder().encode('data: changed\n\n').buffer);});}
     async json(base,path){requests.push({base,path});if(path==='/api/auth')return auth;if(inboxStatus!==200)throw new Error('网关请求失败 '+inboxStatus);return await reply;}
   },
-  notificationManager:{SlotType:{SOCIAL_COMMUNICATION:1},ContentType:{NOTIFICATION_CONTENT_BASIC_TEXT:0},requestEnableNotification:async()=>{permission++;},publish:async request=>posted.push(request)},
+  notificationManager:{isNotificationEnabled:async()=>true,SlotType:{SOCIAL_COMMUNICATION:1},ContentType:{NOTIFICATION_CONTENT_BASIC_TEXT:0},requestEnableNotification:async()=>{permission++;},publish:async request=>posted.push(request)},
   bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({name:'io.github.fixture'})},wantAgent:{getWantAgent:async value=>value,OperationType:{START_ABILITY:0},WantAgentFlags:{UPDATE_PRESENT_FLAG:0}}
  });
  const gateway=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/GatewayUrl.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
@@ -112,4 +112,24 @@ test('a different gateway or account cannot inherit self-hosted notification set
  await f.notifications.move('https://foreign.example','session=fixture');await f.flush();
  assert.equal(f.requests.some(r=>r.base==='https://foreign.example'&&r.path.startsWith('/api/mobile/events')),false);
  f.notifications.detach();
+});
+
+test('Harmony update catch-up is independent of task opt-in and never advances task sequence itself',async()=>{
+ const f=fixture(),updates=[];await f.notifications.init({});
+ f.notifications.updatesEnabled=()=>true;f.notifications.appUpdate=value=>updates.push(value);
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:10,events:[],appUpdate:{schema:1,platform:'HarmonyOS',releases:[]}});f.configure();await f.flush();
+ assert.equal(updates.length,1);assert.match(f.requests.at(-1).path,/appUpdates=1/);assert.equal(f.posted.length,0);
+ const checkpoint=[...f.saved.entries()].filter(([k])=>k.startsWith('checkpoint:'));
+ await f.notifications.postUpdate('2.2.4');assert.equal(f.posted.length,1);assert.equal(f.notifications.route(f.posted[0].appMessageId).appUpdate,true);
+ assert.deepEqual([...f.saved.entries()].filter(([k])=>k.startsWith('checkpoint:')),checkpoint);
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,kind:'attention',title:'Needs attention'}],appUpdate:{schema:1,platform:'HarmonyOS',releases:[]}});
+ await f.change();assert.equal(f.posted.length,1,'Task notifications remain disabled');
+ f.notifications.visibility(false);await f.flush();const count=f.requests.length;await f.flush();assert.equal(f.requests.length,count);f.notifications.detach();
+});
+
+test('Harmony interrupted update delivery is not acknowledged as shown',async()=>{
+ const f=fixture();await f.notifications.init({});f.notifications.updatesEnabled=()=>true;f.configure();await f.flush();
+ const posted=f.notifications.postUpdate('2.2.4').then(()=>true,()=>false);
+ await Promise.resolve();f.notifications.visibility(false);
+ assert.equal(await posted,false);assert.equal(f.posted.length,0);f.notifications.detach();
 });

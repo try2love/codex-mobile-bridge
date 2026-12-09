@@ -13,6 +13,8 @@ import { Digest } from './Digest';
 
 /** A foreground-only receiver. It never registers a cloud push or starts a task. */
 export class TaskNotifications {
+  updatesEnabled: (() => boolean) | undefined = undefined;
+  appUpdate: ((snapshot: ArchiveObject) => void) | undefined = undefined;
   private prefs: preferences.Preferences | null = null;
   private context: common.UIAbilityContext | null = null;
   private http: GatewayHttp = new GatewayHttp(75000);
@@ -69,7 +71,7 @@ export class TaskNotifications {
   visibility(foreground: boolean): void { this.foreground = foreground; this.restart(); }
   private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel(); }
   private current(generation: number): boolean {
-    return generation === this.generation && this.foreground && this.enabled() && DeviceBinding.cookies(this.base) === this.cookie;
+    return generation === this.generation && this.foreground && (this.enabled() || this.updatesEnabled?.() === true) && DeviceBinding.cookies(this.base) === this.cookie;
   }
   private restart(): void {
     this.stop(); const generation = this.generation;
@@ -90,13 +92,14 @@ export class TaskNotifications {
   }
   private async post(stream: string, event: ArchiveObject, generation: number): Promise<void> {
     if (!this.context || !this.current(generation)) { throw new Error('通知连接已变化'); }
-    const messageId = await Digest.sha256(new util.TextEncoder().encodeInto(JSON.stringify([this.gateway, this.identity, stream, event['sequence']])));
+    const update = event['kind'] === 'appUpdate';
+    const messageId = await Digest.sha256(new util.TextEncoder().encodeInto(JSON.stringify(update ? ['app-update', event['version']] : [this.gateway, this.identity, stream, event['sequence']])));
     if (!this.current(generation)) { return; }
     const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
     const thread = typeof event['threadId'] === 'string' ? event['threadId'] as string : '';
     const host = typeof event['host'] === 'string' ? event['host'] as string : 'local';
     if (thread) { GatewayUrl.chat(this.base, thread, host); }
-    this.prefs?.putSync('route:' + messageId, JSON.stringify({ 'base': this.cloud?.archiveOrigin || this.base, 'profile': this.cloud?.profile || '', 'binding': this.cloud?.binding || '', 'name': this.cloud?.name || '', 'gateway': this.archiveGateway, 'identity': this.identity, 'thread': thread, 'host': host }));
+    this.prefs?.putSync('route:' + messageId, JSON.stringify({ 'base': this.cloud?.archiveOrigin || this.base, 'profile': this.cloud?.profile || '', 'binding': this.cloud?.binding || '', 'name': this.cloud?.name || '', 'gateway': this.archiveGateway, 'identity': this.identity, 'thread': thread, 'host': host, 'appUpdate': update }));
     const keys = JSON.parse(this.prefs?.getSync('routes', '[]') as string) as string[];
     const next = [messageId, ...keys.filter(key => key !== messageId)];
     for (const key of next.slice(64)) { this.prefs?.deleteSync('route:' + key); }
@@ -111,6 +114,12 @@ export class TaskNotifications {
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: { title: String(event['title'] || '任务提醒').slice(0, 160), text: String(event['body'] || '电脑任务有新进展').slice(0, 600) } } });
     CloudDiagnostics.record('notice.post', 'shown', started);
+  }
+  async postUpdate(version: string): Promise<void> {
+    const generation = this.generation;
+    if (this.updatesEnabled?.() !== true || !await notificationManager.isNotificationEnabled()) { throw new Error('更新提醒尚未启用'); }
+    await this.post('', { 'kind': 'appUpdate', 'version': version, 'title': '发现新版本 ' + version, 'body': '查看新版与更新方式' }, generation);
+    if (!this.current(generation)) { throw new Error('通知连接已变化'); }
   }
   private async subscribe(generation: number, backoff: number): Promise<void> {
     if (!this.current(generation)) { return; }
@@ -173,16 +182,18 @@ export class TaskNotifications {
       if (!this.current(generation)) { return 0; }
       const revision = checkpoint['revision'] as string;
       const waiting = legacy && !!stream && /^[a-f0-9]{32}$/.test(revision || '');
-      const query = '?after=' + checkpoint['cursor'] + (waiting ? '&wait=60&streamId=' + encodeURIComponent(stream) + '&revision=' + revision : '');
+      const query = '?after=' + checkpoint['cursor'] + (waiting ? '&wait=60&streamId=' + encodeURIComponent(stream) + '&revision=' + revision : '') +
+        (this.updatesEnabled?.() === true ? '&appUpdates=1' : '');
       const started = Date.now(); CloudDiagnostics.record('notice.inbox', 'start');
       const data = await this.http.json(this.base, '/api/mobile/events' + query, this.cookie) as ArchiveObject;
       if (!this.current(generation)) { return 0; }
+      if (this.updatesEnabled?.() === true && data['appUpdate']) { this.appUpdate?.(data['appUpdate'] as ArchiveObject); }
       CloudDiagnostics.record('notice.inbox', 'received', started);
       if (typeof data['streamId'] !== 'string' || !(data['streamId'] as string).length || (data['streamId'] as string).length > 128 ||
         !Number.isSafeInteger(data['cursor']) || (data['cursor'] as number) < 0 || !Array.isArray(data['events'])) { throw new Error('无效通知快照'); }
       const same = stream === data['streamId']; let previous = checkpoint['cursor'] as number;
       if (same && (data['cursor'] as number) < previous) { throw new Error('通知游标倒退'); }
-      if (same && data['enabled'] === true) {
+      if (same && data['enabled'] === true && this.enabled()) {
         for (const event of data['events'] as ArchiveObject[]) {
           const sequence = event['sequence'] as number;
           if (!Number.isSafeInteger(sequence) || sequence <= previous || sequence > (data['cursor'] as number)) { throw new Error('无效通知顺序'); }

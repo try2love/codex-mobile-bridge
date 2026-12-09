@@ -1,5 +1,62 @@
 import { common, bundleManager } from '@kit.AbilityKit';
 import { updateManager } from '@kit.AppGalleryKit';
+import { preferences } from '@kit.ArkData';
+import { ArchiveObject } from './OfflineArchive';
+
+export class ReleaseNotice {
+  version: string;
+  notes: string;
+  constructor(version: string, notes: string) { this.version = version; this.notes = notes; }
+  page(): string { return 'https://github.com/try2love/codex-mobile-bridge/releases/tag/v' + this.version; }
+}
+
+/** Public release hints never authorize installing an unsigned HAP. */
+export class MobileUpdateNotice {
+  private prefs: preferences.Preferences | null = null;
+  private current: string;
+  constructor(current: string) { this.current = current; }
+  async init(context: common.Context): Promise<void> { this.prefs = await preferences.getPreferences(context, 'bridge_app_updates'); }
+  private channel(): string { return this.current.split('-')[1]?.split('.')[0] || 'stable'; }
+  enabled(): boolean { return this.prefs?.getSync('enabled', true) !== false; }
+  async enable(value: boolean): Promise<void> { this.prefs?.putSync('enabled', value); await this.prefs?.flush(); }
+  static select(snapshot: ArchiveObject, current: string): ReleaseNotice | null {
+    if (snapshot?.['schema'] !== 1) { return null; }
+    const platforms = snapshot['platforms'] as ArchiveObject;
+    const rows = (snapshot['platform'] === 'HarmonyOS' ? snapshot['releases'] : platforms?.['HarmonyOS']) as ArchiveObject[];
+    if (!Array.isArray(rows) || rows.length > 2) { return null; }
+    let latest: ReleaseNotice | null = null;
+    for (const row of rows) {
+      if (!row || typeof row['version'] !== 'string' || (row['version'] as string).length > 80 ||
+        !MobileUpdate.newer(current, row['version'] as string) || (!current.includes('-') && row['prerelease'] !== false) ||
+        !Number.isSafeInteger(row['size']) || (row['size'] as number) <= 0 || (row['size'] as number) > 512 * 1024 * 1024 ||
+        typeof row['sha256'] !== 'string' || !/^[a-f0-9]{64}$/.test(row['sha256'] as string)) { continue; }
+      if (!latest || MobileUpdate.newer(latest.version, row['version'] as string)) {
+        latest = new ReleaseNotice(row['version'] as string, typeof row['notes'] === 'string' ? (row['notes'] as string).slice(0, 12000) : '');
+      }
+    }
+    return latest;
+  }
+  async receive(snapshot: ArchiveObject): Promise<void> {
+    if (!this.enabled()) { return; }
+    const next = MobileUpdateNotice.select(snapshot, this.current), old = this.latest();
+    if (!next || (old && MobileUpdate.newer(next.version, old.version))) { return; }
+    this.prefs?.putSync('latest:' + this.channel(), JSON.stringify(next)); await this.prefs?.flush();
+  }
+  latest(): ReleaseNotice | null {
+    try {
+      const row = JSON.parse(this.prefs?.getSync('latest:' + this.channel(), '') as string) as ArchiveObject;
+      return typeof row['version'] === 'string' && MobileUpdate.newer(this.current, row['version'] as string) ?
+        new ReleaseNotice(row['version'] as string, typeof row['notes'] === 'string' ? (row['notes'] as string).slice(0, 12000) : '') : null;
+    } catch { return null; }
+  }
+  pending(): ReleaseNotice | null {
+    const row = this.latest(), channel = this.channel();
+    return this.enabled() && row && this.prefs?.getSync('shown:' + channel, '') !== row.version &&
+      this.prefs?.getSync('skip:' + channel, '') !== row.version ? row : null;
+  }
+  async shown(row: ReleaseNotice): Promise<void> { this.prefs?.putSync('shown:' + this.channel(), row.version); await this.prefs?.flush(); }
+  async skip(row: ReleaseNotice): Promise<void> { this.prefs?.putSync('skip:' + this.channel(), row.version); await this.shown(row); }
+}
 
 export class UpdateState {
   phase: string = 'idle';

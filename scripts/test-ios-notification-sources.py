@@ -35,6 +35,8 @@ final class UNUserNotificationCenter { static let instance = UNUserNotificationC
 enum NotificationSource { static func apply(_ content: UNMutableNotificationContent, provider: String?, host: String?) {} }
 final class Controller {
  let defaults = MemoryDefaults()
+ var updateSnapshots = 0
+ func receiveAppUpdate(_ snapshot: [String: Any]) { updateSnapshots += 1 }
  var saved: [String] { defaults.stringArray(forKey: "origins") ?? [] }
  func knownConnection(_ address: String) -> Bool { saved.contains(address) }
  func notificationCloud(_ address: String) -> String? { nil }
@@ -58,7 +60,7 @@ final class Controller {
  func updateComputerNotifications(_ value: [String: Any]?, address: String) { if let value { computerSnapshots[address] = value } }
  func fetch(address: String, after: Int, poll: Int, completion: @escaping (Result<[String: Any], Error>) -> Void) { pending.append(Pending(address: address, complete: completion)); pollTasks[address] = FakeTask(); pollsStarted += 1 }
  METHODS
- func finish(_ cursor: Int) { let callbacks = pending; pending.removeAll(); for item in callbacks { item.complete(.success(["enabled": true, "streamId": "test", "cursor": cursor, "events": [["id": "event-" + String(cursor), "sequence": cursor, "title": "Synthetic", "body": "fixture"]]])) } }
+ func finish(_ cursor: Int) { let callbacks = pending; pending.removeAll(); for item in callbacks { item.complete(.success(["appUpdate": ["schema": 1, "platform": "iOS", "releases": []], "enabled": true, "streamId": "test", "cursor": cursor, "events": [["id": "event-" + String(cursor), "sequence": cursor, "title": "Synthetic", "body": "fixture"]]])) } }
 }
 func check(_ value: Bool, _ message: String) { precondition(value, message) }
 let c = Controller(), center = UNUserNotificationCenter.current()
@@ -71,6 +73,7 @@ c.finish(202); let before = center.requests.count
 c.signalChange(); c.finish(203)
 check(center.requests.count == before + 1 && center.requests.last!.content.userInfo["origin"] as? String == addresses[0], "Only selected source alerts")
 check(c.defaults.integer(forKey: "cursor:" + addresses[1]) == 203 && c.computerSnapshots[addresses[1]]?["cursor"] as? Int == 203, "Muted source still updates cursor and inbox")
+check(c.updateSnapshots > 4, "Muted task sources still receive independent update snapshots")
 let restored = Controller(); restored.defaults.values = c.defaults.values; check(!restored.notificationSourceEnabled(addresses[1]), "Stored choice restores in another controller")
 c.signalChange(); let old = c.pending; c.pending.removeAll(); let tasks = Array(c.inboxStreams.values) + Array(c.pollTasks.values)
 c.setNotificationSource(addresses[1], enabled: true); c.setNotificationSource(addresses[1], enabled: false); c.setNotificationSource(addresses[1], enabled: true)

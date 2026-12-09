@@ -15,27 +15,11 @@ from bridge.features.auth.tls import client_context
 from bridge.features.workspace.workspace import download_range
 from bridge.features.updates.announcements import ReleaseAnnouncements
 
-REPO = 'https://github.com/try2love/codex-mobile-bridge'
-API = 'https://api.github.com/repos/try2love/codex-mobile-bridge/releases?per_page=100'
-MAX_SIZE = 512 * 1024 * 1024
-MAX_METADATA = 4 * 1024 * 1024
+from bridge.features.updates.release_catalog import (
+    API, REPO, MAX_SIZE, MAX_METADATA, asset_name, asset_url, release_assets, version_key,
+)
+
 CACHE_SECONDS = 24 * 60 * 60
-
-
-def version_key(value):
-    match = re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|preview|rc)\.(0|[1-9]\d*))?', value if isinstance(value, str) and len(value) <= 80 else '')
-    if not match:
-        raise ValueError('更新版本无效')
-    return tuple(int(match[i]) for i in (1, 2, 3)) + (('alpha', 'beta', 'preview', 'rc').index(match[4]) if match[4] else 4, int(match[5] or 0))
-
-
-def asset_name(version):
-    version_key(version)
-    return 'Codex-Mobile-Bridge-' + version + '-Android.apk'
-
-
-def asset_url(version):
-    return REPO + '/releases/download/v' + version + '/' + asset_name(version)
 
 
 def redirect_allowed(url):
@@ -66,7 +50,7 @@ class MobileUpdates:
         self.catalog_time = 0
         self.jobs = {}
         self.closed = threading.Event()
-        self.announcements = ReleaseAnnouncements(self.directory, self.releases, version_key)
+        self.announcements = ReleaseAnnouncements(self.directory, self.release_catalog, version_key)
 
     def _open(self, url):
         opener = build_opener(ReleaseRedirect(), HTTPSHandler(context=client_context()))
@@ -75,6 +59,12 @@ class MobileUpdates:
                                                 'Accept-Encoding': 'identity'}), timeout=15)
 
     def releases(self):
+        # The APK download contract stays Android-only. Other platforms use
+        # their native signing/store workflow after the shared announcement.
+        return [{key: value for key, value in row.items() if key != 'platform'}
+                for row in self.release_catalog() if row['platform'] == 'Android']
+
+    def release_catalog(self):
         with self.catalog_lock:
             if self.catalog is not None and time.monotonic() - self.catalog_time < 300:
                 return self.catalog
@@ -86,31 +76,7 @@ class MobileUpdates:
                 if len(raw) > MAX_METADATA:
                     raise ValueError('GitHub 版本信息过大')
                 rows = json.loads(raw)
-                if not isinstance(rows, list):
-                    raise ValueError('GitHub 版本信息无效')
-                releases = []
-                for row in rows:
-                    if not isinstance(row, dict) or row.get('draft') is not False:
-                        continue
-                    tag = row.get('tag_name', '')
-                    if not isinstance(tag, str) or not tag.startswith('v'):
-                        continue
-                    version = tag[1:]
-                    try:
-                        version_key(version)
-                    except ValueError:
-                        continue
-                    assets = row.get('assets')
-                    for asset in assets if isinstance(assets, list) else []:
-                        if not isinstance(asset, dict) or asset.get('name') != asset_name(version) or asset.get('browser_download_url') != asset_url(version):
-                            continue
-                        size, digest = asset.get('size'), asset.get('digest', '')
-                        valid_size = type(size) is int and 0 < size <= MAX_SIZE
-                        valid_digest = isinstance(digest, str) and re.fullmatch(r'sha256:[a-fA-F0-9]{64}', digest)
-                        notes = row.get('body') or ''
-                        releases.append({'version': version, 'size': size if valid_size else -1, 'sha256': digest[7:].lower() if valid_digest else None,
-                                         'notes': notes[:12000] if isinstance(notes, str) else '',
-                                         'prerelease': row.get('prerelease') is not False or '-' in version})
+                releases = release_assets(rows)
                 self.catalog, self.catalog_time = releases, time.monotonic()
                 return releases
             except (OSError, ValueError, HTTPException) as exc:

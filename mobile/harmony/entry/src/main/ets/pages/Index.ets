@@ -1,6 +1,6 @@
 import { GatewayChannels } from '../services/GatewayChannels';
 import { ChannelSession, ChannelPeer } from '../services/ChannelSession';
-import { MobileUpdate, UpdateState } from '../services/MobileUpdate';
+import { MobileUpdate, UpdateState, MobileUpdateNotice, ReleaseNotice } from '../services/MobileUpdate';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { CloudDiagnostics } from '../services/CloudDiagnostics';
 import { webview } from '@kit.ArkWeb';
@@ -45,6 +45,10 @@ struct Index {
   @State managingChannels: string = '';
   @State managedRows: string[] = [];
   @State updateOpen: boolean = false;
+  @State releaseNotice: ReleaseNotice | null = null;
+  @State updateNoticesEnabled: boolean = true;
+  private updateNotices: MobileUpdateNotice = new MobileUpdateNotice(MobileIdentity.version());
+  private updatePosting: boolean = false;
   @State updateState: UpdateState = new UpdateState();
   private channels: GatewayChannels = new GatewayChannels();
   private updater: MobileUpdate = new MobileUpdate(state => {
@@ -122,13 +126,14 @@ struct Index {
   private updateForeground(): void {
     this.guard.foreground = this.appForeground && this.inWeb && !this.offlineAccount && !this.recordsOpen;
     if (this.controllerAttached) { this.offline.publish(); }
+    this.showPendingUpdate();
   }
 
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
     context.eventHub.on('bridge-foreground', this.foregroundChanged);
     context.eventHub.on('bridge-notification', this.notificationTap);
-    this.channel.init(context); this.downloads.init(context);
+    this.channel.init(context); this.downloads.init(context); this.connectUpdateReceiver(this.notifications);
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
     this.offline.authorized = (account, base, cookie, gateway) => { if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie, gateway); this.channel.enroll(); } this.alertsEnabled = this.activeNotifications()?.enabled() ?? false; };
@@ -139,9 +144,9 @@ struct Index {
     this.bridge.offline = value => this.offline.enqueue(value);
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
-    Promise.all([this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.cloud.init(context), archive]).then(() => {
+    Promise.all([this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.updateNotices.init(context), this.cloud.init(context), archive]).then(() => {
       this.addresses = this.store.list();
-      this.ready = true; this.refreshCloudNotifications(); this.notificationTap();
+      this.ready = true; this.updateNoticesEnabled = this.updateNotices.enabled(); this.refreshCloudNotifications(); this.notificationTap(); this.showPendingUpdate();
     }).catch(() => { this.errorText = '无法读取本机配置或离线存储'; });
   }
 
@@ -153,6 +158,38 @@ struct Index {
     this.cleanupStagedUploads();
   }
 
+  private connectUpdateReceiver(receiver: TaskNotifications): void {
+    receiver.updatesEnabled = () => this.updateNotices.enabled();
+    receiver.appUpdate = snapshot => { this.receiveAppUpdate(snapshot, receiver).catch(() => {}); };
+  }
+  private async receiveAppUpdate(snapshot: ArchiveObject, receiver: TaskNotifications): Promise<void> {
+    await this.updateNotices.receive(snapshot);
+    const row = this.updateNotices.pending();
+    if (!row || !this.appForeground || this.updatePosting) { return; }
+    if (!this.inWeb && !this.settingsOpen && !this.cloudPage && !this.updateOpen) { this.showPendingUpdate(); return; }
+    this.updatePosting = true;
+    try { await receiver.postUpdate(row.version); await this.updateNotices.shown(row); }
+    finally { this.updatePosting = false; }
+  }
+  private showPendingUpdate(): void {
+    if (!this.ready || this.inWeb || this.settingsOpen || this.cloudPage || this.recordsOpen || this.updateOpen || this.releaseNotice) { return; }
+    this.showReleaseNotice(this.updateNotices.pending());
+  }
+  private showReleaseNotice(row: ReleaseNotice | null): void {
+    if (!row || !this.appForeground) { return; }
+    this.getUIContext().animateTo({ duration: 160 }, () => { this.releaseNotice = row; });
+    this.updateNotices.shown(row).catch(() => {});
+  }
+  private closeReleaseNotice(): void { this.getUIContext().animateTo({ duration: 160 }, () => { this.releaseNotice = null; }); }
+  private openReleasePage(): void {
+    const row = this.releaseNotice || this.updateNotices.latest();
+    if (row) { (getContext(this) as common.UIAbilityContext).openLink(row.page()).catch(() => { this.toast('无法打开版本页面'); }); }
+  }
+  private async toggleUpdateNotices(): Promise<void> {
+    await this.updateNotices.enable(!this.updateNotices.enabled()); this.updateNoticesEnabled = this.updateNotices.enabled();
+    if (!this.updateNoticesEnabled) { this.closeReleaseNotice(); }
+    this.notifications.recover(); for (const receiver of this.cloudNotices.values()) { receiver.recover(); }
+  }
   private activeNotifications(): TaskNotifications | undefined {
     return this.cloudConnection ? this.cloudNotices.get(this.cloudConnection.archiveOrigin) : this.notifications;
   }
@@ -196,7 +233,7 @@ struct Index {
         if (!notice) { notice = new TaskNotifications(); await notice.init(getContext(this) as common.UIAbilityContext); }
         if (revision !== this.cloudNoticeRevision || !this.appForeground) { notice.detach(); return; }
         if (existing && existing.origin !== source.origin) { CloudScope.remove(existing.origin); }
-        CloudScope.add(source); notice.configureCloud(source); retained.push(source.archiveOrigin);
+        this.connectUpdateReceiver(notice); CloudScope.add(source); notice.configureCloud(source); retained.push(source.archiveOrigin);
         this.cloudSources.set(source.archiveOrigin, source); this.cloudNotices.set(source.archiveOrigin, notice);
         await this.cloud.remember(source);
       }
@@ -264,6 +301,7 @@ struct Index {
     CloudDiagnostics.record('notification.tap', 'open');
     const revision = ++this.notificationRevision;
     const route = this.notifications.route(key);
+    if (route?.['appUpdate'] === true) { this.showReleaseNotice(this.updateNotices.latest()); return; }
     if (!route || typeof route['base'] !== 'string') { return; }
     const base = route['base'] as string, thread = route['thread'] as string || '', host = route['host'] as string || 'local';
     if (route['profile']) {
@@ -690,6 +728,7 @@ struct Index {
                 .onClick(() => { const d = this.channels.record(this.activeOrigin); if (d) { this.channel.stop(); this.channels.toggle(d, address); this.channelRows = [...d.endpoints]; this.channel.check('network'); } })
             })
           }
+          Button(this.updateNoticesEnabled ? '关闭更新提醒' : '开启更新提醒').onClick(() => { this.toggleUpdateNotices().catch(() => { this.toast('无法保存更新设置'); }); })
           Button('检查应用更新').onClick(() => { this.updateOpen = true; })
           Text(MobileIdentity.version()).fontSize(13)
           Button('关闭').onClick(() => { this.settingsOpen = false; })
@@ -700,6 +739,7 @@ struct Index {
           Text('应用更新').fontSize(22).fontWeight(FontWeight.Bold)
           Text('当前版本 ' + MobileIdentity.version()).fontSize(14)
           Text(this.updateState.message || '检查适用于当前应用的更新').fontSize(14)
+          if (this.updateNotices.latest()) { Button('GitHub Releases ↗').onClick(() => { this.openReleasePage(); }) }
           Button('检查更新').enabled(!['checking', 'opening'].includes(this.updateState.phase)).onClick(() => {
             this.updater.check(getContext(this) as common.UIAbilityContext, () => this.appForeground && this.updateOpen);
           })
@@ -708,6 +748,28 @@ struct Index {
           }
           Button('关闭').onClick(() => { this.updateOpen = false; this.updater.cancel(); })
         }.padding(24).width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
+      }
+      if (this.releaseNotice) {
+        Column() {
+          Column({ space: 12 }) {
+            Row({ space: 8 }) {
+              Text('发现新版本 ' + this.releaseNotice.version).fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
+              Button('×').width(44).height(44).accessibilityText('关闭').onClick(() => { this.closeReleaseNotice(); })
+            }.width('100%')
+            Scroll() { Text(this.releaseNotice.notes).fontSize(15).width('100%') }.constraintSize({ maxHeight: '45%' })
+            Row({ space: 4 }) {
+              Button('GitHub Releases ↗').fontSize(14).layoutWeight(2).constraintSize({ minHeight: 44 }).onClick(() => { this.openReleasePage(); })
+              Button('更新').fontSize(14).layoutWeight(1).constraintSize({ minHeight: 44 }).onClick(() => {
+                this.closeReleaseNotice(); this.updateOpen = true;
+                this.updater.check(getContext(this) as common.UIAbilityContext, () => this.appForeground && this.updateOpen);
+              })
+              Button('跳过').fontSize(14).layoutWeight(1).constraintSize({ minHeight: 44 }).onClick(() => {
+                if (this.releaseNotice) { this.updateNotices.skip(this.releaseNotice).catch(() => {}); }
+                this.closeReleaseNotice();
+              })
+            }.width('100%')
+          }.padding(20).width('92%').borderRadius(20).backgroundColor($r('sys.color.ohos_id_color_background'))
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor('#66000000').transition(TransitionEffect.OPACITY)
       }
       if (this.recordsOpen) {
         Column({ space: 16 }) {

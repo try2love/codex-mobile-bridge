@@ -51,8 +51,12 @@ metric("initial", initial[0]); precondition(controller.computerNotifications[fir
 change("cursor=201"); precondition(notices.delivered.count == 1)
 precondition(notices.titles == ["Codex 需要你处理"], "Attention copy reaches native notification delivery")
 let incremental = control(first).last!
-precondition(incremental["target"] as? String == "/api/mobile/events?after=200")
+precondition(incremental["target"] as? String == "/api/mobile/events?after=200&appUpdates=1")
 metric("one_new", incremental)
+let directUpdates = controller.appUpdateSnapshots
+change("appUpdate=1")
+precondition(controller.appUpdateSnapshots == directUpdates + 1 && notices.delivered.count == 1, "Direct update metadata does not replay task notifications")
+change("appUpdate=0")
 change("change=1"); precondition(notices.delivered.count == 1, "Duplicate signal replayed notification")
 precondition((control(first).last!["responseBodyBytes"] as! Int) < 250)
 controller.defaults.set(202, forKey: "cleared:" + first + ":fixture-stream")
@@ -68,7 +72,7 @@ precondition(notices.delivered.count == 4, "Re-login baseline replayed prior not
 change("cursor=303"); precondition(notices.delivered.count == 5)
 var inbox: [String: Any]?
 controller.full { result in inbox = try! result.get() }; spin { inbox != nil }
-precondition((inbox!["events"] as! [[String: Any]]).count == 200 && control(first).last!["target"] as? String == "/api/mobile/events", "Explicit inbox still reads history")
+precondition((inbox!["events"] as! [[String: Any]]).count == 200 && control(first).last!["target"] as? String == "/api/mobile/events?appUpdates=1", "Explicit inbox still reads history")
 
 controller.defaults.set([first, second], forKey: "origins")
 let before = control(first).count
@@ -239,7 +243,7 @@ _ = control(third, "status=200&streamStatus=200&stream=cloud-stream&cursor=201&u
 MobileCloud.sources[0] = source(third, address: cloudA, profile: "account-a", binding: "binding-a", authority: String(repeating: "c", count: 32))
 let portNotices = notices.delivered.count
 controller.reloadCloudSources()
-spin { control(third).contains { $0["target"] as? String == "/api/mobile/events?after=201" } && !controller.loading }
+spin { control(third).contains { $0["target"] as? String == "/api/mobile/events?after=201&appUpdates=1" } && !controller.loading }
 precondition(notices.delivered.count == portNotices, "Changing a cloud loopback port does not replay history")
 _ = control(third, "cursor=202")
 spin { controller.defaults.integer(forKey: "cursor:" + cloudA) == 202 && !controller.loading }
@@ -266,5 +270,9 @@ precondition(MobileCloud.calls == failedCalls, "A cloud source failure must not 
 MobileCloud.offline = false; controller.retryCloudSources()
 spin { controller.knownConnection(cloudB) && controller.defaults.integer(forKey: "cursor:" + cloudB) == 202 && !controller.loading }
 precondition(MobileCloud.calls == failedCalls + 1, "Explicit network or manual refresh must retry a failed cloud source generation")
+let cloudUpdates = controller.appUpdateSnapshots, beforeUpdateNotice = notices.delivered.count
+_ = control(second, "appUpdate=1")
+spin { controller.appUpdateSnapshots == cloudUpdates + 1 && !controller.loading }
+precondition(controller.defaults.integer(forKey: "cursor:" + cloudB) == 202 && notices.delivered.count == beforeUpdateNotice, "Cloud update metadata uses the same native grant without changing task state")
 controller.background()
 print("PASS iOS offline cloud startup, no failure hot loop, and explicit source recovery")

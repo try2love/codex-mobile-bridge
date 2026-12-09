@@ -55,7 +55,7 @@ private enum DeviceBinding {
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url); request.setValue(credential.cookie, forHTTPHeaderField: "Cookie")
-        request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
         do {
             let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url.map({ GatewayURL.same($0, address) }) == true, response.expectedContentLength <= 65536 else { return nil }
@@ -105,6 +105,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         guard controller.viewIfLoaded?.window != nil, let response = pendingNotification else { return }
         pendingNotification = nil
         let data = response.notification.request.content.userInfo
+        if data["appUpdate"] as? Bool == true { controller.openAppUpdateNotification(); return }
         if let origin = data["origin"] as? String { controller.openNotification(origin, thread: data["thread"] as? String, host: data["host"] as? String ?? "local") }
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -999,7 +1000,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if let cloudHeaders { for (field, value) in cloudHeaders { request.setValue(value, forHTTPHeaderField: field) } }
             else { request.setValue(cookie.name + "=" + cookie.value, forHTTPHeaderField: "Cookie") }
             request.setValue(GatewayURL.httpOrigin(url.absoluteString), forHTTPHeaderField: "Origin")
-            request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+            request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             do {
                 let (incoming, response) = try await client.bytes(for: request)
@@ -1541,6 +1542,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var authLossAttempted = false
     private var bindingRevision = 0
     private let defaults = UserDefaults.standard
+    private lazy var appUpdates = MobileUpdateNotice(defaults: defaults, current: Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "2.0.0")
+    private var updateNotificationPending = false
     private func cookieName(_ address: String) -> String { defaults.string(forKey: "cookieName:" + address) ?? "codex_mobile_session" }
     private func cookieMatches(_ cookie: HTTPCookie, address: String, discover: Bool = false) -> Bool {
         guard let target = URL(string: address), cookie.path == GatewayURL.cookiePath(address),
@@ -1633,6 +1636,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         super.viewDidAppear(animated)
         applyTheme()
         requestStartupNotifications()
+        showPendingAppUpdate()
     }
     private var theme: String {
         let value = defaults.string(forKey: "settingsTheme") ?? "system"
@@ -1857,7 +1861,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if !hasComputers && !self.cloudProfiles.isEmpty { self.home(); return }
             self.renderCloud(self.cloudLastDirectory ?? ["profiles": self.cloudProfiles]); self.refreshCloud()
         }
-        checkComputers(); sync()
+        checkComputers(); sync(); showPendingAppUpdate()
     }
     private var pendingRecentConnection: String?
     private var recentDocumentFailed = false
@@ -2718,14 +2722,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             fetchCloud(cloud, after: after, poll: poll, route: route, body: body, csrf: csrf, done); return
         }
         func valid() -> Bool { ticket == self.generation && (poll.map { self.pollCurrent($0) } ?? true) }
-        let query = after.map { "?after=\(max(0, $0))" } ?? ""
+        var query = after.map { "?after=\(max(0, $0))" } ?? ""
+        if route == "/api/mobile/events", appUpdates.enabled { query += (query.isEmpty ? "?" : "&") + "appUpdates=1" }
         guard let target = URL(string: address + route + query), !address.isEmpty else { done(.failure(GatewayURL.InvalidURL())); return }
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
             guard valid() else { return }
             guard poll == nil || self.saved.contains(address) else { done(.failure(NSError(domain: "Bridge", code: 401))); return }
             let matching = cookies.filter { cookie in self.cookieMatches(cookie, address: address, discover: route == "/api/auth") }
             guard !matching.isEmpty else { done(.failure(NSError(domain: "Bridge", code: 401, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("请先连接并登录电脑网关")]))); return }
-            var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+            var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
             if let body { request.httpMethod = "POST"; request.httpBody = try? JSONSerialization.data(withJSONObject: body); request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token") }
             let task = self.session.dataTask(with: request) { data, response, error in
                 let code = (response as? HTTPURLResponse)?.statusCode
@@ -2786,7 +2791,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             body: [String: Any]? = nil, csrf: String? = nil,
                             _ done: @escaping (Result<[String: Any], Error>) -> Void) {
         let ticket = generation
-        let query = after.map { "?after=\(max(0, $0))" } ?? ""
+        var query = after.map { "?after=\(max(0, $0))" } ?? ""
+        if route == "/api/mobile/events", appUpdates.enabled { query += (query.isEmpty ? "?" : "&") + "appUpdates=1" }
         guard let target = URL(string: cloud.origin + route + query), let headers = cloud.headers(for: target) else {
             done(.failure(GatewayURL.InvalidURL())); return
         }
@@ -2794,7 +2800,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         request.httpShouldHandleCookies = false
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue(cloud.origin, forHTTPHeaderField: "Origin")
-        request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
         if let body {
             request.httpMethod = "POST"; request.httpBody = try? JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
@@ -2886,7 +2892,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
     } }
-    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity() }
+    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); showPendingAppUpdate() }
     @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
@@ -2932,7 +2938,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 var request = URLRequest(url: target, timeoutInterval: 45)
                 request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie")
                 request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin")
-                request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+                request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
                 let (bytes, value) = try await inboxSession.bytes(for: request)
                 guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
                 guard let response = value as? HTTPURLResponse, response.url == target else { return }
@@ -2977,7 +2983,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 var request = URLRequest(url: target, timeoutInterval: 45)
                 for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
                 request.setValue(cloud.origin, forHTTPHeaderField: "Origin")
-                request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+                request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
                 let (bytes, value) = try await inboxSession.bytes(for: request)
                 guard current(), let response = value as? HTTPURLResponse, response.url == target else { return }
                 if [401, 403].contains(response.statusCode) { inboxRejected.insert(cloud.archiveOrigin); computerSnapshots.removeValue(forKey: cloud.archiveOrigin); return }
@@ -3021,7 +3027,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 defer { if self.inboxDirty.remove(address) != nil { self.refreshInbox(address, ticket: ticket) } }
                 if case .failure(let error) = result, (error as NSError).domain == NSURLErrorDomain,
                    (error as NSError).code == URLError.cancelled.rawValue { return }
-                if case .success(let data) = result, self.knownConnection(address) { self.updateComputerNotifications(data, address: address) }
+                if case .success(let data) = result, self.knownConnection(address) {
+                    self.updateComputerNotifications(data, address: address)
+                    if let snapshot = data["appUpdate"] as? [String: Any] { self.receiveAppUpdate(snapshot) }
+                }
                 else { if case .failure(let error) = result, [401, 403].contains((error as NSError).code) { self.inboxRejected.insert(address); self.computerSnapshots.removeValue(forKey: address); self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() } }; self.updateComputerNotifications(nil, address: address) }
                 if self.knownConnection(address), case .success(let data) = result, data["enabled"] as? Bool == true, let stream = data["streamId"] as? String {
                     let key = "cursor:" + address, previous = self.defaults.integer(forKey: key)
@@ -3601,7 +3610,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let self, let sheet, let check, let updateStatus else { return }
             self.checkUpdate(current: current, sheet: sheet, check: check, status: updateStatus)
         }, for: .touchUpInside)
-        content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge · " + current, size: 14), label(MobileStrings.text("手动检查更新，不会自动安装"), size: 13, secondary: true), check, updateStatus, label(MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), size: 13, secondary: true)]))
+        content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge " + current, size: 14), sourceSwitch(label(MobileStrings.text("更新提醒")), name: MobileStrings.text("更新提醒"), on: appUpdates.enabled) { [weak self] enabled in
+            self?.appUpdates.enabled = enabled
+            if !enabled { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["bridge-app-update"]) }
+            self?.cancelSync(); self?.sync()
+        }, check, updateStatus, label(MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), size: 13, secondary: true)]))
     }
     private func checkUpdate(current: String, sheet: UIViewController, check: UIButton, status: UILabel) {
         check.isEnabled = false; status.text = MobileStrings.text("正在检查更新…")
@@ -3621,19 +3634,78 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 check.isEnabled = true
                 let url = candidate?.page ?? URL(string: MobileRelease.repository + "/releases")!
                 if !failed && candidate == nil { status.text = MobileStrings.text("当前已是此通道最新版本。"); return }
-                let skipKey = "skip-mobile-update:" + MobileRelease.channel(current)
-                let skipped = candidate?.version == self.defaults.string(forKey: skipKey)
-                status.text = MobileStrings.text(failed ? "检查失败，请检查网络后重试。也可以打开版本页面。" : skipped ? "已跳过此版本，仍可手动更新" : "发现新版本") + (candidate.map { " · " + $0.version } ?? "")
-                let alert = UIAlertController(title: status.text, message: candidate.map { MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。") + "\n\n" + $0.notes }, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: MobileStrings.text("稍后"), style: .cancel))
-                if let candidate { alert.addAction(UIAlertAction(title: MobileStrings.text("跳过此版本"), style: .default) { _ in
-                    self.defaults.set(candidate.version, forKey: skipKey)
-                    status.text = MobileStrings.text("已跳过此版本，仍可手动更新") + " · " + candidate.version
-                }) }
-                alert.addAction(UIAlertAction(title: MobileStrings.text(failed ? "版本页面" : "查看新版与安装指引"), style: .default) { _ in UIApplication.shared.open(url) })
+                status.text = MobileStrings.text(failed ? "检查失败，请检查网络后重试。也可以打开版本页面。" : "发现新版本") + (candidate.map { " " + $0.version } ?? "")
+                if let candidate { self.showAppUpdate(candidate, from: sheet); return }
+                let alert = UIAlertController(title: status.text, message: nil, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+                alert.addAction(UIAlertAction(title: "GitHub Releases ↗", style: .default) { _ in UIApplication.shared.open(url) })
                 sheet.present(alert, animated: true)
             }
         }.resume()
+    }
+    private func receiveAppUpdate(_ snapshot: [String: Any]) {
+        appUpdates.receive(snapshot)
+        guard let release = appUpdates.pending(), UIApplication.shared.applicationState == .active else { return }
+        if web == nil, presentedViewController == nil { showPendingAppUpdate(); return }
+        guard !updateNotificationPending else { return }
+        updateNotificationPending = true
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in DispatchQueue.main.async {
+            guard let self else { return }
+            guard self.appUpdates.pending()?.version == release.version, UIApplication.shared.applicationState == .active,
+                  settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
+                  settings.alertSetting == .enabled else { self.updateNotificationPending = false; return }
+            let content = UNMutableNotificationContent()
+            content.title = MobileStrings.text("发现新版本") + " " + release.version
+            content.body = MobileStrings.text("查看新版与安装指引")
+            content.userInfo = ["appUpdate": true]
+            center.add(UNNotificationRequest(identifier: "bridge-app-update", content: content, trigger: nil)) { error in DispatchQueue.main.async {
+                self.updateNotificationPending = false
+                if error == nil { self.appUpdates.shown(release) }
+            } }
+        } }
+    }
+    private func showPendingAppUpdate() {
+        guard web == nil, presentedViewController == nil, let release = appUpdates.pending() else { return }
+        showAppUpdate(release, from: self)
+    }
+    func openAppUpdateNotification() {
+        guard let release = appUpdates.latest() else { return }
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController { presenter = next }
+        showAppUpdate(release, from: presenter)
+    }
+    private func showAppUpdate(_ release: MobileRelease, from presenter: UIViewController) {
+        guard UIApplication.shared.applicationState == .active, presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil else { return }
+        let page = UIViewController(); page.title = MobileStrings.text("发现新版本") + " " + release.version
+        page.view.backgroundColor = .systemBackground
+        let content = scrollContent(in: page.view), navigation = UINavigationController(rootViewController: page)
+        navigation.modalPresentationStyle = .pageSheet
+        navigation.sheetPresentationController?.detents = [.medium(), .large()]
+        navigation.sheetPresentationController?.prefersGrabberVisible = true
+        page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak navigation] _ in navigation?.dismiss(animated: true) })
+        content.addArrangedSubview(label(release.notes, size: 15))
+        let actions = UIStackView(); actions.axis = .horizontal; actions.spacing = 4; actions.distribution = .fillProportionally
+        let links = homeTextButton("GitHub Releases ↗") { UIApplication.shared.open(release.page) }
+        let update = homeTextButton(MobileStrings.text("更新")) { [weak navigation] in
+            guard let navigation else { return }
+            let guide = UIAlertController(title: MobileStrings.text("查看新版与安装指引"), message: MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), preferredStyle: .alert)
+            guide.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+            guide.addAction(UIAlertAction(title: MobileStrings.text("安装指引"), style: .default) { _ in
+                UIApplication.shared.open(URL(string: MobileRelease.repository + "/blob/v" + release.version + "/mobile/README.md")!)
+            })
+            navigation.present(guide, animated: true)
+        }
+        let skip = homeTextButton(MobileStrings.text("跳过")) { [weak self, weak navigation] in self?.appUpdates.skip(release); navigation?.dismiss(animated: true) }
+        [links, update, skip].forEach { button in
+            button.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var result = attributes; result.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14)); return result
+            }
+            button.titleLabel?.numberOfLines = 0; actions.addArrangedSubview(button)
+        }
+        content.addArrangedSubview(actions)
+        presenter.present(navigation, animated: true) { self.appUpdates.shown(release) }
     }
     private var pushSupported: Bool { Bundle.main.object(forInfoDictionaryKey: "BridgePushEnabled") as? Bool == true }
     private func enableNativePush() {
@@ -4042,7 +4114,8 @@ enum MobileStrings {
 "请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，不含路径、账号和参数。":"Enter a complete HTTPS gateway address, or a local HTTP address, without a path, credentials or parameters.",
         "通知收件箱": "Notification inbox",
         "手机设置": "Mobile settings",
-"应用更新": "App updates",
+"更新提醒": "Update notifications", "更新": "Update", "跳过": "Skip", "安装指引": "Installation guide",
+        "应用更新": "App updates",
 "手动检查更新，不会自动安装": "Manual update checks, no automatic installation",
 "检查更新": "Check for updates",
 "正在检查更新…": "Checking for updates…",
