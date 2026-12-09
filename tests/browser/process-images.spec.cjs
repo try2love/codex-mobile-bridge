@@ -72,7 +72,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     await screenshots(true);
     for(const row of [native,tool]){
       await expect(row.locator('img')).toHaveCount(1);
-      await row.locator('img').scrollIntoViewIfNeeded();
+      await row.locator('img').evaluate(image=>image.scrollIntoView({block:'nearest'}));
       await expect.poll(()=>row.locator('img').evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
       expect(await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open)).toBe(true);
     }
@@ -107,7 +107,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
       await expect(row).toHaveCount(1);
       if(!await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open))await row.locator(':scope > summary, :scope > .activity > summary').click();
       await expect(row.locator('img')).toHaveCount(1);
-      await row.locator('img').scrollIntoViewIfNeeded();
+      await row.locator('img').evaluate(image=>image.scrollIntoView({block:'nearest'}));
       await expect.poll(()=>row.locator('img').evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true);
     }
     await screenshots(false);await expect(processImages).toHaveCount(0);await expect(uploaded).toHaveCount(1);

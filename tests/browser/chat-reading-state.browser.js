@@ -2,7 +2,8 @@
 async function runChatReadingStateChecks(){
   await BridgeFeatures.load('chat');
   const checks=[],frame=()=>new Promise(requestAnimationFrame);
-  const check=(value,label)=>{if(!value)throw Error(label);checks.push(label);};
+  let diagnostic=()=>null;
+  const check=(value,label)=>{if(!value)throw Error(label+' '+JSON.stringify(diagnostic()));checks.push(label);};
   const longText=Array.from({length:140},(_,i)=>'Reading line '+i+' — keep this position.').join('\n');
   for(const provider of ['deepseek','claude','codex']){
     const root=document.createElement('div');root.className='app';
@@ -35,6 +36,14 @@ async function runChatReadingStateChecks(){
       apply=messages=>view.applyDetail(detail(messages));getNode=id=>view.messageNodes.get(id).node;
       viewport=container=view.messages;
     }
+    const observations=[];
+    const observe=phase=>{
+      observations.push({phase,outer:viewport.scrollTop,reading:view?.reading,groups:[...root.querySelectorAll('.chat-process-group-body')].map(body=>({top:body.scrollTop,height:body.clientHeight,keys:[...body.children].map(node=>node.dataset.key)}))});
+      if(observations.length>16)observations.shift();
+    };
+    diagnostic=()=>({provider,observations});
+    viewport.addEventListener('scroll',()=>observe('outer-scroll'));
+    const render=apply;apply=(...args)=>{observe('before-render');const value=render(...args);observe('after-render');return value;};
     try{
       const positions={thought:210,tool:330};
       for(const id of Object.keys(positions)){
@@ -50,6 +59,7 @@ async function runChatReadingStateChecks(){
         for(let body=getNode(id).querySelector('.activity-body');body&&body!==viewport;body=body.parentElement){
           if(!/^(auto|scroll)$/.test(getComputedStyle(body).overflowY)||body.scrollHeight<=body.clientHeight)continue;
           body.scrollTop=top;innerPositions.set(body,body.scrollTop);
+          body.addEventListener('scroll',()=>observe('process-scroll'));
           check(body.scrollTop>0,provider+' '+id+' process viewport is scrollable');break;
         }
       }
@@ -61,6 +71,7 @@ async function runChatReadingStateChecks(){
       check(getNode('thought')===original,provider+' unchanged message identity is stable');
       check(Math.abs(viewport.scrollTop-outerTop)<2,provider+' unchanged refresh retains outer reading position');
       const retained=label=>{
+        observe(label);
         for(const id of Object.keys(positions))check(getNode(id).open,provider+' '+label+' retains '+id+' expansion');
         for(const [body,top] of innerPositions)check(body.isConnected&&Math.abs(body.scrollTop-top)<2,provider+' '+label+' retains process scroll owner and position '+JSON.stringify({expected:top,actual:body.scrollTop,connected:body.isConnected,height:body.clientHeight,content:body.scrollHeight}));
       };
