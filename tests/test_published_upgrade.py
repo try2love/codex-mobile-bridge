@@ -19,6 +19,10 @@ spec.loader.exec_module(prepare)
 
 
 class PublishedUpgradeProvenanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        (ROOT/'.tmp').mkdir(exist_ok=True)
+
     def rejected(self, message, *, source='a'*40, head=None, version=prepare.VERSION, changed='', conclusion='success'):
         run = {'head_sha': head or source, 'path': '.github/workflows/desktop.yml',
                'status': 'completed', 'conclusion': conclusion}
