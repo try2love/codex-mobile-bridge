@@ -2,6 +2,7 @@
 import asyncio
 import hmac
 import json
+import logging
 import re
 import secrets
 import struct
@@ -16,6 +17,7 @@ from relay.http_framing import validate_http_request
 PROTOCOL = 'bridge-web-proxy-v1'
 CHUNK = 32768
 WINDOW = 4
+LOG = logging.getLogger(__name__)
 
 
 class WebScope:
@@ -103,12 +105,15 @@ class WebScope:
 
     async def forward(self, request, queue):
         stream_id = request['stream_id']
+        stage = 'validation'
         try:
             self.validate_request(request)
+            stage = 'forward'
             await asyncio.wait_for(self.forward_request(request, queue), request['expires'] - time.time())
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
+            LOG.warning('cloud_web_forward_failed stage=%s error_class=%s', stage, type(error).__name__)
             # A lost socket cannot receive an error; still retire the local task.
             with suppress(Exception):
                 await self.send({'kind': 'stream_error', 'stream_id': stream_id})
