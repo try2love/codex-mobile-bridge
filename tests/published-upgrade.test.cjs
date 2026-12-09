@@ -6,6 +6,7 @@ const fs=require('node:fs/promises'),sync=require('node:fs'),vm=require('node:vm
 const {createHash,generateKeyPairSync,sign}=require('node:crypto');
 const {installerHandoffEvidence,click,stopOwnedGui,debuggerClient,transportScript,baselinePolicy,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,paths}=require('../scripts/smoke-published-upgrade.cjs');
 const script=path.join(__dirname,'../scripts/smoke-published-upgrade.cjs');
+sync.mkdirSync(path.join(__dirname,'../.tmp'),{recursive:true});
 test('channel opt-in confirms the regular install action while history switches retain their own action',async()=>{
   const {confirmation}=require('../scripts/smoke-published-upgrade.cjs');
   for(const button of ['install-update','update-versions-install']){
