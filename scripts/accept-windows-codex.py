@@ -157,9 +157,14 @@ $rows=@(foreach($window in $windows) {
             @{name=$_.Current.Name;enabled=$_.Current.IsEnabled;offscreen=$_.Current.IsOffscreen;pidMatches=$_.Current.ProcessId -eq $target}
         })
         $row.menus=@($items | Where-Object {$_.Current.AutomationId -like 'application-menu-*'} | ForEach-Object {
-            @{id=$_.Current.AutomationId;type=$_.Current.ControlType.ProgrammaticName;
+            $entry=@{id=$_.Current.AutomationId;type=$_.Current.ControlType.ProgrammaticName;
               enabled=$_.Current.IsEnabled;offscreen=$_.Current.IsOffscreen;pidMatches=$_.Current.ProcessId -eq $target;
               patterns=@($_.GetSupportedPatterns() | ForEach-Object {$_.ProgrammaticName})}
+            $expand=$null
+            if($_.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand)) {
+                $entry.expandState=$expand.Current.ExpandCollapseState.ToString()
+            }
+            $entry
         })
         if($advance -and $row.buttons -contains 'About personalized suggestions') {
             $roles=@($items | Where-Object {$_.Current.ProcessId -eq $target -and
@@ -216,6 +221,21 @@ $rows=@(foreach($window in $windows) {
 })
 ConvertTo-Json -InputObject $rows -Depth 8 -Compress
 '''))
+
+
+def quit_menu_ready(windows):
+    main = [window for window in windows if window.get('selected') and window.get('visible')]
+    if len(main) != 1:
+        return False
+    menus = [item for item in main[0].get('menus', [])
+             if item.get('id') == 'application-menu-trigger-file-menu' and item.get('pidMatches')
+             and item.get('type') == 'ControlType.MenuItem' and item.get('enabled') and not item.get('offscreen')]
+    if len(menus) != 1:
+        return False
+    item = menus[0]
+    return ('InvokePatternIdentifiers.Pattern' in item.get('patterns', [])
+            or 'ExpandCollapsePatternIdentifiers.Pattern' in item.get('patterns', [])
+            and item.get('expandState') in ('Collapsed', 'Expanded', 'PartiallyExpanded'))
 
 
 class Gateway:
@@ -549,6 +569,24 @@ def main():
                 bridge = Gateway(workers[0], data, work/'upgraded-gateway-stderr.log')
                 before, previous_processes = owner_snapshot()
                 previous = {pid: previous_processes[pid] for pid in before['mainPids']}
+                # P3 has just restarted this App with the known failed handshake.
+                # Observe its workbench readiness before asking P4 to quit it;
+                # do not mistake the old App's startup UI for a connection result.
+                helpers = list(distribution.rglob('codex-quit-helper.exe'))
+                if len(helpers) != 1:
+                    raise RuntimeError('Packaged native quit helper is not unique after upgrade')
+                started = time.monotonic()
+                while time.monotonic()-started < 60:
+                    pid = before['mainPids'][0]
+                    if desktop_runtime.process_identity(pid) != previous[pid]:
+                        raise RuntimeError('Retained native owner changed before upgrade initialization')
+                    result['upgradedPreInitMenu'] = inspect_menu(helpers[0], pid)
+                    if quit_menu_ready(result['upgradedPreInitMenu']):
+                        result['upgradedPreInitReadySeconds'] = round(time.monotonic()-started, 2)
+                        break
+                    time.sleep(2)
+                else:
+                    raise RuntimeError('Retained App workbench is not ready; P4 initialization was not submitted')
                 request['requestId'] = str(uuid.uuid4())
             state = bridge.initialize(request)
             result.setdefault('initializationStates', []).append({

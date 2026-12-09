@@ -17,6 +17,21 @@ spec.loader.exec_module(acceptance)
 
 
 class OfficialWindowsAcceptanceGuardTests(unittest.TestCase):
+    def test_native_menu_readiness_requires_the_exact_invokable_owned_file_menu(self):
+        item = {'id': 'application-menu-trigger-file-menu', 'pidMatches': True,
+                'type': 'ControlType.MenuItem', 'enabled': True, 'offscreen': False,
+                'patterns': ['ExpandCollapsePatternIdentifiers.Pattern'], 'expandState': 'Collapsed'}
+        window = {'selected': True, 'visible': True, 'menus': [item]}
+        self.assertTrue(acceptance.quit_menu_ready([window]))
+        for field, value in [('id', 'other-menu'), ('pidMatches', False), ('enabled', False),
+                             ('offscreen', True), ('expandState', 'LeafNode'), ('patterns', [])]:
+            with self.subTest(field=field):
+                self.assertFalse(acceptance.quit_menu_ready([{**window, 'menus': [{**item, field: value}]}]))
+        self.assertFalse(acceptance.quit_menu_ready([window, window]))
+        self.assertFalse(acceptance.quit_menu_ready([{**window, 'menus': [item, item]}]))
+        self.assertTrue(acceptance.quit_menu_ready([{**window, 'menus': [{**item,
+            'patterns': ['InvokePatternIdentifiers.Pattern'], 'expandState': 'LeafNode'}]}]))
+
     def test_previous_installer_requires_exact_published_identity_and_bytes(self):
         name = f'Codex-Mobile-Bridge-{acceptance.BASELINE}-Windows-x64-Setup.exe'
         payload = b'isolated installer fixture'
