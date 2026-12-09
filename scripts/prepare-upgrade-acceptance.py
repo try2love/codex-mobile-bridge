@@ -33,6 +33,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/test_desktop.py', 'tests/test_desktop_discovery.py',
                     'tests/test_desktop_core_regressions.py', 'tests/test_goal_rpc.py',
                     'tests/test_notification_delivery_isolation.py',
+                    'tests/test_deepseek_migration.py', 'tests/browser/cloud-web.spec.cjs',
                     'tests/test_wsl_manual_profiles.py', 'tests/test_cli_network_recovery.py',
                     'tests/test_wsl_entries.py', 'tests/browser/critical.spec.cjs',
                     'tests/browser/composer-toolbar.spec.cjs', 'tests/browser/quota-rings.spec.cjs', 'tests/browser/chat-list-density.browser.js',

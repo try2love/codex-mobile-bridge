@@ -69,7 +69,14 @@ test('account Web footer opens management panels and returns to the computer dir
  await expect(settings.locator('#appearance-pushplus')).toBeVisible();
  await settings.locator('.settings-action-row button[aria-label="第三方通知"]').click();
  await expect(page.locator('#notification-channels-dialog')).toBeVisible();
+ await expect(page.locator('#notification-common-save')).toBeEnabled();
+ await expect(page.locator('[id^="notification-status-"]')).toHaveText(['未配置','未配置','未配置','未配置']);
  await page.locator('[data-close="notification-channels-dialog"]').click();
+ // Keep the document alive until capacity-limited reads have recovered;
+ // leaving the computer aborts its pending requests by design.
+ await expect.poll(()=>panelResponses.filter((response,index)=>response.status>=400&&
+  !panelResponses.slice(index+1).some(next=>next.url===response.url&&next.status===200))
+  .map(response=>({status:response.status,url:response.url}))).toEqual([]);
  await Promise.all(panelResponses.map(response=>response.body));
  await home.click();
  await expect(page).toHaveURL(baseURL+'/');

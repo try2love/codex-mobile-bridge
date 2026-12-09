@@ -34,18 +34,18 @@ jobs:
           const plan=JSON.parse(process.env.RELEASE_PLAN),repo=process.env.GITHUB_REPOSITORY;
           assert.equal(repo,'try2love/codex-mobile-bridge');assert.equal(plan.tag,'v2.2.3-preview.4');
           assert.equal(require('./package.json').version,'2.2.3-preview.4');
-          for(const sha of [plan.source,plan.desktopSource,plan.mobileSource,plan.ciSource,plan.upgradeSource,plan.nativeSource,plan.main])assert.match(sha,/^[a-f0-9]{40}$/);
+          for(const sha of [plan.source,plan.desktopSource,plan.mobileSource,plan.ciSource,plan.cloudSource,plan.upgradeSource,plan.nativeSource,plan.main])assert.match(sha,/^[a-f0-9]{40}$/);
           const git=args=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
           git(['merge-base','--is-ancestor',plan.source,'HEAD']);
           const acceptanceDifference=(from,to)=>{
             const code="import importlib.util,subprocess,sys; s=importlib.util.spec_from_file_location('acceptance','scripts/prepare-upgrade-acceptance.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); changed=set(subprocess.check_output(['git','diff','--name-only',sys.argv[1],sys.argv[2]],text=True).splitlines()); assert not changed-m.ACCEPTANCE_FILES, 'Unexpected product differences: '+repr(sorted(changed-m.ACCEPTANCE_FILES))";
             cp.execFileSync('python3',['-c',code,from,to],{stdio:'pipe'});
           };
-          for(const sha of [plan.desktopSource,plan.ciSource,plan.upgradeSource,plan.nativeSource])acceptanceDifference(plan.source,sha);
+          for(const sha of [plan.desktopSource,plan.ciSource,plan.cloudSource,plan.upgradeSource,plan.nativeSource])acceptanceDifference(plan.source,sha);
           acceptanceDifference(plan.source,'HEAD');
           assert.equal(plan.mobileSource,plan.source,'Mobile packages must use the frozen product inputs');
           const api=route=>JSON.parse(cp.execFileSync('gh',['api','repos/'+repo+route],{encoding:'utf8'}));
-          for(const [key,file,source] of [['desktopRun','desktop.yml',plan.desktopSource],['ciRun','tests.yml',plan.ciSource],['cloudRun','tests.yml',plan.mobileSource],['harmonyRun','harmony.yml',plan.mobileSource],['upgradeRun','upgrade-acceptance.yml',plan.upgradeSource],['nativeRun','desktop.yml',plan.nativeSource]]){
+          for(const [key,file,source] of [['desktopRun','desktop.yml',plan.desktopSource],['ciRun','tests.yml',plan.ciSource],['cloudRun','tests.yml',plan.cloudSource],['harmonyRun','harmony.yml',plan.mobileSource],['upgradeRun','upgrade-acceptance.yml',plan.upgradeSource],['nativeRun','desktop.yml',plan.nativeSource]]){
             assert.ok(Number.isSafeInteger(plan[key])&&plan[key]>0);
             const run=api('/actions/runs/'+plan[key]);assert.equal(run.head_sha,source,key);assert.equal(run.path,'.github/workflows/'+file);assert.equal(run.status,'completed');assert.equal(run.conclusion,'success',key);
           }

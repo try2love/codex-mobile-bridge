@@ -89,7 +89,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
     def installed_artifact(self, name='revision3-host.mjs', revision=3, *, crlf=False):
         content = (Path(__file__).parent/'fixtures/deepseek'/name).read_bytes()
         if crlf:
-            content = content.replace(b'\n', b'\r\n')
+            content = content.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
         (self.old.directory/'mobile-host.mjs').write_bytes(content)
         # Model the trusted installer writing its own artifact, not a hash stub
         # that tells the verifier arbitrary bytes belong to a known release.
