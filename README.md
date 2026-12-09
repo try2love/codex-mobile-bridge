@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
-> **v2.2.3-preview.3：** 新增网关概览，完善 Antigravity 2.38、模型选择与工具记录，改善云连接、通知和跨平台原生接入。详见[更新说明](RELEASE_NOTES.md#v223-preview3)；稳定版仍为 v2.2.2。
+> **v2.2.3-preview.4**：聊天布局自定义、统一过程展示、同网关显示偏好同步与手机版本提醒；修复 Windows Codex 初始化连接失败。详见[发布说明](RELEASE_NOTES.md#v223-preview4)。v2.2.2 仍为最新稳定版。
 
 > **v2.2.2 正式版：** [下载](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [更新说明](RELEASE_NOTES.md)。建议更新以适配最新版 Codex App 原生连接；支持完整历史下载、离线阅读与待发消息，完善 Antigravity、网关版本管理及一键迁移旧凭据。请覆盖安装，保留原连接和草稿。
 
@@ -947,7 +947,9 @@ python3 -B -m unittest discover -s tests -v
 
 ## 致谢
 
-本次 Preview 3 感谢 [@heiqiu47](https://github.com/heiqiu47) 的 [PR #301](https://github.com/try2love/codex-mobile-bridge/pull/301)，[@windowmmk](https://github.com/windowmmk) 的 [PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296)、[PR #297](https://github.com/try2love/codex-mobile-bridge/pull/297)、[PR #298](https://github.com/try2love/codex-mobile-bridge/pull/298)、[PR #299](https://github.com/try2love/codex-mobile-bridge/pull/299)、[PR #304](https://github.com/try2love/codex-mobile-bridge/pull/304)、[PR #305](https://github.com/try2love/codex-mobile-bridge/pull/305)、[PR #306](https://github.com/try2love/codex-mobile-bridge/pull/306)、[PR #309](https://github.com/try2love/codex-mobile-bridge/pull/309)、[PR #310](https://github.com/try2love/codex-mobile-bridge/pull/310)、[PR #311](https://github.com/try2love/codex-mobile-bridge/pull/311)、[PR #313](https://github.com/try2love/codex-mobile-bridge/pull/313)，[@ufomaker](https://github.com/ufomaker) 的 [PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294)，以及 [@mc373906408](https://github.com/mc373906408) 的 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132) 云连接与移动端改进；原始作者提交保留。
+本次 Preview 4 感谢 [@mc373906408](https://github.com/mc373906408) 的 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132) 云连接改进和 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289) Codex 原生接入改进，原作者提交保留。
+
+Preview 3 感谢 [@heiqiu47](https://github.com/heiqiu47) 的 [PR #301](https://github.com/try2love/codex-mobile-bridge/pull/301)，[@windowmmk](https://github.com/windowmmk) 的 [PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296)、[PR #297](https://github.com/try2love/codex-mobile-bridge/pull/297)、[PR #298](https://github.com/try2love/codex-mobile-bridge/pull/298)、[PR #299](https://github.com/try2love/codex-mobile-bridge/pull/299)、[PR #304](https://github.com/try2love/codex-mobile-bridge/pull/304)、[PR #305](https://github.com/try2love/codex-mobile-bridge/pull/305)、[PR #306](https://github.com/try2love/codex-mobile-bridge/pull/306)、[PR #309](https://github.com/try2love/codex-mobile-bridge/pull/309)、[PR #310](https://github.com/try2love/codex-mobile-bridge/pull/310)、[PR #311](https://github.com/try2love/codex-mobile-bridge/pull/311)、[PR #313](https://github.com/try2love/codex-mobile-bridge/pull/313)，[@ufomaker](https://github.com/ufomaker) 的 [PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294)，以及 [@mc373906408](https://github.com/mc373906408) 的 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132) 云连接与移动端改进；原始作者提交保留。
 
 感谢 [@mc373906408](https://github.com/mc373906408) 的云接入与手机下载 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)、订阅更新 [PR #287](https://github.com/try2love/codex-mobile-bridge/pull/287) 和 Codex 普通启动修复 [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)，[@heiqiu47](https://github.com/heiqiu47) 的网络设置 [PR #285](https://github.com/try2love/codex-mobile-bridge/pull/285)，以及 [@ufomaker](https://github.com/ufomaker) 的 Antigravity 恢复 [PR #290](https://github.com/try2love/codex-mobile-bridge/pull/290) 和鸿蒙客户端 [PR #248](https://github.com/try2love/codex-mobile-bridge/pull/248)。v2.2.3 Preview 的整合与发布修订单独保留，原贡献者署名不变。
 

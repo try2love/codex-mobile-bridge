@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
-> **v2.2.3-preview.3:** A new gateway overview, Antigravity 2.38 support, improved model selection and tool records, plus cloud, notification and native-connection improvements. See the [release notes](RELEASE_NOTES.md#v223-preview3); v2.2.2 remains the stable release.
+> **v2.2.3-preview.4:** Custom chat layouts, consistent activity cards, shared display preferences within a gateway and mobile update reminders; fixes Windows Codex native initialization. See the [release notes](RELEASE_NOTES.md#v223-preview4). v2.2.2 remains the stable release.
 
 > **v2.2.2 stable:** [Download](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [Release notes](RELEASE_NOTES.md). Recommended for the latest Codex App native connection, full-history downloads, offline reading and queued messages, with Antigravity, gateway version management and one-click legacy-credential migration improvements. Install in place to retain connections and drafts.
 
@@ -651,6 +651,8 @@ npm run test:desktop
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 
 ## Acknowledgements
+
+Preview 4 thanks [@mc373906408](https://github.com/mc373906408) for cloud improvements in [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132) and native Codex access in [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289). Original author commits are retained.
 
 Preview 3 thanks [@heiqiu47](https://github.com/heiqiu47) for [PR #301](https://github.com/try2love/codex-mobile-bridge/pull/301), [@windowmmk](https://github.com/windowmmk) for [PR #296](https://github.com/try2love/codex-mobile-bridge/pull/296), [PR #297](https://github.com/try2love/codex-mobile-bridge/pull/297), [PR #298](https://github.com/try2love/codex-mobile-bridge/pull/298), [PR #299](https://github.com/try2love/codex-mobile-bridge/pull/299), [PR #304](https://github.com/try2love/codex-mobile-bridge/pull/304), [PR #305](https://github.com/try2love/codex-mobile-bridge/pull/305), [PR #306](https://github.com/try2love/codex-mobile-bridge/pull/306), [PR #309](https://github.com/try2love/codex-mobile-bridge/pull/309), [PR #310](https://github.com/try2love/codex-mobile-bridge/pull/310), [PR #311](https://github.com/try2love/codex-mobile-bridge/pull/311), [PR #313](https://github.com/try2love/codex-mobile-bridge/pull/313), [@ufomaker](https://github.com/ufomaker) for [PR #294](https://github.com/try2love/codex-mobile-bridge/pull/294), and [@mc373906408](https://github.com/mc373906408) for cloud and mobile improvements in [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132). Original author commits are retained.
 

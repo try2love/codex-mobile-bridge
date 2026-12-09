@@ -1,3 +1,44 @@
+<a id="v223-preview4"></a>
+## v2.2.3-preview.4 · 聊天阅读升级、布局自定义与连接恢复优化
+
+本次预览版重点改善手机和 Web 的聊天阅读与操作体验，统一多 Agent 的过程呈现，并完善云连接、Codex 原生接入与客户端更新提醒。建议网关与手机 App 配套更新。
+
+- **统一聊天过程展示**：改善 Codex、Claude、DeepSeek、ZCode 和 Antigravity 的过程卡片、工具输出及回答排版。窄屏优先展示回答，宽屏方便查看执行过程；更新内容和切换窗口宽度时保留阅读位置与展开状态。文件、终端、搜索、浏览器等操作采用统一图标。
+- **新增聊天布局自定义**：分别设置宽屏与窄屏的字号、间距、消息操作按钮、过程折叠和工作区标签。支持调整按钮顺序与显示方式，并提供交互预览、取消修改及恢复默认设置。
+- **改善文件变更阅读**：按文件查看原生补丁、增删行数和语法高亮，按需加载详细内容；可折叠文件与变更片段，并选择换行或横向滚动。
+- **同一网关共享显示偏好**：主题、字体及聊天布局可在同一网关的局域网、公网和云服务入口之间保持一致，手机与 Web 共同使用；不同网关的设置独立保存。
+- **修复 Windows Codex 初始化连接失败**：修复独立运行时与网关安装位置不同导致连接被拒绝的问题，优先选择匹配当前 App 的 CLI，并完善新版 Codex 的一次性启动调用。 [#317](https://github.com/try2love/codex-mobile-bridge/issues/317)
+- **改善云连接与 Codex 原生接入**：云服务处理较慢的准备操作时仍可及时响应心跳；完善 macOS Codex 普通启动时的接入注册、状态识别及管道退出处理。 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)、[PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)
+- **改善手机连接恢复与电脑管理**：优化切换信道和返回前台后的会话恢复，保留当前聊天与阅读状态。Android、iOS 支持移除本机保存的云电脑连接，保留已有缓存和草稿。
+- **新增客户端版本提醒**：Android、iOS 和鸿蒙客户端可接收版本更新提醒，支持独立开关及跳过指定版本；改善长会话翻页后对新任务异常的提醒。
+- **完善终端目录失效处理**：原项目目录不存在时，可选择在同一台电脑的用户目录打开普通终端，保留原聊天的项目目录设置。
+
+请直接覆盖安装，不要先卸载或清除数据，以保留账号、配置、手机绑定和草稿。Windows 从 Preview 3 升级后，请在任务结束后重新初始化一次 Codex 原生连接；若提示无法核验任务，请确认电脑端没有任务或审批，再按提示继续。
+
+桌面、Android 与鸿蒙版本 **2.2.3-preview.4**；iOS 显示版本 **2.2.3**；手机构建号 **140**。Android 沿用原签名；iOS 覆盖安装需使用原签名身份。鸿蒙提供未签名 HAP、源码和签名安装说明。**v2.2.2 仍为最新稳定版。**
+
+感谢 [@mc373906408](https://github.com/mc373906408) 的云连接和 Codex 原生接入贡献，保留原作者提交。
+
+### English
+
+This preview improves chat reading and controls on phones and the Web, unifies agent activity presentation, and refines cloud connections, native Codex access and mobile update notifications. Update the gateway and mobile app together.
+
+- **Consistent agent activity:** Improve activity cards, tool output and answer layout across Codex, Claude, DeepSeek, ZCode and Antigravity. Narrow layouts prioritize answers; wide layouts keep activity easy to inspect. Preserve reading position and expansion state across updates and width changes, with consistent file, terminal, search and browser icons.
+- **Custom chat layouts:** Configure text size, spacing, message actions, activity folding and workspace tabs independently for wide and narrow layouts. Reorder or hide actions, preview changes, cancel edits or restore defaults.
+- **Better file-change reading:** View native patches, added/deleted line counts and syntax highlighting per file. Load details on demand, fold files or hunks, and choose wrapping or horizontal scrolling.
+- **Shared display preferences within a gateway:** Keep themes, fonts and chat layouts consistent across the same gateway's LAN, public and cloud entries on mobile and Web. Different gateways retain independent preferences.
+- **Windows Codex initialization fix:** Fix native connections being rejected when the retained runtime and gateway are installed at different paths. Prefer the CLI matching the current App and correctly pass through one-shot startup actions in newer Codex versions. [#317](https://github.com/try2love/codex-mobile-bridge/issues/317)
+- **Cloud and native connection reliability:** Keep cloud heartbeats responsive during slow preparation operations. Improve macOS Codex launch registration, connection-state detection and stdio shutdown. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132), [PR #289](https://github.com/try2love/codex-mobile-bridge/pull/289)
+- **Mobile recovery and computer management:** Improve channel switching and foreground recovery while retaining the current chat and reading position. Android and iOS can remove a locally saved cloud computer connection while keeping caches and drafts.
+- **Mobile version reminders:** Add Android, iOS and HarmonyOS update notifications with an independent toggle and per-version skip. Improve alerts for new task errors after paging through long chats.
+- **Missing terminal directories:** When a project directory no longer exists, explicitly choose to open a normal terminal in the user directory on the same computer, preserving the chat's original project setting.
+
+Install in place without uninstalling or clearing data to retain accounts, settings, phone bindings and drafts. After upgrading Windows from Preview 3, reinitialize the Codex native connection once tasks have finished. If task state cannot be verified, check the desktop for tasks or approvals before confirming the recovery prompt.
+
+Desktop, Android and HarmonyOS: **2.2.3-preview.4**. iOS display version: **2.2.3**. Mobile build: **140**. Android retains the existing signing identity; iOS upgrades require the same signing identity. HarmonyOS includes an unsigned HAP, source and signing instructions. **v2.2.2 remains the latest stable release.**
+
+Thanks to [@mc373906408](https://github.com/mc373906408) for cloud and native Codex contributions. Original author commits are retained.
+
 <a id="v223-preview3"></a>
 ## v2.2.3-preview.3 · 网关新概览、Antigravity 适配与连接体验优化
 
