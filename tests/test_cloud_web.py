@@ -124,6 +124,20 @@ class CloudWebTests(unittest.IsolatedAsyncioTestCase):
         self.web.send.assert_not_awaited()
         self.assertNotIn(1, self.web.tasks)
 
+    async def test_forward_failure_logs_stage_and_type_without_private_details_or_replay(self):
+        private = 'private-token-query-and-conversation-content'
+        self.web.forward_request = AsyncMock(side_effect=ConnectionError(private))
+        self.web.send = AsyncMock()
+        request = self.request()
+        self.web.tasks[1] = {'request': request}
+        with self.assertLogs('bridge.features.network.cloud_web', level='WARNING') as logged:
+            await self.web.forward(request, asyncio.Queue())
+        self.assertIn('stage=forward error_class=ConnectionError', logged.output[0])
+        self.assertNotIn(private, '\n'.join(logged.output))
+        self.web.forward_request.assert_awaited_once()
+        self.web.send.assert_awaited_once_with({'kind': 'stream_error', 'stream_id': 1})
+        self.assertNotIn(1, self.web.tasks)
+
     async def test_creation_models_keep_selected_project_host_and_entry_through_live_http(self):
         catalog = {'models': [{'id': 'chosen', 'efforts': ['high']}], 'cache': {'identity': 'project-account'}}
         target = self.server.bridge

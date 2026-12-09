@@ -607,10 +607,6 @@ class Connector:
             if ws.protocol != 'bridge-control-v1':
                 raise ValueError('relay protocol downgrade')
             self.status('connected')
-            await self.transport.reconcile()
-            self.desktop_directory_changed()
-            self.notification_revision_sent = None
-            self.notification_wake.set()
             notices = set()
             try:
                 await self.receive_control(ws, aiohttp, notices)
@@ -620,6 +616,60 @@ class Connector:
                 await asyncio.gather(*notices, return_exceptions=True)
 
     async def receive_control(self, ws, aiohttp, notices):
+        # aiohttp handles PING/PONG in receive(). Keep the sole reader running
+        # while ordered authority checks or helper startup wait on cloud I/O.
+        signals = asyncio.Queue(64)
+        access_pending = asyncio.Event()
+        reader = asyncio.create_task(self.read_control(ws, aiohttp, notices, signals, access_pending))
+        worker = asyncio.create_task(self.process_control(signals, access_pending))
+        failure = None
+        try:
+            done, _ = await asyncio.wait((reader, worker), return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        except Exception as error:
+            failure = error
+        finally:
+            reader.cancel()
+            worker.cancel()
+            await asyncio.gather(reader, worker, return_exceptions=True)
+        # The server may close immediately after an access notice. Do not drop
+        # that authoritative recheck when retiring slow transport preparation.
+        if access_pending.is_set() and self.relay_current():
+            await self.recheck_access(authority_only=True)
+        if failure is not None:
+            raise failure
+
+    async def process_control(self, signals, access_pending):
+        await self.transport.reconcile()
+        self.desktop_directory_changed()
+        self.notification_revision_sent = None
+        self.notification_wake.set()
+        while True:
+            signal = await signals.get()
+            if signal == {'kind': 'directory_changed'}:
+                if self.relay_current():
+                    self.desktop_directory_changed()
+                    self.notification_wake.set()
+                    await self.transport.reconcile()
+            elif signal.get('kind') == 'transport_ready':
+                try:
+                    if signal.get('service') == 'bridge.mobile.v1':
+                        await self.transport.prepare(signal['scope_id'])
+                    elif signal.get('service') == 'bridge.web.v1':
+                        await self.web.prepare(signal['scope_id'])
+                except Exception as error:
+                    LOG.warning('cloud transport preparation unavailable error_class=%s', type(error).__name__)
+            else:
+                # Recheck protects a newer local renewal from delayed notices.
+                access_pending.clear()
+                try:
+                    await self.recheck_access(authority_only=True)
+                except BaseException:
+                    access_pending.set()
+                    raise
+
+    async def read_control(self, ws, aiohttp, notices, signals, access_pending):
         async for message in ws:
             if message.type == aiohttp.WSMsgType.TEXT:
                 signal = json.loads(message.data)
@@ -633,27 +683,16 @@ class Connector:
                         task.add_done_callback(notices.discard)
                     continue
                 if signal == {'kind': 'directory_changed'}:
-                    if self.relay_current():
-                        self.desktop_directory_changed()
-                        self.notification_wake.set()
-                        await self.transport.reconcile()
+                    signals.put_nowait(signal)
                     continue
                 if (signal.get('origin') != self.config['origin'] or signal.get('account_id') != self.config['account_id']
                         or signal.get('device_id') != self.config['gateway_id']):
                     raise ValueError('invalid authority signal')
-                if signal.get('kind') == 'transport_ready':
-                    try:
-                        if signal.get('service') == 'bridge.mobile.v1':
-                            await self.transport.prepare(signal['scope_id'])
-                        elif signal.get('service') == 'bridge.web.v1':
-                            await self.web.prepare(signal['scope_id'])
-                    except Exception:
-                        LOG.warning('cloud transport preparation unavailable')
-                    continue
-                if signal.get('kind') != 'access_changed':
+                if signal.get('kind') not in ('transport_ready', 'access_changed'):
                     raise ValueError('invalid authority signal')
-                # Recheck protects a newer local opening/renewal from a delayed notice.
-                await self.recheck_access(authority_only=True)
+                if signal['kind'] == 'access_changed':
+                    access_pending.set()
+                signals.put_nowait(signal)
                 continue
             if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED):
                 LOG.warning('relay_socket_end close_code=%s reason=%s', ws.close_code,
@@ -705,7 +744,8 @@ class Connector:
                             self.status('unavailable', code)
                             if status in (401, 402, 403) and self.credentials_current():
                                 await self.stop_authority()
-                            LOG.warning('relay_connect_failed reason=%s', code)
+                            LOG.warning('relay_connect_failed reason=%s error_class=%s status=%s elapsed_ms=%.1f',
+                                        code, type(error).__name__, status, (time.monotonic() - started) * 1000)
                         finally:
                             tasks = [c.task for c in self.channels.values() if not c.vnt]
                             for task in tasks:
