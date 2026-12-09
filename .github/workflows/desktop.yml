@@ -124,6 +124,9 @@ permissions:
 jobs:
   local-assembly:
     if: inputs.build_target == 'local-mac-reuse' && inputs.acceptance_only != true && inputs.native_codex_acceptance != true
+    permissions:
+      contents: write
+      actions: read
     uses: ./.github/workflows/preview4-desktop-assembly.yml
     with:
       local_mac_plan: ${{ inputs.local_mac_plan }}

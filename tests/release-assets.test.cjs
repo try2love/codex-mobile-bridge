@@ -98,6 +98,11 @@ test('release caller grants reusable desktop read permissions and keeps ordinary
   assert.equal(desktop.on.workflow_dispatch.inputs.build_target.default,'all');
   assert.deepEqual(desktop.on.workflow_dispatch.inputs.build_target.options,['all','intel','mac-windows-reuse','windows-reuse','mac-arm-reuse','linux-reuse','local-mac-reuse']);
   assert.equal(desktop.on.workflow_call.inputs.build_target.default,'all');
+  const local=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/preview4-desktop-assembly.yml'),'utf8'));
+  assert.deepEqual(desktop.jobs['local-assembly'].permissions,{contents:'write',actions:'read'});
+  assert.deepEqual(local.permissions,{contents:'read',actions:'read'});
+  assert.deepEqual(local.jobs['local-mac'].permissions,{contents:'write',actions:'read'});
+  assert.equal(local.jobs.reuse.permissions,undefined);
   const matrix=desktop.jobs.package.strategy.matrix.include;
   assert.ok(matrix.includes("inputs.build_target == 'intel'"));
   const selected=JSON.parse(matrix.match(/inputs.build_target == 'mac-windows-reuse' && '([^']+)'/)[1]);

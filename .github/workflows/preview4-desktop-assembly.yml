@@ -17,6 +17,10 @@ permissions:
 jobs:
   local-mac:
     runs-on: ubuntu-24.04
+    # GitHub draft visibility requires push access, even for GET requests.
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
