@@ -20,7 +20,7 @@ async function openAgent(page,provider){
     }});
     view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);await view.choose(provider);await view.open('fixture-chat');clearTimeout(view.timer);
     view.input.value='保留本地草稿';view.messages.scrollTop=0;view.reading={top:0,following:false};
-    BridgeClipboard.copy=async getText=>{fixture.copies.push(await getText());return true;};
+    fixture.copyRequests=0;BridgeClipboard.copy=async getText=>{fixture.copyRequests++;fixture.copies.push(await getText());return true;};
   },provider);
 }
 
@@ -37,7 +37,14 @@ for(const provider of ['claude','deepseek','zcode','antigravity']){
     await command.locator(':scope > summary').click();await expect(command).toHaveAttribute('open');
     await expect(command.locator('[data-part=input] pre')).toHaveText(await page.evaluate(()=>agentFixture.command));
     await command.getByRole('button',{name:'复制命令',exact:true}).click();await command.getByRole('button',{name:'复制输出',exact:true}).click();
-    expect(await page.evaluate(()=>agentFixture.copies[0]===agentFixture.command&&agentFixture.copies[1]===agentFixture.output)).toBe(true);
+    const copied=await page.evaluate(()=>agentFixture.copies[0]===agentFixture.command&&agentFixture.copies[1]===agentFixture.output);
+    if(!copied){
+      console.log('[copy-diagnostic]',await page.evaluate(async()=>{
+        const sample=()=>({requests:agentFixture.copyRequests,count:agentFixture.copies.length,matches:agentFixture.copies.map((text,index)=>text===[agentFixture.command,agentFixture.output][index]),lengths:agentFixture.copies.map(text=>text.length)});
+        const immediate=sample();await new Promise(resolve=>setTimeout(resolve,250));return {immediate,later:sample()};
+      }));
+    }
+    expect(copied).toBe(true);
     const input=command.locator('[data-part=input]'),output=command.locator('[data-part=output]');
     await input.getByRole('button',{name:'取消自动换行',exact:true}).click();await output.locator('summary').click();await expect(output).not.toHaveAttribute('open');
     await page.evaluate(()=>{const f=agentFixture;f.messages=f.messages.map(row=>row.id==='command'?{...row,version:'2',text:row.text+'\nnew output'}:row);f.view.renderMessages(f.messages);});
