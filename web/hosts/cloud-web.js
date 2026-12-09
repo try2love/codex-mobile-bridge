@@ -6,6 +6,27 @@
   window.BridgeCloudWeb=true;window.BridgeSharedRelay=true;window.BridgeRelayBase=base;
   window.BridgeRelayURL=path=>typeof path==='string'&&/^\/api(?:\/|\?|$)/.test(path)?base+path:path;
   window.BridgeRelayPath=path=>typeof path==='string'&&path.startsWith(base+'/')?path.slice(base.length):'';
+  // The cloud allows eight streams per Web session. Keep display reads below
+  // that limit, including their bodies, so updates and writes can still pass.
+  let reading=0;
+  const waiting=[];
+  const aborted=signal=>signal?.reason||new DOMException('Aborted','AbortError');
+  function admit(signal){
+    return new Promise((resolve,reject)=>{
+      const entry={start(){
+        signal?.removeEventListener('abort',cancel);reading++;
+        let released=false;
+        resolve(()=>{if(released)return;released=true;reading--;drain();});
+      }};
+      const cancel=()=>{const index=waiting.indexOf(entry);if(index>=0)waiting.splice(index,1);reject(aborted(signal));};
+      if(signal?.aborted){cancel();return;}
+      signal?.addEventListener('abort',cancel,{once:true});waiting.push(entry);drain();
+    });
+  }
+  function drain(){while(reading<4&&waiting.length)waiting.shift().start();}
+  window.BridgeCloudRead=async(read,signal)=>{
+    const release=await admit(signal);try{return await read();}finally{release();}
+  };
   const nativeFetch=window.fetch.bind(window);
   window.fetch=async(input,options)=>{
     const url=new URL(input instanceof Request?input.url:input,location.href);
