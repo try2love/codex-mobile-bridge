@@ -575,6 +575,7 @@ const en={
 "Console 内容未完整到达，未执行连接脚本，请重试":"The complete connector did not reach Console and was not executed. Try again.",
 "连接脚本格式无效":"Invalid connector script format",
 "Console 中已有未提交内容，已保留，请处理后重试连接":"Console contains an unfinished draft. It was preserved; finish it before reconnecting.",
+"Console 中已有未提交内容，已保留；请打开 Claude 开发者工具，清空 Console 输入框后重试连接":"Console contains an unfinished draft. It was preserved; open Claude's developer tools, clear the Console input, then reconnect.",
 "Console 拒绝输入连接脚本":"Console refused the connector input",
 "请在系统设置中允许 Claude 连接组件使用辅助功能，授权后会继续连接":"Allow the Claude connector to use Accessibility in System Settings. Connection will continue after permission is granted.",
 "辅助功能已授权":"Accessibility permission granted",

@@ -45,6 +45,29 @@ print("owner error marker fixtures passed")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('owner error marker fixtures passed', result.stdout)
 
+    def test_connector_draft_accepts_viewport_slices_of_our_script(self):
+        source = (ROOT/'bridge/platforms/macos/claude-helper.swift').read_text()
+        pure = source[source.index('func connectorDraft('):source.index('func focusedWithin<')]
+        fixture = r'''import Foundation
+''' + pure + r'''
+let script = "/* codex bridge connector */(async () => { const config = {\"generation\":\"a\"}; const body = 1; })()"
+let stale = "/* codex bridge connector */(async () => { const config = {\"generation\":\"b\"}; const body = 1; })()"
+precondition(connectorDraft("", source: script))
+precondition(connectorDraft(script, source: script))
+precondition(connectorDraft("const body = 1; })()", source: script))
+precondition(connectorDraft("const body = 1; })()", source: stale))
+precondition(connectorDraft("/* codex bridge connector */", source: script))
+precondition(!connectorDraft("console.log('user input')", source: script))
+precondition(!connectorDraft("const body = 2; })()", source: script))
+print("connector draft fixtures passed")
+'''
+        with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
+            folder = Path(folder); script = folder/'draft.swift'; script.write_text(fixture)
+            result = subprocess.run(['swift', '-module-cache-path', str(folder/'modules'), str(script)],
+                                    capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('connector draft fixtures passed', result.stdout)
+
     def test_pure_state_guards_without_starting_native_helper_or_reading_desktop(self):
         source = (ROOT/'bridge/platforms/macos/claude-helper.swift').read_text()
         pure = source[source.index('func desktopIssue('):source.index('func currentDesktopIssue(')]
