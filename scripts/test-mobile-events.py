@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run real Android event HTTP and polling code against isolated local fixtures."""
-import hashlib
+from build_dependencies import dependency, verify
 import os
 import urllib.request
 from pathlib import Path
@@ -43,8 +43,8 @@ for name, source in stubs.items():
 jar = Path(os.environ.get('BRIDGE_MOBILE_JSON_JAR', ROOT / '.tmp/mobile-tools/json-20240303.jar'))
 jar.parent.mkdir(parents=True, exist_ok=True)
 if not jar.exists():
-    urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)
-assert hashlib.sha256(jar.read_bytes()).hexdigest() == '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
+    urllib.request.urlretrieve(dependency('android-test-json')['url'], jar)
+verify('android-test-json', jar)
 java_home = os.environ.get('JAVA_HOME')
 
 def java_tool(name):

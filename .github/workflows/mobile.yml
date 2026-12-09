@@ -21,7 +21,7 @@ on:
         default: false
   push:
     branches: [release/v2.0.0]
-    paths: ['mobile/**', 'native/bridge-vnt/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'scripts/build-mobile-cloud-prototype.py', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
+    paths: ['mobile/**', 'native/bridge-vnt/**', 'web/client-icons/**', 'scripts/build-mobile-ios.py', 'scripts/build-mobile-cloud-prototype.py', 'scripts/build_dependencies.py', 'scripts/build-dependencies.json', 'tests/test_mobile_ios_build.py', 'package.json', '.github/workflows/mobile.yml']
 permissions:
   contents: read
 jobs:

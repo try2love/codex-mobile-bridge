@@ -11,20 +11,17 @@ ln -s "$JAVA_HOME" "$tools/jdk/ci/Contents/Home"
 ln -s "$ANDROID_HOME/platforms/android-35" "$tools/sdk/platforms/android-35"
 ln -s "$ANDROID_HOME/build-tools/35.0.0" "$tools/sdk/build-tools/35.0.0"
 curl --fail --location --silent --show-error --retry 4 --retry-delay 15 --retry-max-time 120 --max-time 60 \
-  https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar \
+  "$(python3 scripts/build_dependencies.py url android-zxing)" \
   --output "$tools/zxing-core-3.5.3.jar"
-printf '%s  %s\n' 8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82 \
-  "$tools/zxing-core-3.5.3.jar" | sha256sum --check
-printf '%s\n' ca1349214a356cd7958651b2d5a0e1f3811a9c4b > "$tools/zxing.sha1"
+python3 scripts/build_dependencies.py verify android-zxing "$tools/zxing-core-3.5.3.jar"
 rustup toolchain install 1.95.0 --profile minimal --target aarch64-linux-android
 export RUSTUP_TOOLCHAIN=1.95.0
 export CARGO_TARGET_DIR="$PWD/.tmp/native-ci/rust-target"
 export BRIDGE_MOBILE_CLOUD_WORK="$PWD/.tmp/native-ci/cloud-build"
 curl --fail --location --silent --show-error --retry 2 \
-  https://raw.githubusercontent.com/rustls/rustls-platform-verifier/1aa691352a5e0c215210dfc9a3c2f2078639dc91/android-release-support/maven/org/rustls/rustls-platform-verifier/0.2.0/rustls-platform-verifier-0.2.0.aar \
+  "$(python3 scripts/build_dependencies.py url android-platform-verifier)" \
   --output "$tools/rustls-platform-verifier.aar"
-printf '%s  %s\n' aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b \
-  "$tools/rustls-platform-verifier.aar" | sha256sum --check
+python3 scripts/build_dependencies.py verify android-platform-verifier "$tools/rustls-platform-verifier.aar"
 kotlin_jars=("$ANDROID_HOME"/cmdline-tools/latest/lib/external/org/jetbrains/kotlin/kotlin-stdlib/*/kotlin-stdlib-*.jar)
 test "${#kotlin_jars[@]}" = 1
 test -f "${kotlin_jars[0]}"

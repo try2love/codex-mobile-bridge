@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise production cloud notification routing without a live cloud session."""
-import hashlib
+from build_dependencies import dependency, verify
 import os
 from pathlib import Path
 import subprocess
@@ -116,7 +116,7 @@ android_methods = "\n".join(method(android, signature) for signature in (
 jar = Path(os.environ.get('BRIDGE_MOBILE_JSON_JAR', ROOT / '.tmp/mobile-tools/json-20240303.jar'))
 if not jar.is_file():
     raise SystemExit('Set BRIDGE_MOBILE_JSON_JAR to the existing pinned org.json test fixture.')
-assert hashlib.sha256(jar.read_bytes()).hexdigest() == '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
+verify('android-test-json', jar)
 jdk = Path(os.environ['JAVA_HOME'])
 android_source = ROOT / 'mobile/android/src/io/github/try2love/codexbridge'
 subprocess.run([str(jdk / 'bin/javac'), '-encoding', 'UTF-8', '-cp', str(jar), '-d', str(WORK),

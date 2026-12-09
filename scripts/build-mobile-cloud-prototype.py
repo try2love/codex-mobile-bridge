@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build native cloud libraries with an existing Rust/Android/Xcode toolchain."""
 import argparse
-import hashlib
+from build_dependencies import verify
 import os
 from pathlib import Path
 import shutil
@@ -12,7 +12,6 @@ from native_build_paths import append_rust_flags, build_environment as private_b
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / 'mobile/shared/cloud'
-AAR_SHA256 = 'aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b'
 TARGETS = {'android': 'aarch64-linux-android', 'ios-sim': 'aarch64-apple-ios-sim', 'ios': 'aarch64-apple-ios', 'harmony': 'aarch64-unknown-linux-ohos'}
 
 
@@ -69,8 +68,10 @@ def main():
     if args.platform == 'android':
         if not args.ndk or not args.verifier_aar or not args.kotlin_jar:
             parser.error('Android requires --ndk, --verifier-aar and --kotlin-jar, or their documented environment variables.')
-        if hashlib.sha256(args.verifier_aar.read_bytes()).hexdigest() != AAR_SHA256:
-            parser.error('TLS AAR does not match rustls-platform-verifier 0.2.0.')
+        try:
+            verify('android-platform-verifier', args.verifier_aar)
+        except ValueError as error:
+            parser.error(str(error))
         compilers = list(args.ndk.glob('toolchains/llvm/prebuilt/*/bin/aarch64-linux-android26-clang'))
         if len(compilers) != 1:
             parser.error('Expected one ARM64 compiler in the NDK.')

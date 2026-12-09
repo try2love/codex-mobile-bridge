@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from build_dependencies import verify
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -35,8 +36,7 @@ sdk = tools/'sdk'
 build_tools = next(p for p in (sdk/'build-tools').iterdir() if (p/'aapt2').exists())
 android = next((sdk/'platforms').glob('*/android.jar'))
 zxing = tools/'zxing-core-3.5.3.jar'
-if hashlib.sha1(zxing.read_bytes()).hexdigest() != (tools/'zxing.sha1').read_text().strip():
-    raise SystemExit('ZXing checksum mismatch')
+verify('android-zxing', zxing)
 cloud = options.cloud_libs.resolve() if options.cloud_libs else None
 if cloud:
     for name in ('arm64-v8a/libcmb_cloud.so', 'arm64-v8a/libcmb_cloud_android.so', 'verifier.jar', 'kotlin-stdlib.jar'):

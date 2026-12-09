@@ -4,15 +4,15 @@ import os
 import shutil
 from pathlib import Path
 import subprocess
-import hashlib
+from build_dependencies import dependency, verify
 import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / '.tmp/mobile-cloud-diagnostics-tests'
 WORK.mkdir(parents=True, exist_ok=True)
 jar = Path(os.environ.get('BRIDGE_MOBILE_JSON_JAR', WORK / 'json-20240303.jar'))
 if not jar.exists():
-    urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)
-assert hashlib.sha256(jar.read_bytes()).hexdigest() == '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
+    urllib.request.urlretrieve(dependency('android-test-json')['url'], jar)
+verify('android-test-json', jar)
 stubs = {
 'android/content/Context.java': 'package android.content; public class Context {public static final String CLIPBOARD_SERVICE="clipboard",POWER_SERVICE="power"; public String getPackageName(){return "bridge.reviewtest";} public Object getSystemService(String name){return name.equals(POWER_SERVICE)?new android.os.PowerManager():new ClipboardManager();}}',
 'android/content/ClipData.java': 'package android.content; public class ClipData {public final String text; private ClipData(String value){text=value;} public static ClipData newPlainText(String label,CharSequence value){return new ClipData(value.toString());}}',

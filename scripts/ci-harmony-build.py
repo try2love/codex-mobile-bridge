@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build the unsigned Harmony package on an ephemeral GitHub Linux runner."""
-import hashlib
+from build_dependencies import dependency, verify
 import json
 import os
 from pathlib import Path
@@ -9,9 +9,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS_VERSION = '6.0.1.268'
-METADATA_COMMIT = '3c035617b43ad1c352f91f6aae8e062876d5298c'
-SDK_SHA256 = 'b2cb85f4ddd074d12d371e506072226776a709e80ab02d0b7c56f94a3daa6f0b'
+SDK = dependency('harmony-commandline-tools')
+TOOLS_VERSION = SDK['version']
 
 
 def main():
@@ -19,26 +18,23 @@ def main():
         raise SystemExit('This SDK setup is restricted to ephemeral GitHub-hosted runners')
     work = ROOT / '.tmp/harmony-ci'
     work.mkdir(parents=True, exist_ok=True)
-    metadata_url = ('https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/' +
-                    METADATA_COMMIT + '/versions/' + TOOLS_VERSION + '.json')
+    metadata_url = SDK['metadataUrl']
     with urllib.request.urlopen(metadata_url, timeout=30) as response:
         package = json.load(response)['platforms']['linux-x64']
     # Public metadata only supplies the Huawei download URL; the expected
-    # official archive digest is frozen in this reviewed build script.
+    # official archive digest is frozen in the reviewed dependency lock.
     url = urllib.parse.urlsplit(package['downloadUrl'])
-    if (url.scheme != 'https' or url.hostname != 'contentcenter-vali-drcn.dbankcdn.cn'
-            or package['sha256'] != SDK_SHA256
+    if (url.scheme != 'https' or url.hostname != SDK['downloadHost']
+            or package['sha256'] != SDK['sha256']
             or package['packageName'] != 'commandline-tools-linux-x64-' + TOOLS_VERSION + '.zip'):
         raise SystemExit('Unexpected Harmony SDK distribution metadata')
     archive = work / 'tools.zip'
     request = urllib.request.Request(package['downloadUrl'], headers={
         'User-Agent': 'Mozilla/5.0', 'Referer': 'https://developer.huawei.com/'})
-    digest = hashlib.sha256()
     with urllib.request.urlopen(request, timeout=120) as response, archive.open('wb') as output:
         while chunk := response.read(1024 * 1024):
-            output.write(chunk); digest.update(chunk)
-    if digest.hexdigest() != SDK_SHA256:
-        raise SystemExit('Harmony SDK checksum mismatch')
+            output.write(chunk)
+    verify('harmony-commandline-tools', archive)
     subprocess.run(['unzip', '-q', str(archive), '-d', str(work / 'tools')], check=True)
     archive.unlink()
     tools = next((work / 'tools').rglob('bin/hvigorw')).parent.parent
