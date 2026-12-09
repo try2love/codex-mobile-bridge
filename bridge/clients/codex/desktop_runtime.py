@@ -557,16 +557,21 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
             raise ValueError('普通启动接入组件身份已变化')
         command = _runtime_command(home)
         command += ['codex-desktop-runtime', '--configuration', str(root / 'settings.json'), '--']
-        record = {**value, 'command': command}
+        record = {**value, 'command': command, 'launcher': str(launcher)}
         target = root / 'ordinary-launch.json'
         if cancelled():
             return False
         if not target.exists() or _read(target) != record:
             _write(target, json.dumps(record))
         _record_environment(home,codex_launch,launcher)
-        if previous != str(launcher):
-            codex_launch.set_environment(launcher)
+        # Retire the old loaded job before the final environment write. An old
+        # pre-lock dispatcher may otherwise put its generation back mid-update.
         codex_launch.install_login_environment(launcher)
+        current = codex_launch.get_environment()
+        if current and not codex_launch.owned_launcher(current, root):
+            raise ValueError('已有其他 Codex 启动配置，保留原配置；当前连接不受影响')
+        if current != str(launcher):
+            codex_launch.set_environment(launcher)
         return True
 
 
@@ -584,6 +589,40 @@ def ordinary_launch_status(home):
         raise ValueError('普通启动登记记录无法核验')
     return {'state': 'unchecked', 'lastCheckedAt': value.get('checkedAt'),
             'lastError': value.get('lastError')}
+
+
+def current_launch_status(home):
+    """Read actual App-owned attachment evidence, independently of registration."""
+    try:
+        if takeover_disabled(home):
+            return {'state': 'disabled'}
+        value = settings(home)
+        if value is None:
+            return {'state': 'unconfigured'}
+        active = directory(home) / 'active.json'
+        if not active.exists() and not active.is_symlink():
+            return {'state': 'not-loaded'}
+        record = _read(active)
+        if (record.get('version') != VERSION or record.get('home') != value['home'] or
+                record.get('cli') != value['cli'] or record['app']['image'] != value['application']):
+            raise ValueError('Shared attachment configuration changed')
+        if record.get('ready') is not True:
+            for kind in ('app', 'host', 'adapter'):
+                if kind in record and process_identity(record[kind]['pid']) != record[kind]:
+                    raise ValueError('Starting attachment process changed')
+            return {'state': 'starting'}
+        verify_record(record)
+        endpoint = socket_path(home, record['generation'])
+        if record.get('socket') != str(endpoint):
+            raise ValueError('Shared attachment endpoint changed')
+        identity = verified_socket(endpoint)
+        if _read(active) != record or verified_socket(endpoint) != identity:
+            raise ValueError('Shared attachment changed during verification')
+        return {'state': 'loaded', 'appPid': record['app']['pid'],
+                'adapterPid': record['adapter']['pid'], 'runtimePid': record['runtime']['pid']}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # No endpoint token, command arguments, chat data or process environment.
+        return {'state': 'unavailable'}
 
 
 def record_ordinary_launch_status(home, *, ready=False, error=None):

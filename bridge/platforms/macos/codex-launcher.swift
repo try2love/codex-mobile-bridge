@@ -28,6 +28,11 @@ func privateFile(_ path: String, directory: Bool = false) -> Bool {
     guard lstat(path, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { return false }
     return info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG)
 }
+func privateRecord(_ path: String) -> [String: Any]? {
+    guard privateFile(path), let bytes = try? Data(contentsOf: URL(fileURLWithPath: path)),
+          bytes.count <= 65536 else { return nil }
+    return (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
+}
 func execute(_ command: [String], _ arguments: [String]) -> Never {
     let values = (command + arguments).map { strdup($0) } + [nil]
     values.withUnsafeBufferPointer { _ = execv(command[0], $0.baseAddress!) }
@@ -44,15 +49,31 @@ let own = URL(fileURLWithPath: canonical(CommandLine.arguments[0]))
 let root = own.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
 let recordPath = root + "/ordinary-launch.json"
 var configuration: [String: Any]?
-if privateFile(root, directory: true), privateFile(recordPath),
-   let bytes = try? Data(contentsOf: URL(fileURLWithPath: recordPath)), bytes.count <= 65536 {
-    configuration = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
+if privateFile(root, directory: true) {
+    configuration = privateRecord(recordPath)
 }
 if CommandLine.arguments.dropFirst() == ["--register-environment"] {
-    // A login job sets only the GUI default and exits. Respect another tool's
-    // explicit override and do nothing after the gateway has been removed.
+    // launchd runs this without the gateway, at login and on its short interval.
+    // Serialize with release/update, then re-read: an old job cannot reinstall
+    // a superseded generation or undo a completed opt-out.
+    guard privateFile(root, directory: true) else { exit(0) }
+    let lock = open(root + "/ordinary-launch.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard lock >= 0 else { exit(1) }
+    var lockInfo = stat()
+    guard fstat(lock, &lockInfo) == 0, lockInfo.st_uid == getuid(),
+          lockInfo.st_mode & S_IFMT == S_IFREG, lockInfo.st_mode & 0o077 == 0 else { exit(1) }
+    guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { exit(0) }
+    configuration = privateRecord(recordPath)
+    let takeoverPath = root + "/takeover.json"
+    var takeoverInfo = stat()
+    if lstat(takeoverPath, &takeoverInfo) == 0 {
+        guard let takeover = privateRecord(takeoverPath), takeover["version"] as? Int == 1,
+              takeover["home"] as? String == configuration?["home"] as? String,
+              takeover["enabled"] as? Bool == true else { exit(0) }
+    }
     guard let record = configuration, record["version"] as? Int == 1,
           record["enabled"] as? Bool != false,
+          record["launcher"] == nil || record["launcher"] as? String == own.path,
           let command = record["command"] as? [String], !command.isEmpty,
           access(command[0], X_OK) == 0 else { exit(0) }
     let read = Process(), output = Pipe()
@@ -62,6 +83,7 @@ if CommandLine.arguments.dropFirst() == ["--register-environment"] {
     let data = output.fileHandleForReading.readDataToEndOfFile(); read.waitUntilExit()
     guard read.terminationStatus == 0 || read.terminationStatus == 3 else { exit(1) }
     let previous = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? ""
+    if previous == own.path { exit(0) }
     if !previous.isEmpty {
         let old = URL(fileURLWithPath: previous)
         guard old.lastPathComponent == "codex-launcher",

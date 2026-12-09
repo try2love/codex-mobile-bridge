@@ -360,7 +360,8 @@ class Accounts:
             except (OSError, ValueError, TypeError, KeyError):
                 result['error'] = '共享接入配置无法读取，请重新初始化连接'
             if sys.platform == 'darwin':
-                from bridge.clients.codex.desktop_runtime import ordinary_launch_status
+                from bridge.clients.codex.desktop_runtime import current_launch_status, ordinary_launch_status
+                result['currentLaunch'] = current_launch_status(self.home)
                 try:
                     if result.get('disabled'):
                         self.launch_registration = None

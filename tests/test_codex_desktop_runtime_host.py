@@ -172,10 +172,10 @@ class AdapterLifecycleTests(unittest.TestCase):
              patch.object(host, 'process_identity', side_effect=self.identity), \
              patch.object(host.subprocess, 'Popen', side_effect=self.spawn), \
              patch.object(host, 'WebSocket', return_value=transport), \
-             patch.object(host.sys, 'stdin', SimpleNamespace(buffer=SimpleNamespace(readline=read_line))), \
              patch.object(host.sys, 'stdout', output):
             self.assertEqual(host._serve(self.config, self.app, ['app-server'], self.endpoint,
-                                         initialize, self.generation), 0)
+                                         initialize, self.generation,
+                                         input_stream=SimpleNamespace(readline=read_line)), 0)
         self.assertTrue(initialized.is_set())
         self.assertFalse(self.active.exists())
         transport.send.assert_called_once_with(initialize)

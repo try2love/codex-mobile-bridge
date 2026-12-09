@@ -451,9 +451,13 @@ class AccountsPanel {
     this.runtimeRegistration.hidden=runtime.disabled===true||!registration&&!registrationError;
     this.runtimeRegistration.className=registrationError&&registration?.state!=='ready'?'error':'account-muted';
     this.runtimeRegistration.textContent=runtime.disabled===true?'':registration?.state==='ready'
-      ?this.text(preparation.state==='ready'?'普通启动自动接入已登记。':'普通启动自动接入已登记；下次启动 Codex 时生效。')
+      ?this.text(runtime.currentLaunch||preparation.state==='ready'?'普通启动自动接入已登记。':'普通启动自动接入已登记；下次启动 Codex 时生效。')
       :registrationError?this.text(preparation.state==='ready'?'当前连接可用，但普通启动自动接入尚未就绪。':'普通启动自动接入尚未就绪。')+' '+this.text(registrationError)
       :this.text('正在核验普通启动自动接入。');
+    if(runtime.disabled!==true&&runtime.currentLaunch){
+      const loaded=({loaded:'本次 Codex 已加载接入组件。','not-loaded':'接入组件尚未加载；下次启动 Codex 时生效。',starting:'正在加载 Codex 接入组件。',unavailable:'本次 Codex 接入尚未核验，请检查连接状态。'})[runtime.currentLaunch.state];
+      if(loaded){this.runtimeRegistration.hidden=false;this.runtimeRegistration.textContent+=' '+this.text(loaded);}
+    }
     this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':'重新准备连接');
     this.initializeRuntime.disabled=this.busy||switching||(!this.desktop&&value.canManageDesktop===false);
     this.forceInitializeRuntime.hidden=!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);

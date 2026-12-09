@@ -575,7 +575,7 @@ class MetadataClient:
         self.client.close()
 
 
-def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
+def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *, input_stream=None):
     """The App-owned adapter is the sole native stdin holder on both platforms."""
     home = Path(config['home'])
     root = runtime.directory(home)
@@ -672,30 +672,12 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
             stopped.set()
 
     def input_loop():
-        from .desktop_runtime_host import _forward_input
+        from .desktop_runtime_host import DesktopInput, _forward_input
         from types import SimpleNamespace
-        class Input:
-            # Do not hold CPython's stdin buffer lock in a daemon at App EOF.
-            # Native exit may happen while the App still holds the pipe open.
-            pending = bytearray()
-
-            def readline(self, limit):
-                while True:
-                    end = self.pending.find(b'\n')
-                    if end >= 0 or len(self.pending) >= limit:
-                        count = min(end + 1 if end >= 0 else limit, limit)
-                        result = bytes(self.pending[:count])
-                        del self.pending[:count]
-                        return result
-                    data = os.read(sys.stdin.fileno(), 65536)
-                    if not data:
-                        result = bytes(self.pending)
-                        self.pending.clear()
-                        return result
-                    self.pending.extend(data)
         try:
             router.from_app(initialize)
-            _forward_input(Input(), SimpleNamespace(send=router.from_app), emit, stopped)
+            _forward_input(input_stream if input_stream is not None else DesktopInput(),
+                           SimpleNamespace(send=router.from_app), emit, stopped)
         except (OSError, ValueError, AppServerError):
             pass
         finally:
