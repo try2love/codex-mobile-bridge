@@ -104,11 +104,11 @@ jobs:
   native-codex:
     if: inputs.native_codex_acceptance == true && inputs.acceptance_only != true
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -122,7 +122,8 @@ jobs:
           import os, re, subprocess
           source = os.environ['SOURCE_REF']
           assert re.fullmatch('[0-9a-f]{40}', source), 'Exact source SHA required'
-          assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == source
+          subprocess.run(['git', 'merge-base', '--is-ancestor', source, 'HEAD'], check=True)
+          # prepare-upgrade-acceptance.py below rejects every product difference.
           PY
       - run: python -m pip install -r requirements-desktop.txt
       - run: python scripts/build-client-helpers.py
@@ -140,6 +141,9 @@ jobs:
           run-id: ${{ inputs.candidate_run_id }}
           github-token: ${{ github.token }}
       - name: Real official Codex normal exit, initialization and restart
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: python -B scripts/accept-windows-codex.py
       - uses: actions/upload-artifact@v4
         if: always()

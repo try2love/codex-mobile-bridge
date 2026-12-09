@@ -17,6 +17,49 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = 'https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix'
+BASELINE = '2.2.3-preview.3'
+
+
+def previous_gateway(work):
+    """Download the official previous preview only on the guarded hosted runner."""
+    require_hosted_windows()
+    repo = 'try2love/codex-mobile-bridge'
+    tag = 'v' + BASELINE
+    release = json.loads(subprocess.check_output(
+        ['gh', 'api', f'repos/{repo}/releases/tags/{tag}'], text=True, encoding='utf-8'))
+    if release.get('draft') or release.get('prerelease') is not True or release.get('tag_name') != tag:
+        raise RuntimeError('Expected the published Preview 3 baseline')
+    destination = work / 'previous-preview'
+    destination.mkdir()
+    name = f'Codex-Mobile-Bridge-{BASELINE}-Windows-x64-Setup.exe'
+    subprocess.run(['gh', 'release', 'download', tag, '--repo', repo, '--dir', str(destination),
+                    '--pattern', name, '--pattern', 'bridge-update.json'], check=True)
+    # Use the shipped signature verifier before installing the old public bytes.
+    script = '''const fs=require('node:fs'),path=require('node:path');
+const {manifest}=require('./desktop/features/updates/updater.cjs');
+const info=manifest(fs.readFileSync(path.join(process.argv[1],'bridge-update.json')),
+fs.readFileSync('desktop/features/updates/update-public-key.pem'),
+{current:process.argv[2],expected:process.argv[2],platform:'win32',arch:'x64',format:'exe',intent:'switch-version'});
+if(!info.asset)throw Error('Signed baseline installer is missing');
+console.log(JSON.stringify(info.asset));'''
+    asset = json.loads(subprocess.check_output(['node', '-e', script, str(destination), BASELINE],
+                                               cwd=ROOT, text=True, encoding='utf-8'))
+    package = destination / name
+    if (asset['name'] != name or package.stat().st_size != asset['size']
+            or hashlib.sha256(package.read_bytes()).hexdigest() != asset['sha256']):
+        raise RuntimeError('Published baseline installer differs from its signed manifest')
+    return package
+
+
+def install_gateway(package, destination):
+    require_hosted_windows()
+    if any(char in str(package) + str(destination) for char in '\"\r\n&|<>^%'):
+        raise RuntimeError('Unsafe isolated installer path')
+    subprocess.run('"' + str(package) + '" /S /D=' + str(destination), check=True, timeout=180)
+    runtime = destination / 'resources/gateway/codex-mobile-gateway.exe'
+    if not runtime.is_file():
+        raise RuntimeError('Installed gateway runtime is missing')
+    return runtime
 
 
 def require_hosted_windows():
@@ -206,6 +249,7 @@ def main():
     work = ROOT/'.tmp/windows-official-codex'
     work.mkdir(parents=True, exist_ok=False)
     result = {'ok': False, 'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+              'productSource': os.environ.get('SOURCE_REF'), 'baseline': BASELINE,
               'officialDownload': URL, 'modelMessages': 0, 'accountImported': False, 'checks': []}
     bridge = app = api = None
     ordinary_environment = None
@@ -297,7 +341,8 @@ def main():
             if native_runtime and 'config.toml' in changes:
                 result['nativeRuntimeConfigChanges'] = preserved_user_configuration(
                     tomllib.loads(fixtures['config.toml'].decode('utf-8')),
-                    tomllib.loads((home/'config.toml').read_text(encoding='utf-8')), workers[0])
+                    tomllib.loads((home/'config.toml').read_text(encoding='utf-8')),
+                    desktop_runtime.settings(home)['launcher'])
                 changes.remove('config.toml')
             sessions = len(list(home.glob('sessions/**/*.jsonl')))
             if changes or sessions or LocalApi.posts:
@@ -330,18 +375,15 @@ def main():
             raise RuntimeError('Fresh official App did not start')
         # Let the real first-launch menu become accessible; no real sign-in is performed.
         time.sleep(8)
-        packages = list((ROOT/'.tmp/windows-official-artifact').rglob('Codex-Mobile-Bridge-2.2.2-Windows-x64.zip'))
+        candidate_version = json.loads((ROOT/'package.json').read_text())['version']
+        packages = list((ROOT/'.tmp/windows-official-artifact').rglob(
+            f'Codex-Mobile-Bridge-{candidate_version}-Windows-x64-Setup.exe'))
         if len(packages) != 1:
             raise RuntimeError('Exact CI Windows gateway package is missing')
         distribution = work/'gateway-package'
-        with zipfile.ZipFile(packages[0]) as package:
-            for item in package.infolist():
-                if not (distribution/item.filename).resolve().is_relative_to(distribution.resolve()):
-                    raise RuntimeError('Unsafe gateway archive member')
-            package.extractall(distribution)
-        workers = list(distribution.rglob('codex-mobile-gateway.exe'))
-        if len(workers) != 1:
-            raise RuntimeError('Packaged gateway runtime is not unique')
+        baseline_package = previous_gateway(work)
+        workers = [install_gateway(baseline_package, distribution)]
+        result['baselinePackageSha256'] = hashlib.sha256(baseline_package.read_bytes()).hexdigest()
         (data/'desktop.json').write_text(json.dumps({'codexHome': str(home), 'codexBin': str(runtime),
             'autoStart': False, 'lan': False, 'tunnel': False, 'connections': []}), encoding='utf-8')
         bridge = Gateway(workers[0], data, work/'gateway-stderr.log')
@@ -450,6 +492,39 @@ def main():
             previous = {pid: previous_processes[pid] for pid in before['mainPids']}
             request = {'action': 'initializeDesktopRuntime', 'confirmed': True, 'tasksConfirmed': True,
                        'requestId': str(uuid.uuid4())}
+            if attempt == 0:
+                # Establish actual P3 runtime records with the original App before
+                # replacing the gateway. A failed handshake is the reported bug,
+                # not permission to synthesize records or terminate its owner.
+                old_state = bridge.initialize(request)
+                if old_state.get('phase') == 'failed' and old_state.get('taskStateUnavailable'):
+                    old_state = bridge.initialize({**request, 'requestId': str(uuid.uuid4()),
+                                                   'acknowledgeUnavailable': True})
+                result['baselineInitialization'] = {
+                    key: old_state[key] for key in ('phase', 'error', 'taskStateUnavailable') if key in old_state}
+                old_settings = desktop_runtime.directory(home)/'settings.json'
+                old_active = desktop_runtime.directory(home)/'active.json'
+                if not old_settings.is_file() or not old_active.is_file():
+                    raise RuntimeError('Preview 3 did not create native runtime records; upgrade was not exercised')
+                original_record = desktop_runtime._read(old_active)
+                if original_record.get('ready') is not True:
+                    raise RuntimeError('Preview 3 native adapter did not reach its recorded ready state')
+                desktop_runtime.verify_record(original_record)
+                unchanged_fixture(native_runtime=True)
+                fixtures['config.toml'] = (home/'config.toml').read_bytes()
+                preserved = {path: path.read_bytes() for path in (home/'auth.json', home/'config.toml',
+                    data/'desktop.json', old_settings, old_active)}
+                bridge.close(); bridge = None
+                workers = [install_gateway(packages[0], distribution)]
+                if any(path.read_bytes() != contents for path, contents in preserved.items()):
+                    raise RuntimeError('In-place gateway installation changed the retained profile')
+                desktop_runtime.verify_record(original_record)
+                result['preview3Upgrade'] = {'realInstallers': True, 'sameInstallation': True,
+                    'retainedOldAdapter': True, 'profileFilesUnchanged': len(preserved)}
+                bridge = Gateway(workers[0], data, work/'upgraded-gateway-stderr.log')
+                before, previous_processes = owner_snapshot()
+                previous = {pid: previous_processes[pid] for pid in before['mainPids']}
+                request['requestId'] = str(uuid.uuid4())
             state = bridge.initialize(request)
             result.setdefault('initializationStates', []).append({
                 key: state[key] for key in ('phase', 'error', 'taskStateUnavailable') if key in state})
@@ -488,8 +563,8 @@ def main():
                 raise RuntimeError('Actual initialization failed: '+str(state.get('error')))
             after = ready_owner()
             # The packaged initialization already performs the real metadata
-            # handshake in wait_ready(native_runtime=True). Windows deliberately
-            # rejects a source Python process at this same-image-only pipe.
+            # handshake in wait_ready(native_runtime=True). A source Python
+            # process is not a registered packaged gateway peer.
             # Independently verify the restarted UI and live owner record here.
             deadline = time.monotonic()+60
             while time.monotonic() < deadline:

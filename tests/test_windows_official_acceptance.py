@@ -68,3 +68,23 @@ class OfficialWindowsAcceptanceGuardTests(unittest.TestCase):
         with patch.object(acceptance.sys, 'platform', 'win32'), \
                 patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted'}):
             acceptance.require_hosted_windows()
+
+    def test_previous_gateway_and_installation_cannot_run_on_a_daily_machine(self):
+        with patch.object(acceptance.sys, 'platform', 'win32'), \
+                patch.dict(os.environ, {'GITHUB_ACTIONS': '', 'RUNNER_ENVIRONMENT': ''}), \
+                patch.object(acceptance.subprocess, 'run') as run, \
+                patch.object(acceptance.subprocess, 'check_output') as output:
+            with self.assertRaisesRegex(RuntimeError, 'disposable GitHub-hosted'):
+                acceptance.previous_gateway(ROOT/'fixture')
+            with self.assertRaisesRegex(RuntimeError, 'disposable GitHub-hosted'):
+                acceptance.install_gateway(ROOT/'fixture.exe', ROOT/'fixture')
+            run.assert_not_called()
+            output.assert_not_called()
+
+    def test_installer_rejects_shell_metacharacters_before_running(self):
+        with patch.object(acceptance, 'require_hosted_windows'), \
+                patch.object(acceptance.subprocess, 'run') as run:
+            for name in ('unsafe&name', 'unsafe%name', 'unsafe\nname', 'unsafe"name'):
+                with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'Unsafe'):
+                    acceptance.install_gateway(Path(name), ROOT/'fixture')
+            run.assert_not_called()
