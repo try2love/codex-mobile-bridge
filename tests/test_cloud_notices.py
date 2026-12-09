@@ -13,6 +13,7 @@ from bridge.features.network.cloud_crypto import open_notice, public_key, seal_n
 from bridge.features.network.cloud_notices import reply
 from bridge.features.notifications.cloud import CloudNotifications
 from bridge.features.notifications.events import MobileEvents
+from bridge.features.updates.mobile import MobileUpdates
 
 
 def encoded(key):
@@ -49,13 +50,18 @@ class CloudNoticeTests(unittest.TestCase):
         self.addCleanup(outbox.close)
         mobile = MobileEvents(directory)
         manager = SimpleNamespace(mobile=mobile, mobile_snapshot=lambda after: {**mobile.read(after), 'enabled': True})
+        updates = MobileUpdates(directory)
+        self.addCleanup(updates.close)
+        updates.announcements.fetch = lambda: [{'version': '2.2.3', 'notes': 'Fixture release', 'size': 123,
+                                               'sha256': 'a' * 64, 'prerelease': False}]
+        updates.announcements.refresh()
         owner = SimpleNamespace(ws=socket, access_generations={}, access_lock=threading.Lock(),
                                 authority_context=lambda: (config, 'fixture', 1),
                                 authority_matches=lambda context: context == (config, 'fixture', 1),
                                 account_identity=lambda _: (origin, account, gateway),
                                 pin=lambda identifier: pin if identifier == binding and permitted else None,
                                 accounts=SimpleNamespace(request=cloud_request), notifications=outbox,
-                                gateway=SimpleNamespace(notifications=manager),
+                                gateway=SimpleNamespace(notifications=manager, mobile_updates=updates),
                                 secret={'control_private': encoded(desktop_private), 'preview_private': encoded(b'\x04' * 32)})
         mobile.append(['synthetic-event'], {'id': 'fixture-chat', 'host': 'local'}, 'Example', 'Body', True)
         request = str(uuid.uuid4())
@@ -69,6 +75,8 @@ class CloudNoticeTests(unittest.TestCase):
         value = json.loads(open_notice(origin, binding, request, 'snapshot_reply', phone_private, desktop_public, ciphertext))
         self.assertEqual(value['events'][0]['threadId'], 'fixture-chat')
         self.assertTrue(value['events'][0]['unread'])
+        self.assertEqual(value['appUpdate']['releases'][0]['version'], '2.2.3')
+        self.assertNotIn('Fixture release', str(status))
         self.assertGreater(value['events'][0]['notification_expires_at'], time.time())
         with self.assertRaises(Exception):
             open_notice(origin, binding, str(uuid.uuid4()), 'snapshot_reply', phone_private, desktop_public, ciphertext)

@@ -90,6 +90,8 @@ PR 的 `change-scope` 使用 `scripts/ci-test-scope.py` 分别选择后端、UI 
 
 Android 后台通知定向验证：`python scripts/test-mobile-events.py` 通过真实 JSON 和回环 HTTP 覆盖增量读取、服务重建续收、事件去重、流重置、登录/删除竞态、多电脑隔离与暂停，以及四地址来源选择、禁用时在途响应、重新开启的历史基线；首次运行下载并校验固定版本的 JVM JSON 测试依赖。`python scripts/test-mobile-notification-permissions.py --android-only` 验证 Android 通知权限、手动后台开关与启动失败回退。两者读取 `JAVA_HOME`。系统服务、锁屏通知、点击跳转与电池行为在 Android 设备或模拟器上另行验收。
 
+Android 更新提醒原生验收：`python scripts/test-android-app-updates.py --device <已启动设备> --keystore <已有签名文件>`，签名密码由 `CMB_ANDROID_STORE_PASSWORD` 传入。使用独立 `updatenotificationtest` 应用验证首次提醒、跳过/去重、重启、通知权限/频道关闭、聊天不被打断及横向按钮；只清理自己的夹具，不清空现有 Test。省略 `--device` 仅编译夹具。后端配套用例是 `test_release_announcements.py`、`test_mobile_updates.py` 和 `test_cloud_notices.py`。
+
 `python scripts/test-android-task-notifications.py` 复用已准备的 JVM JSON 依赖，编译生产通知呈现器并用系统服务替身验证不同事件独立保留、重试去重、点击路由及清理边界；不代表 Android 厂商通知分组或真机点击体验已通过。
 
 `python scripts/test-mobile-urls.py --android-only` 编译并执行 Android URL 与通知页面复用的边界验证；完整双平台入口还需 macOS 的 Swift 工具链。

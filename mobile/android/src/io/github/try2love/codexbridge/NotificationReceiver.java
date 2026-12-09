@@ -144,6 +144,8 @@ final class NotificationReceiver implements AutoCloseable {
 
   private void check(Computer computer) {
     EventClient.Read read = new EventClient.Read();
+    read.appUpdates = prefs.getBoolean(AppUpdateNotifications.ENABLED, true);
+    read.userAgent = MobileIdentity.userAgent(context);
     long started = System.nanoTime();
     synchronized (this) {
       if (!current(computer) || computer.read != null) return;
@@ -188,6 +190,7 @@ final class NotificationReceiver implements AutoCloseable {
 
   private void readInbox(Computer computer, EventClient.Read read) throws Exception {
       synchronized (this) { if (!current(computer)) return; }
+      read.appUpdates = prefs.getBoolean(AppUpdateNotifications.ENABLED, true);
       long reading=System.nanoTime();CloudDiagnostics.record("notice.inbox",computer.diagnosticSource+" start",0);
       JSONObject data = EventClient.read(computer.cloud==null?computer.origin:computer.cloud.origin, computer.checkpoint.cursor, read,
           computer.legacyInbox ? computer.checkpoint.stream : null, computer.legacyInbox ? computer.revision : null,computer.cloud);
@@ -200,6 +203,7 @@ final class NotificationReceiver implements AutoCloseable {
           if (!current(computer)) return;
           ComputerNotifications.update(computer.origin, computer.cloud==null?EventClient.sessionCookie(
               CookieManager.getInstance().getCookie(computer.origin + "/"), computer.origin):computer.cloud.identity(), data);
+          AppUpdateNotifications.receive(context, data.optJSONObject("appUpdate"));
         }
       }
       if (data.optBoolean("enabled")) receive(computer, checkpoint, data, received);

@@ -36,6 +36,7 @@ public final class MobileEventTests {
   void cutSubscriptions()throws IOException {for(Socket client:subscriptions)client.close();subscriptions.clear();}
   volatile String stream="fixture-stream";volatile int cursor=200,status=200,subscriptionStatus=200,unread=-1;volatile boolean enabled=true,pollCapable=false;
   volatile long revision;
+  volatile JSONObject appUpdate;
   synchronized void changed(){revision++;notifyAll();}
   void advance(int value){cursor=value;changed();}
   volatile CountDownLatch received,release;final AtomicBoolean slow=new AtomicBoolean();
@@ -45,7 +46,7 @@ public final class MobileEventTests {
   void serve(Socket client){try(client){
    ByteArrayOutputStream raw=new ByteArrayOutputStream();int c;while((c=client.getInputStream().read())!=-1){raw.write(c);byte[] b=raw.toByteArray();int n=b.length;if(n>=4&&b[n-4]==13&&b[n-3]==10&&b[n-2]==13&&b[n-1]==10)break;}
    String headers=raw.toString("UTF-8"),target=headers.split(" ")[1];targets.add(target);requestHeaders.add(headers);
-   check(headers.toLowerCase(Locale.ROOT).contains("origin: "+origin()),"Origin header retained");check(headers.contains(EventClient.USER_AGENT),"Native user agent retained");
+   check(headers.toLowerCase(Locale.ROOT).contains("origin: "+origin()),"Origin header retained");check(headers.contains(EventClient.USER_AGENT)||headers.contains(MobileIdentity.userAgent(null)),"Native user agent retained");
    if(target.equals("/api/updates")){
     if(subscriptionStatus!=200){client.getOutputStream().write(("HTTP/1.1 "+subscriptionStatus+" Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));return;}
     subscriptions.add(client);
@@ -61,7 +62,7 @@ public final class MobileEventTests {
    if(slow.compareAndSet(true,false)){received.countDown();release.await(5,TimeUnit.SECONDS);}
    if(target.equals("/api/mobile/events/read"))unread=0;
    long after=target.equals("/api/mobile/events/read")?cursor:target.contains("?after=")?Long.parseLong(target.split("\\?after=")[1].split("&")[0]):0;
-   if(target.contains("&wait=60&")&&target.endsWith("revision="+String.format("%032x",revision))){
+   if(target.contains("&wait=60&")&&target.contains("revision="+String.format("%032x",revision))){
     synchronized(this){wait(1000);}
    }
    // Keep events and metadata on one cursor while the test thread advances it.
@@ -70,6 +71,7 @@ public final class MobileEventTests {
    JSONArray summary=new JSONArray().put(new JSONObject().put("provider","claude").put("kind",responseCursor%2==0?"request":"completion").put("sequence",responseCursor));
    JSONObject value=new JSONObject().put("clients",new JSONArray().put(new JSONObject().put("id","claude").put("enabled",true).put("unread",enabled?(unread<0?responseCursor:unread):0))).put("summary",summary).put("streamId",stream).put("cursor",responseCursor).put("events",events).put("enabled",enabled);
    if(pollCapable)value.put("longPoll",60).put("revision",String.format("%032x",revision));
+   if(appUpdate!=null&&target.contains("appUpdates=1"))value.put("appUpdate",appUpdate);
    byte[] body=value.toString().getBytes(StandardCharsets.UTF_8);
    String head="HTTP/1.1 "+status+" OK\r\nContent-Type: application/json\r\nContent-Length: "+body.length+"\r\nConnection: close\r\n\r\n";
    client.getOutputStream().write(head.getBytes(StandardCharsets.UTF_8));client.getOutputStream().write(body);responseBytes.add(body.length);
@@ -116,11 +118,16 @@ public final class MobileEventTests {
    first.hold();NotificationReceiver receiver=receiver(app);receiver.configure(true,true);
    check(receiver.status()==NotificationReceiver.Status.RETRYING,"Initial connection remains pending until a successful read");first.release.countDown();
    poll(receiver,app,address,200);check(delivered.isEmpty(),"Initial baseline suppresses history");
+   int updateReads=AppUpdateNotifications.received.size();
+   first.appUpdate=new JSONObject().put("schema",1).put("releases",new JSONArray());first.changed();
+   until(()->AppUpdateNotifications.received.size()>updateReads,"Update invalidation reuses inbox subscription");
+   check(cursor(app,address)==200&&delivered.isEmpty(),"Update-only invalidation does not produce task alerts or advance cursor");
    status(receiver,NotificationReceiver.Status.RECEIVING);int changes=statusChanges.get();
    int writes=prefs.commits.get(),requests=first.responseBytes.size();count(receiver,first,requests);
    check(prefs.commits.get()==writes,"Unchanged reads avoid synchronous checkpoint writes");
    check(statusChanges.get()==changes,"Unchanged reads avoid redundant status updates");
-   check(first.targets.get(first.targets.size()-1).endsWith("?after=200"),"Incremental cursor");
+   check(first.targets.get(first.targets.size()-1).endsWith("?after=200&appUpdates=1"),"Incremental cursor and update opt-in");
+   check(first.requestHeaders.get(first.requestHeaders.size()-1).contains("BridgeMobile/2.2.3-preview.4-Android BridgeBuild/137"),"Notification requests refresh the real installed device version");
    check(first.responseBytes.get(first.responseBytes.size()-1)<500,"Change reads avoid downloading old messages");
    first.advance(201);poll(receiver,app,address,201);check(delivered.size()==1,"Attention delivered");
    check(deliveredEvents.get(0).getString("kind").equals("attention")&&deliveredEvents.get(0).getString("title").equals("Codex 需要你处理"),"Attention copy reaches the original notification route");
@@ -223,7 +230,7 @@ public final class MobileEventTests {
     .put(cloudSource(second,"account-b","binding-b",b,"b".repeat(32)))));
    CloudNotificationSources.Source rebound=CloudNotificationSources.get(a);receiver.configure(true,true);
    until(()->!restarted.responseBytes.isEmpty(),"New loopback port resumes persisted cloud checkpoint");
-   check(restarted.targets.stream().anyMatch(target->target.endsWith("?after=201"))&&delivered.size()==deliveredBeforeRestart,"Port and authority changes do not replay cloud events");
+   check(restarted.targets.stream().anyMatch(target->target.endsWith("?after=201&appUpdates=1"))&&delivered.size()==deliveredBeforeRestart,"Port and authority changes do not replay cloud events");
    restarted.advance(202);until(()->cloudCursor(app,rebound)==202,"Recreated cloud source receives the next event");
    check(delivered.size()==deliveredBeforeRestart+1,"Next cloud event posts once after recreation");
    restarted.hold();restarted.advance(203);check(restarted.received.await(5,TimeUnit.SECONDS),"Cloud removal races an actual read");

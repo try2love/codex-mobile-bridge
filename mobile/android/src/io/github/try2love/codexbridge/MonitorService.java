@@ -34,6 +34,10 @@ public final class MonitorService extends Service {
 
   static void bindingsChanged() { ComputerNotifications.clear(); refresh(); }
   static void retrySources() { CloudNotificationSources.retry();refresh(); }
+  static void refreshAppUpdates() {
+    MonitorService current=service;
+    if(current!=null)current.main.post(()->{if(!current.destroyed){current.configure();current.receiver.reconnect();}});
+  }
 
   static void refresh() {
     MonitorService current = service;
@@ -105,7 +109,7 @@ public final class MonitorService extends Service {
     if (intent != null && "pause".equals(intent.getAction()))
       prefs.edit().putBoolean("backgroundNotifications", false).apply();
     if (prefs.getBoolean("backgroundNotifications", false)
-        && prefs.getBoolean("alerts", false)
+        && (prefs.getBoolean("alerts", false)||prefs.getBoolean(AppUpdateNotifications.ENABLED,true))
         && ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled()) {
       try { promote(); }
       catch (RuntimeException denied) { prefs.edit().putBoolean("backgroundNotifications", false).apply(); }
@@ -118,7 +122,7 @@ public final class MonitorService extends Service {
   private void configure() {
     SharedPreferences prefs = getSharedPreferences("bridge", 0);
     boolean background = prefs.getBoolean("backgroundNotifications", false)
-        && prefs.getBoolean("alerts", false)
+        && (prefs.getBoolean("alerts", false)||prefs.getBoolean(AppUpdateNotifications.ENABLED,true))
         && ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled();
     if (!background) {
       if (foreground) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf(); }
@@ -158,7 +162,7 @@ public final class MonitorService extends Service {
 
   private static String statusText(NotificationReceiver.Status status) {
     switch (status) {
-      case RECEIVING: return "正在接收任务提醒";
+      case RECEIVING: return "正在接收提醒";
       case RETRYING: return "正在重试";
       default: return "请重新登录";
     }

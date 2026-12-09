@@ -545,7 +545,41 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   ui=new SettingsUi(SettingsUi.themed(this));root.setBackgroundColor(pageColor());status.setTextColor(mutedColor());
   if(web==null){if(!offlinePages.showing())home();}else{web.setBackgroundColor(pageColor());if(chatMenu!=null)chatMenu.setColorFilter(textColor());syncWebTheme();}
  }
- @Override public void onSharedPreferenceChanged(SharedPreferences preferences,String key){if("settingsTheme".equals(key))applyTheme();}
+ @Override public void onSharedPreferenceChanged(SharedPreferences preferences,String key){if("settingsTheme".equals(key))applyTheme();if(AppUpdateNotifications.AVAILABLE.equals(key))maybeAppUpdate();}
+ private AlertDialog appUpdatePrompt;
+ @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused&&prefs!=null)maybeAppUpdate();}
+ void maybeAppUpdate(){
+  if(!resumed||isFinishing()||isDestroyed()||!hasWindowFocus()||appUpdatePrompt!=null||!AppUpdateNotifications.pending(this))return;
+  // Never place an update dialog over a chat, its draft, or a permission card.
+  if(web!=null||settingsPage!=null&&settingsPage.isShowing()){AppUpdateNotifications.notifyPending(this);return;}
+  showAppUpdate(null);
+ }
+ void showAppUpdate(Dialog parent){
+  MobileRelease release=AppUpdateNotifications.available(this);if(release!=null)showAppUpdateRelease(release,parent);
+ }
+ void showAppUpdateRelease(MobileRelease release,Dialog parent){
+  if(appUpdatePrompt!=null||isFinishing()||isDestroyed())return;
+  LinearLayout actions=new LinearLayout(ui.context);actions.setOrientation(LinearLayout.HORIZONTAL);actions.setGravity(Gravity.CENTER_VERTICAL);actions.setPadding(dp(16),dp(4),dp(16),dp(8));
+  HorizontalScrollView actionStrip=new HorizontalScrollView(ui.context);actionStrip.setFillViewport(true);actionStrip.addView(actions,new FrameLayout.LayoutParams(-1,-2));
+  AlertDialog prompt=new AlertDialog.Builder(ui.context).setTitle(L("发现新版本")+" "+release.version).setMessage(release.notes).setView(actionStrip).create();
+  String[] labels={"GitHub Releases ↗",L("更新"),L("跳过")};int[] ids={android.R.id.button2,android.R.id.button1,android.R.id.button3};
+  Runnable[] next={()->openUpdateUrl(release.page()),()->chooseUpdateDownload(release,parent),()->AppUpdateNotifications.skip(this,release)};
+  for(int i=0;i<labels.length;i++){
+   Button action=new Button(ui.context);action.setId(ids[i]);action.setText(labels[i]);action.setAllCaps(false);action.setTextSize(14);action.setTextColor(i==2?ui.muted:ui.accent);action.setSingleLine(true);
+   action.setMinimumWidth(dp(48));action.setMinWidth(dp(48));action.setMinHeight(dp(48));action.setPadding(dp(6),0,dp(6),0);
+   final Runnable click=next[i];ui.clickable(action,()->{prompt.dismiss();click.run();});
+   if(i==0)action.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+   actions.addView(action,new LinearLayout.LayoutParams(i==0?0:-2,dp(48),i==0?1:0));
+  }
+  appUpdatePrompt=prompt;prompt.setOnDismissListener(d->appUpdatePrompt=null);prompt.show();
+  AppUpdateNotifications.shown(this,release);AppUpdateNotifications.clear(this);
+ }
+ void toggleAppUpdateNotifications(){
+  boolean enabled=!prefs.getBoolean(AppUpdateNotifications.ENABLED,true);
+  prefs.edit().putBoolean(AppUpdateNotifications.ENABLED,enabled).apply();
+  if(!enabled)AppUpdateNotifications.clear(this);
+  MonitorService.refreshAppUpdates();if(enabled)maybeAppUpdate();
+ }
  String L(String value){return MobileStrings.text(this,value);}
  int dp(int n){return (int)(getResources().getDisplayMetrics().density*n);}
  TextView text(String value,int size){TextView t=new TextView(ui.context);t.setText(value);t.setTextSize(size);t.setTextColor(textColor());t.setPadding(0,dp(5),0,dp(5));return t;}
@@ -1184,7 +1218,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    final boolean saved=ok;runOnUiThread(()->{savingDownload=false;if(isFinishing()||isDestroyed())return;if(task==downloadTask){if(saved)cancelDownload();else renderDownload();Toast.makeText(this,L(saved?"文件已保存":"保存失败，请重试"),Toast.LENGTH_LONG).show();}else renderDownload();});
   });
  }
- boolean openIntent(Intent intent){final int request=++navigationRequest;try{String base=intent.getStringExtra("origin"),thread=intent.getStringExtra("thread"),host=intent.getStringExtra("host");Uri link=intent.getData();if(link!=null){if(!"codexbridge".equals(link.getScheme())||!"open".equals(link.getHost()))return false;base=link.getQueryParameter("origin");thread=link.getQueryParameter("thread");host=link.getQueryParameter("host");}if(base==null)return false;if(openCloudNotification(base,thread,host==null?"local":host))return true;base=activeChannel(base);if(!saved().contains(base)){message(L("请先扫码保存通知对应的电脑，再打开聊天。"));return false;}String target=thread==null||thread.isEmpty()?base+"/":GatewayURL.chat(base,thread,host==null?"local":host);requestConnection(true);if(thread==null||thread.isEmpty()||!reuseChat(target,base,request))connect(target);return true;}catch(Exception e){message(L("通知链接无效"));return false;}}
+ boolean openIntent(Intent intent){if(AppUpdateNotifications.ACTION.equals(intent.getAction())){root.post(()->showAppUpdate(null));return web!=null;}final int request=++navigationRequest;try{String base=intent.getStringExtra("origin"),thread=intent.getStringExtra("thread"),host=intent.getStringExtra("host");Uri link=intent.getData();if(link!=null){if(!"codexbridge".equals(link.getScheme())||!"open".equals(link.getHost()))return false;base=link.getQueryParameter("origin");thread=link.getQueryParameter("thread");host=link.getQueryParameter("host");}if(base==null)return false;if(openCloudNotification(base,thread,host==null?"local":host))return true;base=activeChannel(base);if(!saved().contains(base)){message(L("请先扫码保存通知对应的电脑，再打开聊天。"));return false;}String target=thread==null||thread.isEmpty()?base+"/":GatewayURL.chat(base,thread,host==null?"local":host);requestConnection(true);if(thread==null||thread.isEmpty()||!reuseChat(target,base,request))connect(target);return true;}catch(Exception e){message(L("通知链接无效"));return false;}}
  boolean reuseChat(String target,String base,int request){
   if(web==null||!base.equals(origin)||!GatewayURL.isChatPage(web.getUrl(),pageOrigin))return false;
   final WebView current=web;final int ticket=generation;
@@ -1256,14 +1290,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  void cloudProgress(String name){clear();header(true);status.setVisibility(View.GONE);LinearLayout panel=column();panel.setGravity(Gravity.CENTER_VERTICAL);panel.setPadding(dp(24),0,dp(24),0);entryProgress=panel;root.addView(panel,new LinearLayout.LayoutParams(-1,0,1));panel.addView(text(L("正在连接 · ")+name,20));panel.addView(button(L("取消"),this::home));}
  void settings(){if(settingsPage==null||!settingsPage.isShowing()){settingsPage=new SettingsPage(this,0);settingsPage.show();}}
  void reopenSettings(SettingsPage previous){if(previous!=settingsPage||!previous.isShowing()||previous.isClosing())return;SettingsPage replacement=previous.replacement();previous.dismiss();settingsPage=replacement;settingsPage.show();}
- String mobileUserAgent(){
-  try{
-   android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
-   String model=android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL;
-   return "BridgeMobile/"+info.versionName+"-Android BridgeModel/"+java.net.URLEncoder.encode(model,"UTF-8").replace("+","%20")+
-     " BridgeOS/"+android.os.Build.VERSION.RELEASE+" BridgeBuild/"+(android.os.Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode);
-  }catch(android.content.pm.PackageManager.NameNotFoundException|java.io.UnsupportedEncodingException unavailable){return "BridgeMobile/0.1-Android";}
- }
+ String mobileUserAgent(){return MobileIdentity.userAgent(this);}
  String appVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "2.0.0";}}
  void openUpdateUrl(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){message(L("没有可用的浏览器，请在电脑上打开 GitHub Release。"));}}
  void checkUpdate(Dialog dialog,View check,TextView updateStatus){
@@ -1293,7 +1320,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     if(result==null){updateStatus.setText(L("当前已是此通道最新版本。"));return;}
     final String skipKey="skip-mobile-update:"+MobileRelease.channel(current),title=L(result.version.equals(prefs.getString(skipKey,""))?"已跳过此版本，仍可手动更新":"发现新版本")+" "+result.version;
     updateStatus.setText(title);
-    new AlertDialog.Builder(ui.context).setTitle(title).setMessage(L("App 会在本机下载并打开系统安装器，已保存的电脑与登录状态会保留。")+"\n\n"+result.notes).setNegativeButton(L("跳过此版本"),(d,w)->{prefs.edit().putString(skipKey,result.version).apply();updateStatus.setText(L("已跳过此版本，仍可手动更新")+" "+result.version);}).setNeutralButton(L("打开 GitHub 版本页"),(d,w)->openUpdateUrl(result.page())).setPositiveButton(L("下载并安装"),(d,w)->chooseUpdateDownload(result,dialog)).show();
+    try{AppUpdateNotifications.receive(this,new JSONObject().put("schema",1).put("releases",new JSONArray().put(AppUpdateNotice.encode(result).put("prerelease",result.version.contains("-")))));}catch(JSONException ignored){}
+    showAppUpdateRelease(result,dialog);
    });
   });
  }
@@ -1390,7 +1418,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(prefs.getBoolean("backgroundNotifications",false)){prefs.edit().putBoolean("backgroundNotifications",false).apply();MonitorService.refresh();return;}
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},26);return;}
   if(!((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled()){message(L("请在系统设置中允许通知。"));return;}
-  prefs.edit().putBoolean("alerts",true).putBoolean("backgroundNotifications",true).apply();monitor();
+  prefs.edit().putBoolean("backgroundNotifications",true).apply();monitor();
   if(!MonitorService.startBackground(this))message(L("后台通知启动失败，请重新打开 App 后再试。"));
  }
  void requestStartupNotifications(){
@@ -1401,7 +1429,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},25);return;}
   prefs.edit().putBoolean("alerts",((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled()).apply();
  }
- void toggleNotifications(){if(prefs.getBoolean("alerts",false)){prefs.edit().putBoolean("alerts",false).putBoolean("backgroundNotifications",false).apply();MonitorService.refresh();return;}if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},22);return;}if(!((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled()){message(L("请在系统设置中允许通知。"));return;}prefs.edit().putBoolean("alerts",true).apply();monitor();}
+ void toggleNotifications(){if(prefs.getBoolean("alerts",false)){SharedPreferences.Editor edit=prefs.edit().putBoolean("alerts",false);if(!prefs.getBoolean(AppUpdateNotifications.ENABLED,true))edit.putBoolean("backgroundNotifications",false);edit.apply();MonitorService.refresh();return;}if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},22);return;}if(!((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled()){message(L("请在系统设置中允许通知。"));return;}prefs.edit().putBoolean("alerts",true).apply();monitor();}
  void testNotification(){if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},23);return;}String base=origin;new Handler().postDelayed(()->{try{TaskNotifications.show(this,base,new JSONObject().put("id","test").put("title",L("手机通知测试")).put("body",L("本机通知已开启")));}catch(Exception ignored){}},10000);message(L("10 秒后显示本地测试通知，可以先返回桌面。此测试不代表远程推送已经接通。"));}
  void confirmRemove(){confirmRemove(origin);}
  void confirmRemove(String target){
@@ -1456,10 +1484,10 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  }
  @Override protected void onActivityResult(int code,int result,Intent data){super.onActivityResult(code,result,data);if(code==28){java.util.function.Consumer<String> callback=cloudScanner;cloudScanner=null;if(result==RESULT_OK&&data!=null&&callback!=null)callback.accept(data.getStringExtra("code"));return;}if(code==33){if(result==RESULT_OK&&data!=null){String id=data.getStringExtra("computer");long connected=data.getLongExtra("connectedAt",0);if(id!=null&&DshMobileStore.ids(this).contains(id)&&connected>0)prefs.edit().putLong("recent-connected:dsh:"+id,connected).apply();}if(web==null)home();return;}if(code==OfflinePages.VERIFY_DEVICE){offlinePages.verificationResult(result);return;}if(code==32){saveDownload(result,data);return;}if(code==20&&result==RESULT_OK&&data!=null)choose(data.getStringExtra("code"));if(code==31)selectedFiles(result,data);}
  @Override protected void onSaveInstanceState(Bundle state){state.putString("choosingUpdateFile",choosingUpdateFile);if(pendingSaveResult!=null)state.putBundle("pendingSaveResult",pendingSaveResult);if(settingsPage!=null&&settingsPage.isShowing()&&!settingsPage.isClosing()){state.putBoolean("settingsOpen",true);state.putInt("settingsScroll",settingsPage.scrollPosition());}super.onSaveInstanceState(state);}
- @Override protected void onResume(){super.onResume();resumed=true;offlineBridge.foreground(true);offlinePages.resume();watchChannels();if(ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();ComputerNotifications.onChange=()->runOnUiThread(this::renderComputerNotifications);checkComputers();MonitorService.setVisible(true);if(!MonitorService.startBackground(this))message(L("后台通知启动失败，请重新打开 App 后再试。"));if(web!=null)web.onResume();registerPushToken();resumeUpdateInstall();if(settingsPage!=null&&settingsPage.isShowing())settingsPage.refresh();}
+ @Override protected void onResume(){super.onResume();resumed=true;offlineBridge.foreground(true);offlinePages.resume();watchChannels();if(ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();ComputerNotifications.onChange=()->runOnUiThread(this::renderComputerNotifications);checkComputers();MonitorService.setVisible(true);if(!MonitorService.startBackground(this))message(L("后台通知启动失败，请重新打开 App 后再试。"));if(web!=null)web.onResume();registerPushToken();resumeUpdateInstall();root.post(this::maybeAppUpdate);if(settingsPage!=null&&settingsPage.isShowing())settingsPage.refresh();}
  // Keep the live WebView and its drafts/tabs when rotating or resizing the window.
  @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);dismissGatewayMenu();if("system".equals(SettingsUi.theme(this))&&ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();screen.requestApplyInsets();downloadCard.post(downloadCard::place);if(web!=null){web.requestLayout();web.invalidate();}if(settingsPage!=null&&"system".equals(SettingsUi.theme(this)))reopenSettings(settingsPage);}
- @Override protected void onPause(){stopWatchingChannels();dismissGatewayMenu();if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}routeAttempted=false;ComputerNotifications.onChange=null;resumed=false;offlinePages.pause();offlineBridge.foreground(false);stopComputerChecks();resetExitGesture();MonitorService.setVisible(false);if(web!=null)web.onPause();CookieManager.getInstance().flush();super.onPause();}
+ @Override protected void onPause(){stopWatchingChannels();dismissGatewayMenu();if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}routeAttempted=false;ComputerNotifications.onChange=null;resumed=false;offlinePages.pause();offlineBridge.foreground(false);stopComputerChecks();resetExitGesture();MonitorService.setVisible(false);AppUpdateNotifications.notifyPending(this);if(web!=null)web.onPause();CookieManager.getInstance().flush();super.onPause();}
  void resetExitGesture(){homeBackAt=0;if(exitToast!=null){exitToast.cancel();exitToast=null;}}
  @Override public void onBackPressed(){handleBack();}
  void handleBack(){if(offlinePages.back())return;if(gatewayPopup!=null){dismissGatewayMenu();return;}if(entryProgress!=null&&web==null){home();return;}if(web==null){long now=SystemClock.elapsedRealtime();if(homeBackAt!=0&&now-homeBackAt<=2000){resetExitGesture();finishAndRemoveTask();}else{homeBackAt=now;if(exitToast!=null)exitToast.cancel();exitToast=Toast.makeText(this,L("再按一次返回退出 App"),Toast.LENGTH_SHORT);exitToast.show();}return;}resetExitGesture();if(!GatewayURL.sameOrigin(web.getUrl(),pageOrigin)){home();return;}final int ticket=generation;web.evaluateJavascript("(()=>{const dialog=document.querySelector('dialog[open]');if(dialog){if(dialog.dispatchEvent(new Event('cancel',{cancelable:true})))dialog.close();return true;}if(typeof window.BridgeNavigation?.back==='function')return window.BridgeNavigation.back();if(window.BridgeWorkbench?.back())return true;if(document.getElementById('app')?.classList.contains('chat-open')){document.getElementById('back')?.click();return true;}return false;})()",result->{if(ticket==generation&&!"true".equals(result))home();});}

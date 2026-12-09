@@ -204,6 +204,12 @@ final class MobileStrings {
 
 
 values.put("应用更新","App updates");
+values.put("更新提醒","Update alerts");
+values.put("查看更新","View update");
+values.put("更新","Update");
+values.put("跳过","Skip");
+values.put("更新提醒频道已关闭","Update notification channel is off");
+values.put("正在接收提醒","Receiving alerts");
 values.put("手动检查更新，确认后下载并安装","Check manually, then download and install after confirmation");
 values.put("检查更新","Check for updates");
 values.put("正在检查更新…","Checking for updates\u2026");

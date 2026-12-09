@@ -83,3 +83,5 @@ PR #287 最新增量的本地回归同时加载生产额度控件与订阅器，
 VNT-only 云传输、Flutter 事件契约和本分支目录事件整合见 [v2.2.3-preview.1 合并](../process/2026-12-03-upstream-v2.2.3-preview1-integration.md)。
 
 账号云通知走独立 [HTTPS 通道](2026-12-05-cloud-notifications-and-vnt-probe-budget.md)。本机、直接网关和业务更新继续用原来的共享来源与协议。
+
+[Android 版本更新提醒](../feature/2026-12-09-android-update-notifications.md)复用本篇通知链路，增加独立发布快照与提醒去重；原任务通知和权限边界保留。

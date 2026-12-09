@@ -66,6 +66,8 @@ async def reply(owner, socket, signal):
             snapshot = manager.mobile_snapshot(manager.mobile.checkpoint()['cursor'] if operation == 'read' else 0)
             if operation == 'snapshot':
                 snapshot = owner.notifications.decorate(config, binding, pin, decode_key(owner.secret['preview_private']), snapshot)
+                if owner.gateway.mobile_updates is not None:
+                    snapshot['appUpdate'] = owner.gateway.mobile_updates.announcements.catalog(manager.mobile.changed)
             encoded = json.dumps(snapshot, ensure_ascii=False, separators=(',', ':')).encode()
             while len(encoded) > MAX_NOTICE and snapshot['events']:
                 snapshot['events'] = snapshot['events'][len(snapshot['events']) // 2 + 1:]

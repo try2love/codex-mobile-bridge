@@ -64,3 +64,5 @@ Java 接收器真实回环 HTTP/JSON 检查通过，覆盖流重置、游标、�
 
 
 后续 [DSH 双路线接入](2026-10-29-dsh-mobile-and-plugin-compatibility.md) 增加独立 Mobile 浏览容器与插件协议校验；本篇 Bridge 路径的既有约束保持。
+
+[Android 版本更新提醒](2026-12-09-android-update-notifications.md)复用本篇通知链路，增加独立发布快照与提醒去重；原任务通知和权限边界保留。

@@ -1017,6 +1017,9 @@ class Handler(BaseHTTPRequestHandler):
                         or (revision is not None and not re.fullmatch('[a-f0-9]{32}', revision))):
                     raise ValueError('通知等待参数无效')
                 result = manager.mobile_snapshot(int(value), wait=int(wait), stream=stream, revision=revision)
+                if query.get('appUpdates') == ['1'] and self.server.mobile_updates is not None:
+                    result['appUpdate'] = self.server.mobile_updates.announcements.snapshot(
+                        manager.mobile.changed, auth.get('clientInfo', {}))
                 if self.authorized():
                     return self.output(200, result)
                 return

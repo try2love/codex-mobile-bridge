@@ -13,6 +13,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHand
 
 from bridge.features.auth.tls import client_context
 from bridge.features.workspace.workspace import download_range
+from bridge.features.updates.announcements import ReleaseAnnouncements
 
 REPO = 'https://github.com/try2love/codex-mobile-bridge'
 API = 'https://api.github.com/repos/try2love/codex-mobile-bridge/releases?per_page=100'
@@ -65,6 +66,7 @@ class MobileUpdates:
         self.catalog_time = 0
         self.jobs = {}
         self.closed = threading.Event()
+        self.announcements = ReleaseAnnouncements(self.directory, self.releases, version_key)
 
     def _open(self, url):
         opener = build_opener(ReleaseRedirect(), HTTPSHandler(context=client_context()))
@@ -250,3 +252,4 @@ class MobileUpdates:
 
     def close(self):
         self.closed.set()
+        self.announcements.close()

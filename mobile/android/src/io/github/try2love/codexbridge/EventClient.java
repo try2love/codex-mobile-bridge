@@ -22,6 +22,8 @@ final class EventClient {
  static void setName(String origin,String name){if(name!=null&&name.matches("codex_mobile_session_[a-f0-9]{24}|codex_mobile_session"))names.put(origin,name);}
  static String cookieName(String origin){return names.getOrDefault(origin,"codex_mobile_session");}
  static final class Read {
+  boolean appUpdates;
+  String userAgent=USER_AGENT;
   private volatile boolean cancelled;
   private final java.util.Set<HttpURLConnection> connections=new java.util.HashSet<>();
   synchronized void attach(HttpURLConnection value)throws IOException {check();connections.add(value);}
@@ -59,8 +61,9 @@ final class EventClient {
   boolean waiting=after!=null&&stream!=null&&revision!=null;
   String query=after==null?"":"?after="+Math.max(0,after);
   if(waiting)query+="&wait="+POLL_SECONDS+"&streamId="+URLEncoder.encode(stream,"UTF-8")+"&revision="+URLEncoder.encode(revision,"UTF-8");
+  if(pending!=null&&pending.appUpdates)query+=(query.isEmpty()?"?":"&")+"appUpdates=1";
   HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/mobile/events"+query).openConnection();
-  c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(waiting?80000:10000);if(headers==null)c.setRequestProperty("Cookie",cookie);else for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
+  c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(waiting?80000:10000);if(headers==null)c.setRequestProperty("Cookie",cookie);else for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",pending==null?USER_AGENT:pending.userAgent);
   long headersAt=System.nanoTime();
   try{if(pending!=null)pending.attach(c);int code=c.getResponseCode();CloudDiagnostics.record("notice.headers","status="+code,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-headersAt));long bodyAt=System.nanoTime();if(code==401)throw new AuthenticationRequired();if(code!=200)throw new HttpFailure(code);
    if(pending!=null)pending.check();
@@ -83,7 +86,7 @@ final class EventClient {
   if(headers==null&&binding.isEmpty())throw new AuthenticationRequired();
   HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/updates").openConnection();
   c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(45000);
-  if(headers==null)c.setRequestProperty("Cookie",cookie);else for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",USER_AGENT);
+  if(headers==null)c.setRequestProperty("Cookie",cookie);else for(java.util.Map.Entry<String,String> header:headers.read(c.getURL().toString()).entrySet())c.setRequestProperty(header.getKey(),header.getValue());c.setRequestProperty("Origin",GatewayURL.httpOrigin(origin));c.setRequestProperty("User-Agent",pending==null?USER_AGENT:pending.userAgent);
   try{
    pending.attach(c);int code=c.getResponseCode();if(code==401||code==403)throw new AuthenticationRequired();
    if(code==404||code==405||code==501)throw new SubscriptionUnavailable();

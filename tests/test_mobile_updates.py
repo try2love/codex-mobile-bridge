@@ -191,3 +191,25 @@ class MobileUpdateHttpTests(unittest.TestCase):
         conn.close()
         self.server.auth.config['mode'] = 'none'
         self.assertEqual(self.request('GET', check, headers=headers)[0], 403)
+
+    def test_notification_update_requires_auth_and_refreshes_device_without_rebinding(self):
+        from bridge.features.notifications.channels import Notifications
+        self.server.notifications = Notifications(None, self.temp.name)
+        path = '/api/mobile/events?appUpdates=1'
+        self.assertEqual(self.request('GET', path)[0], 401)
+        headers = self.login()
+        self.assertNotIn('appUpdate', self.request('GET', '/api/mobile/events', headers=headers)[2])
+        self.assertEqual(self.request('GET', path, headers=headers)[2]['appUpdate']['releases'], [])
+        self.server.mobile_updates.announcements.refresh()
+        headers['User-Agent'] = 'BridgeMobile/2.0.2-Android BridgeBuild/136 BridgeModel/Fixture BridgeOS/15'
+        snapshot = self.request('GET', path, headers=headers)[2]
+        self.assertEqual(snapshot['appUpdate']['releases'][0]['version'], '2.0.3')
+        token = headers['Cookie'].split('=', 1)[1]
+        session = self.server.auth.get(token)
+        self.assertEqual(session['clientInfo']['appVersion'], '2.0.2')
+        headers['User-Agent'] = 'BridgeMobile/2.0.3-Android BridgeBuild/137 BridgeModel/Fixture BridgeOS/15'
+        upgraded = self.request('GET', path, headers=headers)[2]
+        self.assertEqual(upgraded['appUpdate']['releases'], [])
+        self.assertEqual(self.server.auth.get(token)['clientInfo']['appVersion'], '2.0.3')
+        self.assertEqual(session['csrf'], self.server.auth.get(token)['csrf'])
+        self.assertEqual((upgraded['cursor'], upgraded['events']), (snapshot['cursor'], snapshot['events']))
