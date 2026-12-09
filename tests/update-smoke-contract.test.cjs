@@ -2,7 +2,28 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm');
 const fs=require('node:fs/promises'),path=require('node:path'),{createHash}=require('node:crypto');
 const production=require('../desktop/features/updates/updater.cjs');
-const {stubUpdaterSource}=require('../scripts/smoke-update-controller.cjs');
+const {stubUpdaterSource,rendererManagementState,managementReady}=require('../scripts/smoke-update-controller.cjs');
+
+test('controller smoke waits for the overview device read before clicking update',async()=>{
+  const data={devicesReading:true,accountReading:false};
+  const context={desktopConnections:{scanning:null},desktopOverview:{widgets:{data}}};
+  const cdp={call:async(_method,{expression})=>({result:{value:vm.runInNewContext(expression,context)}})};
+  assert.equal(managementReady(await rendererManagementState(cdp)),false);
+  data.devicesReading=false;
+  assert.equal(managementReady(await rendererManagementState(cdp)),true);
+  context.desktopConnections.busy=true;
+  assert.equal(managementReady(await rendererManagementState(cdp)),false);
+});
+
+test('controller smoke does not mistake an unrendered overview for a settled startup',async()=>{
+  const context={desktopConnections:{scanning:null},desktopOverview:{widgets:{}}};
+  const cdp={call:async(_method,{expression})=>({result:{value:vm.runInNewContext(expression,context)}})};
+  assert.equal(managementReady(await rendererManagementState(cdp)),false);
+  context.desktopOverview.widgets.data={clientQuotas:{claude:{reading:true}}};
+  assert.equal(managementReady(await rendererManagementState(cdp)),false);
+  context.desktopOverview.widgets.data.clientQuotas.claude.reading=false;
+  assert.equal(managementReady(await rendererManagementState(cdp)),true);
+});
 
 async function fixture(t,current,target){
   const directory=await fs.mkdtemp(path.join(__dirname,'../.tmp/controller-contract-'));

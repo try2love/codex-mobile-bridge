@@ -107,18 +107,22 @@ def extract(archive, artifact, name, directory):
     return {filename: sha256(directory/filename) for filename in sorted(expected)}
 
 
-def reuse_source(name, run_id, source, mac_run='', mac_source=''):
-    if bool(mac_run) != bool(mac_source):
-        raise SystemExit('Mac ARM override requires both run and source')
-    if mac_run and not re.fullmatch('[0-9a-f]{40}', mac_source):
-        raise SystemExit('Mac ARM override source must be an exact commit SHA')
-    return (mac_run, mac_source) if name == 'desktop-macOS-arm64' and mac_run else (run_id, source)
+def reuse_source(name, run_id, source, mac_run='', mac_source='', intel_run='', intel_source=''):
+    overrides = {'desktop-macOS-arm64': (mac_run, mac_source), 'desktop-macOS-x64': (intel_run, intel_source)}
+    for platform, (run, sha) in overrides.items():
+        if bool(run) != bool(sha):
+            raise SystemExit(platform + ' override requires both run and source')
+        if run and not re.fullmatch('[0-9a-f]{40}', sha):
+            raise SystemExit(platform + ' override source must be an exact commit SHA')
+    selected = overrides.get(name)
+    return selected if selected and selected[0] else (run_id, source)
 
 
 def main():
     name = os.environ['REUSE_ARTIFACT']
     selected_run, selected_source = reuse_source(name, os.environ['REUSE_RUN_ID'], os.environ['REUSE_SOURCE_REF'],
-        os.environ.get('REUSE_MAC_ARM_RUN_ID', ''), os.environ.get('REUSE_MAC_ARM_SOURCE_REF', ''))
+        os.environ.get('REUSE_MAC_ARM_RUN_ID', ''), os.environ.get('REUSE_MAC_ARM_SOURCE_REF', ''),
+        os.environ.get('REUSE_MAC_INTEL_RUN_ID', ''), os.environ.get('REUSE_MAC_INTEL_SOURCE_REF', ''))
     source, checkout = selected_source, os.environ['SOURCE_REF']
     if not all(re.fullmatch('[0-9a-f]{40}', value) for value in (checkout, source)):
         raise SystemExit('Build and reuse sources must be exact commit SHAs')

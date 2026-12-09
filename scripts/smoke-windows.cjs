@@ -57,6 +57,9 @@ async function main(){
   const runtime=path.join(path.dirname(executable),'resources/gateway/codex-mobile-gateway.exe');
   await fs.mkdir(path.join(root,'.tmp'),{recursive:true});
   const data=await fs.mkdtemp(path.join(root,'.tmp','Windows App \u4e2d\u6587 '));
+  // Exercise a real language transition even when the hosted OS starts in English.
+  await fs.mkdir(path.join(data,'desktop-runtime'),{recursive:true});
+  await fs.writeFile(path.join(data,'desktop-runtime/language.json'),JSON.stringify({language:'zh-CN'}));
   const port=await freePort(),debugPort=await freePort();
   const env={...process.env,CMB_DATA_DIR:data,PATH:path.join(process.env.SystemRoot,'System32')};
   for(const key of ['CMB_PYTHON','PYTHONPATH','PYTHONHOME','ELECTRON_RUN_AS_NODE'])delete env[key];
@@ -106,6 +109,7 @@ async function main(){
   launch();
   try{
     await connectApp();
+    assert.equal(await client.evaluate('document.documentElement.lang'),'zh-CN');
     assert.equal(await client.evaluate('typeof require'),'undefined');
     assert.equal(await client.evaluate('snapshot.preferences.port'),port);
     assert.equal(await client.evaluate('snapshot.notifications.enabled'),false);

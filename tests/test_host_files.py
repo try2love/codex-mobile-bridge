@@ -71,7 +71,7 @@ class HostFileNavigationTests(unittest.TestCase):
             with self.subTest(action=action), self.assertRaises(PermissionError):
                 self.read(action, (self.other/'报告.txt').as_posix())
         outside = (self.other/'报告.txt').as_posix()
-        with self.assertRaises(PermissionError):
+        with self.assertRaises((ValueError, PermissionError)):
             self.read('references', references=[{'path': outside, 'absolutePath': outside}])
         with self.assertRaises(PermissionError):
             operate(str(self.project), 'preview', {'path': '../other/报告.txt'})

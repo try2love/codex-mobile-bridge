@@ -41,7 +41,7 @@ class DesktopReuseTests(unittest.TestCase):
 
     def test_workflow_scopes_rebuild_and_keeps_default_all(self):
         workflow = (ROOT/'.github/workflows/desktop.yml').read_text()
-        self.assertIn('options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse]', workflow)
+        self.assertIn('options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse]', workflow)
         self.assertIn('default: all', workflow)
         self.assertIn('jobs?filter=all', (ROOT/'scripts/reuse-desktop-artifacts.py').read_text())
         self.assertIn('Verify exact selected rebuild source', workflow)
@@ -63,6 +63,15 @@ class DesktopReuseTests(unittest.TestCase):
     def test_product_diff_is_rejected(self):
         with self.assertRaisesRegex(SystemExit, 'product changes'):
             self.validate(['bridge/app/service.py'])
+
+    def test_intel_override_does_not_replace_linux_or_arm_packages(self):
+        source = 'c'*40
+        self.assertEqual(reuse.reuse_source('desktop-macOS-x64', '1', self.source, '', '', '3', source), ('3', source))
+        for name in ('desktop-Linux-x64', 'desktop-Linux-arm64', 'desktop-macOS-arm64'):
+            self.assertEqual(reuse.reuse_source(name, '1', self.source, '', '', '3', source), ('1', self.source))
+        for run, sha in [('3', ''), ('', source), ('3', 'branch')]:
+            with self.assertRaises(SystemExit):
+                reuse.reuse_source('desktop-macOS-x64', '1', self.source, '', '', run, sha)
 
     def test_wrong_source_or_workflow_is_rejected(self):
         for key, value in [('head_sha', 'c'*40), ('path', '.github/workflows/tests.yml'), ('status', 'in_progress')]:

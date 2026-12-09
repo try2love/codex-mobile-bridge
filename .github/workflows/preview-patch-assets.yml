@@ -1,18 +1,18 @@
-name: Assemble verified preview patch assets
+name: Publish verified Preview 3 assets
 on:
   workflow_dispatch:
-  push:
-    branches: [try2love/review-pr132-vnt]
-    paths:
-      - .github/workflows/preview-patch-assets.yml
-      - .github/release-assets/pr132-preview-patch.json
+    inputs:
+      release_plan:
+        description: Reviewed source, successful runs, draft identity and Android digest
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
 jobs:
-  assemble:
+  publish:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: write
       actions: read
@@ -23,88 +23,131 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Verify frozen builds and draft identity
+      - id: guard
+        name: Verify source, successful checks and draft before downloading
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_PLAN: ${{ inputs.release_plan }}
         run: |
           node - <<'JS'
-          const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict');
-          const plan=require('./.github/release-assets/pr132-preview-patch.json');
-          assert.equal(process.env.GITHUB_REPOSITORY,'try2love/codex-mobile-bridge');
-          const api=route=>JSON.parse(cp.execFileSync('gh',['api','repos/'+process.env.GITHUB_REPOSITORY+route],{encoding:'utf8'}));
-          for(const id of [plan.desktopRun,plan.mobileRun]){
-            const run=api('/actions/runs/'+id);assert.equal(run.head_sha,plan.productSource);assert.equal(run.conclusion,'success');
+          const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+          const plan=JSON.parse(process.env.RELEASE_PLAN),repo=process.env.GITHUB_REPOSITORY;
+          assert.equal(repo,'try2love/codex-mobile-bridge');assert.equal(plan.tag,'v2.2.3-preview.3');
+          assert.equal(require('./package.json').version,'2.2.3-preview.3');
+          for(const sha of [plan.source,plan.mobileSource,plan.ciSource,plan.main])assert.match(sha,/^[a-f0-9]{40}$/);
+          const git=args=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
+          git(['merge-base','--is-ancestor',plan.source,'HEAD']);
+          assert.deepEqual(git(['diff','--name-only',plan.source,'HEAD']).split('\n').filter(Boolean),['.github/workflows/preview-patch-assets.yml']);
+          // Reuse unchanged Android, Harmony and cloud inputs across the reviewed icon/CI-only changes.
+          assert.deepEqual(git(['diff','--name-only',plan.mobileSource,plan.source]).split('\n').filter(Boolean),[".github/workflows/desktop.yml","desktop/features/connections/cloud.js","scripts/ci-android-build.sh","scripts/prepare-upgrade-acceptance.py","scripts/reuse-desktop-artifacts.py","scripts/smoke-update-controller.cjs","scripts/smoke-windows.cjs","tests/fixtures/claude-no-turn.cjs","tests/offline-reader.test.cjs","tests/release-assets.test.cjs","tests/test_artifact_privacy.py","tests/test_desktop_reuse.py","tests/test_host_files.py","tests/test_workspace.py","tests/update-smoke-contract.test.cjs"]);
+          assert.deepEqual(git(['diff','--name-only',plan.ciSource,plan.source]).split('\n').filter(Boolean),[".github/workflows/desktop.yml","scripts/prepare-upgrade-acceptance.py","scripts/reuse-desktop-artifacts.py","scripts/smoke-windows.cjs","tests/offline-reader.test.cjs","tests/release-assets.test.cjs","tests/test_desktop_reuse.py"]);
+          const api=route=>JSON.parse(cp.execFileSync('gh',['api','repos/'+repo+route],{encoding:'utf8'}));
+          for(const [key,file,source] of [['desktopRun','desktop.yml',plan.source],['ciRun','tests.yml',plan.ciSource],['cloudRun','tests.yml',plan.mobileSource],['harmonyRun','harmony.yml',plan.mobileSource],['upgradeRun','upgrade-acceptance.yml',plan.source]]){
+            assert.ok(Number.isSafeInteger(plan[key])&&plan[key]>0);
+            const run=api('/actions/runs/'+plan[key]);assert.equal(run.head_sha,source,key);assert.equal(run.path,'.github/workflows/'+file);assert.equal(run.status,'completed');assert.equal(run.conclusion,'success',key);
           }
           const release=api('/releases/'+plan.releaseId);
-          assert.equal(release.tag_name,plan.tag);assert.equal(release.draft,true);assert.equal(release.prerelease,true);
-          assert.equal(api('/git/ref/heads/main').object.sha,plan.main);
-          assert.equal(api('/releases/latest').tag_name,plan.stableTag);
-          fs.mkdirSync('.tmp/preview-draft',{recursive:true});
-          fs.writeFileSync('.tmp/preview-draft/identity.json',JSON.stringify({releaseId:release.id,tag:release.tag_name,productSource:plan.productSource}));
+          assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,true);assert.equal(release.prerelease,true);
+          assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
+          const notes=require('./scripts/release-assets.cjs').currentReleaseNotes(fs.readFileSync('RELEASE_NOTES.md','utf8'));
+          assert.equal(crypto.createHash('sha256').update(notes).digest('hex'),plan.notesSha256);assert.equal(release.body.trimEnd(),notes.trimEnd());
+          assert.match(plan.android.sha256,/^[a-f0-9]{64}$/);assert.ok(Number.isSafeInteger(plan.android.size)&&plan.android.size>0);
+          fs.mkdirSync('.tmp/preview3-release/assets',{recursive:true});fs.writeFileSync('.tmp/preview3-release/plan.json',JSON.stringify(plan));
+          for(const key of ['desktopRun','ciRun','harmonyRun','upgradeRun'])fs.appendFileSync(process.env.GITHUB_OUTPUT,key+'='+plan[key]+'\n');
           JS
       - uses: actions/download-artifact@v4
         with:
           pattern: desktop-*
           merge-multiple: true
-          path: .tmp/preview-draft/assets
-          run-id: 47124352720
+          path: .tmp/preview3-release/assets
+          run-id: ${{ steps.guard.outputs.desktopRun }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: mobile-iOS
-          path: .tmp/preview-draft/assets
-          run-id: 47124314499
+          path: .tmp/preview3-release/assets
+          run-id: ${{ steps.guard.outputs.ciRun }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-HarmonyOS
+          path: .tmp/preview3-release/assets
+          run-id: ${{ steps.guard.outputs.harmonyRun }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: upgrade-candidate-signature
-          path: .tmp/preview-draft/assets
-          run-id: 47134282848
+          path: .tmp/preview3-release/assets
+          run-id: ${{ steps.guard.outputs.upgradeRun }}
           github-token: ${{ github.token }}
-      - name: Assemble, upload missing files and verify draft readback
+      - name: Assemble, verify remote readback and publish the approved preview
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node - <<'JS'
           const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
-          const plan=require('./.github/release-assets/pr132-preview-patch.json'),{verifyRelease}=require('./scripts/release-assets.cjs');
-          const repo=process.env.GITHUB_REPOSITORY,root='.tmp/preview-draft',stage=path.join(root,'assets');
-          const gh=args=>cp.execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:4*1024*1024});
+          const plan=require(process.cwd()+'/.tmp/preview3-release/plan.json'),{verifyRelease,releaseAssetNames}=require('./scripts/release-assets.cjs');
+          const repo=process.env.GITHUB_REPOSITORY,root='.tmp/preview3-release',stage=path.join(root,'assets');
+          const gh=args=>cp.execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:8*1024*1024});
           const api=route=>JSON.parse(gh(['api','repos/'+repo+route]));
           const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+          const android='Codex-Mobile-Bridge-2.2.3-preview.3-Android.apk';
           let release=api('/releases/'+plan.releaseId);
-          const identity=()=>{assert.equal(release.id,plan.releaseId);assert.equal(release.tag_name,plan.tag);assert.equal(release.draft,true);assert.equal(release.prerelease,true);};
-          identity();assert.equal(hash(Buffer.from(release.body)),plan.notesSha256,'approved bilingual release notes');
-          const expected=new Map(plan.assets.map(a=>[a.name,a]));
-          for(const a of release.assets)assert.ok(expected.has(a.name),'Unexpected draft asset: '+a.name);
-          // Only these locally built mobile files are reused from the draft.
-          for(const suffix of ['Android.apk','HarmonyOS-source.zip','HarmonyOS-unsigned.hap']){
-            const name='Codex-Mobile-Bridge-2.2.3-preview.2-'+suffix,a=release.assets.find(a=>a.name===name),want=expected.get(name);
-            assert.ok(a);assert.equal(a.state,'uploaded');assert.equal(a.size,want.size);assert.equal(a.digest,'sha256:'+want.sha256);
-            gh(['release','download',plan.tag,'--repo',repo,'--pattern',name,'--dir',stage]);
-          }
+          const identity=draft=>{assert.equal(release.id,plan.releaseId);assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,draft);assert.equal(release.prerelease,true);assert.equal(hash(Buffer.from(release.body.trimEnd()+'\n')),plan.notesSha256);};
+          identity(true);
+          const allowed=new Set([...releaseAssetNames(),'SHA256SUMS.txt']);for(const a of release.assets)assert.ok(allowed.has(a.name));
+          const a=release.assets.find(a=>a.name===android);assert.ok(a);assert.equal(a.state,'uploaded');assert.equal(a.size,plan.android.size);assert.equal(a.digest,'sha256:'+plan.android.sha256);
+          gh(['release','download',plan.tag,'--repo',repo,'--pattern',android,'--dir',stage]);
+          assert.equal(hash(fs.readFileSync(path.join(stage,android))),plan.android.sha256);
           verifyRelease(stage,{write:true});
-          for(const a of plan.assets){const bytes=fs.readFileSync(path.join(stage,a.name));assert.equal(bytes.length,a.size);assert.equal(hash(bytes),a.sha256,a.name);}
-          for(const want of plan.assets){
+          const expected=fs.readdirSync(stage).filter(n=>allowed.has(n)).sort().map(name=>{const file=path.join(stage,name);return {name,size:fs.statSync(file).size,sha256:hash(fs.readFileSync(file))};});
+          assert.equal(expected.length,17);
+          for(const want of expected){
             const old=release.assets.find(a=>a.name===want.name);
             if(old?.state==='uploaded'){assert.equal(old.size,want.size);assert.equal(old.digest,'sha256:'+want.sha256);continue;}
             if(old){assert.equal(old.state,'starter');gh(['api','--method','DELETE','repos/'+repo+'/releases/assets/'+old.id]);}
             gh(['release','upload',plan.tag,path.join(stage,want.name),'--repo',repo]);
           }
-          release=api('/releases/'+plan.releaseId);identity();assert.equal(release.assets.length,plan.assets.length);
-          for(const a of release.assets){const want=expected.get(a.name);assert.ok(want);assert.equal(a.state,'uploaded');assert.equal(a.size,want.size);assert.equal(a.digest,'sha256:'+want.sha256);}
-          const readback=path.join(root,'readback');fs.mkdirSync(readback);
-          gh(['release','download',plan.tag,'--repo',repo,'--dir',readback]);
-          const verified=verifyRelease(readback);
-          for(const a of plan.assets)assert.equal(hash(fs.readFileSync(path.join(readback,a.name))),a.sha256);
+          release=api('/releases/'+plan.releaseId);identity(true);assert.equal(release.assets.length,17);
+          for(const want of expected){const a=release.assets.find(a=>a.name===want.name);assert.ok(a);assert.equal(a.state,'uploaded');assert.equal(a.size,want.size);assert.equal(a.digest,'sha256:'+want.sha256);}
+          const readback=path.join(root,'readback');fs.mkdirSync(readback);gh(['release','download',plan.tag,'--repo',repo,'--dir',readback]);verifyRelease(readback);
+          for(const want of expected)assert.equal(hash(fs.readFileSync(path.join(readback,want.name))),want.sha256);
           assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
-          fs.writeFileSync(path.join(root,'verification.json'),JSON.stringify({ok:true,releaseId:release.id,tag:release.tag_name,draft:true,productSource:plan.productSource,
-            desktopRun:plan.desktopRun,mobileRun:plan.mobileRun,signatureRun:plan.signatureRun,verifiedFiles:plan.assets.length,
-            fullRemoteReadback:true,signatureVerified:true,localPackageTransfers:false,mainUnchanged:true,stableUnchanged:true,assets:plan.assets},null,2)+'\n');
-          console.log(JSON.stringify({...verified,fullRemoteReadback:true,draft:true}));
+          gh(['release','edit',plan.tag,'--repo',repo,'--draft=false','--prerelease','--latest=false']);
+          release=api('/releases/'+plan.releaseId);identity(false);
+          assert.equal(api('/git/ref/tags/'+plan.tag).object.sha,plan.source);assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
+          const result={ok:true,release:release.html_url,source:plan.source,ciSource:plan.ciSource,mobileSource:plan.mobileSource,fullHostedReadback:true,signatureVerified:true,mainUnchanged:true,stableUnchanged:true,assets:expected};
+          fs.writeFileSync(path.join(root,'verification.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify({...result,assets:expected.length}));
+          JS
+      - name: Verify public update selection for every platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node - <<'JS'
+          const fs=require('node:fs'),assert=require('node:assert/strict');
+          const {Updater}=require('./desktop/features/updates/updater.cjs');
+          const proof=JSON.parse(fs.readFileSync('.tmp/preview3-release/verification.json','utf8'));
+          const key=fs.readFileSync('desktop/features/updates/update-public-key.pem','utf8');
+          const read=async(url,options={})=>fetch(url,{...options,headers:{...options.headers,...(new URL(url).origin==='https://api.github.com'?{Authorization:'Bearer '+process.env.GH_TOKEN}:{})}});
+          (async()=>{
+            const results=[];
+            for(const [platform,arch,format] of [['darwin','arm64','zip'],['darwin','x64','zip'],['win32','x64','zip'],['linux','x64','deb'],['linux','arm64','deb'],['linux','x64','AppImage'],['linux','arm64','AppImage']]){
+              const updater=new Updater({current:'2.2.3-preview.2',platform,arch,format,key,fetch:read,catalogueFetch:read,directory:'.tmp/preview3-release/catalogue-'+platform+'-'+arch+'-'+format,install:async()=>{throw Error('Read-only verification must not install');}});
+              const check=await updater.check();assert.equal(check.state,'available');assert.equal(check.version,'2.2.3-preview.3');
+              const directory=await updater.listVersions(),row=directory.releases.find(r=>r.version==='2.2.3-preview.3');assert.ok(row);assert.equal(row.channel,'preview');
+              const asset=row.assets.find(a=>a.format===format);assert.ok(asset);
+              const selected=await updater.selectVersion(asset.id);assert.equal(selected.state,'available');assert.equal(selected.version,'2.2.3-preview.3');
+              const want=proof.assets.find(a=>a.name===updater.candidate.asset.name);assert.ok(want);assert.equal(updater.candidate.asset.sha256,want.sha256);
+              results.push({platform,arch,format,asset:want.name,automaticUpdate:true,historySelection:true,signatureVerified:true});
+            }
+            fs.writeFileSync('.tmp/preview3-release/catalogue-verification.json',JSON.stringify({ok:true,source:proof.source,results},null,2)+'\n');console.log(JSON.stringify({ok:true,publicUpdateChoices:results.length}));
+          })().catch(error=>{console.error(error.message);process.exitCode=1;});
           JS
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: preview-draft-verification
-          path: .tmp/preview-draft/verification.json
-          if-no-files-found: error
+          name: preview3-publication-verification
+          path: |
+            .tmp/preview3-release/verification.json
+            .tmp/preview3-release/catalogue-verification.json
+          if-no-files-found: warn

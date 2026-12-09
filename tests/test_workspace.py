@@ -43,12 +43,13 @@ class WorkspaceTests(unittest.TestCase):
     def test_explicit_host_references_revalidate_outside_files_without_reading_contents(self):
         outside = self.root.parent/'outside.txt'
         outside.write_text('not uploaded')
-        references = [{'scope': 'host', 'path': str(outside), 'absolutePath': str(outside)},
+        host_path = outside.as_posix()
+        references = [{'scope': 'host', 'path': host_path, 'absolutePath': host_path},
                       {'path': 'folder', 'absolutePath': str(self.root/'folder')}]
         with patch.object(Path, 'read_bytes', side_effect=AssertionError('no content read')):
             result = operate(str(self.root), 'references', {'references': references})
         self.assertEqual([item['kind'] for item in result], ['file', 'directory'])
-        self.assertEqual(result[0]['path'], str(outside))
+        self.assertEqual(result[0]['path'], host_path)
         for invalid in [[{**references[0], 'scope': 'unknown'}],
                         [{**references[0], 'absolutePath': str(self.root/'hello.txt')}],
                         [references[0], references[0]],
