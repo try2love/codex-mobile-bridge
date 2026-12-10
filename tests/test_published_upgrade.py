@@ -117,7 +117,7 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
     def test_stable_guard_uses_actual_product_version_and_full_history_acceptance_checkout(self):
         product = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))
         self.assertEqual(product['version'], prepare.VERSION)
-        self.assertEqual(prepare.VERSION, '2.2.3-preview.4')
+        self.assertEqual(prepare.VERSION, '2.2.3')
         self.assertEqual(prepare.BASELINES, (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
                                            ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
                                            ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),

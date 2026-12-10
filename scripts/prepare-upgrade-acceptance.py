@@ -10,7 +10,7 @@ import sys
 import urllib.request
 
 BASE = '4fff15109d6a67d88e42c9577a76db5f843e0ea8'
-VERSION = '2.2.3-preview.4'
+VERSION = '2.2.3'
 BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
              ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),

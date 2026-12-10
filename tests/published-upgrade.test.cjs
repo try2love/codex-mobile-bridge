@@ -36,7 +36,7 @@ test('candidate transport requires the CI signature and exact ZIP bytes',async t
   await fs.writeFile(archive,bytes);
   const result=await prepareCandidateRelease(directory,'win32','x64',keys.publicKey);
   assert.equal(result.asset.name,name);assert.equal(result.asset.sha256,sha256);
-  assert.equal(result.release.tag_name,'v'+version);assert.equal(result.release.prerelease,true);
+  assert.equal(result.release.tag_name,'v'+version);assert.equal(result.release.prerelease,version.includes('-'));
   assert.equal(result.release.assets.find(row=>row.name===name).digest,'sha256:'+sha256);
   await assert.rejects(prepareCandidateRelease(directory,'win32','x64',generateKeyPairSync('ed25519').publicKey),/签名/);
   await fs.writeFile(archive,Buffer.alloc(bytes.length));
@@ -102,7 +102,7 @@ test('same-version UI refresh replaces cached catalogue metadata before selectio
   refresh.onclick=async()=>{};
   await assert.rejects(selectSameVersionHotfix(ui,main,{name,sha256}),/force refresh must fetch/);
 });
-test('candidate transport authenticates the preview release and preserves same-version cache verification',async t=>{
+test('candidate transport authenticates the release channel and preserves same-version cache verification',async t=>{
   const {prepareCandidateRelease}=require('../scripts/smoke-published-upgrade.cjs');
   const directory=await fs.mkdtemp(path.join(__dirname,'../.tmp/acceptance-forward-'));
   t.after(()=>fs.rm(directory,{recursive:true,force:true}));
@@ -135,10 +135,16 @@ test('candidate transport authenticates the preview release and preserves same-v
   assert.equal((await updater.install({candidateId:state.candidateId})).state,'restarting');
   assert.equal(preflight,1);assert.equal(applied,1);assert.equal(updater.key,keys.publicKey);
   const stable=new module.exports.Updater({...options,current:'2.2.2',directory:path.join(directory,'stable-downloads')});
-  assert.equal((await stable.check({manual:true})).state,'current','stable users are not silently moved to Preview');
-  const opted=await stable.check({manual:true,channel:'preview'});
-  assert.equal(opted.version,version);assert.equal(opted.intent,'opt-in-preview');assert.equal(opted.requiresConfirmation,true);
-  await assert.rejects(stable.install({candidateId:opted.candidateId}),/确认/);
+  const stableCheck=await stable.check({manual:true});
+  if(version.includes('-')){
+    assert.equal(stableCheck.state,'current','stable users are not silently moved to Preview');
+    const opted=await stable.check({manual:true,channel:'preview'});
+    assert.equal(opted.version,version);assert.equal(opted.intent,'opt-in-preview');assert.equal(opted.requiresConfirmation,true);
+    await assert.rejects(stable.install({candidateId:opted.candidateId}),/确认/);
+  }else{
+    assert.equal(stableCheck.state,'available');assert.equal(stableCheck.version,version);
+    assert.equal(stableCheck.intent,'update');assert.equal(stableCheck.requiresConfirmation,false);
+  }
   assert.equal(applied,1);
   const unknown=new module.exports.Updater({...options,key:generateKeyPairSync('ed25519').publicKey});
   assert.equal((await unknown.check({manual:true})).state,'error');assert.match(unknown.status().message,/签名/);
