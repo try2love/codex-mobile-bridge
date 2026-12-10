@@ -15,7 +15,7 @@
 
 请直接覆盖安装，不要先卸载或清除数据，以保留账号、配置、手机绑定和草稿。Windows 从 Preview 3 升级后，请在任务结束后重新初始化一次 Codex 原生连接；若提示无法核验任务，请确认电脑端没有任务或审批，再按提示继续。
 
-桌面、Android 与鸿蒙版本 **2.2.3-preview.4**；iOS 显示版本 **2.2.3**；手机构建号 **140**。Android 沿用原签名；iOS 覆盖安装需使用原签名身份。鸿蒙提供未签名 HAP、源码和签名安装说明。**v2.2.2 仍为最新稳定版。**
+桌面、Android 与鸿蒙版本 **2.2.3-preview.4**；iOS 显示版本 **2.2.3**；手机构建号 **141**。Android 沿用原签名；iOS 覆盖安装需使用原签名身份。鸿蒙提供未签名 HAP、源码和签名安装说明。**v2.2.2 仍为最新稳定版。**
 
 感谢 [@mc373906408](https://github.com/mc373906408) 的云连接和 Codex 原生接入贡献，保留原作者提交。
 
@@ -35,7 +35,7 @@ This preview improves chat reading and controls on phones and the Web, unifies a
 
 Install in place without uninstalling or clearing data to retain accounts, settings, phone bindings and drafts. After upgrading Windows from Preview 3, reinitialize the Codex native connection once tasks have finished. If task state cannot be verified, check the desktop for tasks or approvals before confirming the recovery prompt.
 
-Desktop, Android and HarmonyOS: **2.2.3-preview.4**. iOS display version: **2.2.3**. Mobile build: **140**. Android retains the existing signing identity; iOS upgrades require the same signing identity. HarmonyOS includes an unsigned HAP, source and signing instructions. **v2.2.2 remains the latest stable release.**
+Desktop, Android and HarmonyOS: **2.2.3-preview.4**. iOS display version: **2.2.3**. Mobile build: **141**. Android retains the existing signing identity; iOS upgrades require the same signing identity. HarmonyOS includes an unsigned HAP, source and signing instructions. **v2.2.2 remains the latest stable release.**
 
 Thanks to [@mc373906408](https://github.com/mc373906408) for cloud and native Codex contributions. Original author commits are retained.
 
