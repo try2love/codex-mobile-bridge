@@ -421,10 +421,14 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       // Zero retransmission applies to committed records. Rendering is allowed
       // to finish before the independent persistence lane.
       await page.evaluate(async()=>{await Promise.all(BridgeChatSyncCache.pending.values());});
+      const cacheEpoch=await page.evaluate(()=>BridgeChatSyncCache.epoch);
       await page.goto(origin+'/?round=warm');
       await selectProvider();
       await expect(entry).toBeVisible();
       const saved=await readCommittedSession(page,provider,await entry.getAttribute('data-id'),true);
+      // An ordinary document replacement must not become a network failure
+      // that revokes the same authenticated tab's saved-preview permission.
+      expect(await page.evaluate(()=>BridgeChatSyncCache.epoch)).toBe(cacheEpoch);
       expect(saved.recent.some(row=>row.text==='Answer 89')).toBe(true);
       expect(saved.process).toHaveLength(24);
       pages.length=0;

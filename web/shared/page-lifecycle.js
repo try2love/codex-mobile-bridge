@@ -3,6 +3,8 @@
 // A navigation attempt can be cancelled without a pageshow. A later paint of
 // this same, visible document proves it survived; pagehide invalidates that
 // proof. Native foreground/route events alone never revive a hidden document.
+// Load before other startup scripts: pagehide listeners can settle promises
+// between callbacks, so reads must be cancelled before their rejection runs.
 window.BridgePageLifecycle=(()=>{
   let phase='active',generation=0,frame=null;
   const reads=new Set();
