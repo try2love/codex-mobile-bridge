@@ -262,6 +262,15 @@ window.BridgeUpdates=(()=>{
       sync();
     });
   }
+  window.addEventListener('bridge-channel-changed',()=>{
+    // The native peer has authenticated the new route. An old socket can stay
+    // silent after a network change; do not wait for its watchdog or backoff.
+    stop();failures=0;preferStream=false;
+    if(visible())for(const listener of listeners){
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+    }
+    sync();
+  });
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
   return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},

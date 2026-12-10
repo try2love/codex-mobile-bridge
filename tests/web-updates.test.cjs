@@ -129,6 +129,63 @@ function observedChat(f,read){
   return {sync,notices,rendered,writes,page};
 }
 
+test('verified channel handoff replaces a silent old socket and immediately refreshes the visible chat',async()=>{
+ const sockets=[];let streams=0,reads=0;
+ const f=fixture({timelineText:value=>value,WebSocket:class{
+  constructor(){sockets.push(this);}send(){}close(){this.closed=true;}
+ },async fetch(){streams++;return new Response(new ReadableStream(),{headers:{'Content-Type':'text/event-stream'}});}});
+ const chat=observedChat(f,async()=>{reads++;return chat.page(true);});
+ f.updates.bind('fixture',()=>assert.fail('handoff must preserve authentication'));await f.open();
+ assert.equal(sockets.length,1);
+ // The native peer has already verified the replacement HTTPS route. The
+ // document stays on its LAN origin and the old socket never emits close.
+ f.window.BridgeChannelLink={alternate:true};
+ f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(sockets[0].closed,true,'do not wait for the old 40s watchdog');
+ assert.equal(reads,1,'read current state immediately on the authenticated new route');
+ await f.open();assert.equal(streams,1);assert.equal(sockets.length,1);
+ assert.equal(chat.writes.length,0);assert.equal(chat.notices.at(-1),'已连接');
+ chat.sync.dispose();f.updates.suspend();await tick();
+});
+
+test('verified return to the original route cancels the stream and ignores its late data',async()=>{
+ const sockets=[],streams=[];let reads=0;
+ const f=fixture({WebSocket:class{constructor(){sockets.push(this);}send(){}close(){}},async fetch(path,options){
+  return new Response(new ReadableStream({start(controller){streams.push({options,push:()=>controller.enqueue(new TextEncoder().encode('data: {"changed":[0],"unavailable":[]}\n\n'))});}}),{headers:{'Content-Type':'text/event-stream'}});
+ }});
+ f.window.BridgeChannelLink={alternate:true};
+ f.updates.listen({kind:'session'},()=>{reads++;});f.updates.bind('fixture',()=>assert.fail('same binding'));await f.open();
+ f.window.BridgeChannelLink.alternate=false;f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(streams[0].options.signal.aborted,true);assert.equal(reads,1);
+ streams[0].push();await tick();assert.equal(reads,1,'old route cannot refresh the new connection');
+ await f.open();assert.equal(sockets.length,1);f.updates.suspend();
+});
+
+test('handoff clears consumer retry delays and coalesces repeated changes behind an in-flight read',async()=>{
+ let socket,reads=0,healthy=false,release;
+ const f=fixture({WebSocket:class{constructor(){socket=this;}send(){}close(){}push(){this.onmessage({data:'{"changed":[0],"unavailable":[]}'});}}});
+ f.updates.listen({kind:'session'},()=>{reads++;if(!healthy)return false;return new Promise(resolve=>release=resolve);});
+ f.updates.bind('fixture',()=>{});await f.open();socket.push();await tick();
+ assert.ok([...f.timers.values()].some(value=>value.ms===1000));
+ healthy=true;f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(reads,2);assert.equal([...f.timers.values()].some(value=>value.ms===1000),false);
+ f.window.dispatchEvent(new Event('bridge-channel-changed'));f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(reads,2);release();await tick();assert.equal(reads,3,'one pending refresh survives rapid changes');
+ f.updates.suspend();release();await tick();assert.equal(f.timers.size,0);
+});
+
+for(const inactive of ['hidden','native-background','offline','suspended'])test(`handoff never resumes a ${inactive} page`,async()=>{
+ let reads=0;
+ const f=fixture({WebSocket:class{constructor(){}send(){}close(){}}});
+ f.updates.listen({kind:'session'},()=>{reads++;});f.updates.bind('fixture',()=>{});await f.open();
+ if(inactive==='hidden')f.document.hidden=true;
+ if(inactive==='native-background')f.window.BridgeChatForeground=false;
+ if(inactive==='offline')f.context.navigator.onLine=false;
+ if(inactive==='suspended')f.updates.suspend();
+ f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(reads,0);assert.equal(f.timers.size,0);f.updates.suspend();
+});
+
 test('fresh native changes bypass a failed chat read backoff without waiting for its 30 second timer',async()=>{
  let socket,healthy=false,reads=0;
  const f=fixture({timelineText:value=>value,WebSocket:class{

@@ -21,7 +21,15 @@
   function autoRoute(reason){
     let menu;try{menu=JSON.parse(native('read'));}catch{return;}
     if(!menu?.rows || !menu.current)return;
-    const first=reason==='outage',prefer=reason==='prefer',lan=url=>url.startsWith('http://');
+    const lan=url=>url.startsWith('http://');
+    if(reason==='network'){
+      // A lost local network is enough to try a verified public candidate;
+      // it is not proof that the gateway is offline. Keep slow confirmation.
+      if(menu.localNetwork&&lan(menu.current))return;
+      reason=menu.localNetwork?'prefer':'retry';
+      if(reason==='prefer')nextLanCheck=performance.now()+90000;
+    }
+    const first=reason==='outage',prefer=reason==='prefer';
     const targets=menu.mode==='manual'?[]:menu.rows.map(row=>row.url).filter(url=>
       url!==menu.current && (lan(url)?menu.localNetwork:!prefer&&lan(menu.current)));
     if(targets.length)native(reason+':'+JSON.stringify(targets));
@@ -78,11 +86,22 @@
     if(!current){
       if(method==='POST'){const response=await direct(input,options);if(response.ok&&!response.redirected&&!current)traffic(path,started);return response;}
       const abort=new AbortController(), cancel=()=>abort.abort();reads.add(abort);
+      const release=()=>{reads.delete(abort);req.signal.removeEventListener('abort',cancel);};
       req.signal.addEventListener('abort',cancel,{once:true});if(req.signal.aborted)cancel();
       try{const response=await direct(input,{...options,signal:abort.signal});
         if(response.ok && !response.redirected && !current && !abort.signal.aborted)traffic(path,started);
-        return response;}
-      finally{reads.delete(abort);req.signal.removeEventListener('abort',cancel);}
+        if(!response.body){release();return response;}
+        // Fetch resolves at the headers. Keep this read cancellable until its
+        // body ends, otherwise a half-read old response blocks fresh updates.
+        const reader=response.body.getReader();void reader.closed.then(release,release);
+        const body=new ReadableStream({
+          async pull(controller){try{const {done,value}=await reader.read();if(done)controller.close();else controller.enqueue(value);}catch(error){controller.error(error);}},
+          cancel(reason){return reader.cancel(reason);}
+        });
+        const result=new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers});
+        for(const key of ['url','redirected','type'])Object.defineProperty(result,key,{value:response[key]});
+        return result;}
+      catch(error){release();throw error;}
     }
     const peer=current,id=++seq,body=method==='POST'?await req.arrayBuffer():null;
     if(req.signal.aborted || peer!==current)throw signalError();
@@ -144,8 +163,12 @@
       },true);
     },
     check(reason){
-      if(reason==='network')nextLanCheck=0;
-      if(document.hidden || verifying || preview)return;
+      if(document.hidden || preview)return;
+      if(reason==='network'){
+        nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;
+        autoRoute('network');
+      }
+      if(verifying)return;
       if(reason==='tick' && !failures && performance.now()-lastTraffic<30000 && performance.now()-lastProof<90000){preferLan();return;}
       if(performance.now()<confirmAt)return;
       const id=++cycle;verifying=id;proofTrafficVersion=trafficVersion;
