@@ -249,11 +249,19 @@ const attachments=new ChatAttachments({root:$('attachment-list'),button:$('attac
   return ChatAttachments.uploadBinary(sessionUrl(thread,'uploads/'+encodeURIComponent(id)+'/thumb',host)+'&width='+image.width+'&height='+image.height,image.data,image.mime,csrf,authLost);
 },upload:uploadAttachmentWithRetry});
 workbench.attachReference=info=>attachments.addReference(info);
-function visibleChat(){return currentId&&!workbench.isFileVisible&&!document.hidden&&$('app').classList.contains('chat-open')?chatKey():null;}
+function visibleChat(){return currentId&&!workbench.isFileVisible&&!document.hidden&&window.BridgeChatForeground!==false&&$('app').classList.contains('chat-open')?chatKey():null;}
 function reportVisibleChat(){
-  if(document.hidden||$('app').hidden)return;
+  if(document.hidden||window.BridgeChatForeground===false||$('app').hidden)return;
   const codex=isCodexClient(clientNavigation.provider);
   if(codex?(!visibleChat()||!chatTimeline||chatTimeline.cached||!chatTimeline.meta||chatTimeline.meta.loadingHistory):(!desktopSessions.visibleActivity()||!desktopSessions.state))return;
+  if(codex&&chatTimeline.meta.connected){
+    // A notification can bypass the list's activity refresh. Record the turn
+    // actually displayed before a later list poll announces its completion.
+    const latest=[...chatTimeline.rows.values()].map(value=>value.row).filter(row=>row.turnId).sort((a,b)=>a.order-b.order).at(-1);
+    sessionActivity.update([{id:currentId,host:currentHost,connected:true,status:chatTimeline.meta.status,
+      turnId:latest?.turnId,turnStatus:latest?.turnCompletionKnown===false?null:latest?.turnStatus}],chatKey());
+    renderActivity();
+  }
   clientNavigation.acknowledgeChat(codex?currentHost:'desktop:'+desktopSessions.provider,
     codex?currentId:desktopSessions.sid,codex?chatTimeline.meta.notificationRead:desktopSessions.notificationRead);
   document.dispatchEvent(new CustomEvent('bridge-chat-visible',{detail:{threadId:codex?currentId:desktopSessions.sid,host:codex?currentHost:'desktop:'+desktopSessions.provider}}));
@@ -1393,7 +1401,6 @@ function renderState(view){
   const permissionText=t({'ask':'请求批准','auto-review':'帮我批准','full-access':'完全访问'}[view.permissionMode]||'权限');if($('permissions-button').textContent!==permissionText)$('permissions-button').textContent=permissionText;
   $('permissions-button').disabled=!view.connected||!access.canChangePermissions;
   if($('model-dialog').open&&modelTarget===chatKey())fastModeControl.sync(view);
-  if(visibleChat()){sessionActivity.read(chatKey());renderActivity();}
   renderChatTitle(view);
   renderComposerModel(view);
   $('status').textContent=!view.connected?(view.loadingHistory?t('读取历史中'):view.activating?t('正在恢复会话…'):access.source==='cli'?t('历史记录'):view.connecting?t('连接桌面中'):t('历史记录')):view.requests.length?t('等待回应'):view.status==='active'?t('运行中'):t('已连接');

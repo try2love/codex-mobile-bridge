@@ -36,11 +36,11 @@ test('only the currently displayed and loaded chat requests notification cleanup
  const appSource=fs.readFileSync(path.join(__dirname,'../../web/shell/app.js'),'utf8');
  const report=appSource.slice(appSource.indexOf('function reportVisibleChat(){'),appSource.indexOf('\ndesktopSessions.onDetailReady='));
  const events=[],app={hidden:false},document={hidden:false,dispatchEvent:event=>events.push(event.detail)};
- const context={document,$:()=>app,isCodexClient:value=>value==='codex',clientNavigation:{provider:'codex',acknowledgeChat(){}},currentId:'chat-A',currentHost:'local',chatTimeline:{cached:false,meta:{loadingHistory:false}},visibleChat:()=>true,desktopSessions:{sid:'chat-B',provider:'claude',state:{},visibleActivity:()=>true},CustomEvent:class{constructor(type,options){this.detail=options.detail;}}};
+ const context={document,window:{},$:()=>app,isCodexClient:value=>value==='codex',clientNavigation:{provider:'codex',acknowledgeChat(){}},currentId:'chat-A',currentHost:'local',chatTimeline:{cached:false,meta:{loadingHistory:false}},visibleChat:()=>true,desktopSessions:{sid:'chat-B',provider:'claude',state:{},visibleActivity:()=>true},CustomEvent:class{constructor(type,options){this.detail=options.detail;}}};
  vm.createContext(context);vm.runInContext(report,context);
  const run=()=>vm.runInContext('reportVisibleChat()',context);
  run();assert.deepEqual(JSON.parse(JSON.stringify(events.pop())),{threadId:'chat-A',host:'local'});
- for(const [target,key,value] of [[document,'hidden',true],[app,'hidden',true],[context.chatTimeline,'cached',true],[context.chatTimeline.meta,'loadingHistory',true],[context,'visibleChat',()=>false]]){
+ for(const [target,key,value] of [[document,'hidden',true],[context.window,'BridgeChatForeground',false],[app,'hidden',true],[context.chatTimeline,'cached',true],[context.chatTimeline.meta,'loadingHistory',true],[context,'visibleChat',()=>false]]){
   const prior=target[key];target[key]=value;run();target[key]=prior;assert.equal(events.length,0);
  }
  context.clientNavigation.provider='claude';run();assert.deepEqual(JSON.parse(JSON.stringify(events.pop())),{threadId:'chat-B',host:'desktop:claude'});

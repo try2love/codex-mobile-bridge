@@ -44,6 +44,35 @@ async function mount(page,{cached=true,long=false,savedBody=false,native=false}=
   },{cached,long,savedBody,native});
 }
 
+test('notification detail consumes its completion before returning to a stale activity list',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(()=>{
+    const f=readingFixture;
+    currentId='reading-fixture';currentHost='local';clientNavigation.provider='codex';chatTimeline=f.timeline;
+    f.timeline.onReady=reportVisibleChat;
+    f.page.meta.status='idle';
+    f.activity={id:currentId,host:currentHost,connected:true,status:'active',turnId:'turn',turnStatus:'inProgress'};
+    sessionActivity.update([f.activity]);
+    const button=document.createElement('button');button.className='session';button.dataset.id=currentId;button.dataset.host=currentHost;
+    button.innerHTML='<strong>通知进入的聊天</strong>';$('sessions').replaceChildren(button);renderActivity();
+  });
+  await expect(page.locator('#sessions .session-indicator.running')).toHaveCount(1);
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+  await page.evaluate(()=>{
+    // The notification route never populated the activity list's terminal state.
+    // This is the first list refresh after leaving the displayed conversation.
+    $('app').classList.remove('chat-open');
+    sessionActivity.update([{...readingFixture.activity,status:'idle',turnStatus:'completed'}]);renderActivity();
+  });
+  await expect(page.locator('#sessions .session-indicator')).toHaveCount(0);
+  await page.evaluate(()=>{
+    sessionActivity.update([{...readingFixture.activity,status:'idle',turnId:'next-unseen-turn',turnStatus:'completed'}]);renderActivity();
+  });
+  await expect(page.locator('#sessions .session-indicator.completed')).toHaveCount(1);
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
 for(const native of [false,true])test((native?'native':'browser')+' saved complete reply paints before network and survives live promotion',async({page})=>{
   await mount(page,{long:true,savedBody:true,native});
   await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
