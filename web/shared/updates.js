@@ -5,7 +5,7 @@ window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
   const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
   let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
-  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
+  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
   function stop(){
     clearTimeout(timer);timer=null;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
@@ -26,7 +26,7 @@ window.BridgeUpdates=(()=>{
           try{retry=await listener.changed()===false;}catch(value){error=value;retry=![400,401,403,404,405,410,422].includes(value?.status);}
           if(context!==current||!listeners.has(listener))return;
           if(!visible()||!listener.active()){listener.dirty=true;return;}
-          if(error)listener.failed?.(error);
+          if(error&&!window.BridgePageLifecycle?.cancelled(error))listener.failed?.(error);
           if(retry){
             if(listener.dirty)continue; // A newer revision arrived during this read.
             listener.dirty=true;
@@ -266,6 +266,12 @@ window.BridgeUpdates=(()=>{
     // The native peer has authenticated the new route. An old socket can stay
     // silent after a network change; do not wait for its watchdog or backoff.
     stop();failures=0;preferStream=false;
+    if(visible())for(const listener of listeners){
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+    }
+    sync();
+  });
+  window.addEventListener('bridge-page-read-state',()=>{
     if(visible())for(const listener of listeners){
       if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
     }

@@ -120,7 +120,7 @@ class ChatTimelineSync {
       if(!Array.isArray(page.index))throw Object.assign(Error('Session sync is unavailable'),{status:404});
       wire=page.index.length>0||!(page.meta||page.session)?.loadingHistory;this.enabled=true;
       await this.mergeRecent(page,source);
-    })().catch(error=>{if(this.previewActive())this.host.readFeedback?.fail();throw error;})
+    })().catch(error=>{if(this.previewActive()&&!window.BridgePageLifecycle?.cancelled(error))this.host.readFeedback?.fail();throw error;})
       .finally(()=>{this.starting=null;});
     return this.starting;
   }
@@ -353,7 +353,7 @@ class ChatTimelineSync {
   latest(){
     if(this.needsRefill){
       this.needsRefill=false;
-      this.start('manual').catch(error=>{if(this.active()){this.needsRefill=true;this.host.syncNotice?.();this.host.status(error.message);}});
+      this.start('manual').catch(error=>{if(this.active()){this.needsRefill=true;this.host.syncNotice?.();if(!window.BridgePageLifecycle?.cancelled(error))this.host.status(error.message);}});
     }
     if(this.deferred){
       const page=this.deferred;this.deferred=null;this.clearWindow();this.accept(page);
@@ -414,6 +414,7 @@ class ChatTimelineSync {
           }
         }catch(error){
           if(!this.watching())return;
+          if(window.BridgePageLifecycle?.cancelled(error))return false;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}
           this.host.status(timelineText('重新连接中'));
           this.host.readFeedback?.fail();

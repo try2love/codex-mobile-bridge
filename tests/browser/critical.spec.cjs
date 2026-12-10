@@ -18,6 +18,25 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+test('dismissed navigation recovers reads without pageshow or a document replacement',async({page})=>{
+  await ready(page,'session-menu');
+  await page.evaluate(()=>{
+    window.navigationEvidence={beforeunload:0,pagehide:0,pageshow:0};
+    for(const name of Object.keys(navigationEvidence))addEventListener(name,()=>navigationEvidence[name]++);
+    addEventListener('beforeunload',event=>{event.preventDefault();event.returnValue='';});
+    const link=document.createElement('a');link.id='test-leave';link.href='/?case=success';link.textContent='Navigate';
+    link.style.cssText='position:fixed;top:8px;right:8px;z-index:99999';document.body.append(link);
+    document.getElementById('message').value='Keep this unsent draft';
+  });
+  let dialogs=0;
+  page.on('dialog',async dialog=>{expect(dialog.type()).toBe('beforeunload');dialogs++;await dialog.dismiss();});
+  await page.locator('#test-leave').click();
+  await expect.poll(()=>page.evaluate(()=>window.BridgePageLifecycle.canRead())).toBe(true);
+  expect(dialogs).toBe(1);expect(await page.evaluate(()=>navigationEvidence)).toEqual({beforeunload:1,pagehide:0,pageshow:0});
+  expect(await page.locator('#message').inputValue()).toBe('Keep this unsent draft');
+  expect(await page.evaluate(async()=>!!(await api('/api/auth')).authenticated)).toBe(true);
+});
+
 test('approval language switch preserves answers and drafts without requests',async({page})=>{
   await ready(page);
   await page.evaluate(()=>BridgeUpdates.suspend());
@@ -619,6 +638,7 @@ for (const [name, file, invoke] of [
   ['shared chat reading state across refreshes', 'chat-reading-state', 'runChatReadingStateChecks'],
   ['native turn process folding experiment', 'turn-fold', 'runTurnFoldBrowserChecks'],
   ['account-scoped drafts and late send acknowledgement', 'persistent-drafts', 'runPersistentDraftTests'],
+  ['page read recovery preserves accepted sends and drafts', 'page-read-recovery', 'runPageReadRecoveryChecks'],
   ['API form labels, layout and upstream model selection', 'api-form', 'runApiFormBrowserChecks'],
   ['shared session menu on desktop and mobile', 'session-menu', 'runSessionMenuBrowserChecks'],
   ['composer quotes retain draft and layout', 'composer-quotes', 'runComposerQuoteLayoutChecks'],

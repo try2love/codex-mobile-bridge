@@ -439,7 +439,7 @@ class DesktopSessionsView {
     if(!this.mermaidScope)this.resetMermaidScope();
     if(active()&&!offline&&!this.unlistenDetail)this.unlistenDetail=window.BridgeUpdates?.listen(updates,()=>this.detail(generation,{source:'live'}),{active});
     const task=this.sharedRead(provider,'detail',sid),current=()=>task.current()&&generation===this.generation&&provider===this.provider&&sid===this.sid&&revision===this.detailRevision;let value;
-    try{value=await task.promise;}catch(error){if(current()){this.staleDetail();throw error;}return;}if(!current())return;this.applyDetail(value);
+    try{value=await task.promise;}catch(error){if(current()){if(!window.BridgePageLifecycle?.cancelled(error))this.staleDetail();throw error;}return;}if(!current())return;this.applyDetail(value);
     if(!this.initialHistoryExpanded&&this.historyPage?.hasMore&&this.historyMessages.length&&this.historyMessages.every(row=>chatActivityKind(row))){
       this.initialHistoryExpanded=true;this.loadOlderHistory();
     }
@@ -491,7 +491,7 @@ class DesktopSessionsView {
     this.syncTimeline=timeline;
     try{await sync.start();}catch(error){
       if(sync.unavailable(error))return timeline.syncUnavailable();
-      if(active())timeline.status(error.message);
+      if(active()&&!window.BridgePageLifecycle?.cancelled(error))timeline.status(error.message);
     }
     if(active()&&!target.offline)void sync.updates();
   }
@@ -570,6 +570,7 @@ class DesktopSessionsView {
   }
   staleDetail(){this.freshDetail=false;this.queued=[];this.notificationRead=null;this.renderRequests([]);this.requestStamp='';this.updateComposer();}
   showReadFailure(error){
+    if(window.BridgePageLifecycle?.cancelled(error))return;
     this.readFeedback?.fail();
     this.staleDetail();
     this.detailFailure=error.message;

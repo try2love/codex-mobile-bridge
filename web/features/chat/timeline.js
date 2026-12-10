@@ -187,7 +187,7 @@ class ChatTimeline {
   async start(){
     if(this.sync){
       const sync=this.sync;this.historyStatus();
-      try{await sync.start();}catch(error){if(sync.unavailable(error))return this.syncUnavailable();this.status(error.message);}
+      try{await sync.start();}catch(error){if(sync.unavailable(error))return this.syncUnavailable();if(!window.BridgePageLifecycle?.cancelled(error))this.status(error.message);}
       if(!this.abort.signal.aborted&&this.sync===sync&&!this.syncTarget.offline)this.syncUpdates();
       return;
     }
@@ -206,7 +206,7 @@ class ChatTimeline {
       if(this.abort.signal.aborted)return;
       this.apply(page,true);this.updates();
       if(this.hasMore&&page.rows.length&&page.rows.every(row=>chatActivityKind(row)))this.loadOlder(100);
-    }catch(e){if(this.abort.signal.aborted)return;this.readFeedback?.fail();this.status(e.message);this.updates();}
+    }catch(e){if(this.abort.signal.aborted)return;if(!window.BridgePageLifecycle?.cancelled(e)){this.readFeedback?.fail();this.status(e.message);}this.updates();}
     finally{this.starting=false;}
   }
   historyStatus(){this.older.hidden=!this.hasMore||!!this.cached;this.older.disabled=this.busy;this.older.textContent=this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}

@@ -1,6 +1,7 @@
 'use strict';
 const chatSyncVisible=()=>!globalThis.document?.hidden&&globalThis.window?.BridgeChatForeground!==false;
 const chatSyncForeground=()=>chatSyncVisible()&&
+  globalThis.window?.BridgePageLifecycle?.canRead()!==false&&
   (globalThis.navigator?.onLine!==false||!!globalThis.window?.OfflineChatReader?.enabled);
 function chatSyncScope(provider,host,id,legacyScope){
   return window.BridgeChatSyncCache?.scope(provider,host,id,legacyScope)||'';

@@ -20,6 +20,18 @@ test('opening the current desktop chat keeps its draft, message nodes and workbe
  assert.ok(nodes.every((node,index)=>node===view.messageList.children[index]));
  view.prepareChat=prepare;
 });
+test('desktop history navigation cancellation retains state without a failure banner',async()=>{
+ const ui=await opened(),view=ui.view;
+ ui.run(`window.BridgePageLifecycle={cancelled:error=>error?.code==='page_read_cancelled'};
+ globalThis.ChatTimelineSync=class {updates(){}unavailable(){return false;}async start(){throw Object.assign(Error('Page read cancelled'),{code:'page_read_cancelled'});}};`);
+ let stale=0;const original=view.staleDetail.bind(view);view.staleDetail=()=>{stale++;original();};
+ await view.startHistorySync({},null,()=>true,view.generation,view.detailRevision);
+ assert.equal(stale,0);assert.doesNotMatch(view.status.textContent,/Page read cancelled/);
+ view.syncTimeline=null;
+ ui.setHandler(async()=>{throw Object.assign(Error('Page read cancelled'),{code:'page_read_cancelled'});});
+ await assert.rejects(view.detail(view.generation),{code:'page_read_cancelled'});
+ assert.equal(stale,0);
+});
 function fixture({storage=new Map(),sessionStore=new Map()}={}){
  const listeners={},documentListeners=new Map();let document;
  class Node {
