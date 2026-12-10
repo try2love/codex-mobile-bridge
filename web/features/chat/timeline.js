@@ -251,7 +251,7 @@ class ChatTimeline {
       // An empty owner-discovery response is not an empty conversation.
       if(!page.rows.length&&page.meta.loadingHistory){
         this.sequence=page.sequence;this.epoch=page.epoch;this.meta=page.meta;
-        this.renderMeta({...page.meta,files:page.files||[]});this.readFeedback?.begin();return;
+        this.renderMeta({...page.meta,files:page.files||[]});return;
       }
       reset=true;
     }
@@ -300,7 +300,7 @@ class ChatTimeline {
     if(reset||history||this.sync){this.before=page.before;this.hasMore=page.hasMore;this.windowRevision++;}
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
     this.readFeedback?.contentChanged();
-    if(!cached&&!history){if(page.meta.loadingHistory)this.readFeedback?.begin();else this.readFeedback?.finish();}
+    if(!cached&&!history&&!page.meta.loadingHistory)this.readFeedback?.finish();
     if(!history&&!bottom&&(changed||page.meta.requests?.length)){this.newer.textContent=page.meta.requests?.length?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}
     if(!this.sync&&!cached&&!history&&this.cacheKey){
       const rows=ordered.slice(-20);
@@ -352,7 +352,7 @@ class ChatTimeline {
     };
     const paint=()=>{
       const reading=captureChatActivityState(node);
-      const detail=this.details.get(row.key),text=detail?.text??row.text;
+      const detail=this.details.get(row.key),text=detail&&(!automatic||detail.next===null||detail.text.length>=(row.text||'').length)?detail.text:row.text;
       if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row),this.container);
       else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
       if(activity)body.hidden=!text;
@@ -458,7 +458,7 @@ class ChatTimeline {
     if(this.unlisten||!this.updateSpec)return;
     this.unlisten=window.BridgeUpdates?.listen(this.updateSpec,async()=>{
       let after=this.updateAfter??this.sequence,through='',snapshot=null;
-      this.readFeedback?.begin();
+      this.readFeedback?.begin('live');
       try{
         do{
           const generation=this.generation,windowRevision=this.windowRevision;

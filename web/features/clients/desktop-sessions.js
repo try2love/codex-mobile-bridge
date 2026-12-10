@@ -412,14 +412,14 @@ class DesktopSessionsView {
               window.BridgeChatForeground!==false&&navigator.onLine!==false&&!this.workbench.isFileVisible&&this.canResume())await this.continueChat();
     }catch(error){if(generation===this.generation&&sid===this.sid)this.showReadFailure(error);}
   }
-  async detail(generation,{refresh=false}={}){
+  async detail(generation,{refresh=false,source='manual'}={}){
     const sid=this.sid,provider=this.provider,revision=this.detailRevision;
     if(this.syncTimeline)return refresh?this.syncTimeline.sync.start():this.syncTimeline.sync.starting;
     if(!this.readFeedback)this.readFeedback=window.BridgeChatReading?.feedback({viewport:this.messages,
       hasContent:()=>!!this.historyMessages?.length,retry:()=>this.detail(this.generation,{refresh:true}).catch(error=>{
         if(provider===this.provider&&sid===this.sid&&revision===this.detailRevision)this.showReadFailure(error);
       })});
-    this.readFeedback?.begin();
+    this.readFeedback?.begin(source);
     const active=()=>generation===this.generation&&revision===this.detailRevision&&provider===this.provider&&sid===this.sid&&this.isChatOpen&&!this.root.hidden;
     const legacyScope=this.historyCacheScope(),offline=window.OfflineChatReader?.enabled;
     const scope=window.BridgeChatSync?.scope(provider,'local',sid,legacyScope);
@@ -437,7 +437,7 @@ class DesktopSessionsView {
     initial?.cancel();
     if(generation!==this.generation||provider!==this.provider||sid!==this.sid||revision!==this.detailRevision)return;
     if(!this.mermaidScope)this.resetMermaidScope();
-    if(active()&&!offline&&!this.unlistenDetail)this.unlistenDetail=window.BridgeUpdates?.listen(updates,()=>this.detail(generation),{active});
+    if(active()&&!offline&&!this.unlistenDetail)this.unlistenDetail=window.BridgeUpdates?.listen(updates,()=>this.detail(generation,{source:'live'}),{active});
     const task=this.sharedRead(provider,'detail',sid),current=()=>task.current()&&generation===this.generation&&provider===this.provider&&sid===this.sid&&revision===this.detailRevision;let value;
     try{value=await task.promise;}catch(error){if(current()){this.staleDetail();throw error;}return;}if(!current())return;this.applyDetail(value);
     if(!this.initialHistoryExpanded&&this.historyPage?.hasMore&&this.historyMessages.length&&this.historyMessages.every(row=>chatActivityKind(row))){
@@ -596,7 +596,7 @@ class DesktopSessionsView {
     }
     this.title.textContent=this.state.title;this.setStatus(value.readOnly?'本机历史（只读）':cached?'正在连接…':!this.canMutate()?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'?'运行中':'已连接');this.updateComposer();if(!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length))this.applyHistory(value,cached);
     this.readFeedback?.contentChanged();
-    if(!cached&&!this.syncTimeline){if(value.loadingHistory||value.session.loadingHistory)this.readFeedback?.begin();else this.readFeedback?.finish();}
+    if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
     const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
     if(this.workbench.current)this.workbench.current.capabilities={...this.workbench.current.capabilities,tasks:this.state.capabilities.tasks===true};
     this.detailNotice=value.notice||'';this.renderNotice();if(!cached)this.updateActivity([this.state]);this.renderIndicators();
@@ -860,7 +860,7 @@ class DesktopSessionsView {
               text=detail.text;offset=detail.next;
               for(const file of part.files||[])timeline.sync.files.set(file.id,file);
               this.sessionFiles=Array.from(new Map([...(this.sessionFiles||[]),...(part.files||[])].map(file=>[file.id,file])).values());
-              node.__paintMessageBody(text,{...message,...detail});node.__refreshAttachmentLinks?.();this.restoreReading();
+              node.__paintMessageBody(offset===null||text.length>=(message.text||'').length?text:message.text,{...message,...detail});node.__refreshAttachmentLinks?.();this.restoreReading();
               if(offset===null)node.__completeText=text;
             }});
           return;

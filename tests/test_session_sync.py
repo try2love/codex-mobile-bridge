@@ -32,6 +32,23 @@ def projection(turns, sequence=1, **meta):
 
 
 class TimelineSyncTests(unittest.TestCase):
+    def test_prefetch_selects_two_turns_instead_of_two_messages(self):
+        turns = example_turns()
+        turns[-1]['messages'].extend([
+            {'id': 'followup', 'role': 'user', 'kind': 'userMessage', 'text': 'followup'},
+            {'id': 'final', 'role': 'assistant', 'kind': 'agentMessage', 'text': 'final'},
+        ])
+        mode, options = sync.parse_query({'mode': ['recent'], 'turnLimit': ['2']})
+        page = sync.page(projection(turns), mode, **options)
+        self.assertEqual({row['turnId'] for row in page['rows']}, {'turn-63', 'turn-64'})
+        self.assertEqual([row['text'] for row in page['rows'] if row.get('originalQuestion')], ['question-63', 'question-64'])
+        self.assertTrue(page['hasMore'])
+        self.assertEqual(page['before'], page['rows'][0]['key'])
+        self.assertEqual(len({row['turnId'] for row in sync.page(projection(turns), 'recent')['rows']}), 9)
+        for query in ({'turnLimit': ['0']}, {'turnLimit': ['26']}, {'mode': ['older'], 'turnLimit': ['2']}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(query)
+
     @staticmethod
     def rollout_input_fixture():
         return [

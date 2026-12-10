@@ -70,7 +70,7 @@
     return Number.isFinite(stamp)&&stamp>0?stamp:0;
   };
   const dayOf=stamp=>{if(!stamp)return '日期未知';const d=new Date(stamp);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
-  const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn'].includes(key)).sort()]);
+  const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
   class SessionCache {
@@ -225,6 +225,21 @@
       return null;
     }
 
+    async previewBody(scope,params){
+      if(!this.active(scope))return null;
+      const owner=this.owner,gen=this.generation,epoch=this.epoch,revision=this.memory(scope).revision;
+      let body;
+      if(native()){
+        const state=await this.nativeReady;
+        if(state?.recordPages!==1||owner!==this.owner||gen!==this.generation||epoch!==this.epoch)return null;
+        body=(await this.event('read',{sessionId:this.scopes.get(scope)?.sessionId,body:fields(params,['key','version','offset'])}))?.body;
+      }else body=await this.read(scope,'body',params);
+      if(!this.active(scope)||owner!==this.owner||gen!==this.generation||epoch!==this.epoch||revision!==this.memory(scope).revision)return null;
+      if(body?.key!==params.key||body.version!==params.version||body.offset!==params.offset)return null;
+      // Archive text is a read-only preview, never fresh file or action authority.
+      return {...fields(body,['key','version','offset','text','next']),files:[]};
+    }
+
     async state(scope){
       if(!isPhone())return {};
       if(!native()||!this.active(scope))return null;
@@ -358,7 +373,7 @@
       out.revision=rev||0;out.clearRevision=state?.clearRevision;
       out.bans=new Set([...(removed||[]),...(state?.tombstones?.[this.scopes.get(scope)?.sessionId]||[])]);
       if(isPhone()&&!state){out.skip=source==='prefetch';return out;}
-      if(source==='prefetch'&&!state?.allowPrefetch){out.skip=true;return out;}
+      if(source==='prefetch'&&isPhone()&&!state?.allowPrefetch){out.skip=true;return out;}
       if(source!=='manual'&&out.bans.size){
         if(['recent','older','range'].includes(mode)){
           if(out.bans.size>100){out.probe=true;out.append('indexOnly','1');}

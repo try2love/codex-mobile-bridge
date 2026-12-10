@@ -6,8 +6,8 @@ test.beforeEach(async({page,context,baseURL})=>{
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
   await page.evaluate(async()=>{await BridgeFeatures.load('chat');BridgeUpdates.suspend();});
 });
-async function mount(page,{cached=true,long=false}={}){
-  await page.evaluate(async({cached,long})=>{
+async function mount(page,{cached=true,long=false,savedBody=false,native=false}={}){
+  await page.evaluate(async({cached,long,savedBody,native})=>{
     document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
     document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
     workbench.open('reading-fixture','local',{cwd:'/fixture'});
@@ -26,14 +26,48 @@ async function mount(page,{cached=true,long=false}={}){
       }
       return f.page;
     }};
+    if(savedBody){
+      const body={key:'reply',version:'v1',offset:0,text:f.complete,next:null,files:[]};
+      await BridgeChatSyncCache.write(target.scope,'recent',{},f.page);
+      await BridgeChatSyncCache.write(target.scope,'body',{key:'reply',version:'v1',offset:0},body);
+      if(native){
+        window.CodexBridgeNativeOffline={request:async event=>event.type==='read'&&event.body?{body}:{clearRevision:0,recordPages:1}};
+        BridgeChatSyncCache.nativeReady=Promise.resolve({recordPages:1});
+      }
+    }
     f.timeline=new ChatTimeline({url:action=>'/fixture/'+action+'?id=fixture',request:target.request,
       renderMeta(){},renderText:renderMarkdown,status:text=>f.status.push(text),syncTarget:target,
       initialSync:{promise:f.initial,preview:cached?Promise.resolve(f.page):null,mayPreview:()=>true,valid:()=>true,close(){},cancel(){}}});
     // No real Agent, notification, send, owner activation or draft persistence.
     document.getElementById('message').value='保留这份未发送草稿';
     f.start=f.timeline.start();
-  },{cached,long});
+  },{cached,long,savedBody,native});
 }
+
+for(const native of [false,true])test((native?'native':'browser')+' saved complete reply paints before network and survives live promotion',async({page})=>{
+  await mount(page,{long:true,savedBody:true,native});
+  await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
+  expect(await page.evaluate(()=>readingFixture.calls.length)).toBe(0);
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
+  expect(await page.evaluate(()=>readingFixture.calls.length)).toBe(0);
+  expect(await page.evaluate(()=>{const t=readingFixture.timeline;return t.fullText(t.rows.get('reply').row);})).toBe(await page.evaluate(()=>readingFixture.complete));
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
+test('slow live updates stay quiet while explicit refresh and failures remain visible',async({page})=>{
+  await mount(page);await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await page.evaluate(()=>{
+    const f=readingFixture,s=f.timeline.sync;f.liveReads=0;
+    s.target.request=()=>{f.liveReads++;return new Promise(resolve=>{f.releaseLive=()=>resolve(f.page);});};
+    f.live=s.readChange();
+  });
+  await expect.poll(()=>page.evaluate(()=>readingFixture.liveReads)).toBe(1);
+  await page.waitForTimeout(350);
+  await expect(page.locator('#timeline > .chat-reading-feedback')).not.toHaveClass(/is-visible/);
+  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+  await page.evaluate(async()=>{readingFixture.releaseLive();await readingFixture.live;});
+});
 
 test('cached first screen stays readable under slow refresh and failed retry',async({page},info)=>{
   const errors=[];page.on('pageerror',e=>errors.push(e.message));await mount(page);
@@ -139,6 +173,7 @@ test('a running turn without a final answer keeps its shaded locator through rec
   const start=await timer.evaluate(n=>n.__chatTurn.start);
   await page.evaluate(async()=>{
     const f=readingFixture,t=f.timeline;f.clockText=t.container.querySelector('.chat-turn-locator').textContent;
+    t.readFeedback.begin('manual');
     t.sync.paint({cached:true});
     await t.sync.mergeRecent({index:[],rows:[],meta:{loadingHistory:true,connected:false}},'live');
   });

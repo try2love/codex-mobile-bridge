@@ -62,6 +62,45 @@ test('body reuse retains file metadata and upgrades older cached chunks once',as
  assert.equal(await f.read(target,'body',params,'manual',()=>true),null);
  assert.equal(requests,1);
 });
+test('a native online reply reuses a saved full body before fetching it again',async()=>{
+ const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
+ const body={...params,text:'已保存的完整正文\n'.repeat(2000),next:null,files:[]};
+ await f.cache.write(f.scope,'body',params,body);
+ f.window.CodexBridgeNativeOffline={request:async()=>({clearRevision:0})};
+ let requests=0;
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return body;}};
+ assert.equal((await f.read(target,'body',params,'manual',()=>true)).text,body.text);
+ assert.equal(requests,0);
+});
+test('cached body previews remain local and are invalidated by native account and cache changes',async()=>{
+ const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
+ const body={...params,text:'完整缓存正文',next:null,files:f.files};
+ await f.cache.write(f.scope,'body',params,body);
+ assert.equal((await f.cache.previewBody(f.scope,params)).text,body.text);
+ f.cache.requireValidation();assert.equal(await f.cache.previewBody(f.scope,params),null);
+ let release;
+ f.window.CodexBridgeNativeOffline={request:()=>new Promise(resolve=>{release=resolve;})};
+ f.cache.nativeReady=Promise.resolve({recordPages:1});
+ const pending=f.cache.previewBody(f.scope,params);await new Promise(setImmediate);
+ f.cache.cleared({[f.scope]:['turn']},false);release({body});assert.equal(await pending,null);
+});
+test('prefetch requests two turns and warms only ordinary full replies with sequential chunks',async()=>{
+ const f=await fixture(),calls=[],sizes=[];
+ const answer={...f.row,text:'preview',truncated:true,detailCursor:f.row.key},tool={...f.row,key:'tool',role:'activity',truncated:true};
+ const page={...f.page,rows:[answer,tool],index:[answer,tool]};
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,active:()=>true,onTransfer:size=>sizes.push(size),request:async url=>{
+  const query=new URL(url,'https://fixture').searchParams;calls.push(Object.fromEntries(query));
+  if(query.get('mode')==='recent')return page;
+  assert.equal(query.get('key'),answer.key);
+  const offset=Number(query.get('offset'));
+  return {key:answer.key,version:answer.version,offset,text:offset?'尾部':'完整',next:offset?null:2,files:[]};
+ }};
+ await f.window.BridgeChatSync.prefetch(target);
+ assert.equal(calls[0].turnLimit,'2');assert.deepEqual(calls.map(call=>call.mode),['recent','body','body']);
+ assert.deepEqual(calls.slice(1).map(call=>call.offset),['0','2']);assert(sizes.every(size=>size>0));
+ assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,'preview');
+ assert.equal((await f.cache.previewBody(f.scope,{key:answer.key,version:answer.version,offset:2})).text,'尾部');
+});
 
 test('lazy activity boundaries survive cached body reuse and offline row projection',async()=>{
  const f=await fixture(),params={key:f.row.key,offset:0,version:f.row.version};

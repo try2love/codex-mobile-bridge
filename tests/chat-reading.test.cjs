@@ -17,6 +17,15 @@ test('quick refresh stays silent and a delayed refresh changes label when cache 
  hint.fail();assert.equal(hint.button.disabled,false);hint.button.onclick();assert.equal(retries,1);
  hint.begin();hint.dispose();f.tick();assert.equal(hint.root.removed,true);
 });
+test('live synchronization stays quiet but its failed read remains retryable',()=>{
+ const f=fixture();let retries=0;
+ const hint=f.feedback({viewport:{prepend(){}},hasContent:()=>true,retry:()=>retries++});
+ hint.begin('live');f.tick();assert.equal(hint.root.classList.contains('is-visible'),false);
+ hint.fail();hint.button.onclick();assert.equal(retries,1);
+ hint.begin('live');f.tick();assert.equal(hint.root.classList.contains('is-visible'),true,'keep the failure until recovery is verified');
+ hint.finish();assert.equal(hint.root.classList.contains('is-visible'),false);
+ hint.begin('manual');f.tick();assert.equal(hint.button.textContent,'正在刷新…');
+});
 test('complete reply reads all Unicode chunks automatically and resumes partial progress',async()=>{
  const f=fixture(),row={key:'answer',version:'v1'},texts=['开头🧭','中文内容\n'.repeat(8000),'完整结尾'],calls=[],rendered=[];
  let offset=0;const parts=texts.map((text,index)=>{const at=offset;offset+=Array.from(text).length;return {...row,text,offset:at,next:index===texts.length-1?null:offset};});

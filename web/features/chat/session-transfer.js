@@ -2,63 +2,73 @@
 (() => {
   const cache=()=>window.BridgeChatSyncCache;
   const native=()=>window.CodexBridgeNativeOffline;
-  let generation=0,allowed=false,focusing='',focusToken=null,running=false,seen=new Set(),pending=[],firstLists=new Map();
-  const enabled=()=>!!native()&&cache()?.supported()&&allowed;
+  const maxChats=25,maxBytes=2*1024*1024;
+  let generation=0,allowed=false,focusing='',focusToken=null,running=null,bytes=0,seen=new Set(),pending=[],firstLists=new Map();
+  const visible=()=>!document.hidden&&window.BridgeChatForeground!==false&&navigator.onLine!==false;
+  const webNetwork=()=>{
+    const connection=navigator.connection;
+    return !connection?.saveData&&connection?.type!=='cellular'&&!['slow-2g','2g'].includes(connection?.effectiveType);
+  };
+  const enabled=()=>cache()?.supported()&&allowed&&visible()&&bytes<maxBytes&&(native()||webNetwork());
   function reset(){
-    generation++;allowed=false;focusing='';focusToken=null;running=false;seen=new Set();pending=[];firstLists=new Map();
+    generation++;running?.abort.abort();allowed=false;focusing='';focusToken=null;bytes=0;seen=new Set();pending=[];firstLists=new Map();
   }
   function queue(){
     if(!enabled())return;
     for(const list of firstLists.values())for(const target of list){
-      if(!seen.has(target.scope)){seen.add(target.scope);pending.push({target,attempt:0});}
+      if(seen.size<maxChats&&!seen.has(target.scope)){seen.add(target.scope);pending.push({target,attempt:0});}
     }
     void drain();
   }
   async function drain(){
     if(running||focusing||!enabled()||!pending.length)return;
-    const token=generation;running=true;
+    const token=generation,job={abort:new AbortController()};running=job;
     try{
       if(!window.BridgeChatSync)await window.BridgeFeatures?.load('chat');
       while(token===generation&&enabled()&&!focusing&&pending.length&&window.BridgeChatSync){
         const item=pending.shift();
         try{
-          await window.BridgeChatSync.prefetch({...item.target,authorized:()=>token===generation&&cache().active(item.target.scope),
-            active:()=>token===generation&&enabled()&&!focusing});
+          await window.BridgeChatSync.prefetch({...item.target,signal:job.abort.signal,
+            authorized:()=>token===generation&&cache().active(item.target.scope),
+            active:()=>token===generation&&enabled()&&!focusing&&!job.abort.signal.aborted,
+            onTransfer:size=>{if(token===generation)bytes+=size;}});
           // A foreground request may have taken priority before this request was sent.
-          if(focusing&&token===generation)pending.unshift(item);
+          if(job.abort.signal.aborted&&token===generation&&item.target.scope!==focusing)pending.unshift(item);
         }catch{
           if(token===generation&&item.attempt===0)pending.push({...item,attempt:1});
         }
+        if(job.abort.signal.aborted)break;
       }
-    }finally{if(token===generation)running=false;}
+    }catch{/* Prefetch failure never blocks the list or starts a retry loop. */}
+    finally{if(running===job){running=null;if(token!==generation||job.abort.signal.aborted)void drain();}}
   }
   async function network(hint){
-    if(!native()||!cache()?.owner)return;
+    if(!cache()?.owner)return;
     const token=generation;
-    let state=hint;
+    let state=native()?hint:{allowPrefetch:webNetwork()};
     if(typeof state?.allowPrefetch!=='boolean'){
       try{state=await cache().event('state');}catch{state=null;}
     }
     if(token!==generation)return;
     const next=state?.allowPrefetch===true;
-    if(!next){allowed=false;return;}
-    if(!allowed){seen.clear();pending=[];}
+    if(!next){allowed=false;running?.abort.abort();return;}
     allowed=true;queue();
   }
   window.BridgeSyncPrefetch={
     reset,network,
     list(provider,rows,targetFor){
-      if(!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp())||!cache()?.supported()||firstLists.has(provider)||!rows?.length)return;
-      const list=rows.map(targetFor).filter(item=>item?.scope);
+      if(!cache()?.supported()||!rows?.length)return;
+      const list=rows.slice(0,maxChats).map(targetFor).filter(item=>item?.scope);
       if(!list.length)return;
       firstLists.set(provider,list);
       if(enabled())queue();else void network();
     },
-    focus(scope,token){focusing=scope||'';focusToken=token;if(scope)pending=pending.filter(item=>item.target.scope!==scope);},
+    focus(scope,token){focusing=scope||'';focusToken=token;running?.abort.abort();if(scope)pending=pending.filter(item=>item.target.scope!==scope);},
     settled(scope,token){if(scope===focusing&&token===focusToken){focusing='';focusToken=null;void drain();}},
   };
   window.addEventListener('codexbridge-native-offline-state',event=>{void network(event.detail);});
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void network();});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)running?.abort.abort();else void network();});
+  window.addEventListener('online',()=>{void network();});
   function label(name){
     return typeof BridgeI18n==='undefined'?name:BridgeI18n.t(name);
   }

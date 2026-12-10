@@ -24,7 +24,7 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
@@ -50,7 +50,7 @@ def parse_query(query):
             if value != '1':
                 raise ValueError('无效同步参数')
             value = True
-        elif name in ('limit', 'offset', 'waitMs', 'fileIndex'):
+        elif name in ('limit', 'turnLimit', 'offset', 'waitMs', 'fileIndex'):
             if not value.isascii() or not value.isdigit() or len(value) > 9:
                 raise ValueError('无效同步参数')
             value = int(value)
@@ -58,6 +58,8 @@ def parse_query(query):
                 raise ValueError('同步等待超过限制')
             if name == 'limit' and not 1 <= value <= 100:
                 raise ValueError('无效同步页大小')
+            if name == 'turnLimit' and not 1 <= value <= 25:
+                raise ValueError('无效同步回合数')
         elif not (_VERSION if name in ('version', 'ifVersion') else _ITEM).fullmatch(value):
             if not (name == 'after' and value == 'latest'):
                 raise ValueError('无效同步游标')
@@ -98,7 +100,7 @@ def cursors(row):
     return {'detailCursor': row['key']}
 
 
-def select_page(timeline, mode, limit=20, before=None, start=None, end=None):
+def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None):
     """Return a contiguous projection, including the initial input of a cut turn."""
     source = timeline.conversation_rows
     positions = timeline.conversation_positions
@@ -119,6 +121,9 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None):
     default_count = 20 if mode == 'recent' else limit
     anchors = [i for i in range(stop) if primary(source[i])]
     first = anchors[-default_count] if len(anchors) >= default_count else 0
+    if mode == 'recent' and turnLimit is not None:
+        recent_turns = set(list(dict.fromkeys(row['turnId'] for row in source[:stop]))[-turnLimit:])
+        first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
     if not before and first:
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])

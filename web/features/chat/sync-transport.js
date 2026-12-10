@@ -15,6 +15,7 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
     if(mode==='body'){
       const body=await cache.read(scope,mode,params);
       if(body?.version===params.version&&body.offset===params.offset&&Array.isArray(body.files))return {body};
+      return null;
     }
     return {known:await cache.known(scope,mode,params,source,{legacyScope})};
   })();
@@ -44,7 +45,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const cache=window.BridgeChatSyncCache;
   const independent=source!=='prefetch'&&cache?.onlineKnown;
   let known=independent&&target.scope?cache.onlineKnown(target.scope,mode,params,source):undefined;
-  const saved=independent&&target.scope&&!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold)
+  const saved=independent&&target.scope&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
   const cached=mode==='body'&&target.scope?(independent?saved?.body||known?.body:await cache?.read(target.scope,mode,params)):null;
@@ -59,7 +60,8 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       const query=new URLSearchParams({mode,...params});
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
-      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,undefined,target.authorized);
+      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
+      if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
       if(!value?.pending)return value;
       if(value.scanReset&&!restarted){scan='';restarted=true;continue;}
       if(!value.scan||value.scan===scan)throw Error(BridgeI18n.t('读取失败，点击重试'));
@@ -154,6 +156,20 @@ function beginSelectedChatSync(target,active){
     cancel(){cancelled=true;close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
   };
 }
-window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,
-  prefetch:target=>readChatSync(target,'recent',{},'prefetch',target.active||chatSyncForeground)
-};
+async function prefetchChatSync(target){
+  const active=target.active||chatSyncForeground;
+  const page=await readChatSync(target,'recent',{turnLimit:2},'prefetch',active,target.signal);
+  // Warm the two turns' visible replies, never their collapsed tool output.
+  for(const row of page?.rows||[]){
+    if(!active())break;
+    if(!row.truncated||row.role!=='assistant'||row.phase==='commentary')continue;
+    let offset=0;
+    do{
+      const body=await readChatSync(target,'body',{key:row.key,version:row.version,offset},'prefetch',active,target.signal);
+      if(!body||body.key!==row.key||body.version!==row.version||body.offset!==offset||body.next!==null&&body.next<=offset)break;
+      offset=body.next;
+    }while(offset!==null&&active());
+  }
+  return page;
+}
+window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,prefetch:prefetchChatSync};

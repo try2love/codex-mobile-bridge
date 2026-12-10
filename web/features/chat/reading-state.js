@@ -10,7 +10,10 @@ class ChatReadingFeedback {
     this.button.onclick=()=>{if(this.state==='error')retry();};
     this.root.append(this.button);viewport.prepend(this.root);
   }
-  begin(){
+  begin(source='manual'){
+    // Automatic catch-up must not pulse a refresh notice on every live event.
+    // Keep an existing failure actionable until a successful page clears it.
+    if(source==='live')return;
     if(this.disposed||this.state==='loading')return;
     this.state='loading';this.button.disabled=true;
     clearTimeout(this.timer);

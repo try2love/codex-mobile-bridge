@@ -4,6 +4,12 @@ const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const path=require('node:path');
 
+test.beforeEach(async({context})=>{
+  // Cold/committed-cache byte comparisons disable background warming. The
+  // list-prefetch suite separately exercises the ordinary network policy.
+  await context.addInitScript(()=>Object.defineProperty(navigator,'connection',{value:{saveData:true},configurable:true}));
+});
+
 async function mappedBytes(pages){
   const bytes={};
   for(const mode of ['recent','older','process','body']){
@@ -392,6 +398,10 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       }
       const cold=await recent();
       expect(cold.page.rows.filter(row=>['user','assistant'].includes(row.role))).toHaveLength(20);
+      await expect.poll(updates.selected).toEqual([await entry.getAttribute('data-id')]);
+      // Let the earlier automatic reply finish before clicking a later link.
+      // Its growing height can otherwise move that link between pointer events.
+      await longBody();
       await fileActions();
       const coldOlder=await older();
       expect(coldOlder.rows.filter(row=>['user','assistant'].includes(row.role))).toHaveLength(100);

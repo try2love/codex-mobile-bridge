@@ -46,7 +46,7 @@ class ChatTimelineSync {
   constructor({target,initial,host}){
     Object.assign(this,{target,initial,host});
     this.abort=host.abort;this.rows=[];this.turns=new Map();this.processes=new Map();this.files=new Map();this.ranges=new Map();
-    this.clearRevision=0;this.bodyReads=new Map();
+    this.clearRevision=0;this.bodyReads=new Map();this.previewBodies=new Map();
     this.onClear=event=>{
       const turns=event.detail?.turnsByScope?.[target.scope];
       if(turns?.length)this.invalidate(turns);
@@ -55,10 +55,11 @@ class ChatTimelineSync {
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
-  dispose(){this.initial?.cancel();this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;
+    this.previewBodies?.clear();
     const removed=new Set(turnIds);
     this.rows=this.rows.filter(row=>!removed.has(row.turnId));
     for(const key of removed)this.turns.delete(key);
@@ -90,7 +91,7 @@ class ChatTimelineSync {
   }
   async start(source='manual'){
     if(this.starting||this.abort.signal.aborted)return this.starting;
-    this.host.readFeedback?.begin();
+    this.host.readFeedback?.begin(source);
     const {scope}=this.target,initial=this.initial,revision=this.clearRevision;
     let wire=false;
     if(this.previewActive()&&scope&&(!this.value||(this.value.session||this.value.meta)?.loadingHistory)&&!this.rows.length){
@@ -99,6 +100,7 @@ class ChatTimelineSync {
         const current=this.value?.session||this.value?.meta;
         if(page&&!wire&&(!this.value||current?.loadingHistory)&&this.previewActive()&&revision===this.clearRevision&&(!initial?.preview||initial.mayPreview())){
           this.accept(page,{cached:true});this.recent=page.index||[];this.recentRange=page.range;
+          void this.restorePreviewBodies(page);
         }
       }).catch(()=>{});
     }
@@ -119,8 +121,21 @@ class ChatTimelineSync {
       wire=page.index.length>0||!(page.meta||page.session)?.loadingHistory;this.enabled=true;
       await this.mergeRecent(page,source);
     })().catch(error=>{if(this.previewActive())this.host.readFeedback?.fail();throw error;})
-      .finally(()=>{this.starting=null;window.BridgeSyncPrefetch?.settled(scope,this.target.focusToken);});
+      .finally(()=>{this.starting=null;});
     return this.starting;
+  }
+  async restorePreviewBodies(page){
+    const cache=window.BridgeChatSyncCache,revision=this.clearRevision;
+    if(!cache?.previewBody||!window.BridgeChatReading)return;
+    for(const row of page.rows||[]){
+      if(row.role!=='assistant'||row.phase==='commentary'||!row.truncated)continue;
+      const current=()=>this.previewActive()&&revision===this.clearRevision&&this.rows.some(item=>item.key===row.key&&item.version===row.version);
+      if(!current())return;
+      try{
+        await window.BridgeChatReading.complete({row,current,read:offset=>cache.previewBody(this.target.scope,{key:row.key,version:row.version,offset}),
+          onPart:detail=>{this.previewBodies.set(row.key,detail);this.paint({history:true});}});
+      }catch{/* Missing local chunks are completed only after a fresh authorized page. */}
+    }
   }
   async mergeRecent(page,source){
     const index=page.index||[],recent=this.recent||[];
@@ -224,15 +239,18 @@ class ChatTimelineSync {
     }
     this.paint({cached:cached||!!pending&&!!this.host.cached,history});
     this.host.readFeedback?.contentChanged();
-    if(!cached&&!history){if(pending)this.host.readFeedback?.begin();else this.host.readFeedback?.finish();}
+    if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
       this.refreshRunning();
       for(const [key,group] of this.processes)if(group.open)void this.fillProcess(key);
     }
   }
-  project(){
+  project(cached=this.host.cached){
     const rows=[];
     const append=row=>{
+      const body=this.previewBodies?.get(row.key);
+      if(body&&body.version===row.version&&body.text.length>=(row.text||'').length)
+        row={...row,text:body.text,truncated:body.next!==null||!cached&&!!row.truncated};
       const turn=this.turns.get(row.turnId);
       rows.push({...row,id:row.id??row.key,order:rows.length,truncated:row.truncated??row.hasDetail,
         turnStatus:turn?.status??row.turnStatus,turnStartedAt:turn?.startedAt??row.turnStartedAt,
@@ -252,7 +270,7 @@ class ChatTimelineSync {
     return rows;
   }
   paint(options={}){
-    this.host.renderSync({rows:this.project(),files:[...this.files.values()],before:this.before,hasMore:this.hasMore,value:this.value,...options});
+    this.host.renderSync({rows:this.project(options.cached),files:[...this.files.values()],before:this.before,hasMore:this.hasMore,value:this.value,...options});
   }
   refreshRunning(){
     for(const [key,group] of this.processes){
@@ -382,9 +400,9 @@ class ChatTimelineSync {
           if(!this.watching())return;
           this.refreshRunning();
           if(!this.enabled||this.needsRefresh){
-            this.needsRefresh=false;await this.start(this.enabled?'live':'manual');
+            this.needsRefresh=false;await this.start('live');
           }else{
-            this.host.readFeedback?.begin();
+            this.host.readFeedback?.begin('live');
             const page=await this.read('recent',{},'live');
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.
