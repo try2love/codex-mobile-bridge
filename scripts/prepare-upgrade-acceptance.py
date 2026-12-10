@@ -17,6 +17,7 @@ BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.3-preview.3', 'previous-preview', True),
              ('2.2.3-preview.4', 'current-preview', True))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
+                    'scripts/publish-preview-hotfix.cjs', 'tests/preview-hotfix.test.cjs',
                     '.github/workflows/preview4-desktop-assembly.yml',
                     'scripts/import-preview-local-mac.cjs', 'tests/preview-local-mac.test.cjs',
                     '.gitattributes',  # Generated SVG checkout line endings; stored assets are unchanged.

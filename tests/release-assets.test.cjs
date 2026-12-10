@@ -159,3 +159,21 @@ test('desktop packages stay flat while VNT corresponding source remains separate
   const reuse=workflow.jobs.reuse.steps.find(step=>step.with?.name==='vnt-source-${{ matrix.artifact }}');
   assert.match(reuse.with.path,/vnt\/bridge-vnt-source\.tar\.gz$/);
 });
+
+test('publication requires the frozen main source for stable and keeps same-version patches preview-only',()=>{
+  const yaml=require('js-yaml'),vm=require('node:vm');
+  const workflow=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/preview-patch-assets.yml'),'utf8'));
+  const guard=workflow.jobs.publish.steps.find(step=>step.id==='guard').run;
+  const code=guard.split("node - <<'JS'\n")[1].split('for(const sha of ')[0];
+  const source='a'.repeat(40);
+  const run=(version,overrides={})=>vm.runInNewContext(code,{process:{env:{GITHUB_REPOSITORY:'try2love/codex-mobile-bridge',RELEASE_PLAN:JSON.stringify({tag:'v'+version,source,main:source,...overrides})}},require:name=>name==='./package.json'?{version}:require(name)});
+  assert.doesNotThrow(()=>run('2.2.3'));
+  assert.throws(()=>run('2.2.3',{main:'b'.repeat(40)}));
+  assert.throws(()=>run('2.2.3',{hotfix:true}));
+  assert.throws(()=>run('2.2.3',{tag:'v2.2.3-preview.4'}));
+  assert.throws(()=>run('2.2.4'));
+  assert.doesNotThrow(()=>run('2.2.3-preview.4',{hotfix:true,main:'b'.repeat(40)}));
+  const publish=workflow.jobs.publish.steps.find(step=>step.name==='Assemble, verify remote readback and publish the approved release').run;
+  assert.ok(publish.includes("stable?['--prerelease=false','--latest=true']:['--prerelease','--latest=false']"));
+  assert.ok(publish.indexOf('verifyRelease(readback)')<publish.indexOf("gh(['release','edit'"));
+});

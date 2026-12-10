@@ -5,7 +5,7 @@ const assert=require('node:assert/strict'),{createHash}=require('node:crypto');
 const {releaseAssetNames,verifyRelease}=require('./release-assets.cjs');
 const {Updater}=require('../desktop/features/updates/updater.cjs');
 const ROOT='.tmp/preview4-release',REPO='try2love/codex-mobile-bridge',TAG='v2.2.3-preview.4';
-const names=()=>[...releaseAssetNames(),'SHA256SUMS.txt'].sort();
+const names=()=>[...releaseAssetNames(TAG.slice(1)),'SHA256SUMS.txt'].sort();
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const bodyHash=body=>hash(Buffer.from(body.trimEnd()+'\n'));
 const stagedName=(plan,name)=>'patch-'+plan.source.slice(0,12)+'-'+name;

@@ -1,4 +1,4 @@
-name: Publish verified Preview 4 assets
+name: Publish verified release assets
 on:
   workflow_dispatch:
     inputs:
@@ -10,7 +10,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: preview4-release-assets
+  group: verified-release-assets-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   publish:
@@ -35,8 +35,10 @@ jobs:
           node - <<'JS'
           const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict'),crypto=require('node:crypto');
           const plan=JSON.parse(process.env.RELEASE_PLAN),repo=process.env.GITHUB_REPOSITORY;
-          assert.equal(repo,'try2love/codex-mobile-bridge');assert.equal(plan.tag,'v2.2.3-preview.4');
-          assert.equal(require('./package.json').version,'2.2.3-preview.4');
+          assert.equal(repo,'try2love/codex-mobile-bridge');
+          const version=require('./package.json').version,stable=version==='2.2.3';
+          assert.ok(['2.2.3-preview.4','2.2.3'].includes(version));assert.equal(plan.tag,'v'+version);
+          if(stable){assert.notEqual(plan.hotfix,true);assert.equal(plan.main,plan.source);}
           for(const sha of [plan.source,plan.desktopSource,plan.mobileSource,plan.ciSource,plan.cloudSource,plan.upgradeSource,plan.nativeSource,plan.main])assert.match(sha,/^[a-f0-9]{40}$/);
           const git=args=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
           git(['merge-base','--is-ancestor',plan.source,'HEAD']);
@@ -77,7 +79,7 @@ jobs:
               assert.equal(matches.length,1);assert.equal(matches[0].conclusion,'success');
             }
           }else{
-            assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,true);assert.equal(release.prerelease,true);
+            assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,true);assert.equal(release.prerelease,!stable);
           }
           assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
           const notes=require('./scripts/release-assets.cjs').currentReleaseNotes(fs.readFileSync('RELEASE_NOTES.md','utf8'));
@@ -123,7 +125,7 @@ jobs:
         env:
           CMB_UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: node scripts/sign-update.cjs .tmp/preview4-release/assets .tmp/preview4-release/notes.md
-      - name: Assemble, verify remote readback and publish the approved preview
+      - name: Assemble, verify remote readback and publish the approved release
         env:
           GH_TOKEN: ${{ github.token }}
           SAME_VERSION_PATCH: ${{ fromJSON(inputs.release_plan).hotfix == true }}
@@ -139,9 +141,10 @@ jobs:
           const gh=args=>cp.execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:8*1024*1024});
           const api=route=>JSON.parse(gh(['api','repos/'+repo+route]));
           const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-          const android='Codex-Mobile-Bridge-2.2.3-preview.4-Android.apk';
+          const version=require('./package.json').version,stable=version==='2.2.3';
+          const android='Codex-Mobile-Bridge-'+version+'-Android.apk';
           let release=api('/releases/'+plan.releaseId);
-          const identity=draft=>{assert.equal(release.id,plan.releaseId);assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,draft);assert.equal(release.prerelease,true);assert.equal(hash(Buffer.from(release.body.trimEnd()+'\n')),plan.notesSha256);};
+          const identity=draft=>{assert.equal(release.id,plan.releaseId);assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,draft);assert.equal(release.prerelease,!stable);assert.equal(hash(Buffer.from(release.body.trimEnd()+'\n')),plan.notesSha256);};
           identity(true);
           const allowed=new Set([...releaseAssetNames(),'SHA256SUMS.txt']);for(const a of release.assets)assert.ok(allowed.has(a.name));
           const a=release.assets.find(a=>a.name===android);assert.ok(a);assert.equal(a.state,'uploaded');assert.equal(a.size,plan.android.size);assert.equal(a.digest,'sha256:'+plan.android.sha256);
@@ -161,10 +164,10 @@ jobs:
           const readback=path.join(root,'readback');fs.mkdirSync(readback);gh(['release','download',plan.tag,'--repo',repo,'--dir',readback]);verifyRelease(readback);
           for(const want of expected)assert.equal(hash(fs.readFileSync(path.join(readback,want.name))),want.sha256);
           assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
-          gh(['release','edit',plan.tag,'--repo',repo,'--draft=false','--prerelease','--latest=false']);
+          gh(['release','edit',plan.tag,'--repo',repo,'--draft=false',...(stable?['--prerelease=false','--latest=true']:['--prerelease','--latest=false'])]);
           release=api('/releases/'+plan.releaseId);identity(false);
-          assert.equal(api('/git/ref/tags/'+plan.tag).object.sha,plan.source);assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
-          const result={ok:true,release:release.html_url,source:plan.source,ciSource:plan.ciSource,mobileSource:plan.mobileSource,fullHostedReadback:true,signatureVerified:true,mainUnchanged:true,stableUnchanged:true,assets:expected};
+          assert.equal(api('/git/ref/tags/'+plan.tag).object.sha,plan.source);assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,stable?plan.tag:plan.stableTag);
+          const result={ok:true,release:release.html_url,source:plan.source,ciSource:plan.ciSource,mobileSource:plan.mobileSource,fullHostedReadback:true,signatureVerified:true,mainUnchanged:true,stableUnchanged:!stable,latestStable:stable?plan.tag:plan.stableTag,assets:expected};
           fs.writeFileSync(path.join(root,'verification.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify({...result,assets:expected.length}));
           JS
       - name: Verify public update selection for every platform
@@ -176,16 +179,17 @@ jobs:
           const fs=require('node:fs'),assert=require('node:assert/strict');
           const {Updater}=require('./desktop/features/updates/updater.cjs');
           const proof=JSON.parse(fs.readFileSync('.tmp/preview4-release/verification.json','utf8'));
+          const version=require('./package.json').version,stable=version==='2.2.3';
           const key=fs.readFileSync('desktop/features/updates/update-public-key.pem','utf8');
           const read=async(url,options={})=>fetch(url,{...options,headers:{...options.headers,...(new URL(url).origin==='https://api.github.com'?{Authorization:'Bearer '+process.env.GH_TOKEN}:{})}});
           (async()=>{
             const results=[];
             for(const [platform,arch,format] of [['darwin','arm64','zip'],['darwin','x64','zip'],['win32','x64','zip'],['linux','x64','deb'],['linux','arm64','deb'],['linux','x64','AppImage'],['linux','arm64','AppImage']]){
-              const updater=new Updater({current:'2.2.3-preview.2',platform,arch,format,key,fetch:read,catalogueFetch:read,directory:'.tmp/preview4-release/catalogue-'+platform+'-'+arch+'-'+format,install:async()=>{throw Error('Read-only verification must not install');}});
-              const check=await updater.check();assert.equal(check.state,'available');assert.equal(check.version,'2.2.3-preview.4');
-              const directory=await updater.listVersions(),row=directory.releases.find(r=>r.version==='2.2.3-preview.4');assert.ok(row);assert.equal(row.channel,'preview');
+              const updater=new Updater({current:stable?'2.2.2':'2.2.3-preview.2',platform,arch,format,key,fetch:read,catalogueFetch:read,directory:'.tmp/preview4-release/catalogue-'+platform+'-'+arch+'-'+format,install:async()=>{throw Error('Read-only verification must not install');}});
+              const check=await updater.check();assert.equal(check.state,'available');assert.equal(check.version,version);
+              const directory=await updater.listVersions(),row=directory.releases.find(r=>r.version===version);assert.ok(row);assert.equal(row.channel,stable?'stable':'preview');
               const asset=row.assets.find(a=>a.format===format);assert.ok(asset);
-              const selected=await updater.selectVersion(asset.id);assert.equal(selected.state,'available');assert.equal(selected.version,'2.2.3-preview.4');
+              const selected=await updater.selectVersion(asset.id);assert.equal(selected.state,'available');assert.equal(selected.version,version);
               const want=proof.assets.find(a=>a.name===updater.candidate.asset.name);assert.ok(want);assert.equal(updater.candidate.asset.sha256,want.sha256);
               results.push({platform,arch,format,asset:want.name,automaticUpdate:true,historySelection:true,signatureVerified:true});
             }

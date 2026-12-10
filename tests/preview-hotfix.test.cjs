@@ -5,7 +5,7 @@ const {releaseAssetNames}=require('../scripts/release-assets.cjs');
 const {validateExisting,replaceAssets,stagedName,backupName,bodyHash}=require('../scripts/publish-preview-hotfix.cjs');
 const hash=text=>createHash('sha256').update(text).digest('hex');
 function fixture(){
-  const names=[...releaseAssetNames(),'SHA256SUMS.txt'].sort();
+  const names=[...releaseAssetNames('2.2.3-preview.4'),'SHA256SUMS.txt'].sort();
   const original=names.map((name,index)=>({id:index+1,name,size:100+index,digest:'sha256:'+hash('old '+name),state:'uploaded'}));
   const plan={hotfix:true,tag:'v2.2.3-preview.4',releaseId:123,source:'a'.repeat(40),tagSource:'b'.repeat(40),
     previousAssets:original,previousNotesSha256:bodyHash('Original notes\n')};
