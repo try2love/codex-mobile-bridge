@@ -18,6 +18,7 @@ scratch.mkdir(exist_ok=True)
 content = bytes(range(251)) * ((3 * 1024 * 1024 + 301)//251 + 1)
 content = content[:3 * 1024 * 1024 + 301]
 requests, redirected, cloud_requests = [], [], []
+large_timings = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,6 +81,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Connection', 'close'); self.end_headers()
             self.wfile.write(content[:30000]); self.close_connection = True; return
         payload_size = 55 * 1024 * 1024 if scenario == "large" else len(content)
+        timing = {'started': time.monotonic(), 'offset': start, 'bytes': 0, 'generationSeconds': 0.0, 'writeSeconds': 0.0}
+        if scenario == 'large': large_timings.append(timing)
         end = min(end, payload_size - 1)
         changed = scenario in ('changed', 'etag') and start > 0
         self.send_response(200 if scenario in ('changed', 'ignored-range') and start else 206)
@@ -92,8 +95,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             for offset in range(start, end + 1, 16384):
+                generated_at = time.monotonic()
                 chunk = bytes(index % 251 for index in range(offset, min(offset + 16384, end + 1))) if scenario == "large" else content[offset:min(offset + 16384, end + 1)]
+                written_at = time.monotonic()
                 self.wfile.write(chunk); self.wfile.flush()
+                if scenario == 'large':
+                    timing['bytes'] += len(chunk)
+                    timing['generationSeconds'] += written_at - generated_at
+                    timing['writeSeconds'] += time.monotonic() - written_at
+                    timing['finished'] = time.monotonic()
                 if scenario != "large": time.sleep(.014)
         except (BrokenPipeError, ConnectionResetError): pass
 
@@ -224,4 +234,12 @@ try:
     assert not any(row[0] == 'cancel-before-auth' for row in cloud_requests)
     print('HTTP request range, refreshed credentials, UA and redirect assertions passed')
 finally:
+    if large_timings:
+        print('Large fixture timing:', json.dumps({
+            'requests': len(large_timings), 'lastOffset': large_timings[-1]['offset'],
+            'bytes': sum(row['bytes'] for row in large_timings),
+            'generationSeconds': round(sum(row['generationSeconds'] for row in large_timings), 3),
+            'writeSeconds': round(sum(row['writeSeconds'] for row in large_timings), 3),
+            'elapsedSeconds': round(large_timings[-1].get('finished', time.monotonic()) - large_timings[0]['started'], 3),
+        }), flush=True)
     server.shutdown(); server.server_close()

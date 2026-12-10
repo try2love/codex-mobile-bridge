@@ -171,7 +171,7 @@ import Foundation
                     else { precondition(!snapshot.canResume, "Changed file offered an unsafe continue") }
                     manager.cancel(); wait("cleanup") { snapshot.phase == .cancelled }; print(scenario + " passed"); continue
                 }
-            } else { wait("download did not settle " + scenario) { [.complete, .failed].contains(snapshot.phase) } }
+            } else { wait("download did not settle \(scenario): phase=\(snapshot.phase.rawValue), received=\(snapshot.received), total=\(String(describing: snapshot.total)), credentialReads=\(credentialReads), message=\(snapshot.message)") { [.complete, .failed].contains(snapshot.phase) } }
             if ["wrong-range", "redirect", "unauthorized", "oversize", "no-etag"].contains(scenario) {
                 precondition(snapshot.phase == .failed && snapshot.received == 0, "Rejected response wrote data: " + scenario)
             } else {
