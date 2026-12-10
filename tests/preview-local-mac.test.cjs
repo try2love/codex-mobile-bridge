@@ -36,7 +36,7 @@ test('staging asset must be unique, complete and match its signed digest',()=>{
 test('local upgrade exception rejects daily checkouts, wrong targets and missing explicit selection',()=>{
   const {acceptanceEnvironment}=require('../scripts/smoke-published-upgrade.cjs'),path=require('node:path');
   const workspace=path.resolve('/workspace'),root=path.join(workspace,'.tmp','release','source');
-  const env={CMB_LOCAL_MAC_ACCEPTANCE:'2.2.3-preview.4',CMB_LOCAL_MAC_ACCEPTANCE_ROOT:root};
+  const env={CMB_LOCAL_MAC_ACCEPTANCE:require('../package.json').version,CMB_LOCAL_MAC_ACCEPTANCE_ROOT:root};
   assert.equal(acceptanceEnvironment(env,'darwin','arm64',root,root),'local-mac-arm64');
   for(const args of [[{},'darwin','arm64',root,root],[env,'linux','arm64',root,root],[env,'darwin','x64',root,root],
     [env,'darwin','arm64',workspace,root],[{...env,CMB_LOCAL_MAC_ACCEPTANCE_ROOT:workspace},'darwin','arm64',root,root],

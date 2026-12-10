@@ -146,7 +146,8 @@ test('account login, live desktop assets, previews, computer storage and logout'
  await testInfo.attach('cloud-web',{body:await page.screenshot(),contentType:'image/png'});
  // Revocation cancels reads in flight. Finish the final list refresh before
  // checking the independent successful-logout path under injected latency.
- await expect.poll(()=>pending.size).toBe(0);
+ await expect.poll(()=>Array.from(pending,request=>({method:request.method(),path:new URL(request.url()).pathname})),
+  {timeout:40000,message:'Finish finite background reads before isolated logout under injected transport latency'}).toEqual([]);
  await expect.poll(()=>eventStreams.size).toBeGreaterThan(0);
  const logout=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/api/logout'));
  // A periodic read can begin after the idle check; revocation may reject only
