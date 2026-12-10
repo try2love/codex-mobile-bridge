@@ -223,6 +223,10 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       control.__chatProcessOpen=open;control.__chatRetained=false;update();onDisclosure?.(turn.id,open);
     };
     control.__chatSetOpen=toggle;
+    control.__chatSetGroupsOpen=open=>{
+      control.__chatGroupOpen=open;
+      for(const group of new Set(processNodes.map(node=>node.__chatProcessGroup)))if(group?.__chatTurnControl===control)group.__setOpen(open);
+    };
     control.__chatCollapse=()=>toggle(false);
     control.onclick=()=>{
       if(locate){
@@ -240,7 +244,9 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
         control.__locateFeedback=setTimeout(()=>control.classList.remove('is-locating'),2500);
         return;
       }
-      toggle(!(control.__chatProcessOpen??defaultOpen));
+      const open=!(control.__chatProcessOpen??defaultOpen);
+      if(open&&compact&&turn.status==='completed')control.__chatSetGroupsOpen(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
+      toggle(open);
     };
     const previousOpen=control.__chatOpen;update();
     chatTurnClocks(control,running&&live?()=>{turn.observedAt=Date.now();label=chatTurnCompletionLabel(turn,{live:true,now:turn.observedAt})||runningLabel;update();}:null);

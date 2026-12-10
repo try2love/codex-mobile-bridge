@@ -23,6 +23,7 @@
       if(previous.inputOpen!==p.inputOpen||previous.outputOpen!==p.outputOpen)for(const card of surface.querySelectorAll('.chat-activity-card[data-part]')){const key=card.dataset.part==='input'?'inputOpen':'outputOpen';if(previous[key]!==p[key]&&card.tagName==='DETAILS')chatSetDisclosure(card,p[key]);}
       if(previous.codeWrap!==p.codeWrap)for(const card of surface.querySelectorAll('.chat-activity-card'))wrapCard(card,p.codeWrap);
       if(previous.processDefault!==p.processDefault)for(const control of surface.querySelectorAll('.chat-turn-completion'))control.__chatSetOpen?.(p.processDefault==='open'||p.processDefault==='auto'&&(control.__chatTurn?.status==='inProgress'||layout==='wide'));
+      if(previous.expandProcessGroups!==p.expandProcessGroups&&layout==='narrow')for(const control of surface.querySelectorAll('.chat-turn-completion'))if(control.__chatTurn?.status==='completed')control.__chatSetGroupsOpen?.(p.expandProcessGroups);
     }
     surface.__workbench?.updateNavigation?.();
   }
@@ -31,8 +32,8 @@
   function register(surface){if(surfaces.has(surface))return;surfaces.add(surface);observer.observe(surface);applySurface(surface);}
   function close(save=false){
     if(!editor)return;const state=editor;editor=null;
-    state.simulation.dispose();state.confirm?.remove();
-    if(save)BridgeAppearance.commit({...BridgeAppearance.get(),chatLayouts:state.draft.chatLayouts});else{BridgeAppearance.cancelPreview();for(const [,reading] of state.reading){for(const [control,open] of reading.controls)control.__chatSetOpen?.(open);for(const [card,open,wrap] of reading.cards){if(card.tagName==='DETAILS')chatSetDisclosure(card,open);wrapCard(card,wrap!=='false');}}}
+    state.simulation.dispose();state.disposeSplitter();state.confirm?.remove();
+    if(save)BridgeAppearance.commit({...BridgeAppearance.get(),chatLayouts:state.draft.chatLayouts});else{BridgeAppearance.cancelPreview();for(const [,reading] of state.reading){for(const [control,open,groupOpen] of reading.controls){control.__chatGroupOpen=groupOpen;control.__chatSetOpen?.(open);}for(const [group,open] of reading.groups)group.__setOpen(open);for(const [card,open,wrap] of reading.cards){if(card.tagName==='DETAILS')chatSetDisclosure(card,open);wrapCard(card,wrap!=='false');}}}
     state.dialog.classList.add('is-closing');
     const finish=()=>{state.dialog.close();state.dialog.remove();state.opener?.focus?.({preventScroll:true});};
     if(matchMedia('(prefers-reduced-motion: reduce)').matches)finish();else setTimeout(finish,160);
@@ -58,6 +59,29 @@
     if(JSON.stringify(editor.draft.chatLayouts)===JSON.stringify(editor.original.chatLayouts)){close();return;}
     confirm('有未保存的设置',[['保存并退出',()=>close(true),'primary'],['放弃修改',()=>close(),'destructive'],['继续编辑']]);
   }
+  function setupSplitter(state,body,handle){
+    const key='bridge-chat-customization-split';let ratios={narrow:.5,wide:.5};
+    try{const saved=JSON.parse(localStorage.getItem(key));for(const layout of ['narrow','wide'])if(Number.isFinite(saved?.[layout]))ratios[layout]=Math.max(0,Math.min(1,saved[layout]));}catch{}
+    const mode=()=>BridgeLayout.isCompactViewport()?'narrow':'wide';
+    let current=.5;
+    const resize=(value,remember=true)=>{
+      if(state.full)return;
+      const layout=mode(),narrow=layout==='narrow',size=narrow?body.clientHeight:body.clientWidth;
+      if(!size)return;
+      const first=narrow?120:300,second=narrow?160:300,enough=size>=first+second+24;
+      const minimum=enough?(first+12)/size:.5,maximum=enough?1-(second+12)/size:.5;
+      current=Math.max(minimum,Math.min(maximum,value));
+      const timeline=state.simulation.timeline,anchor=timeline.capture(),following=timeline.following;
+      body.style.setProperty('--chat-preview-ratio',current*100+'%');
+      timeline.restore(anchor,following);
+      handle.setAttribute('aria-orientation',narrow?'horizontal':'vertical');
+      handle.setAttribute('aria-valuemin',String(Math.round(minimum*100)));handle.setAttribute('aria-valuemax',String(Math.round(maximum*100)));handle.setAttribute('aria-valuenow',String(Math.round(current*100)));
+      if(remember){ratios[layout]=current;try{localStorage.setItem(key,JSON.stringify(ratios));}catch{}}
+    };
+    const dispose=BridgeSplitter.bind({handle,container:body,axis:()=>mode()==='narrow'?'y':'x',getRatio:()=>current,setRatio:resize,enabled:()=>!state.full,onDrag:value=>body.classList.toggle('is-resizing',value)});
+    const observer=new ResizeObserver(()=>resize(ratios[mode()],false));observer.observe(body);
+    state.resetSplit=()=>resize(.5);state.disposeSplitter=()=>{observer.disconnect();dispose();};
+  }
   async function open(surface=activeSurface()){
     if(editor){editor.dialog.focus();return;}
     await BridgeFeatures.load('chat');
@@ -69,9 +93,9 @@
     const preview=node('div','chat-customization-preview');preview.setAttribute('aria-label',t('示例会话'));
     const previewControls=node('div','chat-preview-controls'),stateSelect=node('select');stateSelect.setAttribute('aria-label',t('示例运行状态'));
     for(const [value,label] of [['inProgress','运行中'],['completed','已完成'],['interrupted','已停止'],['needsInput','等待回复'],['needsApproval','等待授权']]){const option=node('option','',label);option.value=value;stateSelect.append(option);}stateSelect.value='completed';
-    previewControls.append(stateSelect,button('全屏预览',()=>fullPreview(true)));
+    const previewActions=node('div','chat-preview-actions');previewActions.append(button('恢复分区比例',()=>editor.resetSplit()),button('全屏预览',()=>fullPreview(true)));previewControls.append(stateSelect,previewActions);
     const content=node('div','chat-customization-content'),footer=node('footer','chat-customization-footer');
-    const reading=[...surfaces].map(surface=>[surface,{controls:[...surface.querySelectorAll('.chat-turn-completion')].map(n=>[n,n.__chatOpen]),cards:[...surface.querySelectorAll('.chat-activity-card')].map(n=>[n,n.open,n.dataset.wrap])}]);
+    const reading=[...surfaces].map(surface=>[surface,{controls:[...surface.querySelectorAll('.chat-turn-completion')].map(n=>[n,n.__chatOpen,n.__chatGroupOpen]),groups:[...surface.querySelectorAll('.chat-process-group')].map(n=>[n,n.__open]),cards:[...surface.querySelectorAll('.chat-activity-card')].map(n=>[n,n.open,n.dataset.wrap])}]);
     editor={reading,original,draft:structuredClone(original),dialog,title,exit,layout:layoutOf(surface),preview,content,opener:document.activeElement};
     applySurface(preview,editor.layout);
     editor.simulation=new ChatCustomizationPreview({surface:preview,node,button,layout:()=>editor.layout});
@@ -81,7 +105,8 @@
       ['恢复默认',()=>{editor.draft.chatLayouts[editor.layout]=ChatPreferences.defaults(editor.layout);previewChange();render();},'primary'],['取消']
     ]));
     const save=button('保存',()=>close(true));save.classList.add('primary');footer.append(reset,save);
-    dialog.append(scope,previewControls,preview,content,footer);document.body.append(dialog);
+    const body=node('div','chat-customization-body'),divider=node('div','chat-customization-divider');divider.tabIndex=0;divider.setAttribute('role','separator');divider.setAttribute('aria-label',t('调整预览与设置区域'));
+    body.append(preview,divider,content);dialog.append(scope,previewControls,body,footer);document.body.append(dialog);setupSplitter(editor,body,divider);
     dialog.addEventListener('cancel',event=>{event.preventDefault();requestExit();});
     dialog.addEventListener('close',()=>{if(editor?.dialog===dialog){dialog.showModal();requestExit();}});
     render();dialog.showModal();
@@ -119,6 +144,7 @@
     const actions=section('消息操作');select(actions,'按钮样式','actionStyle',[['icons','图标'],['text','文字'],['both','图标与文字']]);slider(actions,'图标大小','iconSize',14,28,p.iconSize);
     const align=[['start','靠左'],['center','居中'],['end','靠右']];select(actions,'用户操作对齐','userAlign',align);select(actions,'回复操作对齐','assistantAlign',align);orderControls(actions,'actionOrder',ChatPreferences.actions,'hiddenActions');
     const process=section('中间过程');select(process,'默认折叠','processDefault',[['auto','运行中展开，完成后收起'],['open','展开'],['closed','收起']]);
+    if(layout==='narrow')toggle(process,'展开用时时，同时展开思考与执行','expandProcessGroups');
     const limit=node('label','chat-customization-row'),check=node('input');check.type='checkbox';check.checked=p.processHeight!==0;check.onchange=()=>{change('processHeight',check.checked?35:0);render();};limit.append(node('span','','限制过程区域高度'),check);process.append(limit);
     if(p.processHeight)slider(process,'最大高度','processHeight',20,60,p.processHeight,'%');
     toggle(process,'默认展开输入','inputOpen');toggle(process,'默认展开输出','outputOpen');toggle(process,'代码自动换行','codeWrap');

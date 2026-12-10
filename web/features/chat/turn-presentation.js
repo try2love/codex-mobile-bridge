@@ -186,7 +186,8 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const body=document.createElement('div');body.className='chat-process-group-body';region.append(body);inner.append(toggle,region);group.append(inner);
       chainChatProcessScroll(body);
       Object.assign(group,{__body:body,__toggle:toggle,__region:region,__open:true});
-      toggle.onclick=()=>{group.__open=!group.__open;group.__paint();};
+      group.__setOpen=open=>{group.__open=open;group.__paint();};
+      toggle.onclick=()=>group.__setOpen(!group.__open);
     }
     group.dataset.key=key;group.__prose=prose;
     if(group.__compact&&!compact)group.__compactScroll=group.__body.scrollTop;
@@ -202,6 +203,11 @@ function groupChatProcessNodes(container,nodes,{compact}){
     group.__toggle.hidden=prose||group.__count<2;
     const closed=run.some(node=>node.classList.contains('chat-process-collapsed'));
     const control=run.find(node=>node.__chatTurnControl)?.__chatTurnControl;
+    const status=control?.__chatTurn?.status;
+    // Only initialize at the completion boundary or for a newly loaded group.
+    // Routine history refreshes must retain independent manual group choices.
+    if(status==='completed'&&!control.__chatRetained&&(group.__turnStatus!==status||group.__chatTurnControl!==control))group.__open=control.__chatGroupOpen??(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
+    group.__turnStatus=status;
     for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
     group.__chatTurnControl=control;
     const top=group.__body.scrollTop,left=group.__body.scrollLeft;

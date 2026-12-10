@@ -87,16 +87,7 @@ class Workbench {
     this.splitButton=this.button('',()=>this.toggleSplit(),'在右侧分屏');
     this.splitButton.className='wb-split-button';this.toolStrip.append(this.splitButton);
     const splitIcon=document.createElementNS('http://www.w3.org/2000/svg','svg');splitIcon.setAttribute('viewBox','0 0 24 24');splitIcon.setAttribute('aria-hidden','true');splitIcon.innerHTML='<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>';this.splitButton.append(splitIcon);
-    this.divider.onpointerdown=event=>{
-      if(event.button!==0||!this.splitMode)return;
-      event.preventDefault();this.divider.setPointerCapture(event.pointerId);this.layout.classList.add('wb-resizing');
-    };
-    this.divider.onpointermove=event=>{
-      if(this.divider.hasPointerCapture(event.pointerId)){const bounds=this.layout.getBoundingClientRect();this.setRatio((event.clientX-bounds.left)/bounds.width);}
-    };
-    this.divider.onpointerup=event=>{if(this.divider.hasPointerCapture(event.pointerId))this.divider.releasePointerCapture(event.pointerId);};
-    this.divider.onlostpointercapture=()=>this.layout.classList.remove('wb-resizing');
-    this.divider.onkeydown=event=>{if(['ArrowLeft','ArrowRight','Home'].includes(event.key)){event.preventDefault();this.setRatio(event.key==='Home'?.5:(this.current.splitRatio??.5)+(event.key==='ArrowLeft'?-.025:.025));}};
+    BridgeSplitter.bind({handle:this.divider,container:this.layout,enabled:()=>this.splitMode,getRatio:()=>this.current.splitRatio??.5,setRatio:value=>this.setRatio(value),onDrag:value=>this.layout.classList.toggle('wb-resizing',value)});
     this.dropZone.ondragover=event=>{if(this.dragTab&&this.canSplit()){event.preventDefault();event.dataTransfer.dropEffect='move';}};
     this.dropZone.ondrop=event=>{event.preventDefault();if(this.dragTab)this.split(this.dragTab);this.endDrag();};
     this.resizeObserver=new ResizeObserver(()=>{const eligible=this.canSplit();if(eligible!==this.splitEligible){this.rememberScroll();this.paint();}else if(this.splitMode)this.setRatio(this.current.splitRatio??.5,false);});

@@ -1411,6 +1411,18 @@ test.beforeEach(async({page})=>{
  });
 });
 
+test('shared divider supports mouse and keyboard without changing the chat draft',async({page})=>{
+ test.skip(!await page.evaluate(()=>BridgeWorkbench.canSplit()),'Requires two wide panes');
+ await page.locator('#chat .wb-split-button').click();await expect(page.locator('#chat')).toHaveClass(/wb-split/);
+ const divider=page.locator('#chat .wb-divider'),left=page.locator('#chat .wb-main-pane');
+ const initial=(await left.boundingBox()).width,box=await divider.boundingBox();
+ await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+40,box.y+box.height/2,{steps:6});await page.mouse.up();
+ expect((await left.boundingBox()).width).toBeGreaterThan(initial+30);await expect(divider).toBeFocused();
+ await divider.press('Home');expect((await left.boundingBox()).width).toBeCloseTo(initial,0);
+ await divider.press('ArrowLeft');expect((await left.boundingBox()).width).toBeLessThan(initial);
+ await expect(page.locator('#message')).toHaveValue('Unsent parent draft');await expect(page.locator('#chat .wb-layout')).not.toHaveClass(/wb-resizing/);
+});
+
 test('split opens files directly from main and child chats and restores the last tool',async({page},testInfo)=>{
  const wide=await page.evaluate(()=>BridgeWorkbench.canSplit());
  const button=page.locator('#chat .wb-split-button');

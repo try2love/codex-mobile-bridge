@@ -109,7 +109,7 @@
     "layouts/medium/workbench.css",
     "features/workspace/workbench-input.css"
   ],
-  "/workbench.js": "features/workspace/workbench.js",
+  "/workbench.js": ["shared/splitter.js", "features/workspace/workbench.js"],
   "/source-view.js": "features/workspace/source-view.js",
   "/code-syntax.js": "shared/code-syntax.js",
   "/vendor/prism/source-view.min.js": "vendor/prism/source-view.min.js",
