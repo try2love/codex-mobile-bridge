@@ -352,6 +352,8 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
           const toggle=chat.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle').last();
           await expect(toggle).toBeVisible();
           if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+          await expect(toggle).toHaveAttribute('aria-expanded','true');
+          await toggle.evaluate(node=>Promise.all(node.closest('.chat-process-group').getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{}))));
         }
         await expect(chat.getByRole('button',{name:'加载后续过程'})).toHaveCount(0);
         const requests=pages.filter(value=>value.mode==='process');
@@ -361,6 +363,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       async function body(){
         const tool=loadedSteps.last();
         await tool.locator(':scope > summary').click();
+        await expect(tool).toHaveAttribute('open','');
         const output=tool.locator('[data-part="output"] .activity-body, [data-part="body"] .activity-body');
         await expect(output).toContainText('Long detail marker');
         await tool.evaluate(node=>Promise.all(node.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{}))));
