@@ -93,7 +93,8 @@ async function runChatReadingStateChecks(){
       rows=[row('turn-user',0,'user','First task'),row('turn-tool',1,'activity','Tool result'),row('turn-answer',2,'assistant','Final answer')]
         .map(message=>({...message,turnId:'native-first',turnStatus:'inProgress',turnStartedAt:start}));
       apply(rows,true);await frame();
-      check(root.querySelector('.chat-turn-completion')?.disabled===true&&!process().classList.contains('chat-process-collapsed'),provider+' running task keeps its process visible');
+      const running=root.querySelector('.chat-turn-completion');
+      check(running?.disabled===false&&running.classList.contains('chat-turn-locator')&&!process().classList.contains('chat-process-collapsed'),provider+' running task keeps its process visible and its locator enabled');
       if(timeline)timeline.jumpBottom();
       else{viewport.scrollTop=viewport.scrollHeight;view.reading={top:viewport.scrollTop,following:true};}
       rows=rows.map(message=>({...message,turnStatus:'completed',turnCompletedAt:start+125000,...(message.id==='turn-answer'?{phase:'final_answer'}:{})}));

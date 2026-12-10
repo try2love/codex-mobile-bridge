@@ -12,11 +12,16 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     const origin=await new Promise((resolve,reject)=>{lines.once('line',resolve);server.once('error',reject);server.once('exit',code=>reject(Error('Fixture exited '+code)));});
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.addInitScript(()=>localStorage.setItem('bridge-appearance',JSON.stringify({showToolImages:false})));
-    const imageReads=[],details=[];
+    const imageReads=[],details=[],processDetailKeys=new Set();
+    const processDetail=url=>{
+      const key=url.searchParams.get('key')||'';
+      return (legacy?url.pathname.endsWith('/detail'):url.searchParams.get('mode')==='body')&&
+        processDetailKeys.has(legacy?key.slice(key.indexOf('.')+1):key);
+    };
     page.on('request',request=>{if(new URL(request.url()).pathname.includes('/desktop-images/'))imageReads.push(request.url());});
     page.on('response',response=>{
       const url=new URL(response.url());
-      if(legacy?url.pathname.endsWith('/detail'):url.searchParams.get('mode')==='body')details.push(response);
+      if(processDetail(url))details.push(response);
     });
     await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
     const selected=page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'});
@@ -35,9 +40,14 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
     const native=page.locator('.timeline-row').filter({has:page.locator('summary').filter({hasText:'图片预览'})});
     const tool=page.locator('.timeline-row').filter({has:page.locator('summary').filter({hasText:'fixture_screenshot'})});
+    const nativeKey=await native.getAttribute('data-key');
+    for(const row of [native,tool]){
+      const key=await row.getAttribute('data-key');
+      processDetailKeys.add(await page.evaluate(key=>chatTimeline.sync?chatTimeline.rows.get(key).row.detailCursor:key,key));
+    }
     let releaseBody,bodyReady,held=false;
     const bodyGate=new Promise(resolve=>releaseBody=resolve),bodyStarted=new Promise(resolve=>bodyReady=resolve);
-    await page.route(url=>legacy?url.pathname.endsWith('/detail'):url.searchParams.get('mode')==='body',async route=>{
+    await page.route(processDetail,async route=>{
       if(held)return route.continue();
       held=true;
       const response=await route.fetch();bodyReady();await bodyGate;await route.fulfill({response});
@@ -45,7 +55,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     try{
       await native.locator(':scope > summary, :scope > .activity > summary').click();await bodyStarted;
       await completion.click();releaseBody();
-      await expect.poll(()=>page.evaluate(()=>chatTimeline.details.size)).toBe(1);
+      await expect.poll(()=>page.evaluate(key=>chatTimeline.details.has(key),nativeKey)).toBe(true);
       await expect(native).not.toBeVisible();
       await completion.click();
       await tool.locator(':scope > summary, :scope > .activity > summary').click();

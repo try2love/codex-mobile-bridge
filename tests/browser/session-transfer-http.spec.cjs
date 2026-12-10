@@ -377,10 +377,8 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       }
       async function longBody(){
         const row=chat.locator('.message.assistant').filter({hasText:'Answer 87'});
-        await row.getByRole('button',{name:'展开完整内容',exact:true}).click();
-        await expect(row.getByRole('button',{name:'继续加载正文',exact:true})).toBeVisible();
-        await row.getByRole('button',{name:'继续加载正文',exact:true}).click();
         await expect(row.locator('.message-body a').filter({hasText:'late.md'})).toBeVisible();
+        await expect(row.locator('.detail-more:visible')).toHaveCount(0);
         await expect(row.locator('.message-body > .markdown-body')).toHaveCount(1);
       }
       const cold=await recent();
@@ -391,9 +389,15 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       const coldProcesses=await processPages();
       expect(coldProcesses.map(result=>result.rows.length)).toEqual([20,4]);
       await body();
-      expect(pages.filter(value=>value.mode==='body')).toHaveLength(2);
-
       await longBody();
+      const coldBodies=pages.filter(value=>value.mode==='body');
+      // Two tool chunks remain explicit; two reply chunks now arrive automatically.
+      expect(coldBodies).toHaveLength(4);
+      const requests=coldBodies.map(({response})=>{
+        const query=new URL(response.url()).searchParams;
+        return JSON.stringify(['key','version','offset'].map(key=>query.get(key)));
+      });
+      expect(new Set(requests).size).toBe(4);
       const coldBytes=await mappedBytes(pages);
       // Zero retransmission applies to committed records. Rendering is allowed
       // to finish before the independent persistence lane.
@@ -431,7 +435,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         recent:{cold:cold.page.rows.length,warm:warm.page.rows.length},
         older:{cold:coldOlder.rows.length,warm:warmOlder.rows.length},
         process:{cold:coldProcesses.map(result=>result.rows.length),warm:warmProcesses.map(result=>result.rows.length)},
-        bodyRequests:{cold:4,warm:0},
+        bodyRequests:{cold:coldBodies.length,warm:pages.filter(value=>value.mode==='body').length},
       })});
       await page.evaluate(async()=>{
         await Promise.all(BridgeChatSyncCache.pending.values());
