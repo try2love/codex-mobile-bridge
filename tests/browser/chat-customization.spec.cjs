@@ -31,6 +31,30 @@ test.beforeEach(async({page,context,baseURL})=>{
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);await chat(page);
 });
 
+test('completed turn expansion and nested process expansion are separate preferences',async({page},info)=>{
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization');
+  await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
+  const preview=dialog.locator('.chat-customization-preview'),outer=preview.locator('.chat-turn-completion'),inner=preview.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle');
+  await expect(outer).toHaveAttribute('aria-expanded','false');await outer.click();
+  await expect(inner).toBeVisible();await expect(inner).toHaveAttribute('aria-expanded','false');
+  await inner.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+  await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','false');
+  const preference=dialog.getByLabel('展开用时时，同时展开思考与执行',{exact:true});await preference.check();
+  await expect(inner).toHaveAttribute('aria-expanded','true');
+  await inner.click();await expect(inner).toHaveAttribute('aria-expanded','false');
+  await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
+  await page.evaluate(()=>BridgeChatCustomization.open());await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
+  await expect(preference).toBeChecked();
+  await dialog.getByRole('button',{name:'恢复默认',exact:true}).click();await page.locator('.chat-customization-confirm').getByRole('button',{name:'恢复默认',exact:true}).click();
+  await expect(preference).not.toBeChecked();
+  await dialog.getByLabel('示例运行状态').selectOption('inProgress');await expect(inner).toHaveAttribute('aria-expanded','true');
+  await page.screenshot({path:info.outputPath('customization-split.png'),animations:'disabled'});
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
+});
+
 test('user pictures and short bubbles follow their visible action width',async({page},info)=>{
   await page.evaluate(()=>{
     customTimeline.url=()=>'/icon-ui.png';

@@ -1,15 +1,15 @@
 'use strict';
 const {test,expect}=require('@playwright/test');
 
-async function openAgent(page,provider){
+async function openAgent(page,provider,{completed=false}={}){
   await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
-  await page.evaluate(async provider=>{
+  await page.evaluate(async({provider,completed})=>{
     await BridgeFeatures.load('chat');
     const root=document.createElement('div');root.className='app';root.dataset.agentFixture='';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
     const select=document.createElement('select'),fixture=window.agentFixture={calls:[],copies:[],notices:[]};
     const command='printf "你好 🧭" '+ 'long_argument_'.repeat(22),output=Array.from({length:32},(_,i)=>'line '+i+' '+ 'result '.repeat(15)).join('\n');
     fixture.command=command;fixture.output=output;
-    const turn={turnId:'native-turn',turnStatus:'inProgress'},now=new Date().toISOString();
+    const turn=completed?{turnId:'native-turn',turnStatus:'completed',turnStartedAt:Date.now()-46000,turnCompletedAt:Date.now()}:{turnId:'native-turn',turnStatus:'inProgress'},now=new Date().toISOString();
     fixture.messages=[{id:'user',key:'user',version:'1',role:'user',text:'请检查项目。',timestamp:now,...turn},
       {id:'command',key:'command',version:'1',role:'activity',kind:'commandExecution',text:command+'\n\n'+output,activityInputLength:Array.from(command).length,activityOutputOffset:Array.from(command).length+2,...turn},
       {id:'reasoning',key:'reasoning',version:'1',role:'reasoning',text:'核对实际结果。',...turn},
@@ -21,7 +21,7 @@ async function openAgent(page,provider){
     view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);await view.choose(provider);await view.open('fixture-chat');clearTimeout(view.timer);
     view.input.value='保留本地草稿';view.messages.scrollTop=0;view.reading={top:0,following:false};
     BridgeClipboard.copy=async getText=>{fixture.copies.push(await getText());return true;};
-  },provider);
+  },{provider,completed});
 }
 
 test.beforeEach(async({context,baseURL})=>{
@@ -29,6 +29,34 @@ test.beforeEach(async({context,baseURL})=>{
 });
 
 for(const provider of ['claude','deepseek','zcode','antigravity']){
+  test(provider+' completed groups honor shared folding settings and preserve manual reading',async({page})=>{
+    await openAgent(page,provider,{completed:true});
+    const root=page.locator('[data-agent-fixture]'),outer=root.locator('.chat-turn-completion'),group=root.locator('.chat-process-group:not(.is-prose)'),inner=group.locator('.chat-process-group-toggle');
+    const narrow=page.viewportSize().width<=720;
+    if(!narrow){await expect(inner).toBeHidden();await expect(outer).toHaveAttribute('aria-expanded','true');return;}
+    await expect(outer).toHaveAttribute('aria-expanded','false');await outer.click();await expect(inner).toHaveAttribute('aria-expanded','false');
+    await inner.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+    await page.evaluate(()=>agentFixture.view.renderMessages(agentFixture.messages));await expect(inner).toHaveAttribute('aria-expanded','true');
+    await page.evaluate(()=>BridgeChatCustomization.open(agentFixture.view.chat));const dialog=page.locator('.chat-customization');
+    await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
+    const setting=dialog.getByLabel('展开用时时，同时展开思考与执行',{exact:true});await setting.check();await setting.uncheck();
+    await expect(inner).toHaveAttribute('aria-expanded','false');
+    await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+    await expect(inner).toHaveAttribute('aria-expanded','true');
+    await page.evaluate(()=>{const settings=BridgeAppearance.get();settings.chatLayouts.narrow.expandProcessGroups=true;BridgeAppearance.commit(settings);});
+    await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+    await inner.click();await page.evaluate(()=>agentFixture.view.renderMessages(agentFixture.messages));await expect(inner).toHaveAttribute('aria-expanded','false');
+    await page.evaluate(()=>{
+      const f=agentFixture,common=f.messages[1],at=f.messages.findIndex(row=>row.id==='answer');
+      f.messages.splice(at,0,{...common,id:'late-prose',key:'late-prose',role:'assistant',phase:'commentary',text:'补收执行结果。'},
+        {...common,id:'late-thought',key:'late-thought',role:'reasoning',text:'保留原有阅读状态。'},
+        {...common,id:'late-command',key:'late-command',text:'pwd\n\n/project',activityInputLength:3,activityOutputOffset:5});
+      f.view.renderMessages(f.messages);
+    });
+    await expect(inner).toHaveCount(2);await expect(inner.first()).toHaveAttribute('aria-expanded','false');await expect(inner.last()).toHaveAttribute('aria-expanded','true');
+    await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+    expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  });
   test(provider+' uses shared process cards and retains reading on refresh',async({page},info)=>{
     const errors=[];page.on('pageerror',error=>errors.push(error.message));await openAgent(page,provider);
     const root=page.locator('[data-agent-fixture]'),command=root.locator('[data-key=command]');

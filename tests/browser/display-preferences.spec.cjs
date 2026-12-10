@@ -48,7 +48,9 @@ test('real authenticated origins share saved UI and toolbar styles while other g
   await slider.focus();await slider.press('Home');for(let i=0;i<12;i++)await slider.press('ArrowRight');
   await expect(slider).toHaveValue('22');
   await editor.getByRole('button',{name:'上移 终端',exact:true}).click();
+  await editor.getByLabel('展开用时时，同时展开思考与执行',{exact:true}).check();
   expect((await remote(page)).values.appearance.chatLayouts.narrow.fontSize).toBeNull();
+  expect((await remote(page)).values.appearance.chatLayouts.narrow.expandProcessGroups).toBe(false);
   await editor.getByRole('button',{name:'保存',exact:true}).click();
   await expect.poll(async()=> (await remote(page)).values.appearance.chatLayouts.narrow.fontSize).toBe(22);
   await page.evaluate(()=>composerToolbar.preferences.update({followUpMode:'steer',display:{model:'both'}}));
@@ -59,10 +61,12 @@ test('real authenticated origins share saved UI and toolbar styles while other g
   expect(new URL(cloud.url()).origin).not.toBe(new URL(page.url()).origin);
   expect(await font(cloud)).toBe(22);
   expect(await cloud.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.toolOrder[0])).toBe('terminal');
+  expect(await cloud.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
   expect(await cloud.evaluate(()=>composerToolbar.preferences.value.followUpMode)).toBe('steer');
-  await cloud.evaluate(()=>{const value=BridgeAppearance.get();value.chatLayouts.narrow.fontSize=24;BridgeAppearance.commit(value);});
+  await cloud.evaluate(()=>{const value=BridgeAppearance.get();value.chatLayouts.narrow.fontSize=24;value.chatLayouts.narrow.expandProcessGroups=false;BridgeAppearance.commit(value);});
   await expect.poll(()=>font(page)).toBe(24);
   await expect.poll(()=>font(cloud)).toBe(24);
+  await expect.poll(()=>page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(false);
   await cloud.evaluate(()=>BridgeChatCustomization.open());
   await cloud.getByRole('dialog',{name:'自定义界面'}).getByRole('button',{name:'窄屏',exact:true}).click();
   await cloud.screenshot({path:info.outputPath('cloud-shared-customization.png')});

@@ -6,7 +6,7 @@ const ChatPreferences=(()=>{
   const number=(value,min,max,fallback)=>Number.isInteger(value)&&value>=min&&value<=max?value:fallback;
   const choice=(value,values,fallback)=>values.includes(value)?value:fallback;
   const order=(value,allowed)=>[...new Set([...(Array.isArray(value)?value:[]),...allowed])].filter(id=>allowed.includes(id));
-  function defaults(layout){return {fontSize:null,metaSize:null,codeSize:null,density:null,bubblePadding:null,actionStyle:'icons',iconSize:18,userAlign:'end',assistantAlign:'start',actionOrder:[...actions],hiddenActions:[],workspaceMode:layout==='narrow'?'auto':'pinned',toolOrder:[...tools],processHeight:layout==='narrow'?35:0,processDefault:'auto',inputOpen:true,outputOpen:true,codeWrap:true};}
+  function defaults(layout){return {fontSize:null,metaSize:null,codeSize:null,density:null,bubblePadding:null,actionStyle:'icons',iconSize:18,userAlign:'end',assistantAlign:'start',actionOrder:[...actions],hiddenActions:[],workspaceMode:layout==='narrow'?'auto':'pinned',toolOrder:[...tools],processHeight:layout==='narrow'?35:0,processDefault:'auto',expandProcessGroups:false,inputOpen:true,outputOpen:true,codeWrap:true};}
   function normalize(value,layout){
     value=value&&typeof value==='object'?value:{};const d=defaults(layout);
     return {fontSize:number(value.fontSize,10,32,null),metaSize:number(value.metaSize,10,32,null),codeSize:number(value.codeSize,8,28,null),
@@ -16,6 +16,7 @@ const ChatPreferences=(()=>{
       actionOrder:order(value.actionOrder,actions),hiddenActions:Array.isArray(value.hiddenActions)?[...new Set(value.hiddenActions)].filter(id=>actions.includes(id)):[],
       workspaceMode:choice(value.workspaceMode,['auto','pinned'],d.workspaceMode),toolOrder:order(value.toolOrder,tools),
       processHeight:value.processHeight===0?0:number(value.processHeight,20,60,d.processHeight),processDefault:choice(value.processDefault,['auto','open','closed'],d.processDefault),
+      expandProcessGroups:typeof value.expandProcessGroups==='boolean'?value.expandProcessGroups:d.expandProcessGroups,
       inputOpen:typeof value.inputOpen==='boolean'?value.inputOpen:true,outputOpen:typeof value.outputOpen==='boolean'?value.outputOpen:true,codeWrap:typeof value.codeWrap==='boolean'?value.codeWrap:true};
   }
   function layouts(value){return {narrow:normalize(value?.narrow,'narrow'),wide:normalize(value?.wide,'wide')};}

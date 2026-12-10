@@ -13,3 +13,9 @@ test('layout overrides round trip independently and invalid values cannot hide u
   assert.deepEqual(value.chatLayouts.narrow.actionOrder,['time','copy','quote','edit','fork']);assert.deepEqual(value.chatLayouts.narrow.hiddenActions,['quote']);
   assert.equal(value.chatLayouts.narrow.processHeight,35);assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(value))),value);
 });
+test('completed process group expansion is opt in and survives shared appearance serialization',()=>{
+  for(const input of [undefined,null,0,1,'true',false])assert.equal(preferences.normalize({expandProcessGroups:input},'narrow').expandProcessGroups,false);
+  const value=appearance.normalize({chatLayouts:{narrow:{expandProcessGroups:true}}});
+  assert.equal(value.chatLayouts.narrow.expandProcessGroups,true);assert.equal(value.chatLayouts.wide.expandProcessGroups,false);
+  assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(value))),value);
+});
