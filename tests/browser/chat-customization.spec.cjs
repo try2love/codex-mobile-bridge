@@ -55,6 +55,82 @@ test('completed turn expansion and nested process expansion are separate prefere
   expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
 });
 
+test('preview splitter preserves edits and sample reading, clamps and remembers each viewport',async({page},info)=>{
+  const narrow=page.viewportSize().width<=720;
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization'),handle=dialog.getByRole('separator',{name:'调整预览与设置区域'});
+  const before=await page.evaluate(()=>localStorage.getItem('bridge-appearance'));
+  await expect(handle).toHaveAttribute('aria-orientation',narrow?'horizontal':'vertical');
+  await dialog.getByLabel('示例运行状态').selectOption('needsInput');
+  const preview=dialog.locator('.chat-customization-preview'),output=preview.locator('[data-part=output]');
+  await output.locator('summary').click();await expect(output).not.toHaveAttribute('open');
+  await preview.getByLabel('示例消息').fill('示例草稿');
+  await dialog.getByLabel('按钮样式',{exact:true}).selectOption('both');
+  const initial=await dialog.locator('.chat-customization-content').evaluate(n=>n.scrollTop);
+  await preview.locator('.chat-preview-timeline').evaluate(n=>{n.scrollTop=70;window.splitPreviewNode=n.querySelector('[data-key=preview-command]');const top=n.getBoundingClientRect().top;window.splitReadingNode=[...n.querySelectorAll('.message[data-key]')].find(row=>row.getBoundingClientRect().bottom>top);window.splitReadingOffset=splitReadingNode.getBoundingClientRect().top-top;});
+  expect(await preview.locator('.chat-preview-timeline').evaluate(n=>n.scrollHeight-n.clientHeight-n.scrollTop)).toBeGreaterThan(100);
+  const box=await handle.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+(narrow?0:80),y+(narrow?60:0),{steps:8});await page.mouse.up();
+  const ratio=Number(await handle.getAttribute('aria-valuenow'));expect(ratio).toBeGreaterThan(50);
+  expect(await dialog.locator('.chat-customization-content').evaluate(n=>n.scrollTop)).toBe(initial);
+  const reading=await preview.locator('.chat-preview-timeline').evaluate(n=>({same:n.querySelector('[data-key=preview-command]')===splitPreviewNode,offset:Math.abs(splitReadingNode.getBoundingClientRect().top-n.getBoundingClientRect().top-splitReadingOffset)}));
+  expect(reading.same).toBe(true);expect(reading.offset).toBeLessThanOrEqual(1);
+  await expect(output).not.toHaveAttribute('open');await expect(preview.getByLabel('示例消息')).toHaveValue('示例草稿');await expect(dialog.getByLabel('按钮样式',{exact:true})).toHaveValue('both');
+  await handle.focus();await page.keyboard.press(narrow?'ArrowUp':'ArrowLeft');expect(Number(await handle.getAttribute('aria-valuenow'))).toBeLessThan(ratio);
+  await page.keyboard.press('Home');await expect(handle).toHaveAttribute('aria-valuenow','50');
+  const boundary=await handle.boundingBox();await page.mouse.move(boundary.x+boundary.width/2,boundary.y+boundary.height/2);await page.mouse.down();await page.mouse.move(narrow?boundary.x+boundary.width/2:0,narrow?0:boundary.y+boundary.height/2);await page.mouse.up();
+  expect(await handle.getAttribute('aria-valuenow')).toBe(await handle.getAttribute('aria-valuemin'));
+  await dialog.getByRole('button',{name:'恢复分区比例',exact:true}).click();await expect(handle).toHaveAttribute('aria-valuenow','50');
+  await handle.focus();await page.keyboard.press(narrow?'ArrowDown':'ArrowRight');const remembered=await handle.getAttribute('aria-valuenow');
+  await dialog.getByRole('button',{name:'全屏预览',exact:true}).click();await expect(handle).toBeHidden();
+  await dialog.getByRole('button',{name:'退出预览',exact:true}).click();await expect(handle).toHaveAttribute('aria-valuenow',remembered);await expect(output).not.toHaveAttribute('open');
+  await page.screenshot({path:info.outputPath('splitter-reading-preserved.png'),animations:'disabled'});
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await page.getByRole('button',{name:'放弃修改',exact:true}).click();await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>localStorage.getItem('bridge-appearance'))).toBe(before);
+  await page.evaluate(()=>BridgeChatCustomization.open());await expect(handle).toHaveAttribute('aria-valuenow',remembered);
+  await page.setViewportSize(narrow?{width:1280,height:900}:{width:390,height:844});
+  await expect(handle).toHaveAttribute('aria-orientation',narrow?'vertical':'horizontal');await expect(handle).toHaveAttribute('aria-valuenow','50');
+  await page.setViewportSize(narrow?{width:390,height:844}:{width:1280,height:900});await expect(handle).toHaveAttribute('aria-valuenow',remembered);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);await expect(page.locator('.chat-customization-confirm')).toHaveCount(0);
+});
+
+test('touch resizing is confined to the divider and cancellation releases the gesture',async({page,browserName})=>{
+  test.skip(browserName!=='chromium'||page.viewportSize().width>720,'Chromium touch input at phone width');
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization'),handle=dialog.getByRole('separator');
+  const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  const start=await handle.boundingBox(),x=start.x+start.width/2,y=start.y+start.height/2;
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+  await page.waitForTimeout(450);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y-60}]});
+  await expect.poll(async()=>Number(await handle.getAttribute('aria-valuenow'))).toBeLessThan(50);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+  await expect(dialog.locator('.chat-customization-body')).not.toHaveClass(/is-resizing/);
+  expect(await page.evaluate(()=>getSelection().toString())).toBe('');
+  const ratio=await handle.getAttribute('aria-valuenow'),content=await dialog.locator('.chat-customization-content').boundingBox();
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:content.x+12,y:content.y+content.height-30}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:content.x+12,y:content.y+50}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await expect(handle).toHaveAttribute('aria-valuenow',ratio);
+  expect(await dialog.locator('.chat-customization-content').evaluate(n=>n.scrollTop)).toBeGreaterThan(0);
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+});
+
+test('short viewports retain both panes and keep save and reset in reach',async({page},info)=>{
+  await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization');
+  await dialog.evaluate(n=>Promise.all(n.getAnimations().map(animation=>animation.finished)));
+  for(const size of [{width:320,height:568},{width:820,height:520}]){
+    await page.setViewportSize(size);const handle=dialog.getByRole('separator');
+    await expect(handle).toHaveAttribute('aria-orientation',size.width<=720?'horizontal':'vertical');
+    await expect.poll(()=>dialog.locator('.chat-customization-content').evaluate(n=>n.clientHeight)).toBeGreaterThanOrEqual(160);
+    const geometry=await dialog.evaluate(n=>{
+      const preview=n.querySelector('.chat-customization-preview'),content=n.querySelector('.chat-customization-content');
+      return {overflow:n.scrollWidth-n.clientWidth,preview:preview.clientHeight,settings:content.clientHeight,footer:n.querySelector('footer').getBoundingClientRect().bottom};
+    });
+    expect(geometry.overflow).toBeLessThanOrEqual(1);expect(geometry.preview).toBeGreaterThanOrEqual(120);expect(geometry.settings).toBeGreaterThanOrEqual(160);expect(geometry.footer).toBeLessThanOrEqual(size.height);
+    await expect(dialog.getByRole('button',{name:'恢复分区比例',exact:true})).toBeVisible();await expect(dialog.getByRole('button',{name:'保存',exact:true})).toBeVisible();
+    await page.screenshot({path:info.outputPath('editor-'+size.width+'.png'),animations:'disabled'});
+  }
+});
+
 test('user pictures and short bubbles follow their visible action width',async({page},info)=>{
   await page.evaluate(()=>{
     customTimeline.url=()=>'/icon-ui.png';

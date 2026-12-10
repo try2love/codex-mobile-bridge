@@ -24,6 +24,8 @@ const en={
 "靠右":"Right",
 "默认折叠":"Default folding",
 "展开用时时，同时展开思考与执行":"Expand thinking and execution with elapsed time",
+"恢复分区比例":"Reset split",
+"调整预览与设置区域":"Resize preview and settings",
 "运行中展开，完成后收起":"Collapse when complete",
 "限制过程区域高度":"Limit process area height",
 "最大高度":"Maximum height",

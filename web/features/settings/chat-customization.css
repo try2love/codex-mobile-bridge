@@ -30,18 +30,27 @@
 .wb-open-pages button{max-width:100%;min-height:40px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);padding:6px 12px}
 .wb-new-tab .wb-tab-choices button{min-height:52px}
 .wb-customize-entry{margin-top:12px;width:100%;min-height:40px}
-.chat-customization{box-sizing:border-box;width:min(94vw,440px);max-width:100%;max-height:90dvh;margin:auto 12px auto auto;padding:0;border:1px solid var(--line);border-radius:18px;background:var(--page);color:var(--text);box-shadow:0 16px 60px #0003;overflow:hidden;animation:chat-customization-enter .2s ease-out}
+.chat-customization{box-sizing:border-box;width:min(96vw,1180px);max-width:100%;height:92dvh;max-height:92dvh;margin:auto;padding:0;border:1px solid var(--line);border-radius:18px;background:var(--page);color:var(--text);box-shadow:0 16px 60px #0003;overflow:hidden;animation:chat-customization-enter .2s ease-out}
 .chat-customization[open]{display:flex;flex-direction:column}
 .chat-customization::backdrop{background:#0003}
 .chat-customization-head,.chat-customization-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;flex:none}
 .chat-customization-head h2{margin:0;font-size:17px;font-weight:600}
-.chat-customization>:not(.chat-customization-preview) button{min-height:40px;font-size:14px}
+.chat-customization :is(.chat-customization-head,.chat-customization-footer,.chat-customization-scope,.chat-preview-controls,.chat-customization-content) button{min-height:40px;font-size:14px}
 .chat-customization-scope{display:flex;gap:4px;margin:0 16px 10px;padding:3px;background:var(--surface);border-radius:10px;flex:none}
 .chat-customization-scope button{flex:1;border-radius:8px}
 .chat-customization-scope [aria-pressed=true]{background:var(--page);color:var(--text);box-shadow:0 1px 4px #0001}
 .chat-preview-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 16px 6px;flex:none}
+.chat-preview-actions{display:flex;align-items:center;gap:8px}
 .chat-preview-controls select{min-height:36px;max-width:60%;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:inherit;font-size:13px}
-.chat-customization-preview{position:relative;display:flex;flex-direction:column;flex:none;height:27dvh;min-height:120px;overflow:hidden;border-block:1px solid var(--line);background:var(--page);text-align:start}
+.chat-customization-body{display:grid;grid-template-columns:minmax(0,calc(var(--chat-preview-ratio,50%) - 12px)) 24px minmax(0,1fr);min-height:0;flex:1;border-top:1px solid var(--line)}
+.chat-customization-preview{position:relative;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;background:var(--page);text-align:start}
+.chat-customization-preview[data-chat-layout=narrow]{width:min(100%,430px);justify-self:center;box-sizing:border-box}
+.chat-customization-divider{position:relative;cursor:col-resize;touch-action:none;user-select:none;-webkit-user-select:none;outline-offset:-4px}
+.chat-customization-divider::before{content:'';position:absolute;inset:0 50%;width:1px;background:var(--line)}
+.chat-customization-divider::after{content:'';position:absolute;left:50%;top:50%;width:4px;height:40px;border-radius:4px;transform:translate(-50%,-50%);background:var(--muted);opacity:.55;transition:opacity .16s}
+.chat-customization-divider:is(:hover,:focus-visible)::after,.is-resizing>.chat-customization-divider::after{opacity:1}
+.chat-customization-divider:focus-visible{outline:1px solid var(--muted)}
+.chat-customization-body.is-resizing{cursor:col-resize;user-select:none;-webkit-user-select:none}
 .chat-preview-timeline{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;padding:6px 14px;scrollbar-width:thin}
 .chat-preview-messages{display:flex;flex-direction:column;gap:var(--message-gap);min-width:0;max-width:790px;margin:auto}
 .chat-preview-messages>.message{margin-block:0}
@@ -61,9 +70,10 @@
 .chat-preview-panel-head{display:flex;align-items:center;gap:8px;padding:8px 12px;flex:none}
 .chat-preview-panel-head button{margin-left:auto}
 .chat-customization.is-full-preview{width:100%;height:100dvh;max-height:100dvh;max-width:100%;margin:0;border:0;border-radius:0}
-.chat-customization.is-full-preview>.chat-customization-scope,.chat-customization.is-full-preview>.chat-customization-content,.chat-customization.is-full-preview>.chat-customization-footer,.chat-customization.is-full-preview>.chat-preview-controls button{display:none}
-.chat-customization.is-full-preview>.chat-customization-preview{flex:1;height:auto;min-height:0;border-bottom:0}
-.chat-customization.is-full-preview>.chat-customization-preview[data-chat-layout=narrow]{width:min(100%,430px);align-self:center;box-sizing:border-box;border-inline:1px solid var(--line)}
+.chat-customization.is-full-preview .chat-customization-scope,.chat-customization.is-full-preview .chat-customization-content,.chat-customization.is-full-preview .chat-customization-divider,.chat-customization.is-full-preview .chat-customization-footer,.chat-customization.is-full-preview>.chat-preview-controls button{display:none}
+.chat-customization.is-full-preview>.chat-customization-body{display:flex;justify-content:center}
+.chat-customization.is-full-preview .chat-customization-preview{flex:1;height:auto;min-height:0;border-bottom:0}
+.chat-customization.is-full-preview .chat-customization-preview[data-chat-layout=narrow]{max-width:430px;border-inline:1px solid var(--line)}
 .chat-customization.is-full-preview .chat-preview-composer{padding-bottom:max(10px,env(safe-area-inset-bottom))}
 .chat-customization.is-full-preview .chat-preview-composer textarea{max-width:790px}
 .chat-customization-confirm{max-width:min(360px,calc(100vw - 32px));box-sizing:border-box;padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--page);color:var(--text);box-shadow:0 16px 60px #0003;animation:chat-customization-enter .16s ease-out}
@@ -72,8 +82,7 @@
 .chat-customization-confirm-actions{display:flex;flex-direction:column;gap:6px}
 .chat-customization-confirm-actions button{min-height:44px;border-radius:10px}
 .chat-customization-confirm .destructive{color:var(--red)}
-@media(max-height:550px){.chat-customization:not(.is-full-preview) .chat-customization-preview{height:18dvh;min-height:72px}.chat-customization:not(.is-full-preview) .chat-preview-composer,.chat-customization:not(.is-full-preview) .chat-preview-tabs{display:none}}
-.chat-customization-content{padding:0 16px 16px;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;min-height:0}
+.chat-customization-content{padding:0 16px 16px;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;min-height:0;min-width:0}
 .chat-customization-content fieldset{margin:16px 0 0;padding:0;border:0;min-width:0}
 .chat-customization-content legend{font-size:14px;font-weight:600;margin-bottom:8px;padding:0}
 .chat-customization-row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;font-size:14px}
@@ -95,7 +104,16 @@
 .chat-customization :is(button,select,input):focus-visible{outline:1px solid var(--muted);outline-offset:2px}
 .chat-customization.is-closing{opacity:0;transform:translateY(10px);transition:opacity .16s,transform .16s}
 @keyframes chat-customization-enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
-@media(max-width:720px){.chat-customization{width:100%;max-height:85dvh;margin:auto 0 0;border-radius:18px 18px 0 0;border-bottom:0}.message-actions button{touch-action:manipulation}}
+@media(max-width:720px){
+  .chat-customization{width:100%;height:96dvh;max-height:96dvh;margin:auto 0 0;border-radius:18px 18px 0 0;border-bottom:0}
+  .chat-customization-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,calc(var(--chat-preview-ratio,50%) - 12px)) 24px minmax(0,1fr)}
+  .chat-customization-divider,.chat-customization-body.is-resizing{cursor:row-resize}
+  .chat-customization-divider::before{inset:50% 0;width:auto;height:1px}
+  .chat-customization-divider::after{width:40px;height:4px}
+  .chat-preview-controls{margin-inline:12px;gap:4px}.chat-preview-actions{gap:4px}
+  .chat-preview-controls button{padding-inline:6px}
+  .message-actions button{touch-action:manipulation}
+}
 @media(prefers-reduced-motion:reduce){.workbench-tabs,.chat-customization,.chat-customization.is-closing{animation:none;transition:none}}
 [data-chat-layout] .message-actions .message-copy{--message-action-icon:var(--bridge-ui-copy)}
 [data-chat-layout] .message-actions .message-quote{--message-action-icon:var(--bridge-ui-quote)}
