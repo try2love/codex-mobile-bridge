@@ -111,15 +111,25 @@ test('account login, live desktop assets, previews, computer storage and logout'
   if(signingOut&&revokedReads.has(r.request())&&[401,502].includes(r.status())&&/\/api\/(?:auth|display-preferences)$/.test(path))return;
   if(r.status()>=400&&path!='/favicon.ico'){const item={status:r.status(),path,document:new URL(page.url()).pathname,departing:departingEvents.slice(),signingOut};bad.push(item);r.text().then(body=>{item.body=body;},error=>{item.readError=error.message;});}
  });
- const pending=new Set(), eventStreams=new Set(), requestMeta=new WeakMap();let documentGeneration=0;
- page.on('framenavigated',frame=>{if(frame===page.mainFrame())documentGeneration++;});
+ const pending=new Set(), eventStreams=new Set(), completedReads=new Set(), requestMeta=new WeakMap();let documentGeneration=0;
+ // Aborted routed requests from a destroyed document need not emit a final
+ // Playwright request event. Only the current document can block its logout.
+ page.on('framenavigated',frame=>{
+  if(frame!==page.mainFrame())return;
+  documentGeneration++;pending.clear();eventStreams.clear();completedReads.clear();
+ });
  page.on('response',response=>{const meta=requestMeta.get(response.request());if(meta)meta.status=response.status();});
  page.on('request',request=>{
   const path=new URL(request.url()).pathname;
-  requestMeta.set(request,{documentGeneration,document:new URL(page.url()).pathname,started:Date.now(),resource:request.resourceType()});
+  requestMeta.set(request,{documentGeneration});
   (/\/api\/(?:updates|(?:cloud\/)?events)$/.test(path)?eventStreams:pending).add(request);
  });
- for(const event of ['requestfinished','requestfailed'])page.on(event,request=>{pending.delete(request);eventStreams.delete(request);});
+ for(const event of ['requestfinished','requestfailed'])page.on(event,request=>{
+  pending.delete(request);eventStreams.delete(request);
+  const meta=requestMeta.get(request);
+  if(event==='requestfinished'&&meta?.documentGeneration===documentGeneration&&meta.status===200&&request.method()==='GET')
+   completedReads.add(new URL(request.url()).pathname);
+ });
  await login(page);
  const links=await page.locator('#gateways a').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('href')));
  await page.goto(links[0]);await expect(page.locator('#app')).toBeVisible({timeout:40000});await expect(page.locator('#bootstrap-status')).toBeHidden();
@@ -149,14 +159,8 @@ test('account login, live desktop assets, previews, computer storage and logout'
  await testInfo.attach('cloud-web',{body:await page.screenshot(),contentType:'image/png'});
  // Revocation cancels reads in flight. Finish the final list refresh before
  // checking the independent successful-logout path under injected latency.
- try{
-  await expect.poll(()=>Array.from(pending,request=>({method:request.method(),path:new URL(request.url()).pathname})),
-   {timeout:40000,message:'Finish finite background reads before isolated logout under injected transport latency'}).toEqual([]);
- }catch(error){
-  console.log('[DEBUG-v223-cloud]',JSON.stringify({documentGeneration,current:new URL(page.url()).pathname,
-   pending:Array.from(pending,request=>({...requestMeta.get(request),path:new URL(request.url()).pathname,
-    ageMs:Date.now()-requestMeta.get(request).started,failure:request.failure()}))}));throw error;
- }
+ await expect.poll(()=>completedReads.has(new URL(page.url()).pathname+'api/sessions')).toBe(true);
+ await expect.poll(()=>Array.from(pending,request=>({method:request.method(),path:new URL(request.url()).pathname}))).toEqual([]);
  await expect.poll(()=>eventStreams.size).toBeGreaterThan(0);
  const logout=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/api/logout'));
  // A periodic read can begin after the idle check; revocation may reject only
