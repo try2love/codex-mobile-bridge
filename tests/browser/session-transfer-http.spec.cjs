@@ -348,7 +348,11 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         await expect.poll(async()=>await loadedSteps.count()===24||await next.isVisible()).toBe(true);
         if(await loadedSteps.count()<24)await next.click();
         await expect(loadedSteps).toHaveCount(24);
-        for(const group of await chat.locator('.chat-process-group-toggle[aria-expanded="false"]:visible').all())await group.click();
+        if(await page.evaluate(codex=>codex?chatTimeline.compact:desktopSessions.compact,codex)){
+          const toggle=chat.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle').last();
+          await expect(toggle).toBeVisible();
+          if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+        }
         await expect(chat.getByRole('button',{name:'加载后续过程'})).toHaveCount(0);
         const requests=pages.filter(value=>value.mode==='process');
         expect(requests).toHaveLength(2);

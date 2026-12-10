@@ -46,7 +46,10 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
       processDetailKeys.add(await page.evaluate(key=>chatTimeline.sync?chatTimeline.rows.get(key).row.detailCursor:key,key));
     }
     async function openGroups(){
-      for(const group of await page.locator('#messages .chat-process-group-toggle[aria-expanded="false"]:visible').all())await group.click();
+      if(!await page.evaluate(()=>chatTimeline.compact))return;
+      const toggle=page.locator('#messages .chat-process-group').filter({has:native}).locator('.chat-process-group-toggle');
+      await expect(toggle).toBeVisible();
+      if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
     }
     await openGroups();
     let releaseBody,bodyReady,held=false;
@@ -117,6 +120,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
     }finally{releaseRecent();}
     await expect.poll(()=>page.evaluate(()=>chatTimeline.cached)).toBe(false);
     await expect(completion).toHaveAttribute('aria-expanded','true');
+    await openGroups();
     for(const row of [native,tool]){
       await expect(row).toHaveCount(1);
       if(!await row.evaluate(node=>(node.matches('details')?node:node.querySelector('details')).open))await row.locator(':scope > summary, :scope > .activity > summary').click();
