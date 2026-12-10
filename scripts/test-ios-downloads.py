@@ -17,6 +17,8 @@ scratch = WORK/'files'
 scratch.mkdir(exist_ok=True)
 content = bytes(range(251)) * ((3 * 1024 * 1024 + 301)//251 + 1)
 content = content[:3 * 1024 * 1024 + 301]
+# Include one full cycle beyond a write so any Range offset preserves its bytes.
+chunk_pattern = bytes(range(251)) * ((16384 + 250)//251 + 1)
 requests, redirected, cloud_requests = [], [], []
 transfer_timings = []
 
@@ -94,10 +96,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(end - start + 1))
         self.send_header('Content-Disposition', 'attachment; filename="fixture.bin"')
         self.end_headers()
+        next_chunk = time.monotonic()
         try:
             for offset in range(start, end + 1, 16384):
                 generated_at = time.monotonic()
-                chunk = bytes(index % 251 for index in range(offset, min(offset + 16384, end + 1))) if scenario == "large" else content[offset:min(offset + 16384, end + 1)]
+                count = min(16384, end + 1 - offset)
+                chunk = chunk_pattern[offset % 251:offset % 251 + count] if scenario == "large" else content[offset:offset + count]
                 written_at = time.monotonic()
                 self.wfile.write(chunk); self.wfile.flush()
                 timing['bytes'] += len(chunk)
@@ -105,8 +109,11 @@ class Handler(BaseHTTPRequestHandler):
                 timing['writeSeconds'] += time.monotonic() - written_at
                 timing['finished'] = time.monotonic()
                 if scenario != "large":
+                    # Pace the stream, without accumulating hosted-runner wakeup delays.
+                    next_chunk += .014
                     sleeping_at = time.monotonic()
-                    time.sleep(.014)
+                    delay = next_chunk - sleeping_at
+                    if delay > 0: time.sleep(delay)
                     timing['sleepSeconds'] += time.monotonic() - sleeping_at
         except (BrokenPipeError, ConnectionResetError): pass
 
