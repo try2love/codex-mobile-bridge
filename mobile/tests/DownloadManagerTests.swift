@@ -49,6 +49,7 @@ import Foundation
         for scenario in ["pause", "revoked", "redirect", "unauthorized", "cancel-before-auth"] {
             let manager = DownloadManager(scratch: scratch)
             var snapshot = DownloadManager.Snapshot(), paused = false, credentialReads = 0, revoked = false
+            var lastProgress = Date()
             manager.credentials = { owner, captured, target, done in
                 precondition(owner == origin && captured == scope)
                 precondition(DownloadManager.allows(target, origin: owner, scope: captured))
@@ -58,6 +59,7 @@ import Foundation
                 else { done(current) }
             }
             manager.onChange = { value in
+                if value.received != snapshot.received { lastProgress = Date() }
                 snapshot = value
                 if ["pause", "revoked"].contains(scenario), !paused, value.phase == .downloading, value.received > 65536 { paused = true; manager.pause() }
             }
@@ -74,7 +76,7 @@ import Foundation
                 revoked = scenario == "revoked"
                 manager.resume()
             }
-            wait("cloud completion \(scenario): phase=\(snapshot.phase.rawValue), received=\(snapshot.received), credentialReads=\(credentialReads), message=\(snapshot.message)") { [.failed, .complete].contains(snapshot.phase) }
+            wait("cloud completion \(scenario): phase=\(snapshot.phase.rawValue), received=\(snapshot.received), credentialReads=\(credentialReads), secondsSinceProgress=\(Date().timeIntervalSince(lastProgress)), message=\(snapshot.message)") { [.failed, .complete].contains(snapshot.phase) }
             precondition(snapshot.origin == origin)
             if scenario == "pause" {
                 precondition(snapshot.phase == .complete && credentialReads > 1)
