@@ -45,7 +45,7 @@
     "features/chat/approval-ui.css",
     "shared/visualize.css"
   ],
-  "/activity.js": ["shared/updates.js", "features/chat/history-cache.js", "features/chat/sync-transport.js", "features/chat/activity.js", "features/chat/activity-icons.js", "features/chat/turn-presentation.js"],
+  "/activity.js": ["shared/updates.js", "features/chat/history-cache.js", "features/chat/sync-transport.js", "features/chat/reading-state.js", "features/chat/activity.js", "features/chat/activity-icons.js", "features/chat/turn-presentation.js"],
   "/attachments.js": [
     "features/chat/composer-state.js",
     "features/chat/composer-preferences.js",

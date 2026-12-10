@@ -270,3 +270,27 @@ test('turn patch reads bypass message-body cache and retain the exact file index
  await assert.rejects(()=>f.read(target,'body',{fileIndex:2},'manual',()=>true),/离线/);
  assert.equal(requests.length,1);
 });
+
+test('browser first screen prefers an authorized resident page over stalled persistence',async()=>{
+ const f=await fixture(),known=f.cache.onlineKnown(f.scope,'recent');
+ f.cache.onlinePage(f.scope,'recent',{},f.page,known);
+ const read=f.cache.disk.readRefs;f.cache.disk.readRefs=()=>new Promise(()=>{});
+ try{
+  const page=await Promise.race([f.cache.localPreview(f.scope),new Promise(resolve=>setTimeout(()=>resolve(null),80))]);
+  assert.equal(page?.rows[0].text,f.row.text);assert.deepEqual(Array.from(page.meta.requests),[]);assert.equal(page.files.length,0);
+ }finally{f.cache.disk.readRefs=read;}
+ f.cache.requireValidation();assert.equal(await f.cache.localPreview(f.scope),null,'resident previews must retain the existing authorization gate');
+ await f.cache.suspend('signed-out');assert.equal(await f.cache.localPreview(f.scope),null);
+});
+
+test('pending owner history cannot replace either resident or persisted first screens',async()=>{
+ const f=await fixture(),known=f.cache.onlineKnown(f.scope,'recent');
+ f.cache.onlinePage(f.scope,'recent',{},f.page,known);
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,
+  request:async()=>({index:[],rows:[],meta:{loadingHistory:true},version:'pending'})};
+ const response=await f.read(target,'recent',{},'live',()=>true);
+ assert.equal(response.meta.loadingHistory,true);
+ assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,f.row.text);
+ await f.cache.pending.get(f.scope);
+ f.cache.resident.clear();assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,f.row.text);
+});

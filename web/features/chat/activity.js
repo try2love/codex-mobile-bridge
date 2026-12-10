@@ -45,7 +45,7 @@ function chatTurnCompletionLabel(turn,{live=false,now=Date.now()}={}){
   if(chatTurnStopped(turn.status))return t(turn.status==='failed'?'运行失败':'已停止');
   if(!['completed','inProgress'].includes(turn.status))return '';
   const done=turn.status==='completed';
-  const start=chatMessageDate(turn.start),end=chatMessageDate(done?turn.end:live?now:turn.answerAt);
+  const start=chatMessageDate(turn.start),end=chatMessageDate(done?turn.end:live?now:turn.observedAt??turn.answerAt);
   if(!start||!end||!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<start)return done?t('已完成'):'';
   const seconds=Math.floor((end-start)/1000),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds/60)%60;
   const doneLabel=hours?'已完成，用时 {hours} 小时 {minutes} 分钟 {seconds} 秒':minutes?'已完成，用时 {minutes} 分钟 {seconds} 秒':'已完成，用时 {seconds} 秒';
@@ -147,12 +147,15 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       (turn.answerIndex===undefined||index<turn.answerIndex));
     if(turn.status==='completed'&&!process.length)continue;
     const running=turn.status==='inProgress',stopped=chatTurnStopped(turn.status);
-    const locate=running&&!!turn.answerKey&&process.length>0;
+    // A running turn normally has no final answer yet. Its locator is anchored
+    // below the input and must survive a temporary cached/reconnecting view.
+    const locate=running;
+    const key='turn-completion:'+turn.id;
+    turn.observedAt=running&&live?Date.now():existing.get(key)?.__chatTurn?.observedAt;
     const duration=chatTurnCompletionLabel(turn,{live});
     const runningLabel=typeof BridgeI18n==='undefined'?'正在思考与执行…':BridgeI18n.t('正在思考与执行…');
     let label=running&&process.length?((live||locate)&&duration||runningLabel):duration;
     if(!label)continue;
-    const key='turn-completion:'+turn.id;
     const foldable=process.length>0&&(turn.status==='completed'&&!!turn.answerKey||stopped&&!turn.answerKey);
     const control=existing.get(key)||document.createElement('button');
     controls.set(key,control);
@@ -210,7 +213,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       control.disabled=!foldable&&!locate;
       if(foldable)control.setAttribute('aria-expanded',String(open));else control.removeAttribute('aria-expanded');
       const text=label;
-      if(control.textContent!==text)control.textContent=text;
+      if(!control.__chatLabel){control.__chatLabel=document.createElement('span');control.__chatLabel.className='chat-turn-label';control.replaceChildren(control.__chatLabel);}
+      if(control.__chatLabel.textContent!==text)control.__chatLabel.textContent=text;
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
       if(locate)refreshChatStickyLocator(viewport);
     };
@@ -239,7 +243,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       toggle(!(control.__chatProcessOpen??defaultOpen));
     };
     const previousOpen=control.__chatOpen;update();
-    chatTurnClocks(control,running&&live?()=>{label=chatTurnCompletionLabel(turn,{live:true})||runningLabel;update();}:null);
+    chatTurnClocks(control,running&&live?()=>{turn.observedAt=Date.now();label=chatTurnCompletionLabel(turn,{live:true,now:turn.observedAt})||runningLabel;update();}:null);
     if(responsive&&previousOpen!==control.__chatOpen)onDisclosure?.(turn.id,control.__chatOpen);
     else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
     if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);

@@ -1,4 +1,14 @@
 .chat-process-group,.chat-review{font-variant-numeric:tabular-nums}
+.chat-reading-feedback{position:sticky;top:0;z-index:5;height:0;min-height:0;flex:0 0 0;display:flex;justify-content:center;pointer-events:none;overflow:visible}
+.chat-reading-feedback>button.plain{align-self:flex-start;max-width:calc(100% - 24px);min-height:32px;margin:0;padding:4px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--muted);font:inherit;font-size:var(--message-size,14px);line-height:1.4;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity 160ms ease,transform 160ms ease,visibility 160ms}
+.chat-reading-feedback.is-visible>button.plain{opacity:1;visibility:visible;transform:translateY(4px)}
+.chat-reading-feedback.is-visible>button:not(:disabled){pointer-events:auto}
+.timeline:has(.chat-turn-locator.is-stuck)>.chat-reading-feedback{justify-content:flex-end}
+.timeline:has(.chat-turn-locator.is-stuck)>.chat-reading-feedback>button.plain{max-width:44%}
+.timeline:has(>.chat-reading-feedback.is-visible) .chat-turn-locator.is-stuck{max-width:52%}
+.chat-turn-locator>.chat-turn-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(pointer:coarse){.chat-reading-feedback>button.plain{min-height:44px}}
+@media(prefers-reduced-motion:reduce){.chat-reading-feedback>button.plain{transition:none;transform:none}}
 .chat-process-group{display:grid;grid-template-rows:1fr;opacity:1;visibility:visible;margin:var(--message-gap) 0 0;transition:grid-template-rows .24s ease,opacity .2s ease,visibility .24s,margin .24s}
 .chat-process-group.chat-process-collapsed{display:grid!important;grid-template-rows:0fr;opacity:0;visibility:hidden;margin-block:0}
 .chat-process-group-inner{min-height:0;min-width:0;overflow:clip}
