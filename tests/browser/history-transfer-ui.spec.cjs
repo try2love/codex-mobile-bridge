@@ -5,6 +5,21 @@ const {createInterface} = require('node:readline');
 const path = require('node:path');
 const {readFileSync}=require('node:fs');
 
+async function openOfflineActivity(detail){
+  await expect(detail).toBeAttached();
+  const group=detail.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " chat-process-group ")][1]');
+  if(await group.count()){
+    const toggle=group.locator('.chat-process-group-toggle');
+    if(await toggle.getAttribute('aria-expanded')!=='true'){
+      await expect(toggle).toBeVisible();
+      await toggle.click();
+    }
+    await group.evaluate(node=>Promise.all(node.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{}))));
+  }
+  await detail.locator(':scope > summary').click();
+  await expect(detail).toHaveAttribute('open','');
+}
+
 test('phone selection retains choices through a space warning and resumes verified missing content', async ({page, context}, info) => {
   const root = path.resolve(__dirname, '../..');
   const server = spawn('python3', ['-B', 'tests/browser/session-transfer-http-fixture.py', '--provider', 'codex'], {cwd: root});
@@ -179,9 +194,9 @@ test('complete transferred history remains readable offline with every intermedi
   await expect(messages.getByText('Saved commentary sentinel',{exact:true})).toBeVisible();
   await expect(messages.getByText('Saved choice sentinel',{exact:true})).toBeVisible();
   const tool=messages.locator('details.activity').filter({hasText:'Saved tool output sentinel'});
-  await tool.locator('summary').click();await expect(tool.locator('.activity-body')).toContainText('Saved tool output sentinel');
+  await openOfflineActivity(tool);await expect(tool.locator('.activity-body')).toContainText('Saved tool output sentinel');
   const reasoning=messages.locator('details.activity').filter({hasText:'Reasoning end sentinel'});
-  await reasoning.locator('summary').click();await expect(reasoning.locator('.activity-body')).toContainText('Reasoning end sentinel');
+  await openOfflineActivity(reasoning);await expect(reasoning.locator('.activity-body')).toContainText('Reasoning end sentinel');
   expect(await messages.getByRole('button',{name:'加载后续过程',exact:true}).count()).toBe(0);
   await page.screenshot({path:info.outputPath('offline-complete-process.png')});
   expect(network).toEqual([]);
@@ -257,9 +272,9 @@ test('normalized offline pages render process pagination and body pieces without
   await completion.click();
  }
  const tool=messages.locator('details.activity').filter({hasText:'Last process page sentinel'});
- await tool.locator('summary').click();
+ await openOfflineActivity(tool);
  await expect(tool.locator('.activity-body')).toContainText('Last process page sentinel');
- const reasoning=messages.locator('details.activity').filter({hasText:'Preview'});await reasoning.locator('summary').click();
+ const reasoning=messages.locator('details.activity[data-key="thought"]');await openOfflineActivity(reasoning);
  await expect(messages.getByText('Full local reasoning sentinel',{exact:true})).toBeVisible();
  expect((await page.evaluate(()=>recordCalls)).filter(call=>call.mode==='process').map(call=>call.after||null)).toEqual([null,'next-process']);
  expect(await messages.getByRole('button',{name:'加载后续过程',exact:true}).count()).toBe(0);

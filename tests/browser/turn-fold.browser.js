@@ -54,7 +54,11 @@ async function runTurnFoldBrowserChecks(){
     check(keys.join(',')===rows.map(row=>row.key).join(','),'grouping preserves native chronological order');
     if(!timeline.compact)check(control.nextElementSibling===node('answer'),'wide duration sits immediately before final answer');
     const toggle=container.querySelector('.chat-process-group-toggle');
-    if(timeline.compact){toggle.click();await wait();check(!visible('tool-0'),'nested group collapses separately');control.click();control.click();await wait();check(!visible('tool-0'),'parent does not reopen a collapsed nested group');toggle.click();await wait();}
+    if(timeline.compact){
+      if(toggle.getAttribute('aria-expanded')!=='true'){toggle.click();await wait();}
+      check(visible('tool-0'),'nested group opens separately');
+      toggle.click();await wait();check(!visible('tool-0'),'nested group collapses separately');control.click();control.click();await wait();check(!visible('tool-0'),'parent does not reopen a collapsed nested group');toggle.click();await wait();
+    }
     timeline.setVisibility({showProcess:false,showReasoning:false});check(node('tool-0').hidden&&node('thought').hidden,'display preferences still hide process and reasoning');
     timeline.setVisibility({showProcess:true,showReasoning:true});
     apply(complete,true);await wait();
