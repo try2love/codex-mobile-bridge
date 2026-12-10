@@ -129,6 +129,36 @@ function observedChat(f,read){
   return {sync,notices,rendered,writes,page};
 }
 
+test('fresh native changes bypass a failed chat read backoff without waiting for its 30 second timer',async()=>{
+ let socket,healthy=false,reads=0;
+ const f=fixture({timelineText:value=>value,WebSocket:class{
+  constructor(){socket=this;}send(){}close(){}
+  push(value){this.onmessage({data:JSON.stringify(value)});}
+ }});
+ const chat=observedChat(f,async()=>{reads++;if(!healthy)throw Object.assign(Error('temporary outage'),{status:503});return {...chat.page(true),meta:{...chat.page(true).meta,status:'active'}};});
+ f.updates.bind('fixture',()=>assert.fail('no authentication change'));await f.open();
+ socket.push({changed:[0],unavailable:[]});await tick();
+ for(const delay of [1000,2000,4000,8000,16000])await runTimer(f,delay);
+ assert.equal(reads,6);assert.ok([...f.timers.values()].some(timer=>timer.ms===30000));
+ healthy=true;socket.push({heartbeat:true});await tick();assert.equal(reads,6);
+ socket.push({changed:[0],unavailable:[]});await tick();
+ assert.equal(reads,7,'new content must be read immediately while the old retry timer is pending');
+ assert.equal(chat.rendered.at(-1).status,'active');
+ assert.equal([...f.timers.values()].some(timer=>timer.ms===30000),false);
+ assert.equal(chat.writes.length,0,'read recovery must never replay a send');
+ chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('a change arriving during a failed read is consumed before scheduling a retry',async()=>{
+ let socket,finish,reads=0;
+ const f=fixture({WebSocket:class{constructor(){socket=this;}send(){}close(){}push(value){this.onmessage({data:JSON.stringify(value)});}}});
+ f.updates.listen({kind:'session'},()=>++reads===1?new Promise(resolve=>finish=resolve):true);
+ f.updates.bind('fixture',()=>{});await f.open();socket.push({changed:[0],unavailable:[]});await tick();
+ for(let i=0;i<10;i++)socket.push({changed:[0],unavailable:[]});
+ finish(false);await tick();assert.equal(reads,2);assert.equal([...f.timers.values()].some(timer=>timer.ms===1000),false);
+ f.updates.suspend();await tick();
+});
+
 test('a successful unchanged chat read clears a transient foreground connection notice',async()=>{
   let push,reads=0;
   const f=fixture({timelineText:value=>value,async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});

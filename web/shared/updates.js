@@ -28,6 +28,7 @@ window.BridgeUpdates=(()=>{
           if(!visible()||!listener.active()){listener.dirty=true;return;}
           if(error)listener.failed?.(error);
           if(retry){
+            if(listener.dirty)continue; // A newer revision arrived during this read.
             listener.dirty=true;
             listener.retry=setTimeout(()=>{listener.retry=null;if(context===current&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);},Math.min(30000,1000*2**Math.min(listener.failures||0,5)));
             listener.failures=(listener.failures||0)+1;break;
@@ -36,6 +37,12 @@ window.BridgeUpdates=(()=>{
         }
       }finally{listener.busy=false;if(context!==current&&listener.dirty&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);}
     })();
+  }
+  function invalidate(listener){
+    // A newer gateway revision is fresh evidence, not another retry of the
+    // failed read. Do not hold it behind an older exponential backoff.
+    clearTimeout(listener.retry);listener.retry=null;listener.failures=0;
+    dispatch(listener);
   }
   function listen(spec,changed,{active=()=>true,failed}={}){
     const listener={key:JSON.stringify(spec),changed,active,failed};
@@ -85,7 +92,7 @@ window.BridgeUpdates=(()=>{
       const {changed,unavailable}=event;
       if(!Array.isArray(changed)||!Array.isArray(unavailable))throw Error('Invalid update event');
       if(changed.length)failures=0;
-      for(const index of changed)visit(index,dispatch);
+      for(const index of changed)visit(index,invalidate);
       for(const index of unavailable)visit(index,item=>item.failed?.(Object.assign(Error('Update source unavailable'),{code:'source_unavailable'})));
       pollLegacy();
     };

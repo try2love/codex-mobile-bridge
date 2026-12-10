@@ -13,7 +13,7 @@ function fixture({durable=true,request,local=storage(),temporary=storage(),coord
   const nodes={composer:{},message:{value:'same text'},'send-mode':{value:'send'},send:{},'send-error':{}};
   const calls=[];let sequence=0;const tab=++tabSequence;
   const context={composerToolbar:{actionMode:()=>nodes['send-mode'].value},$:id=>nodes[id],t:value=>value,BridgeI18n:{locale:()=> 'zh-CN'},
-    codexQuotes:null,sending:false,currentId:'fixture',currentHost:'local',state:{},currentAccess:()=>({canSend:true}),
+    codexQuotes:null,chatTimeline:{wakeSync(){}},sending:false,currentId:'fixture',currentHost:'local',state:{},currentAccess:()=>({canSend:true}),
     attachments:{ready:()=>true,ids:()=>['attachment'],references:()=>[],rows:[{id:'attachment'}],setLocked(){},clear(){}},
     renderCodexWorkModes(){},workModes:{value:()=> 'default',render(){},submitted(){}},invalidSkills:new Set(),selectedSkills:new Set(['skill']),
     codexProvisionalDrafts:new Map(),composerDrafts:drafts,codexDraftScope:durable?scope:null,messageManagement:null,renderQueue(){},
@@ -29,6 +29,22 @@ function fixture({durable=true,request,local=storage(),temporary=storage(),coord
     submit:()=>nodes.composer.onsubmit({preventDefault(){}}),
     pending:()=>durable?drafts.pendingSend(scope):JSON.parse(temporary.getItem('pending:local|fixture'))};
 }
+
+test('a send response wakes the current transcript without waiting for a change notification',async()=>{
+ for(const status of ['accepted','unknown','queued']){
+  const ui=fixture({request:()=>({status})});let wakes=0;
+  ui.context.chatTimeline.wakeSync=()=>wakes++;
+  await ui.submit();assert.equal(wakes,1,status);assert.equal(ui.calls.length,1);
+ }
+});
+test('a late send response never wakes a different chat',async()=>{
+ let finish,wakes=0;
+ const ui=fixture({request:()=>new Promise(resolve=>finish=resolve)});
+ ui.context.chatTimeline.wakeSync=()=>wakes++;
+ const task=ui.submit();while(!finish)await new Promise(setImmediate);
+ ui.context.currentId='other';finish({status:'accepted'});await task;
+ assert.equal(wakes,0);
+});
 
 for(const durable of [true,false]){
   test(`explicit rejection releases ${durable?'durable':'legacy'} pending ID and allows queueing`,async()=>{
