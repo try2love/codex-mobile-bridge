@@ -41,7 +41,7 @@ class DesktopReuseTests(unittest.TestCase):
 
     def test_workflow_scopes_rebuild_and_keeps_default_all(self):
         workflow = (ROOT/'.github/workflows/desktop.yml').read_text()
-        self.assertIn('options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse]', workflow)
+        self.assertIn('options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse, local-mac-reuse]', workflow)
         self.assertIn('default: all', workflow)
         self.assertIn('jobs?filter=all', (ROOT/'scripts/reuse-desktop-artifacts.py').read_text())
         self.assertIn('Verify exact selected rebuild source', workflow)
