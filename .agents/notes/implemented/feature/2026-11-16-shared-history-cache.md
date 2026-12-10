@@ -2,6 +2,8 @@
 
 Status: implemented
 
+缓存首屏的实时合并与顶部刷新反馈见[缓存首屏与完整回复](../bug-fix/2026-12-09-chat-cache-first-screen-and-complete-replies.md)。
+
 ## 问题
 
 原最近历史缓存仅在页面内存中，重新打开手机或网页后丢失。读取原客户端稍慢便再次展示空白加载页，已有历史不能帮助首屏。

@@ -203,13 +203,13 @@
     }
     async localPreview(scope){
       if(!this.active(scope))return null;
-      if(!native())return this.read(scope,'recent',{});
       const owner=this.owner,gen=this.generation,epoch=this.epoch;
       const memory=this.resident.get(scope),saved=memory?.pages.get(pageKey('recent',{}));
-      if(saved?.index?.length&&saved.index.every(item=>memory.rows.get(item.key)?.version===item.version)){
+      if((native()||this.permitted(scope))&&saved?.index?.length&&saved.index.every(item=>!memory.bans.has(item.turnId)&&memory.rows.get(item.key)?.version===item.version)){
         return {...saved,rows:saved.index.map(item=>({...memory.rows.get(item.key),...item})),files:[],
           meta:{...saved.meta,requests:[]}};
       }
+      if(!native())return this.read(scope,'recent',{});
       const state=await this.nativeReady;
       const current=()=>owner===this.owner&&gen===this.generation&&epoch===this.epoch&&this.active(scope);
       if(state?.recordPages!==1||!current())return null;

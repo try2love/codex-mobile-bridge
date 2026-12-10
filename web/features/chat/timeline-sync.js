@@ -54,6 +54,7 @@ class ChatTimelineSync {
     window.addEventListener('bridge-cache-cleared',this.onClear);
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
+  previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
   dispose(){this.initial?.cancel();this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
@@ -78,18 +79,20 @@ class ChatTimelineSync {
   }
   async start(source='manual'){
     if(this.starting||this.abort.signal.aborted)return this.starting;
+    this.host.readFeedback?.begin();
     const {scope}=this.target,initial=this.initial,revision=this.clearRevision;
     let wire=false;
-    if(scope&&!this.value&&!this.rows.length){
+    if(this.previewActive()&&scope&&(!this.value||(this.value.session||this.value.meta)?.loadingHistory)&&!this.rows.length){
       const preview=initial?.preview||window.BridgeChatSyncCache?.localPreview(scope);
       preview?.then(page=>{
-        if(page&&!wire&&this.active()&&revision===this.clearRevision&&(!initial?.preview||initial.mayPreview())){
+        const current=this.value?.session||this.value?.meta;
+        if(page&&!wire&&(!this.value||current?.loadingHistory)&&this.previewActive()&&revision===this.clearRevision&&(!initial?.preview||initial.mayPreview())){
           this.accept(page,{cached:true});this.recent=page.index||[];this.recentRange=page.range;
         }
       }).catch(()=>{});
     }
     this.starting=(async()=>{
-      if(!this.active())return;
+      if(!this.active()){if(this.previewActive())this.host.readFeedback?.fail();return;}
       const receipt=initial?await initial.promise:null,result=initial?.valid()?receipt:null;
       initial?.close();this.initial=null;
       if(initial?.removedTurns&&!this.abort.signal.aborted){
@@ -104,14 +107,15 @@ class ChatTimelineSync {
       if(!Array.isArray(page.index))throw Object.assign(Error('Session sync is unavailable'),{status:404});
       wire=page.index.length>0||!(page.meta||page.session)?.loadingHistory;this.enabled=true;
       await this.mergeRecent(page,source);
-    })().finally(()=>{this.starting=null;window.BridgeSyncPrefetch?.settled(scope,this.target.focusToken);});
+    })().catch(error=>{if(this.previewActive())this.host.readFeedback?.fail();throw error;})
+      .finally(()=>{this.starting=null;window.BridgeSyncPrefetch?.settled(scope,this.target.focusToken);});
     return this.starting;
   }
   async mergeRecent(page,source){
     const index=page.index||[],recent=this.recent||[];
     const overlaps=(left,right)=>left.some(row=>right.some(other=>other.key===row.key));
     let joined=false,openProcesses;
-    if(this.host.cached&&index.length){
+    if(this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory)){
       // Keep a disclosure made on the cached first screen, never its cursors or rows.
       openProcesses=new Map([...this.processes].filter(([,group])=>group.open).map(([key,group])=>[key,group.turnId]));
       this.clearWindow();this.recent=[];this.recentRange=null;
@@ -143,6 +147,7 @@ class ChatTimelineSync {
     }
   }
   accept(page,{cached=false,history=false,range=false,joined=false,openProcesses}={}){
+    const pending=!cached&&!history&&page.index?.length===0&&(page.session||page.meta)?.loadingHistory;
     if(cached&&!history){
       const current=this.value?.session||this.value?.meta;
       if(!current||current.loadingHistory&&!current.contextUsage&&current.contextUsageStatus!=='unsupported'){
@@ -203,11 +208,13 @@ class ChatTimelineSync {
       }
     }
     for(const file of page.files||[])this.files.set(file.id,file);
-    if(!range&&!joined&&(history||!this.before||!overlap)){
+    if(!pending&&!range&&!joined&&(history||!this.before||!overlap)){
       this.before=page.before;this.hasMore=!!page.hasMore;
     }
-    this.paint({cached,history});
-    if(!cached){
+    this.paint({cached:cached||!!pending&&!!this.host.cached,history});
+    this.host.readFeedback?.contentChanged();
+    if(!cached&&!history){if(pending)this.host.readFeedback?.begin();else this.host.readFeedback?.finish();}
+    if(!cached&&!pending){
       this.refreshRunning();
       for(const [key,group] of this.processes)if(group.open)void this.fillProcess(key);
     }
@@ -366,6 +373,7 @@ class ChatTimelineSync {
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start(this.enabled?'live':'manual');
           }else{
+            this.host.readFeedback?.begin();
             const page=await this.read('recent',{},'live');
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.
@@ -379,6 +387,7 @@ class ChatTimelineSync {
           if(!this.watching())return;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}
           this.host.status(timelineText('重新连接中'));
+          this.host.readFeedback?.fail();
           return false;
         }
       }

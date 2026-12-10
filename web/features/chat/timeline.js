@@ -37,6 +37,7 @@ class ChatTimeline {
     this.mermaidScope=window.BridgeMermaidCards?.createScope();
     this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
+    this.readFeedback=window.BridgeChatReading?.feedback({viewport:this.viewport,hasContent:()=>this.rows.size>0,retry:()=>this.start()});
     if(syncTarget)this.sync=new ChatTimelineSync({target:syncTarget,initial:initialSync,host:this});
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
@@ -94,7 +95,7 @@ class ChatTimeline {
     // The keyboard and composer can resize the viewport without changing message content.
     this.resize.observe(this.viewport);
   }
-  dispose(){this.abort.abort();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
+  dispose(){this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
   compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}
@@ -192,22 +193,23 @@ class ChatTimeline {
     }
     if(this.starting||this.abort.signal.aborted)return;
     this.starting=true;
+    this.readFeedback?.begin();
     if(this.sequence<0&&this.cacheKey&&recentTimelinePages.has(this.cacheKey)){
       this.apply(recentTimelinePages.get(this.cacheKey),true,false,true);
     }
     if(this.sequence<0&&this.cacheKey)window.BridgeChatHistoryCache?.read(this.cacheKey,'timeline-recent-v1').then(page=>{
-      if(page&&!this.receivedFreshPage&&this.sequence<0&&!this.abort.signal.aborted&&this.active())this.apply(page,true,false,true);
+      if(page&&!this.receivedFreshPage&&!this.rows.size&&!this.abort.signal.aborted&&this.active())this.apply(page,true,false,true);
     });
-    this.older.hidden=false;this.older.disabled=true;this.older.textContent=timelineText('正在读取最近内容…');
+    this.historyStatus();
     try{
       const page=await this.read('timeline',{limit:20});
       if(this.abort.signal.aborted)return;
       this.apply(page,true);this.updates();
       if(this.hasMore&&page.rows.length&&page.rows.every(row=>chatActivityKind(row)))this.loadOlder(100);
-    }catch(e){if(this.abort.signal.aborted)return;this.older.disabled=false;this.older.textContent=timelineText('读取失败，点击重试');this.status(e.message);}
+    }catch(e){if(this.abort.signal.aborted)return;this.readFeedback?.fail();this.status(e.message);this.updates();}
     finally{this.starting=false;}
   }
-  historyStatus(){this.older.hidden=!this.hasMore&&!(this.sync&&this.sequence<0);this.older.disabled=this.busy;this.older.textContent=this.sync&&this.sequence<0?timelineText('正在读取最近内容…'):this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
+  historyStatus(){this.older.hidden=!this.hasMore||!!this.cached;this.older.disabled=this.busy;this.older.textContent=this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
   async loadOlder(count){
     if(this.cached||this.busy||!this.hasMore||this.abort.signal.aborted)return;
     this.busy=true;this.retryCount=0;this.historyStatus();
@@ -249,7 +251,7 @@ class ChatTimeline {
       // An empty owner-discovery response is not an empty conversation.
       if(!page.rows.length&&page.meta.loadingHistory){
         this.sequence=page.sequence;this.epoch=page.epoch;this.meta=page.meta;
-        this.renderMeta({...page.meta,files:page.files||[]});return;
+        this.renderMeta({...page.meta,files:page.files||[]});this.readFeedback?.begin();return;
       }
       reset=true;
     }
@@ -273,7 +275,7 @@ class ChatTimeline {
       this.rows.set(row.key,{row,sequence:page.sequence});
       const {order,turnStatus,turnError,turnStartedAt,turnCompletedAt,turnCompletionKnown,...presentation}=row;
       const stamp=JSON.stringify(this.sync?[presentation,!!cached&&!!row.attachments?.length]:row),old=this.nodes.get(row.key);
-      if(old?.stamp===stamp){old.node.__chatMessage=row;if(filesChanged)old.node.__refreshFileLinks?.();continue;}
+      if(old?.stamp===stamp){old.node.__chatMessage=row;if(filesChanged)old.node.__refreshFileLinks?.();if(!cached&&!history)old.node.__loadReply?.();continue;}
       if(old&&previous&&previous.row.timestamp!==row.timestamp){
         const {timestamp:priorTime,...before}=previous.row,{timestamp,...after}=row;
         const actions=old.node.querySelector('.message-actions');
@@ -297,6 +299,8 @@ class ChatTimeline {
     syncChatMessageNodes(this.container,chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions(bottom)));
     if(reset||history||this.sync){this.before=page.before;this.hasMore=page.hasMore;this.windowRevision++;}
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
+    this.readFeedback?.contentChanged();
+    if(!cached&&!history){if(page.meta.loadingHistory)this.readFeedback?.begin();else this.readFeedback?.finish();}
     if(!history&&!bottom&&(changed||page.meta.requests?.length)){this.newer.textContent=page.meta.requests?.length?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}
     if(!this.sync&&!cached&&!history&&this.cacheKey){
       const rows=ordered.slice(-20);
@@ -329,6 +333,8 @@ class ChatTimeline {
     body.__visualizeAssistant=row.role==='assistant';
     body.__visualizeContext={key:JSON.stringify([this.cacheKey,this.url('visualizations'),row.key]),url:id=>this.url('visualizations/'+id),signal:this.abort.signal,canCompose:()=>!this.cached&&!this.abort.signal.aborted&&this.active()};
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
+    const automatic=row.role==='assistant'&&!activity;
+    let bodyFailed=false;
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
     const paintAttachments=()=>{
@@ -350,16 +356,27 @@ class ChatTimeline {
       if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row),this.container);
       else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
       if(activity)body.hidden=!text;
-      more.hidden=detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;
+      more.hidden=automatic?!bodyFailed:detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;
       more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
       restoreChatActivityState(node,reading);paintAttachments();
     };
     if(!activity)node.__refreshFileLinks=paint;
     const load=async()=>{
       if(more.disabled||this.abort.signal.aborted)return;
+      if(automatic&&(this.cached&&!this.syncTarget?.offline||!this.active()||row.offlinePartial))return;
       const prior=this.details.get(row.key);if(prior?.next===null)return;
-      more.disabled=true;more.textContent=timelineText('正在读取…');
+      bodyFailed=false;more.disabled=true;more.textContent=timelineText('正在读取…');if(automatic)more.hidden=true;
       try{
+        if(automatic){
+          await window.BridgeChatReading.complete({row,initial:prior,read:offset=>this.readDetails(row,offset),
+            current:()=>!this.abort.signal.aborted&&this.active()&&node.isConnected&&this.rows.get(row.key)?.row.version===row.version,
+            onPart:(detail,part)=>{
+              const anchor=this.capture(),bottom=this.following;
+              for(const file of part.files||[])this.files.set(file.id,file);
+              this.details.set(row.key,detail);paint();this.restore(anchor,bottom);
+            }});
+          return;
+        }
         const detail=await this.readDetails(row,prior?.next||0);
         if(!detail||this.abort.signal.aborted||!node.isConnected||this.rows.get(row.key)?.row.version!==detail.version)return;
         for(const file of detail.files||[])this.files.set(file.id,file);
@@ -371,10 +388,11 @@ class ChatTimeline {
           replacement.__chatProcessGroup=node.__chatProcessGroup;replacement.__chatTurnControl=node.__chatTurnControl;
           node.replaceWith(replacement);this.nodes.get(row.key).node=replacement;restoreChatActivityState(replacement,reading);
         }else paint();
-      }catch(e){if(!this.abort.signal.aborted){more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
+      }catch(e){if(!this.abort.signal.aborted&&node.isConnected){bodyFailed=true;more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
     more.onclick=load;content.append(body,more);paint();
+    if(automatic&&row.truncated){node.__loadReply=()=>{void load();};queueMicrotask(()=>{if(node.isConnected)node.__loadReply();});}
     if(row.offlinePartial)content.append(renderChatPartialOfflineNote());
     if(!activity&&['user','assistant'].includes(row.role))renderChatMessageActions(node,row,{readText:()=>this.fullText(row)});
 
@@ -387,6 +405,7 @@ class ChatTimeline {
   fullText(row){
     const valid=()=>!this.abort.signal.aborted&&this.rows.get(row.key)?.row.version===row.version;
     if(!valid())return Promise.reject(Error(timelineText('消息内容已变化，请重新打开编辑')));
+    const held=this.details.get(row.key);if(held?.version===row.version&&held.next===null)return held.text;
     if(!row.truncated)return row.text;
     return (async()=>{
       let text='',offset=0;
@@ -439,6 +458,7 @@ class ChatTimeline {
     if(this.unlisten||!this.updateSpec)return;
     this.unlisten=window.BridgeUpdates?.listen(this.updateSpec,async()=>{
       let after=this.updateAfter??this.sequence,through='',snapshot=null;
+      this.readFeedback?.begin();
       try{
         do{
           const generation=this.generation,windowRevision=this.windowRevision;
@@ -451,7 +471,7 @@ class ChatTimeline {
           through=page.next||'';
           if(!through){this.updateAfter=snapshot;return;}
         }while(!this.abort.signal.aborted);
-      }catch(e){if(!this.abort.signal.aborted){this.status(timelineText('重新连接中'));return false;}}
+      }catch(e){if(!this.abort.signal.aborted){this.readFeedback?.fail();this.status(timelineText('重新连接中'));return false;}}
     },{active:()=>this.active()&&!this.abort.signal.aborted});
   }
 }

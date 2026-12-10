@@ -23,9 +23,10 @@ test('history expansion during catch-up restarts bounded resync without clearing
 });
 
 function syncProjection(){
- const context=vm.createContext({queueMicrotask,window:{},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ const context=vm.createContext({queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
- return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync})',context);
+ return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
 }
 
 test('opening process disclosure drains every page and closing cancels further reads',async()=>{
@@ -145,7 +146,7 @@ test('a connecting empty response does not suppress a later local first screen',
  const preview=new Promise(resolve=>{release=resolve;});
  const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{abort:new AbortController(),target:{scope:'s'},rows:[],clearRevision:0,
   initial:{preview,promise:Promise.resolve({page:{index:[],rows:[],meta:{loadingHistory:true},turns:[]}}),valid:()=>true,mayPreview:()=>true,close(){}},
-  active:()=>true,accept(page,options){this.rows=page.rows;this.host.cached=!!options?.cached;},host:{},
+  active:()=>true,accept(page,options){this.rows=page.rows;this.host.cached=!!options?.cached;},host:{active:()=>true},
   mergeRecent:async()=>{},});
  await sync.start();release({index:[{key:'saved'}],rows:[{key:'saved',text:'Saved first screen'}]});
  await new Promise(setImmediate);assert.equal(sync.rows[0]?.text,'Saved first screen');
@@ -167,4 +168,39 @@ test('returning to a visible chat retries open failed processes without deleting
  sync.resume();
  assert.equal(sync.needsRefresh,true);assert.equal(group.error,null);assert.equal(group.loadedVersion,null);
  assert.equal(group.rows[0].key,'saved');assert.equal(reads,1);
+});
+
+test('late cached preview never replaces a newer live refresh after a pending first response',async()=>{
+ const {ChatTimelineSync}=syncProjection();let release;
+ const preview=new Promise(resolve=>{release=resolve;});
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{abort:new AbortController(),target:{scope:'s'},rows:[],clearRevision:0,
+  initial:{preview,promise:Promise.resolve({page:{index:[],rows:[],meta:{loadingHistory:true}}}),valid:()=>true,mayPreview:()=>true,close(){}},
+  active:()=>true,host:{active:()=>true},accept(page){this.rows=page.rows;},mergeRecent:async()=>{}});
+ await sync.start();sync.value={meta:{loadingHistory:false}};sync.rows=[{key:'live',text:'Verified live reply'}];
+ release({rows:[{key:'saved',text:'Stale cache'}]});await new Promise(setImmediate);
+ assert.equal(sync.rows[0].key,'live');
+});
+
+test('pending live history retains cached rows and permissions until a complete authoritative page',async()=>{
+ const {ChatTimelineSync}=syncProjection(),host={active:()=>true,renderSync(page){this.cached=page.cached;}};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),active:()=>true,
+  refreshRunning(){assert.equal(this.host.cached,false);}});
+ sync.accept({index:[{key:'saved'}],rows:[{key:'saved',text:'Saved reply'}],hasMore:true,before:'local-cursor'},{cached:true});
+ await sync.mergeRecent({index:[],rows:[],meta:{loadingHistory:true}},'manual');
+ assert.equal(host.cached,true);assert.equal(sync.rows[0].text,'Saved reply');assert.equal(sync.before,'local-cursor');
+ await sync.mergeRecent({index:[],rows:[],meta:{loadingHistory:false}},'live');
+ assert.equal(host.cached,false);assert.equal(sync.rows.length,0);
+});
+
+test('a late preview respects native visibility independently of connectivity',async()=>{
+ const f=syncProjection();let release;
+ const preview=new Promise(resolve=>release=resolve),page={rows:[{key:'saved',text:'Saved first screen'}]};
+ const sync=Object.assign(Object.create(f.ChatTimelineSync.prototype),{abort:new AbortController(),target:{scope:'s'},rows:[],clearRevision:0,
+  initial:{preview,promise:Promise.resolve({page:{index:[],rows:[],meta:{loadingHistory:true}}}),valid:()=>true,mayPreview:()=>true,close(){}},
+  active:()=>true,host:{active:()=>true},accept(page){this.rows=page.rows;},mergeRecent:async()=>{}});
+ await sync.start();f.window.BridgeChatForeground=false;release(page);await new Promise(setImmediate);
+ assert.equal(sync.rows.length,0,'native background may not apply a delayed cache snapshot');
+ f.window.BridgeChatForeground=true;f.navigator.onLine=false;assert.equal(sync.previewActive(),true);
+ f.document.hidden=true;assert.equal(sync.previewActive(),false);
+ f.document.hidden=false;sync.abort.abort();assert.equal(sync.previewActive(),false);
 });

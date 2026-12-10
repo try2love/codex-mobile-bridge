@@ -1,5 +1,6 @@
 'use strict';
-const chatSyncForeground=()=>!globalThis.document?.hidden&&globalThis.window?.BridgeChatForeground!==false&&
+const chatSyncVisible=()=>!globalThis.document?.hidden&&globalThis.window?.BridgeChatForeground!==false;
+const chatSyncForeground=()=>chatSyncVisible()&&
   (globalThis.navigator?.onLine!==false||!!globalThis.window?.OfflineChatReader?.enabled);
 function chatSyncScope(provider,host,id,legacyScope){
   return window.BridgeChatSyncCache?.scope(provider,host,id,legacyScope)||'';
@@ -92,6 +93,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(!wire)return null;
   }
   if(target.authorized&&!target.authorized())return null;
+  // Owner/history discovery is not an authoritative empty conversation. Keep
+  // the previous first screen in memory and on disk until real history arrives.
+  if(mode==='recent'&&wire.index?.length===0&&(wire.session||wire.meta)?.loadingHistory)return wire;
   if(!target.scope||!cache)return wire;
   if(independent){
     let page=cache.onlinePage(target.scope,mode,params,wire,known);
@@ -140,9 +144,9 @@ function beginSelectedChatSync(target,active){
     .then(page=>({page}),error=>({error}));
   const cache=window.BridgeChatSyncCache,epoch=cache?.epoch,generation=cache?.generation;
   // An already authorized tab can read its local preview while loading the renderer.
-  const mayPreview=()=>valid()&&cache?.active(target.scope)&&cache.epoch===epoch&&
+  const mayPreview=()=>valid()&&chatSyncVisible()&&cache?.active(target.scope)&&cache.epoch===epoch&&
     cache.generation===generation;
-  const preview=target.scope&&active()&&chatSyncForeground()&&mayPreview()
+  const preview=target.scope&&active()&&mayPreview()
     ?cache.localPreview(target.scope).catch(()=>null):null;
   return {
     promise,preview,mayPreview,close,get removedTurns(){return removedTurns;},
@@ -150,6 +154,6 @@ function beginSelectedChatSync(target,active){
     cancel(){cancelled=true;close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
   };
 }
-window.BridgeChatSync={foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,
+window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,
   prefetch:target=>readChatSync(target,'recent',{},'prefetch',target.active||chatSyncForeground)
 };
