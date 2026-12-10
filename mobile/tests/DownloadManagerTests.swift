@@ -74,7 +74,7 @@ import Foundation
                 revoked = scenario == "revoked"
                 manager.resume()
             }
-            wait("cloud " + scenario) { [.failed, .complete].contains(snapshot.phase) }
+            wait("cloud completion \(scenario): phase=\(snapshot.phase.rawValue), received=\(snapshot.received), credentialReads=\(credentialReads), message=\(snapshot.message)") { [.failed, .complete].contains(snapshot.phase) }
             precondition(snapshot.origin == origin)
             if scenario == "pause" {
                 precondition(snapshot.phase == .complete && credentialReads > 1)
