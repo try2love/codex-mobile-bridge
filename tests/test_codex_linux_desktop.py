@@ -2,6 +2,7 @@
 import configparser
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -86,7 +87,11 @@ class LinuxDesktopTests(unittest.TestCase):
         self.assertEqual(self.entry.read_text(), self.original)
 
     def test_runtime_configuration_and_settings_are_available_without_a_macos_identity_reader(self):
-        with patch.object(runtime, 'sys', SimpleNamespace(platform='linux', executable='/not-installed-gateway', frozen=True)):
+        gateway = self.root / 'gateway'
+        (gateway / '_internal').mkdir(parents=True)
+        executable = gateway / 'codex-mobile-gateway'
+        executable.write_bytes(b'fixture'); executable.chmod(0o700)
+        with patch.object(runtime, 'sys', SimpleNamespace(platform='linux', executable=str(executable), frozen=True)):
             runtime.configure(self.home, self.app, self.cli)
             self.assertEqual(runtime.settings(self.home)['application'], str(self.app))
             environment = runtime.launch_environment(self.home, self.app)
@@ -97,7 +102,8 @@ class LinuxDesktopTests(unittest.TestCase):
             runtime.enable_ordinary_launch(self.home, self.app)
         self.assertTrue((self.user/'applications/codex.desktop').is_file())
         script = (runtime.directory(self.home)/'codex-cli').read_text()
-        self.assertIn('if [ ! -x /not-installed-gateway ]', script)
+        retained = runtime.settings(self.home)['command'][0]
+        self.assertIn('if [ ! -x ' + shlex.quote(retained) + ' ]', script)
 
     def test_linux_utility_host_uses_same_verified_application_ancestry(self):
         app = {'pid': 1, 'parent': 99, 'image': str(self.app)}

@@ -32,8 +32,8 @@ async function runActivityGroupBrowserChecks(){
       }
       const node=id=>container.querySelector('[data-key="'+id+'"]');apply();await frame();await frame();
       check(!container.querySelector('.chat-activity-group,.chat-process-page'),provider+' has no turn or batch disclosure');
-      check(messages.every(message=>node(message.id)?.parentElement===container),provider+' records remain direct chronological siblings');
-      check([...container.children].filter(node=>node.dataset.key&&!node.classList.contains('chat-turn-completion')).map(node=>node.dataset.key).join('|')===messages.map(row=>row.id).join('|'),provider+' ordering retains progress and user supplement');
+      check(messages.every(message=>node(message.id)&&container.contains(node(message.id))),provider+' records remain reachable');
+      check([...container.querySelectorAll('[data-key]')].filter(node=>messages.some(message=>message.id===node.dataset.key)).map(node=>node.dataset.key).join('|')===messages.map(row=>row.id).join('|'),provider+' ordering retains progress and user supplement');
       check(node('progress').getBoundingClientRect().height>0&&node('final').getBoundingClientRect().height>0,provider+' progress and final reply stay visible');
       const reasoning=node('reason');
       check(reasoning.matches('details.activity:not([open])')&&/思考摘要|Thinking summary/i.test(reasoning.querySelector('summary').textContent),

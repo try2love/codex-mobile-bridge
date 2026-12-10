@@ -49,6 +49,26 @@ class UpdateDataSafetyTests(unittest.TestCase):
     def backup(self):
         return updater.backup_configuration(self.data, self.payload)
 
+    def test_update_hands_off_only_verified_dsh_without_rewriting_connector_or_auth(self):
+        from bridge.clients.deepseek.adapter import DeepSeek
+        from bridge.clients.deepseek import provenance
+        home = self.root/'dsh-home'
+        profile = home/'profiles/desktop/cordis.patch.yml'
+        profile.parent.mkdir(parents=True)
+        profile.write_text('[]')
+        adapter = DeepSeek(self.data/'desktop-sessions/deepseek', home)
+        adapter.ensure_installed()
+        receipt = provenance.receipt_path(home, adapter.directory)
+        receipt.unlink()  # Current artifact in the genuine pre-receipt format.
+        self.write(self.data/'desktop-sessions/settings.json', {'deepseekHome': str(home),
+                   'deepseekAdapterDirectory': str(adapter.directory)})
+        before = {p: p.read_bytes() for p in (*adapter.directory.iterdir(), profile, self.data/'auth-sessions.json')}
+        result = self.backup()
+        manifest = json.loads((Path(result['backup'])/'backup.json').read_bytes())
+        self.assertTrue(manifest['connectorHandoff'][0]['recorded'])
+        self.assertEqual(manifest['connectorHandoff'][0]['installationId'], json.loads(receipt.read_bytes())['installationId'])
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
     def test_exact_reviewed_return_creates_private_verified_backup_without_touching_live_data(self):
         opaque = self.data / 'desktop-sessions/claude-accounts/profiles/opaque/Local Storage/00001.ldb'
         opaque.parent.mkdir(parents=True)
@@ -116,7 +136,7 @@ class UpdateDataSafetyTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'fixture executable')
         self.payload['archive'] = str(self.root / 'not-opened.zip')
-        with self.assertRaisesRegex(ValueError, '凭据'):
+        with patch.object(updater, 'preflight'), self.assertRaisesRegex(ValueError, '凭据'):
             updater.prepare(self.data, self.payload)
         self.assertFalse((self.data / 'update-backups').exists())
         self.assertEqual(app.read_bytes(), b'fixture executable')

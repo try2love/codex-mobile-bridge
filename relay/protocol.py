@@ -8,6 +8,8 @@ MAX_BODY = 20 * 1024 * 1024
 MAX_FRAME = (MAX_BODY + 2) // 3 * 4 + 16384
 UUID = r'[0-9a-f-]{36}'
 SESSION_SYNC_HEADER = 'X-Bridge-Session-Sync'
+UPDATES_PATH = '/api/updates'
+CLOUD_UPDATES_PATH = '/api/cloud/events'
 SESSION_SYNC_PATH = re.compile(r'/api/(?:sessions/' + UUID + r'/(?:sync|delivery)|desktop-sessions/(?:claude|deepseek|zcode|antigravity)/(?:sync|delivery)|session-transfers|history-transfer/(?:catalog|manifest|chunk|content))')
 DIAGNOSTIC_UUID = r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 THREAD = re.compile(r'/api/sessions/' + UUID + r'(?:/(.*))?')
@@ -57,6 +59,10 @@ def validate(method, path, size=0):
         raise ValueError('Unsupported request or body too large')
     if method == 'GET' and size:
         raise ValueError('GET body is not allowed')
+    if p.path == UPDATES_PATH and not p.query and (method == 'GET' or 0 < size <= 60000):
+        return
+    if p.path == CLOUD_UPDATES_PATH and (method == 'GET' or not p.query and 0 < size <= 60000):
+        return
     if p.path == '/api/session-transfers':
         if method == 'GET' and not p.query:
             return
@@ -79,6 +85,8 @@ def validate(method, path, size=0):
     # Discovery, installation, account configuration and DSH recovery stay local.
     if p.path in ('/api/clients', '/api/file-transfer'):
         return
+    if p.path == '/api/display-preferences' and '?' not in path:
+        return
     if p.path == '/api/clients/claude/reconnect' and method == 'POST':
         return
     if p.path == '/api/cli-access' and not p.query:
@@ -88,8 +96,9 @@ def validate(method, path, size=0):
     desktop = DESKTOP.fullmatch(p.path)
     if desktop:
         if p.path.startswith('/api/desktop-sessions/antigravity/'):
-            allowed = ({'create-models', 'tasks'} if method == 'GET' else
-                       {'resume', 'compact', 'goal', 'queue-action', 'projects/browse', 'projects/register', 'projects/trust'})
+            allowed = ({'create-models', 'tasks', 'organization'} if method == 'GET' else
+                       {'resume', 'compact', 'goal', 'queue-action', 'revert', 'fork', 'rename',
+                        'stop-task', 'organization', 'projects/browse', 'projects/register', 'projects/trust'})
             if desktop[1] in allowed or method == 'GET' and re.fullmatch(r'images/[a-f0-9]{64}', desktop[1]):
                 return
         if desktop[1] in (DESKTOP_READ if method == 'GET' else DESKTOP_WRITE):

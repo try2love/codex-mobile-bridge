@@ -74,7 +74,7 @@ test('upload follows the viewed host directory even without a project or at a fi
     const wb=window.fileWorkbench=Object.create(FileWorkbench.prototype),body=document.createElement('div');body.id='file-host-fixture';body.style.cssText='position:fixed;inset:0;background:var(--page);z-index:99999;overflow:auto';document.body.append(body);
     const tab=window.fileTab={id:'files',body},session=window.fileSession={id:'thread',host:'remote:ssh',key:'fixture',directory:'/outside',project:'',search:'',hidden:false,files:[tab]};
     Object.assign(wb,{current:session,sessions:new Map([['fixture',session]]),stopThumbnails(){},refreshThumbnails(){},notify(){},uploads:[],listQueries:[],
-      async request(url){const params=new URL(url,location.href).searchParams;this.listQueries.push(Object.fromEntries(params));const path=params.get('path')||'/outside';return {path,project:'',projectPath:null,parentPath:path==='/'?null:'/',entries:[],total:0,nextOffset:null};},
+      async request(url){if(url==='/api/file-transfer')return {clickDownloadMiB:60};const params=new URL(url,location.href).searchParams;this.listQueries.push(Object.fromEntries(params));const path=params.get('path')||'/outside';return {path,project:'',projectPath:null,parentPath:path==='/'?null:'/',entries:[],total:0,nextOffset:null};},
       async upload(url,file){this.uploads.push({query:Object.fromEntries(new URL(url,location.href).searchParams),name:file.name});return {name:file.name};}
     });
     await wb.directory(session,tab,'/outside');
@@ -109,7 +109,7 @@ test('both session lists display last user input as HH:mm MM/dd even today',asyn
     listRows=[{id:'clock-fixture',host:'local',title:'Clock fixture',projectName:'Project',projectKey:'local|test',recency:Date.now(),lastUserInputAt:input.toISOString()}];
     renderList();const codex=document.querySelector('#sessions .session time').textContent;
     listRows[0].recency+=3600000;renderList();const afterOutput=document.querySelector('#sessions .session time').textContent;
-    listRows[0].lastUserInputAt=null;renderList();const missing=document.querySelector('#sessions .session time').textContent;
+    listRows[0].lastUserInputAt=null;renderList();const missing=document.querySelector('#sessions .session time')?.textContent||'';
     desktopSessions.provider='deepseek';desktopSessions.rows=[{id:'native-clock',title:'Clock fixture',cwd:'/project',updatedAt:Date.now()+3600000,lastUserInputAt:input.getTime()}];
     desktopSessions.renderList();const native=desktopSessions.rowsRoot.querySelector('time').textContent;
     return {codex,afterOutput,missing,native,expected};

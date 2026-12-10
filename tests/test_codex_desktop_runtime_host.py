@@ -41,6 +41,12 @@ class AdapterLifecycleTests(unittest.TestCase):
         self.native.wait.side_effect = subprocess.TimeoutExpired('native', 25)
         self.proxy = Mock(stdout=io.BytesIO(), stdin=io.BytesIO())
         self.proxy.poll.return_value = 0
+        # These fixtures exercise the router after platform-native spawn.
+        spawn = patch.object(runtime, 'spawn_native', side_effect=lambda config, arguments, **options:
+                             host.subprocess.Popen([config['cli'], *arguments], **options))
+        spawn.start(); self.addCleanup(spawn.stop)
+        bind = patch.object(runtime, 'bind_supervisor')
+        bind.start(); self.addCleanup(bind.stop)
 
     def identity(self, pid):
         return dict({11: self.app, os.getpid(): self.adapter, 22: self.child}[pid])
@@ -166,10 +172,10 @@ class AdapterLifecycleTests(unittest.TestCase):
              patch.object(host, 'process_identity', side_effect=self.identity), \
              patch.object(host.subprocess, 'Popen', side_effect=self.spawn), \
              patch.object(host, 'WebSocket', return_value=transport), \
-             patch.object(host.sys, 'stdin', SimpleNamespace(buffer=SimpleNamespace(readline=read_line))), \
              patch.object(host.sys, 'stdout', output):
             self.assertEqual(host._serve(self.config, self.app, ['app-server'], self.endpoint,
-                                         initialize, self.generation), 0)
+                                         initialize, self.generation,
+                                         input_stream=SimpleNamespace(readline=read_line)), 0)
         self.assertTrue(initialized.is_set())
         self.assertFalse(self.active.exists())
         transport.send.assert_called_once_with(initialize)

@@ -14,6 +14,9 @@ const app={'claude.web':{LocalSessions:api,FileSystem:{async savePastedFile(base
   fs.writeFileSync(file,Buffer.from(base64,'base64'));stats.files++;return {path:file};
 }}}};
 const source=fs.readFileSync(path.join(root,'console-connect.js'),'utf8');
-const tick=setInterval(()=>fs.writeFileSync(path.join(root,'counts.json'),JSON.stringify(stats)),100);
+const tick=setInterval(()=>{
+  fs.writeFileSync(path.join(root,'counts.json.tmp'),JSON.stringify(stats));
+  fs.renameSync(path.join(root,'counts.json.tmp'),path.join(root,'counts.json'));
+},100);
 vm.runInNewContext(source,{window:app,crypto:webcrypto,btoa,TextEncoder,Uint8Array,console,setTimeout,clearTimeout})
   .catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>clearInterval(tick));

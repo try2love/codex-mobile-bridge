@@ -1,0 +1,44 @@
+name: Focused browser acceptance
+on:
+  push:
+    branches: [try2love/release-v2.2.3-preview.4-final]
+    paths: ['.github/workflows/browser-acceptance.yml', 'tests/browser/**', 'web/features/chat/turn-presentation.*']
+  workflow_dispatch:
+    inputs:
+      grep:
+        description: Test titles to verify across both browser engines and layouts
+        required: true
+        type: string
+      repeat_each:
+        description: Repetitions for each selected test
+        type: choice
+        options: ['1', '10']
+        default: '1'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: .local/tools/playwright
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Verify focused regressions
+        env:
+          BROWSER_GREP: ${{ inputs.grep || 'shared chat reading state|approval language switch|手机离线页面' }}
+          BROWSER_REPEAT: ${{ inputs.repeat_each || '1' }}
+        run: npm run test:browser -- --grep "$BROWSER_GREP" --repeat-each "$BROWSER_REPEAT"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: focused-browser-failure-evidence
+          path: .tmp/browser-results/
+          if-no-files-found: error
+          include-hidden-files: true

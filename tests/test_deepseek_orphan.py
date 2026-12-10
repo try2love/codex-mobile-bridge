@@ -41,7 +41,7 @@ class MissingConnector(unittest.TestCase):
         return self.recovery.confirm({}, self.adapter, {'token':preview['token'], 'confirmed':True, 'confirmConfigurationRepair':True})
 
     def test_confirmed_stopped_repair_preserves_other_text_and_private_full_backup(self):
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '无法验证|不匹配'):
             self.adapter.discover_existing()
         preview = self.preview()
         self.assertTrue(preview['canRecover'])
@@ -73,7 +73,7 @@ class MissingConnector(unittest.TestCase):
 
     def test_changed_patch_requires_new_preview(self):
         preview=self.preview();changed=self.raw+b'# new edit\n';self.patch.write_bytes(changed)
-        with self.assertRaisesRegex(ValueError,'配置已变化'):self.confirm(preview)
+        with self.assertRaisesRegex(ValueError,'配置已变化|无法验证'):self.confirm(preview)
         self.assertEqual(self.patch.read_bytes(),changed)
         self.assertFalse(self.adapter.directory.exists())
 
@@ -135,6 +135,6 @@ class MissingConnector(unittest.TestCase):
         preview=self.preview()
         config=self.adapter.directory/'connection.json';value=json.loads(config.read_text())
         value['token']='a-new-owner-token';config.write_text(json.dumps(value))
-        with self.assertRaisesRegex(ValueError,'配置已变化'):self.confirm(preview)
+        with self.assertRaisesRegex(ValueError,'配置已变化|无法验证'):self.confirm(preview)
         self.assertEqual(self.patch.read_bytes(),self.raw)
         self.assertEqual(json.loads(config.read_text())['token'],'a-new-owner-token')

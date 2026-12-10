@@ -1,15 +1,18 @@
 'use strict';
 // Official P3/P4 -> production Updater -> CI candidate; older baselines bootstrap manually.
-// Hosted runners only. Debugger transport uses official bytes and the shipped key.
+// Hosted runners, or an explicitly selected isolated Mac ARM64 checkout.
+// Debugger transport uses official bytes and the shipped key.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {spawn,execFileSync}=require('node:child_process'),net=require('node:net');
-const {createHash,randomUUID}=require('node:crypto');
+const {createHash,createPublicKey,randomUUID}=require('node:crypto');
 const {runWorker}=require('../desktop/shared/controller.cjs');
-const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',candidateVersion='2.2.2';
+const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.2',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',candidateVersion=require('../package.json').version;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function baselinePolicy(version,platform=process.platform){
-  assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version].includes(version),'Unknown official baseline');
-  if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
+  if(version===previousStableVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
+  if([previousPreviewVersion,currentPreviewVersion].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
+  assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version),'Unknown official baseline');
+  if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
   return {state:platform==='linux'?'unsupported':'current',includeCandidate:platform!=='linux'&&version===oldVersion,
     previewDiscoveryTested:platform!=='linux'&&version===oldVersion};
 }
@@ -25,6 +28,33 @@ async function until(fn,label,timeout=45000){
   const deadline=Date.now()+timeout;let last;
   while(Date.now()<deadline){try{const value=await fn();if(value)return value;}catch(error){last=error;}await delay(300);}
   throw Error(label+' timed out'+(last?': '+last.message:''));
+}
+function acceptanceBaselines(scope='all'){
+  assert.ok(['all','previous-preview','current-preview'].includes(scope),'Unknown acceptance baseline scope');
+  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview']];
+  return scope==='all'?rows:rows.filter(row=>row[1]===scope);
+}
+async function checkFixtureUpdate(ui,main){
+  await until(()=>ui.evaluate('!updateBusy'),'initial update UI ready');
+  await click(ui,'check-update');
+  // An automatic startup check may already be using the public transport.
+  // Let that original call finish, then require a fresh fixture-backed check.
+  await until(()=>main.evaluate('!!acceptance.updater&&!acceptance.updater.checking'),'startup update check completion');
+  await until(()=>ui.evaluate('!updateBusy'),'initial update UI settled');
+  const before=await main.evaluate('acceptance.requests.length');
+  await click(ui,'check-update');
+  await until(()=>ui.evaluate('!updateBusy'),'fixture update UI settled');
+  await until(()=>main.evaluate('!acceptance.updater.checking'),'fixture update check completion');
+  assert.ok(await main.evaluate('acceptance.requests.length')>before,'The baseline must read the fixture release directory');
+  return ui.evaluate('snapshot.update');
+}
+async function changeUpdateChannel(ui,channel){
+  assert.ok(['stable','preview'].includes(channel));
+  // Snapshot publication can precede the renderer's refresh/finally completion.
+  await until(()=>ui.evaluate('!updateBusy'),'update channel UI ready');
+  await ui.evaluate(`document.getElementById('update-channel').value=${JSON.stringify(channel)};document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));`);
+  await until(()=>ui.evaluate('!updateBusy'),'update channel UI settled');
+  return ui.evaluate('snapshot.update');
 }
 async function freePort(){const s=net.createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function install(archive,target,work,phase,reinstall=false){
@@ -115,27 +145,28 @@ async function prepareCandidateRelease(directory,platform=process.platform,arch=
   const zip=await fs.readFile(path.join(candidate,value.asset.name));
   assert.equal(zip.length,value.asset.size,'candidate ZIP size from CI signature');
   assert.equal(createHash('sha256').update(zip).digest('hex'),value.asset.sha256,'candidate ZIP digest from CI signature');
-  const release={tag_name:'v'+candidateVersion,draft:false,prerelease:false,published_at:'2026-11-27T00:00:00Z',
+  const release={tag_name:'v'+candidateVersion,draft:false,prerelease:candidateVersion.includes('-'),published_at:'2026-12-03T00:00:00Z',
     body:'CI candidate for isolated acceptance',assets:[
       {name:'bridge-update.json',browser_download_url:releaseUrl(candidateVersion,'bridge-update.json')},
       {...value.asset,digest:'sha256:'+value.asset.sha256,browser_download_url:releaseUrl(candidateVersion,value.asset.name)}]};
   await fs.writeFile(path.join(candidate,'release.json'),JSON.stringify(release,null,2)+'\n');
   return {asset:value.asset,release,manifestSha256:createHash('sha256').update(bytes).digest('hex')};
 }
-async function originalPreview4Proof(directory,candidate,platform=process.platform,arch=process.arch,key){
+async function originalPreview4Proof(directory,candidate,platform=process.platform,arch=process.arch,key,version=preview4Version){
   const {manifest,releaseUrl}=require('../desktop/features/updates/updater.cjs');
+  assert.ok([preview4Version,currentPreviewVersion].includes(version),'Expected an original Preview4 baseline');
   key??=await fs.readFile(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'));
-  const original=path.join(directory,'preview4');
+  const original=path.join(directory,version===currentPreviewVersion?'current-preview':'preview4');
   const value=manifest(await fs.readFile(path.join(original,'bridge-update.json')),key,
-    {current:candidateVersion,platform,arch,expected:preview4Version,channel:'preview',intent:'switch-version'});
+    {current:candidateVersion,platform,arch,expected:version,channel:'preview',intent:'switch-version'});
   const release=JSON.parse(await fs.readFile(path.join(original,'release.json'),'utf8'));
-  assert.equal(release.tag_name,'v'+preview4Version);
+  assert.equal(release.tag_name,'v'+version);
   const asset=release.assets.find(row=>row.name===value.asset.name);assert.ok(asset);
   assert.equal(asset.digest,'sha256:'+value.asset.sha256,'original Preview4 official API digest');
-  assert.equal(asset.size,value.asset.size);assert.equal(asset.browser_download_url,releaseUrl(preview4Version,asset.name));
+  assert.equal(asset.size,value.asset.size);assert.equal(asset.browser_download_url,releaseUrl(version,asset.name));
   const bytes=await fs.readFile(path.join(original,asset.name));
   assert.equal(bytes.length,asset.size);assert.equal(createHash('sha256').update(bytes).digest('hex'),value.asset.sha256);
-  assert.notEqual(candidate.sha256,value.asset.sha256,'stable candidate ZIP must be different from original Preview4');
+  assert.notEqual(candidate.sha256,value.asset.sha256,'candidate ZIP must be different from original Preview4');
   return value.asset;
 }
 function transportScript(directory,includeCandidate=false,includePreview2=false,includePreview3=false,installCandidate=false,includePreview4=false){
@@ -229,9 +260,9 @@ async function selectStable(ui){
   assert.equal(value.format,format);assert.equal(value.assetName,asset.name);assert.equal(!!value.manualInstall,process.platform==='linux');
   return value;
 }
-async function confirmation(main,ui,child,response,native,{from=candidateVersion,to=oldVersion}={}){
+async function confirmation(main,ui,child,response,native,{from=candidateVersion,to=oldVersion,button='update-versions-install'}={}){
   if(!native)await main.evaluate('acceptance.response='+response);
-  const count=await main.evaluate('acceptance.dialogs.length');await click(ui,'update-versions-install');
+  const count=await main.evaluate('acceptance.dialogs.length');await click(ui,button);
   const options=await until(async()=>main.evaluate(`acceptance.dialogs.length>${count}?acceptance.dialogs.at(-1):null`),'main native confirmation request');
   assert.equal(options.defaultId,0);assert.equal(options.cancelId,0);assert.ok(options.detail.includes(from+' → '+to));
   if(native)nativeClick(child.pid,options.buttons[response]);
@@ -431,26 +462,28 @@ async function selectSameVersionHotfix(ui,main,candidate){
   return until(async()=>{const value=await ui.evaluate('snapshot.update');if(value.state==='error')throw Error(value.message);return value.state==='available'&&value.selected&&value;},'original P4 same-version hotfix selection');
 }
 async function upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline){
-  const sameVersion=baseline===candidateVersion,intent=sameVersion?'switch-version':'update';
-  const candidate=await prepareCandidateRelease(directory),original=baseline===preview4Version?await originalPreview4Proof(directory,candidate.asset):null;let planFile,legacy;
+  const sameVersion=baseline===candidateVersion,optIn=!baseline.includes('-')&&candidateVersion.includes('-'),intent=sameVersion?'switch-version':optIn?'opt-in-preview':'update';
+  const candidate=await prepareCandidateRelease(directory),original=[preview4Version,currentPreviewVersion].includes(baseline)?await originalPreview4Proof(directory,candidate.asset,process.platform,process.arch,undefined,baseline):null;let planFile,legacy;
   const evidence=await inspectDesktop(files.app,data,baseline,work,'original-in-app-upgrade',async({ui,main,child})=>{
     await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','original background check completion');
     await main.evaluate(transportScript(directory,true,true,true,true));
     let selected;
     if(sameVersion)selected=await selectSameVersionHotfix(ui,main,candidate.asset);
     else{
-      await ui.evaluate("tab('updates')");await click(ui,'check-update');
-      selected=await until(async()=>{const state=await ui.evaluate('snapshot.update');if(state.state==='error')throw Error(state.message);return state.state==='available'&&state;},'original updater signed stable discovery');
+      await ui.evaluate("tab('updates')");
+      if(optIn)await ui.evaluate("document.getElementById('update-channel').value='preview';document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));");
+      else await click(ui,'check-update');
+      selected=await until(async()=>{const state=await ui.evaluate('snapshot.update');if(state.state==='error')throw Error(state.message);return state.state==='available'&&state;},'original updater signed candidate discovery');
     }
-    assert.equal(selected.current,baseline);assert.equal(selected.version,candidateVersion);assert.equal(selected.intent,intent);assert.equal(selected.requiresConfirmation,sameVersion);
+    assert.equal(selected.current,baseline);assert.equal(selected.version,candidateVersion);assert.equal(selected.intent,intent);assert.equal(selected.requiresConfirmation,sameVersion||optIn);
     const shippedKey=await main.evaluate("acceptance.updater.key.toString()");
-    assert.equal(shippedKey,await fs.readFile(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'),'utf8'),'original public key');
+    assert.deepEqual(createPublicKey(shippedKey).export({type:'spki',format:'der'}),createPublicKey(await fs.readFile(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'))).export({type:'spki',format:'der'}),'original public key');
     await main.call('Debugger.enable');
     const script=main.events.find(value=>value.method==='Debugger.scriptParsed'&&/[\\/]desktop[\\/]main\.cjs$/.test(value.params.url));assert.ok(script);
     const source=(await main.call('Debugger.getScriptSource',{scriptId:script.params.scriptId})).scriptSource;
     await main.call('Debugger.setBreakpoint',{location:{scriptId:script.params.scriptId,lineNumber:automaticHandoffLine(source)}});
     const paused=main.event('Debugger.paused',180000);paused.catch(()=>{});
-    if(sameVersion)await confirmation(main,ui,child,1,false,{from:baseline,to:candidateVersion});else await click(ui,'install-update');
+    if(sameVersion||optIn)await confirmation(main,ui,child,1,false,{from:baseline,to:candidateVersion,button:optIn?'install-update':'update-versions-install'});else await click(ui,'install-update');
     const pause=await paused,frame=pause.callFrames.find(value=>value.functionName==='installUpdate');assert.ok(frame);
     const prepared=await pausedUpdateEvidence(main,frame);planFile=prepared.plan;
     const archive=await verifiedArchiveProof(prepared.archive,candidate.asset,prepared.requests,1,candidateVersion);
@@ -476,8 +509,8 @@ async function upgradeThroughOriginalUpdater(files,data,work,directory,worker,ba
   let pending;
   if(legacy){
     pending=await inspectDesktop(files.app,data,candidateVersion,work,'stable-legacy-pending',async({ui})=>{
-      await ui.evaluate(`tab('network');document.querySelector('[data-connection-id="${legacy.id}"]').open=true`);
-      const visible=await until(async()=>ui.evaluate(`(()=>{const banner=document.getElementById('credential-migration'),button=document.querySelector('[data-connection-action="migrateCredentials"][data-connection="${legacy.id}"]');return banner&&!banner.hidden&&button&&button.getClientRects().length?{banner:banner.textContent,migration:button.textContent,state:snapshot.externalStatus[${JSON.stringify(legacy.id)}],runtime:snapshot.runtime}:null;})()`),'P4 visible migration status and action');
+      await ui.evaluate(`tab('network');const gear=document.querySelector('[data-connection-id="${legacy.id}"] .network-gear');if(!gear?.getClientRects().length)throw Error('Connection settings are not visible');gear.click();`);
+      const visible=await until(async()=>ui.evaluate(`(()=>{const banner=document.getElementById('credential-migration'),button=document.querySelector('.network-connection-editor[open] [data-connection-action="migrateCredentials"]');return editedConnection?.id===${JSON.stringify(legacy.id)}&&banner&&!banner.hidden&&button&&button.getClientRects().length?{banner:banner.textContent,migration:button.textContent,state:snapshot.externalStatus[${JSON.stringify(legacy.id)}],runtime:snapshot.runtime}:null;})()`),'visible migration status and connection editor action');
       assert.match(visible.banner,/旧凭据|legacy credentials/);assert.match(visible.migration,/迁移旧连接凭据|Migrate/);
       assert.equal(await ui.evaluate("!!document.getElementById('migrate-all-credentials').getClientRects().length"),true,'one-click migration is visible before starting');
       assert.equal(visible.runtime.running,true);assert.equal(visible.state.state,'credentials-required');assert.equal(visible.state.pid,visible.runtime.pid);
@@ -493,15 +526,27 @@ async function upgradeThroughOriginalUpdater(files,data,work,directory,worker,ba
   }
   return {...evidence,...receipt,legacy:pending||null};
 }
+function acceptanceEnvironment(env=process.env,platform=process.platform,arch=process.arch,cwd=process.cwd(),root=path.resolve(__dirname,'..')){
+  if(env.GITHUB_ACTIONS==='true'&&env.RUNNER_ENVIRONMENT==='github-hosted')return 'github-hosted';
+  assert.equal(env.CMB_LOCAL_MAC_ACCEPTANCE,candidateVersion,'Local acceptance requires explicit release selection');
+  assert.equal(platform,'darwin','Local exception is macOS only');assert.equal(arch,'arm64','Local exception is ARM64 only');
+  assert.equal(path.resolve(cwd),root,'Run only inside the isolated source checkout');
+  assert.ok(root.split(path.sep).includes('.tmp'),'Local acceptance requires a temporary source checkout');
+  assert.equal(env.CMB_LOCAL_MAC_ACCEPTANCE_ROOT,root,'Local exception must name the exact isolated checkout');
+  return 'local-mac-arm64';
+}
 async function main(){
-  assert.equal(process.env.GITHUB_ACTIONS,'true','Only run against an ephemeral GitHub-hosted runner');
-  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted','Self-hosted/daily machines are excluded');
+  const environment=acceptanceEnvironment();
   assert.ok(['darwin','win32','linux'].includes(process.platform));
   assert.equal(require('../package.json').version,candidateVersion);
   const {chromium}=require('@playwright/test'),directory=path.resolve('.tmp/published-upgrade'),results=[];
+  // A same-version metadata match cannot prove the running gateway contains the patch.
+  const candidateActivitySha256=execFileSync(process.platform==='win32'?'python':'python3',['-c',
+    "from pathlib import Path; import hashlib; from bridge.api.assets import served_asset_bytes; print(hashlib.sha256(served_asset_bytes(Path('web'), '/activity.js')).hexdigest())"],{encoding:'utf8'}).trim();
+  assert.match(candidateActivitySha256,/^[a-f0-9]{64}$/);
   let native=process.platform!=='linux',nativeLimit;
   try{
-    for(const [baseline,folder] of [[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4']]){
+    for(const [baseline,folder] of acceptanceBaselines(process.env.CMB_UPGRADE_BASELINE)){
       const work=path.join(directory,folder+'-bootstrap'),data=path.join(work,'data'),profile=path.join(work,'browser');
       await fs.mkdir(data,{recursive:true});assert.deepEqual(await fs.readdir(data),[],'Never reuse earlier fixture data');
       const target=process.platform==='linux'?'/opt/Codex Mobile Bridge':path.join(work,process.platform==='darwin'?'Codex Mobile Bridge.app':'installed');
@@ -526,6 +571,10 @@ async function main(){
       };
       const verifyData=async(phase,{seed=false,preview=false}={})=>{
         await worker('start');await until(async()=>(await fetch(`http://127.0.0.1:${port}/api/auth`,{signal:AbortSignal.timeout(2000)})).ok,'fixture gateway');
+        const assetResponse=await fetch(`http://127.0.0.1:${port}/activity.js`);assert.equal(assetResponse.status,200);
+        const servedActivitySha256=createHash('sha256').update(Buffer.from(await assetResponse.arrayBuffer())).digest('hex');
+        if(['candidate','cancelled-return','recovered-candidate','manual-handoff'].includes(phase))assert.equal(servedActivitySha256,candidateActivitySha256,'running gateway serves the frozen patch bytes');
+        if(phase==='baseline'&&baseline===candidateVersion)assert.notEqual(servedActivitySha256,candidateActivitySha256,'original same-version gateway must serve different bytes');
         if(seed||preview){
           await pair();
           const before=new Set(accounts),value=await worker('accounts',{action:'addApi',name:preview?'Synthetic preview account':'Synthetic original account',baseUrl:'https://fixture.invalid/v1',apiKey:preview?'synthetic-preview-key':'synthetic-original-key',model:'gemini-fixture'});
@@ -544,7 +593,8 @@ async function main(){
         for(const [id,bytes] of accountBytes)assert.deepEqual(await fs.readFile(path.join(data,'accounts',id,'api.json')),bytes,'saved synthetic account credential bytes');
         if(seed)drafts.push({scope,text:draftText});
         if(preview)drafts.push({scope:{...scope,session:'synthetic-preview-created-chat'},text:previewText});
-        const browser=await chromium.launchPersistentContext(profile,{headless:true,userAgent:'BridgeMobile/0.1-Android'});
+        const browser=await chromium.launchPersistentContext(profile,{headless:true,userAgent:'BridgeMobile/0.1-Android',
+          ...(environment==='local-mac-arm64'?{channel:'chrome'}:{})});
         try{
           if(seed){const phone=phones[0],split=phone.cookie.indexOf('=');await browser.addCookies([{name:phone.cookie.slice(0,split),value:phone.cookie.slice(split+1),url:phone.entry,expires:Math.floor(Date.now()/1000)+86400,httpOnly:true,sameSite:'Lax'}]);}
           const page=await browser.newPage();await page.goto(phones[0].entry,{waitUntil:'networkidle'});
@@ -558,7 +608,7 @@ async function main(){
         }finally{await browser.close();}
         if(!originals)originals=await Promise.all(preserved.map(name=>fs.readFile(path.join(data,name))));
         for(let i=0;i<preserved.length;i++)assert.deepEqual(await fs.readFile(path.join(data,preserved[i])),originals[i],phase+': '+preserved[i]);
-        checks.push({phase,accounts:accounts.length,trustedBindings:phones.length,drafts:drafts.length,configurationBytes:true,persistedBrowserCookie:true});
+        checks.push({phase,accounts:accounts.length,trustedBindings:phones.length,drafts:drafts.length,configurationBytes:true,persistedBrowserCookie:true,servedActivitySha256});
       };
       try{
         const baselineArchive=path.join(directory,folder,packageName(baseline)),candidateArchive=path.join(directory,'candidate',packageName(candidateVersion));
@@ -576,23 +626,22 @@ async function main(){
             assert.equal(await ui.evaluate("document.getElementById('check-update').disabled"),true);
             return;
           }
-          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version].includes(baseline),false,baseline===preview4Version));
-          await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','baseline background check completion');
-          await click(ui,'check-update');
-          const value=await until(async()=>{const value=await ui.evaluate('snapshot.update');return !['idle','checking'].includes(value.state)&&value;},'legacy stable filtering');
-          assert.equal(value.state,policy.state,'official baseline release-directory behavior');
+          await main.evaluate(transportScript(directory,policy.includeCandidate,policy.channelDiscoveryTested,['2.2.2-preview.3',preview4Version,previousPreviewVersion,currentPreviewVersion].includes(baseline),false,baseline===preview4Version));
+          const value=await checkFixtureUpdate(ui,main);
+          assert.equal(value.state,policy.state,'official baseline release-directory behavior: '+JSON.stringify(value));
           if(policy.channelDiscoveryTested){
             assert.equal(value.currentChannel,'preview');assert.equal(value.channel,'preview');
-            await ui.evaluate("document.getElementById('update-channel').value='stable';document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));");
-            const stable=await until(async()=>{const value=await ui.evaluate('snapshot.update');if(value.state==='error')throw Error(value.message);return value.state==='available'&&value;},baseline+' signed stable discovery');
-            assert.equal(stable.version,oldVersion);assert.equal(stable.intent,'return-stable');assert.equal(stable.requiresConfirmation,true);assert.ok(stable.candidateId);
-            await ui.evaluate("document.getElementById('update-channel').value='preview';document.getElementById('update-channel').dispatchEvent(new Event('change',{bubbles:true}));");
-            await until(async()=>{const value=await ui.evaluate('snapshot.update');return value.channel==='preview'&&value.state==='current';},baseline+' channel restored');
+            const stable=await changeUpdateChannel(ui,'stable');
+            assert.equal(stable.state,policy.stableChannelRejected?'error':'available',baseline+' signed stable discovery: '+stable.message);
+            if(policy.stableChannelRejected)assert.match(stable.message,/不适用于/);
+            else {assert.equal(stable.version,oldVersion);assert.equal(stable.intent,'return-stable');assert.equal(stable.requiresConfirmation,true);assert.ok(stable.candidateId);}
+            const restored=await changeUpdateChannel(ui,'preview');
+            assert.equal(restored.channel,'preview');assert.equal(restored.state,'current',baseline+' channel restored');
           }
         });
         await verifyData('baseline',{seed:true});
         let upgradedByOriginalUpdater;
-        if(['2.2.2-preview.3',preview4Version].includes(baseline)&&process.platform!=='linux'){
+        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion,currentPreviewVersion].includes(baseline)&&process.platform!=='linux'){
           upgradedByOriginalUpdater=await upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline);
         }else{await worker('stop');await install(candidateArchive,target,work,'candidate',baseline===candidateVersion);}
         await useRuntime();await verifyVersion(candidateVersion);
@@ -627,8 +676,8 @@ async function main(){
         results.push(result);await fs.writeFile(path.join(work,'result.json'),JSON.stringify(result,null,2)+'\n');console.log('PASS official '+baseline+' bootstrap and stable return');
       }finally{if(worker)await worker('stop').catch(error=>console.error('Owned gateway cleanup: '+error.message));}
     }
-    await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:true,results,nativeUiLimitation:nativeLimit||null},null,2)+'\n');
+    await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:true,environment,results,nativeUiLimitation:nativeLimit||null},null,2)+'\n');
   }catch(error){await fs.writeFile(path.join(directory,'result.json'),JSON.stringify({ok:false,results,error:error.message,nativeUiLimitation:nativeLimit||null},null,2)+'\n');throw error;}
 }
-module.exports={installerHandoffEvidence,click,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreview4Proof,selectSameVersionHotfix};
+module.exports={acceptanceEnvironment,acceptanceBaselines,checkFixtureUpdate,changeUpdateChannel,installerHandoffEvidence,click,confirmation,packageName,paths,baselinePolicy,stopOwnedGui,debuggerClient,transportScript,nativeClick,verifiedArchiveProof,stableReturnCacheProof,pausedUpdateEvidence,automaticHandoffLine,credentialBoundaryProof,prepareCandidateRelease,verifyUpgradeReceipt,originalPreview4Proof,selectSameVersionHotfix};
 if(require.main===module)main().catch(error=>{console.error(error);process.exitCode=1;});

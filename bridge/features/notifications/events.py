@@ -2,6 +2,7 @@
 from bridge.features.notifications.providers import PROVIDERS, desktop_provider, desktop_client
 
 import hashlib
+import json
 import threading
 import time
 import uuid
@@ -26,12 +27,21 @@ class MobileEvents:
         self.path = Path(directory) / 'mobile-events.json'
         self.lock = threading.RLock()
         self.condition = threading.Condition(self.lock)
+        self.listeners = set()
         self.generation = 0
         self.closed = False
         self.value = read_json(self.path, {'streamId': uuid.uuid4().hex, 'cursor': 0, 'events': []})
         if 'pending' not in self.value:
             self.value['pending'] = [self.metadata(event) for event in self.value['events']
-                                     if event['sequence'] > self.value.get('seen', {}).get(self.client(event), 0)]
+                                     if event['sequence'] > self.seen(event)]
+
+    @staticmethod
+    def session_key(host, thread_id):
+        return json.dumps([host, thread_id], separators=(',', ':'))
+
+    def seen(self, event):
+        return max(self.value.get('seen', {}).get(self.client(event), 0),
+                   self.value.get('sessionSeen', {}).get(self.session_key(event['host'], event['threadId']), 0))
 
     @staticmethod
     def metadata(event):
@@ -42,10 +52,21 @@ class MobileEvents:
         with self.lock:
             return self.generation
 
+    def subscribe(self, listener):
+        # Callbacks only signal their owner; they must not perform I/O here.
+        with self.lock:
+            self.listeners.add(listener)
+
+    def unsubscribe(self, listener):
+        with self.lock:
+            self.listeners.discard(listener)
+
     def changed(self):
         with self.condition:
             self.generation += 1
             self.condition.notify_all()
+            for listener in self.listeners:
+                listener()
 
     def wait(self, version, timeout):
         with self.condition:
@@ -73,21 +94,49 @@ class MobileEvents:
             self.value = updated
             self.changed()
 
-    def acknowledge(self, provider, stream, through):
+    def acknowledge(self, provider, stream, through, *, host=None, thread_id=None):
         if (provider not in (*self.PROVIDERS, 'all') and not desktop_client('desktop:' + str(provider))) or type(through) is not int or through < 0:
             raise ValueError('通知已读参数无效')
+        scoped = host is not None or thread_id is not None
+        if scoped and (not isinstance(host, str) or not 1 <= len(host) <= 256
+                       or not isinstance(thread_id, str) or not 1 <= len(thread_id) <= 512
+                       or any(ord(c) < 32 for c in host + thread_id)
+                       or provider != self.client({'host': host})):
+            raise ValueError('通知已读会话无效')
         with self.lock:
             if stream != self.value['streamId'] or through > self.value['cursor']:
                 raise ValueError('通知状态已变化，请刷新后重试')
             seen = dict(self.value.get('seen', {}))
-            known = set(self.PROVIDERS) | {self.client(event) for event in self.value['pending']} | set(seen)
+            session_seen = dict(self.value.get('sessionSeen', {}))
+            if scoped:
+                key = self.session_key(host, thread_id)
+                if through <= max(seen.get(provider, 0), session_seen.get(key, 0)):
+                    return
+                if not any(event['host'] == host and event['threadId'] == thread_id
+                           and event['sequence'] <= through for event in self.value['pending']):
+                    return
+                session_seen[key] = through
+                updated = {**self.value, 'sessionSeen': session_seen,
+                           'pending': [event for event in self.value['pending']
+                                       if not (event['host'] == host and event['threadId'] == thread_id
+                                               and event['sequence'] <= through)]}
+                write_json(self.path, updated)
+                self.value = updated
+                self.changed()
+                return
+            known = (set(self.PROVIDERS) | {self.client(event) for event in self.value['pending']} | set(seen)
+                     | {self.client({'host': json.loads(key)[0]}) for key in session_seen})
             providers = known if provider == 'all' else (provider,) if provider in known else ()
             if all(through <= seen.get(item, 0) for item in providers):
                 return
             for item in providers:
                 seen[item] = max(through, seen.get(item, 0))
+            session_seen = {key: cursor for key, cursor in session_seen.items()
+                            if cursor > seen.get(self.client({'host': json.loads(key)[0]}), 0)}
             updated = {**self.value, 'seen': seen, 'pending': [event for event in self.value['pending']
                        if event['sequence'] > seen.get(self.client(event), 0)]}
+            if 'sessionSeen' in self.value:
+                updated['sessionSeen'] = session_seen
             write_json(self.path, updated)
             self.value = updated
             self.changed()
@@ -113,7 +162,7 @@ class MobileEvents:
                 if allowed is not None and not allowed(item):
                     continue
                 provider = self.provider(item)
-                event = {**item, 'provider': provider, 'clientId': self.client(item), 'unread': item['sequence'] > seen.get(self.client(item), 0)}
+                event = {**item, 'provider': provider, 'clientId': self.client(item), 'unread': item['sequence'] > self.seen(item)}
                 latest[provider] = {'provider': provider, 'kind': event['kind'], 'sequence': event['sequence']}
                 if event['sequence'] > after:
                     events.append(event)

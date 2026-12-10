@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from bridge.clients.deepseek.adapter import DeepSeek, MARKER, BRIDGE_REVISION
 from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.deepseek.setup import insertion, legacy_account_configured
+from bridge.clients.deepseek import provenance
 
 
 class DeepSeekInsertionTests(unittest.TestCase):
@@ -85,12 +86,20 @@ class DeepSeekMigrationTests(unittest.TestCase):
         flow = flow.replace('/desktop-lab/', '/desktop-\\\n                  lab/')
         self.profile.write_text(text.split(MARKER)[0]+MARKER+'\n'+flow+'\n- id: later-user-setting\n  config: true\n')
 
-    def legacy(self):
-        content = b'// known earlier bridge adapter fixture\n'
+    def installed_artifact(self, name='revision3-host.mjs', revision=3, *, crlf=False):
+        content = (Path(__file__).parent/'fixtures/deepseek'/name).read_bytes()
+        if crlf:
+            content = content.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
         (self.old.directory/'mobile-host.mjs').write_bytes(content)
-        self.hash_patch = patch('bridge.clients.deepseek.setup.LEGACY_SOURCE', hashlib.sha256(content).hexdigest())
-        self.hash_patch.start()
-        self.addCleanup(self.hash_patch.stop)
+        # Model the trusted installer writing its own artifact, not a hash stub
+        # that tells the verifier arbitrary bytes belong to a known release.
+        previous = provenance.read_receipt(self.home, self.old.directory)
+        with patch.object(provenance, 'packaged_source', return_value=(content, {'protocol': 1, 'revision': revision})):
+            self.old._record_installation(content, previous=previous)
+        return content
+
+    def legacy(self):
+        return self.installed_artifact()
 
     def grant(self, *, issuer='https://platform.deepseek.com', token='private-test-token', kind='grant'):
         path = self.home/'.credentials.yaml'
@@ -150,115 +159,27 @@ class DeepSeekMigrationTests(unittest.TestCase):
         self.assertEqual(snapshot, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in snapshot})
         self.assertTrue(self.new.ensure_installed()['reused'])
 
-    def test_previous_integration_digest_reuses_connection_without_writing(self):
-        from bridge.clients.deepseek import setup
-        original_sha = hashlib.sha256
-        source = self.old.directory/'mobile-host.mjs'
-        content = b'// fixture for the verified 3ad8f0a predecessor'
-        source.write_bytes(content)
-        before = {path: path.read_bytes() for path in self.old.directory.iterdir()}
-        def digest(value):
-            if value == content:
-                return Mock(hexdigest=lambda: 'c60b404ff5efcadc4329b125ff8524293bc4e4c2e29224393ea9cec5753ea2a1')
-            return original_sha(value)
-        with patch.object(setup.hashlib, 'sha256', side_effect=digest):
-            result = self.new.discover_existing()
-        self.assertTrue(result['reused']); self.assertTrue(result['updateRequired'])
-        self.assertEqual(self.new.directory, self.old.directory)
-        self.assertEqual(before, {path: path.read_bytes() for path in before})
-
-    def test_previous_history_source_is_recognized_for_reuse(self):
-        from bridge.clients.deepseek import setup
-        original_sha = hashlib.sha256
-        source = self.old.directory/'mobile-host.mjs'
-        content = b'// fixture for the prior revision 4 source'
-        source.write_bytes(content)
-        before = {path: path.read_bytes() for path in self.old.directory.iterdir()}
-        def digest(value):
-            if value == content:
-                return Mock(hexdigest=lambda: setup.PREVIOUS_HISTORY_SOURCES[0])
-            return original_sha(value)
-        with patch.object(setup.hashlib, 'sha256', side_effect=digest):
-            result = self.new.discover_existing()
-        self.assertTrue(result['reused'])
-        self.assertTrue(result['updateRequired'])
-        self.assertEqual(before, {path: path.read_bytes() for path in before})
-
-    def test_previous_project_sources_reuse_original_credentials_and_require_explicit_update(self):
-        from bridge.clients.deepseek import setup
-        original_sha = hashlib.sha256
-        source = self.old.directory/'mobile-host.mjs'
-        content = b'// fixture for source before new-directory support'
-        source.write_bytes(content)
-        before = {path: path.read_bytes() for path in self.old.directory.iterdir()}
-        for predecessor in setup.PREVIOUS_PROJECT_SOURCES:
-            def digest(value):
-                return Mock(hexdigest=lambda: predecessor) if value == content else original_sha(value)
-            with patch.object(setup.hashlib, 'sha256', side_effect=digest):
-                result = self.new.discover_existing()
-            self.assertTrue(result['reused'])
-            self.assertTrue(result['updateRequired'])
-            self.assertEqual(self.new.directory, self.old.directory)
-            self.assertEqual(before, {path: path.read_bytes() for path in before})
-
-    def test_previous_workspace_preview_reuses_owned_source_and_updates_only_explicitly(self):
-        from bridge.clients.deepseek import setup
-        source = self.old.directory/'mobile-host.mjs'
-        content = b'// verified workspace preview fixture'
-        source.write_bytes(content)
-        original_sha = hashlib.sha256
-        for predecessor in (*setup.PREVIOUS_WORKSPACE_SOURCES, *setup.PREVIOUS_ARCHIVE_SOURCES,
-                            *setup.PREVIOUS_DISCONNECT_SOURCES, *setup.PREVIOUS_MESSAGE_MODEL_SOURCES,
-                            *setup.PREVIOUS_SESSION_METADATA_SOURCES):
-            source.write_bytes(content)
-            before = {path: (path.read_bytes(), path.stat().st_mtime_ns)
-                      for path in (*self.old.directory.iterdir(), self.profile)}
-            def digest(value):
-                return Mock(hexdigest=lambda: predecessor) if value == content else original_sha(value)
-            with patch.object(setup.hashlib, 'sha256', side_effect=digest):
-                adapter = DeepSeek(self.new_path, self.home)
-                self.assertTrue(adapter.discover_existing()['updateRequired'])
-                self.assertEqual(adapter.directory, self.old.directory)
-                self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before})
-                adapter.update_existing()
-            self.assertEqual(source.read_bytes(), Path(setup.__file__).with_name('host.mjs').read_bytes())
-            self.assertEqual({p: value for p, value in before.items() if p != source},
-                             {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before if p != source})
+    def test_real_compatible_artifact_survives_gateway_source_change_without_writes(self):
+        for crlf in (False, True):
+            self.installed_artifact('revision11-host.mjs', 11, crlf=crlf)
+            before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in
+                      (*self.old.directory.iterdir(), self.profile, provenance.receipt_path(self.home, self.old.directory))}
+            adapter = DeepSeek(self.new_path, self.home)
+            found = adapter.discover_existing()
+            self.assertTrue(found['reused'])
+            self.assertFalse(found['updateRequired'])
+            self.assertEqual(adapter.receipts_path, self.old.directory.parent/'requests.sqlite')
+            self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before})
             self.assertFalse(self.new_path.exists())
 
-    def test_compatible_predecessors_remain_usable_without_silent_source_updates(self):
-        from bridge.clients.deepseek import setup
-        source = self.old.directory/'mobile-host.mjs'
-        content = b'// fixture for a verified compatible predecessor'
-        source.write_bytes(content)
-        original_sha = hashlib.sha256
-        for predecessor in setup.COMPATIBLE_OFFICIAL_SOURCES:
-            before = source.read_bytes()
-            def digest(value):
-                return Mock(hexdigest=lambda: predecessor) if value == content else original_sha(value)
-            with patch.object(setup.hashlib, 'sha256', side_effect=digest):
-                adapter = DeepSeek(self.new_path, self.home)
-                self.assertTrue(adapter.discover_existing()['reused'])
-                self.assertFalse(adapter.discover_existing()['updateRequired'])
-                self.assertEqual(source.read_bytes(), before)
-
-    def test_shipped_revision11_predecessor_remains_recognized(self):
-        from bridge.clients.deepseek import setup
-        source = self.old.directory/'mobile-host.mjs'
-        content = b'// shipped revision 11 connector before record-path reads'
-        source.write_bytes(content)
-        original_sha = hashlib.sha256
-        for predecessor in ('0c6a9586ecb2e52c6392f576dda7c1bddb1629ceb41e757bef27c905869db228',
-                            'bdc236e7f02cc59a9a23b917683849d1a14473e8145dad14af6e7ae2934c2c71'):
-            before = {path: path.read_bytes() for path in (*self.old.directory.iterdir(), self.profile)}
-            def digest(value):
-                return Mock(hexdigest=lambda: predecessor) if value == content else original_sha(value)
-            with patch.object(setup.hashlib, 'sha256', side_effect=digest):
-                adapter = DeepSeek(self.new_path, self.home)
-                self.assertTrue(adapter.discover_existing()['reused'])
-                self.assertFalse(adapter.legacy_protocol)
-            self.assertEqual({path: path.read_bytes() for path in before}, before)
-            self.assertFalse(self.new_path.exists())
+    def test_actual_old_artifact_without_provenance_does_not_self_authorize(self):
+        self.installed_artifact('revision11-host.mjs', 11)
+        provenance.receipt_path(self.home, self.old.directory).unlink()
+        before = {path: path.read_bytes() for path in (*self.old.directory.iterdir(), self.profile)}
+        with self.assertRaisesRegex(ValueError, '缺少来源记录'):
+            self.new.discover_existing()
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+        self.assertFalse(provenance.receipt_path(self.home, self.old.directory).exists())
 
     def test_current_source_lf_and_crlf_are_reused_as_current_without_writes(self):
         source = self.old.directory/'mobile-host.mjs'
@@ -302,7 +223,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
                 source.write_bytes(content)
                 before = {path: (path.read_bytes(), path.stat().st_mtime_ns)
                           for path in (*self.old.directory.iterdir(), self.profile)}
-                with self.assertRaisesRegex(ValueError, '无法验证'):
+                with self.assertRaisesRegex(ValueError, '尚未修改配置|无法验证'):
                     self.new.ensure_installed()
                 self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns)
                                           for path in before})
@@ -310,47 +231,34 @@ class DeepSeekMigrationTests(unittest.TestCase):
 
     def test_restore_saved_directory_is_checked_against_actual_insertion(self):
         self.assertTrue(self.new.use_existing(self.old.directory)['reused'])
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '尚未修改配置|无法验证'):
             self.new.use_existing(self.root/'unrelated')
 
-    def test_revision_three_without_quit_is_reused_without_rewriting_live_source(self):
-        source = self.old.directory/'mobile-host.mjs'
-        content = b'// known revision 3 before native quit\n'
-        source.write_bytes(content)
+    def test_revision_three_without_quit_is_readable_but_requires_explicit_update(self):
+        self.legacy()
         credentials = (self.old.directory/'connection.json').read_bytes()
         (self.old.directory/'endpoint.json').write_text('{"port":32123,"pid":4321}')
         class Opener:
             def open(self, request, timeout):
-                return io.BytesIO(json.dumps({'connected': True, 'bridgeRevision': 3,
-                                             'configured': True}).encode())
-        with patch('bridge.clients.deepseek.setup.PREVIOUS_QUIT_SOURCES',
-                   (hashlib.sha256(content).hexdigest(),)), \
-                patch('bridge.clients.deepseek.adapter.urllib.request.build_opener', return_value=Opener()):
+                return io.BytesIO(json.dumps({'connected': True, 'bridgeRevision': 3, 'configured': True}).encode())
+        with patch('bridge.clients.deepseek.adapter.urllib.request.build_opener', return_value=Opener()):
             for adapter in (self.new, self.old):
-                with self.subTest(directory=adapter.directory):
-                    installed = adapter.ensure_installed()
-                    self.assertTrue(installed['reused'])
-                    self.assertTrue(installed['legacyProtocol'])
-                    self.assertTrue(installed['updateRequired'])
-                    status = adapter.call('status')
-                    self.assertTrue(status['connected'])
-                    self.assertTrue(status['updateRequired'])
-                    self.assertNotIn('nativeQuit', status)
-                    self.assertEqual(source.read_bytes(), content)
-                    self.assertEqual((self.old.directory/'connection.json').read_bytes(), credentials)
+                self.assertTrue(adapter.ensure_installed()['updateRequired'])
+                self.assertTrue(adapter.call('status')['updateRequired'])
+        self.assertEqual(credentials, (self.old.directory/'connection.json').read_bytes())
 
     def test_changed_or_foreign_source_and_wrong_installation_home_fail_closed(self):
         before = self.profile.read_bytes()
         source = self.old.directory/'mobile-host.mjs'
         original_source = source.read_bytes()
         source.write_text('// not our recognized adapter')
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '尚未修改配置|无法验证'):
             self.new.ensure_installed()
         source.write_bytes(original_source)
         record = self.old.directory/'installation.json'
         saved = json.loads(record.read_text())
         record.write_text(json.dumps({**saved, 'home': str(self.root/'some-other-dsh')}))
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '尚未修改配置|无法验证'):
             self.new.ensure_installed()
         self.assertEqual(self.profile.read_bytes(), before)
         self.assertFalse(self.new_path.exists())
@@ -519,7 +427,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
         target = self.old.directory/'mobile-host.mjs'
         target.write_text('// user replaced source after scan')
         before = target.read_bytes()
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '尚未修改配置|无法验证'):
             self.new.update_existing()
         self.assertEqual(target.read_bytes(), before)
 
@@ -675,7 +583,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
     def test_owned_but_replaced_connector_source_is_not_overwritten(self):
         source = self.old.directory/'mobile-host.mjs'
         source.write_text('// user edited connector')
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '尚未修改配置|无法验证'):
             self.old.ensure_installed()
         self.assertEqual(source.read_text(), '// user edited connector')
 
@@ -683,7 +591,7 @@ class DeepSeekMigrationTests(unittest.TestCase):
         self.legacy(); self.new.use_existing(self.old.directory)
         self.assertTrue(self.new.legacy_protocol)
         current = Path(__file__).resolve().parents[1]/'bridge/clients/deepseek/host.mjs'
-        (self.old.directory/'mobile-host.mjs').write_bytes(current.read_bytes())
+        self.old.update_existing()
         (self.old.directory/'endpoint.json').write_text('{"port":32123,"pid":4321}')
         class Opener:
             def open(self, request, timeout):

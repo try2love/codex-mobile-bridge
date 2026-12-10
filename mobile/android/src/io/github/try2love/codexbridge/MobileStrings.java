@@ -3,6 +3,43 @@ import android.content.Context;
 final class MobileStrings {
  private static final java.util.Map<String,String> values=new java.util.HashMap<>();
  static {
+  values.put("使用密码登录","Sign in with password");values.put("需验证登录","Sign-in required");values.put("连接未完成","Connection incomplete");
+  values.put("云服务","Cloud service");values.put("官方云服务","Official cloud");values.put("自建云服务","Self-hosted cloud");
+  values.put("国内直连最佳","Best for direct access in China");
+  values.put("更多选项","More options");
+  values.put("首页显示","Home screen");values.put("隐藏未配对设备","Hide unpaired devices");values.put("仅影响本机首页的电脑列表","Applies to the computer list on this phone");
+  values.put("云电脑","Cloud computers");
+  values.put("正在读取云电脑…","Loading cloud computers…");values.put("正在刷新","Refreshing");values.put("状态未知","Status unknown");
+  values.put("已配对 · 连接已关闭","Paired · Connection disabled");values.put("配对已撤销","Pairing revoked");
+  values.put("暂无已配对的云电脑","No paired cloud computers");values.put("暂无云电脑","No cloud computers");
+  values.put("这台电脑当前离线，请上线后配对","This computer is offline. Bring it online to pair.");values.put("电脑状态未知，请刷新状态","Computer status is unknown. Refresh to check.");
+  values.put("云连接不可用，请从云服务重新连接","Cloud connection unavailable. Reconnect through Cloud service.");
+  values.put("添加云服务","Add cloud service");values.put("退出云账号","Sign out of cloud account");values.put("删除云服务配置","Delete cloud configuration");
+  values.put("云服务不可用","Cloud service unavailable");values.put("云登录密钥不可用","Cloud credentials are unavailable");values.put("云操作未完成","Cloud operation did not finish");
+  values.put("密码","Password");values.put("已停用","Disabled");values.put("已登录","Signed in");values.put("已退出","Signed out");values.put("接入","Connection");
+  values.put("正在登录…","Signing in…");values.put("正在读取…","Loading…");values.put("离线","Offline");values.put("账号","Account");values.put("重新登录","Sign in again");values.put("登录","Sign in");
+  values.put("管理云服务","Manage cloud service");values.put("云服务配置","Cloud profiles");values.put("服务类型","Service");values.put("登录信息","Sign-in details");
+  values.put("仅移除此手机上的配对和电脑条目，保留缓存与草稿。云账号和电脑端不受影响。","Remove only this phone’s pairing and computer entry. Keep cached chats and drafts. The cloud account and computer are unchanged.");
+  values.put("编辑登录配置","Edit sign-in");values.put("更新登录配置？","Update sign-in?");values.put("服务器地址","Server address");
+  values.put("验证成功后替换此配置；更换服务器或账号需重新配对。","This profile is replaced after verification. Changing the server or account requires pairing again.");
+  values.put("退出此账号下所有电脑，保留配置和设备别名。","Sign out from all computers in this account. The profile and computer names are kept.");
+  values.put("从本机清除此配置、设备别名、配对密钥和云页面草稿。","Remove this profile, its computer names, pairing keys, and cloud page drafts from this phone.");
+  values.put("本机配置已更新，远端退出暂未确认。","The local profile was updated. Remote sign-out is unconfirmed.");
+  values.put("上次使用的云配置不可用","The previous cloud connection is unavailable");values.put("云配置已删除，请刷新","This cloud profile was removed. Refresh the list.");
+  values.put("请输入自建服务的 HTTPS 地址","Enter the HTTPS address of your server");values.put("请输入账号","Enter your account");values.put("请输入密码","Enter your password");
+  values.put("已配对","Paired");values.put("未配对","Not paired");values.put("待扫码配对","Waiting for QR pairing");
+  values.put("扫码配对","Scan to pair");values.put("重新配对","Pair again");values.put("配对云电脑","Pair cloud computer");values.put("粘贴配对码","Paste pairing code");
+  values.put("在这台电脑显示云服务配对二维码，然后扫描完成配对。","Display the cloud pairing QR code on this computer, then scan it to pair.");
+  values.put("扫描这台电脑显示的云服务配对二维码。","Scan the cloud pairing QR code displayed on this computer.");
+  values.put("配对请求已提交，请刷新电脑状态。","Pairing requested. Refresh the computer status.");
+  values.put("配对请求结果未知时，请刷新电脑列表后查看。","If the pairing result is unknown, refresh the computer list to check.");
+  values.put("扫码配对已提交，请刷新电脑状态。","QR pairing submitted. Refresh the computer status.");
+  values.put("这台电脑尚未完成配对，请扫码配对后刷新电脑状态。","This computer is not paired. Scan its pairing QR code, then refresh the computer status.");
+  values.put("未获得权限，可继续粘贴配对码使用。","Camera permission was denied. You can paste the pairing code instead.");
+  values.put("请检查云服务、电脑和网络后重试。","Check the cloud service, computer, and network, then try again.");
+  values.put("云连接无效，请重新连接电脑","Invalid cloud connection. Reconnect to the computer.");
+  values.put("云连接已关闭，请重新连接电脑后下载","The cloud connection is closed. Reconnect before downloading.");
+  values.put("此下载不是当前电脑的附件","This download is not an attachment from the current computer");values.put("云请求无效","Invalid cloud request");
   values.put("离线聊天","Offline chats");
   values.put("离线会话","Offline session");
   values.put("保留的离线记录","Retained offline history");
@@ -139,6 +176,7 @@ final class MobileStrings {
   values.put("无法读取所选文件，请从系统文件选择器重新选择。","Cannot read the selected file. Select it again using the system file picker.");
 
   values.put("重命名","Rename");
+  values.put("管理","Manage");
   values.put("重命名电脑","Rename computer");
   values.put("留空恢复默认名称","Leave blank to restore the default name");
   values.put("名称最多 80 个字符","Use no more than 80 characters");
@@ -166,6 +204,12 @@ final class MobileStrings {
 
 
 values.put("应用更新","App updates");
+values.put("更新提醒","Update alerts");
+values.put("查看更新","View update");
+values.put("更新","Update");
+values.put("跳过","Skip");
+values.put("更新提醒频道已关闭","Update notification channel is off");
+values.put("正在接收提醒","Receiving alerts");
 values.put("手动检查更新，确认后下载并安装","Check manually, then download and install after confirmation");
 values.put("检查更新","Check for updates");
 values.put("正在检查更新…","Checking for updates\u2026");

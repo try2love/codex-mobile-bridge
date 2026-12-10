@@ -98,6 +98,14 @@ test('pasted and dropped images upload, preview through authenticated endpoint, 
  assert.equal(ui.panel.ids().length,1);assert.equal(ui.root.children[0].children.some(n=>n.tag==='img'),true);
 });
 
+test('ready image uploads use their authenticated preview even without a thumbnail or local object URL',()=>{
+ for(const thumb of [undefined,false]){
+  const ui=fixture();ui.panel.rows.push({id:'ready-image',name:'ready.png',size:12,status:'ready',image:'image/png',thumb});
+  ui.panel.render();const image=ui.root.children[0].children.find(node=>node.tag==='img');
+  assert.equal(image.src,'local|one/preview/ready-image');assert.equal(image.dataset.imagePreview,'local|one/preview/ready-image?variant=original');
+ }
+});
+
 test('asynchronous historical baseline is not a new completion, observed running still is',()=>{
  const a=new SessionActivity({storage:storage()});
  a.update([{id:'a',host:'claude',connected:true,status:'idle'}]);

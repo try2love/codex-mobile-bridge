@@ -16,15 +16,16 @@ function fixture(menu={current:pub,rows:[{url:pub}],mode:'auto',localNetwork:fal
   let serial = 0;
   vm.runInNewContext(source, {window, document, location:new URL(menu.current),
     performance:{now:()=>now}, setTimeout:(fn,ms)=>{timers.set(++serial,{fn,at:now+ms});return serial;},
-    clearTimeout:id=>timers.delete(id), URL, Request, Response, Headers, Event, DOMException, AbortController});
+    clearTimeout:id=>timers.delete(id), URL, Request, Response, Headers, Event, DOMException, AbortController, ReadableStream,
+    csrf:'fixture-csrf'});
   function advance(ms) {
     now += ms;
     for (const [id, t] of timers) if (now>=t.at) {timers.delete(id);t.fn();}
   }
-  return {link:window.BridgeChannelLink, window, calls, advance};
+  return {link:window.BridgeChannelLink, window, document, calls, advance};
 }
 
-test('network changes verify only the current route and debounce an unconfirmed failure', () => {
+test('ordinary checks verify the current route and debounce an unconfirmed failure', () => {
   const {link,calls,advance} = fixture();
   link.check();link.check();link.result(1,true);
   link.check();link.result(2,false);link.check();
@@ -65,6 +66,78 @@ test('on confirmed loss only a LAN can fail over to another public address',()=>
     link.check();link.result(1,false);advance(1200);link.result(2,false);
     assert.equal(calls.at(-1),expected.length?'outage:'+JSON.stringify(expected):'unreachable');
   }
+});
+
+test('leaving Wi-Fi starts a verified public candidate without waiting for two LAN timeouts',()=>{
+  const {link,calls}=fixture({current:lan,localNetwork:false,mode:'auto',rows:[lan,pub].map(url=>({url}))});
+  link.check('network');
+  assert.ok(calls.includes('retry:'+JSON.stringify([pub])), 'network loss must not wait 12s + 1.2s + 12s before checking the public route');
+  assert.equal(link.down,false,'network change alone does not declare the gateway offline');
+  assert.equal(link.address,lan,'the candidate still requires native proof and handoff');
+});
+
+test('a network change bypasses old confirmation and retry waits without duplicating a pending proof',()=>{
+  for(const phase of ['pending','confirmation','backoff']){
+    const {link,calls,advance}=fixture({current:lan,localNetwork:false,mode:'auto',rows:[lan,pub].map(url=>({url}))});
+    link.check();
+    if(phase!=='pending')link.result(1,false);
+    if(phase==='backoff'){advance(1200);link.result(2,false);}
+    const before=calls.length;
+    link.check('network');
+    assert.equal(calls[before],'retry:'+JSON.stringify([pub]),phase);
+    assert.equal(calls.slice(before).filter(value=>value.startsWith('verify:')).length,phase==='pending'?0:1,phase);
+    assert.equal(link.down,phase==='backoff','network availability never substitutes for a gateway proof');
+  }
+});
+
+test('early network candidates respect manual mode, local availability, public-route pinning and background state',()=>{
+  for(const [current,localNetwork,mode,hidden] of [[lan,false,'manual',false],[lan,true,'auto',false],[pub,false,'auto',false],[lan,false,'auto',true]]){
+    const {link,document,calls}=fixture({current,localNetwork,mode,rows:[lan,pub,other].map(url=>({url}))});
+    document.hidden=hidden;link.check('network');
+    assert.equal(calls.some(value=>/^(?:prefer|outage|retry|unreachable)/.test(value)),false);
+    assert.equal(link.down,false);
+    if(hidden)assert.equal(calls.length,0);
+  }
+});
+
+test('a verified handoff cancels a direct read even after its headers arrived',async()=>{
+  let controller,signal;
+  const f=fixture({current:lan,rows:[{url:lan}],mode:'auto',localNetwork:true},async(url,options)=>{
+    if(url==='/api/auth')return new Response(JSON.stringify({authenticated:true,csrf:'fixture-csrf',mobileRoutes:{deviceId:'fixture-device'}}));
+    signal=options.signal;
+    return new Response(new ReadableStream({start(stream){controller=stream;stream.enqueue(new TextEncoder().encode('{"partial":'));signal.addEventListener('abort',()=>stream.error(new DOMException('Channel changed','AbortError')),{once:true});}}),{headers:{'Content-Type':'application/json'}});
+  });
+  f.window.prompt=(_,action)=>action==='ready:fixture-nonce'?'accepted':null;
+  f.link.start();
+  const response=await f.window.fetch(lan+'/api/sessions');
+  const body=response.json().then(()=>null,error=>error);
+  try{
+    f.link.prepare(lan,'fixture-nonce','fixture-device');
+    await new Promise(setImmediate);
+    assert.equal(signal.aborted,true,'a partial old response must not block the next refresh indefinitely');
+    assert.equal((await body).name,'AbortError');
+  }finally{if(!signal.aborted)controller.error(new Error('fixture cleanup'));await body;}
+});
+
+test('completed and cancelled reads release their route while a submitted message is never aborted or replayed',async()=>{
+  const calls=[];let posted;
+  const f=fixture({current:lan,rows:[{url:lan}],mode:'auto',localNetwork:true},async(url,options)=>{
+    if(url==='/api/auth')return new Response(JSON.stringify({authenticated:true,csrf:'fixture-csrf',mobileRoutes:{deviceId:'fixture-device'}}));
+    calls.push({url,options});
+    if(options.method==='POST')return new Promise(resolve=>posted=resolve);
+    const result=new Response('{"ok":true}',{status:202,statusText:'Accepted',headers:{'Content-Type':'application/json','ETag':'fixture'}});
+    Object.defineProperty(result,'url',{value:lan+'/api/sessions'});return result;
+  });
+  f.window.prompt=(_,action)=>action==='ready:fixture-nonce'?'accepted':null;f.link.start();
+  const response=await f.window.fetch(lan+'/api/sessions');
+  assert.equal(response.url,lan+'/api/sessions');assert.equal(response.status,202);assert.equal(response.statusText,'Accepted');
+  assert.equal(response.headers.get('ETag'),'fixture');assert.deepEqual(await response.json(),{ok:true});
+  const cancelled=await f.window.fetch(lan+'/api/sessions');await cancelled.body.cancel();
+  const writeAbort=new AbortController(),write=f.window.fetch(lan+'/api/send',{method:'POST',body:'one message',signal:writeAbort.signal});
+  f.link.prepare(lan,'fixture-nonce','fixture-device');await new Promise(setImmediate);
+  assert.equal(calls.length,3);assert.equal(calls[0].options.signal.aborted,false);assert.equal(calls[1].options.signal.aborted,false);
+  assert.equal(writeAbort.signal.aborted,false);assert.equal(calls[2].options.signal.aborted,false);
+  posted(new Response('{}'));await write;assert.equal(calls.length,3);
 });
 
 test('successful foreground traffic suppresses a redundant timer proof but never a network-change check',async()=>{

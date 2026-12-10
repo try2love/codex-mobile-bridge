@@ -23,6 +23,9 @@ on:
       build_target:
         type: string
         default: all
+      local_mac_plan:
+        type: string
+        default: ''
       reuse_run_id:
         type: string
         default: ''
@@ -33,6 +36,18 @@ on:
         type: string
         default: ''
       reuse_mac_arm_source_ref:
+        type: string
+        default: ''
+      reuse_mac_intel_run_id:
+        type: string
+        default: ''
+      reuse_mac_intel_source_ref:
+        type: string
+        default: ''
+      reuse_windows_run_id:
+        type: string
+        default: ''
+      reuse_windows_source_ref:
         type: string
         default: ''
   workflow_dispatch:
@@ -61,10 +76,14 @@ on:
       build_target:
         description: Build all or selected platforms with verified reuse of unaffected packages
         type: choice
-        options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse]
+        options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse, local-mac-reuse]
         default: all
+      local_mac_plan:
+        description: Signed local Mac receipt import (local-mac-reuse only)
+        type: string
+        default: ''
       reuse_run_id:
-        description: Completed upstream Desktop run with successful Intel and Linux jobs
+        description: Completed upstream Desktop run with successful jobs for every reused platform
         type: string
         default: ''
       reuse_source_ref:
@@ -79,22 +98,46 @@ on:
         description: Exact source for the Mac ARM override (both override inputs required)
         type: string
         default: ''
+      reuse_mac_intel_run_id:
+        description: Optional successful original Intel Mac package run
+        type: string
+        default: ''
+      reuse_mac_intel_source_ref:
+        description: Exact source for the Intel Mac override (both override inputs required)
+        type: string
+        default: ''
+      reuse_windows_run_id:
+        description: Optional successful original Windows package run
+        type: string
+        default: ''
+      reuse_windows_source_ref:
+        description: Exact source for the Windows override (both override inputs required)
+        type: string
+        default: ''
   push:
     # Main receives source updates without building Apps; use manual or release builds.
     branches: [feature/desktop-ntfy, codex/windows-desktop-app, integration/desktop-cross-platform, codex/ubuntu-support]
-    paths: ['desktop/**', 'desktop.py', 'bridge/**', 'web/**', 'run.py', 'scripts/**', 'tests/**', 'package*.json', 'requirements-desktop.txt', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'desktop.py', 'bridge/**', 'native/**', 'web/**', 'run.py', 'scripts/**', 'tests/**', 'package*.json', 'requirements-*.txt', '.github/workflows/desktop.yml']
 permissions:
   contents: read
   actions: read
 jobs:
+  local-assembly:
+    if: inputs.build_target == 'local-mac-reuse' && inputs.acceptance_only != true && inputs.native_codex_acceptance != true
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/preview4-desktop-assembly.yml
+    with:
+      local_mac_plan: ${{ inputs.local_mac_plan }}
   native-codex:
     if: inputs.native_codex_acceptance == true && inputs.acceptance_only != true
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -108,16 +151,20 @@ jobs:
           import os, re, subprocess
           source = os.environ['SOURCE_REF']
           assert re.fullmatch('[0-9a-f]{40}', source), 'Exact source SHA required'
-          assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == source
+          subprocess.run(['git', 'merge-base', '--is-ancestor', source, 'HEAD'], check=True)
+          # prepare-upgrade-acceptance.py below rejects every product difference.
           PY
       - run: python -m pip install -r requirements-desktop.txt
       - run: python scripts/build-client-helpers.py
+      - name: Verify native acceptance provenance guards
+        run: python -B -m unittest discover -s tests -p test_published_upgrade.py -v
       - name: Verify the selected packaged gateway source
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REF: ${{ inputs.source_ref }}
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
           SOURCE_ONLY: 'true'
+          WINDOWS_NATIVE_ONLY: 'true'
         run: python scripts/prepare-upgrade-acceptance.py
       - uses: actions/download-artifact@v4
         with:
@@ -126,6 +173,9 @@ jobs:
           run-id: ${{ inputs.candidate_run_id }}
           github-token: ${{ github.token }}
       - name: Real official Codex normal exit, initialization and restart
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: python -B scripts/accept-windows-codex.py
       - uses: actions/upload-artifact@v4
         if: always()
@@ -143,18 +193,18 @@ jobs:
       candidate_run_id: ${{ inputs.candidate_run_id }}
       target_os: ${{ inputs.acceptance_target_os }}
   package:
-    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true
+    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'local-mac-reuse'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.build_target == 'mac-arm-reuse' && '[{"os":"macos-15","arch":"arm64","app-dir":"mac-arm64"}]' || inputs.build_target == 'windows-reuse' && '[{"os":"windows-latest","arch":"x64"}]' || inputs.build_target == 'mac-windows-reuse' && '[{"os":"macos-15","arch":"arm64","app-dir":"mac-arm64"},{"os":"windows-latest","arch":"x64"}]' || inputs.build_target == 'intel' && '[{"os":"macos-15-intel","arch":"x64","app-dir":"mac"}]' || '[{"os":"macos-15","arch":"arm64","app-dir":"mac-arm64"},{"os":"macos-15-intel","arch":"x64","app-dir":"mac"},{"os":"windows-latest","arch":"x64"}]') }}
+        include: ${{ fromJSON(inputs.build_target == 'mac-arm-reuse' && '[{"os":"macos-26","arch":"arm64","app-dir":"mac-arm64"}]' || inputs.build_target == 'windows-reuse' && '[{"os":"windows-latest","arch":"x64"}]' || inputs.build_target == 'mac-windows-reuse' && '[{"os":"macos-26","arch":"arm64","app-dir":"mac-arm64"},{"os":"windows-latest","arch":"x64"}]' || inputs.build_target == 'intel' && '[{"os":"macos-15-intel","arch":"x64","app-dir":"mac"}]' || '[{"os":"macos-26","arch":"arm64","app-dir":"mac-arm64"},{"os":"macos-15-intel","arch":"x64","app-dir":"mac"},{"os":"windows-latest","arch":"x64"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref || github.sha }}
       - name: Verify exact selected rebuild source
-        if: inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse'
+        if: inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse' || inputs.build_target == 'linux-reuse'
         env:
           SOURCE_REF: ${{ inputs.source_ref || github.sha }}
         shell: bash
@@ -187,6 +237,10 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/bridge-vnt
       - name: Build self-contained Intel macOS cryptography
         if: runner.os == 'macOS' && matrix.arch == 'x64'
         run: OPENSSL_STATIC=1 python -m pip install --no-cache-dir --no-binary cryptography cryptography==50.0.2
@@ -202,6 +256,8 @@ jobs:
         if: runner.os == 'macOS' && inputs.build_target != 'intel'
         run: python -B tests/acceptance/zcode_published_peer.py
       - run: python scripts/build-desktop.py
+      - name: Reject builder paths in the complete frozen runtime
+        run: python scripts/check-artifact-privacy.py dist/gateway --report .tmp/desktop-path-privacy.json
       - name: Verify packaged Windows continuous terminal
         if: runner.os == 'Windows'
         run: python -B -m unittest discover -s tests -p test_windows_terminal.py -v
@@ -260,9 +316,14 @@ jobs:
             dist/desktop/*.dmg
             dist/desktop/*.zip
             dist/desktop/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vnt-source-${{ runner.os }}-${{ matrix.arch }}
+          if-no-files-found: error
+          path: dist/vnt/bridge-vnt-source.tar.gz
 
   linux:
-    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse'
+    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && inputs.build_target != 'intel' && inputs.build_target != 'mac-windows-reuse' && inputs.build_target != 'windows-reuse' && inputs.build_target != 'mac-arm-reuse' && inputs.build_target != 'linux-reuse' && inputs.build_target != 'local-mac-reuse'
     strategy:
       fail-fast: false
       matrix:
@@ -287,16 +348,22 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/bridge-vnt
       - name: Install Linux build and display dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0 libnss3 libgbm1 libasound2 libxss1 libsecret-1-0 libfuse2 xvfb xauth dbus-x11 xdg-utils iproute2 zsh
+          sudo apt-get install -y libgtk-3-0 libnss3 libgbm1 libasound2 libxss1 libsecret-1-0 libfuse2 xvfb xauth dbus-x11 xdg-utils iproute2 zsh protobuf-compiler
       - run: python -m pip install -r requirements-desktop.txt
       - run: npm ci
       - run: python -B -m unittest discover -s tests -v
       - run: npm run test:desktop
       - run: npm run test:updater
       - run: python scripts/build-desktop.py
+      - name: Reject builder paths in the complete frozen runtime
+        run: python scripts/check-artifact-privacy.py dist/gateway --report .tmp/desktop-path-privacy.json
       - run: npm run build:linux -- --${{ matrix.arch }}
       - name: Install and verify the Debian package
         run: |
@@ -331,6 +398,11 @@ jobs:
             dist/desktop/*.deb
             dist/desktop/*.AppImage
       - uses: actions/upload-artifact@v4
+        with:
+          name: vnt-source-Linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: dist/vnt/bridge-vnt-source.tar.gz
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-smoke-screenshots-${{ matrix.arch }}
@@ -338,12 +410,13 @@ jobs:
           path: .tmp/linux-app-*/desktop-*.png
 
   reuse:
-    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && (inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse')
+    needs: package
+    if: inputs.acceptance_only != true && inputs.native_codex_acceptance != true && (inputs.build_target == 'mac-windows-reuse' || inputs.build_target == 'windows-reuse' || inputs.build_target == 'mac-arm-reuse' || inputs.build_target == 'linux-reuse')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        artifact: ${{ fromJSON(inputs.build_target == 'mac-arm-reuse' && '["desktop-Windows-x64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || inputs.build_target == 'windows-reuse' && '["desktop-macOS-arm64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || '["desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]') }}
+        artifact: ${{ fromJSON(inputs.build_target == 'linux-reuse' && '["desktop-Linux-x64","desktop-Linux-arm64"]' || inputs.build_target == 'mac-arm-reuse' && '["desktop-Windows-x64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || inputs.build_target == 'windows-reuse' && '["desktop-macOS-arm64","desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]' || '["desktop-macOS-x64","desktop-Linux-x64","desktop-Linux-arm64"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -361,12 +434,21 @@ jobs:
           REUSE_ARTIFACT: ${{ matrix.artifact }}
           REUSE_MAC_ARM_RUN_ID: ${{ inputs.reuse_mac_arm_run_id }}
           REUSE_MAC_ARM_SOURCE_REF: ${{ inputs.reuse_mac_arm_source_ref }}
+          REUSE_MAC_INTEL_RUN_ID: ${{ inputs.reuse_mac_intel_run_id }}
+          REUSE_MAC_INTEL_SOURCE_REF: ${{ inputs.reuse_mac_intel_source_ref }}
+          REUSE_WINDOWS_RUN_ID: ${{ inputs.reuse_windows_run_id }}
+          REUSE_WINDOWS_SOURCE_REF: ${{ inputs.reuse_windows_source_ref }}
         run: python -B scripts/reuse-desktop-artifacts.py
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           if-no-files-found: error
           path: .tmp/desktop-reuse/${{ matrix.artifact }}/packages/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vnt-source-${{ matrix.artifact }}
+          if-no-files-found: error
+          path: .tmp/desktop-reuse/${{ matrix.artifact }}/vnt/bridge-vnt-source.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: reuse-provenance-${{ matrix.artifact }}

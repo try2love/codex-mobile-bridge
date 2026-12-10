@@ -86,6 +86,8 @@ test('手机离线页面输入 A 并待发、B 留作草稿，冷重开与重连
   await context.route(url=>url.searchParams.get('offline-composer-shell')==='1',async r=>{
     const reply=await r.fetch(); return r.fulfill({response:reply,body:(await reply.text()).replace('<html ','<html data-bridge-offline ')});
   });
+  // Finish the online document's subscription before measuring a cold page.
+  await page.close(); page = await context.newPage();
   let cold = true; const unexpected = [];
   await context.route('**/api/**',r=>{
     if (cold) { unexpected.push(r.request().url());return r.abort(); }

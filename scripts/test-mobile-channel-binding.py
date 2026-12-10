@@ -110,7 +110,9 @@ try:
     java.write_text('''package io.github.try2love.codexbridge;public class DelayedProbe {public static void main(String[] a)throws Exception {if(GatewayChannels.proves(a[0],a[1],a[2])!=Boolean.parseBoolean(a[3]))throw new AssertionError("probe identity/budget");}}''')
     subprocess.run([str(jdk/'javac'),'-cp',str(WORK),'-d',str(WORK),str(java)],check=True)
     swift=WORK/'probe.swift'
-    swift.write_text('''import Foundation
+    app=(ROOT/'mobile/ios/BridgePreview/App.swift').read_text()
+    identity=app[app.index('enum MobileClientIdentity {'):app.index('\nprivate enum DeviceBinding {')]
+    swift.write_text('import Foundation\nimport Darwin\n'+identity+'''
 @main struct Probe { static func main() async {let a=CommandLine.arguments;let result=await GatewayChannels.proves(a[1],target:a[2],token:a[3]);precondition(result == (a[4]=="true"))}}''')
     subprocess.run(['xcrun','swiftc','-parse-as-library','-module-cache-path',str(WORK/'swift-cache'),str(ROOT/'mobile/ios/BridgePreview/GatewayURL.swift'),str(ROOT/'mobile/ios/BridgePreview/ConnectionDiscovery.swift'),str(swift),'-o',str(WORK/'probe')],check=True)
     json_jar=Path(os.environ.get('JSON_JAR',str(ROOT/'.tmp/mobile-tools/json-20240303.jar')))

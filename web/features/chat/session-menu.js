@@ -5,12 +5,13 @@ class CliConnectionsPanel {
     Object.assign(this,{request,notify,t:translate,identity,currentClient,newId});this.timer=null;
     document.addEventListener('bridge-logged-out',()=>this.close());
   }
-  close(){clearTimeout(this.timer);this.dialog?.close();this.dialog?.remove();this.dialog=null;this.pending=null;this.readVersion=(this.readVersion||0)+1;}
+  close(){clearTimeout(this.timer);this.clearDetachedTimer();this.dialog?.close();this.dialog?.remove();this.dialog=null;this.pending=null;this.readVersion=(this.readVersion||0)+1;}
+  clearDetachedTimer(){clearTimeout(this.detachedTimer);this.detachedTimer=null;}
   node(tag,text,cls){const node=document.createElement(tag);node.textContent=text===undefined?'':this.t(text);if(cls)node.className=cls;return node;}
   open(target=null){
-    this.close();this.target=target;this.provider=target?.provider||this.currentClient();this.clientContext=this.currentClient();this.scope=this.identity();this.selected=new Set();this.error='';this.confirmation=null;this.revision=0;this.historyOpen=false;this.selectTarget=!!target?.sessionId;this.data={connections:[],operations:[]};this.rows=[];this.groups=[];
+    this.close();this.target=target;this.provider=target?.provider||this.currentClient();this.clientContext=this.currentClient();this.scope=this.identity();this.selected=new Set();this.detachedAttempts=new Map();this.error='';this.confirmation=null;this.revision=0;this.historyOpen=false;this.selectTarget=!!target?.sessionId;this.data={connections:[],operations:[]};this.rows=[];this.groups=[];
     const dialog=this.dialog=this.node('dialog',undefined,'picker cli-connections-panel');dialog.setAttribute('aria-label',this.t('CLI 连接管理'));
-    dialog.addEventListener('close',()=>{clearTimeout(this.timer);dialog.remove();if(this.dialog===dialog)this.dialog=null;});
+    dialog.addEventListener('close',()=>{dialog.remove();if(this.dialog===dialog){clearTimeout(this.timer);this.clearDetachedTimer();this.dialog=null;}});
     this.header(dialog);dialog.append(this.node('p','正在读取 CLI 连接…','appearance-note'));document.body.append(dialog);dialog.showModal();this.refresh();
   }
   valid(dialog){return dialog===this.dialog&&dialog.open&&this.scope===this.identity()&&this.clientContext===this.currentClient();}
@@ -26,12 +27,34 @@ class CliConnectionsPanel {
       const data=await this.request('/api/cli-connections',undefined,undefined,()=>this.valid(dialog));if(!this.valid(dialog)||version!==this.readVersion)return;
       this.data=data;this.render();
       if(this.rows.some(row=>row.checking||['waiting','releasing'].includes(row.status)))this.timer=setTimeout(()=>{if(this.valid(dialog)&&!document.hidden)this.refresh();},5000);
+      this.scheduleDetachedChecks();
     }catch(error){if(this.valid(dialog)&&version===this.readVersion){this.error=error.message;this.render();}}
   }
   button(parent,label,run,{disabled=false}={}){const button=this.node('button',label,'plain');button.type='button';button.disabled=disabled;button.onclick=run;parent.append(button);return button;}
   closeButton(parent){const button=this.button(parent,'关闭',()=>this.close());button.dataset.cliClose='true';return button;}
   header(dialog){const head=this.node('div',undefined,'picker-head');head.append(this.node('h2',this.target?.sessionId?'释放 CLI 连接':'CLI 连接管理'));this.closeButton(head);dialog.append(head);if(this.confirmation)this.button(dialog,'返回连接列表',()=>this.back());}
-  back(){this.confirmation=null;this.revision++;this.render();}
+  back(){this.confirmation=null;this.revision++;this.render();this.scheduleDetachedChecks();}
+  detachedCandidates(){
+    const states=new Map();
+    for(const job of this.data.operations||[])for(const row of job.results||[])if(this.matches(row)){
+      if(job.mode==='check'){const state=states.get(row.key);if(state){state.count++;state.status=row.status;}}
+      else states.set(row.key,{operationId:job.id,count:0,status:null});
+    }
+    return this.rows.flatMap(row=>{
+      const state=states.get(row.key);if(row.status!=='detached'||row.checking||!state||state.status&&state.status!=='detached')return [];
+      const key=JSON.stringify([state.operationId,row.key]),count=Math.max(state.count,this.detachedAttempts.get(key)||0);return count<4?[{key,connection:row.key,count}]:[];
+    });
+  }
+  scheduleDetachedChecks(){
+    const dialog=this.dialog;if(this.detachedTimer||this.pending||this.confirmation||this.error||document.hidden||!this.valid(dialog))return;
+    const candidates=this.detachedCandidates();if(!candidates.length)return;const attempt=Math.min(...candidates.map(row=>row.count)),targets=candidates.filter(row=>row.count===attempt);
+    this.detachedTimer=setTimeout(()=>{
+      this.detachedTimer=null;if(!this.valid(dialog)||document.hidden||this.pending||this.confirmation||this.error)return;
+      const current=new Map(this.detachedCandidates().map(row=>[row.key,row.count])),ready=targets.filter(row=>current.get(row.key)===row.count);if(!ready.length)return;
+      for(const row of ready)this.detachedAttempts.set(row.key,row.count+1);
+      return this.submitLegacy('check',ready.map(row=>row.connection));
+    },[5000,10000,20000,30000][attempt]);
+  }
   snapshot(){
     const latest=new Map(),checks=new Map(),history=[];
     for(const job of this.data.operations||[])for(const row of job.results||[])if(this.matches(row)){
@@ -94,7 +117,7 @@ class CliConnectionsPanel {
       }
       const current=group.rows.filter(row=>row.current),selected=current.filter(row=>this.selected.has(row.key)),waiting=group.rows.filter(row=>['waiting','releasing'].includes(row.status)&&row.canCancel===true&&row.last?.job.mode==='scopeWait');
       const cancels=new Map(waiting.map(row=>[row.last.job.id,row.last.job]));for(const [id] of cancels)this.button(section,'取消此范围等待',()=>this.perform({mode:'scopeCancel',id},'正在取消等待…'),{disabled:!!this.pending});
-      const blocked=group.rows.some(row=>['waiting','unknown','releasing'].includes(row.status)),normal=selected.length&&!selected.some(row=>['waiting','unknown','releasing'].includes(row.status))&&!(group.kind==='shared'&&blocked);
+      const blocked=group.rows.some(row=>['waiting','unknown','releasing'].includes(row.status)),scopePending=group.kind==='shared'&&(this.data.operations||[]).some(job=>['scopeWait','scopeForce'].includes(job.mode)&&(job.results||[]).some(row=>row.scopeKey===group.scopeKey&&row.host===group.rows[0].host&&!row.supersededBy&&['waiting','unknown','releasing'].includes(row.status))),normal=selected.length&&!selected.some(row=>['waiting','unknown','releasing'].includes(row.status))&&!scopePending;
       this.button(section,this.target?.sessionId?'释放连接…':'释放所选连接…',()=>this.previewRelease(group,selected.map(row=>row.key)),{disabled:!!this.pending||!normal});
       if(group.kind!=='connection'&&current.length){
         this.button(section,'释放此配置全部连接…',()=>this.previewRelease(group,current.map(row=>row.key),true),{disabled:!!this.pending||blocked||current.some(row=>!this.selectable(row,group)||row.status==='waiting')});
@@ -108,17 +131,17 @@ class CliConnectionsPanel {
     this.button(dialog,'刷新',()=>this.refresh(),{disabled:!!this.pending});dialog.scrollTop=top;
   }
   async perform(body,label,preview=null){
-    const dialog=this.dialog;if(!this.valid(dialog)||this.pending)return;clearTimeout(this.timer);this.readVersion++;const revision=this.revision,token={label};this.pending=token;this.error='';this.render();
+    const dialog=this.dialog;if(!this.valid(dialog)||this.pending)return;clearTimeout(this.timer);this.clearDetachedTimer();this.readVersion++;const revision=this.revision,token={label};this.pending=token;this.error='';this.render();
     try{
       const result=await this.request('/api/cli-connections',body,undefined,()=>this.valid(dialog));if(!this.valid(dialog))return;
       if(preview){if(revision===this.revision)this.confirmation=preview(result);}
-      else{this.confirmation=null;this.revision++;this.selected.clear();if(result.results){const jobs=this.data.operations||[];this.data.operations=jobs.some(job=>job.id===result.id)?jobs.map(job=>job.id===result.id?result:job):[...jobs,result];}}
+      else{if(body.mode!=='check'){this.confirmation=null;this.revision++;this.selected.clear();}if(result.results){const jobs=this.data.operations||[];this.data.operations=jobs.some(job=>job.id===result.id)?jobs.map(job=>job.id===result.id?result:job):[...jobs,result];}}
     }catch(error){if(this.valid(dialog)){this.error=error.message;this.confirmation=null;}}
     finally{if(this.pending===token)this.pending=null;if(this.valid(dialog)){this.render();if(!preview)await this.refresh();}}
   }
   previewRelease(group,keys,all=false,force=false){
     if(!keys.length)return;
-    if(group.kind!=='shared')return this.confirmLegacy('wait',keys,group);
+    if(group.kind!=='shared'||!all)return this.confirmLegacy('wait',keys,group);
     return this.perform({mode:'scopePreview',scopeKey:group.scopeKey,...(all?{all:true}:{connections:keys})},'正在核对释放范围…',value=>{
       if(value.scopeKey!==group.scopeKey||typeof value.generation!=='string'||!value.generation||!Array.isArray(value.connections)||!value.scopeLabel||!Array.isArray(value.impact))throw Error(value.message||'CLI 范围尚未核验，请重新检查');
       return {mode:force?'scopeForce':'scopeWait',preview:value,group};
@@ -127,7 +150,7 @@ class CliConnectionsPanel {
   previewForce(row){return this.perform({mode:'forcePreview',connections:[row.key]},'正在核对释放范围…',value=>{
     if(value.canForce!==true||typeof value.generation!=='string'||!value.generation||!value.scopeLabel||!Array.isArray(value.impact))throw Error(value.message||'当前无法核验此 CLI 连接及原生进程。');return {mode:'force',preview:value,keys:[row.key]};
   });}
-  confirmLegacy(mode,keys,group){if(!this.valid(this.dialog)||this.pending)return;clearTimeout(this.timer);this.confirmation={mode,keys,group};this.revision++;this.render();}
+  confirmLegacy(mode,keys,group){if(!this.valid(this.dialog)||this.pending)return;clearTimeout(this.timer);this.clearDetachedTimer();this.error='';this.confirmation={mode,keys,group};this.revision++;this.render();}
   renderConfirmation(){
     const dialog=this.dialog,{mode,preview,keys,group}=this.confirmation,force=['scopeForce','force'].includes(mode),scope=mode.startsWith('scope');
     dialog.append(this.node('h3',force?'确认强制释放？':mode==='stop'?'停止任务并释放连接？':mode==='unload'?'释放原生占用？':'确认释放 CLI 连接？'));
@@ -157,6 +180,7 @@ class SessionMenu {
   }
   node(tag,cls,text){const node=document.createElement(tag);node.className=cls||'';if(text!==undefined)node.textContent=text;return node;}
   icon(name){
+    if(window.BridgeUIIcons?.paths[name])return window.BridgeUIIcons.create(name);
     const paths={pin:'m8 3 8 0-1 6 3 3H6l3-3-1-6m4 9v8',pencil:'m4 16 12-12 4 4-12 12H4v-4m9-9 4 4',link:'m9 15 6-6m-7 3-2 2a4 4 0 0 0 6 6l3-3m-6-6 3-3a4 4 0 0 1 6 6l-2 2',folder:'M3 7V4h6l2 3h10v13H3V7',section:'M4 4h16v5H4zM4 14h16v6H4z',fork:'M6 3v12a5 5 0 0 0 5 5h7M6 8h7a5 5 0 0 0 5-5',list:'M8 5h12M8 12h12M8 19h12M3 5h1M3 12h1M3 19h1',info:'M12 8h.01M12 11v6M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',copy:'M8 8h12v12H8zM16 8V4H4v12h4',back:'m14 5-7 7 7 7',chevron:'m9 5 7 7-7 7',close:'m6 6 12 12M18 6 6 18'};
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
     const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[name]||paths.info);svg.append(path);return svg;
@@ -361,6 +385,7 @@ class SessionMenu {
       if(c.notifications)this.row('聊天通知设置','info',button=>this.execute(()=>{this.close();return c.notifications();},button));
       if(c.cliNetwork)this.row('检查 CLI 网络','link',()=>this.openCliNetwork());
       if(c.releaseCli)this.row('释放 CLI 连接','link',()=>{this.close();c.releaseCli();});
+      if(window.BridgeChatCustomization)this.row('自定义界面','workspace',()=>{this.close();window.BridgeChatCustomization.open();});
       this.row('会话详情','info',()=>this.render('details'),{end:true});
       if(c.archive){this.separator();this.row(c.archived?'恢复会话':'停止任务并归档…','archive',button=>c.archived?this.execute(c.archive,button):this.render('archive'),{danger:!c.archived});}
       if(c.deletion)this.row('永久删除…','close',()=>this.render('delete'),{danger:true});

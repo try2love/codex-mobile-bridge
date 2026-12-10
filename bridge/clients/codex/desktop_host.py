@@ -20,7 +20,9 @@ import threading
 import uuid
 from pathlib import Path
 
-from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable,
+from bridge.features.sessions.model import retain_async_question_answers
+
+from .app_server import (AppServerError, AppServerRequestNotSent, AppServerUnavailable, AppServerUnsupported,
                          AppServerUnknownResult, response_result)
 from .cli_session import CliSessions
 from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
@@ -215,6 +217,7 @@ class HostedSessions(CliSessions):
             state['turnsPagination']['hasLoadedOldest'] &= (
                 len(state['turns']) == len(thread['_historyHeaders']) and
                 all(turn.get('_itemsComplete') is not False for turn in state['turns']))
+        retain_async_question_answers(state, self.states.get(thread['id']) or {}, replace_complete=True)
         return state
 
     def _check_joined_identity(self, thread_id):
@@ -226,6 +229,15 @@ class HostedSessions(CliSessions):
                 raise AppServerRequestNotSent('原生聊天控制格式已变化，操作未发送，请更新 Bridge') from exc
 
     def call(self, thread_id, desktop_method, params, timeout=30):
+        if desktop_method == 'thread-follower-update-thread-settings':
+            settings = params.get('threadSettings')
+            if isinstance(settings, dict) and 'activePermissionProfile' in settings:
+                # Legacy Desktop IPC carries its display profile too. The
+                # native settings RPC accepts only the selected profile ID.
+                if settings['activePermissionProfile'] != {'id': settings.get('permissions'), 'extends': None}:
+                    raise AppServerUnsupported('Invalid Desktop permission profile')
+                params = {**params, 'threadSettings': {key: value for key, value in settings.items()
+                                                      if key != 'activePermissionProfile'}}
         if desktop_method != 'thread-follower-edit-last-user-turn':
             return super().call(thread_id, desktop_method, params, timeout)
         self._check_joined_identity(thread_id)
@@ -323,6 +335,12 @@ class HostedSessions(CliSessions):
                 self._event(message, publish=False)
             state = self.states.get(thread_id)
             if state is not None:
+                params = message.get('params') or {}
+                if (message.get('method') in ('turn/started', 'turn/completed') or
+                        (params.get('item') or {}).get('type') in ('userMessage', 'steeringUserMessage')):
+                    # Capture accepted input before bounded item bodies are removed.
+                    # Tool acknowledgements are never evidence of a user's choice.
+                    retain_async_question_answers(state)
                 turns = state['turns']
                 if len(turns) > HISTORY_TURN_LIMIT:
                     del turns[:-HISTORY_TURN_LIMIT]
@@ -557,7 +575,7 @@ class MetadataClient:
         self.client.close()
 
 
-def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
+def serve(config, app, host, arguments, initialize, env=None, dispatcher=None, *, input_stream=None):
     """The App-owned adapter is the sole native stdin holder on both platforms."""
     home = Path(config['home'])
     root = runtime.directory(home)
@@ -637,6 +655,8 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
 
     def verify():
         try:
+            if runtime.takeover_disabled(home):
+                raise ValueError('Codex 桌面 App 接管已解除')
             if runtime._read(active) != record or not router.ready:
                 raise ValueError('原生桌面接入记录已变化')
             runtime.verify_record(record)
@@ -652,30 +672,12 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
             stopped.set()
 
     def input_loop():
-        from .desktop_runtime_host import _forward_input
+        from .desktop_runtime_host import DesktopInput, _forward_input
         from types import SimpleNamespace
-        class Input:
-            # Do not hold CPython's stdin buffer lock in a daemon at App EOF.
-            # Native exit may happen while the App still holds the pipe open.
-            pending = bytearray()
-
-            def readline(self, limit):
-                while True:
-                    end = self.pending.find(b'\n')
-                    if end >= 0 or len(self.pending) >= limit:
-                        count = min(end + 1 if end >= 0 else limit, limit)
-                        result = bytes(self.pending[:count])
-                        del self.pending[:count]
-                        return result
-                    data = os.read(sys.stdin.fileno(), 65536)
-                    if not data:
-                        result = bytes(self.pending)
-                        self.pending.clear()
-                        return result
-                    self.pending.extend(data)
         try:
             router.from_app(initialize)
-            _forward_input(Input(), SimpleNamespace(send=router.from_app), emit, stopped)
+            _forward_input(input_stream if input_stream is not None else DesktopInput(),
+                           SimpleNamespace(send=router.from_app), emit, stopped)
         except (OSError, ValueError, AppServerError):
             pass
         finally:
@@ -688,11 +690,23 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
                 if os.name == 'nt':
                     from bridge.platforms.windows import local_service
                     connection = stream
+                    stream = None
                     try:
-                        local_service.require_peer(connection, server=True)
-                        stream = local_service.byte_stream(connection, duplicate=True)
-                    finally:
-                        connection.close()
+                        try:
+                            local_service.require_peer(connection, server=True,
+                                verify_image=lambda peer: runtime.require_gateway_image(config, peer))
+                            stream = local_service.byte_stream(connection, duplicate=True)
+                        finally:
+                            connection.close()
+                    except (OSError, EOFError, ValueError) as exc:
+                        # Reject only this peer; keep accepting valid followers.
+                        logging.getLogger(__name__).warning('Codex local peer rejected: %s', exc)
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except (OSError, EOFError, ValueError):
+                                pass
+                        continue
                 else:
                     stream, _ = stream
                 follower = _Follower(stream, 'desktop-runtime:' + generation, token, generation, sessions, verify)
@@ -708,10 +722,11 @@ def serve(config, app, host, arguments, initialize, env=None, dispatcher=None):
 
     try:
         options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
-        child = subprocess.Popen([config['cli'], *arguments], env=env,
+        child = runtime.spawn_native(config, arguments, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, **options)
         record['runtime'] = runtime.process_identity(child.pid)
-        if record['runtime']['parent'] != os.getpid():
+        runtime.bind_supervisor(record, child)
+        if record['runtime']['parent'] != record.get('supervisor', record['adapter'])['pid']:
             raise ValueError('原生运行时不属于当前桌面适配器')
         for key in ('app', 'host', 'adapter'):
             if key in record and runtime.process_identity(record[key]['pid']) != record[key]:

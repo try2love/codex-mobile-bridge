@@ -55,7 +55,7 @@
     }
   }
   const fields=(value,names)=>Object.fromEntries(names.filter(name=>value?.[name]!==undefined).map(name=>[name,value[name]]));
-  const rowFields='key version id role kind turnId turnStatus order status title text timestamp phase truncated totalChars textLength byteLength attachments fileSummary activityFiles toolName model effort turnStartedAt turnCompletedAt turnCompletionKnown turnError originalQuestion interaction hasDetail processCursor detailCursor processCount count firstKey lastKey'.split(' ');
+  const rowFields='key version id role kind turnId turnStatus order status title text timestamp phase truncated totalChars textLength byteLength attachments fileSummary activityFiles activityInputLength activityOutputOffset agentEvent toolName activityType commandActions model effort turnStartedAt turnCompletedAt turnCompletionKnown turnError originalQuestion interaction hasDetail processCursor detailCursor processCount count firstKey lastKey'.split(' ');
   const safeRow=row=>fields({...row,phase:row.phase||(row.role==='assistant'&&row.forkable===true?'final_answer':undefined)},rowFields);
   const contextFields=['contextUsage','contextUsageStatus','lastPromptContextUsage'];
   const safePage=page=>({
@@ -70,7 +70,7 @@
     return Number.isFinite(stamp)&&stamp>0?stamp:0;
   };
   const dayOf=stamp=>{if(!stamp)return '日期未知';const d=new Date(stamp);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
-  const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn'].includes(key)).sort()]);
+  const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
   class SessionCache {
@@ -203,13 +203,13 @@
     }
     async localPreview(scope){
       if(!this.active(scope))return null;
-      if(!native())return this.read(scope,'recent',{});
       const owner=this.owner,gen=this.generation,epoch=this.epoch;
       const memory=this.resident.get(scope),saved=memory?.pages.get(pageKey('recent',{}));
-      if(saved?.index?.length&&saved.index.every(item=>memory.rows.get(item.key)?.version===item.version)){
+      if((native()||this.permitted(scope))&&saved?.index?.length&&saved.index.every(item=>!memory.bans.has(item.turnId)&&memory.rows.get(item.key)?.version===item.version)){
         return {...saved,rows:saved.index.map(item=>({...memory.rows.get(item.key),...item})),files:[],
           meta:{...saved.meta,requests:[]}};
       }
+      if(!native())return this.read(scope,'recent',{});
       const state=await this.nativeReady;
       const current=()=>owner===this.owner&&gen===this.generation&&epoch===this.epoch&&this.active(scope);
       if(state?.recordPages!==1||!current())return null;
@@ -223,6 +223,21 @@
         await new Promise(resolve=>setTimeout(resolve,150));
       }
       return null;
+    }
+
+    async previewBody(scope,params){
+      if(!this.active(scope))return null;
+      const owner=this.owner,gen=this.generation,epoch=this.epoch,revision=this.memory(scope).revision;
+      let body;
+      if(native()){
+        const state=await this.nativeReady;
+        if(state?.recordPages!==1||owner!==this.owner||gen!==this.generation||epoch!==this.epoch)return null;
+        body=(await this.event('read',{sessionId:this.scopes.get(scope)?.sessionId,body:fields(params,['key','version','offset'])}))?.body;
+      }else body=await this.read(scope,'body',params);
+      if(!this.active(scope)||owner!==this.owner||gen!==this.generation||epoch!==this.epoch||revision!==this.memory(scope).revision)return null;
+      if(body?.key!==params.key||body.version!==params.version||body.offset!==params.offset)return null;
+      // Archive text is a read-only preview, never fresh file or action authority.
+      return {...fields(body,['key','version','offset','text','next']),files:[]};
     }
 
     async state(scope){
@@ -358,7 +373,7 @@
       out.revision=rev||0;out.clearRevision=state?.clearRevision;
       out.bans=new Set([...(removed||[]),...(state?.tombstones?.[this.scopes.get(scope)?.sessionId]||[])]);
       if(isPhone()&&!state){out.skip=source==='prefetch';return out;}
-      if(source==='prefetch'&&!state?.allowPrefetch){out.skip=true;return out;}
+      if(source==='prefetch'&&isPhone()&&!state?.allowPrefetch){out.skip=true;return out;}
       if(source!=='manual'&&out.bans.size){
         if(['recent','older','range'].includes(mode)){
           if(out.bans.size>100){out.probe=true;out.append('indexOnly','1');}
@@ -556,8 +571,11 @@
         if(wire.notModified)return part?.version===wire.version?part:null;
         const [owner]=await this.disk.get(scope,'row',[wire.key]);
         if(!owner||bans.has(owner.turnId))return wire;
-        const data={...fields(wire,['key','version','offset','text','next','attachments','files']),turnId:owner.turnId};
-        if(!await this.disk.change(scope,[record(scope,'chunk',pageKey(mode,{...params,offset:wire.offset}),data,owner.turnId,wire.key)],rev))return discard;
+        const boundaries=fields(wire,['activityInputLength','activityOutputOffset','activityType','commandActions']);
+        const data={...fields(wire,['key','version','offset','text','next','attachments','files']),...boundaries,turnId:owner.turnId};
+        const ops=[record(scope,'chunk',pageKey(mode,{...params,offset:wire.offset}),data,owner.turnId,wire.key)];
+        if(owner.version===wire.version&&Object.keys(boundaries).length){Object.assign(owner,boundaries);ops.push(record(scope,'row',wire.key,owner,owner.turnId));}
+        if(!await this.disk.change(scope,ops,rev))return discard;
         if(native()&&gen===this.generation&&this.active(scope))await this.event('merge',{...options,syncedAt:Date.now(),complete:false,
           turns:[{id:owner.turnId,questionTime:0,messages:[{key:wire.key,version:wire.version,role:owner.role,text:owner.text||'',
             order:owner.order||0,row:safeRow(owner),bodyPart:fields(wire,['offset','text','next'])}]}],deletedKeys:[]}).catch(()=>{});

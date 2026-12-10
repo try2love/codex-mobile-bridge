@@ -6,29 +6,60 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import urllib.request
 
-BASE = '173bac1f583b29aaf4a3d80921218b6e3371b6bb'
-VERSION = '2.2.2'
+BASE = '4fff15109d6a67d88e42c9577a76db5f843e0ea8'
+VERSION = '2.2.3'
 BASELINES = (('2.2.1', 'old', False), ('2.2.2-preview.1', 'preview1', True),
              ('2.2.2-preview.2', 'preview2', True), ('2.2.2-preview.3', 'preview3', True),
-             ('2.2.2-preview.4', 'preview4', True))
+             ('2.2.2-preview.4', 'preview4', True), ('2.2.2', 'previous-stable', False),
+             ('2.2.3-preview.3', 'previous-preview', True),
+             ('2.2.3-preview.4', 'current-preview', True))
 ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-published-upgrade.cjs',
+                    'scripts/publish-preview-hotfix.cjs', 'tests/preview-hotfix.test.cjs',
+                    '.github/workflows/preview4-desktop-assembly.yml',
+                    'scripts/import-preview-local-mac.cjs', 'tests/preview-local-mac.test.cjs',
+                    '.gitattributes',  # Generated SVG checkout line endings; stored assets are unchanged.
                     'README.md', 'README_EN.md',
                     'scripts/accept-windows-codex.py', 'tests/test_windows_official_acceptance.py',
                     'scripts/smoke-macos.cjs', 'tests/macos-smoke-readiness.test.cjs',
+                    'scripts/smoke-windows.cjs', 'scripts/smoke-auth.cjs', 'tests/desktop.test.cjs',
                     '.github/workflows/upgrade-acceptance.yml', '.github/workflows/desktop.yml',
+                    '.github/workflows/preview-patch-assets.yml', '.github/release-assets/pr132-preview-patch.json',
                     '.github/workflows/mobile.yml', '.github/workflows/tests.yml',
+                    'mobile/ios/BridgeActivity/Info.plist',  # iOS-only metadata is absent from desktop packages.
                     'tests/published-upgrade.test.cjs', 'tests/test_published_upgrade.py',
                     'tests/test_ci_test_scope.py', 'tests/test_bridge.py', 'tests/test_hosted_desktop.py',
                     'tests/test_antigravity_reading.py', 'tests/test_retained_index_history.py',
                     'tests/test_history_control_separation.py', 'tests/test_progressive_loading.py',
-                    'tests/browser/session-transfer-http.spec.cjs',
+                    'tests/browser/session-transfer-http.spec.cjs', 'tests/browser/chat-prefetch.spec.cjs',
                     'tests/desktop-appearance.test.cjs', 'tests/harmony-gateway-url.test.cjs',
                     'tests/test_claude_native_helper.py',
+                    'tests/test_desktop.py', 'tests/test_desktop_discovery.py',
+                    'tests/test_desktop_core_regressions.py', 'tests/test_goal_rpc.py',
+                    'tests/test_notification_delivery_isolation.py',
+                    'tests/test_deepseek_migration.py', 'tests/browser/cloud-web.spec.cjs',
+                    'tests/test_cli_proxy_recovery.py',
+                    '.github/workflows/browser-acceptance.yml',
+                    'tests/browser/activity-groups.browser.js', 'tests/browser/history-batches.browser.js',
+                    'tests/browser/chat-reading-state.browser.js', 'tests/browser/process-images.spec.cjs',
+                    'tests/browser/turn-fold.browser.js',
+                    'tests/browser/history-transfer-ui.spec.cjs', 'tests/browser/i18n.browser.js',
+                    'tests/browser/offline-composer.spec.cjs',
+                    'tests/browser/shared-agent-conversation.spec.cjs',
                     'tests/test_wsl_manual_profiles.py', 'tests/test_cli_network_recovery.py',
+                    'tests/test_wsl_entries.py', 'tests/browser/critical.spec.cjs',
+                    'tests/browser/composer-toolbar.spec.cjs', 'tests/browser/quota-rings.spec.cjs', 'tests/browser/chat-list-density.browser.js',
+                    'tests/browser/agent-model-settings.browser.js', 'scripts/test-ios-events.py',
+                    'mobile/tests/DownloadManagerTests.swift',  # Test diagnostics; absent from packaged applications.
+                    'scripts/test-ios-downloads.py',  # Native test HTTP fixture; absent from packaged applications.
                     'scripts/reuse-desktop-artifacts.py', 'tests/test_desktop_reuse.py', 'tests/test_desktop_idle.py',
-                    'tests/release-assets.test.cjs',
+                    'tests/release-assets.test.cjs', 'tests/test_cloud_accounts.py',
+                    'tests/test_artifact_privacy.py', 'tests/test_workspace.py', 'tests/test_host_files.py',
+                    'scripts/smoke-update-controller.cjs', 'tests/update-smoke-contract.test.cjs',
+                    'tests/offline-reader.test.cjs',
+                    'tests/fixtures/claude-no-turn.cjs',
                     '.agents/notes/implemented/testing/2026-10-28-regression-and-dependency-gates.md',
                     '.agents/notes/implemented/testing/2026-11-18-published-package-upgrade.md'}
 
@@ -57,14 +88,25 @@ def main():
         ['git', 'diff', '--name-only', source, build_source], text=True).splitlines()
     if set(build_changes) - ACCEPTANCE_FILES:
         raise SystemExit('Candidate build differs from product beyond acceptance-only files: ' + repr(build_changes))
+    native_windows = os.environ.get('WINDOWS_NATIVE_ONLY') == 'true'
     if (run['path'] != '.github/workflows/desktop.yml'
-            or run['status'] != 'completed' or run['conclusion'] != 'success'):
+            or run['status'] != 'completed' or not native_windows and run['conclusion'] != 'success'):
         raise SystemExit('Candidate must be a successful Desktop builds run of the frozen product commit')
+    if native_windows:
+        if (os.environ.get('SOURCE_ONLY') != 'true' or sys.platform != 'win32'
+                or os.environ.get('GITHUB_ACTIONS') != 'true'
+                or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
+            raise SystemExit('Platform-only verification is limited to hosted Windows native acceptance')
+        jobs = api('/actions/runs/' + str(int(os.environ['CANDIDATE_RUN_ID'])) + '/jobs?per_page=100')['jobs']
+        windows = [job for job in jobs if job['name'] == 'package (windows-latest, x64)']
+        if len(windows) != 1 or windows[0]['status'] != 'completed' or windows[0]['conclusion'] != 'success':
+            raise SystemExit('Windows native acceptance requires one successful Windows package job')
     changed = subprocess.check_output(['git', 'diff', '--name-only', source, 'HEAD'], text=True).splitlines()
     if set(changed) - ACCEPTANCE_FILES:
         raise SystemExit('Workflow checkout differs from product beyond acceptance-only files: ' + repr(changed))
     if os.environ.get('SOURCE_ONLY') == 'true':
-        print('Verified exact candidate build and acceptance-only checkout before signing')
+        print('Verified successful Windows package and acceptance-only checkout' if native_windows
+              else 'Verified exact candidate build and acceptance-only checkout before signing')
         return
     work = Path('.tmp/published-upgrade')
     suffix = os.environ['OLD_ASSET_SUFFIX']
@@ -78,7 +120,7 @@ def main():
         assets = {row['name']: row for row in release['assets']}
         names = {'Codex-Mobile-Bridge-' + version + '-' + suffix}
         # Windows uses NSIS for manual bootstrap, ZIP for the genuine Updater.
-        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4'):
+        if suffix == 'Windows-x64-Setup.exe' and version in ('2.2.1', '2.2.2-preview.4', '2.2.2', '2.2.3-preview.3', '2.2.3-preview.4'):
             names.add('Codex-Mobile-Bridge-' + version + '-Windows-x64.zip')
         filenames = ['SHA256SUMS.txt', 'bridge-update.json', *sorted(names)]
         for filename in filenames:
@@ -104,7 +146,7 @@ def main():
     (work / 'provenance.json').write_text(json.dumps({'source': source, 'candidateRun': run['html_url'],
         'buildSource': build_source, 'sourceEquivalentChanges': build_changes,
         'baselines': baselines, 'acceptanceOnlyChanges': changed,
-        'mode': 'original-preview3-and-preview4-updaters-to-ci-stable-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
+        'mode': 'original-preview3-preview4-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable',
         'candidateManifest': 'same-run CI signature using original shipped public key; no release publication',
         'catalogue': 'fixture release directory; original official baseline manifests/packages and signed CI candidate'}, indent=2) + '\n')
     print('Verified official stable and preview1 through original preview4 packages and exact candidate build provenance')

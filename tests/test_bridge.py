@@ -1650,6 +1650,7 @@ class HttpTests(unittest.TestCase):
 
     def setUp(self):
         class EmptyBridge:
+            host = 'local'
             host_errors = []
             hosts = type('Hosts', (), {'hosts': lambda self: {}})()
             def for_host(self, host):
@@ -1672,8 +1673,8 @@ class HttpTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def request(self, method, path, body=None, headers=None):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+    def request(self, method, path, body=None, headers=None, *, timeout=3):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=timeout)
         base = {'Origin': self.origin, 'Content-Type': 'application/json'}
         base.update(headers or {})
         conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=base)

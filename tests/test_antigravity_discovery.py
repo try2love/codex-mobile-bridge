@@ -451,6 +451,11 @@ class AntigravityDiscoveryTests(unittest.TestCase):
                 self.assertTrue(native._trusted_image(f'{fuse_dir}/resources/bin/language_server', pid=14))
                 self.assertFalse(native._trusted_image(f'{fuse_dir}/resources/bin/language_server', pid=13))
 
+            # Real APPIMAGE_EXTRACT_AND_RUN deletes /tmp/appimage_extracted_* after launch while keeping (deleted) inodes and live AppImage metadata
+            shutil.rmtree(extracted)
+            self.assertTrue(native._trusted_image(f'{extract_dir}/resources/bin/language_server (deleted)', pid=12))
+            self.assertEqual(native.endpoint('app', self.home)['identity']['pid'], 12)
+
     @unittest.skipUnless(os.name == 'posix', 'synthetic POSIX /proc ownership and symlinks')
     @mock.patch('bridge.platforms.antigravity.sys.platform', 'linux')
     def test_extract_and_run_without_unsquashfs_requires_bound_image_and_verified_payload(self):
@@ -551,6 +556,41 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             endpoint = native.endpoint('app', self.home)
             self.assertEqual(endpoint['identity']['pid'], 33)
 
+            # P0-1 regression: an arbitrary Type 2 decoy AppImage MUST NEVER inherit trust from the live Antigravity process.
+            decoy = self.home/'Applications/DecoyEvil.AppImage'
+            decoy.write_bytes(b'\x7fELF\x02\x01\x01\x00AI\x02decoy-evil')
+            decoy.chmod(0o755)
+            self.assertIsNone(native.installation(decoy, platform='linux'))
+
+            # Even if a process spoofs APPIMAGE=decoy while its ancestor is still the real image, decoy MUST be rejected.
+            (proc/'35'/'environ').write_bytes(f'APPIMAGE={decoy}\0APPDIR={appdir}\0'.encode())
+            self.assertIsNone(native.installation(decoy, platform='linux'))
+
+            # Non-deleted live extract-and-run GUI (/tmp/appimage_extracted_*/antigravity) succeeds for real image and rejects decoy.
+            live_proc = Path(self.temp.name)/'live-extract-proc'
+            for pid, parent, exe_target, env_bytes in (
+                (40, 1, str(image), b'APPIMAGE_EXTRACT_AND_RUN=1\0'),
+                (41, 40, str(binary), f'APPIMAGE={image}\0APPDIR={appdir}\0'.encode()),
+            ):
+                pdir = live_proc/str(pid)
+                pdir.mkdir(parents=True)
+                (pdir/'stat').write_text(f'{pid} (fixture) S {parent} ' + ' '.join(['0'] * 17) + f' {pid}0 0')
+                (pdir/'exe').symlink_to(exe_target)
+                (pdir/'environ').write_bytes(env_bytes)
+            def map_live_proc(value):
+                value = str(value)
+                if value == '/proc':
+                    return live_proc
+                if value.startswith('/proc/'):
+                    return live_proc/value[len('/proc/'):]
+                return Path(value)
+            with mock.patch.object(native, 'Path', side_effect=map_live_proc):
+                live_info = native.installation(image, platform='linux')
+                self.assertIsNotNone(live_info)
+                self.assertEqual(live_info['surface'], 'app')
+                self.assertEqual(live_info['packageType'], 'appimage')
+                self.assertIsNone(native.installation(decoy, platform='linux'))
+
     @mock.patch('bridge.platforms.antigravity.sys.platform', 'linux')
     def test_linux_unpacked_asar_and_fuse_without_unsquashfs_and_desktop_autodiscovery(self):
         from bridge.platforms.linux import appimage as linux_appimage
@@ -625,6 +665,106 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             self.assertIn('antigravity', discovered)
             self.assertEqual(discovered['antigravity']['installations']['app']['executable'], str(appimage_file))
             self.assertEqual(discovered['antigravity']['version'], '2.33.0')
+
+    def test_daemon_hub_token_fallback_keeps_logged_ls_port_and_safety_checks(self):
+        _, mac_image = self.bundle()
+        win_image = self.home/'Programs/Antigravity/resources/bin/language_server.exe'
+        win_image.parent.mkdir(parents=True)
+        win_image.write_bytes(b'fixture')
+
+        daemon_dir = self.home/'.gemini/antigravity/daemon'
+        daemon_dir.mkdir(parents=True)
+        # Other PID, bool PID, invalid token, and oversized files are ignored.
+        (daemon_dir/'hub_11111.json').write_text(json.dumps({
+            'pid': 999, 'httpPort': 11111, 'csrfToken': 'z'*36,
+        }))
+        (daemon_dir/'hub_22222.json').write_text(json.dumps({
+            'pid': True, 'httpPort': 22222, 'csrfToken': 'y'*36,
+        }))
+        (daemon_dir/'hub_33333.json').write_text('x' * 20000)
+        (daemon_dir/'hub_44444.json').write_text(json.dumps({
+            'pid': 123, 'httpPort': 44444, 'csrfToken': 'h'*36,
+        }))
+        target = daemon_dir/'outside.json'
+        target.write_text(json.dumps({'pid': 1, 'httpPort': 55555, 'csrfToken': 's'*36}))
+        (daemon_dir/'hub_55555.json').symlink_to(target)
+
+        args = ['--standalone', '--app_data_dir', 'antigravity']
+        roaming = self.home/'AppData/Roaming'
+        win_log = roaming/'Antigravity/logs/language_server.log'
+        mac_log = self.home/'Library/Logs/Antigravity/language_server.log'
+        for log in (win_log, mac_log):
+            log.parent.mkdir(parents=True)
+            log.write_text('Language server listening on random port at 44445 for HTTP\n')
+        win_identity = {'pid': 123, 'uid': 1, 'image': str(win_image), 'birth': [1, 2]}
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                mock.patch.object(native, '_identity', return_value=win_identity), \
+                mock.patch.object(native, '_listener', return_value=True):
+            value = native.endpoint('app', self.home)
+            self.assertEqual(value['address'], 'http://127.0.0.1:44445')
+            self.assertEqual(value['token'], 'h'*36)
+
+        # Same-PID UI and LS listeners still resolve only the logged LS endpoint.
+        mac_identity = {'pid': 123, 'uid': 1, 'image': str(mac_image), 'birth': [1, 2]}
+        with mock.patch.object(native.sys, 'platform', 'darwin'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch('bridge.platforms.macos.codex_daemon_env._environment', return_value={}), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                mock.patch.object(native, '_identity', return_value=mac_identity), \
+                mock.patch.object(native, '_listener', return_value=True):
+            value = native.endpoint('app', self.home)
+            self.assertEqual(value['address'], 'http://127.0.0.1:44445')
+            self.assertEqual(value['token'], 'h'*36)
+
+        # Listener ownership and process generation checks still block mismatched or changed processes.
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                mock.patch.object(native, '_identity', side_effect=[win_identity, {**win_identity, 'birth': [2, 3]}]), \
+                mock.patch.object(native, '_listener', return_value=True):
+            with self.assertRaises(ValueError):
+                native.endpoint('app', self.home)
+
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                mock.patch.object(native, '_identity', return_value=win_identity), \
+                mock.patch.object(native, '_listener', return_value=False):
+            with self.assertRaises(ValueError):
+                native.endpoint('app', self.home)
+
+        # Boolean PID 1 must never match integer pid=1.
+        self.assertIsNone(native._daemon_hub_token(self.home, 'antigravity', 1))
+
+        # Hub httpPort alone is a UI listener and cannot authorize LS RPC.
+        win_log.unlink()
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                mock.patch.object(native, '_identity', return_value=win_identity), \
+                mock.patch.object(native, '_listener', return_value=True):
+            with self.assertRaises(ValueError):
+                native.endpoint('app', self.home)
+        win_log.write_text('Language server listening on random port at 44445 for HTTP\n')
+
+        # Invalid token format in hub JSON cannot bypass token validation.
+        (daemon_dir/'hub_44444.json').write_text(json.dumps({
+            'pid': 123, 'httpPort': 44444, 'csrfToken': 'short!',
+        }))
+        with mock.patch.dict(os.environ, {'APPDATA': str(roaming)}), \
+                mock.patch.object(native.sys, 'platform', 'win32'), \
+                mock.patch.object(Path, 'home', return_value=self.home), \
+                mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                mock.patch.object(native, '_identity', return_value=win_identity), \
+                mock.patch.object(native, '_listener', return_value=True):
+            with self.assertRaises(ValueError):
+                native.endpoint('app', self.home)
 
 
 if __name__ == '__main__':

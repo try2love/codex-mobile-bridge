@@ -6,6 +6,8 @@ Status: implemented
 
 明亮和暗黑 SVG 已经存在，但 Windows/macOS 桌面、网页页头和安装资源仍引用旧 PNG/ICO。只替换静态资源不能在系统或网页外观改变时切换图标；Windows 的应用主题与任务栏主题还可以分别设置。
 
+Windows 窗口与系统外观的选择规则由[窗口与系统图标分层](../bug-fix/2026-12-07-desktop-icon-surfaces.md)修正；本篇其余资源生成和页面原位切换决定仍有效。
+
 ## Decision
 
 - 两份已确认的 SVG 是彩色图标的设计源。现有 `npm run icons:desktop` 使用项目已有 Electron 渲染器导出所有桌面、网页和官网尺寸，包括两套多尺寸 Windows ICO；不引入新的渲染依赖。
@@ -13,6 +15,8 @@ Status: implemented
 - 网页标识、favicon、触摸图标和安装 manifest 跟随最终的 `documentElement.dataset.theme`。没有显式页面主题的桌面页头和官网跟随 `prefers-color-scheme`。主题变化只更新图像地址，保留会话、草稿和页面。
 - 安装器、文件管理器里的应用文件图标及已安装 PWA 的缓存图标不受运行时 API 控制，保持新明亮版作为静态默认。新 PWA 安装可选用当前网页主题的 manifest；不承诺已经固定到任务栏的快捷方式立即刷新。
 - 所有新增公开资源继续经 `web/assets.json` 与固定白名单提供，主题图片的地址参与现有内容哈希版本化；动态创建的欢迎标识也复用同一切换函数。
+- 官网的静态互动演示沿用固定浅色外观，桌面与 Web 演示分别复用对应的浅色 PNG，保留现有图片路径。Web 演示清单的图标路径相对清单解析，避免指向 GitHub Pages 的域名根目录。
+- `npm run icons:desktop -- --mobile-only` 从同一设计源导出原生壳资源。HarmonyOS 保留既有分层清单；两个资源作用域使用相同的浅色前景、背景，启动窗复用桌面浅色 PNG。Android 和 iOS 已有资源及各客户端独立图标不受影响。
 
 ## 既有记录核对
 
@@ -33,6 +37,7 @@ Status: implemented
 - 启动成功、脚本失败后重试以及原生主题既有回归共 12 项通过。再次导出 22 个生成文件与前次逐字节一致。
 - Windows 隔离 Electron 窗口/托盘实际接受亮→暗→亮图像调用；主题事件为合成输入，没有修改系统设置。macOS 分支经过替身测试，尚无 Mac 原生显示验收；未打包安装完整应用。
 - 笔记格式 216 篇与归档校验通过；全树链接检查仅报告上游既有 `2026-11-12-chat-media-playback.md` 中的行内 Markdown 示例 `本机路径`，该文件与 `upstream/main` 一致。本篇链接目标均存在，保留该基线问题供独立修复。
+- 2026-11-30 在隔离目录用 Electron 重导出，HarmonyOS 五张 PNG 与提交候选逐字节一致。Node 图标与资源检查 15 项、Python 公开资源检查 14 项及 Chromium/WebKit 宽窄屏图标回归 8 项通过；覆盖演示相对图标路径、作用域一致性及原主题切换，不代表 HarmonyOS 实机验收。
 
 ## Consequences
 

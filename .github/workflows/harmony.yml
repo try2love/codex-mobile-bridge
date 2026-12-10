@@ -1,0 +1,47 @@
+name: HarmonyOS unsigned build
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Frozen product commit
+        type: string
+        required: true
+  push:
+    branches: [try2love/release-v2.2.3-preview.3]
+    paths: [.github/workflows/harmony.yml]
+permissions:
+  contents: read
+jobs:
+  harmony:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify Harmony source contracts
+        run: |
+          node --test mobile/tests/resources.test.cjs tests/harmony*.test.cjs
+          python -B -m unittest discover -s tests -p test_mobile_harmony_build.py -v
+      - name: Build with the pinned official SDK and inspect the payload
+        run: python3 scripts/ci-harmony-build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-HarmonyOS
+          path: .tmp/harmony-ci/artifacts/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: privacy-HarmonyOS
+          path: .tmp/harmony-ci/privacy.json

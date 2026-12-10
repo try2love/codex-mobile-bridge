@@ -185,9 +185,9 @@ class ComposerPreferences {
   }
   restoreOfflinePreferences() {
     const feature = this.events?.BridgeOfflineComposer, before = this.value;
-    if (!feature) return;
+    if (!feature || this.events?.BridgeDisplayPreferences?.active()) return;
     void feature.preferences().then(value => {
-      if (this.value !== before) return;
+      if (this.value !== before || this.events?.BridgeDisplayPreferences?.active()) return;
       if (value?.layout) {
         const next = normalizeComposerPreferences(value);
         try { this.storage?.setItem(composerPreferencesKey, JSON.stringify(next)); } catch {}

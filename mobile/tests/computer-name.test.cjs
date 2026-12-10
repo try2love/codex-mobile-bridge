@@ -34,7 +34,7 @@ test('Android and iOS inject shared mobile layout with the native connection tok
  assert.match(loader,/appearance = try Self\.source\("mobile-ui", bundle: bundle\)/);
  assert.match(swift,/\(scripts\.route\+"\\n"\+scripts\.appearance\)\.replacingOccurrences\(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken\)/);
  assert.match(android,/MobileWebScripts\.appearance\(getAssets\(\)\)\.replace\("__BRIDGE_CLIPBOARD_TOKEN__",clipboardToken\)/);
- assert.match(android,/replace\("'__BRIDGE_CONNECTION_NAME__'",JSONObject\.quote\(computerName\(origin\)\)\)/);
+ assert.match(android,/replace\("'__BRIDGE_CONNECTION_NAME__'",JSONObject\.quote\(cloudView\?cloudName:computerName\(origin\)\)\)/);
  assert.match(swift,/replacingOccurrences\(of: "'__BRIDGE_CONNECTION_NAME__'", with: connectionName\)/);
  assert.match(android,/replace\("'__BRIDGE_NATIVE_LANGUAGE__'",JSONObject\.quote\(/);
  assert.match(swift,/replacingOccurrences\(of: "'__BRIDGE_NATIVE_LANGUAGE__'", with:/);

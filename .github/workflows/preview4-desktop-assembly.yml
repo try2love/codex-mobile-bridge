@@ -1,0 +1,101 @@
+name: Assemble verified Preview 4 desktop packages
+on:
+  workflow_call:
+    inputs:
+      local_mac_plan:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      local_mac_plan:
+        description: Approved local ARM64 receipt digest, exact source and staging draft
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  local-mac:
+    runs-on: ubuntu-24.04
+    # GitHub draft visibility requires push access, even for GET requests.
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify receipt guards and local acceptance boundaries
+        run: node --test tests/preview-local-mac.test.cjs tests/published-upgrade.test.cjs
+      - name: Import signed Mac build and seven isolated upgrade results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ github.sha }}
+          LOCAL_MAC_PLAN: ${{ inputs.local_mac_plan }}
+        run: node scripts/import-preview-local-mac.cjs
+      - name: Repeat Mac artifact privacy inspection on GitHub
+        run: python3 scripts/check-artifact-privacy.py .tmp/local-mac-import --report .tmp/local-mac-privacy.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macOS-arm64
+          if-no-files-found: error
+          path: |
+            .tmp/local-mac-import/*.dmg
+            .tmp/local-mac-import/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vnt-source-macOS-arm64
+          if-no-files-found: error
+          path: .tmp/local-mac-import/bridge-vnt-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-mac-upgrade-acceptance
+          if-no-files-found: error
+          path: |
+            .tmp/local-mac-import/preview4-local-mac-receipt.json
+            .tmp/local-mac-import/verified-receipt.json
+            .tmp/local-mac-privacy.json
+  reuse:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact: [desktop-Windows-x64, desktop-macOS-x64, desktop-Linux-x64, desktop-Linux-arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Reuse only passed, source-equivalent hosted packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ github.sha }}
+          REUSE_RUN_ID: '48346607992'
+          REUSE_SOURCE_REF: dea3b02583ec2f22b1de43bdab86513064fa572d
+          REUSE_WINDOWS_RUN_ID: '48352948803'
+          REUSE_WINDOWS_SOURCE_REF: 53b31ff726ae63ce97d1044dfa04335bae3fe928
+          REUSE_ARTIFACT: ${{ matrix.artifact }}
+        run: python scripts/reuse-desktop-artifacts.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          path: .tmp/desktop-reuse/${{ matrix.artifact }}/packages/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vnt-source-${{ matrix.artifact }}
+          if-no-files-found: error
+          path: .tmp/desktop-reuse/${{ matrix.artifact }}/vnt/bridge-vnt-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-proof-${{ matrix.artifact }}
+          if-no-files-found: error
+          path: .tmp/desktop-reuse/${{ matrix.artifact }}/provenance.json

@@ -10,7 +10,17 @@ Status: implemented
 
 保持独立实验安装身份，继续复用共享工作台和手机脚本。构建前由 `prepare-harmony.py` 生成脚本与完整离线白名单；生成资产不提交，不包含 Android 专属会话脚本。在线和离线 WebView 分开，浏览本机记录不会销毁在线页面或草稿。离线页只装共用布局、复制和配置桥，不能注入会暂停网关读取的在线离线适配器。
 
+网页 Blob 下载通过 rawfile `mobile-download.js` 接入原生保存：只拦截带 download 的 Blob 链接，预览保持原行为；缓存最多 16 项/32 MiB，单文件上限 18 MiB。NativeBridge 复核来源、token、触摸与代际，文件名清理后使用 DocumentViewPicker，循环处理部分写入。资源测试必须同时提供 generated 与 rawfile 资源。此部分通过合成脚本与选择器测试，未做真机保存验收。
+
 原生 prompt 验证选定 origin/设备前缀、token、当前页面及导航代际；复制、上传和文件导出沿真实点击或系统选择器。异步回复、网络结果和选择器返回重新核验身份与前台状态。网关请求使用 API21 支持的 RCP，明确关闭重定向，不通过不支持的 http.maxRedirects 假装实现凭据边界。
+
+系统选择器选中的附件通过异步文件 API 暂存到独立缓存子目录，保留原文件名，沿共享工作台的单文件 20 MiB、单批 100 MiB 限制。后续选择不删除仍可能被 ArkWeb 读取的先前文件；导航、页面销毁及复制失败清理各自持有的临时文件。网页 confirm/alert 由原生对话框处理，返回前重新核验文档代际，同步异常和异步失败均取消且只结算一次。
+
+Codex 与其他客户端的附件和缩略图上传共用 `ChatAttachments.uploadBinary`。仅 Harmony 将 Blob 物化为 ArrayBuffer；其他宿主保留流式请求体。45 秒总截止时间覆盖读取、网络和响应解析，超时后的迟到读取不会再发出请求，认证、CSRF 与原会话 URL 仍由调用入口提供。已挂起的底层 Blob 读取不能由 JavaScript 强制终止，但调用方不再无限等待。
+
+API 21 的 `fetchCookieSync` 只接收 URL 和 incognito；恢复时使用 `configCookieSync` 的 includeHttpOnly 参数写入 HttpOnly Cookie。`NetConnection.register/unregister` 使用 callback，注册成功后刷新网络，停止后的迟到注册完成只注销旧监听器。缺少 `networkCap` 时禁止自动传输。存储空间使用 CoreFileKit 导出的 `statfs`。
+
+动态 JSON 延续 `ArchiveObject`，Record 字面量使用字符串键，嵌套对象补充明确类型以通过 ArkTS 检查。序列化字段与数据库格式保持兼容。离线资源拦截始终返回 `WebResourceResponse`，资源壳不可用时返回 403，阻止网络回退。
 
 离线账号由原生直接访问 `/api/auth` 的结果绑定 gatewayId/identity，页面声明不能创建可信身份。Cookie 备份放 Asset Store，设备解锁时可用；仅向原地址验证后恢复，退出清除备份。连接入口不把相同设备 ID 当作跨地址证明。型号、系统和真实 bundle 版本只用于显示与已认证后的移动端策略。
 
@@ -26,10 +36,18 @@ RDB 使用 S3 和加密配置，按账号、会话、记录、正文偏移及附
 
 整会话 JSON 的存取接口更简单，但会随长会话增长拖慢首屏和导入；在原生桥中用 base64 反复传整块则增加字符串和数据库写入负担。因此完整传输走原生二进制，阅读走有界记录页；仅离线图片查看按需通过现有页面协议返回块。
 
+PR #273 的单纯 AbortController 只能取消网络，不能结束此前悬挂的 Blob 读取；对所有平台物化又增加内存副本。共享总截止时间与 Harmony 专属物化覆盖两类聊天入口，并保留其他宿主原有上传方式。PR #274 的弹窗处理沿用原生 DocumentGuard，不将网页弹窗与异步问题卡的状态混为一谈。
+
 ## 影响
 
 本篇部分替代[单入口实验网页壳](2026-11-21-harmony-experimental-shell.md)的范围决定，其来源归属、地址边界与实验身份仍有效。同关键词检索仅命中该篇及启动资源恢复笔记；后者讨论资源失败归属，与本篇并行，不改动原结论。
 
 Node 执行生产服务逻辑，真实 SQLite 覆盖长 Unicode 正文、全部过程、日期清理、账号隔离、旧数据与实时数据交错及附件别名；平台接口使用替身验证凭据、网络、通知和文档代际。资源生成检查比较共用源文件字节，并验证离线白名单、MIME 与禁止网络的 CSP。官方 API 按目标 API21 核对。
 
-当前没有 DevEco/SDK，未完成 ArkTS/ArkUI 编译或 HAP、系统 Cookie/加密资产/RDB 加密/选择器/通知权限/键盘实机验收。自动换线、Huawei 后台推送、通知直达指定聊天、普通附件下载暂停续传和 App 内更新仍未对齐，不能宣称完整平台等价。源码能力与真实平台交付分别报告。
+2026-11-29 使用官方 Command Line Tools `6.0.1.268`、SDK `6.0.1.112`（API 21）、Hvigor `6.21.3` 和 JDK 17 完成 ArkTS/ArkUI 编译及未签名 Debug HAP。37 项鸿蒙专项测试通过，平台替身按实际 API 参数与 callback 接口执行，并覆盖网络注册失败及停止后的迟到成功。
+
+工具放在 `.local/tools/harmony/`，复用已有 JDK。Hvigor 强制校验完整 SDK 组件，精简掉 native/previewer 会使构建失败，因此保留约 5.8 GiB 工具链，通过清理下载压缩包与临时工程控制额外占用。中文工程路径使用经用户批准的英文临时副本构建，源码修正留在正式仓库。
+
+签名与系统 Cookie/加密资产/RDB 加密/选择器/通知权限/键盘实机验收仍待完成。Huawei 后台推送仍未对齐；自部署自动换线、普通附件暂停续传和系统应用更新由[0604 补齐记录](2026-12-06-harmony-channels-download-update.md)替代原未实现决定。编译、源码测试和真机验收分别报告。
+
+原生云账号、稳定档案范围与通知具体聊天路由由[鸿蒙共享云桥](../architecture/2026-12-06-harmony-cloud-native-boundary.md)补充；既有直接网关与离线边界保持。

@@ -1,4 +1,4 @@
-"""One opt-in setting shared by local control and authenticated mobile clients."""
+"""One persisted recovery setting shared by local and authenticated mobile control."""
 import threading
 from pathlib import Path
 
@@ -14,7 +14,7 @@ def settings(directory, value=None):
         with session_file_lock(path):
             write_json(path, value)
     saved = read_json(path, {})
-    return {'enabled': isinstance(saved, dict) and saved.get('enabled') is True}
+    return {'enabled': isinstance(saved, dict) and saved.get('enabled', True) is True}
 
 
 def migrate_legacy_interfaces(config_path, rows=None):

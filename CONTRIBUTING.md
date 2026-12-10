@@ -4,13 +4,15 @@
 
 ## 工作目录
 
-- 日常保留一个独立的主仓库，`main` 跟随已验收的上游版本。短期分支用于具体任务；额外工作树仅在确有隔离需要时创建，完成后清理。
+- 日常保留一个独立的主仓库，`main` 同步经验证的上游改动，并维护本分支已验收的本机、直连和云接入功能。短期分支用于具体任务；额外工作树仅在确有隔离需要时创建，完成后清理。
 - `.tmp/<任务名>/` 存可重建的本轮夹具、日志和产物；`.local/` 存私有运行数据、签名、工具和必要的恢复归档。两者不提交。
 - 旧路径仍被进程使用时保留它。清理前检查独有提交、未提交文件和活动进程；先验证恢复副本，再删除旧代码。
 - 保留完整 Git 历史。新主仓库不得借用即将清理的对象库；`git fsck --full` 应通过，`.git/objects/info/alternates` 不应指向旧工作区。
 
 ## 修改边界
 
+- 跨本机、直连和云接入的共用行为在共享模块维护，对受影响的入口一起验证。同步上游时核对各自的功能与约束，处理文本冲突后继续检查整个行为差异。见[统一维护范围](.agents/notes/implemented/process/2026-11-30-unified-maintenance-scope.md)。
+- 开始任务时读取 `.agents/skills/` 中适用的项目 Skill。非平凡行为、架构、跨文件契约、流程工具链、测试策略或数据格式改动，按 [Write Notes Like DeepSeek](.agents/skills/write-notes-like-deepseek/SKILL.md) 同步决策笔记；Apple 平台和跨平台界面设计工作按 [Apple Design](.agents/skills/apple-design/SKILL.md) 评审。
 - 平台模块只处理系统操作，不导入上层业务、客户端、HTTP 或应用组装模块。
 - 客户端协议差异留在对应 provider 内；共享业务规则不要复制成三个平台版本。
 - [历史依赖例外](docs/architecture/dependency-exceptions.json) 精确到文件和符号，不是新代码的通用许可。新增例外必须有单独的设计与回归说明；移除旧依赖时同时删除例外。
@@ -20,6 +22,8 @@
 ## 验收
 
 先运行与改动直接相关的用例，再运行必要的共同回归。入口和局限见 [tests/README.md](tests/README.md)。
+
+- `npm run verify-notes` 检查决策笔记目录、格式与归档封印；每个 PR 都会自动运行。
 
 - Python/Node 源码测试自动发现新增用例；模块边界检查包含在 Python discovery 中。
 - 浏览器回归实际运行生产资源与合成请求，覆盖 Chromium/WebKit 宽窄视口；只加载脚本不算通过。

@@ -72,7 +72,7 @@ window.BridgeClipboard=(()=>{
         const copied=(await pending)||(!selectionTried&&selectionCopy(text,button));
         const done=()=>{
           button.textContent=actionText('已复制');onCopied?.();
-          setTimeout(()=>{button.textContent=label;},1500);
+          setTimeout(()=>{button.textContent=label;},2500);
         };
         if(copied){done();return true;}
         else{
@@ -175,3 +175,14 @@ class MessageActions {
     }
   }
 }
+
+function labelChatMessageActions(node){
+  for(const button of node.querySelectorAll('.message-actions button')){
+    for(const [kind,label] of [['copy','复制'],['quote','引用'],['edit','编辑并重新发送'],['fork','从这里分支']])if(button.textContent===actionText(label))button.classList.add('message-'+kind);
+    button.setAttribute('aria-label',button.textContent);button.title=button.textContent;}
+}
+function copyChatMessage(read,button){
+  return window.BridgeClipboard?.copyWithFeedback(read,button,()=>{button.dataset.copied='true';clearTimeout(button.__copyFeedback);button.__copyFeedback=setTimeout(()=>delete button.dataset.copied,2500);});
+}
+
+window.BridgeMessageUI={label:labelChatMessageActions,copy:copyChatMessage};

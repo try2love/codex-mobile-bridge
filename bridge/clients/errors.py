@@ -12,3 +12,7 @@ class TaskAuditIncomplete(ValueError):
 
 class ResumePreflightBlocked(BridgeUnavailable):
     """A native operation was rejected before dispatch or process startup."""
+
+
+class DesktopInternalError(BridgeUnavailable):
+    """The desktop connector failed internally; retryable, not a bad request."""

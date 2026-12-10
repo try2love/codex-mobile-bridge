@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
-from bridge.features.sessions.model import context_usage
+from bridge.features.sessions.model import context_usage, resumable_turn
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
@@ -690,6 +690,27 @@ class CliSessions:
             native = {
                 'threadId': thread_id, 'input': inputs,
                 'clientUserMessageId': request.get('clientUserMessageId')}
+            if request.get('turnTrigger') == 'resume_interrupted_task':
+                expected = params.get('resumeTurnId')
+                if inputs or not isinstance(expected, str) or not expected:
+                    raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
+                current = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False},
+                                              replay_safe=True)['thread']
+                page = self.client.request('thread/turns/list', {'threadId': thread_id,
+                    'cursor': None, 'limit': 1, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}, replay_safe=True)
+                latest = page.get('data')
+                if not isinstance(latest, list) or len(latest) != 1 or not isinstance(latest[0], dict):
+                    raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
+                with self.lock:
+                    cached = self.states.get(thread_id) or {}
+                    fresh = {**cached, 'threadRuntimeStatus': current.get('status'),
+                        'turns': [{'turnId': latest[0].get('id'), 'status': latest[0].get('status'),
+                                   'error': latest[0].get('error'), 'items': []}],
+                        'requests': list(self.requests.get(thread_id, {}).values())}
+                    if (current.get('id') != thread_id or resumable_turn(cached) != expected or
+                            resumable_turn(fresh) != expected):
+                        raise AppServerUnavailable('原生任务已变化或正在等待确认，继续操作未发送')
+                native['turnTrigger'] = 'resume_interrupted_task'
             if request.get('collaborationMode') is not None:
                 mode = request['collaborationMode']
                 if not isinstance(mode, dict) or mode.get('mode') not in ('plan', 'default') or not isinstance(mode.get('settings'), dict):

@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 import ntpath
 from bridge.clients.codex.ipc_json import StoredString, join_text, json_body
-from bridge.features.sessions.tool_images import extract_tool_images
+from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
 
 
@@ -156,9 +156,49 @@ def user_display_text(text):
     return text[boundary:].strip("\r\n")
 
 
+def native_activity_type(item):
+    """Use native operation tags; command text and patch contents are not evidence."""
+    kind = item.get('type')
+    if kind in ('fileChange', 'FileChange'):
+        changes = item.get('changes')
+        changes = list(changes.values()) if isinstance(changes, dict) else changes
+        if not isinstance(changes, list) or not changes:
+            return 'file-diff'
+        operations = set()
+        for change in changes:
+            if not isinstance(change, dict):
+                return 'file-diff'
+            native = change.get('kind', change.get('type'))
+            operation = native.get('type') if isinstance(native, dict) else native
+            move_path = (native if isinstance(native, dict) else change).get('move_path')
+            if not isinstance(operation, str):
+                return 'file-diff'
+            category = {'add': 'file-create', 'delete': 'file-delete', 'update': 'file-edit'}.get(operation)
+            if category == 'file-edit' and isinstance(move_path, str) and move_path:
+                category = 'file-move'
+            if category is None:
+                return 'file-diff'
+            operations.add(category)
+        return next(iter(operations)) if len(operations) == 1 else 'file-diff'
+    if kind == 'webSearch':
+        action = item.get('action')
+        action_type = action.get('type') if isinstance(action, dict) else None
+        return {'search': 'web-search', 'openPage': 'web-read', 'findInPage': 'web-read'}.get(action_type) if isinstance(action_type, str) else None
+    return {'plan': 'plan', 'planImplementation': 'plan', 'sleep': 'wait',
+            'subAgentActivity': 'agent', 'collabAgentToolCall': 'collaboration'}.get(kind)
+
+
 def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False):
     kind = item.get("type", "unknown")
     row = {"id": item.get("id"), "kind": kind, "status": item.get("status")}
+    activity_type = native_activity_type(item)
+    if activity_type:
+        row['activityType'] = activity_type
+    if kind == 'commandExecution' and isinstance(item.get('commandActions'), list):
+        # The native parser is best-effort. Preserve all positions, including
+        # unknown actions, without copying the command body into metadata.
+        row['commandActions'] = [{'type': action['type']} if isinstance(action, dict) and isinstance(action.get('type'), str) else {}
+                                 for action in item['commandActions']]
     if item.get("timestamp") is not None:
         row["timestamp"] = item["timestamp"]
         if item.get('_timestampSource'):
@@ -167,6 +207,41 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
         row['_syntheticId'] = True
     if kind == 'reasoning':
         row.update({field: item[field] for field in ('model', 'effort') if field in item})
+    if kind == 'subAgentActivity' and isinstance(item.get('agentThreadId'), str):
+        event = item.get('kind')
+        labels = {'started': '已启动子智能体', 'completed': '子智能体已完成',
+                  'interrupted': '子智能体已停止', 'interacted': '与子智能体协作'}
+        if event in labels:
+            row.update(role='activity', title=labels[event], text='',
+                       agentEvent={'event': event, 'agents': [{'id': item['agentThreadId'],
+                                   'name': str(item.get('agentPath') or '子智能体')[:256]}]})
+            return row
+    if kind == 'collabAgentToolCall':
+        states = item.get('agentsStates') or {}
+        agents = []
+        for identifier in (item.get('receiverThreadIds') or [])[:128]:
+            if not isinstance(identifier, str):
+                continue
+            state = states.get(identifier) or {}
+            if not isinstance(state, dict):
+                state = {}
+            status = state.get('status')
+            agents.append({'id': identifier, 'name': str(state.get('agentNickname') or identifier[:8])[:256],
+                           'status': status if status in ('pendingInit', 'running', 'completed', 'errored', 'shutdown', 'notFound') else 'unknown'})
+        if agents:
+            # The call's own completion says nothing about its receivers.
+            row['agentEvent'] = {'event': 'observed', 'agents': agents}
+    if kind == 'contextCompaction':
+        row.update(role='activity', title='已整理上下文', text='')
+        return row
+    if kind == 'imageGeneration':
+        row.update(role='activity', title='图片预览', text='')
+        if item.get('status') == 'completed' and (content := generated_image_content(item.get('result'))):
+            extract = image_cache.extract if image_cache is not None else extract_tool_images
+            _, images = extract(content)
+            if images:
+                row['attachments'] = images
+        return row
     if not include_body and kind not in ('userMessage', 'steeringUserMessage', 'agentMessage', 'assistantMessage', 'error', 'planImplementation'):
         titles = {'reasoning': '思考摘要', 'commandExecution': '执行命令', 'fileChange': '文件变更',
                   'FileChange': '文件变更', 'ImageView': '图片预览', 'imageView': '图片预览'}
@@ -237,7 +312,7 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
             output = clean["result"]
         else:
             output, images = extract(source)
-        row.update(role="activity", title=" · ".join(str(x) for x in (item.get("server"), item.get("tool", item.get("toolName"))) if x), text=json_body(item.get("arguments", {})), output=json_body(output))
+        row.update(role="activity", title=" ".join(str(x) for x in (item.get("server"), item.get("tool", item.get("toolName"))) if x), text=json_body(item.get("arguments", {})), output=json_body(output))
         tool = item.get('tool') or item.get('toolName')
         if isinstance(tool, str) and tool:
             row['toolName'] = (str(item['server']) + '.' + tool if item.get('server') else tool)[:160]
@@ -296,6 +371,29 @@ def permission_mode(state, *, legacy_reviewer=False):
             reviewer = values.get('approvalsReviewer')
             return 'auto-review' if reviewer == 'auto_review' or (legacy_reviewer and reviewer == 'guardian_subagent') else 'ask'
     return 'custom'
+
+
+def resumable_turn(state):
+    """Match the native composer's interrupted/transient-error continuation."""
+    turns = ordered_turns(state)
+    if (not turns or (state.get('threadRuntimeStatus') or {}).get('type') not in ('idle', 'systemError') or
+            state.get('threadGoal') or state.get('completedThreadGoal') or pending_requests(state) or
+            any(turn.get('status') == 'inProgress' for turn in turns)):
+        return None
+    turn = turns[-1]
+    if turn.get('status') == 'interrupted':
+        return turn.get('turnId')
+    error = turn.get('error') or {}
+    if turn.get('status') != 'failed' or not isinstance(error, dict):
+        return None
+    info, message = error.get('codexErrorInfo'), error.get('message', '')
+    transient = (isinstance(info, str) and info in ('serverOverloaded', 'policyCapacityUnavailable', 'internalServerError') or
+                 isinstance(info, dict) and bool(set(info) & {'httpConnectionFailed', 'responseStreamConnectionFailed',
+                    'responseStreamDisconnected', 'responseTooManyFailedAttempts'}))
+    if info == 'other' and isinstance(message, str):
+        transient = not re.search(r'\b(?:usage|quota|rate[\s_-]+limit(?:s|ed|ing)?|billing|credits?)\b', message, re.I) and bool(
+            re.search(r"\bmodel\s+is\s+temporarily\s+unavailable\b|^stream\s+disconnected\s+before\s+completion:\s*we['’]re\s+currently\s+processing\s+too\s+many\s+requests\b", message, re.I))
+    return turn.get('turnId') if transient else None
 
 
 def context_usage(state):
@@ -368,6 +466,18 @@ def prepend_saved_process(live_turns, saved_turns):
         matches = [i for i, message in enumerate(saved['messages'])
                    if (message.get('id'), message['kind']) == (first['id'], first['kind'])]
         if len(matches) != 1:
+            # Rollout tool rows can use different identities from a native
+            # window. Its verified native input is independent of that boundary;
+            # restore only it, never an old answer or a claim of complete history.
+            originals = [message for message in saved['messages']
+                         if message.get('_firstUser') and message.get('_nativeOriginal')]
+            if len(originals) == 1 and not any(
+                    message.get('id') == originals[0]['id'] or
+                    message['kind'] == 'userMessage' and message.get('interaction') != 'response'
+                    for message in turn['messages']):
+                turn['messages'] = [originals[0], *[
+                    dict(message, _firstUser=False) if message.get('_firstUser') else message
+                    for message in turn['messages']]]
             continue
         prefix = saved['messages'][:matches[0]]
         messages = turn['messages']
@@ -380,7 +490,7 @@ def prepend_saved_process(live_turns, saved_turns):
 
 
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
-                    retain_transfer_attachments=False):
+                    retain_transfer_attachments=False, question_answers=()):
     turns = ordered_turns(state)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
@@ -401,6 +511,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             items_complete = items_complete and turn['items'].get('isComplete', True)
         authoritative_diff = isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ')
         omitted = skip
+        file_changes_complete = '_nativeFileChanges' in turn or not omitted and (items_complete or authoritative_diff)
         skip = 0
         occurrences = {}
         prefix_ordinals = {}
@@ -414,6 +525,18 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                     preceding_calls[key[0]] = item
                 prefix_ordinals[key] = prefix_ordinals.get(key, 0) + 1
         first_user_id = next((id(item) for item in items if item.get('type') in ('userMessage', 'steeringUserMessage')), None)
+        native_original = None
+        if turn.get('_nativeUserMessages'):
+            # Model response IDs and accepted native user IDs can differ. Only
+            # a unique same-turn event with the same visible input proves reuse.
+            initial = next((item for item in items if id(item) == first_user_id), None)
+            original = normalize_item(initial) if initial and initial.get('type') == 'userMessage' else None
+            if original and original.get('interaction') != 'response':
+                evidence = [normalize_item(item) for item in turn['_nativeUserMessages']]
+                matches = [message for message in evidence if all(
+                    message.get(field) == original.get(field) for field in ('text', 'attachments', 'interaction'))]
+                if len(matches) == 1:
+                    native_original = matches[0]['id']
         items = items[omitted:]
         # A result at the page boundary still belongs to its call. Include only
         # those calls, not every large body between the call and the boundary.
@@ -466,6 +589,10 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                 message['timestamp'] = started_at
                 message['_timestampSource'] = 'native-turn-start'
             message['_firstUser'] = first_user
+            if first_user and native_original:
+                message['id'] = native_original
+                message['_nativeOriginal'] = True
+                message.pop('_syntheticId', None)
             if item_limit is not None:
                 message['_historyCarry'] = id(item) in carry_ids
                 key = (message.get('id'), message['kind'])
@@ -500,7 +627,8 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
                        "diff": turn.get("diff"),
                        # A partial turn cannot establish complete totals. Defer its footer
                        # until backfill includes the whole turn; never scan omitted patches.
-                       "fileChanges": native_turn_file_changes(turn) if '_nativeFileChanges' in turn or (not omitted and (items_complete or authoritative_diff)) else [],
+                       "fileChanges": native_turn_file_changes(turn) if file_changes_complete else [],
+                       "_fileChangesComplete": file_changes_complete,
                        "fileChangesBasis": turn.get('_nativeFileChangesBasis') or ('net' if isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ') else 'recorded')})
     history = state.get("turnHistory", {}).get("history", {})
     settings = state.get('latestThreadSettings') or {}
@@ -514,11 +642,11 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             "collaborationMode": (state.get("latestCollaborationMode") or {}).get("mode"),
             **({'serviceTier': tier['serviceTier']} if 'serviceTier' in tier else {}),
             "goal": copy.deepcopy(state.get("threadGoal") or state.get("completedThreadGoal")),
-            "turns": result, "requests": pending_requests(state), "historyWindowMore": window_more,
+            "turns": result, "requests": pending_requests(state, question_answers=question_answers), "historyWindowMore": window_more,
             "historyComplete": history.get("isComplete", state.get("turnsPagination", {}).get("hasLoadedOldest", True))}
 
 
-def pending_requests(state):
+def pending_requests(state, *, question_answers=()):
     turns = ordered_turns(state)
     requests = []
     for request in state.get("requests", []):
@@ -531,7 +659,7 @@ def pending_requests(state):
             elif request.get("method") == "item/commandExecution/requestApproval" and not normalized["params"].get("command"):
                 normalized["params"]["command"] = related.get("command", "")
         requests.append(normalized)
-    return requests + async_requests(state)
+    return requests + async_requests(state, question_answers=question_answers)
 
 
 def computer_use_approval(params):
@@ -603,18 +731,50 @@ def question_replies(text):
         return []
 
 
-def async_requests(state):
+def _async_question_id(item_id, index):
+    return json.dumps(["request_user_input_async", item_id, index], ensure_ascii=False, separators=(",", ":"))
+
+
+def async_question_answers(turn):
+    answered = set()
+    text = text_content((turn.get("params") or {}).get("input", []))
+    answered.update(r.get("questionItemId") for r in question_replies(text))
+    for item in items_array(turn.get("items")):
+        if item.get("type") == "userMessage" or (item.get("type") == "steeringUserMessage" and item.get("status") == "accepted"):
+            text = text_content(item.get("content", item.get("input", [])))
+            answered.update(r.get("questionItemId") for r in question_replies(text))
+    return answered
+
+
+def retain_async_question_answers(state, previous=None, *, replace_complete=False):
+    """Keep compact reply evidence while hosted item bodies leave the window."""
+    turns = ordered_turns(state)
+    previous = {turn.get('turnId'): turn.get('_asyncQuestionAnswers', [])
+                for turn in ordered_turns(state if previous is None else previous)}
+    questions = {_async_question_id(item['id'], index) for turn in turns
+                 for item in items_array(turn.get('items'))
+                 if item.get('type') == 'agentMessage' and item.get('questions')
+                 for index in range(len(item['questions']))}
+    for turn in turns:
+        answered = async_question_answers(turn)
+        if not replace_complete or turn.get('_itemsComplete') is False:
+            answered.update(previous.get(turn.get('turnId'), []))
+        answered &= questions
+        if answered:
+            turn['_asyncQuestionAnswers'] = sorted(answered)
+        else:
+            turn.pop('_asyncQuestionAnswers', None)
+
+
+def async_requests(state, *, question_answers=()):
     result = []
     turns = ordered_turns(state)
-    # An answer can start a new turn while other cards remain pending.
-    answered = set()
+    # An answer can start a new turn while other cards remain pending, and its
+    # body can later leave the hosted window while the question stays visible.
+    answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
+    answered.update(question_answers)
     for turn in turns:
-        text = text_content((turn.get("params") or {}).get("input", []))
-        answered.update(r.get("questionItemId") for r in question_replies(text))
-        for item in items_array(turn.get("items")):
-            if item.get("type") == "userMessage" or (item.get("type") == "steeringUserMessage" and item.get("status") == "accepted"):
-                text = text_content(item.get("content", item.get("input", [])))
-                answered.update(r.get("questionItemId") for r in question_replies(text))
+        answered.update(async_question_answers(turn))
     for turn in turns:
         if turn.get("status") not in ("inProgress", "completed"):
             continue
@@ -623,7 +783,7 @@ def async_requests(state):
                 continue
             questions = []
             for index, question in enumerate(item["questions"]):
-                key = json.dumps(["request_user_input_async", item["id"], index], ensure_ascii=False, separators=(",", ":"))
+                key = _async_question_id(item["id"], index)
                 if key not in answered:
                     questions.append({"id": key, "question": question["title"], "options": [{"label": o} for o in (question.get("options") or [])]})
             if questions:

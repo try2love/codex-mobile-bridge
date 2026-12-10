@@ -21,9 +21,42 @@ class TerminalSessionMissing(KeyError):
     pass
 
 
+class TerminalProjectUnavailable(ValueError):
+    pass
+
+
+def directory_root(root, directory='project', *, reader=None):
+    from bridge.platforms.posix.terminal import terminal_directory, TerminalProjectUnavailable as MissingProject
+    if directory not in ('project', 'home'):
+        raise ValueError('无效终端目录范围')
+    if reader is None:
+        try:
+            return terminal_directory(root, directory)
+        except MissingProject as error:
+            raise TerminalProjectUnavailable(str(error)) from None
+    # This source is standalone: SSH/WSL must resolve the target user's home,
+    # never map a remote path onto the gateway filesystem.
+    from bridge.resources import source_text
+    source = source_text('platforms/posix/terminal.py')
+    source += ('\ntry:\n result={"cwd":terminal_directory(' + repr(root) + ', ' + repr(directory) + ')}\n'
+               'except TerminalProjectUnavailable as error:\n result={"error":str(error),"projectUnavailable":True}\n'
+               'except PermissionError as error:\n result={"error":str(error),"permission":True}\n'
+               'except (ValueError,OSError) as error:\n result={"error":str(error)}\n'
+               'print(json.dumps(result))\n')
+    result = reader(source)
+    if result.get('error'):
+        error = (TerminalProjectUnavailable if result.get('projectUnavailable') else
+                 PermissionError if result.get('permission') else ValueError)
+        raise error(result['error'])
+    cwd = result.get('cwd')
+    if not isinstance(cwd, str) or not cwd.startswith('/') or '\x00' in cwd:
+        raise ValueError('远程终端目录未能核验')
+    return cwd
+
+
 class CommandJob:
     def __init__(self, root, command):
-        self.lock = threading.RLock()
+        self.lock = threading.RLock(); self.changed = threading.Event()
         self.text = ''; self.end = 0; self.code = None; self.reason = ''
         self.done = threading.Event(); self.created = time.monotonic()
         self.command = command; self.root = str(root)
@@ -42,6 +75,13 @@ class CommandJob:
     def append(self, text):
         with self.lock:
             self.end += len(text); self.text = (self.text + text)[-MAX_OUTPUT:]
+            if text: self.changed.set()
+
+    def wait_for_output(self, previous, delay):
+        with self.lock:
+            if previous != (self.end, self.done.is_set()): return
+            self.changed.clear()
+        self.changed.wait(delay)
 
     def _read(self):
         decoder = codecs.getincrementaldecoder('utf-8')('replace')
@@ -53,7 +93,7 @@ class CommandJob:
             self.append(decoder.decode(b'', final=True))
             self.code = self.process.wait()
         finally:
-            self.process.stdout.close(); self.done.set()
+            self.process.stdout.close(); self.done.set(); self.changed.set()
 
     def _timeout(self):
         if not self.done.wait(MAX_SECONDS): self.stop('命令已达到 30 分钟运行上限')
@@ -117,7 +157,7 @@ class RemoteCommandJob(CommandJob):
     def __init__(self, alias, root, command):
         if not alias or alias.startswith('-') or any(c.isspace() for c in alias):
             raise ValueError('SSH 别名无效')
-        self.lock = threading.RLock(); self.text = ''; self.end = 0; self.code = None; self.reason = ''
+        self.lock = threading.RLock(); self.changed = threading.Event(); self.text = ''; self.end = 0; self.code = None; self.reason = ''
         self.done = threading.Event(); self.created = time.monotonic(); self.command = command; self.root = str(root)
         source = Path(__file__).read_text(encoding='utf-8')
         source += '\nserve_remote(' + repr(str(root)) + ', ' + repr(command) + ')\n'
@@ -141,7 +181,7 @@ class RemoteCommandJob(CommandJob):
             for line in self.process.stdout:
                 event = json.loads(line)
                 if event['reset']:
-                    with self.lock: self.text = event['output'][-MAX_OUTPUT:]; self.end = event['cursor']
+                    with self.lock: self.text = event['output'][-MAX_OUTPUT:]; self.end = event['cursor']; self.changed.set()
                 else: self.append(event['output'])
                 if not event['running']:
                     self.code = event['exitCode']; self.reason = event['message']; finished = True
@@ -151,7 +191,7 @@ class RemoteCommandJob(CommandJob):
         finally:
             self.process.stdout.close()
             if not finished: self.process.kill()
-            self.process.wait(); self.process.stdin.close(); self.done.set()
+            self.process.wait(); self.process.stdin.close(); self.done.set(); self.changed.set()
 
     def stop(self, reason='已停止'):
         if self.done.is_set(): return
@@ -206,6 +246,9 @@ class TerminalManager:
         with self.lock:
             if key in self.closed: raise ValueError('此终端已关闭，请打开新终端')
             if key in self.sessions: return self.sessions[key].read()
+            # An existing PTY retains its directory, even if the original
+            # project disappeared or a later open request selected home.
+            if callable(root): root = root()
             if not root or (not alias and session_factory is None and not Path(root).is_dir()): raise ValueError('聊天项目目录不可用')
             active = [k for k, job in self.sessions.items() if not job.done.is_set()]
             if len(active) >= 16 or sum(k[0] == owner for k in active) >= 4: raise ValueError('请先关闭其他终端')
@@ -221,6 +264,11 @@ class TerminalManager:
             session = self.sessions.get((owner, thread, identifier))
             if session is None: raise TerminalSessionMissing('终端已关闭或不属于当前登录，请重新打开')
             return session
+
+    def active_ids(self):
+        with self.lock:
+            tasks = list(self.jobs.items()) + list(self.sessions.items())
+            return [list(key) for key, job in tasks if not job.done.is_set()]
 
     def close(self):
         with self.lock: jobs = list(self.jobs.values()) + list(self.sessions.values())

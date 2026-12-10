@@ -22,9 +22,12 @@ class DeepSeekTurnTests(unittest.TestCase):
     def detail(self, records):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             root = Path(folder)
-            (root/'connection.json').write_text('{"token":"fixture","endpoint":"unused"}')
             (root/'endpoint.json').write_text('{"port":32123,"pid":32124}')
             adapter = DeepSeek(root, root/'home')
+            profile = adapter.home/'profiles/desktop/cordis.patch.yml'
+            profile.parent.mkdir(parents=True)
+            profile.write_text('[]')
+            adapter.ensure_installed()
             class Opener:
                 def open(self, request, timeout):
                     return io.BytesIO(json.dumps({'session': {'id': 'one', 'status': 'idle'},

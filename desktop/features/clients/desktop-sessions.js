@@ -6,7 +6,7 @@ class DesktopConnectionsPanel {
     this.deepseekHome.placeholder=this.configurationExample('deepseek');
     const add=document.getElementById('add-client');if(add)add.onclick=()=>this.addClient();
     const refresh=document.getElementById('refresh-clients');if(refresh)refresh.onclick=()=>this.scan(true);
-    document.addEventListener('visibilitychange',()=>{this.syncPolling();if(!document.hidden)this.pollClients();});
+    document.addEventListener('visibilitychange',()=>{this.syncPolling();if(!document.hidden)this.readVisibleClients();});
     root.querySelectorAll('[data-desktop-action]').forEach(button=>button.onclick=()=>button.dataset.desktopAction==='scan'?this.scan(true):this.action(button.dataset.desktopAction));
     root.querySelector('[data-desktop-choose]').onclick=async()=>{try{const path=await api.choose('folder');if(path)this.deepseekHome.value=path;}catch(error){feedback(error.message,true);}};
     document.addEventListener('bridge-language',()=>{this.renderClients();this.renderScan();});
@@ -100,13 +100,23 @@ class DesktopConnectionsPanel {
   }
   syncPolling(){
     const visible=!document.hidden&&!document.getElementById('clients-page').hidden;
+    // Native apps can start or exit without changing a profile file. Reuse the
+    // same visible-only read loop for those changes and pending native startup.
     const interval=visible?(this.clientsPending||this.managementClients().some(client=>this.connection(client).waiting)?2000:15000):0;
     if(interval===(this.pollInterval||0))return;
     clearInterval(this.pollTimer);this.pollInterval=interval;
-    if(interval)this.pollTimer=setInterval(()=>this.pollClients(),interval);
+    if(interval)this.pollTimer=setInterval(()=>this.pollClients(interval===2000),interval);
   }
   pollClients(fast=false){
-    if(document.hidden||document.getElementById('clients-page').hidden||(this.hasUncertain()&&!this.clientsPending)||(fast&&!this.clientsPending&&!this.managementClients().some(client=>this.connection(client).waiting)))return;
+    if(fast&&!this.clientsPending&&!this.managementClients().some(client=>this.connection(client).waiting))return;
+    return this.readVisibleClients();
+  }
+  async readVisibleClients(afterCurrent=false){
+    if(document.hidden||document.getElementById('clients-page').hidden||(this.hasUncertain()&&!this.clientsPending))return;
+    if(afterCurrent&&this.clientsLoading){
+      await this.clientsLoading;
+      return this.readVisibleClients();
+    }
     return this.refreshClients();
   }
   async scan(manual=false){
@@ -192,9 +202,9 @@ class DesktopConnectionsPanel {
     const before=this.clients;
     this.operationFailures??=new Map();this.operationFailures.delete(id);
     this.busy=true;this.pendingClient={id,enabled,quitDesktop,forceDesktop};this.clientsRevision++;this.statusRevision++;
-    this.clients=this.withClientEnabled(id,enabled);
+    if(!(id==='codex'&&client.quitConfirmationSupported===true&&quitDesktop&&!forceDesktop))this.clients=this.withClientEnabled(id,enabled);
     this.renderClients();this.renderScan();
-    try{const value=await ClientLifecycle.request(()=>this.api.desktopSessions({action:'toggle-client',provider:id,enabled,...intent,...(!enabled?{quitDesktop}:{}),...(forceDesktop?{forceDesktop:true,forceConfirmed:true}:{}),...(acknowledgeUnavailable?{acknowledgeUnavailable:true}:{})}),{timeout:this.lifecycleTimeout??45000});if(value.clients)this.clients=value.clients;this.gatewayRunning=value.gatewayRunning??this.gatewayRunning;this.windowsSession=value.windowsSession??this.windowsSession;}
+    try{const value=await ClientLifecycle.toggleRequest(client,{action:'toggle-client',provider:id,enabled,...intent,...(!enabled?{quitDesktop}:{}),...(forceDesktop?{forceDesktop:true,forceConfirmed:true}:{}),...(acknowledgeUnavailable?{acknowledgeUnavailable:true}:{})},payload=>this.api.desktopSessions(payload),{timeout:this.lifecycleTimeout??45000});if(value.clients)this.clients=value.clients;this.gatewayRunning=value.gatewayRunning??this.gatewayRunning;this.windowsSession=value.windowsSession??this.windowsSession;}
     catch(error){this.operationFailures.set(id,{...ClientLifecycle.failure(initializeDesktop?'initialize':enabled?'enable':forceDesktop?'force':quitDesktop?'quit':'disable',error,'desktop'),connectionMode:intent.connectionMode});this.clients=before;this.feedback(error.message,true);}
     finally{this.busy=false;this.pendingClient=null;this.renderClients();this.renderScan();await this.refreshClients(true);}
   }
@@ -260,8 +270,8 @@ class DesktopConnectionsPanel {
     cancel.onclick=()=>dialog.close();actions.append(choose,scan,save,cancel);form.append(...(wslSupported?[environmentLabel]:[]),...(application?[]:[nameLabel]),...(wslSupported?[distributionLabel,userLabel]:[]),homeLabel,help,candidates,error,actions);dialog.append(title,form);dialog.addEventListener('close',()=>{closed=true;dialog.remove();});document.body.append(dialog);dialog.showModal();
     home.focus();
   }
-  visibleClients(){
-    return this.managementClients().filter(client=>client.installed||client.cliAvailable||client.configured||client.enabled||client.connected||client.running||client.kind==='desktop-profile'||client.bindingMode==='manual');
+  visibleClients(clients=this.clients||[]){
+    return this.managementClients(clients).filter(client=>client.installed||client.cliAvailable||client.configured||client.enabled||client.connected||client.running||client.kind==='desktop-profile'||client.bindingMode==='manual');
   }
   renderClients(){
     this.renderDetails();
@@ -381,7 +391,7 @@ class DesktopConnectionsPanel {
     let value=null,busy=false,stale=true,picker;
     const currentSource=()=>value?.surfaces?.find(row=>row.id===source.value),currentSession=()=>currentSource()?.sessions?.find(row=>row.id===session.value);
     const option=(label,id)=>{const n=node('option',label);n.value=id;return n;};
-    const updateModel=()=>{saveModel.disabled=busy||stale||!value?.enabled||!currentSource()?.connected||!currentSession()||!picker?.valid()||picker.selection().model===currentSession()?.model;};
+    const updateModel=()=>{const row=currentSession(),choice=picker?.valid()?picker.selection():null;saveModel.disabled=busy||stale||!value?.enabled||!currentSource()?.connected||!row||!choice||(choice.model===(row.model||'')&&(choice.effort||'')===(row.effort||''));};
     picker=new window.BridgeCreationModelPicker({root:modelRoot,cache:new Map(),namespace:()=>[client.id,source.value],onChange:updateModel,fallbackCapabilities:{manualModels:true,manualEffort:false,effort:false}});
     picker.manualModel.placeholder=BridgeI18n.t('完整原生模型标识，例如 MODEL_PLACEHOLDER_M525');
     const render=()=>{
@@ -395,7 +405,7 @@ class DesktopConnectionsPanel {
       updateModel();
     };
     const selectSession=async()=>{const row=currentSession(),surface=source.value,sid=session.value;permission.replaceChildren(...(value?.permissionOptions||[]).map(o=>option(o.label,o.value)));permission.value=row?.permissionMode||'desktop';const same=picker.scope===JSON.stringify([surface,sid]);if(!same)picker.clear();render();if(!row||!value?.enabled||!currentSource()?.connected)return;
-      await picker.load(JSON.stringify([surface,sid]),async refresh=>({...await this.api.desktopSessions({action:'antigravity-management',operation:'catalog',surface,sessionId:sid,refresh}),currentModel:row.model||''}),same);};
+      await picker.load(JSON.stringify([surface,sid]),async refresh=>{const catalog=await this.api.desktopSessions({action:'antigravity-management',operation:'catalog',surface,sessionId:sid,refresh});return {...catalog,currentModel:row.model||catalog.currentModel||'',currentEffort:row.effort||catalog.currentEffort||''};},same);};
     const selectSource=async()=>{const rows=currentSource()?.sessions||[],previous=session.value;session.replaceChildren(...rows.map(row=>option(row.title||'新会话',row.id)));session.value=rows.some(row=>row.id===previous)?previous:rows[0]?.id||'';await selectSession();};
     const read=async()=>{value=await this.api.desktopSessions({action:'antigravity-management',operation:'list'});stale=false;const previous=source.value;source.replaceChildren(...(value.surfaces||[]).map(row=>option(row.name,row.id)));source.value=value.surfaces?.some(row=>row.id===previous)?previous:value.surfaces?.find(row=>row.historyAvailable)?.id||value.surfaces?.[0]?.id||'';};
     const run=async task=>{if(busy)return;busy=true;error.textContent='';render();let ok=false;try{await task();ok=true;}catch(e){stale=true;error.textContent=BridgeI18n.t(e.message);}finally{busy=false;render();}return ok;};
@@ -500,7 +510,7 @@ class DesktopConnectionsPanel {
       const preview=await ClientLifecycle.request(()=>this.api.desktopSessions({action:'deepseek-recovery-preview',restart}),{timeout:this.statusTimeout??10000,uncertain:false,message:'客户端状态读取超时，请重试。'});
       if(preview.busy)throw Error(preview.message||'DSH 仍有任务运行或等待确认，请先在桌面结束任务');
       if(!preview.canRecover)throw Error(preview.message||'当前 DSH 进程无法安全恢复，请在桌面检查后重新扫描');
-      const t=BridgeI18n.t,prompt=preview.configurationRepair?[t('旧接入目录已不存在。将备份完整配置，仅替换失效的网关接入项，然后重新打开 DSH。'),preview.oldDirectory+' → '+preview.newDirectory].join('\n\n'):[t(restart?'将完整退出 DSH 的桌面和后台进程，更新接入后重新打开。':'将完整退出 DSH 的桌面和后台进程。'),t('桌面进程：')+(preview.guiCount||0)+' · '+t('后台进程：')+(preview.backgroundCount||0),preview.requiresUnknownConfirmation?t('部分后台进程无法核验任务状态。确认继续表示你已检查并结束任务、保存工作。'):t('请确认已保存工作。')].join('\n\n');
+      const t=BridgeI18n.t,prompt=preview.configurationRepair?[t(preview.sourceRepair?'将备份并更新原目录中的接入脚本，保留原凭据和绑定，然后重新打开 DSH。':'旧接入目录已不存在。将备份完整配置，仅替换失效的网关接入项，然后重新打开 DSH。'),preview.oldDirectory+' → '+preview.newDirectory].join('\n\n'):[t(restart?'将完整退出 DSH 的桌面和后台进程，更新接入后重新打开。':'将完整退出 DSH 的桌面和后台进程。'),t('桌面进程：')+(preview.guiCount||0)+' · '+t('后台进程：')+(preview.backgroundCount||0),preview.requiresUnknownConfirmation?t('部分后台进程无法核验任务状态。确认继续表示你已检查并结束任务、保存工作。'):t('请确认已保存工作。')].join('\n\n');
       if(!window.confirm(prompt))return;
       attempted=true;this.operationFailures??=new Map();this.operationFailures.delete('deepseek');
       const value=await ClientLifecycle.request(()=>this.api.desktopSessions({action:'deepseek-recovery-confirm',token:preview.token,confirmed:true,...(preview.configurationRepair?{confirmConfigurationRepair:true}:{}),...(preview.requiresUnknownConfirmation?{acknowledgeUnknown:true}:{})}),{timeout:this.lifecycleTimeout??45000});

@@ -48,6 +48,8 @@ WRITES = {'send', 'stop', 'settings', 'respond', 'create', 'access', 'resume', '
 
 CLAUDE_HISTORY_NOTICE = '客户端尚未提供当前可选模型，历史模型仅供查看'
 
+ANTIGRAVITY_MODEL_REFRESH_SECONDS = 60
+
 LIFECYCLE_GATE_WAIT = 2
 
 
@@ -191,10 +193,15 @@ class ClientAdapters(dict):
             self.factories.pop(provider, None)
             super().__setitem__(provider, adapter)
 
+    def pop(self, provider, *default):
+        with self.lock:
+            self.factories.pop(provider, None)
+            return super().pop(provider, *default)
+
     def discard(self, provider):
         with self.lock:
             self.factories.pop(provider, None)
-            self.pop(provider, None)
+            super().pop(provider, None)
 
 
 class DesktopSessions:
@@ -222,6 +229,7 @@ class DesktopSessions:
         self.cli_sync_status = {}
         self.deepseek_recovery = None
         self.claude_quit = None
+        self.codex_quit = None
         self.zcode_pipe = None
         self.directory = Path(directory)/'desktop-sessions'
         from bridge.features.workspace.history_images import HistoryImages
@@ -308,13 +316,13 @@ class DesktopSessions:
     def _make_deepseek(self):
         binding = self.config.get('deepseekManualBinding')
         if binding:
-            from bridge.clients.deepseek.manual import ManualDeepSeek
+            from bridge.clients.deepseek.manual import ManualDeepSeek, PluginUpgradeRequired
             try:
                 adapter = ManualDeepSeek(binding['file'], binding['instanceId'])
                 self.deepseek_restore_error = None
                 return adapter
             except (OSError, ValueError, TypeError, KeyError) as exc:
-                self.deepseek_restore_error = '手动 DSH 绑定无法验证，请重新绑定；不会切换到其他实例'
+                self.deepseek_restore_error = str(exc) if isinstance(exc, PluginUpgradeRequired) else '手动 DSH 绑定无法验证，请重新绑定；不会切换到其他实例'
                 raise BridgeUnavailable(self.deepseek_restore_error) from exc
         adapter = DeepSeek(self.directory/'deepseek',
                            str(self.instance.profile.home) if self.instance else self.config.get('deepseekHome'))
@@ -323,7 +331,8 @@ class DesktopSessions:
                 adapter.use_existing(self.config['deepseekAdapterDirectory'])
                 self.deepseek_restore_error = None
             except (OSError, ValueError, TypeError) as exc:
-                self.deepseek_restore_error = '已有 Harness 接入无法验证，请重新扫描'
+                from bridge.clients.deepseek.provenance import ProvenanceError
+                self.deepseek_restore_error = str(exc) if isinstance(exc, ProvenanceError) else '已有 Harness 接入无法验证，请重新扫描'
                 self.config.setdefault('setup', {})['deepseek'] = {'setupStatus': 'failed', 'reason': self.deepseek_restore_error}
                 raise BridgeUnavailable(self.deepseek_restore_error) from exc
         return adapter
@@ -499,10 +508,12 @@ class DesktopSessions:
         row = self.config.get('discovered', {}).get('antigravity', {})
         explicit_home = self.config.get('antigravityHome')
         if not explicit_home and not row.get('installed'):
-            existing = self.adapters.pop('antigravity', None)
+            with getattr(self.adapters, 'lock', nullcontext()):
+                existing = self.adapters.pop('antigravity', None)
+                if hasattr(self.adapters, 'discard'):
+                    self.adapters.discard('antigravity')
             if existing is not None and hasattr(existing, 'close'):
                 existing.close()
-            self.adapters.discard('antigravity')
             return
         directory = self.directory/'antigravity'
         home = explicit_home
@@ -834,7 +845,15 @@ class DesktopSessions:
         if not self.enabled(provider):
             return False
         adapter = self.adapters[provider]
-        if provider in ('zcode', 'antigravity'):
+        if provider == 'zcode':
+            return adapter.status().get('connected') is True
+        if provider == 'antigravity':
+            store = getattr(adapter, 'store', None)
+            if store is not None and callable(getattr(store, 'resolve_session', None)):
+                row = store.resolve_session(sid)
+                if not row:
+                    return False
+                return adapter.cli.available(row['surfaceDirKey']) is True
             return adapter.status().get('connected') is True
         if provider == 'deepseek':
             return (adapter.directory/'endpoint.json').is_file()
@@ -862,6 +881,10 @@ class DesktopSessions:
                      adapter.remote_cli.owned.get(sid))
         return bool(owned and getattr(owned, 'model_list_unsupported', False))
 
+    @staticmethod
+    def _model_refresh_seconds(provider):
+        return ANTIGRAVITY_MODEL_REFRESH_SECONDS if provider == 'antigravity' else MODEL_REFRESH_SECONDS
+
     def _cached_model_result(self, provider, sid, identity, persisted, *, error=None, unavailable=False):
         if self._model_identity(provider, sid) != identity:
             raise BridgeUnavailable('客户端账号或配置已变化，请重试')
@@ -872,7 +895,7 @@ class DesktopSessions:
             result['notice'] = '请先继续这条会话' if provider == 'claude' else '桌面客户端未连接'
         elif provider == 'claude':
             result['capabilities'] = self._cli_model_capabilities(sid, identity)
-        result['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= MODEL_REFRESH_SECONDS else 'fresh',
+        result['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= self._model_refresh_seconds(provider) else 'fresh',
                            'updatedAt': persisted[0], 'identity': identity}
         if error:
             result['modelError'] = error
@@ -885,14 +908,37 @@ class DesktopSessions:
     def _catalog_models(self, provider, sid, body):
         native_claude = provider == 'claude' and sid in self.adapters[provider].index
         if provider in ('deepseek', 'zcode', 'antigravity') or native_claude:
-            identity = self._model_identity(provider, sid)
-            surface = (self.adapters[provider].store.resolve_session(sid)['surfaceDirKey'] if provider == 'antigravity'
-                       else self.adapters[provider].index[sid]['backend'] if native_claude else None)
+            if provider == 'antigravity':
+                row = self.adapters[provider].store.resolve_session(sid)
+                if row is None:
+                    raise ValueError('找不到此 Antigravity 会话')
+                surface = row['surfaceDirKey']
+                identity = None
+            else:
+                identity = self._model_identity(provider, sid)
+                surface = self.adapters[provider].index[sid]['backend'] if native_claude else None
             value = self._desktop_model_directory(provider, surface, refresh=body.get('refresh') is True)
-            if self._model_identity(provider, sid) != identity or value.get('cache', {}).get('identity') != identity:
+            actual_identity = value.get('cache', {}).get('identity')
+            if provider == 'antigravity':
+                identity = actual_identity
+            if not identity or actual_identity != identity:
                 raise BridgeUnavailable('客户端账号或配置已变化，请重试')
             value = {**ModelStore.directory(value), **{key: value[key] for key in
                      ('cache', 'notice', 'modelError') if key in value}}
+            if provider == 'antigravity':
+                adapter = self.adapters[provider]
+                saved = getattr(adapter, '_settings', {}).get(sid, {})
+                raw_model = saved.get('model') or ''
+                raw_effort = saved.get('effort') or ''
+                resolve_display = getattr(getattr(adapter, 'cli', None), 'resolve_model_display', None)
+                if callable(resolve_display):
+                    proj_model, proj_effort, _ = resolve_display(surface, raw_model, raw_effort)
+                else:
+                    proj_model, proj_effort = raw_model, raw_effort
+                if proj_model:
+                    value['currentModel'] = proj_model
+                if proj_effort:
+                    value['currentEffort'] = proj_effort
             if not self._model_live(provider, sid):
                 value['capabilities'] = {'models': False, 'effort': False}
                 value['notice'] = '桌面客户端未连接'
@@ -902,6 +948,9 @@ class DesktopSessions:
             elif native_claude:
                 native = self.adapters[provider].session_capabilities(surface)
                 value['capabilities'] = {key: native[key] for key in ('models', 'effort', 'manualModels', 'manualEffort')}
+            # Display projection and capability probes can read native state too.
+            if self._model_identity(provider, sid) != identity:
+                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
             return value
         identity = self._model_identity(provider, sid)
         refresh = body.get('refresh') is True
@@ -911,7 +960,7 @@ class DesktopSessions:
             persisted = None
         if persisted and not refresh:
             if (self._model_live(provider, sid) and not self._model_refresh_unsupported(provider, sid)
-                    and time.time() - persisted[0] >= MODEL_REFRESH_SECONDS):
+                    and time.time() - persisted[0] >= self._model_refresh_seconds(provider)):
                 self._start_model_refresh(provider, sid, identity)
             elif self._model_live(provider, sid) and not self._model_refresh_unsupported(provider, sid):
                 self._schedule_model_refresh(provider, sid, identity, persisted[0])
@@ -988,7 +1037,7 @@ class DesktopSessions:
                 self.model_timers.pop(identity).cancel()
             if self.closed.is_set() or not self.enabled(provider) or self._model_refresh_unsupported(provider, sid) or identity in self.model_timers:
                 return
-            delay = max(60 if retry else 1, updated_at + MODEL_REFRESH_SECONDS - time.time())
+            delay = max(60 if retry else 1, updated_at + self._model_refresh_seconds(provider) - time.time())
             def due():
                 with self.model_lock:
                     self.model_timers.pop(identity, None)
@@ -1068,18 +1117,22 @@ class DesktopSessions:
                 return False
         return (adapter.directory/'endpoint.json').is_file()
 
-    def _account_model_result(self, provider, identity, persisted, error=None, surface=None):
+    def _verify_account_model_identity(self, provider, surface, identity, binding):
         if self._account_model_identity(provider, surface) != identity:
             raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+        with self.read_lock:
+            if self.closed.is_set() or self.binding_epochs[provider] != binding:
+                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+
+    def _account_model_result(self, provider, identity, persisted, error=None, surface=None, *, binding):
         value = ModelStore.directory(persisted[1])
-        value['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= MODEL_REFRESH_SECONDS else 'fresh',
+        value['cache'] = {'state': 'stale' if error or time.time()-persisted[0] >= self._model_refresh_seconds(provider) else 'fresh',
                           'updatedAt': persisted[0], 'identity': identity}
         if error:
             value['modelError'] = error
         elif provider == 'antigravity' and self._account_model_live(provider, surface=surface):
             value = self.adapters[provider].cli.overlay_live_quota(surface, value)
-        if self._account_model_identity(provider, surface) != identity:
-            raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+        self._verify_account_model_identity(provider, surface, identity, binding)
         return value
 
     def _account_models(self, provider, refresh=False, surface=None, *, refresh_if=None):
@@ -1093,9 +1146,14 @@ class DesktopSessions:
             except (OSError, sqlite3.DatabaseError, ValueError):
                 pass
             if persisted and not refresh:
-                if self._account_model_live(provider, surface=surface):
-                    self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
-                return self._account_model_result(provider, identity, persisted, surface=surface)
+                live = self._account_model_live(provider, surface=surface)
+                expired = (provider == 'antigravity' and live and
+                           time.time() - persisted[0] >= self._model_refresh_seconds(provider))
+                if not expired:
+                    if live:
+                        self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
+                    result = self._account_model_result(provider, identity, persisted, surface=surface, binding=binding)
+                    return result
         with self.model_lock:
             lock = self.model_locks.setdefault(identity, threading.Lock())
         with lock:
@@ -1105,21 +1163,23 @@ class DesktopSessions:
                 except (OSError, sqlite3.DatabaseError, ValueError):
                     persisted = None
                 if persisted:
-                    if refresh_if is None:
-                        return self._account_model_result(provider, identity, persisted, surface=surface)
                     live = self._account_model_live(provider, surface=surface)
-                    if not live or not refresh_if(persisted[1]):
-                        if live:
+                    expired = (provider == 'antigravity' and live and
+                               time.time() - persisted[0] >= self._model_refresh_seconds(provider))
+                    if not expired:
+                        if refresh_if is None or not live:
+                            if live:
+                                self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
+                            result = self._account_model_result(provider, identity, persisted, surface=surface, binding=binding)
+                            return result
+                        if not refresh_if(persisted[1]):
                             self._schedule_account_model_refresh(provider, identity, persisted[0], surface=surface)
-                        return self._account_model_result(provider, identity, persisted, surface=surface)
+                            result = self._account_model_result(provider, identity, persisted, surface=surface, binding=binding)
+                            return result
                     refresh = True
-            if refresh_if is not None:
-                # Resolve a cache miss against the same account after waiting for its lock.
-                if self._account_model_identity(provider, surface) != identity:
-                    raise BridgeUnavailable('客户端账号或配置已变化，请重试')
-                with self.read_lock:
-                    if self.closed.is_set() or self.binding_epochs[provider] != binding:
-                        raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+            # Disk reads, callbacks and waiting for another reader can all span
+            # an external account change, even without a gateway rebind.
+            self._verify_account_model_identity(provider, surface, identity, binding)
             try:
                 if provider == 'claude':
                     store = self._account_store(provider)
@@ -1143,37 +1203,33 @@ class DesktopSessions:
                             value = {**native, 'groups': groups, 'models': list(models.values()), 'modelSourcesVersion': 1}
                 else:
                     value = (self._read(provider, 'account', None, {'surface': surface, 'refresh': refresh})
-                             if surface is not None else self._read(provider, 'account'))
+                             if surface is not None else
+                             self._read(provider, 'account', None, {'refresh': True}) if provider == 'antigravity' and refresh
+                             else self._read(provider, 'account'))
             except (OSError, ValueError, BridgeUnavailable):
                 # A rebind rejection is not a catalog outage, even when the
                 # restored credentials resolve to the same model identity.
-                with self.read_lock:
-                    if self.closed.is_set() or self.binding_epochs[provider] != binding:
-                        raise BridgeUnavailable('客户端账号或配置已变化，请重试')
-                if self._account_model_identity(provider, surface) != identity:
-                    raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+                self._verify_account_model_identity(provider, surface, identity, binding)
                 if persisted:
-                    return self._account_model_result(provider, identity, persisted, '模型目录刷新失败，已保留上次结果', surface=surface)
+                    result = self._account_model_result(provider, identity, persisted, '模型目录刷新失败，已保留上次结果', surface=surface, binding=binding)
+                    return result
                 return {'models': [], 'modelError': '模型目录暂不可用，可手动填写',
                         'cache': {'state': 'unavailable', 'updatedAt': None, 'identity': identity}}
-            if self._account_model_identity(provider, surface) != identity:
-                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+            self._verify_account_model_identity(provider, surface, identity, binding)
             if (value.get('modelError') or value.get('capabilities', {}).get('models') is False
                     or not isinstance(value.get('models'), list)
                     or not value.get('models') and not any(group.get('models') for group in value.get('groups', []) if isinstance(group, dict))):
                 if persisted:
-                    return self._account_model_result(provider, identity, persisted,
-                                                      value.get('modelError') or '模型目录刷新失败，已保留上次结果', surface=surface)
-                if self._account_model_identity(provider, surface) != identity:
-                    raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+                    result = self._account_model_result(provider, identity, persisted,
+                                                        value.get('modelError') or '模型目录刷新失败，已保留上次结果', surface=surface, binding=binding)
+                    return result
                 return {**value, 'cache': {'state': 'unavailable', 'updatedAt': None, 'identity': identity}}
             try:
                 updated_at = self.model_store.write(identity, ModelStore.directory(value))
                 self._schedule_account_model_refresh(provider, identity, updated_at, replace=True, surface=surface)
             except (OSError, sqlite3.DatabaseError):
                 updated_at = time.time()
-            if self._account_model_identity(provider, surface) != identity:
-                raise BridgeUnavailable('客户端账号或配置已变化，请重试')
+            self._verify_account_model_identity(provider, surface, identity, binding)
             return {**value, 'cache': {'state': 'fresh', 'updatedAt': updated_at, 'identity': identity}}
 
     def _schedule_account_model_refresh(self, provider, identity, updated_at, replace=False, surface=None):
@@ -1182,7 +1238,8 @@ class DesktopSessions:
                 self.model_timers.pop(identity).cancel()
             if self.closed.is_set() or not self.gateway_running or not self.enabled(provider) or identity in self.model_timers:
                 return
-            delay = max(1, updated_at + MODEL_REFRESH_SECONDS - time.time())
+            refresh_seconds = self._model_refresh_seconds(provider)
+            delay = max(1, updated_at + refresh_seconds - time.time())
             def due():
                 with self.model_lock:
                     self.model_timers.pop(identity, None)
@@ -1199,7 +1256,7 @@ class DesktopSessions:
                                 record = self.model_store.read(identity)
                                 if record:
                                     self._schedule_account_model_refresh(provider, identity,
-                                        max(record[0], time.time()-MODEL_REFRESH_SECONDS+300), surface=surface)
+                                        max(record[0], time.time()-refresh_seconds+min(refresh_seconds, 300)), surface=surface)
                         except (OSError, sqlite3.DatabaseError, ValueError, BridgeUnavailable):
                             pass
             timer = threading.Timer(delay, due)
@@ -1237,9 +1294,22 @@ class DesktopSessions:
         return json.dumps([provider, str(adapter.directory), str(getattr(adapter, 'home', '')),
                            row.get('host', 'local'), row.get('backend', 'desktop')], ensure_ascii=False)
 
+    def _antigravity_session_row(self, sid):
+        adapter = self.adapters['antigravity']
+        store = getattr(adapter, 'store', None)
+        if store is None or not callable(getattr(store, 'resolve_session', None)):
+            return None
+        raw = store.resolve_session(sid)
+        if not raw:
+            return None
+        build = getattr(adapter, '_session', None)
+        return build(raw) if callable(build) else dict(raw)
+
     def _metadata_row(self, provider, sid):
         result = self._adapter_call(provider, 'list', None, {})
         row = next((row for row in result.get('sessions', []) if row.get('id') == sid), None)
+        if not row and provider == 'antigravity':
+            row = self._antigravity_session_row(sid)
         if not row:
             raise ValueError('原会话暂不可读，请刷新列表后重试')
         return row
@@ -1292,6 +1362,7 @@ class DesktopSessions:
     def _list_activity(self, provider, adapter, binding, rows):
         """Enrich list indicators asynchronously; never wait for transcripts on list load."""
         candidates = []
+        lightweight = getattr(adapter, 'supports_lightweight_detail', False) is True
         with self.read_lock:
             if self.closed.is_set() or self.binding_epochs[provider] != binding:
                 return
@@ -1302,7 +1373,13 @@ class DesktopSessions:
                 if cached:
                     row.update({name: value for name, value in cached[1].items() if name != 'lastUserInputAt' or name not in row})
                 if cached is None or cached[0] != signature or (cached[1].get('turnStatus') == 'inProgress' and row.get('status') != 'active'):
-                    candidates.append((key, signature))
+                    if (row.get('lastUserInputAt') is not None and row.get('status') != 'active'
+                            and not (cached and cached[1].get('turnStatus') == 'inProgress')):
+                        fields = {name: row[name] for name in ('turnId', 'turnStatus') if name in row}
+                        fields['lastUserInputAt'] = row['lastUserInputAt']
+                        self.activity[key] = (signature, fields)
+                    else:
+                        candidates.append((key, signature))
             # Keep only current-account/current-list presentation state.
             valid = {(provider, binding, row['id']) for row in rows}
             self.activity = {k: v for k, v in self.activity.items() if k[0] != provider or k in valid}
@@ -1318,7 +1395,8 @@ class DesktopSessions:
                         if self.closed.is_set() or self.binding_epochs[provider] != binding or self.adapters.get(provider) is not adapter:
                             return
                     try:
-                        detail = self._read(provider, 'detail', key[2])
+                        detail = (self._read(provider, 'detail', key[2], {'background': True})
+                                  if lightweight else self._read(provider, 'detail', key[2]))
                         if detail.get('connected') is False:
                             continue
                         row = detail.get('session') or {}
@@ -1360,14 +1438,20 @@ class DesktopSessions:
         rows = (adapter.remote_cli.wsl.project_environments(**scoped) if provider == 'claude' and
                 not self.config.get('enabled', {}).get('claude', False) and self._wsl_claude_enabled()
                 else adapter.project_environments(**scoped))
+        account_identity = None
+        account_identity_error = None
         result = []
         for row in rows:
             scope = row['scope']
             if row['surface'] != 'cli' or provider == 'antigravity':
-                try:
-                    scope += '|' + self._account_model_identity(provider)
-                except (OSError, ValueError, KeyError, TypeError, BridgeUnavailable):
+                if account_identity is None and account_identity_error is None:
+                    try:
+                        account_identity = self._account_model_identity(provider)
+                    except (OSError, ValueError, KeyError, TypeError, BridgeUnavailable) as exc:
+                        account_identity_error = exc
+                if account_identity_error is not None:
                     continue
+                scope += '|' + account_identity
             digest = hashlib.sha256(scope.encode()).hexdigest()[:24]
             result.append({**row, 'key': row['surface']+'|'+row['host']+'|'+digest})
         return result
@@ -1438,7 +1522,7 @@ class DesktopSessions:
                     return {**value, 'capabilities': {'models': True, 'effort': True, 'manualModels': True, 'manualEffort': True}}
             if persisted:
                 return {**_copy_read(persisted[1]), 'cache': {'identity': identity, 'updatedAt': persisted[0],
-                        'state': 'stale' if refresh or time.time()-persisted[0]>=MODEL_REFRESH_SECONDS else 'fresh'},
+                        'state': 'stale' if refresh or time.time()-persisted[0]>=self._model_refresh_seconds(provider) else 'fresh'},
                         **({'notice': '当前 CLI 未接入，已保留模型缓存；不会为刷新目录占用会话。'} if refresh and not found else {}),
                         'capabilities': {'models': True, 'effort': True, 'manualModels': True, 'manualEffort': True}}
             return {'models': [], 'cache': {'identity': identity, 'updatedAt': None, 'state': 'unavailable'},
@@ -1503,6 +1587,49 @@ class DesktopSessions:
             return self._adapter_call(provider, 'project-trust', None,
                 {'directoryProject': {**environment, **project}, 'confirmed': confirmed})
 
+    def _has_blocking_receipts(self, db, provider, adapter, *, sid=None, exclude_rid=None, statuses=('unknown', 'queued')):
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('request_owners', 'request_scopes')")}
+        has_owners = 'request_owners' in tables
+        has_scopes = 'request_scopes' in tables
+        if has_owners and has_scopes:
+            query = ('SELECT r.result, COALESCE(o.provider, s.provider), COALESCE(o.sid, s.sid) '
+                     'FROM requests r LEFT JOIN request_owners o ON r.id = o.id '
+                     'LEFT JOIN request_scopes s ON r.id = s.id')
+        elif has_owners:
+            query = ('SELECT r.result, o.provider, o.sid '
+                     'FROM requests r LEFT JOIN request_owners o ON r.id = o.id')
+        elif has_scopes:
+            query = ('SELECT r.result, s.provider, s.sid '
+                     'FROM requests r LEFT JOIN request_scopes s ON r.id = s.id')
+        else:
+            query = 'SELECT r.result, NULL, NULL FROM requests r'
+        params = ()
+        if exclude_rid is not None:
+            query += ' WHERE r.id != ?'
+            params = (exclude_rid,)
+        for raw, row_provider, row_sid in db.execute(query, params):
+            if row_provider is not None and row_provider != provider:
+                continue
+            if sid is not None and row_sid is not None and row_sid != '' and row_sid != sid:
+                continue
+            payload = json.loads(raw)
+            status = payload.get('status')
+            if status not in statuses:
+                continue
+            if (provider == 'antigravity' and status == 'queued'
+                    and payload.get('delivery') in ('hook-queue', 'hook-steer')):
+                hooks = getattr(adapter, 'hooks', None)
+                if hooks is None or not callable(getattr(hooks, 'get_queued_items', None)) or not row_sid:
+                    return True
+                try:
+                    if not hooks.get_queued_items(row_sid):
+                        continue
+                except (OSError, ValueError, TypeError):
+                    return True
+            return True
+        return False
+
     def _archive(self, provider, sid, body):
         if (set(body) not in ({'id', 'archived'}, {'id', 'archived', 'disconnect'}) or
                 not isinstance(body.get('archived'), bool) or not isinstance(body.get('id'), str) or
@@ -1525,7 +1652,7 @@ class DesktopSessions:
                     raise ValueError('聊天有运行、排队、审批或未知状态，请先在原客户端处理')
                 with self.db_lock:
                     db = self._receipts(adapter)
-                    if any(json.loads(row[0]).get('status') in ('unknown', 'queued') for row in db.execute('SELECT result FROM requests')):
+                    if self._has_blocking_receipts(db, provider, adapter, statuses=('unknown', 'queued')):
                         raise ValueError('此接入有排队或待核对操作，请先在原客户端处理')
                 options = {'archived': body['archived']}
                 if body.get('disconnect'):
@@ -1570,20 +1697,22 @@ class DesktopSessions:
             if not turns or turns[-1]['id'] != boundary:
                 turns.append({'id': boundary, 'messages': [], 'actionable': False,
                               'status': message.get('turnStatus'),
-                              'completionKnown': message.get('turnStatus') in ('completed', 'interrupted', 'failed')})
+                              'completionKnown': message.get('turnCompletionKnown') is not False and
+                              message.get('turnStatus') in ('completed', 'interrupted', 'failed')})
             if message.get('turnStatus'):
                 turns[-1]['status'] = message['turnStatus']
-                turns[-1]['completionKnown'] = message['turnStatus'] in ('completed', 'interrupted', 'failed')
+                turns[-1]['completionKnown'] = (message.get('turnCompletionKnown') is not False and
+                                               message['turnStatus'] in ('completed', 'interrupted', 'failed'))
             normalized = dict(message, kind=message.get('kind') or message.get('type') or message.get('role', 'unknown'))
             turns[-1]['messages'].append(normalized)
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]
-        for turn in turns[:-1]:
-            if not turn.get('status') and any(row.get('phase') == 'final_answer' for row in turn['messages']):
-                turn.update(status='completed', completionKnown=True)
         if turns and not turns[-1].get('status'):
-            turns[-1]['status'] = session.get('turnStatus') or ('inProgress' if session.get('status') == 'active' else 'completed')
+            turns[-1]['status'] = session.get('turnStatus') or ('inProgress' if session.get('status') == 'active' else 'unknown')
+        for turn in turns:
+            if not turn.get('status'):
+                turn['status'] = 'unknown'
         return turns
 
     def sync_watch_source(self, provider, sid):
@@ -2085,7 +2214,8 @@ class DesktopSessions:
                 result['projects'] = result.get('projects', []) + registered
                 result['environments'] = [self._public_project(row) for row in environments]
             if action == 'detail' and result.get('session'):
-                if (result.get('readOnly') is True or result['session'].get('readOnly') is True or
+                if (body.get('background') is True or
+                        result.get('readOnly') is True or result['session'].get('readOnly') is True or
                         provider == 'zcode' and result['session'].get('controlScope') == 'session' and
                         result.get('capabilities', {}).get('models') is False):
                     result['modelCatalogIdentity'] = result['draftAccountIdentity'] = ''
@@ -2151,10 +2281,16 @@ class DesktopSessions:
             if body['workMode'] == 'goal' and any(body.get(key) for key in ('references', 'resolvedImages', 'resolvedFiles', 'plugins')):
                 raise ValueError('请先发送附件和 Skill，再单独设定目标')
         if action == 'goal':
-            if body.get('operation') not in ('pause', 'resume', 'clear', 'edit') or not isinstance(body.get('expected'), dict):
-                raise ValueError('目标操作无效，请刷新会话后重试')
-            if body['operation'] == 'edit' and (not isinstance(body.get('objective'), str) or not 1 <= len(body['objective'].strip()) <= 4000):
-                raise ValueError('请输入 1–4000 字的目标')
+            if provider == 'antigravity':
+                if body.get('operation') != 'set' or set(body) - {'id', 'operation', 'objective'}:
+                    raise ValueError('目标操作无效，请刷新会话后重试')
+                if not isinstance(body.get('objective'), str) or not 1 <= len(body['objective'].strip()) <= 4000:
+                    raise ValueError('请输入 1–4000 字的目标')
+            else:
+                if body.get('operation') not in ('pause', 'resume', 'clear', 'edit') or not isinstance(body.get('expected'), dict):
+                    raise ValueError('目标操作无效，请刷新会话后重试')
+                if body['operation'] == 'edit' and (not isinstance(body.get('objective'), str) or not 1 <= len(body['objective'].strip()) <= 4000):
+                    raise ValueError('请输入 1–4000 字的目标')
         if action == 'edit-message' and (set(body) != {'id', 'messageId', 'text'} or not isinstance(body.get('text'), str) or not 1 <= len(body['text'].strip()) <= 100000):
             raise ValueError('请输入 1–100000 字的消息')
         if action in ('fork', 'edit-message') and (set(body) - {'id', 'messageId', *(['text'] if action == 'edit-message' else [])} or
@@ -2197,11 +2333,14 @@ class DesktopSessions:
                 db = None
                 try:
                     db = self._receipts(adapter)
-                    if action == 'revert' and any(json.loads(row[0]).get('status') in ('unknown', 'uncertain', 'queued')
-                            for row in db.execute('SELECT result FROM requests WHERE id != ?', (rid,))):
+                    if action == 'revert' and self._has_blocking_receipts(
+                            db, provider, adapter, sid=sid, exclude_rid=rid, statuses=('unknown', 'uncertain', 'queued')):
                         raise ValueError('请先核对 Antigravity 待确认操作或处理待发消息，再撤回对话')
                     result = {'status': 'unknown', 'id': rid, 'message': '结果待核对，请检查桌面原会话；相同请求不会重复执行'}
                     inserted = db.execute('INSERT OR IGNORE INTO requests VALUES (?,?,?)', (rid, fingerprint, json.dumps(result))).rowcount
+                    if inserted:
+                        db.execute('CREATE TABLE IF NOT EXISTS request_owners (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sid TEXT NOT NULL)')
+                        db.execute('INSERT INTO request_owners VALUES (?,?,?)', (rid, provider, sid or ''))
                     if inserted and _delivery_scope is not None:
                         db.execute('CREATE TABLE IF NOT EXISTS offline_delivery_requests (id TEXT PRIMARY KEY, scope TEXT NOT NULL, observation TEXT NOT NULL, fingerprint TEXT NOT NULL)')
                         db.execute('CREATE INDEX IF NOT EXISTS offline_delivery_scope ON offline_delivery_requests(scope)')
@@ -2297,7 +2436,9 @@ class DesktopSessions:
         if not self.gateway_running or self.closed.is_set():
             return []
         rows = []
-        for provider in tuple(self.adapters):
+        with getattr(self.adapters, 'lock', nullcontext()):
+            providers = tuple(self.adapters)
+        for provider in providers:
             if not self.enabled(provider):
                 continue
             try:
@@ -2322,6 +2463,13 @@ class DesktopSessions:
                     continue
         return rows
 
+    def notification_detail(self, provider, sid):
+        """Read desktop detail for notification scanning, preferring lightweight mode when supported."""
+        adapter = self.adapters[provider] if provider in self.adapters else None
+        if getattr(adapter, 'supports_lightweight_detail', False) is True:
+            return self.call(provider, 'detail', sid, {'background': True})
+        return self.call(provider, 'detail', sid)
+
     def _client_status(self, provider, *, probe=False):
         # Disabled native access must not probe a running App, CLI or SSH hosts.
         # WSL Claude remains a separate enabled endpoint, without a native probe.
@@ -2336,7 +2484,9 @@ class DesktopSessions:
 
     def status(self):
         result = {}
-        for provider in tuple(self.adapters):
+        with getattr(self.adapters, 'lock', nullcontext()):
+            providers = tuple(self.adapters)
+        for provider in providers:
             try:
                 if provider == 'deepseek' and self.deepseek_restore_error:
                     raise BridgeUnavailable(self.deepseek_restore_error)
@@ -2391,7 +2541,7 @@ class DesktopSessions:
 
     def navigation_clients(self):
         """Configured native/WSL targets, without probing processes or connections."""
-        with self.read_lock:
+        with self.read_lock, getattr(self.adapters, 'lock', nullcontext()):
             enabled = self.config.get('enabled', {})
             targets = [provider for provider in ('codex', *self.adapters)
                        if enabled.get(provider, provider == 'codex')]
@@ -2867,23 +3017,43 @@ class DesktopSessions:
                     row.get('runtimeKnown') is not True for row in sessions)):
             raise TaskStateUnavailable(unknown)
 
-    def _stop_client(self, provider, descriptor, state, *, native_confirmation=False, force=False, acknowledge_unavailable=False):
+    def _stop_client(self, provider, descriptor, state, *, native_confirmation=False, force=False, acknowledge_unavailable=False,
+                     task_unavailable=None, before_stop=None):
         from bridge.clients.lifecycle import stop_client, stop_deepseek
         native_confirmation = native_confirmation and provider == 'claude' and sys.platform == 'win32'
         if not state['running'] and not force:
             if provider == 'claude':
                 self.adapters[provider].cancel()
             return
+        if provider == 'codex' and not force and before_stop is None:
+            from bridge.clients.codex import desktop_runtime
+            from bridge.clients.codex.quit_confirmation import QuitConfirmation, CHANGED
+            guard = QuitConfirmation(self.bridge.accounts.home, self.config_path)
+            if guard.receipt_path.exists() or guard.receipt_path.is_symlink():
+                with desktop_runtime.initialization_lock(guard.home):
+                    snapshot = guard.snapshot(descriptor)
+                    guard.check_submitted(snapshot)
+                    def submit():
+                        if guard.snapshot(descriptor) != snapshot:
+                            raise ValueError(CHANGED)
+                        self.bridge.accounts.idle()
+                        guard.submit(snapshot)
+                    return self._stop_client(provider, descriptor, state, native_confirmation=native_confirmation,
+                        acknowledge_unavailable=acknowledge_unavailable, before_stop=submit)
         try:
             if not force:
                 with _lifecycle_phase(provider, 'task-check'):
                     self._assert_idle(provider, state, native_confirmation=native_confirmation)
-        except TaskStateUnavailable:
+        except TaskStateUnavailable as exc:
             # Only explicitly confirmed normal quit may accept unavailable task
             # evidence. Known activity, writes and ambiguous identities still block.
-            if not (acknowledge_unavailable and provider in ('codex', 'zcode') or
+            if task_unavailable is not None:
+                task_unavailable(exc)
+            elif not (acknowledge_unavailable and provider in ('codex', 'zcode') or
                     native_confirmation and provider == 'claude' and sys.platform == 'win32'):
                 raise
+        if before_stop is not None:
+            before_stop()
         if provider == 'claude':
             # Cancel the monitor before native quit, so it cannot relaunch Claude.
             self.adapters[provider].cancel(persist=False)
@@ -3110,6 +3280,50 @@ class DesktopSessions:
             return _snapshot(descriptor)
         except (ValueError, OSError, subprocess.SubprocessError):
             raise ValueError('Claude 进程已变化，请重新检查后再确认退出') from None
+
+    def _codex_quit_operation(self, value, descriptor):
+        from bridge.clients.lifecycle import inspect_client
+        from bridge.clients.codex import desktop_runtime
+        from bridge.clients.codex.quit_confirmation import QuitConfirmation, ConfirmationRequired, CHANGED
+        if self.codex_quit is None:
+            self.codex_quit = QuitConfirmation(self.bridge.accounts.home, self.config_path)
+        confirmation = self.codex_quit
+        with desktop_runtime.initialization_lock(confirmation.home):
+            pending = confirmation.take(value['quitConfirmation']) if 'quitConfirmation' in value else None
+            if value.get('cancelQuitConfirmation') is True:
+                return self.clients(refresh=True)
+            if pending is None:
+                confirmation.pending = None
+                state = inspect_client(descriptor)
+                if not state['running'] and not state['unknown']:
+                    return None
+            snapshot = confirmation.snapshot(descriptor)
+            confirmation.check_submitted(snapshot)
+            if pending is not None and snapshot != pending['snapshot']:
+                raise ValueError(CHANGED)
+
+            def unavailable(error):
+                if pending is not None:
+                    if str(error) != pending['reason']:
+                        raise ValueError('Codex 任务核验缺口已变化，请重新检查后再确认退出') from error
+                    return
+                if confirmation.snapshot(descriptor) != snapshot:
+                    raise ValueError(CHANGED)
+                self.bridge.accounts.idle()
+                raise ConfirmationRequired(confirmation.prepare(snapshot, str(error))) from error
+
+            def before_stop():
+                if confirmation.snapshot(descriptor) != snapshot:
+                    raise ValueError(CHANGED)
+                self.bridge.accounts.idle()
+                confirmation.submit(snapshot)
+
+            try:
+                self._stop_client('codex', descriptor, snapshot['state'],
+                                  task_unavailable=unavailable, before_stop=before_stop)
+            except ConfirmationRequired as required:
+                return {**self.clients(refresh=True), 'quitConfirmation': required.value}
+        return None
 
     def _claude_native_cli_busy(self):
         adapter = self.adapters['claude']
@@ -3458,6 +3672,7 @@ class DesktopSessions:
                     row['canInitializeDesktop'] = bool(row['canInitializeDesktop'] and native and
                         native.get('unknown') is False and (not native['running'] or len(native.get('mainPids', [])) == 1))
                 if row['id'] == 'codex' and self.instance is None:
+                    row['quitConfirmationSupported'] = self.gateway_running and sys.platform in ('darwin', 'win32', 'linux')
                     accounts = getattr(self.bridge, 'accounts', None)
                     runtime_status = getattr(accounts, 'desktop_runtime_status', lambda: {})()
                     runtime_status = runtime_status if isinstance(runtime_status, dict) else {}
@@ -3587,6 +3802,12 @@ class DesktopSessions:
         finally:
             with self.client_snapshot_lock:
                 self.client_refreshing = False
+            if self.gateway_running and self.instance is None and not self.closed.is_set():
+                try:
+                    private_json(self.directory.parent/'client-status-event.json', {'revision': secrets.token_hex(12)})
+                except OSError:
+                    # The desktop can still read the result on its next poll.
+                    pass
 
     def _claude_progress(self, row, native):
         row.update(connectionState='connected' if row['connected'] else 'idle', retryable=False)
@@ -3661,6 +3882,29 @@ class DesktopSessions:
     def toggle_client(self, value, *, startup=False):
         self._require_client_settings()
         provider, enabled = value.get('provider'), value.get('enabled')
+        quit_fields = {'prepareQuitConfirmation', 'quitConfirmation', 'cancelQuitConfirmation'}
+        bound_quit = bool(quit_fields & set(value))
+        if bound_quit:
+            preparing = value.get('prepareQuitConfirmation') is True
+            confirming = isinstance(value.get('quitConfirmation'), str) and bool(value['quitConfirmation'])
+            cancelling = value.get('cancelQuitConfirmation') is True
+            if (provider != 'codex' or enabled is not False or value.get('quitDesktop') is not True
+                    or self.instance is not None or not self.gateway_running or startup
+                    or sys.platform not in ('darwin', 'win32', 'linux') or value.get('forceDesktop')
+                    or value.get('initializeDesktop') or preparing == confirming
+                    or preparing and set(value) & {'quitConfirmation', 'cancelQuitConfirmation', 'acknowledgeUnavailable'}
+                    or confirming and ('prepareQuitConfirmation' in value or
+                        (cancelling and 'acknowledgeUnavailable' in value) or
+                        (not cancelling and value.get('acknowledgeUnavailable') is not True))
+                    or 'cancelQuitConfirmation' in value and not cancelling):
+                raise ValueError('Codex 正常退出确认无效，请重新检查')
+            if cancelling:
+                from bridge.clients.codex.quit_confirmation import EXPIRED
+                with self.client_lock:
+                    if self.codex_quit is None:
+                        raise ValueError(EXPIRED)
+                    self.codex_quit.take(value['quitConfirmation'])
+                    return self.clients(refresh=True)
         confirmations = {'requestId', 'confirmed', 'tasksConfirmed'}
         if provider == 'codex' and value.get('initializeDesktop') is True:
             allowed = {'action', 'provider', 'enabled', 'initializeDesktop', 'acknowledgeUnavailable'} | confirmations
@@ -3753,7 +3997,7 @@ class DesktopSessions:
                 or initialize_zcode and (startup or not self.gateway_running)):
             raise ValueError('应用初始化请求无效')
         acknowledge_unavailable = value.get('acknowledgeUnavailable', False)
-        if 'acknowledgeUnavailable' in value and (acknowledge_unavailable is not True or
+        if 'acknowledgeUnavailable' in value and not bound_quit and (acknowledge_unavailable is not True or
                 provider not in ('codex', 'zcode') or not initialize_zcode and (enabled or value.get('quitDesktop') is not True) or
                 value.get('forceDesktop') or sys.platform not in ('darwin', 'win32', 'linux') or
                 sys.platform == 'linux' and provider != 'zcode' or
@@ -3903,10 +4147,15 @@ class DesktopSessions:
             else:
                 if provider == 'claude' and self._claude_native_cli_busy():
                     raise ValueError('有 Claude Code 任务运行或等待确认，请先结束任务再关闭客户端')
-                self._stop_client(provider, descriptor, inspect_client(descriptor),
-                                  native_confirmation=value.get('quitDesktop') is True,
-                                  force=value.get('forceDesktop') is True,
-                                  **({'acknowledge_unavailable': True} if acknowledge_unavailable else {}))
+                if bound_quit:
+                    result = self._codex_quit_operation(value, descriptor)
+                    if result is not None:
+                        return result
+                else:
+                    self._stop_client(provider, descriptor, inspect_client(descriptor),
+                                      native_confirmation=value.get('quitDesktop') is True,
+                                      force=value.get('forceDesktop') is True,
+                                      **({'acknowledge_unavailable': True} if acknowledge_unavailable else {}))
             # Persist only after the native lifecycle operation succeeds.
             self.config.setdefault('enabled', {})[provider] = enabled
             if provider == 'codex' and not enabled and self.bridge is not None:
@@ -4017,7 +4266,14 @@ class DesktopSessions:
                         result = store.import_current(value.get('name', ''))
                     elif operation == 'switch':
                         from bridge.clients.antigravity.account_switch import switch_account
-                        result = switch_account(store, adapter, self._descriptor(provider), value.get('id'))
+                        descriptor = self._descriptor(provider)
+                        if not descriptor.get('installations') and callable(getattr(self, '_discovery_preferences', None)):
+                            # 仅做无副作用的只读局部探测，不触发全量 scan 改写其他 provider 配置
+                            from bridge.clients.discovery import discover_clients
+                            fresh = discover_clients(self._discovery_preferences()).get(provider) or {}
+                            if fresh.get('installations'):
+                                descriptor = {**descriptor, 'installations': fresh['installations']}
+                        result = switch_account(store, adapter, descriptor, value.get('id'))
                     elif operation == 'rename':
                         result = store.rename(value.get('id'), value.get('name'))
                     else:
@@ -4157,7 +4413,7 @@ class DesktopSessions:
                 self.client_cache = None
             return self._accounts_public(provider, result)
 
-    def workspace_bridge(self, provider, sid, *, host_files=False, path=''):
+    def workspace_bridge(self, provider, sid, *, host_files=False, path='', terminal=False):
         # Obtain the root from the desktop, never from a browser-supplied path.
         self.require_enabled(provider)
         if not isinstance(sid, str) or not sid or len(sid) > 512:
@@ -4173,6 +4429,8 @@ class DesktopSessions:
         else:
             rows = self.call(provider, 'list').get('sessions', [])
             row = next((row for row in rows if row.get('id') == sid), None)
+            if row is None and provider == 'antigravity':
+                row = self._antigravity_session_row(sid)
             if row is None:
                 raise ValueError('桌面会话不存在')
             row = dict(row)
@@ -4187,10 +4445,13 @@ class DesktopSessions:
                 # Keep the stale session cwd out of host navigation. Its saved
                 # native record supplies the initial host directory instead.
                 root = None
-            else:
+            elif not terminal:
                 raise BridgeUnavailable('ZCode 原会话项目目录已失效，请重新选择有效项目')
         if provider == 'claude' and str(row.get('host', '')).startswith('wsl-claude:'):
             return WslClaudeWorkspace(self, sid, row)
+        if terminal and (row.get('host') not in (None, 'local') or
+                         (provider == 'claude' and row.get('backend') == 'cowork')):
+            raise ValueError('此接入暂不支持手机终端')
         history_path = None
         if host_files:
             if row.get('host') not in (None, 'local'):
@@ -4207,8 +4468,8 @@ class DesktopSessions:
                         reader = getattr(self.adapters[provider], 'record_path', None)
                         row['_recordPath'] = reader(sid) if reader else None
                     history_path = row['_recordPath']
-        else:
-            Workspace(root)  # Project-scoped writes/terminals require an original local project.
+        elif not terminal:
+            Workspace(root)  # Project file operations keep their original root boundary.
         return DesktopWorkspace(self, provider, sid, root, history_path=history_path, epoch=epoch)
 
     def antigravity_management(self, value):
@@ -4465,6 +4726,7 @@ class DesktopSessions:
 class DesktopWorkspace:
     """Use the existing file and terminal services with a desktop-verified root."""
     host = 'local'
+    local = True
 
     def __init__(self, manager, provider, sid, root, history_path=None, epoch=None):
         from bridge.features.terminals.manager import TerminalManager
@@ -4498,7 +4760,9 @@ class DesktopWorkspace:
         from bridge.app.service import Bridge
         with self.manager.locks[self.provider]:
             self.manager.require_enabled(self.provider)
-        return Bridge.terminal(self, self.identifier, owner, action, params)
+            if self.epoch is not None and (self.manager.binding_epochs[self.provider] != self.epoch or self.manager.binding_changes[self.provider]):
+                raise BridgeUnavailable('客户端状态已变化，请重试')
+            return Bridge.terminal(self, self.identifier, owner, action, params)
 
 
 class WslClaudeWorkspace:

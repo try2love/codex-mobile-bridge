@@ -12,6 +12,12 @@ _SYSTEM_TAGS_RE = re.compile(
     r'</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EPHEMERAL_MESSAGE)>',
     re.DOTALL,
 )
+_SYSTEM_OPEN_TAG_RE = re.compile(r'(?:^|\n)<SYSTEM_MESSAGE>\s*\n?')
+_MOBILE_FOLLOWUP_PREFIX_RE = re.compile(
+    r'^\s*(?:Stop hook blocked termination:\s*)?'
+    r'(?:手机端发来新追问，请直接继续处理并回复用户：|手機端發來新追問，請直接接續處理並回覆使用者：)\s*\n+(.+)$',
+    re.DOTALL,
+)
 
 SURFACE_LABELS = {
     'app': 'Antigravity 2.0',
@@ -49,19 +55,88 @@ def extract_user_text(raw):
     return cleaned.strip()
 
 
+def _system_message_content(step):
+    """Extract text payload from a SYSTEM_MESSAGE transcript step."""
+    if not isinstance(step, dict):
+        return ''
+    content = step.get('content')
+    if not isinstance(content, str) or not content.strip():
+        raw_sys = step.get('system_message')
+        if isinstance(raw_sys, dict):
+            content = raw_sys.get('systemMessage') or raw_sys.get('system_message') or ''
+        elif isinstance(raw_sys, str):
+            content = raw_sys
+        else:
+            content = ''
+    return content if isinstance(content, str) else ''
+
+
+def extract_hook_followup_text(step):
+    """Extract clean user follow-up text when a SYSTEM_MESSAGE was injected by CMB Stop hook."""
+    if not isinstance(step, dict) or str(step.get('type') or '') != 'SYSTEM_MESSAGE':
+        return None
+    raw = _system_message_content(step)
+    if not raw.strip():
+        return None
+    open_match = _SYSTEM_OPEN_TAG_RE.search(raw)
+    if open_match:
+        body = raw[open_match.end():]
+        stripped_end = body.rstrip()
+        if stripped_end.endswith('</SYSTEM_MESSAGE>'):
+            body = stripped_end[:-len('</SYSTEM_MESSAGE>')]
+    else:
+        body = raw
+    match = _MOBILE_FOLLOWUP_PREFIX_RE.match(body)
+    if not match:
+        return None
+    text = match.group(1).strip()
+    return text or None
+
+
+def is_user_turn_step(step):
+    """Return True if a transcript step starts a user turn (native input or CMB hook follow-up)."""
+    if not isinstance(step, dict):
+        return False
+    return str(step.get('type') or '') == 'USER_INPUT' or extract_hook_followup_text(step) is not None
+
+
 def _unquote_arg(val):
-    """Unwrap JSON-encoded string values stored inside transcript tool_calls.args."""
+    """Unwrap JSON-encoded string values (including truncated compact-log strings) inside tool_calls.args."""
     if not isinstance(val, str):
         return val
     text = val.strip()
-    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, str):
-                return parsed
-        except ValueError:
-            return text[1:-1]
+    if len(text) >= 2 and text[0] == '"':
+        if text[-1] == '"':
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, str):
+                    return parsed
+            except ValueError:
+                return text[1:-1]
+        else:
+            # Compact transcript.jsonl truncates long JSON-encoded arg strings before the closing quote.
+            for candidate in (text + '"', text[:-1] + '"'):
+                try:
+                    parsed = json.loads(candidate)
+                    if isinstance(parsed, str):
+                        return parsed
+                except ValueError:
+                    pass
+            return text[1:].replace('\\n', '\n').replace('\\t', '\t').replace('\\"', '"').replace('\\\\', '\\')
     return text
+
+
+def _parse_structured_arg(val):
+    """Decode JSON-encoded array/object tool arguments when stored as strings."""
+    val = _unquote_arg(val)
+    if isinstance(val, str):
+        text = val.strip()
+        if (text.startswith('[') and text.endswith(']')) or (text.startswith('{') and text.endswith('}')):
+            try:
+                return json.loads(text)
+            except ValueError:
+                return val
+    return val
 
 
 def _clean_args(args):
@@ -79,6 +154,16 @@ def _diff_preview(target, replacement):
         for line in replacement.splitlines()[:60]:
             lines.append('+ ' + line)
     return '\n'.join(lines)
+
+
+def _preview_lines(text, max_lines=40):
+    if not isinstance(text, str) or not text:
+        return ''
+    lines = text.splitlines()
+    preview = '\n'.join(lines[:max_lines])
+    if len(lines) > max_lines:
+        preview += '\n…'
+    return preview
 
 
 def summarize_tool_title(tool_call):
@@ -112,6 +197,65 @@ def summarize_tool_title(tool_call):
         raw_path = str(args.get('Path') or args.get('TargetFile') or '').strip()
         base = Path(raw_path).name if raw_path else 'file'
         return f'Wrote {base}'
+    if name == 'update_focus':
+        focus = str(args.get('focus') or '').strip()
+        return f'Focus: {focus[:60]}' if focus else 'Updated focus'
+    if name == 'update_steps':
+        steps = _parse_structured_arg(args.get('steps'))
+        if isinstance(steps, list) and steps:
+            done = sum(1 for item in steps if isinstance(item, dict) and item.get('status') == 'done')
+            return f'Updated steps ({done}/{len(steps)})'
+        return 'Updated steps'
+    if name == 'enter_plan_mode':
+        return 'Entered plan mode'
+    if name == 'exit_plan_mode':
+        return 'Exited plan mode'
+    if name == 'swarm':
+        action = str(args.get('action') or '').strip()
+        target = str(args.get('name') or args.get('title') or '').strip()
+        if action and target:
+            return f'Swarm {action}: {target[:40]}'
+        return f'Swarm {action}' if action else 'Swarm'
+    if name == 'post_message':
+        return 'Posted to swarm board'
+    if name == 'read_board':
+        since = args.get('since')
+        if since is not None and str(since).strip() != '':
+            return f'Read swarm board (since #{str(since).strip()})'
+        return 'Read swarm board'
+    if name == 'swarm_wait':
+        since = args.get('since')
+        if since is not None and str(since).strip() != '':
+            return f'Waiting on swarm board (since #{str(since).strip()})'
+        return 'Waiting on swarm board'
+    if name == 'invoke_subagent':
+        role = str(args.get('Role') or args.get('TypeName') or '').strip()
+        return f'Subagent: {role[:50]}' if role else 'Invoked subagent'
+    if name == 'send_message':
+        recipient = str(args.get('Recipient') or '').strip()
+        return f'Sent message to {recipient[:40]}' if recipient else 'Sent message'
+    if name == 'schedule':
+        cron = str(args.get('CronExpression') or '').strip()
+        if cron:
+            return f'Scheduled cron: {cron[:40]}'
+        secs = args.get('DurationSeconds')
+        if secs is not None and str(secs).strip() != '':
+            return f'Scheduled timer ({str(secs).strip()}s)'
+        return 'Scheduled task'
+    if name == 'manage_task':
+        action = str(args.get('Action') or '').strip()
+        tid = str(args.get('TaskId') or '').strip()
+        if action and tid:
+            return f'Task {action}: {tid[:40]}'
+        return f'Task {action}' if action else 'Managed task'
+    if name == 'search_web':
+        query = str(args.get('query') or '').strip()
+        return f'Searched web: {query[:50]}' if query else 'Searched web'
+    if name == 'ask_question':
+        return 'Asked question'
+    summary = str(args.get('toolSummary') or '').strip()
+    if summary:
+        return f'Ran {summary[:60]}'
     return f'Ran {name}'
 
 
@@ -130,25 +274,131 @@ def format_tool_call(tool_call):
         return f'{header}$ {cmd}'.strip()
     if name in ('edit_file', 'replace_file_content'):
         path = args.get('Path') or args.get('TargetFile') or ''
+        raw_edits = args.get('Edits')
+        edits = _parse_structured_arg(raw_edits)
+        if isinstance(edits, list) and edits:
+            parts = [f'文件：{path}']
+            for chunk in edits[:10]:
+                if isinstance(chunk, dict):
+                    diff = _diff_preview(chunk.get('Target', ''), chunk.get('Replacement', ''))
+                    if diff:
+                        parts.append(diff)
+            return '\n\n'.join(part for part in parts if part).strip()
+        if isinstance(raw_edits, str) and raw_edits.strip():
+            return f'文件：{path}\n{_preview_lines(raw_edits.strip(), 20)}'.strip()
         diff = _diff_preview(args.get('Target') or args.get('TargetContent', ''),
                              args.get('Replacement') or args.get('ReplacementContent', ''))
         return f'文件：{path}\n{diff}'.strip()
     if name == 'multi_replace_file_content':
         path = args.get('TargetFile') or args.get('Path') or ''
-        chunks = args.get('ReplacementChunks') or []
+        chunks = _parse_structured_arg(args.get('ReplacementChunks'))
         parts = [f'文件：{path}']
         if isinstance(chunks, list):
             for chunk in chunks[:10]:
                 if isinstance(chunk, dict):
                     parts.append(_diff_preview(chunk.get('TargetContent', ''), chunk.get('ReplacementContent', '')))
+        elif isinstance(chunks, str) and chunks.lstrip().startswith('['):
+            parts.append(_preview_lines(chunks.strip(), 20))
         return '\n\n'.join(part for part in parts if part).strip()
     if name in ('write_file', 'write_to_file'):
         path = args.get('Path') or args.get('TargetFile') or ''
         content = str(args.get('Content') or args.get('CodeContent') or '')
-        preview = '\n'.join(content.splitlines()[:40])
-        if len(content.splitlines()) > 40:
-            preview += '\n…'
+        preview = _preview_lines(content, 40)
         return f'写入文件：{path}\n{preview}'.strip()
+    if name == 'update_focus':
+        focus = str(args.get('focus') or '').strip()
+        return focus or name
+    if name == 'update_steps':
+        steps = _parse_structured_arg(args.get('steps'))
+        if isinstance(steps, list) and steps:
+            marks = {'done': '[x]', 'in_progress': '[~]', 'pending': '[ ]', 'skipped': '[-]', 'failed': '[!]'}
+            lines = []
+            for item in steps:
+                if isinstance(item, dict):
+                    mark = marks.get(str(item.get('status') or 'pending'), '[ ]')
+                    title = str(item.get('title') or '').strip()
+                    lines.append(f'{mark} {title}'.strip())
+            if lines:
+                return '\n'.join(lines)
+    if name == 'enter_plan_mode':
+        reason = str(args.get('reason') or '').strip()
+        if reason:
+            return _preview_lines(reason, 40)
+    if name == 'exit_plan_mode':
+        plan = str(args.get('plan') or '').strip()
+        if plan:
+            return _preview_lines(plan, 60)
+    if name == 'post_message':
+        text = str(args.get('text') or '').strip()
+        if text:
+            return text
+    if name == 'swarm':
+        parts = []
+        head = ' '.join(str(args.get(k) or '').strip() for k in ('action', 'name', 'title') if args.get(k))
+        if head:
+            parts.append(head)
+        meta = [f'{k}: {args[k]}' for k in ('workspace', 'model', 'fork', 'n') if args.get(k) not in (None, '')]
+        tasks = _parse_structured_arg(args.get('tasks'))
+        if isinstance(tasks, list) and tasks:
+            meta.append('tasks: ' + ', '.join(str(t) for t in tasks))
+        if meta:
+            parts.append(' · '.join(meta))
+        brief = str(args.get('brief') or '').strip()
+        if brief:
+            parts.append(_preview_lines(brief, 40))
+        if parts:
+            return '\n\n'.join(parts)
+    if name == 'invoke_subagent':
+        meta = [f'{k}: {args[k]}' for k in ('Role', 'TypeName', 'Model') if args.get(k)]
+        prompt = str(args.get('Prompt') or '').strip()
+        parts = []
+        if meta:
+            parts.append(' · '.join(meta))
+        if prompt:
+            parts.append(_preview_lines(prompt, 40))
+        if parts:
+            return '\n\n'.join(parts)
+    if name == 'send_message':
+        recipient = str(args.get('Recipient') or '').strip()
+        message = str(args.get('Message') or '').strip()
+        if recipient or message:
+            return (f'To: {recipient}\n{message}' if recipient else message).strip()
+    if name == 'schedule':
+        parts = []
+        if args.get('CronExpression'):
+            parts.append(f"Cron: {args['CronExpression']}")
+        elif args.get('DurationSeconds') is not None:
+            parts.append(f"Duration: {args['DurationSeconds']}s")
+        if args.get('TimerCondition'):
+            parts.append(f"Condition: {args['TimerCondition']}")
+        if args.get('Prompt'):
+            parts.append(str(args['Prompt']).strip())
+        if parts:
+            return '\n'.join(parts)
+    if name == 'ask_question':
+        questions = _parse_structured_arg(args.get('questions'))
+        if isinstance(questions, list) and questions:
+            blocks = []
+            for idx, q in enumerate(questions, 1):
+                if not isinstance(q, dict):
+                    continue
+                qtext = str(q.get('question') or '').strip()
+                opts = q.get('options')
+                block = [f'{idx}. {qtext}' if qtext else f'{idx}.']
+                if isinstance(opts, list):
+                    for opt in opts:
+                        if isinstance(opt, str):
+                            block.append(f'  - {opt}')
+                        elif isinstance(opt, dict):
+                            block.append(f"  - {opt.get('text') or opt.get('label') or ''}")
+                blocks.append('\n'.join(block))
+            if blocks:
+                return '\n\n'.join(blocks)
+    if name == 'search_web':
+        query = str(args.get('query') or '').strip()
+        domain = str(args.get('domain') or '').strip()
+        if query:
+            return f'{query}\nDomain: {domain}'.strip() if domain else query
     try:
         return json.dumps(args, ensure_ascii=False, indent=2)
     except (TypeError, ValueError):
@@ -209,10 +459,14 @@ def _parse_iso_seconds(ts):
 
 
 def compute_turn_fork_points(steps, *, session_active=False):
-    """Map each USER_INPUT step_index (or initial turn start) to its valid native fork step index."""
+    """Map each completed native turn's final display turn start to its valid native fork step index."""
     if not isinstance(steps, list) or not steps:
         return {}
-    user_positions = [i for i, st in enumerate(steps) if isinstance(st, dict) and str(st.get('type') or '') == 'USER_INPUT']
+    native_user_positions = [
+        i for i, st in enumerate(steps)
+        if isinstance(st, dict) and str(st.get('type') or '') == 'USER_INPUT'
+    ]
+    all_turn_positions = [i for i, st in enumerate(steps) if is_user_turn_step(st)]
     last_step_index = None
     for st in reversed(steps):
         if isinstance(st, dict) and isinstance(st.get('step_index'), int):
@@ -221,26 +475,67 @@ def compute_turn_fork_points(steps, *, session_active=False):
     if last_step_index is None:
         return {}
     points = {}
-    if not user_positions:
+    if not native_user_positions:
         if not session_active:
-            first_idx = next((st.get('step_index') for st in steps if isinstance(st, dict) and isinstance(st.get('step_index'), int)), None)
-            if first_idx is not None and last_step_index >= first_idx:
-                points[first_idx] = last_step_index
+            if all_turn_positions:
+                tail_start = steps[all_turn_positions[-1]].get('step_index')
+                if isinstance(tail_start, int) and last_step_index >= tail_start:
+                    points[tail_start] = last_step_index
+            else:
+                first_idx = next((st.get('step_index') for st in steps if isinstance(st, dict) and isinstance(st.get('step_index'), int)), None)
+                if first_idx is not None and last_step_index >= first_idx:
+                    points[first_idx] = last_step_index
         return points
-    for pos_i, pos in enumerate(user_positions):
-        start_idx = steps[pos].get('step_index')
-        if not isinstance(start_idx, int):
+    for pos_i, pos in enumerate(native_user_positions):
+        next_pos = native_user_positions[pos_i + 1] if pos_i + 1 < len(native_user_positions) else len(steps)
+        # Only the final display turn within a native USER_INPUT span ends at a
+        # real native turn boundary eligible for ForkConversation.
+        span_starts = [p for p in all_turn_positions if pos <= p < next_pos]
+        if not span_starts:
             continue
-        if pos_i + 1 < len(user_positions):
-            next_user_idx = steps[user_positions[pos_i + 1]].get('step_index')
-            if isinstance(next_user_idx, int) and next_user_idx > start_idx:
-                points[start_idx] = next_user_idx - 1
-        elif not session_active and last_step_index >= start_idx:
-            points[start_idx] = last_step_index
+        anchor_turn_start = steps[span_starts[-1]].get('step_index')
+        if not isinstance(anchor_turn_start, int):
+            continue
+        if pos_i + 1 < len(native_user_positions):
+            next_user_idx = steps[next_pos].get('step_index')
+            if isinstance(next_user_idx, int) and next_user_idx > anchor_turn_start:
+                points[anchor_turn_start] = next_user_idx - 1
+        elif not session_active and last_step_index >= anchor_turn_start:
+            points[anchor_turn_start] = last_step_index
     return points
 
 
-def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
+def advance_turn_status(previous, step):
+    """Fold native status without mistaking cleared/unknown steps for recovery."""
+    status = str(step.get('status') or 'DONE')
+    kind = str(step.get('type') or '')
+    if status == 'CLEARED':
+        return previous
+    if status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED') or kind == 'ERROR_MESSAGE':
+        return 'failed'
+    if kind == 'PLANNER_RESPONSE' and status == 'DONE':
+        return 'completed'
+    if status in ('RUNNING', 'PENDING', 'IN_PROGRESS') and previous != 'failed':
+        return 'inProgress'
+    return previous
+
+
+def advance_turn_completion_known(previous, status, step):
+    """Presentation evidence is separate from the legacy notification status."""
+    native_status, kind = step.get('status'), step.get('type')
+    if native_status == 'CLEARED':
+        return previous
+    if status == 'failed':
+        return previous or kind == 'ERROR_MESSAGE' or native_status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED')
+    if kind == 'PLANNER_RESPONSE':
+        return native_status == 'DONE' and not step.get('tool_calls')
+    if kind in ('GENERIC', 'TOOL_RESPONSE') or native_status in ('RUNNING', 'PENDING', 'IN_PROGRESS'):
+        return False
+    return previous
+
+
+def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
+                    initial_turn_start=None, initial_turn_status='completed', initial_turn_completion_known=False):
     """Convert ordered transcript steps into (messages, turns, context_usage)."""
     messages = []
     turns = []
@@ -257,7 +552,11 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
     def ensure_turn(step_idx, status='completed'):
         nonlocal current_turn
         if current_turn is None:
-            current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx}
+            if type(initial_turn_start) is int:
+                step_idx = initial_turn_start
+                status = initial_turn_status
+            current_turn = {'turnId': f'turn-{step_idx}', 'status': status, 'messages': [], '_startStep': step_idx,
+                            'completionKnown': initial_turn_completion_known if type(initial_turn_start) is int else False}
             turns.append(current_turn)
         return current_turn
 
@@ -270,17 +569,33 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
         step_ts = _parse_iso_seconds(step.get('created_at'))
         if step_ts is not None:
             step_ts *= 1000
-        is_last = idx == len(steps) - 1
 
-        if step_type == 'USER_INPUT':
+        if step.get('_statusOnly') is True:
+            if step_type == 'USER_INPUT':
+                pending_tool_msgs.clear()
+                current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed',
+                                'messages': [], '_startStep': step_index, 'completionKnown': False}
+                turns.append(current_turn)
+            else:
+                turn = ensure_turn(step_index)
+                turn['status'] = advance_turn_status(turn['status'], step)
+                turn['completionKnown'] = advance_turn_completion_known(turn['completionKnown'], turn['status'], step)
+            continue
+
+        followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
+        if step_type == 'USER_INPUT' or followup_text is not None:
             pending_tool_msgs.clear()
-            text = extract_user_text(step.get('content') or '')
-            attachments = _media_attachments(step_index, step.get('media'))
-            msg = {'id': f'step-{step_index}-user', 'role': 'user', 'text': text, 'timestamp': step_ts,
-                   'revertStepIndex': step_index, 'revertMessageId': revert_message_id({**step, 'step_index': step_index})}
+            is_native_user = step_type == 'USER_INPUT'
+            text = extract_user_text(step.get('content') or '') if is_native_user else followup_text
+            attachments = _media_attachments(step_index, step.get('media')) if is_native_user else []
+            msg = {'id': f'step-{step_index}-user', 'role': 'user', 'text': text, 'timestamp': step_ts}
+            if is_native_user:
+                msg['revertStepIndex'] = step_index
+                msg['revertMessageId'] = revert_message_id({**step, 'step_index': step_index})
             if attachments:
                 msg['attachments'] = attachments
-            current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed', 'messages': [msg], '_startStep': step_index}
+            current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed', 'messages': [msg], '_startStep': step_index,
+                            'completionKnown': False}
             turns.append(current_turn)
             messages.append(msg)
             if step_ts is not None:
@@ -288,10 +603,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
             continue
 
         turn = ensure_turn(step_index)
-        if step_status in ('RUNNING', 'PENDING', 'IN_PROGRESS') or (is_last and session_active):
-            turn['status'] = 'inProgress'
-        elif step_status in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED'):
-            turn['status'] = 'failed'
+        turn['status'] = advance_turn_status(turn['status'], step)
+        turn['completionKnown'] = advance_turn_completion_known(turn['completionKnown'], turn['status'], step)
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()
@@ -333,6 +646,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
                         'title': summarize_tool_title(tc),
                         'text': format_tool_call(tc),
                     }
+                    msg.update(activityInputLength=len(msg['text']), activityOutputOffset=len(msg['text']))
+                    if isinstance(tc, dict) and isinstance(tc.get('name'), str) and tc['name']:
+                        msg['toolName'] = tc['name'][:160]
                     messages.append(msg)
                     turn['messages'].append(msg)
                     pending_tool_msgs.append(msg)
@@ -371,6 +687,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
                 if pending_tool_msgs:
                     target_msg = pending_tool_msgs.pop(0)
                     if preview:
+                        target_msg['activityOutputOffset'] = len(target_msg['text']) + len('\n\n--- Output ---\n')
                         target_msg['text'] = f"{target_msg['text']}\n\n--- Output ---\n{preview}".strip()
                     if attachments:
                         target_msg.setdefault('attachments', []).extend(attachments)
@@ -379,7 +696,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
                         'id': f'step-{step_index}-output',
                         'role': 'activity', 'timestamp': step_ts,
                         'title': '工具输出',
+                        'activityType': 'tool-output',
                         'text': preview,
+                        'activityInputLength': 0, 'activityOutputOffset': 0,
                     }
                     if attachments:
                         msg['attachments'] = attachments
@@ -403,19 +722,14 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
                     'id': f'step-{step_index}-checkpoint',
                     'role': 'activity', 'timestamp': step_ts,
                     'title': '检查点',
+                    'activityType': 'checkpoint',
                     'text': content.strip(),
                 }
                 messages.append(msg)
                 turn['messages'].append(msg)
 
         elif step_type == 'SYSTEM_MESSAGE':
-            content = step.get('content')
-            if not isinstance(content, str) or not content.strip():
-                raw_sys = step.get('system_message')
-                if isinstance(raw_sys, dict):
-                    content = raw_sys.get('systemMessage') or raw_sys.get('system_message') or ''
-                elif isinstance(raw_sys, str):
-                    content = raw_sys
+            content = _system_message_content(step)
             if isinstance(content, str) and content.strip():
                 text = content.strip()
                 if len(text) > 4000:
@@ -424,6 +738,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
                     'id': f'step-{step_index}-system',
                     'role': 'activity',
                     'kind': 'context',
+                    'activityType': 'context',
                     'timestamp': step_ts,
                     'title': '系统消息',
                     'text': text,
@@ -442,6 +757,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
         is_active_tail = bool(session_active and idx_t == len(turns) - 1)
         turn_status = 'inProgress' if is_active_tail else ('completed' if turn['status'] == 'inProgress' else turn['status'])
         turn['status'] = turn_status
+        if is_active_tail:
+            turn['completionKnown'] = False
         turn_msgs = turn.get('messages') or []
         # Step timestamps describe individual entries in a potentially partial
         # page. They do not establish the native turn's start or completion.
@@ -451,9 +768,12 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None):
                 continue
             msg['turnId'] = turn_id
             msg['turnStatus'] = turn_status
+            msg['turnCompletionKnown'] = turn['completionKnown']
         for idx_a, msg in enumerate(assistants):
             msg['phase'] = 'final_answer' if (turn_status == 'completed' and idx_a == len(assistants) - 1) else 'commentary'
         start_step = turn.pop('_startStep', None)
+        if isinstance(start_step, int):
+            turn['sequence'] = start_step
         if is_active_tail or start_step not in fork_points:
             continue
         fork_step = fork_points[start_step]

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the production Android notification presenter with an OS service fixture."""
-import hashlib
+from build_dependencies import dependency, verify
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +11,7 @@ WORK = ROOT / '.tmp/android-task-notifications'
 JAR = ROOT / '.tmp/mobile-tools/json-20240303.jar'
 if not JAR.is_file():
     raise SystemExit('Run scripts/test-mobile-events.py first to prepare the pinned JSON fixture dependency.')
-assert hashlib.sha256(JAR.read_bytes()).hexdigest() == '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
+verify('android-test-json', JAR)
 STUBS = {
     'android/content/SharedPreferences.java': 'package android.content; public interface SharedPreferences {}',
     'android/content/Context.java': '''package android.content; public class Context {

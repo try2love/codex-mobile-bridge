@@ -1,8 +1,31 @@
 'use strict';
 
 class WatchPanel {
-  constructor({root,change}){this.root=root;this.change=change;this.revision=0;this.busy=false;this.value=null;this.error='';}
-  clear(){this.revision++;this.busy=false;this.value=null;this.error='';this.root.replaceChildren();}
+  constructor({root,read,change}){this.root=root;this.read=read;this.change=change;this.revision=0;this.busy=false;this.value=null;this.error='';}
+  clear(){this.revision++;this.busy=false;this.value=null;this.reading=null;this.error='';this.root.replaceChildren();}
+  async refresh(value){
+    this.context=value;
+    if(this.busy||document.hidden||this.root.closest('[hidden]'))return;
+    if(this.reading){this.reading.again=true;return;}
+    const revision=this.revision,read=this.reading={again:false};
+    try{
+      const {watches}=await this.read(value.dataDir);
+      if(this.reading===read&&revision===this.revision){
+        this.error='';
+        this.render({...this.context,watches},revision);
+      }
+    }catch(error){
+      if(this.reading===read&&revision===this.revision){
+        this.error=error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
+        this.render({...this.context,watches:this.value?.watches||[]},revision);
+      }
+    }finally{
+      if(this.reading===read){
+        this.reading=null;
+        if(read.again)void this.refresh(this.context);
+      }
+    }
+  }
   render(value,revision=this.revision){
     if(revision!==this.revision||this.busy)return;
     this.value=value;this.root.replaceChildren();

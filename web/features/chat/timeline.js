@@ -26,8 +26,8 @@ function timelineFilePath(path,cwd){
 // History and live changes share stable keys, but never share a request queue.
 class ChatTimeline {
   static clearCache(key){if(key)recentTimelinePages.delete(key);else recentTimelinePages.clear();window.BridgeChatHistoryCache?.forget(key);}
-  constructor({url, request, renderMeta, renderCachedContext, renderText, status, onAction, onFile, onReady, canEdit = () => true, elements = {}, active = () => true, cacheKey = '', syncTarget, initialSync}) {
-    Object.assign(this,{url,request,renderMeta,renderCachedContext,renderText,status,onAction,onFile,onReady,active,cacheKey,syncTarget});
+  constructor({url, request, renderMeta, renderCachedContext, renderText, status, onAction, onFile, onAgent, onReady, canEdit = () => true, elements = {}, active = () => true, cacheKey = '', syncTarget, initialSync, updates}) {
+    Object.assign(this,{url,request,renderMeta,renderCachedContext,renderText,status,onAction,onFile,onAgent,onReady,active,cacheKey,syncTarget,updateSpec:updates});
     this.canEdit=()=>!this.cached&&canEdit();
     this.viewport=elements.viewport||document.getElementById('timeline');
     this.container=elements.container||document.getElementById('messages');
@@ -37,6 +37,7 @@ class ChatTimeline {
     this.mermaidScope=window.BridgeMermaidCards?.createScope();
     this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
+    this.readFeedback=window.BridgeChatReading?.feedback({viewport:this.viewport,hasContent:()=>this.rows.size>0,retry:()=>this.start()});
     if(syncTarget)this.sync=new ChatTimelineSync({target:syncTarget,initial:initialSync,host:this});
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
@@ -67,9 +68,9 @@ class ChatTimeline {
     this.viewport.addEventListener('click',this.onActivityClick,true);
     // At the scroll boundary wheel/touch intent produces no scroll event.
     this.atHistoryEdge=()=>!this.suppress&&this.viewport.clientHeight&&this.viewport.scrollTop<=1&&!this.retryCount;
-    this.onWheel=event=>{if(event.deltaY<0&&!event.target?.closest?.('.activity-body')&&this.atHistoryEdge())this.loadOlder(100);};
-    this.onTouchStart=event=>{this.touchY=event.touches.length===1&&!event.target?.closest?.('.activity-body')?event.touches[0].clientY:null;};
-    this.onTouchMove=event=>{if(this.touchY===null||event.touches.length!==1||event.target?.closest?.('.activity-body'))return;const y=event.touches[0].clientY;if(y-this.touchY>12&&this.atHistoryEdge()){this.touchY=y;this.loadOlder(100);}};
+    this.onWheel=event=>{if(event.deltaY<0&&!event.target?.closest?.('.activity-body,.chat-process-group-body')&&this.atHistoryEdge())this.loadOlder(100);};
+    this.onTouchStart=event=>{this.touchY=event.touches.length===1&&!event.target?.closest?.('.activity-body,.chat-process-group-body')?event.touches[0].clientY:null;};
+    this.onTouchMove=event=>{if(this.touchY===null||event.touches.length!==1||event.target?.closest?.('.activity-body,.chat-process-group-body'))return;const y=event.touches[0].clientY;if(y-this.touchY>12&&this.atHistoryEdge()){this.touchY=y;this.loadOlder(100);}};
     this.viewport.addEventListener('wheel',this.onWheel,{passive:true});
     this.viewport.addEventListener('touchstart',this.onTouchStart,{passive:true});
     this.viewport.addEventListener('touchmove',this.onTouchMove,{passive:true});
@@ -80,24 +81,42 @@ class ChatTimeline {
       if(answer)this.findNode(answer)?.scrollIntoView({block:'start'});
       this.anchor=this.capture();
     };
-    this.resize=new ResizeObserver(()=>this.restore(this.anchor,this.following));
+    this.compact=this.compactLayout();
+    this.resize=new ResizeObserver(()=>{
+      const compact=this.compactLayout();
+      if(this.viewport.clientWidth&&compact!==this.compact){
+        this.compact=compact;const ordered=[...this.rows.values()].map(value=>value.row).sort((a,b)=>a.order-b.order);
+        syncChatMessageNodes(this.container,chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions()));
+        this.sync?.refreshRunning();
+      }
+      this.restore(this.anchor,this.following);
+    });
     this.resize.observe(this.container);
     // The keyboard and composer can resize the viewport without changing message content.
     this.resize.observe(this.viewport);
   }
-  dispose(){this.abort.abort();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);clearTimeout(this.startRetry);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
+  dispose(){this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
+  compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}
   capture(accept){return this.viewport.clientHeight?captureChatScrollAnchor(this.viewport,this.container,accept):this.anchor;}
   findNode(key){return this.nodes.get(key)?.node||[...this.container.children].find(node=>node.dataset.key===key);}
   turnRetained(){return [...this.container.children].findLast(node=>node.__chatRetained);}
   rowVisible(row){
     if(row.kind==='syncProcessPage')return row.pageVisible&&(this.showProcess||this.showReasoning);
+    if(row.kind==='imageGeneration'&&row.attachments?.length)return this.showToolImages;
     if(row.role==='user')return row.interaction!=='response'||this.showProcess;
     if(row.role==='error')return true;
     if(chatActivityKind(row)==='reasoning')return this.showReasoning;
     if(row.role==='activity'||row.phase==='commentary')return this.showProcess;
     return true;
+  }
+  rowAttachments(row){
+    const detail=this.details.get(row.key);
+    return (detail&&detail.version===row.version?detail.attachments:undefined)??row.attachments;
+  }
+  rowHasProcessImages(row){
+    return this.rowAttachments(row)?.some(item=>item.type==='toolImage'||(row.role==='activity'||row.kind==='imageGeneration')&&['localImage','image'].includes(item.type));
   }
   setVisibility({showReasoning=this.showReasoning,showProcess=this.showProcess,showToolImages=this.showToolImages}){
     if(this.showReasoning===showReasoning&&this.showProcess===showProcess&&this.showToolImages===showToolImages)return;
@@ -107,7 +126,7 @@ class ChatTimeline {
     const anchor=this.capture(node=>this.rowVisible(this.rows.get(node.dataset.key)?.row||{})),bottom=this.following;
     for(const [key,entry] of this.nodes){
       const row=this.rows.get(key).row;
-      if(imagesChanged&&row.attachments?.some(item=>item.type==='toolImage')){
+      if(imagesChanged&&this.rowHasProcessImages(row)){
         const reading=captureChatActivityState(entry.node);
         const node=this.renderRow(row,reading?.open);node.dataset.key=key;
         entry.node.replaceWith(node);entry.node=node;restoreChatActivityState(node,reading);
@@ -120,7 +139,7 @@ class ChatTimeline {
     this.refreshActions();
     this.restore(anchor,bottom);
   }
-  foldOptions(following=this.following){return {viewport:this.viewport,following,live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,onDisclosure:(id,open)=>this.sync?.disclosure(id,open)};}
+  foldOptions(following=this.following){return {viewport:this.viewport,following,responsive:true,compact:this.compact,live:!this.cached&&this.active()&&!globalThis.window?.OfflineChatReader?.enabled,onDisclosure:(id,open)=>this.sync?.disclosure(id,open)};}
   collapseRetained(){
     for(const control of this.container.children)if(control.__chatRetained)control.__chatCollapse();
   }
@@ -131,7 +150,7 @@ class ChatTimeline {
   syncNotice(){this.newer.textContent=timelineText(this.turnRetained()?'查看最终答复':'回到最新');this.newer.hidden=false;}
   get syncEnabled(){return !!this.sync?.enabled;}
   get syncLoop(){return !!this.sync?.loop;}
-  wakeSync(){this.sync?.wake?.();}
+  wakeSync(){this.sync?.resume();}
   cancelWatch(){this.sync?.cancelWatch();}
   syncRead(...args){return this.sync?.read(...args);}
   mergeSyncRecent(...args){
@@ -168,28 +187,29 @@ class ChatTimeline {
   async start(){
     if(this.sync){
       const sync=this.sync;this.historyStatus();
-      try{await sync.start();}catch(error){if(sync.unavailable(error))return this.syncUnavailable();this.status(error.message);}
+      try{await sync.start();}catch(error){if(sync.unavailable(error))return this.syncUnavailable();if(!window.BridgePageLifecycle?.cancelled(error))this.status(error.message);}
       if(!this.abort.signal.aborted&&this.sync===sync&&!this.syncTarget.offline)this.syncUpdates();
       return;
     }
     if(this.starting||this.abort.signal.aborted)return;
-    clearTimeout(this.startRetry);this.starting=true;
+    this.starting=true;
+    this.readFeedback?.begin();
     if(this.sequence<0&&this.cacheKey&&recentTimelinePages.has(this.cacheKey)){
       this.apply(recentTimelinePages.get(this.cacheKey),true,false,true);
     }
     if(this.sequence<0&&this.cacheKey)window.BridgeChatHistoryCache?.read(this.cacheKey,'timeline-recent-v1').then(page=>{
-      if(page&&!this.receivedFreshPage&&this.sequence<0&&!this.abort.signal.aborted&&this.active())this.apply(page,true,false,true);
+      if(page&&!this.receivedFreshPage&&!this.rows.size&&!this.abort.signal.aborted&&this.active())this.apply(page,true,false,true);
     });
-    this.older.hidden=false;this.older.disabled=true;this.older.textContent=timelineText('正在读取最近内容…');
+    this.historyStatus();
     try{
       const page=await this.read('timeline',{limit:20});
       if(this.abort.signal.aborted)return;
       this.apply(page,true);this.updates();
       if(this.hasMore&&page.rows.length&&page.rows.every(row=>chatActivityKind(row)))this.loadOlder(100);
-    }catch(e){if(this.abort.signal.aborted)return;this.older.disabled=false;this.older.textContent=timelineText('读取失败，点击重试');this.status(e.message);this.startRetry=setTimeout(()=>this.start(),3000);}
+    }catch(e){if(this.abort.signal.aborted)return;if(!window.BridgePageLifecycle?.cancelled(e)){this.readFeedback?.fail();this.status(e.message);}this.updates();}
     finally{this.starting=false;}
   }
-  historyStatus(){this.older.hidden=!this.hasMore&&!(this.sync&&this.sequence<0);this.older.disabled=this.busy;this.older.textContent=this.sync&&this.sequence<0?timelineText('正在读取最近内容…'):this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
+  historyStatus(){this.older.hidden=!this.hasMore||!!this.cached;this.older.disabled=this.busy;this.older.textContent=this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
   async loadOlder(count){
     if(this.cached||this.busy||!this.hasMore||this.abort.signal.aborted)return;
     this.busy=true;this.retryCount=0;this.historyStatus();
@@ -235,9 +255,12 @@ class ChatTimeline {
       }
       reset=true;
     }
+    // Retain only disclosure controls from this cached view. The renderer resets
+    // them when the fresh turn or final-answer key differs; stale rows are cleared.
+    const controls=!this.sync&&this.cached&&!cached?[...this.container.children].filter(node=>node.classList.contains('chat-turn-completion')):[];
     this.cached=cached;
     const anchor=this.capture(),bottom=this.following;
-    if(reset){this.generation++;window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.mermaidScope=window.BridgeMermaidCards?.createScope();this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.container.replaceChildren();this.epoch=page.epoch;this.retryCount=0;}
+    if(reset){this.generation++;window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.mermaidScope=window.BridgeMermaidCards?.createScope();this.rows.clear();this.nodes.clear();this.details.clear();this.files.clear();this.container.replaceChildren(...controls);this.container.__chatGroups=new Map();this.container.__chatControls=new Map(controls.map(node=>[node.dataset.key,node]));this.epoch=page.epoch;this.retryCount=0;}
     let filesChanged=false;
     for(const file of page.files||[]){
       filesChanged||=JSON.stringify(this.files.get(file.id))!==JSON.stringify(file);
@@ -252,7 +275,7 @@ class ChatTimeline {
       this.rows.set(row.key,{row,sequence:page.sequence});
       const {order,turnStatus,turnError,turnStartedAt,turnCompletedAt,turnCompletionKnown,...presentation}=row;
       const stamp=JSON.stringify(this.sync?[presentation,!!cached&&!!row.attachments?.length]:row),old=this.nodes.get(row.key);
-      if(old?.stamp===stamp){old.node.__chatMessage=row;if(filesChanged)old.node.__refreshFileLinks?.();continue;}
+      if(old?.stamp===stamp){old.node.__chatMessage=row;if(filesChanged)old.node.__refreshFileLinks?.();if(!cached&&!history)old.node.__loadReply?.();continue;}
       if(old&&previous&&previous.row.timestamp!==row.timestamp){
         const {timestamp:priorTime,...before}=previous.row,{timestamp,...after}=row;
         const actions=old.node.querySelector('.message-actions');
@@ -276,6 +299,8 @@ class ChatTimeline {
     syncChatMessageNodes(this.container,chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions(bottom)));
     if(reset||history||this.sync){this.before=page.before;this.hasMore=page.hasMore;this.windowRevision++;}
     this.refreshActions();this.historyStatus();this.restore(anchor,bottom);
+    this.readFeedback?.contentChanged();
+    if(!cached&&!history&&!page.meta.loadingHistory)this.readFeedback?.finish();
     if(!history&&!bottom&&(changed||page.meta.requests?.length)){this.newer.textContent=page.meta.requests?.length?timelineText('有待确认请求 ↓'):timelineText('有新内容 ↓');this.newer.hidden=false;}
     if(!this.sync&&!cached&&!history&&this.cacheKey){
       const rows=ordered.slice(-20);
@@ -293,38 +318,32 @@ class ChatTimeline {
     if(this.sync&&row.detailCursor)return this.sync.read('body',{key:row.detailCursor,offset,version:row.version});
     return this.read('detail',{key:this.epoch+'.'+row.key,offset,version:row.version});
   }
+  async readPatch(row,fileIndex,offset=0){
+    if(this.rows.get(row.key)?.row.version!==row.version)throw Error(timelineText('文件变更已更新，请重新打开'));
+    if(!this.sync||!row.detailCursor)throw Error(timelineText('请重新连接以读取本轮补丁'));
+    const page=await this.sync.read('body',{key:row.detailCursor,version:row.version,fileIndex,offset});
+    if(!page||this.abort.signal.aborted||this.rows.get(row.key)?.row.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset)throw Error(timelineText('文件变更已更新，请重新打开'));
+    return page;
+  }
   renderRow(row,open){
-    if(row.kind==='syncProcessPage')return renderChatProcessPager(row,(...args)=>this.sync.processAction(...args));
-    const activity=chatActivityKind(row)==='reasoning'||row.role==='activity'||row.role==='fileChanges';
-    const toolImages=activity&&row.attachments?.some(item=>item.type==='toolImage');
-    const node=document.createElement(activity&&!toolImages?'details':'div');
-    node.__chatMessage=row;
-    node.className=toolImages?'tool-images timeline-row':activity?'activity timeline-row':'message timeline-row '+row.role;
-    const content=toolImages?document.createElement('details'):node;
-    if(toolImages){content.className='activity';node.append(content);}
-    const heading=document.createElement(activity?'summary':'span');heading.className=activity?'':'who';
-    heading.textContent=activity?chatActivityLabel(row):chatMessageHeading(row,'CODEX');content.append(heading);
-    if(activity&&!row.fileSummary)renderChatActivityLabel(heading,row);
-    if(row.fileSummary){
-      renderChatFileSummary(content,row,this.onFile);
-      // File cards expand the supplied summary only, including old cached rows
-      // which may still advertise a patch body. Never request their details.
-      content.open=!!open;
-      return node;
-    }
-    const body=document.createElement(activity?'pre':'div');body.className=activity?'activity-body':'message-body';
+    const presentation=createChatMessagePresentation(row,{open,agentName:'CODEX',onProcess:(...args)=>this.sync.processAction(...args),onAgent:this.onAgent,onFile:(path,value,index)=>this.onFile?.(path,value,index,this),toolImages:this.rowHasProcessImages(row)});
+    const {node,content,body,activity,toolImages}=presentation;
+    if(presentation.complete)return node;
     body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=row.key;
     body.__visualizeAssistant=row.role==='assistant';
     body.__visualizeContext={key:JSON.stringify([this.cacheKey,this.url('visualizations'),row.key]),url:id=>this.url('visualizations/'+id),signal:this.abort.signal,canCompose:()=>!this.cached&&!this.abort.signal.aborted&&this.active()};
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
+    const automatic=row.role==='assistant'&&!activity;
+    let bodyFailed=false;
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
     const paintAttachments=()=>{
       node.querySelector('.timeline-attachments')?.remove();
-    renderChatAttachments(node,row.attachments,{offlineTurnId:row.turnId,showToolImages:this.showToolImages,deferOriginals:!!this.cached&&!!this.syncTarget&&!this.syncTarget.offline,fileUrl:item=>{
+    renderChatAttachments(node,this.rowAttachments(row),{offlineTurnId:row.turnId,showToolImages:this.showToolImages||row.role==='user',deferOriginals:!!this.cached&&!!this.syncTarget&&!this.syncTarget.offline,fileUrl:item=>{
       const file=[...this.files.values()].find(file=>file.reference===item.path||file.references?.includes(item.path));
       return file?this.fileUrl(file):null;
     },url:item=>{
+      if(activity&&!this.showToolImages)return null;
       if(this.syncTarget?.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;
       if(!item.uploadId&&!item.desktopId)return null;
       const source=item.uploadId?this.url('uploads/'+encodeURIComponent(item.uploadId)+'/preview'):this.url('desktop-images/'+encodeURIComponent(item.desktopId));
@@ -333,36 +352,51 @@ class ChatTimeline {
     };
     const paint=()=>{
       const reading=captureChatActivityState(node);
-      const detail=this.details.get(row.key),text=detail?.text??row.text;
-      body.replaceChildren();if(activity)body.textContent=text;else this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));
+      const detail=this.details.get(row.key),text=detail&&(!automatic||detail.next===null||detail.text.length>=(row.text||'').length)?detail.text:row.text;
+      if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row),this.container);
+      else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
       if(activity)body.hidden=!text;
-      more.hidden=detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;
+      more.hidden=automatic?!bodyFailed:detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;
       more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
       restoreChatActivityState(node,reading);paintAttachments();
     };
     if(!activity)node.__refreshFileLinks=paint;
     const load=async()=>{
       if(more.disabled||this.abort.signal.aborted)return;
+      if(automatic&&(this.cached&&!this.syncTarget?.offline||!this.active()||row.offlinePartial))return;
       const prior=this.details.get(row.key);if(prior?.next===null)return;
-      more.disabled=true;more.textContent=timelineText('正在读取…');
+      bodyFailed=false;more.disabled=true;more.textContent=timelineText('正在读取…');if(automatic)more.hidden=true;
       try{
+        if(automatic){
+          await window.BridgeChatReading.complete({row,initial:prior,read:offset=>this.readDetails(row,offset),
+            current:()=>!this.abort.signal.aborted&&this.active()&&node.isConnected&&this.rows.get(row.key)?.row.version===row.version,
+            onPart:(detail,part)=>{
+              const anchor=this.capture(),bottom=this.following;
+              for(const file of part.files||[])this.files.set(file.id,file);
+              this.details.set(row.key,detail);paint();this.restore(anchor,bottom);
+            }});
+          return;
+        }
         const detail=await this.readDetails(row,prior?.next||0);
         if(!detail||this.abort.signal.aborted||!node.isConnected||this.rows.get(row.key)?.row.version!==detail.version)return;
         for(const file of detail.files||[])this.files.set(file.id,file);
-        this.details.set(row.key,{version:detail.version,text:(detail.offset?prior?.text||'':'')+detail.text,next:detail.next});paint();
-      }catch(e){if(!this.abort.signal.aborted){more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
+        this.details.set(row.key,{version:detail.version,text:(detail.offset?prior?.text||'':'')+detail.text,next:detail.next,attachments:detail.attachments??prior?.attachments,activityInputLength:detail.activityInputLength??prior?.activityInputLength,activityOutputOffset:detail.activityOutputOffset??prior?.activityOutputOffset});
+        if(activity&&!toolImages&&this.rowHasProcessImages(row)){
+          const reading=captureChatActivityState(node),replacement=this.renderRow(row,reading?.open);
+          replacement.dataset.key=row.key;replacement.hidden=node.hidden;
+          replacement.classList.toggle('chat-process-collapsed',node.classList.contains('chat-process-collapsed'));
+          replacement.__chatProcessGroup=node.__chatProcessGroup;replacement.__chatTurnControl=node.__chatTurnControl;
+          node.replaceWith(replacement);this.nodes.get(row.key).node=replacement;restoreChatActivityState(replacement,reading);
+        }else paint();
+      }catch(e){if(!this.abort.signal.aborted&&node.isConnected){bodyFailed=true;more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
     more.onclick=load;content.append(body,more);paint();
+    if(automatic&&row.truncated){node.__loadReply=()=>{void load();};queueMicrotask(()=>{if(node.isConnected)node.__loadReply();});}
     if(row.offlinePartial)content.append(renderChatPartialOfflineNote());
-    if(!activity&&(row.role==='user'||row.role==='assistant')){
-      const actions=document.createElement('div');actions.className='message-actions';
-      const copy=document.createElement('button');copy.type='button';copy.className='plain message-copy';copy.textContent=timelineText('复制');copy.onclick=()=>window.BridgeClipboard?.copy(()=>this.fullText(row),copy);actions.append(copy);node.append(actions);
-      const quote=document.createElement('button');quote.type='button';quote.className='plain message-quote';quote.textContent=timelineText('引用');quote.onclick=()=>node.dispatchEvent(new CustomEvent('bridge-compose-quote',{bubbles:true,detail:{getText:()=>this.fullText(row),source:row.key}}));actions.append(quote);
-      renderChatMessageTime(actions,row.timestamp);
-    }
+    if(!activity&&['user','assistant'].includes(row.role))renderChatMessageActions(node,row,{readText:()=>this.fullText(row)});
 
-    if(activity){content.open=!!open;content.ontoggle=()=>{if(content.open&&!this.details.has(row.key)&&(!this.sync||row.truncated))load();};}
+    if(activity){content.open=!!open;content.ontoggle=()=>{if(content.open&&!this.details.has(row.key)&&(!this.sync||row.truncated))load();};animateChatDisclosure(content);}
     return node;
   }
   fileUrl(file){
@@ -371,6 +405,7 @@ class ChatTimeline {
   fullText(row){
     const valid=()=>!this.abort.signal.aborted&&this.rows.get(row.key)?.row.version===row.version;
     if(!valid())return Promise.reject(Error(timelineText('消息内容已变化，请重新打开编辑')));
+    const held=this.details.get(row.key);if(held?.version===row.version&&held.next===null)return held.text;
     if(!row.truncated)return row.text;
     return (async()=>{
       let text='',offset=0;
@@ -388,21 +423,25 @@ class ChatTimeline {
     for(const [key,{node}] of this.nodes){
       const row=this.rows.get(key)?.row,bar=node.querySelector('.message-actions');if(!bar||!row)continue;
       if(!this.onAction)continue;
-      const add=(action,label,disabled)=>{const cls=action==='fork'?'message-fork':'message-edit';let b=bar.querySelector('.'+cls);if(!b){b=document.createElement('button');b.type='button';b.className='plain '+cls;bar.insertBefore(b,bar.querySelector('.message-time'));}b.textContent=timelineText(label);b.disabled=disabled;b.onclick=()=>this.onAction(action,row,this);};
+      const add=(action,label,disabled)=>setChatMessageAction(bar,{className:action==='fork'?'message-fork':'message-edit',label,disabled,onClick:()=>this.onAction(action,row,this)});
       for(const action of bar.querySelectorAll('.message-edit,.message-fork'))action.hidden=!this.canEdit();
       if(row.editable&&this.canEdit()){const latest=this.meta?.latestUserTurnId===row.turnId;add(latest?'edit':'edit-fork',latest?'编辑并重新发送':'编辑并新建分支',row.turnStatus==='inProgress'||latest&&this.meta?.status==='active');}
       if(row.forkable&&this.canEdit())add('fork','从这里分支',false);
+      window.BridgeMessageUI?.label(node);
     }
   }
   relabel(){
     this.refreshActions();
     this.container.querySelectorAll('.message-copy').forEach(n=>n.textContent=timelineText('复制'));
     this.container.querySelectorAll('.message-quote').forEach(n=>n.textContent=timelineText('引用'));
-    this.container.querySelectorAll('.code-copy').forEach(n=>n.textContent=timelineText('复制代码'));
+    this.container.querySelectorAll('.message').forEach(node=>window.BridgeMessageUI?.label(node));
+    this.container.querySelectorAll('.code-copy:not(.chat-process-copy)').forEach(n=>n.textContent=timelineText('复制代码'));
     this.historyStatus();
     for(const [key,entry] of this.nodes){
       const row=this.rows.get(key)?.row;if(!row)continue;
       if(row.kind==='syncProcessPage'){entry.node.textContent=chatProcessPagerLabel(row);continue;}
+      if(row.kind==='contextCompaction'){entry.node.replaceChildren(chatProcessIcon('compact'),timelineText(row.title||'上下文已自动压缩'));continue;}
+      if(row.agentEvent){const statuses=entry.node.querySelectorAll('.chat-agent-status');row.agentEvent.agents.forEach((agent,index)=>{if(statuses[index])statuses[index].textContent=chatAgentLabel(row.agentEvent,agent);});continue;}
       const node=entry.node,activity=chatActivityKind(row)==='reasoning'||row.role==='activity'||row.role==='fileChanges',heading=activity?(node.tagName==='DETAILS'?node.firstElementChild:node.querySelector('details.activity > summary')):node.firstElementChild;
       if(row.fileSummary){const label=node.querySelector('.edited-files-label');if(label)label.textContent=fileChangeLabel(row);const basis=node.querySelector('.edited-files-basis');if(basis)basis.textContent=timelineText('累计修改');}
       else if(heading){if(activity)renderChatActivityLabel(heading,row);else heading.textContent=chatMessageHeading(row,'CODEX');}
@@ -413,30 +452,26 @@ class ChatTimeline {
     }
     this.newer.textContent=timelineText(this.pendingRequests?'有待确认请求 ↓':'有新内容 ↓');
     const ordered=[...this.rows.values()].map(value=>value.row).sort((a,b)=>a.order-b.order);
-    chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions());
+    syncChatMessageNodes(this.container,chatNodesWithTurnCompletions(this.container,ordered.map(row=>this.nodes.get(row.key).node),ordered,this.foldOptions()));
   }
-  async updates(){
-    let after=this.sequence,through='',snapshot=null;
-    while(!this.abort.signal.aborted){
-      if(!this.active()){await this.pause(1000);continue;}
+  updates(){
+    if(this.unlisten||!this.updateSpec)return;
+    this.unlisten=window.BridgeUpdates?.listen(this.updateSpec,async()=>{
+      let after=this.updateAfter??this.sequence,through='',snapshot=null;
+      this.readFeedback?.begin('live');
       try{
-        const generation=this.generation,windowRevision=this.windowRevision;
-        const page=await this.read('changes',{after,epoch:this.epoch,start:this.before||'',paged:1,through});
-        if(this.abort.signal.aborted)return;
-        if(generation!==this.generation||windowRevision!==this.windowRevision){after=-1;through='';snapshot=null;continue;}
-        // History may have expanded the window while this poll was in flight.
-        // Polls never replace the oldest loaded cursor.
-        this.apply(page,!!page.reset);
-        if(page.reset){after=this.sequence;through='';snapshot=null;}
-        else{
+        do{
+          const generation=this.generation,windowRevision=this.windowRevision;
+          const page=await this.read('changes',{after,epoch:this.epoch,start:this.before||'',paged:1,through});
+          if(this.abort.signal.aborted||!this.active())return;
+          if(generation!==this.generation||windowRevision!==this.windowRevision){after=-1;through='';snapshot=null;continue;}
+          this.apply(page,!!page.reset);
+          if(page.reset){this.updateAfter=this.sequence;return;}
           snapshot=snapshot===null?page.sequence:Math.min(snapshot,page.sequence);
           through=page.next||'';
-          // Revisit edits made during a multi-page resync on the next poll.
-          if(!through){after=snapshot;snapshot=null;}
-        }
-        await this.pause(through?0:200);
-      }catch(e){if(this.abort.signal.aborted)return;this.status(timelineText('重新连接中'));await this.pause(3000);}
-    }
+          if(!through){this.updateAfter=snapshot;return;}
+        }while(!this.abort.signal.aborted);
+      }catch(e){if(!this.abort.signal.aborted){this.readFeedback?.fail();this.status(timelineText('重新连接中'));return false;}}
+    },{active:()=>this.active()&&!this.abort.signal.aborted});
   }
-  pause(ms){return new Promise(resolve=>{const done=()=>{clearTimeout(timer);this.abort.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,ms);this.abort.signal.addEventListener('abort',done,{once:true});});}
 }

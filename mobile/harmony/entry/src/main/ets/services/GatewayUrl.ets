@@ -52,6 +52,13 @@ export class GatewayUrl {
     return base + '/' + fragment;
   }
 
+  static chat(base: string, thread: string, host: string): string {
+    const desktop = /^desktop:(claude|deepseek)(:[a-f0-9]{32})?$/.test(host) || host === 'desktop:zcode' || host === 'desktop:antigravity';
+    if (!thread || thread.length > 512 || host.length > 256 || /[\u0000-\u001f\u007f]/.test(thread + host) ||
+      (!desktop && (host.startsWith('desktop:') || !/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/.test(thread)))) { throw new Error('通知聊天地址无效'); }
+    return GatewayUrl.origin(base) + '/#' + encodeURIComponent(thread).replace(/~/g, '%7E') + '~' + encodeURIComponent(host).replace(/~/g, '%7E');
+  }
+
   static sameOrigin(value: string, base: string): boolean {
     try {
       const parsed = GatewayUrl.parse(value);

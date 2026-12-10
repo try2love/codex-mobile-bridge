@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 import Security
 import Darwin
 
-private enum MobileClientIdentity {
+enum MobileClientIdentity {
     static let userAgent: String = {
         var hardware = utsname()
         let identified = uname(&hardware) == 0
@@ -55,7 +55,7 @@ private enum DeviceBinding {
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url); request.setValue(credential.cookie, forHTTPHeaderField: "Cookie")
-        request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+        request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
         do {
             let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url.map({ GatewayURL.same($0, address) }) == true, response.expectedContentLength <= 65536 else { return nil }
@@ -97,6 +97,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             return
         }
         lastNotificationRoute = (response, fromScene)
+        CloudDiagnostics.record("notification.tap", "open")
         pendingNotification = response
         openPendingNotification()
     }
@@ -104,6 +105,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         guard controller.viewIfLoaded?.window != nil, let response = pendingNotification else { return }
         pendingNotification = nil
         let data = response.notification.request.content.userInfo
+        if data["appUpdate"] as? Bool == true { controller.openAppUpdateNotification(); return }
         if let origin = data["origin"] as? String { controller.openNotification(origin, thread: data["thread"] as? String, host: data["host"] as? String ?? "local") }
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -137,6 +139,25 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let url = URLContexts.first?.url,
               let app = UIApplication.shared.delegate as? AppDelegate else { return }
         app.controller.openLink(url)
+    }
+}
+
+private final class ComputerCard: UIStackView, UIGestureRecognizerDelegate {
+    private let open: () -> Void
+    init(open: @escaping () -> Void) {
+        self.open = open; super.init(frame: .zero)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(activate))
+        tap.delegate = self; addGestureRecognizer(tap)
+    }
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func activate() { open() }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var target = touch.view
+        while let current = target, current !== self {
+            if current is UIControl || current is UIScrollView { return false }
+            target = current.superview
+        }
+        return true
     }
 }
 
@@ -251,12 +272,378 @@ private final class OfflineReaderResources: NSObject, WKURLSchemeHandler {
 }
 
 final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, WKScriptMessageHandler {
+    private var cloudConnection: CloudConnection?
+    private weak var cloudRows: UIStackView?
+    private weak var cloudHomeRows: UIStackView?
+    private weak var cloudPage: UINavigationController?
+    private var cloudProfiles: [[String: Any]] = []
+    private var cloudLastDirectory: [String: Any]?
+    private var cloudNotice: String?
+    private var cloudRefreshing = false, cloudOpening = false
+    private var cloudDirectoryUnavailable = false
+    private var cloudRevision = 0
+    private var cloudPendingFragment: String?
+    private let lastCloudKey = "last-cloud-view"
+    private var hideUnpairedCloudDevices: Bool { defaults.object(forKey: "cloud-hide-unpaired-devices") as? Bool ?? true }
+    private var cloudView: Bool { cloudConnection != nil }
+    private var cloudNotificationConnections: [String: CloudConnection] = [:]
+    private var cloudNotificationGeneration = -1
+    private var notificationOrigins: [String] { saved + Array(Set(cloudNotificationConnections.keys).union(cloudConnection.map { [$0.archiveOrigin] } ?? [])).sorted() }
+    private func notificationCloud(_ address: String) -> CloudConnection? { cloudNotificationConnections[address] ?? (cloudConnection?.archiveOrigin == address ? cloudConnection : nil) }
+    private func refreshCloudNotificationSources() {
+        guard UIApplication.shared.applicationState == .active, cloudNotificationGeneration != pollGeneration else { return }
+        let ticket = pollGeneration; cloudNotificationGeneration = ticket
+        MobileCloud.run(["op": "notificationSources"]) { [weak self] result in
+            guard let self, self.pollCurrent(ticket), case .success(let value) = result else { return }
+            var next: [String: CloudConnection] = [:], archives = self.cloudArchives
+            for row in value["sources"] as? [[String: Any]] ?? [] {
+                guard let profile = row["profile"] as? String, let binding = row["binding"] as? String,
+                      let source = CloudConnection(value: row, profile: profile, binding: binding, name: row["name"] as? String ?? MobileStrings.text("云电脑")) else { continue }
+                next[source.archiveOrigin] = source
+                archives[source.archiveOrigin] = ["profile": profile, "binding": binding, "name": source.name]
+                let key = "cloud-notification-binding:" + source.archiveOrigin
+                if self.defaults.string(forKey: key) != binding { self.foregroundBaselines.remove(source.archiveOrigin); self.defaults.set(binding, forKey: key) }
+            }
+            for address in self.cloudNotificationConnections.keys where next[address] == nil {
+                self.computerSnapshots.removeValue(forKey: address)
+                self.updateComputerNotifications(nil, address: address)
+                self.foregroundBaselines.remove(address)
+            }
+            self.cloudNotificationConnections = next
+            self.defaults.set(archives, forKey: "cloud-archives-v1")
+            if let directory = self.cloudLastDirectory { self.renderCloud(directory) }
+            self.sync()
+        }
+    }
+    private func retryCloudNotificationSources() {
+        cloudNotificationGeneration = -1
+        sync()
+    }
+    private func knownConnection(_ address: String) -> Bool { saved.contains(address) || notificationCloud(address) != nil }
+    private var cloudArchives: [String: [String: String]] { defaults.dictionary(forKey: "cloud-archives-v1") as? [String: [String: String]] ?? [:] }
+    private func cloudArchive(_ address: String) -> String { cloudConnection?.origin == address ? cloudConnection!.archiveOrigin : address }
+    private func networkAddress(_ address: String) -> String { cloudConnection?.archiveOrigin == address ? cloudConnection!.origin : address }
+    private func offlineGateway(_ gateway: String, address: String) -> String {
+        cloudArchives[address] == nil ? gateway : "cloud:" + ConnectionDiscovery.hash(address + "\0" + gateway)
+    }
+    private func cloudAction(_ input: [String: Any], failed: ((String) -> Void)? = nil, done: @escaping ([String: Any]) -> Void) {
+        let revision = cloudRevision
+        MobileCloud.run(input) { [weak self] result in
+            guard let self else { return }
+            if case .success = result, ["login", "pair", "logout", "remove"].contains(input["op"] as? String ?? "") {
+                self.cloudNotificationConnections.removeAll(); self.cancelSync(); self.cloudNotificationGeneration = -1; self.sync()
+            }
+            guard revision == self.cloudRevision else { return }
+            switch result {
+            case .success(let value): done(value)
+            case .failure(let error):
+                let reason = MobileStrings.text(error.localizedDescription)
+                if let failed { failed(reason) } else { self.info(reason) }
+            }
+        }
+    }
+    private func profileTitle(_ profile: [String: Any]) -> String {
+        let server = profile["serverType"] as? String == "custom" ? profile["customOrigin"] as? String ?? "" : MobileStrings.text("官方云服务")
+        return server + " · " + (profile["login"] as? String ?? "")
+    }
+    private func retireCloud() {
+        guard cloudView || cloudOpening else { return }
+        if let cloud = cloudConnection {
+            downloads.cancel(origin: cloud.origin)
+            if cloudNotificationConnections[cloud.archiveOrigin] == nil { computerSnapshots.removeValue(forKey: cloud.archiveOrigin) }
+            if origin == cloud.archiveOrigin { origin = "" }
+        }
+        cloudConnection = nil
+        MobileCloud.run(["op": "close"]) { _ in }
+    }
+    private func restoreCloud() -> Bool {
+        guard let route = defaults.dictionary(forKey: lastCloudKey), route["home"] as? Bool != true,
+              let profile = route["profile"] as? String, let binding = route["binding"] as? String,
+              let name = route["name"] as? String else { return false }
+        openCloud(profile, binding, name, userInitiated: false); return true
+    }
+    private func cloudDirectory() {
+        let (page, content) = sheet(MobileStrings.text("云服务"))
+        cloudPage = page
+        page.presentationController?.delegate = self
+        page.topViewController?.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self, weak page] _ in page?.dismiss(animated: true) { self?.cloudDirectoryClosed() } })
+        content.addArrangedSubview(label(MobileStrings.text("国内直连最佳"), size: 14, secondary: true))
+        if let cloudNotice { content.addArrangedSubview(label(MobileStrings.text(cloudNotice), size: 14, secondary: true)); self.cloudNotice = nil }
+        let actions = UIStackView(arrangedSubviews: [button(MobileStrings.text("添加云服务"), symbol: "plus", primary: true) { [weak self, weak page] in page?.dismiss(animated: true) { self?.addCloud() } }, homeTextButton(MobileStrings.text("刷新状态"), symbol: "arrow.clockwise") { [weak self] in self?.refreshCloud() }])
+        actions.axis = .horizontal; actions.spacing = 8; actions.distribution = .fillEqually; content.addArrangedSubview(actions)
+        content.addArrangedSubview(sourceSwitch(label(MobileStrings.text("隐藏未配对设备")), name: MobileStrings.text("隐藏未配对设备"), on: hideUnpairedCloudDevices) { [weak self] enabled in
+            guard let self else { return }
+            self.defaults.set(enabled, forKey: "cloud-hide-unpaired-devices")
+            self.renderHomeComputers()
+        })
+        content.addArrangedSubview(label(MobileStrings.text("仅影响“我的电脑”列表，可在下方查看并配对全部设备。"), size: 13, secondary: true))
+        let rows = column(spacing: 14); content.addArrangedSubview(rows); cloudRows = rows
+        rows.addArrangedSubview(label(MobileStrings.text("正在读取…"), secondary: true))
+        cloudAction(["op": "profiles"], failed: { [weak self, weak page, weak rows] reason in
+            guard let self, let rows, page?.presentingViewController != nil else { return }
+            rows.arrangedSubviews.forEach { $0.removeFromSuperview() }; rows.addArrangedSubview(self.label(reason, secondary: true))
+        }) { [weak self, weak page] value in
+            guard let self, page?.presentingViewController != nil else { return }
+            self.cloudProfiles = value["profiles"] as? [[String: Any]] ?? []
+            self.renderCloud(self.cloudLastDirectory ?? ["profiles": self.cloudProfiles])
+            self.refreshCloud()
+        }
+    }
+    private func addCloud(_ profile: [String: Any]? = nil) {
+        let form = CloudLoginForm(); form.profile = profile
+        form.submit = { [weak self] input in
+            self?.cloudAction(input) { [weak self] value in
+                guard let self else { return }
+                if let old = profile?["id"] as? String, self.cloudConnection?.profile == old { self.retireCloud(); self.home() }
+                self.cloudLastDirectory = nil
+                if value["remoteConfirmed"] as? Bool == false { self.cloudNotice = "本机配置已更新，远端退出暂未确认。" }
+                self.cloudDirectory()
+            }
+        }
+        let navigation = UINavigationController(rootViewController: form); navigation.modalPresentationStyle = .formSheet
+        present(navigation, animated: true)
+    }
+    private func manageCloud(_ profile: [String: Any]) {
+        guard profile["id"] as? String != nil else { return }
+        let (page, body) = sheet(MobileStrings.text("管理云服务"))
+        let signedOut = profile["signedOut"] as? Bool == true
+        body.addArrangedSubview(label(profileTitle(profile), size: 17, weight: .semibold))
+        body.addArrangedSubview(button(MobileStrings.text(signedOut ? "重新登录" : "编辑登录配置")) { [weak self, weak page] in page?.dismiss(animated: true) { self?.addCloud(profile) } })
+        if !signedOut {
+            body.addArrangedSubview(button(MobileStrings.text("退出云账号")) { [weak self, weak page] in page?.dismiss(animated: true) { self?.confirmCloud(profile, remove: false) } })
+        }
+        body.addArrangedSubview(button(MobileStrings.text("删除云服务配置")) { [weak self, weak page] in page?.dismiss(animated: true) { self?.confirmCloud(profile, remove: true) } })
+        body.addArrangedSubview(button(MobileStrings.text("返回云电脑列表")) { [weak self, weak page] in page?.dismiss(animated: true) { self?.cloudDirectory() } })
+    }
+    private func confirmCloud(_ profile: [String: Any], remove: Bool) {
+        guard let id = profile["id"] as? String else { return }
+        let title = MobileStrings.text(remove ? "删除云服务配置" : "退出云账号")
+        let dialog = UIAlertController(title: title,
+            message: profileTitle(profile) + "\n" + MobileStrings.text(remove ? "从本机清除此配置、设备别名、配对密钥和云页面草稿。" : "退出此账号下所有电脑，保留配置和设备别名。"), preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+        dialog.addAction(UIAlertAction(title: title, style: .destructive) { [weak self] _ in
+            self?.cloudAction(["op": remove ? "remove" : "logout", "profile": id]) { value in
+                guard let self else { return }
+                if self.defaults.dictionary(forKey: self.lastCloudKey)?["profile"] as? String == id { self.defaults.set(["home": true], forKey: self.lastCloudKey) }
+                if self.cloudConnection?.profile == id { self.retireCloud(); self.home() }
+                let archives = self.cloudArchives.filter { $0.value["profile"] == id }.map(\.key)
+                OfflineArchive.queue.async { [offlineArchive = self.offlineArchive] in
+                    for address in archives { if let account = try? offlineArchive.account(address: address) { try? offlineArchive.status(account, "loggedOut") } }
+                }
+                self.cloudLastDirectory = nil; self.cloudProfiles = value["profiles"] as? [[String: Any]] ?? []
+                if value["remoteConfirmed"] as? Bool == false { self.cloudNotice = "本机配置已更新，远端退出暂未确认。" }
+                self.cloudDirectory()
+            }
+        })
+        present(dialog, animated: true)
+    }
+    private func refreshCloud() {
+        retryCloudNotificationSources()
+        guard cloudRows != nil, !cloudRefreshing else { return }
+        if cloudProfiles.isEmpty { renderCloud(["profiles": []]); return }
+        cloudRefreshing = true
+        if let directory = cloudLastDirectory { renderCloud(directory) }
+        cloudAction(["op": "devices", "name": "iOS Codex Bridge"], failed: { [weak self] reason in
+            guard let self else { return }; self.cloudRefreshing = false; self.cloudDirectoryUnavailable = true
+            if let directory = self.cloudLastDirectory { self.renderCloud(directory) }
+            self.cloudRows?.addArrangedSubview(self.label(reason, size: 14, secondary: true))
+        }) { [weak self] value in self?.cloudRefreshing = false; self?.cloudDirectoryUnavailable = false; self?.renderCloud(value) }
+    }
+    private func renderCloud(_ value: [String: Any]) {
+        cloudLastDirectory = value
+        if let profiles = value["profiles"] as? [[String: Any]] { cloudProfiles = profiles }
+        guard let rows = cloudRows else { return }
+        guard cloudPage?.presentingViewController != nil else { renderHomeComputers(); return }
+        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if cloudPage?.presentingViewController != nil {
+            for profile in cloudProfiles {
+                let text = profileTitle(profile) + (profile["signedOut"] as? Bool == true ? " · " + MobileStrings.text("已退出") : "")
+                rows.addArrangedSubview(button(text, symbol: "person.crop.circle") { [weak self] in self?.cloudTask { [weak self] in self?.manageCloud(profile) } })
+            }
+        }
+        if cloudProfiles.isEmpty && cloudPage?.presentingViewController != nil { rows.addArrangedSubview(label(MobileStrings.text("添加云服务后，登录并选择要连接的电脑。"), secondary: true)) }
+        for row in value["devices"] as? [[String: Any]] ?? [] { if let item = cloudComputer(row) { rows.addArrangedSubview(item) } }
+        for error in value["errors"] as? [String] ?? [] { rows.addArrangedSubview(label(MobileStrings.text(error), size: 14, secondary: true)) }
+    }
+    private func cloudComputer(_ row: [String: Any], home: Bool = false) -> UIView? {
+        guard let binding = row["binding_id"] as? String, let profile = row["profile"] as? String,
+              let gateway = row["gateway"] as? [String: Any], let gatewayId = gateway["id"] as? String,
+              let name = row["name"] as? String else { return nil }
+        let statusName = row["status"] as? String ?? ""
+        let paired = cloudDevicePaired(row)
+        let active = paired && statusName == "active" && row["access_allowed"] as? Bool != false
+        let online = cloudRefreshing || cloudDirectoryUnavailable ? nil : gateway["online"] as? Bool
+        let open: () -> Void = { [weak self] in self?.cloudTask { [weak self] in
+            if active { self?.openCloud(profile, binding, name) }
+            else if paired { self?.info(MobileStrings.text("连接已关闭，请在电脑端允许此设备连接。")) }
+            else if online != true { self?.info(MobileStrings.text(online == false ? "这台电脑当前离线，请上线后配对" : "电脑状态未知，请刷新状态")) }
+            else { self?.pairCloud(profile, gateway: gatewayId, binding: binding, name: name) }
+        } }
+        let title = homeTextButton(name, action: open)
+        title.contentHorizontalAlignment = .leading; title.configuration?.titleLineBreakMode = .byWordWrapping
+        title.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
+        let rename = button(MobileStrings.text("重命名"), symbol: "pencil") { [weak self] in self?.cloudTask { [weak self] in self?.renameCloud(profile, gateway: gatewayId, name: name) } }
+        var actions: [UIAction] = []
+        if home { actions.append(
+            UIAction(title: MobileStrings.text("管理云服务"), image: UIImage(systemName: "cloud.fill")) { [weak self] _ in self?.cloudTask { [weak self] in
+                guard let self else { return }; if let profile = self.cloudProfiles.first(where: { $0["id"] as? String == profile }) { self.manageCloud(profile) } else { self.cloudDirectory() }
+            } }) }
+        actions.append(
+            UIAction(title: MobileStrings.text(paired ? "重新配对" : "扫码配对"), image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in self?.cloudTask { [weak self] in self?.pairCloud(profile, gateway: gatewayId, binding: binding, name: name) } }
+        )
+        if paired { actions.append(UIAction(title: MobileStrings.text("移除这台电脑"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            self?.confirmForgetCloud(profile, gateway: gatewayId, binding: binding, name: name)
+        }) }
+        let manage = computerManagement(name, actions: actions)
+        let apps = UIStackView(); apps.axis = .horizontal; apps.spacing = 0
+        let heading = computerHeading(title, apps: apps)
+        let status = label("", size: 13); paintComputerState(status, online: online)
+        let pairingText = active ? "已允许连接" : paired ? "已配对 · 连接已关闭" : statusName == "pending" ? "等待配对确认" : statusName == "revoked" ? "配对已撤销" : "需要扫码配对"
+        let pairing = homeDetailLabel(MobileStrings.text(pairingText))
+        let state = UIStackView(arrangedSubviews: [status, pairing]); state.axis = .horizontal; state.spacing = 10; state.alignment = .firstBaseline
+        let source = cloudProfiles.first { $0["id"] as? String == profile }.map(profileTitle) ?? row["source"] as? String ?? ""
+        let item = card([heading, state, homeDetailLabel(source), computerActions([rename, manage])], open: open)
+        item.accessibilityIdentifier = "computer:" + cloudComputerKey(row)
+        if let address = row["archiveOrigin"] as? String, CloudConnection.isArchiveOrigin(address) {
+            let route = ["profile": profile, "binding": binding, "name": name]
+            if cloudArchives[address] != route {
+                var archives = cloudArchives; archives[address] = route; defaults.set(archives, forKey: "cloud-archives-v1")
+            }
+            computerNotifications[address] = apps; updateComputerNotifications(computerSnapshots[address], address: address)
+        }
+        return item
+    }
+    private func confirmForgetCloud(_ profile: String, gateway: String, binding: String, name: String) {
+        let dialog = UIAlertController(title: MobileStrings.text("移除这台电脑？"),
+            message: name + "\n\n" + MobileStrings.text("仅移除此手机上的配对和电脑条目，保留缓存与草稿。云账号和电脑端不受影响。"), preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+        dialog.addAction(UIAlertAction(title: MobileStrings.text("移除"), style: .destructive) { [weak self] _ in
+            self?.cloudAction(["op": "forgetBinding", "profile": profile, "gateway": gateway, "binding": binding], failed: { [weak self] message in
+                guard let self else { return }
+                let error = UIAlertController(title: nil, message: MobileStrings.text(message), preferredStyle: .alert)
+                error.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .default))
+                (self.cloudPage?.presentingViewController != nil ? self.cloudPage?.topViewController : self)?.present(error, animated: true)
+            }) { [weak self] value in
+                guard let self else { return }
+                if let route = self.defaults.dictionary(forKey: self.lastCloudKey), route["profile"] as? String == profile, route["binding"] as? String == binding {
+                    self.defaults.set(["home": true], forKey: self.lastCloudKey)
+                }
+                if let address = value["archiveOrigin"] as? String, CloudConnection.isArchiveOrigin(address) {
+                    var archives = self.cloudArchives; archives.removeValue(forKey: address); self.defaults.set(archives, forKey: "cloud-archives-v1")
+                    self.defaults.removeObject(forKey: "last-opened:" + address); self.defaults.removeObject(forKey: "recent-connected:" + address)
+                    self.cloudNotificationConnections.removeValue(forKey: address); self.computerSnapshots.removeValue(forKey: address)
+                    self.pollTasks.removeValue(forKey: address)?.cancel()
+                    OfflineArchive.queue.async { [offlineArchive = self.offlineArchive] in
+                        if let account = try? offlineArchive.account(address: address) { try? offlineArchive.status(account, "loggedOut") }
+                    }
+                }
+                if var directory = self.cloudLastDirectory, let devices = directory["devices"] as? [[String: Any]] {
+                    directory["devices"] = devices.map { row in
+                        var row = row
+                        if row["profile"] as? String == profile && row["binding_id"] as? String == binding { row.removeValue(forKey: "archiveOrigin") }
+                        return row
+                    }
+                    self.renderCloud(directory)
+                }
+                if self.cloudConnection?.profile == profile && self.cloudConnection?.binding == binding { self.retireCloud(); self.home() }
+                self.retryCloudNotificationSources()
+            }
+        })
+        (cloudPage?.presentingViewController != nil ? cloudPage?.topViewController : self)?.present(dialog, animated: true)
+    }
+    private func cloudTask(_ action: @escaping () -> Void) {
+        if let cloudPage, cloudPage.presentingViewController != nil { cloudPage.dismiss(animated: true) { [weak self] in self?.cloudDirectoryClosed(); action() } } else { action() }
+    }
+    private func cloudDirectoryClosed() { cloudPage = nil; cloudRows = cloudHomeRows; if let directory = cloudLastDirectory { renderCloud(directory) } }
+    private func renameCloud(_ profile: String, gateway: String, name: String) {
+        let alert = UIAlertController(title: MobileStrings.text("重命名"), message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.text = name }
+        alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: MobileStrings.text("保存"), style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            self.cloudAction(["op": "rename", "profile": profile, "gateway": gateway, "name": alert?.textFields?.first?.text ?? ""]) { value in
+                guard var directory = self.cloudLastDirectory, var devices = directory["devices"] as? [[String: Any]], let name = value["name"] as? String else { return }
+                for index in devices.indices where devices[index]["profile"] as? String == profile && (devices[index]["gateway"] as? [String: Any])?["id"] as? String == gateway { devices[index]["name"] = name }
+                directory["devices"] = devices; self.renderCloud(directory)
+            }
+        })
+        present(alert, animated: true)
+    }
+    private func pairCloud(_ profile: String, gateway: String, binding: String, name: String) {
+        var request: [String: Any] = ["op": "requestPairing", "profile": profile, "gateway": gateway, "name": "iOS Codex Bridge"]
+        if !binding.isEmpty { request["replacesBinding"] = binding }
+        cloudAction(request) { [weak self] value in
+            guard let self, let pending = value["binding"] as? String, !pending.isEmpty else { return }
+            self.pairCloudCode(profile, binding: pending, name: name)
+        }
+    }
+    private func pairCloudCode(_ profile: String, binding: String, name: String) {
+        let choice = UIAlertController(title: MobileStrings.text("扫码配对"), message: MobileStrings.text("在电脑云服务页面生成配对二维码。"), preferredStyle: .alert)
+        func pair(_ code: String) {
+            self.cloudAction(["op": "pair", "profile": profile, "binding": binding, "code": code, "name": "iOS Codex Bridge"]) { value in
+                self.cloudLastDirectory = nil
+                if value["status"] as? String == "pending" { self.cloudNotice = "配对已提交，请刷新云电脑状态。" }
+                self.cloudDirectory()
+            }
+        }
+        choice.addAction(UIAlertAction(title: MobileStrings.text("扫码配对"), style: .default) { [weak self] _ in self?.scan(result: pair) })
+        choice.addAction(UIAlertAction(title: MobileStrings.text("粘贴配对码"), style: .default) { [weak self] _ in
+            let input = UIAlertController(title: name, message: MobileStrings.text("粘贴电脑上的完整配对码"), preferredStyle: .alert)
+            input.addTextField { $0.placeholder = MobileStrings.text("配对码"); $0.autocorrectionType = .no; $0.autocapitalizationType = .none }
+            input.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+            input.addAction(UIAlertAction(title: MobileStrings.text("配对"), style: .default) { [weak input] _ in if let code = input?.textFields?.first?.text { pair(code) } })
+            self?.present(input, animated: true)
+        })
+        choice.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel)); present(choice, animated: true)
+    }
+    private func openCloud(_ profile: String, _ binding: String, _ name: String, thread: String? = nil, host: String = "local", provider: String? = nil, userInitiated: Bool = true) {
+        guard !cloudOpening else { return }
+        if let connection = cloudConnection, connection.profile == profile, connection.binding == binding,
+           let web, connectionError == nil, web.url.map({ GatewayURL.same($0, connection.origin) && GatewayURL.apiPath($0, connection.origin) == "/" }) == true {
+            do {
+                let target = try connection.target(thread: thread, host: host, provider: provider)
+                let fragment = thread == nil ? "" : URLComponents(url: try GatewayURL.chat(connection.origin, thread: thread!, host: host), resolvingAgainstBaseURL: false)!.percentEncodedFragment!
+                let fields = [target.query ?? "", fragment]
+                let json = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+                web.evaluateJavaScript("(()=>{const [query,fragment]=" + json + ";if(location.search.slice(1)!==query)location.href='/?'+query+(fragment?'#'+fragment:'');else location.hash=fragment;})()")
+                return
+            } catch { info(error.localizedDescription); return }
+        }
+        retireCloud(); cloudRevision += 1; cloudRefreshing = false; cloudOpening = true; cloudRows = nil
+        clear(); navigation(home: false)
+        subtitle.isHidden = true
+        let container = UIView(), panel = column()
+        panel.addArrangedSubview(label(MobileStrings.text("正在连接 · ") + name, size: 20, weight: .semibold))
+        entryProgress = container; page.addArrangedSubview(container); container.addSubview(panel); panel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([panel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            panel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24), panel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -24)])
+        panel.addArrangedSubview(button(MobileStrings.text("取消")) { [weak self] in self?.home() })
+        cloudAction(["op": "open", "profile": profile, "binding": binding, "name": "iOS Codex Bridge"], failed: { [weak self] reason in
+            self?.home(); self?.info(reason)
+        }) { [weak self] value in
+            guard let self else { return }
+            guard let connection = CloudConnection(value: value, profile: profile, binding: binding, name: name) else {
+                self.home(); self.info(MobileStrings.text("需要扫码配对")); return
+            }
+            self.cloudOpening = false
+            self.defaults.set(["profile": profile, "binding": binding, "name": connection.name], forKey: self.lastCloudKey)
+            var archives = self.cloudArchives
+            archives[connection.archiveOrigin] = ["profile": profile, "binding": binding, "name": connection.name]
+            self.defaults.set(archives, forKey: "cloud-archives-v1")
+            do {
+                let target = try connection.target(thread: thread, host: host, provider: provider)
+                self.connect(target, address: connection.archiveOrigin, cloud: connection)
+                if userInitiated { self.pendingRecentConnection = connection.archiveOrigin }
+            } catch { self.home(); self.info(error.localizedDescription) }
+        }
+    }
     private var web: WKWebView?
     private var nativeMainNavigation: (web: WKWebView, generation: Int, url: String, navigationType: WKNavigationType)?
     private var origin = ""
     private let offlineArchive = OfflineArchive()
     private var offlineDocument = 0
     private var offlineWiFi = false
+    private var cloudNetworkRecovery: DispatchWorkItem?
     private var transferPath: NWPath?
     private var networkEpoch = UUID().uuidString
     private var offlineBinding: (document: Int, cookie: String, legacyLogin: String, account: OfflineArchive.Account)?
@@ -303,7 +690,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         return ["expired", "revoked", "unknownRejected"].contains(status) ? status : "unknownRejected"
     }
     private func markOfflineStatus(_ address: String, _ status: String) {
-        if address == documentAddress { offlineBinding = nil }
+        let address = cloudArchive(address)
+        if address == cloudArchive(documentAddress) { offlineBinding = nil }
         OfflineArchive.queue.async { [weak self, offlineArchive] in
             guard let account = try? offlineArchive.account(address: address) else { return }
             try? offlineArchive.status(account, status)
@@ -337,12 +725,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private func offlineCommand(_ event: [String: Any], id: String, web: WKWebView) {
-        let document = offlineDocument, address = documentAddress, name = computerName(origin)
+        let document = offlineDocument, address = cloudArchive(documentAddress), sourceAddress = documentAddress, name = computerName(origin)
         let type = event["type"] as? String ?? "", status = event["status"] as? String ?? ""
-        let gateway = event["gatewayId"] as? String ?? "", identity = event["identity"] as? String ?? ""
+        let sourceGateway = event["gatewayId"] as? String ?? "", identity = event["identity"] as? String ?? ""
+        let gateway = sourceGateway.isEmpty ? "" : offlineGateway(sourceGateway, address: address)
         func current() -> Bool {
             self.web === web && document == self.offlineDocument && self.connectionError == nil &&
-            self.offlineForeground && !self.removingOfflineRoutes.contains(address) && web.url.map { GatewayURL.same($0, address) && GatewayURL.apiPath($0, address) == "/" } == true
+            self.offlineForeground && !self.removingOfflineRoutes.contains(address) && web.url.map { GatewayURL.same($0, sourceAddress) && GatewayURL.apiPath($0, sourceAddress) == "/" } == true
         }
         func respond(_ value: [String: Any]?) {
             guard current() else { return }
@@ -443,6 +832,34 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 } catch { DispatchQueue.main.async { respond(nil) } }
             }
         }
+        if type == "preview" {
+            let action = event["action"] as? String ?? ""
+            guard current(), ["list", "session", "transferAttachment"].contains(action),
+                  let cloud = cloudConnection, cloud.archiveOrigin == address, cloud.origin == sourceAddress,
+                  (1...256).contains(gateway.utf8.count), (1...256).contains(identity.utf8.count) else { respond(nil); return }
+            // No network auth and no offlineBinding: this grants cached reads only.
+            OfflineArchive.queue.async {
+                do {
+                    guard let account = try self.offlineArchive.previewAccount(address: address, gateway: gateway, identity: identity) else {
+                        DispatchQueue.main.async { respond(nil) }; return
+                    }
+                    var payload: [String: Any]?
+                    if action == "transferAttachment" {
+                        payload = try Self.historyTransferResult(self.offlineArchive, account, action, event,
+                            allowedNetwork: false, networkAvailable: false, networkEpoch: "")
+                    } else {
+                        payload = try self.offlinePayload(self.offlineArchive, account: account, action: action, input: event)
+                        if action == "list" { payload?["composerWritable"] = false }
+                    }
+                    let result = payload
+                    DispatchQueue.main.async {
+                        guard self.cloudConnection?.authority == cloud.authority else { return }
+                        respond(result)
+                    }
+                } catch { DispatchQueue.main.async { respond(nil) } }
+            }
+            return
+        }
         if type == "auth", status != "valid" {
             guard ["expired", "loggedOut", "revoked", "unknownRejected"].contains(status) else { respond(nil); return }
             offlineBinding = nil
@@ -474,7 +891,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     respond(nil); return
                 }
                 guard let scope = auth["sessionSync"] as? [String: Any], scope["version"] as? Int == 1,
-                      scope["gatewayId"] as? String == gateway, scope["identity"] as? String == identity else { respond(nil); return }
+                      scope["gatewayId"] as? String == sourceGateway, scope["identity"] as? String == identity else { respond(nil); return }
                 self.binding(address) { after in
                     guard current(), let after, cookie == nil || after.value == cookie?.value else { respond(nil); return }
                     OfflineArchive.queue.async {
@@ -550,7 +967,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
               fields.first(where: { $0.name == "offset" })?.value == String(offset),
               let length = fields.first(where: { $0.name == "length" })?.value.flatMap(Int64.init),
               length == min(Int64(OfflineArchive.transferChunkBytes), total - offset) || length == Int64(OfflineArchive.transferChunkBytes),
-              let url = URL(string: address + route), GatewayURL.same(url, address) else { reject("integrity"); return }
+              let url = URL(string: networkAddress(address) + route), GatewayURL.same(url, networkAddress(address)) else { reject("integrity"); return }
+        let cloudHeaders = cloudConnection?.archiveOrigin == address ? cloudConnection?.headers(for: url) : nil
         historyTransferActive = true
         let expected = Int(min(Int64(OfflineArchive.transferChunkBytes), total - offset))
         let range = "bytes \(offset)-\(offset + Int64(expected) - 1)/\(total)"
@@ -579,9 +997,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             let client = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
             defer { client.invalidateAndCancel() }
             var request = URLRequest(url: url)
-            request.setValue(cookie.name + "=" + cookie.value, forHTTPHeaderField: "Cookie")
-            request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin")
-            request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+            if let cloudHeaders { for (field, value) in cloudHeaders { request.setValue(value, forHTTPHeaderField: field) } }
+            else { request.setValue(cookie.name + "=" + cookie.value, forHTTPHeaderField: "Cookie") }
+            request.setValue(GatewayURL.httpOrigin(url.absoluteString), forHTTPHeaderField: "Origin")
+            request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             do {
                 let (incoming, response) = try await client.bytes(for: request)
@@ -625,12 +1044,30 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         channelMonitor = monitor
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             guard let self, self.channelMonitor === monitor else { return }
+            CloudDiagnostics.record("network.path", path.status == .satisfied ? "available" : "unavailable")
+            let changed = self.transferPath != nil && self.transferPath != path
             if self.transferPath != path {
                 self.transferPath = path
                 self.networkEpoch = UUID().uuidString
             }
+            if changed {
+                self.cloudNetworkRecovery?.cancel()
+                self.cancelSync()
+                if path.status == .satisfied {
+                    let recovery = DispatchWorkItem { [weak self, weak monitor] in
+                        guard let self, self.channelMonitor === monitor, self.offlineForeground else { return }
+                        self.cloudNetworkRecovery = nil
+                        MobileCloud.networkChanged()
+                        self.retryCloudNotificationSources()
+                        self.notifyWebNetwork(true, repeatHint: true)
+                    }
+                    self.cloudNetworkRecovery = recovery
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: recovery)
+                }
+            }
             self.offlineWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
             self.notifyWebNetwork(path.status == .satisfied, repeatHint: true)
+            if !changed && path.status == .satisfied { self.retryCloudNotificationSources() }
             if let reader = self.offlineReader, self.readerAddress != nil {
                 if path.status != .satisfied { self.readerSawUnavailable = true }
                 else if self.readerSawUnavailable && self.offlineForeground {
@@ -707,6 +1144,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     if let value=defaults.object(forKey:key+other){defaults.set(value,forKey:key+id)}
                 }
             }
+            let recent = max(defaults.double(forKey: "recent-connected:" + id), lastComputerConnection(address))
+            if recent > 0 { defaults.set(recent, forKey: "recent-connected:" + id) }
             d["anchor"]=anchor;defaults.set(anchor,forKey:"channel-anchor:"+id)
             defaults.set(d,forKey:"channels:"+address)
             defaults.set(saved.filter{$0==address || gatewayIdentity($0) != id},forKey:"origins")
@@ -742,7 +1181,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let remove=button(MobileStrings.text("移除此电脑")){[weak self,weak sheet] in sheet?.dismiss(animated:true){self?.confirmRemove(address)}}
         remove.configuration?.baseForegroundColor = .systemRed
         let save=button(MobileStrings.text("保存"),primary:true){[weak self,weak sheet] in
-            self?.cancelSync();self?.defaults.set(Array(disabled),forKey:key);self?.paintAddresses(address);self?.checkComputers();sheet?.dismiss(animated:true)
+            self?.cancelSync();self?.defaults.set(Array(disabled),forKey:key);self?.paintAddresses(address);self?.checkComputers();self?.sync();sheet?.dismiss(animated:true)
         }
         for control in [remove,save]{control.configuration?.contentInsets=NSDirectionalEdgeInsets(top:6,leading:14,bottom:6,trailing:14)}
         controller.toolbarItems=[UIBarButtonItem(customView:remove),UIBarButtonItem.flexibleSpace(),UIBarButtonItem(customView:save)];sheet.setToolbarHidden(false,animated:false)
@@ -756,14 +1195,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if list.arrangedSubviews.map({$0.accessibilityIdentifier ?? ""})==urls {
             for line in list.arrangedSubviews {
                 guard let url=line.accessibilityIdentifier,let dot=(line as? UIStackView)?.arrangedSubviews.first as? UILabel else{continue}
-                let ok=(routeTimes[id]?[url] ?? -1)>=0;dot.text=ok ? "●":"○";dot.textColor=ok ? .systemGreen:.secondaryLabel
+                paintComputerState(dot, online: routeTimes[id]?[url].map { $0 >= 0 })
             }
             return
         }
         list.arrangedSubviews.forEach{$0.removeFromSuperview()}
         for url in urls {
-            let online=(routeTimes[id]?[url] ?? -1)>=0
-            let dot=label(online ? "●" : "○",size:14);dot.textColor=online ? .systemGreen : .secondaryLabel
+            let dot=label("",size:13); paintComputerState(dot, online: routeTimes[id]?[url].map { $0 >= 0 })
             dot.setContentHuggingPriority(.required,for:.horizontal)
             let line=UIStackView(arrangedSubviews:[dot,label(url,size:13,secondary:true)]);line.accessibilityIdentifier=url;line.axis = .horizontal;line.spacing=7;list.addArrangedSubview(line)
             if id.isEmpty {computerStates[address]=dot}
@@ -881,10 +1319,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         })
         return true
     }
-    private func openComputer(_ address:String,_ url:URL){
+    private func openComputer(_ address:String,_ url:URL,userInitiated:Bool=true){
+        if cloudView || cloudOpening { retireCloud(); cloudOpening = false; cloudRevision += 1 }
         guard !addresses(address).isEmpty else{manageComputer(address);return}
-        guard let d=channelRecord(address) else{connect(url,address:address);return}
+        guard let d=channelRecord(address) else{connect(url,address:address,userInitiated:userInitiated);return}
         clear();navigation(home:false);origin=address;documentAddress=address;requestedRoute=url;subtitle.isHidden=false
+        if userInitiated { pendingRecentConnection = recentComputerIdentity(address) }
         pendingEntry=(address,url,UIApplication.shared.applicationState != .active)
         let screen=generation,targets=addresses(address)
         var progress=[String:String]()
@@ -1067,14 +1507,20 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let self else { return }; self.downloadState = state; self.downloadPanel.render(state)
             self.view.bringSubviewToFront(self.downloadPanel)
         }
-        manager.credentials = { [weak self] address, target, done in
-            guard let self, self.saved.contains(address), DownloadManager.allows(target, origin: address) else { done(nil); return }
+        manager.authorizationHeaders = { [weak self] address, scope, target, done in
+            guard let self, DownloadManager.allows(target, origin: address, scope: scope) else { done(nil); return }
+            if let cloud = self.cloudConnection, address == cloud.origin {
+                guard scope == address, self.connectionError == nil, let current = self.web?.url, GatewayURL.same(current, cloud.origin) else { done(nil); return }
+                done(cloud.headers(for: target)); return
+            }
+            guard self.saved.contains(address) else { done(nil); return }
+            let ticket = self.generation
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
-                guard let self, self.saved.contains(address) else { done(nil); return }
+                guard let self, self.generation == ticket, self.saved.contains(address) else { done(nil); return }
                 let matching = cookies.filter { cookie in
-                    self.cookieMatches(cookie, address: address)
+                    scope == address ? self.cookieMatches(cookie, address: address) : DownloadManager.cloudCookieMatches(cookie, origin: address, scope: scope)
                 }
-                done(matching.isEmpty ? nil : HTTPCookie.requestHeaderFields(with: matching)["Cookie"])
+                done(matching.isEmpty ? nil : HTTPCookie.requestHeaderFields(with: matching))
             }
         }
         return manager
@@ -1086,7 +1532,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var mediaPicker: UIViewController?
     private var uploadTicket = UUID()
     private var mediaUploadDirectory: URL?
-    private var timer: Timer?
+    private var inboxStreams: [String: Task<Void, Never>] = [:]
     private var activityTimer: Timer?
     private var foregroundBaselines = Set<String>()
     private var polling = Set<String>()
@@ -1096,6 +1542,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var authLossAttempted = false
     private var bindingRevision = 0
     private let defaults = UserDefaults.standard
+    private lazy var appUpdates = MobileUpdateNotice(defaults: defaults, current: Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "2.0.0")
+    private var updateNotificationPending = false
     private func cookieName(_ address: String) -> String { defaults.string(forKey: "cookieName:" + address) ?? "codex_mobile_session" }
     private func cookieMatches(_ cookie: HTTPCookie, address: String, discover: Bool = false) -> Bool {
         guard let target = URL(string: address), cookie.path == GatewayURL.cookiePath(address),
@@ -1122,9 +1570,21 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var computerRevision = 0
     private let redirect = NoRedirect()
     private lazy var session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 12; c.httpShouldSetCookies = false; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
-    private var saved: [String] { defaults.stringArray(forKey: "origins") ?? [] }
+    private lazy var inboxSession: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 45; c.httpShouldSetCookies = false; c.httpCookieStorage = nil; return URLSession(configuration: c, delegate: redirect, delegateQueue: nil) }()
+    private var saved: [String] {
+        (defaults.stringArray(forKey: "origins") ?? []).filter { !CloudConnection.isArchiveOrigin($0) && cloudArchives[$0] == nil }
+    }
+    private func migrateCloudComputerEntries() {
+        let previous = defaults.stringArray(forKey: "origins") ?? []
+        let direct = saved
+        if previous != direct { defaults.set(direct, forKey: "origins") }
+        if let active = defaults.string(forKey: "active"), CloudConnection.isArchiveOrigin(active) || cloudArchives[active] != nil {
+            defaults.removeObject(forKey: "active")
+        }
+    }
     override func viewDidLoad() {
         super.viewDidLoad()
+        migrateCloudComputerEntries()
         view.backgroundColor = .systemGroupedBackground
         view.tintColor = .label
         let appearance = UINavigationBarAppearance(); appearance.configureWithOpaqueBackground()
@@ -1162,7 +1622,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             downloadPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             downloadPanel.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12)])
         downloadPanel.render(downloadState)
-        if let active = defaults.string(forKey: "active"), saved.contains(active) { openSaved(active) } else { home() }
+        if !restoreCloud() {
+            if let active = defaults.string(forKey: "active"), saved.contains(active) { openSaved(active, userInitiated: false) } else { home() }
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(offlineBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(inactive), name: UIApplication.willResignActiveNotification, object: nil)
@@ -1174,6 +1636,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         super.viewDidAppear(animated)
         applyTheme()
         requestStartupNotifications()
+        showPendingAppUpdate()
     }
     private var theme: String {
         let value = defaults.string(forKey: "settingsTheme") ?? "system"
@@ -1241,8 +1704,61 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         b.configuration = c; b.addAction(UIAction { _ in action() }, for: .touchUpInside); return b
     }
     private func column(spacing: CGFloat = 12) -> UIStackView { let v = UIStackView(); v.axis = .vertical; v.spacing = spacing; return v }
-    private func card(_ items: [UIView]) -> UIStackView {
-        let v = column(spacing: 12); v.backgroundColor = .secondarySystemGroupedBackground; v.layer.cornerRadius = 22
+    private func homeTextButton(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> UIButton {
+        let value = button(title, symbol: symbol, action: action)
+        value.configuration?.baseBackgroundColor = .clear; value.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
+        value.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true; return value
+    }
+    private func homeDetailLabel(_ title: String) -> UILabel { let value = label(title, size: 13); value.textColor = UIColor.label.withAlphaComponent(0.72); return value }
+    private func paintComputerState(_ label: UILabel, online: Bool?) {
+        let state = MobileStrings.text(online.map { $0 ? "在线" : "离线" } ?? "状态未知")
+        let color: UIColor = online == true ? .systemGreen : .secondaryLabel
+        let symbol = online.map { $0 ? "circle.fill" : "circle" } ?? "questionmark.circle"
+        let attachment = NSTextAttachment()
+        attachment.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold))?.withTintColor(color, renderingMode: .alwaysOriginal)
+        attachment.bounds = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.append(NSAttributedString(string: " " + state))
+        label.attributedText = text; label.textColor = UIColor.label.withAlphaComponent(0.72); label.accessibilityLabel = state
+    }
+    private func homeConnections() -> UIStackView {
+        let cloud = button(MobileStrings.text("云服务"), symbol: "icloud", primary: true) { [weak self] in self?.cloudDirectory() }
+        let scan = button(MobileStrings.text("扫码连接电脑"), symbol: "qrcode.viewfinder", primary: true) { [weak self] in self?.scan() }
+        let address = button(MobileStrings.text("输入网关地址"), symbol: "link") { [weak self] in self?.manualAddress() }
+        let dsh = button("DSH Mobile", symbol: "link") { [weak self] in self?.manualDsh() }
+        for item in [cloud, scan, address, dsh] { item.configuration?.titleLineBreakMode = .byWordWrapping; item.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
+        let secondary = UIStackView(arrangedSubviews: [address, dsh]); secondary.axis = .horizontal; secondary.spacing = 8; secondary.distribution = .fillEqually
+        let connections = card([cloud, scan, secondary])
+        cloud.heightAnchor.constraint(equalTo: scan.heightAnchor).isActive = true
+        return connections
+    }
+    private func computerManagement(_ name: String, actions: [UIMenuElement]) -> UIButton {
+        let value = UIButton(type: .system); var configuration = UIButton.Configuration.tinted()
+        configuration.title = MobileStrings.text("管理"); configuration.image = UIImage(systemName: "slider.horizontal.3"); configuration.imagePadding = 10
+        configuration.baseForegroundColor = .label; configuration.baseBackgroundColor = .secondarySystemFill; configuration.cornerStyle = .fixed; configuration.background.cornerRadius = 16; value.configuration = configuration
+        value.accessibilityLabel = MobileStrings.text("管理云服务") + " · " + name; value.menu = UIMenu(children: actions); value.showsMenuAsPrimaryAction = true; return value
+    }
+    private func computerHeading(_ title: UIButton, apps: UIStackView) -> UIStackView {
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); title.configuration?.titleLineBreakMode = .byTruncatingTail; title.titleLabel?.numberOfLines = 1
+        apps.setContentHuggingPriority(.required, for: .horizontal); apps.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let scroll = UIScrollView(); scroll.alwaysBounceHorizontal = false; scroll.isHidden = apps.arrangedSubviews.isEmpty; scroll.translatesAutoresizingMaskIntoConstraints = false
+        apps.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(apps)
+        let heading = UIStackView(arrangedSubviews: [title, scroll]); heading.axis = .horizontal; heading.alignment = .center; heading.spacing = 8
+        let contentWidth = scroll.widthAnchor.constraint(equalTo: apps.widthAnchor); contentWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([apps.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor), apps.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor), apps.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor), apps.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor), apps.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor), scroll.heightAnchor.constraint(equalToConstant: 44), scroll.widthAnchor.constraint(lessThanOrEqualTo: heading.widthAnchor, multiplier: 0.55), contentWidth])
+        return heading
+    }
+    private func computerActions(_ buttons: [UIButton]) -> UIStackView {
+        for item in buttons {
+            item.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 8, bottom: 14, trailing: 8); item.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17)
+            item.configuration?.titleLineBreakMode = .byClipping; item.titleLabel?.numberOfLines = 1; item.titleLabel?.adjustsFontSizeToFitWidth = true; item.titleLabel?.minimumScaleFactor = 0.5
+            item.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
+        let actions = UIStackView(arrangedSubviews: buttons); actions.axis = .horizontal; actions.distribution = .fillEqually; actions.spacing = 8; return actions
+    }
+    private func card(_ items: [UIView], open: (() -> Void)? = nil) -> UIStackView {
+        let v: UIStackView = open.map { ComputerCard(open: $0) } ?? UIStackView()
+        v.axis = .vertical; v.spacing = 12; v.backgroundColor = .secondarySystemGroupedBackground; v.layer.cornerRadius = 22
         v.isLayoutMarginsRelativeArrangement = true; v.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 22, bottom: 22, trailing: 22)
         items.forEach(v.addArrangedSubview); return v
     }
@@ -1321,48 +1837,96 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
+        cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
+        if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
+        cloudOpening = false
         clear(); navigation(home: true); subtitle.isHidden = true
         let container = UIView(); page.addArrangedSubview(container); let content = scrollContent(in: container)
-        let visual = UIImageView(image: UIImage(systemName: "desktopcomputer")); visual.tintColor = .label; visual.contentMode = .scaleAspectFit; visual.heightAnchor.constraint(equalToConstant: 54).isActive = true
-        let hero = column(spacing: 14); hero.addArrangedSubview(visual)
-        let heading = label(MobileStrings.text("电脑上的工作，\n带在身边。"), size: 30, weight: .semibold); heading.textAlignment = .center; hero.addArrangedSubview(heading)
-        let hint = label(MobileStrings.text("继续聊天、查看结果，让电脑替你运行。"), secondary: true); hint.textAlignment = .center; hero.addArrangedSubview(hint)
-        hero.setCustomSpacing(24, after: visual); content.addArrangedSubview(hero)
-        content.addArrangedSubview(card([button(MobileStrings.text("扫码连接电脑"), symbol: "qrcode.viewfinder", primary: true) { [weak self] in self?.scan() }, button(MobileStrings.text("输入网关地址"), symbol: "link") { [weak self] in self?.manualAddress() }, button("DSH Mobile", symbol: "link") { [weak self] in self?.manualDsh() }]))
-        let computersHeading = UIStackView(arrangedSubviews: [label(MobileStrings.text("我的电脑"), size: 19, weight: .semibold), button(MobileStrings.text("刷新状态"), symbol: "arrow.clockwise") { [weak self] in self?.checkComputers(); self?.sync() }])
+        let hasComputers = !saved.isEmpty || !DshMobileStore.ids.isEmpty || !cloudProfiles.isEmpty || !cloudArchives.isEmpty
+        let visual = UIImageView(image: UIImage(systemName: "desktopcomputer")); visual.tintColor = .label; visual.contentMode = .scaleAspectFit; visual.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let hero = column(spacing: 10); hero.addArrangedSubview(visual)
+        let heading = label(MobileStrings.text("电脑上的工作，\n带在身边。"), size: 26, weight: .semibold); heading.textAlignment = .center; hero.addArrangedSubview(heading)
+        let hint = label(MobileStrings.text("继续聊天、查看结果，让电脑替你运行。"), size: 14, secondary: true); hint.textAlignment = .center; hero.addArrangedSubview(hint)
+        hero.setCustomSpacing(16, after: visual); content.addArrangedSubview(hero)
+        content.addArrangedSubview(homeConnections())
+        let computersHeading = UIStackView(arrangedSubviews: [label(MobileStrings.text("我的电脑"), size: 19, weight: .semibold), homeTextButton(MobileStrings.text("刷新状态"), symbol: "arrow.clockwise") { [weak self] in self?.checkComputers(); self?.sync(); self?.refreshCloud() }])
         computersHeading.axis = .horizontal; computersHeading.alignment = .center; computersHeading.spacing = 8; content.addArrangedSubview(computersHeading)
-        if saved.isEmpty && DshMobileStore.ids.isEmpty {
-            content.addArrangedSubview(card([label(MobileStrings.text("还没有连接的电脑"), size: 17, weight: .medium), label(MobileStrings.text("在电脑网关中展开“扫码登录”，然后用上方按钮扫描。"), secondary: true)]))
-        } else {
-            for address in recentComputers {
-                if address.hasPrefix("dsh:") { content.addArrangedSubview(dshComputer(String(address.dropFirst(4)))); continue }
-                let row = button(computerName(address)) { [weak self] in self?.openSaved(address) }
-                row.contentHorizontalAlignment = .leading
-                row.titleLabel?.lineBreakMode = .byTruncatingTail; row.titleLabel?.numberOfLines = 1
-                row.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                row.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
-                computerTitles[address]=row
-                let list=UIStackView();list.axis = .vertical;list.spacing=4;addressLists[address]=list;paintAddresses(address)
-                let apps = UIStackView(); apps.axis = .horizontal; apps.spacing = 0; apps.setContentHuggingPriority(.required, for: .horizontal); apps.setContentCompressionResistancePriority(.required, for: .horizontal); computerNotifications[address] = apps
-                let heading = UIStackView(arrangedSubviews: [row, apps]); heading.axis = .horizontal; heading.alignment = .center; heading.spacing = 10
-                let rename = button(MobileStrings.text("重命名"), symbol: "pencil") { [weak self] in self?.renameComputer(address) }
-                let remove = button(MobileStrings.text("管理这台电脑"), symbol: "slider.horizontal.3") { [weak self] in self?.manageComputer(address) }
-                remove.configuration?.contentInsets=NSDirectionalEdgeInsets(top:17,leading:8,bottom:17,trailing:8)
-                let actions = UIStackView(arrangedSubviews: [rename, remove]); actions.axis = .horizontal; actions.distribution = .fillEqually; actions.spacing = 8
-                content.addArrangedSubview(card([heading,list,actions]))
-                updateComputerNotifications(computerSnapshots[address], address: address)
-            }
-        }
+        let computerList = column(spacing: 12); cloudRows = computerList; cloudHomeRows = computerList; content.addArrangedSubview(computerList)
+        renderHomeComputers()
         let foot = label(MobileStrings.text("外出使用 HTTPS 地址；局域网地址需要连接同一网络。"), size: 13, secondary: true); foot.textAlignment = .center; content.addArrangedSubview(foot)
-        checkComputers(); sync()
+        cloudAction(["op": "profiles"], failed: { [weak self, weak computerList] reason in guard let self, let computerList, self.cloudRows === computerList else { return }; computerList.addArrangedSubview(self.label(reason, size: 14, secondary: true)) }) { [weak self, weak computerList] value in
+            guard let self, let computerList, self.cloudRows === computerList else { return }; self.cloudProfiles = value["profiles"] as? [[String: Any]] ?? []
+            if !hasComputers && !self.cloudProfiles.isEmpty { self.home(); return }
+            self.renderCloud(self.cloudLastDirectory ?? ["profiles": self.cloudProfiles]); self.refreshCloud()
+        }
+        checkComputers(); sync(); showPendingAppUpdate()
+    }
+    private var pendingRecentConnection: String?
+    private var recentDocumentFailed = false
+    private var recentAuthenticated = false
+    private func recentComputerIdentity(_ address: String) -> String {
+        channelRecord(address)?["deviceId"] as? String ?? address
+    }
+    private func cloudComputerKey(_ row: [String: Any]) -> String {
+        if let archive = row["archiveOrigin"] as? String, CloudConnection.isArchiveOrigin(archive) { return archive }
+        return "cloud:" + (row["profile"] as? String ?? "") + ":" + ((row["gateway"] as? [String: Any])?["id"] as? String ?? "")
+    }
+    private func cloudDevicePaired(_ row: [String: Any]) -> Bool {
+        guard let archive = row["archiveOrigin"] as? String, CloudConnection.isArchiveOrigin(archive) else { return false }
+        return ["active", "disabled"].contains(row["status"] as? String ?? "")
+    }
+    private var homeCloudDevices: [[String: Any]] {
+        (cloudLastDirectory?["devices"] as? [[String: Any]] ?? []).filter { !hideUnpairedCloudDevices || cloudDevicePaired($0) }
+    }
+    private func lastComputerConnection(_ address: String) -> Double {
+        let identity = recentComputerIdentity(address)
+        let recent = max(defaults.double(forKey: "recent-connected:" + identity), defaults.double(forKey: "recent-connected:" + address))
+        if recent > 0 { return recent }
+        return defaults.double(forKey: "last-opened:" + address) * 1000
     }
     private var recentComputers: [String] {
-        (Array(saved) + DshMobileStore.ids.map { "dsh:" + $0 }).sorted { a, b in
-            let left = defaults.double(forKey: "last-opened:" + a), right = defaults.double(forKey: "last-opened:" + b)
-            return left == right ? a < b : left > right
+        let computers = saved + DshMobileStore.ids.map { "dsh:" + $0 } + homeCloudDevices.map(cloudComputerKey)
+        return computers.enumerated().sorted { left, right in
+            let a = lastComputerConnection(left.element), b = lastComputerConnection(right.element)
+            return a == b ? left.offset < right.offset : a > b
+        }.map(\.element)
+    }
+    private func rememberRecentConnection() {
+        guard pageReady, !recentDocumentFailed, recentAuthenticated, let identity = pendingRecentConnection else { return }
+        defaults.set(Date().timeIntervalSince1970 * 1000, forKey: "recent-connected:" + identity)
+        pendingRecentConnection = nil
+    }
+    private func renderHomeComputers() {
+        guard let rows = cloudHomeRows else { return }
+        stopComputerChecks(); addressLists.removeAll(); computerStates.removeAll(); computerTitles.removeAll(); computerNotifications.removeAll()
+        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let cloud = homeCloudDevices
+        for address in recentComputers {
+            if let device = cloud.first(where: { cloudComputerKey($0) == address }) {
+                if let item = cloudComputer(device, home: true) { rows.addArrangedSubview(item) }; continue
+            }
+            if address.hasPrefix("dsh:") { rows.addArrangedSubview(dshComputer(String(address.dropFirst(4)))); continue }
+            let open: () -> Void = { [weak self] in self?.openSaved(address) }
+            let title = homeTextButton(computerName(address), action: open)
+            title.contentHorizontalAlignment = .leading; title.configuration?.titleLineBreakMode = .byWordWrapping
+            title.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
+            title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); computerTitles[address] = title
+            let list = column(spacing: 4); addressLists[address] = list; paintAddresses(address)
+            let apps = UIStackView(); apps.axis = .horizontal; apps.spacing = 0; computerNotifications[address] = apps
+            let rename = button(MobileStrings.text("重命名"), symbol: "pencil") { [weak self] in self?.renameComputer(address) }
+            let manage = button(MobileStrings.text("管理"), symbol: "slider.horizontal.3") { [weak self] in self?.manageComputer(address) }
+            manage.accessibilityLabel = MobileStrings.text("管理这台电脑") + " · " + computerName(address)
+            let heading = computerHeading(title, apps: apps)
+            let item = card([heading, list, computerActions([rename, manage])], open: open); item.accessibilityIdentifier = "computer:" + address
+            rows.addArrangedSubview(item); updateComputerNotifications(computerSnapshots[address], address: address)
         }
+        if rows.arrangedSubviews.isEmpty {
+            rows.addArrangedSubview(card([label(MobileStrings.text("还没有连接的电脑"), size: 17, weight: .medium), label(MobileStrings.text("在电脑网关中展开“扫码登录”，然后用上方按钮扫描。"), secondary: true)]))
+        }
+        for error in cloudLastDirectory?["errors"] as? [String] ?? [] { rows.addArrangedSubview(label(MobileStrings.text(error), size: 14, secondary: true)) }
+        checkComputers()
     }
     private func dshComputer(_ id: String) -> UIView {
         let url = DshMobileStore.load(id)
@@ -1372,13 +1936,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let remove = button(MobileStrings.text("移除这台电脑"), symbol: "trash") { [weak self] in
             let alert = UIAlertController(title: MobileStrings.text("移除这台电脑") + "？", message: nil, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
-            alert.addAction(UIAlertAction(title: MobileStrings.text("移除"), style: .destructive) { _ in DshMobileStore.remove(id); self?.defaults.removeObject(forKey: "last-opened:dsh:" + id); self?.home() }); self?.present(alert, animated: true)
+            alert.addAction(UIAlertAction(title: MobileStrings.text("移除"), style: .destructive) { _ in DshMobileStore.remove(id); self?.defaults.removeObject(forKey: "last-opened:dsh:" + id); self?.defaults.removeObject(forKey: "recent-connected:dsh:" + id); self?.home() }); self?.present(alert, animated: true)
         }
         remove.configuration?.baseForegroundColor = .systemRed
         let actions = UIStackView(arrangedSubviews: [open, remove]); actions.axis = .horizontal; actions.distribution = .fillEqually; actions.spacing = 8
         return card([label("DSH Mobile", size: 17, weight: .semibold), label(url.map(DshMobileURL.display) ?? MobileStrings.text("连接凭据不可用"), size: 13, secondary: true), actions])
     }
     private func computerName(_ address: String) -> String {
+        if let cloud = cloudConnection, address == cloud.archiveOrigin || address == cloud.origin { return cloud.name }
+        if let name = cloudArchives[address]?["name"] { return name }
         let id=channelRecord(address)?["deviceId"] as? String ?? address
         return defaults.string(forKey:"name:"+id) ?? defaults.string(forKey:"name:"+address) ?? channelRecord(address)?["name"] as? String ?? URL(string:address)?.host ?? address
     }
@@ -1417,6 +1983,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             apps.addArrangedSubview(button)
         }
+        apps.superview?.isHidden = apps.arrangedSubviews.isEmpty
     }
     private func stopComputerChecks() {
         computerRevision += 1; computerTimer?.invalidate(); computerTimer = nil
@@ -1432,12 +1999,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
         for (address, label) in computerStates {
-            label.text = "○"; label.textColor = .secondaryLabel
+            paintComputerState(label, online: nil)
             let probe = GatewayReachability(); computerProbes.append(probe)
             probe.start(address) { [weak self, weak label] online in
                 guard let self, self.computerRevision == revision, self.web == nil else { return }
-                label?.text = online ? "●" : "○"
-                label?.textColor = online ? .systemGreen : .secondaryLabel
+                if let label { self.paintComputerState(label, online: online) }
             }
         }
         computerTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in self?.checkComputers() }
@@ -1464,28 +2030,64 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         } catch { info(error.localizedDescription) }
     }
     private func openDsh(_ url: URL, id: String) {
-        defaults.set(Date().timeIntervalSince1970, forKey: "last-opened:dsh:" + id); home()
-        let controller = UINavigationController(rootViewController: DshMobileController(url)); controller.modalPresentationStyle = .fullScreen
+        home()
+        let page = DshMobileController(url)
+        page.onConnected = { [weak self] in
+            guard let self else { return }
+            self.defaults.set(Date().timeIntervalSince1970 * 1000, forKey: "recent-connected:dsh:" + id); self.renderHomeComputers()
+        }
+        let controller = UINavigationController(rootViewController: page); controller.modalPresentationStyle = .fullScreen
         controller.overrideUserInterfaceStyle = overrideUserInterfaceStyle; present(controller, animated: true)
     }
     func choose(_ value: String) {
         do { let url = try GatewayURL.connection(value); let address = try GatewayURL.origin(value)
             let alert = UIAlertController(title: MobileStrings.text("连接到这台电脑？"), message: address + MobileStrings.text("\n请确认这是你自己的网关。"), preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel)); alert.addAction(UIAlertAction(title: MobileStrings.text("连接"), style: .default) { _ in self.connect(url, address: address) })
+            alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel)); alert.addAction(UIAlertAction(title: MobileStrings.text("连接"), style: .default) { _ in self.connect(url, address: address, userInitiated: true) })
             alert.addAction(UIAlertAction(title: "DSH Mobile", style: .default) { [weak self] _ in self?.chooseDsh(value) }); present(alert, animated: true)
         } catch { chooseDsh(value) }
     }
     func openNotification(_ address: String, thread: String?, host: String) {
+        if let route = cloudArchives[address], let profile = route["profile"], let binding = route["binding"], let name = route["name"] {
+            openCloud(profile, binding, name, thread: thread, host: host); return
+        }
         guard saved.contains(address) else { info(MobileStrings.text("请先连接通知对应的电脑。")); return }
-        if let thread, let target = try? GatewayURL.chat(address, thread: thread, host: host) { connect(target, address: address) } else { openSaved(address) }
+        if let thread, let target = try? GatewayURL.chat(address, thread: thread, host: host) { connect(target, address: address, userInitiated: true) } else { openSaved(address) }
     }
-    func openSaved(_ address: String, provider: String? = nil) { let suffix = provider.flatMap { ["codex", "claude", "deepseek", "zcode", "antigravity"].contains($0) ? "?client=" + $0 : nil } ?? ""; guard saved.contains(address), let url = URL(string: address + "/" + suffix) else { info(MobileStrings.text("请先扫码保存通知对应的电脑。")); return }; openComputer(address,url) }
+    private func providerSuffix(_ provider: String?) -> String {
+        provider.flatMap { ["codex", "claude", "deepseek", "zcode", "antigravity"].contains($0) ? "?client=" + $0 : nil } ?? ""
+    }
+    func openSaved(_ address: String, provider: String? = nil, userInitiated: Bool = true) {
+        if let route = cloudArchives[address], let profile = route["profile"], let binding = route["binding"], let name = route["name"] {
+            openCloud(profile, binding, name, provider: provider, userInitiated: userInitiated); return
+        }
+        guard !CloudConnection.isArchiveOrigin(address), saved.contains(address),
+              let url = URL(string: address + "/" + providerSuffix(provider)) else { info(MobileStrings.text("请先扫码保存通知对应的电脑。")); return }
+        openComputer(address, url, userInitiated: userInitiated)
+    }
     private func binding(_ address: String, done: @escaping (HTTPCookie?) -> Void) {
+        if let cloud = cloudConnection, address == cloud.archiveOrigin { done(cloud.credential); return }
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
             done(cookies.first { self.cookieMatches($0, address: address) })
         }
     }
     private func rememberConnection() {
+        if cloudView {
+            guard let cloud = cloudConnection else { return }
+            let ticket = generation, address = documentAddress
+            fetchCloud(cloud, route: "/api/auth") { result in
+                guard ticket == self.generation, self.cloudConnection?.authority == cloud.authority,
+                      self.cloudConnection?.archiveOrigin == cloud.archiveOrigin, self.pageReady,
+                      self.connectionError == nil, self.documentAddress == address,
+                      let current = self.web?.url, GatewayURL.same(current, address),
+                      case .success(let auth) = result, let identity = DisplayStorage.gateway(auth) else { return }
+                let key = "display-gateway:" + cloud.archiveOrigin
+                if self.defaults.string(forKey: key) != identity {
+                    self.defaults.set(identity, forKey: key)
+                    self.web?.evaluateJavaScript("document.dispatchEvent(new Event('bridge-display-identity'))", completionHandler: nil)
+                }
+            }
+            return
+        }
         let address = origin, ticket = generation, revision = bindingRevision
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { sentCookies in
             let sent = sentCookies.filter { self.cookieMatches($0, address: address, discover: true) }
@@ -1505,11 +2107,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                           current?.value == cookie.value, previous?.value == cookie.value else { return }
                     if auth["authenticated"] as? Bool == true, auth["trustedDevice"] as? Bool == true,
                        (auth["cookieName"] as? String ?? "codex_mobile_session") == cookie.name {
+                        let previousBinding = DeviceBinding.load(address)
+                        let bindingChanged = previousBinding?.name != cookie.name || previousBinding?.token != cookie.value
                         DeviceBinding.save(address, .init(name: cookie.name, token: cookie.value))
+                        self.resumeInbox(address, bindingChanged: bindingChanged)
                     } else if auth["authenticated"] as? Bool == false {
                         self.markOfflineStatus(address, self.rejectedOfflineStatus(auth))
                         DeviceBinding.clear(address)
                     }
+                    if auth["authenticated"] as? Bool == true { self.recentAuthenticated = true; self.rememberRecentConnection() }
                     if auth["authenticated"] as? Bool==true && self.arrivingVia==address {self.arrivingVia=nil;self.routeNotice(MobileStrings.text("已切换连接信道")+" · "+address)}
                     let platform = (auth["computer"] as? [String:Any])?["platform"] as? String ?? ""
                     self.uu.scope = auth["authenticated"] as? Bool == true && ["Darwin","Windows"].contains(platform)
@@ -1525,6 +2131,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private func loadWithRecovery(_ web: WKWebView, url: URL, address: String, ticket: Int) {
+        if cloudView { if ticket == generation && self.web === web { loadNative(web, URLRequest(url: url)) }; return }
         Task { @MainActor in
             guard let backup = DeviceBinding.load(address) else { if ticket == generation && self.web === web { loadNative(web, URLRequest(url: url)) }; return }
             let store = WKWebsiteDataStore.default().httpCookieStore
@@ -1566,7 +2173,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         nativeMainNavigation = request.url.map { (web, generation, $0.absoluteString, .other) }
         web.load(request)
     }
-    private func recoverConnection() { if !checkChannels(failure: true) { recoverLegacy() } }
+    private func recoverConnection() { if cloudView { return }; if !checkChannels(failure: true) { recoverLegacy() } }
     private func recoverLegacy() {
         guard !routeAttempted, UIApplication.shared.applicationState == .active, let requested = requestedRoute,
               let descriptor = defaults.dictionary(forKey: "connection:" + origin) as? [String: String] else { return }
@@ -1606,8 +2213,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if let name = self.defaults.string(forKey: "cookieName:" + address) { self.defaults.set(name, forKey: "cookieName:" + next) }; self.defaults.removeObject(forKey: "cookieName:" + address)
                 if let backup = DeviceBinding.load(address), backup.name == cookie.name, backup.token == cookie.value,
                    DeviceBinding.load(next) == nil, DeviceBinding.save(next, backup) { DeviceBinding.clear(address) }
-                for prefix in ["name:", "computer-name:", "cursor:", "stream:", "last-opened:"] {
+                for prefix in ["name:", "computer-name:", "cursor:", "stream:"] {
                     if let value = self.defaults.object(forKey: prefix + address) { self.defaults.set(value, forKey: prefix + next) }; self.defaults.removeObject(forKey: prefix + address)
+                }
+                for prefix in ["last-opened:", "recent-connected:"] {
+                    let recent = max(self.defaults.double(forKey: prefix + address), self.defaults.double(forKey: prefix + next))
+                    if recent > 0 { self.defaults.set(recent, forKey: prefix + next) }
+                    self.defaults.removeObject(forKey: prefix + address)
                 }
                 self.connect(target, address: next); self.pendingStorage = snapshot; self.routeAttempted = true; self.arrivingVia=next
                 }
@@ -1621,19 +2233,25 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         } else { finish() }
     }
-    private func connect(_ url: URL, address: String) {
-        if saved.contains(address),!channelEnabled(address){openComputer(address,url);return}
+    private func connect(_ url: URL, address: String, cloud: CloudConnection? = nil, userInitiated: Bool = false) {
+        if cloud == nil, CloudConnection.isArchiveOrigin(address) || cloudArchives[address] != nil { openSaved(address, userInitiated: userInitiated); return }
+        if cloud == nil,saved.contains(address),!channelEnabled(address){openComputer(address,url,userInitiated:userInitiated);return}
+        let pendingRecent = userInitiated ? recentComputerIdentity(address) : pendingRecentConnection
         routeAttempted = false; requestedRoute = url
         let scripts: WebScripts
         do { scripts = try WebScripts() }
         catch { info(error.localizedDescription); return }
         if origin != address, #available(iOS 16.2, *) { Task { await LiveActivityController.shared.stop() } }
-        clear(); navigation(home: false); subtitle.isHidden = false; origin = address; documentAddress=address; var all = saved; if !all.contains(address) { all.append(address) }; defaults.set(all, forKey: "origins"); defaults.set(address, forKey: "active"); defaults.set(Date().timeIntervalSince1970, forKey: "last-opened:" + address); subtitle.text = MobileStrings.text("正在连接 · ") + computerName(address)
-        let configuration = WKWebViewConfiguration(); configuration.websiteDataStore = .default(); configuration.applicationNameForUserAgent = MobileClientIdentity.userAgent
+        if cloud == nil { retireCloud(); cloudOpening = false; cloudRefreshing = false; cloudRevision += 1; defaults.removeObject(forKey: lastCloudKey) }
+        clear(); cloudConnection = cloud; navigation(home: false); subtitle.isHidden = false; origin = address; documentAddress=cloud?.origin ?? address
+        pendingRecentConnection = pendingRecent
+        if cloud == nil { var all = saved; if !all.contains(address) { all.append(address) }; defaults.set(all, forKey: "origins"); defaults.set(address, forKey: "active") }
+        subtitle.text = MobileStrings.text("正在连接 · ") + computerName(address)
+        let configuration = WKWebViewConfiguration(); configuration.websiteDataStore = cloudView ? .nonPersistent() : .default(); configuration.applicationNameForUserAgent = MobileClientIdentity.userAgent
         configuration.preferences.javaScriptCanOpenWindowsAutomatically=true
         configuration.ignoresViewportScaleLimits = false
         configuration.userContentController.addUserScript(WKUserScript(source: WebScripts.fixedViewport, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        configuration.userContentController.addUserScript(WKUserScript(source: "window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true });", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        configuration.userContentController.addUserScript(WKUserScript(source: "window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true, fileDownload: true });", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         clipboardToken = UUID().uuidString
         let connectionName = String(decoding: (try? JSONEncoder().encode(computerName(address))) ?? Data("null".utf8), as: UTF8.self)
         let nativeLanguage = (defaults.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en") ? "en" : "zh"
@@ -1661,7 +2279,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         connectionDeadline = deadline; DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: deadline)
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
     }
-    @objc private func refresh() { routeAttempted = false; if documentAddress != origin,let uri=web?.url,GatewayURL.same(uri,documentAddress),let next=URL(string:origin+uri.absoluteString.dropFirst(documentAddress.count)){connect(next,address:origin);return};if let web { nativeMainNavigation = web.url.map { (web, generation, $0.absoluteString, .reload) }; web.reload() } }
+    @objc private func refresh() { routeAttempted = false; if !cloudView,documentAddress != origin,let uri=web?.url,GatewayURL.same(uri,documentAddress),let next=URL(string:origin+uri.absoluteString.dropFirst(documentAddress.count)){connect(next,address:origin);return};if let web { nativeMainNavigation = web.url.map { (web, generation, $0.absoluteString, .reload) }; web.reload() } }
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if webView === offlineReader {
             decisionHandler(response.isForMainFrame && OfflineReaderResources.isDocument(response.response.url) ? .allow : .cancel)
@@ -1669,6 +2287,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         let status = (response.response as? HTTPURLResponse)?.statusCode ?? 0
         if let peer=peerViews[webView] {decisionHandler((response.response.url?.absoluteString.components(separatedBy:"#").first==peer.next+"/mobile-channel" && status==200) ? .allow:.cancel);return}
+        if webView === web, response.isForMainFrame {
+            recentDocumentFailed = status < 200 || status >= 400
+            if recentDocumentFailed { recentAuthenticated = false }
+        }
         let recover = webView === web && response.isForMainFrame && response.response.url.map { GatewayURL.same($0, documentAddress) } == true && ConnectionDiscovery.retryableStatus(status)
         // Tunnel and proxy error pages (e.g. Cloudflare 1033/530) carry no gateway navigation; keep the way back native.
         decisionHandler(recover ? .cancel : .allow)
@@ -1695,7 +2317,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         } else if !action.sourceFrame.isMainFrame { decisionHandler(.cancel); return }
         if isIsolatedShell(url) { decisionHandler(.cancel); return }
         if url.absoluteString == "codexbridge://home", action.sourceFrame.isMainFrame, action.navigationType == .linkActivated, let source = webView.url, GatewayURL.same(source, documentAddress) { decisionHandler(.cancel); home(); return }
-        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+        if webView === web, action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
            let source = webView.url, GatewayURL.same(source, documentAddress), isArtifact(url) {
             decisionHandler(.cancel); downloadArtifact(action.request); return
         }
@@ -1710,7 +2332,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === web { resetOfflineDocument() }
+        if webView === web { pageReady = false; recentDocumentFailed = false; recentAuthenticated = false; resetOfflineDocument() }
     }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }
@@ -1725,7 +2347,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             return
         }
-        if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }; guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }; hideEntryProgress();pageReady=true;subtitle.isHidden = true; registerNativePush(); rememberConnection()
+        if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }; guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }; hideEntryProgress();pageReady=true;subtitle.isHidden = true; registerNativePush(); rememberConnection(); rememberRecentConnection()
+        if let fragment = cloudPendingFragment, let target = URL(string: documentAddress + "/#" + fragment) {
+            cloudPendingFragment = nil; loadNative(webView, URLRequest(url: target)); return
+        }
+        if cloudView { CloudDiagnostics.record("web.document", "loaded"); sync() }
         syncWebTheme(); pushOfflineState()
         if let snapshot = pendingStorage, let encoded = try? JSONEncoder().encode(snapshot) { pendingStorage = nil; webView.evaluateJavaScript("(()=>{const data=JSON.parse(" + String(decoding:encoded,as:UTF8.self) + ");if(data.version===2){window.BridgeMobileHandoff?.restore(data);return;}for(const [k,v] of Object.entries(data))if(typeof v==='string')localStorage.setItem(k,v);location.reload();})()", completionHandler: nil) }
     }
@@ -1756,11 +2382,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let hero = column(spacing: 12); [visual, heading, hint, detail].forEach(hero.addArrangedSubview); hero.setCustomSpacing(20, after: visual)
         content.addArrangedSubview(hero)
         content.addArrangedSubview(card([button(MobileStrings.text("重试"), symbol: "arrow.clockwise", primary: true) { [weak self] in
-            guard let self, ticket == self.generation, self.saved.contains(address) else { return }; self.openComputer(address,route)
+            guard let self, ticket == self.generation else { return }
+            if let cloud = self.cloudConnection { self.openCloud(cloud.profile, cloud.binding, cloud.name) }
+            else if self.saved.contains(address) { self.openComputer(address,route) }
         }, button(MobileStrings.text("离线聊天"), symbol: "tray.full") { [weak self] in self?.offlineList(address)
-        }, button(MobileStrings.text("管理这台电脑"),symbol:"slider.horizontal.3"){[weak self] in self?.manageComputer(address)
+        }, button(MobileStrings.text("管理这台电脑"),symbol:"slider.horizontal.3"){[weak self] in
+            if self?.cloudView == true { self?.cloudDirectory() } else { self?.manageComputer(address) }
         }, button(MobileStrings.text("返回电脑列表"), symbol: "desktopcomputer") { [weak self] in self?.home() }]))
-        if saved.contains(address) { offlineList(address, automatic: true) }
+        if knownConnection(address) { offlineList(address, automatic: true) }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === offlineReader, let id = readerAccount?.id { closeOfflineReader(id) }
@@ -1789,12 +2418,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let value = defaultText, let data = value.data(using: .utf8),
                   let command = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
                   let requestID = command["id"] as? String, requestID.range(of: "^[0-9]+$", options: .regularExpression) != nil,
-                  let identity = gatewayIdentity(origin) else { completionHandler(nil); return }
+                  let identity = cloudConnection?.archiveOrigin ?? gatewayIdentity(origin) else { completionHandler(nil); return }
             let address = documentAddress, screen = generation, token = clipboardToken
+            // The old global `cloud` prefix cannot identify which computer last
+            // saved a preference. Keep it untouched; new fallback is per device.
+            let cloudDisplay = cloudConnection.map { $0.archiveOrigin + "\0cloud" }
+            let displayGateway = cloudConnection.flatMap { defaults.string(forKey: "display-gateway:" + $0.archiveOrigin) }
             completionHandler("queued")
             DisplayStorage.queue.async {
                 var result: Any = NSNull(); var ok = false
-                if let credential = DeviceBinding.load(GatewayChannels.vault(identity)) {
+                if let cloudDisplay {
+                    do { result = try DisplayStorage.execute(binding: cloudDisplay, gateway: displayGateway, command: command); ok = true } catch {}
+                } else if let credential = DeviceBinding.load(GatewayChannels.vault(identity)) {
                     do { result = try DisplayStorage.execute(binding: identity + "\0" + credential.token, command: command); ok = true } catch {}
                 }
                 let response: [String:Any] = ["id":requestID,"ok":ok,"value":result]
@@ -1876,6 +2511,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress) else { completionHandler(nil); return }
             markOfflineStatus(documentAddress, "loggedOut")
+            if cloudView { completionHandler("cleared"); home(); return }
             bindingRevision += 1
             clearChannels(origin);DeviceBinding.clear(origin)
             binding(origin) { cookie in if let cookie { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) } }
@@ -1885,7 +2521,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard webView === web, UIApplication.shared.applicationState == .active, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress), !authLossAttempted,
-                  let target = URL(string: origin + "/") else { completionHandler(nil); return }
+                  let target = URL(string: documentAddress + "/") else { completionHandler(nil); return }
+            if cloudView { markOfflineStatus(origin, "unknownRejected"); completionHandler("closed"); home(); return }
             authLossAttempted = true; loadWithRecovery(webView, url: target, address: origin, ticket: generation)
             completionHandler("recovering"); return
         }
@@ -1893,7 +2530,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard webView === web, UIApplication.shared.applicationState == .active, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress) else { completionHandler(nil); return }
-            authLossAttempted = false; rememberConnection(); completionHandler("saved"); return
+            authLossAttempted = false; recentAuthenticated = true; rememberRecentConnection()
+            rememberConnection(); completionHandler("saved"); return
         }
         if prompt == "codexbridge-language:" + clipboardToken {
             guard webView === web, frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
@@ -1925,15 +2563,20 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         setNeedsStatusBarAppearanceUpdate(); navigationController?.setNeedsStatusBarAppearanceUpdate()
     }
     private func isArtifact(_ url: URL) -> Bool {
-        DownloadManager.allows(url, origin: documentAddress)
+        guard let document = web?.url, let scope = DownloadManager.documentScope(document, origin: documentAddress) else { return false }
+        return DownloadManager.allows(url, origin: documentAddress, scope: scope)
     }
     private func isIsolatedShell(_ url: URL) -> Bool {
         url.absoluteString == documentAddress + "/html-preview-shell" || url.absoluteString == documentAddress + "/mermaid-render-shell" || url.absoluteString == documentAddress + "/visualize-shell"
     }
     private func downloadArtifact(_ request: URLRequest) {
         guard !downloadState.busy else { downloadPanel.expand(); info(MobileStrings.text("已有下载进行中，请稍候")); return }
-        guard let url = request.url, isArtifact(url) else { return }
-        guard let physical=URL(string:origin+url.absoluteString.dropFirst(documentAddress.count)) else{return};downloadPanel.expand(); downloads.start(physical, origin: origin)
+        guard let url = request.url, let document = web?.url,
+              let scope = DownloadManager.documentScope(document, origin: documentAddress),
+              DownloadManager.allows(url, origin: documentAddress, scope: scope) else { return }
+        let address = cloudConnection?.origin ?? origin
+        guard let physical=URL(string:address+url.absoluteString.dropFirst(documentAddress.count)) else{return}
+        downloadPanel.expand(); downloads.start(physical, origin: address, scope: address + scope.dropFirst(documentAddress.count))
     }
     private func openDownload() {
         guard downloadState.phase == .complete, let file = downloadState.file, presentedViewController == nil else { return }
@@ -2002,6 +2645,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         let picker = presentationController.presentedViewController
+        if picker === cloudPage { cloudDirectoryClosed() }
         if picker === uploadPicker || picker === mediaPicker { finishUpload(nil) }
     }
     private func mediaUploadFolder() throws -> URL {
@@ -2058,7 +2702,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if let result = uu.callback(url) { if !result.isEmpty { routeNotice(MobileStrings.text(result)) }; return }
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.scheme == "codexbridge", c.host == "open" else { return }
         let q = c.queryItems ?? []; func get(_ key: String) -> String? { q.first(where: { $0.name == key })?.value }
-        guard let original = get("origin"), let thread = get("thread"), saved.contains(activeChannel(original)), let target = try? GatewayURL.chat(activeChannel(original), thread: thread, host: get("host") ?? "local") else { info(MobileStrings.text("请先扫码保存通知对应的电脑，再打开聊天。")); return }
+        guard let original = get("origin"), let thread = get("thread") else { return }
+        if cloudArchives[original] != nil { openNotification(original, thread: thread, host: get("host") ?? "local"); return }
+        guard saved.contains(activeChannel(original)), let target = try? GatewayURL.chat(activeChannel(original), thread: thread, host: get("host") ?? "local") else { info(MobileStrings.text("请先扫码保存通知对应的电脑，再打开聊天。")); return }
         let address = activeChannel(original)
         connect(target, address: address)
     }
@@ -2072,15 +2718,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func fetch(address requestedAddress: String? = nil, after: Int? = nil, poll: Int? = nil, route: String = "/api/mobile/events", body: [String: Any]? = nil, csrf: String? = nil, offlineReconnect: Bool = false, _ done: @escaping (Result<[String: Any], Error>) -> Void) {
         let address = requestedAddress ?? origin, ticket = generation
+        if let cloud = notificationCloud(address) {
+            fetchCloud(cloud, after: after, poll: poll, route: route, body: body, csrf: csrf, done); return
+        }
         func valid() -> Bool { ticket == self.generation && (poll.map { self.pollCurrent($0) } ?? true) }
-        let query = after.map { "?after=\(max(0, $0))" } ?? ""
+        var query = after.map { "?after=\(max(0, $0))" } ?? ""
+        if route == "/api/mobile/events", appUpdates.enabled { query += (query.isEmpty ? "?" : "&") + "appUpdates=1" }
         guard let target = URL(string: address + route + query), !address.isEmpty else { done(.failure(GatewayURL.InvalidURL())); return }
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
             guard valid() else { return }
             guard poll == nil || self.saved.contains(address) else { done(.failure(NSError(domain: "Bridge", code: 401))); return }
             let matching = cookies.filter { cookie in self.cookieMatches(cookie, address: address, discover: route == "/api/auth") }
             guard !matching.isEmpty else { done(.failure(NSError(domain: "Bridge", code: 401, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("请先连接并登录电脑网关")]))); return }
-            var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue("BridgeMobile/0.1-iOS", forHTTPHeaderField: "User-Agent")
+            var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
             if let body { request.httpMethod = "POST"; request.httpBody = try? JSONSerialization.data(withJSONObject: body); request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token") }
             let task = self.session.dataTask(with: request) { data, response, error in
                 let code = (response as? HTTPURLResponse)?.statusCode
@@ -2119,14 +2769,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             let migrates = sent.name == "codex_mobile_session" && renewed.map { $0.value == sent.value && $0.name == selectedName } == true
                             return (sent.name == selectedName || migrates) && current.contains(where: { $0.name == sent.name && $0.value == sent.value && $0.domain == sent.domain && $0.path == sent.path })
                         })
-                        if !bindingCurrent { done(.failure(NSError(domain: "Bridge", code: 401))); return }
+                        if !bindingCurrent { done(.failure(URLError(.cancelled))); return }
                         guard bindingCurrent, let renewed else { done(result); return }
                         store.setCookie(renewed) {
                             guard valid() else { return }
                             guard poll != nil else { done(result); return }
                             store.getAllCookies { latest in
                                 guard valid() else { return }
-                                guard self.saved.contains(address), latest.contains(where: { $0.name == renewed.name && $0.value == renewed.value && $0.domain == renewed.domain && $0.path == renewed.path }) else { done(.failure(NSError(domain: "Bridge", code: 401))); return }
+                                guard self.saved.contains(address), latest.contains(where: { $0.name == renewed.name && $0.value == renewed.value && $0.domain == renewed.domain && $0.path == renewed.path }) else { done(.failure(URLError(.cancelled))); return }
                                 done(result)
                             }
                         }
@@ -2136,6 +2786,41 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if poll != nil { self.pollTasks[address] = task }
             task.resume()
         }
+    }
+    private func fetchCloud(_ cloud: CloudConnection, after: Int? = nil, poll: Int? = nil, route: String,
+                            body: [String: Any]? = nil, csrf: String? = nil,
+                            _ done: @escaping (Result<[String: Any], Error>) -> Void) {
+        let ticket = generation
+        var query = after.map { "?after=\(max(0, $0))" } ?? ""
+        if route == "/api/mobile/events", appUpdates.enabled { query += (query.isEmpty ? "?" : "&") + "appUpdates=1" }
+        guard let target = URL(string: cloud.origin + route + query), let headers = cloud.headers(for: target) else {
+            done(.failure(GatewayURL.InvalidURL())); return
+        }
+        var request = URLRequest(url: target)
+        request.httpShouldHandleCookies = false
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        request.setValue(cloud.origin, forHTTPHeaderField: "Origin")
+        request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
+        if let body {
+            request.httpMethod = "POST"; request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token")
+        }
+        let task = inboxSession.dataTask(with: request) { [weak self] data, response, error in
+            let code = (response as? HTTPURLResponse)?.statusCode
+            let result: Result<[String: Any], Error>
+            if let error { result = .failure(error) }
+            else if (response as? HTTPURLResponse)?.url == target, code == 200, let data, data.count <= 512000,
+                    let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { result = .success(value) }
+            else { result = .failure(NSError(domain: "Bridge", code: code ?? 0, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("云连接暂不可用，请重新连接电脑")])) }
+            DispatchQueue.main.async {
+                guard let self, self.generation == ticket, self.notificationCloud(cloud.archiveOrigin)?.authority == cloud.authority,
+                      poll.map({ self.pollCurrent($0) }) ?? true else { return }
+                if poll != nil { self.pollTasks.removeValue(forKey: cloud.archiveOrigin) }
+                done(result)
+            }
+        }
+        if poll != nil { pollTasks[cloud.archiveOrigin] = task }
+        task.resume()
     }
     private func sheet(_ title: String) -> (UINavigationController, UIStackView) {
         let controller = UIViewController(); controller.title = title; controller.view.backgroundColor = .systemGroupedBackground
@@ -2158,15 +2843,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
     }
-    @objc private func inbox() { fetch { result in
+    @objc private func inbox() {
+        let choices = notificationOrigins
+        if knownConnection(origin) { showInbox(origin); return }
+        guard !choices.isEmpty else { info(MobileStrings.text("请先连接并登录电脑")); return }
+        if choices.count == 1 { showInbox(choices[0]); return }
+        let (picker, content) = sheet(MobileStrings.text("通知收件箱"))
+        for address in choices { content.addArrangedSubview(button(computerName(address), symbol: "desktopcomputer") { [weak self, weak picker] in picker?.dismiss(animated: true) { self?.showInbox(address) } }) }
+    }
+    private func showInbox(_ address: String) { fetch(address: address) { result in
         switch result {
         case .failure(let error): self.info(error.localizedDescription)
         case .success(let data):
             guard data["enabled"] as? Bool == true else { self.info(MobileStrings.text("请在电脑 Preview 的手机通知中开启“手机 App 通知收件箱”并保存。")); return }
             let stream = data["streamId"] as? String ?? ""
-            let clearKey = "cleared:" + self.origin + ":" + stream
+            let clearKey = "cleared:" + address + ":" + stream
             let events = (data["events"] as? [[String: Any]] ?? []).filter { ($0["sequence"] as? Int ?? 0) > self.defaults.integer(forKey: clearKey) }
-            let address = self.origin
             let (sheet, content) = self.sheet(MobileStrings.text("通知"))
             if !events.isEmpty {
                 content.addArrangedSubview(self.button(MobileStrings.text("清空通知"), symbol: "trash") { [weak self, weak sheet] in
@@ -2178,7 +2870,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             let ids = notices.filter { ($0.request.content.userInfo["origin"] as? String) == address && (Int(String(describing: $0.request.content.userInfo["sequence"] ?? 0)) ?? 0) <= cursor }.map { $0.request.identifier }
                             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
                         }
-                        sheet?.dismiss(animated: true) { self.inbox() }
+                        sheet?.dismiss(animated: true) { self.showInbox(address) }
                     }
                 })
             }
@@ -2193,17 +2885,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if let timestamp = event["createdAt"] as? Double { items.append(self.label(date.string(from: Date(timeIntervalSince1970: timestamp)), size: 12, secondary: true)) }
                 items.append(self.button(MobileStrings.text("查看聊天"), symbol: "arrow.up.right") { [weak self, weak sheet] in
                     sheet?.dismiss(animated: true) {
-                        if let thread = event["threadId"] as? String, let host = event["host"] as? String, let url = try? GatewayURL.chat(address, thread: thread, host: host) { self?.connect(url, address: address) }
+                        if let thread = event["threadId"] as? String, let host = event["host"] as? String { self?.openNotification(address, thread: thread, host: host) }
                     }
                 })
                 content.addArrangedSubview(self.card(items))
             }
         }
     } }
-    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); timer?.invalidate(); timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.sync() } }
-    @objc private func inactive() { offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); downloads.pause(); stopComputerChecks(); timer?.invalidate(); timer = nil; activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
+    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); showPendingAppUpdate() }
+    @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
+        inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()
     }
     private func pollCurrent(_ ticket: Int) -> Bool {
         ticket == pollGeneration && UIApplication.shared.applicationState == .active
@@ -2211,18 +2904,135 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func sync() {
         guard UIApplication.shared.applicationState == .active else { return }
         registerNativePush()
+        refreshCloudNotificationSources()
         let ticket = pollGeneration
-        // Each saved computer has one request in flight. A slow/offline gateway
-        // must not delay notifications from another computer.
-        for address in saved where channelEnabled(address) && !polling.contains(address) {
+        let enabled = Set(notificationOrigins.filter { channelEnabled($0) })
+        for address in Array(inboxStreams.keys) where !enabled.contains(address) {
+            inboxStreams.removeValue(forKey: address)?.cancel()
+        }
+        for address in enabled where inboxStreams[address] == nil {
+            inboxStreams[address] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.watchInbox(address, ticket: ticket)
+                if !Task.isCancelled && self.pollGeneration == ticket { self.inboxStreams.removeValue(forKey: address) }
+            }
+        }
+    }
+    private func watchInbox(_ address: String, ticket: Int) async {
+        if let cloud = notificationCloud(address) { await watchCloudInbox(cloud, ticket: ticket); return }
+        guard let target = URL(string: address + "/api/updates") else { return }
+        var backoff = 1
+        var legacy = false
+        while !Task.isCancelled && pollCurrent(ticket) && saved.contains(address) && channelEnabled(address) && !inboxRejected.contains(address) {
+            let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+                WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+            }
+            let matching = cookies.filter { cookieMatches($0, address: address) }
+            if matching.isEmpty || Task.isCancelled || !pollCurrent(ticket) { return }
+            if legacy {
+                refreshInbox(address, ticket: ticket)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                continue
+            }
+            do {
+                var request = URLRequest(url: target, timeoutInterval: 45)
+                request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie")
+                request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin")
+                request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
+                let (bytes, value) = try await inboxSession.bytes(for: request)
+                guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
+                guard let response = value as? HTTPURLResponse, response.url == target else { return }
+                if [401, 403].contains(response.statusCode) {
+                    let current: [HTTPCookie] = await withCheckedContinuation { continuation in
+                        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+                    }
+                    guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address),
+                          matching.contains(where: { sent in current.contains(where: { $0.name == sent.name && $0.value == sent.value && $0.domain == sent.domain && $0.path == sent.path }) }) else { return }
+                    inboxRejected.insert(address)
+                    computerSnapshots.removeValue(forKey: address)
+                    computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                    updateComputerNotifications(nil, address: address)
+                    return
+                }
+                if [404, 405, 501].contains(response.statusCode) { legacy = true; continue }
+                guard response.statusCode == 200, response.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
+                var line = [UInt8]()
+                for try await byte in bytes {
+                    guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
+                    if byte == 10 {
+                        if line == Array("data: changed".utf8) { backoff = 1; refreshInbox(address, ticket: ticket) }
+                        else if !line.isEmpty && line.first != 58 { throw URLError(.cannotParseResponse) }
+                        line.removeAll(keepingCapacity: true)
+                    } else {
+                        guard line.count < 128 else { throw URLError(.cannotParseResponse) }
+                        line.append(byte)
+                    }
+                }
+            } catch { if Task.isCancelled { return } }
+            try? await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000)
+            backoff = min(30, backoff * 2)
+        }
+    }
+    private func watchCloudInbox(_ cloud: CloudConnection, ticket: Int) async {
+        guard let target = URL(string: cloud.origin + "/api/updates"), let headers = cloud.headers(for: target) else { return }
+        var backoff = 1, legacy = false
+        func current() -> Bool { !Task.isCancelled && pollCurrent(ticket) && notificationCloud(cloud.archiveOrigin)?.authority == cloud.authority && !inboxRejected.contains(cloud.archiveOrigin) }
+        while current() {
+            if legacy { refreshInbox(cloud.archiveOrigin, ticket: ticket); try? await Task.sleep(nanoseconds: 3_000_000_000); continue }
+            do {
+                var request = URLRequest(url: target, timeoutInterval: 45)
+                for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+                request.setValue(cloud.origin, forHTTPHeaderField: "Origin")
+                request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
+                let (bytes, value) = try await inboxSession.bytes(for: request)
+                guard current(), let response = value as? HTTPURLResponse, response.url == target else { return }
+                if [401, 403].contains(response.statusCode) { inboxRejected.insert(cloud.archiveOrigin); computerSnapshots.removeValue(forKey: cloud.archiveOrigin); return }
+                if [404, 405, 501].contains(response.statusCode) { legacy = true; continue }
+                guard response.statusCode == 200, response.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
+                var line = [UInt8]()
+                for try await byte in bytes {
+                    guard current() else { return }
+                    if byte == 10 {
+                        if line == Array("data: changed".utf8) { backoff = 1; refreshInbox(cloud.archiveOrigin, ticket: ticket) }
+                        else if !line.isEmpty && line.first != 58 { throw URLError(.cannotParseResponse) }
+                        line.removeAll(keepingCapacity: true)
+                    } else { guard line.count < 128 else { throw URLError(.cannotParseResponse) }; line.append(byte) }
+                }
+            } catch { if Task.isCancelled { return } }
+            try? await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000); backoff = min(30, backoff * 2)
+        }
+    }
+    private var inboxDirty: Set<String> = []
+    private var inboxRejected: Set<String> = []
+    private func resumeInbox(_ address: String, bindingChanged: Bool) {
+        let rejected = inboxRejected.remove(address) != nil
+        if bindingChanged || rejected {
+            foregroundBaselines.remove(address)
+            inboxStreams.removeValue(forKey: address)?.cancel()
+            pollTasks[address]?.cancel()
+        }
+        if inboxStreams[address] == nil { sync() }
+    }
+    private func refreshInbox(_ address: String, ticket: Int) {
+            guard pollCurrent(ticket), knownConnection(address), channelEnabled(address), !inboxRejected.contains(address) else { return }
+            if polling.contains(address) { inboxDirty.insert(address); return }
             polling.insert(address)
             let after = self.defaults.integer(forKey: "cursor:" + address)
+            let started = Date()
+            if self.notificationCloud(address) != nil { CloudDiagnostics.record("notice.inbox", "start") }
             self.fetch(address: address, after: after, poll: ticket) { result in
                 guard self.pollCurrent(ticket) else { return }
                 self.polling.remove(address)
-                if case .success(let data) = result, self.saved.contains(address) { self.updateComputerNotifications(data, address: address) }
-                else { if case .failure(let error) = result, [401, 403].contains((error as NSError).code) { self.computerSnapshots.removeValue(forKey: address); self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() } }; self.updateComputerNotifications(nil, address: address) }
-                if self.saved.contains(address), case .success(let data) = result, data["enabled"] as? Bool == true, let stream = data["streamId"] as? String {
+                if self.notificationCloud(address) != nil { CloudDiagnostics.record("notice.inbox", "received", started: started) }
+                defer { if self.inboxDirty.remove(address) != nil { self.refreshInbox(address, ticket: ticket) } }
+                if case .failure(let error) = result, (error as NSError).domain == NSURLErrorDomain,
+                   (error as NSError).code == URLError.cancelled.rawValue { return }
+                if case .success(let data) = result, self.knownConnection(address) {
+                    self.updateComputerNotifications(data, address: address)
+                    if let snapshot = data["appUpdate"] as? [String: Any] { self.receiveAppUpdate(snapshot) }
+                }
+                else { if case .failure(let error) = result, [401, 403].contains((error as NSError).code) { self.inboxRejected.insert(address); self.computerSnapshots.removeValue(forKey: address); self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() } }; self.updateComputerNotifications(nil, address: address) }
+                if self.knownConnection(address), case .success(let data) = result, data["enabled"] as? Bool == true, let stream = data["streamId"] as? String {
                     let key = "cursor:" + address, previous = self.defaults.integer(forKey: key)
                     let ready = self.foregroundBaselines.contains(address) && self.defaults.string(forKey: "stream:" + address) == stream
                     let cleared = self.defaults.integer(forKey: "cleared:" + address + ":" + stream)
@@ -2235,7 +3045,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             NotificationSource.apply(content, provider: event["provider"] as? String, host: event["host"] as? String)
                             content.userInfo = ["origin": address, "thread": event["threadId"] as? String ?? "", "host": event["host"] as? String ?? "local", "sequence": event["sequence"] as? Int ?? 0]
                             let identifier = (self.channelRecord(address)?["deviceId"] as? String ?? address) + ":" + stream + ":" + (event["id"] as? String ?? String(event["sequence"] as? Int ?? 0))
-                            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+                            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
+                                if error == nil { CloudDiagnostics.record("notice.post", "shown", started: started) }
+                            }
                         }
                     }
                     self.defaults.set(data["cursor"] as? Int ?? 0, forKey: key)
@@ -2243,13 +3055,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     self.foregroundBaselines.insert(address)
                 }
             }
-        }
     }
     func notificationSourceEnabled(_ address: String) -> Bool {
         !defaults.bool(forKey: "notificationsMuted:" + address)
     }
     private func setNotificationSource(_ address: String, enabled: Bool) {
-        guard saved.contains(address), notificationSourceEnabled(address) != enabled else { return }
+        guard knownConnection(address), notificationSourceEnabled(address) != enabled else { return }
         defaults.set(!enabled, forKey: "notificationsMuted:" + address)
         // Retire pending polls before baselining this source; other inbox cursors stay intact.
         cancelSync(); foregroundBaselines.remove(address); sync()
@@ -2264,12 +3075,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func notificationSources() {
         let (_, content) = sheet(MobileStrings.text("通知来源"))
         content.addArrangedSubview(label(MobileStrings.text("仅控制这台手机的任务提醒，不影响聊天和通知收件箱。"), secondary: true))
-        if saved.isEmpty { content.addArrangedSubview(label(MobileStrings.text("尚未保存电脑连接"), secondary: true)) }
-        for address in saved {
+        if notificationOrigins.isEmpty { content.addArrangedSubview(label(MobileStrings.text("尚未保存电脑连接"), secondary: true)) }
+        for address in notificationOrigins {
+            let detail = cloudArchives[address].map { route in cloudProfiles.first { $0["id"] as? String == route["profile"] }.map(profileTitle) ?? MobileStrings.text("云服务") } ?? address
             let text = column(spacing: 4)
             text.addArrangedSubview(label(computerName(address), size: 17, weight: .semibold))
-            text.addArrangedSubview(label(address, size: 13, secondary: true))
-            content.addArrangedSubview(sourceSwitch(text,name:computerName(address)+", "+address,on:notificationSourceEnabled(address)){[weak self] on in
+            text.addArrangedSubview(label(detail, size: 13, secondary: true))
+            content.addArrangedSubview(sourceSwitch(text,name:computerName(address)+", "+detail,on:notificationSourceEnabled(address)){[weak self] on in
                 self?.setNotificationSource(address,enabled:on)
             })
         }
@@ -2328,7 +3140,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let account = try archive.account(address: address), try archive.hasContent(account) else { return nil }
             return account
         }) { (account: OfflineArchive.Account?) in
-            guard self.generation == ticket, self.connectionError != nil, self.saved.contains(address) else { return }
+            guard self.generation == ticket, self.connectionError != nil, self.knownConnection(address) else { return }
             if let account {
                 if !automatic || !account.locked { self.offlineBrowse(account, address: address) }
             } else if !automatic { self.info(MobileStrings.text("此电脑暂无离线缓存")) }
@@ -2482,8 +3294,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard OfflineArchive.composerActions.contains(action) || ["list", "session", "reconnect", "attachment", "attachmentOpen"].contains(action) else { return }
         let address = readerAddress, authenticated = readerAuthenticated
         let displayIdentity = address.flatMap { gatewayIdentity($0) }
+        let displayCloud = address.flatMap { CloudConnection.isArchiveOrigin($0) ? $0 : nil }
+        let displayGateway = displayCloud.flatMap { defaults.string(forKey: "display-gateway:" + $0) }
         let nativeTheme: [String: Any] = ["theme": theme, "dark": traitCollection.userInterfaceStyle == .dark]
-        if let address, !saved.contains(address) || removingOfflineRoutes.contains(address) { home(); return }
+        if let address, !knownConnection(address) || removingOfflineRoutes.contains(address) { home(); return }
         let sessionId = input["sessionId"] as? String, before = input["before"] as? String
         guard (sessionId?.utf8.count ?? 0) <= 4096, (before?.utf8.count ?? 0) <= 8192 else { return }
         OfflineArchive.queue.async { [weak self, offlineArchive] in
@@ -2502,8 +3316,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         if let payload = try self?.offlinePayload(offlineArchive, account: account, action: action, input: input) {
                             result = payload
                             if action == "list" {
-                                let bound = displayIdentity.flatMap { identity -> [String: Any]? in
-                                    DisplayStorage.queue.sync {
+                                let bound: [String: Any]? = DisplayStorage.queue.sync {
+                                    if let displayCloud {
+                                        return (try? DisplayStorage.execute(binding: displayCloud + "\0cloud", gateway: displayGateway,
+                                            command: ["op": "read", "key": "appearance"])) as? [String: Any]
+                                    }
+                                    return displayIdentity.flatMap { identity -> [String: Any]? in
                                         guard let credential = DeviceBinding.load(GatewayChannels.vault(identity)) else { return nil }
                                         return (try? DisplayStorage.execute(binding: identity + "\0" + credential.token,
                                             command: ["op": "read", "key": "appearance"])) as? [String: Any]
@@ -2555,7 +3373,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
 
     private func reconnectOffline(_ reader: WKWebView, requestId: String, visit: OfflineArchive.Account, address: String?,
                                   sessionId: String?, anchor: [String: Any]?) {
-        guard let address, saved.contains(address), let root = URL(string: address + "/") else {
+        guard let address, knownConnection(address), let root = URL(string: networkAddress(address) + "/") else {
             replyOfflineReader(reader, id: requestId, result: ["error": "offline-unavailable"]); return
         }
         guard !readerReconnecting else {
@@ -2583,19 +3401,25 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard case .success(let auth) = response else { fail(); return }
             guard auth["authenticated"] as? Bool == true,
                   let scope = auth["sessionSync"] as? [String: Any], scope["version"] as? Int == 1,
-                  scope["gatewayId"] as? String == visit.gateway, scope["identity"] as? String == visit.identity else {
+                  (scope["gatewayId"] as? String).map({ self.offlineGateway($0, address: address) }) == visit.gateway, scope["identity"] as? String == visit.identity else {
                 if auth["authenticated"] as? Bool == false {
                     reject(auth)
                 } else { fail() }
                 return
             }
-            guard let (url, proof) = target else { self.openComputer(address, root); return }
+            guard let (url, proof) = target else {
+                if let cloud = self.cloudConnection, cloud.archiveOrigin == address { self.openCloud(cloud.profile, cloud.binding, cloud.name) }
+                else { self.openComputer(address, root) }; return
+            }
             self.fetch(address: address, route: proof, offlineReconnect: true) { [weak self, weak reader] result in
                 guard let self, let reader, self.offlineReader === reader, self.offlineForeground,
                       case .success(let page) = result else { fail(); return }
                 if page["authenticated"] as? Bool == false { reject(page); return }
                 guard page["index"] is [[String: Any]] else { fail(); return }
-                self.openComputer(address, url)
+                if let cloud = self.cloudConnection, cloud.archiveOrigin == address {
+                    self.connect(cloud.entry, address: address, cloud: cloud)
+                    self.cloudPendingFragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment
+                } else { self.openComputer(address, url) }
             }
         }
     }
@@ -2718,6 +3542,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     @objc private func settings() {
         let (sheet, content) = sheet(MobileStrings.text("设置"))
+        content.addArrangedSubview(card([button(MobileStrings.text("云服务"), symbol: "icloud") { [weak self, weak sheet] in
+            sheet?.dismiss(animated: true) { self?.cloudDirectory() }
+        }]))
         content.addArrangedSubview(card([
             button(MobileStrings.text("保留的离线记录"), symbol: "tray.full") { [weak self, weak sheet] in
                 sheet?.dismiss(animated: true) { self?.offlineRetained() }
@@ -2759,9 +3586,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 button(MobileStrings.text("结束灵动岛显示"), symbol: "xmark.circle") { Task { await LiveActivityController.shared.stop() } }
             ]))
         }
+        if CloudDiagnostics.enabled {
+            content.addArrangedSubview(button("复制云连接诊断", symbol: "doc.on.doc") { [weak self] in
+                UIPasteboard.general.string = CloudDiagnostics.text(); self?.info("云连接诊断已复制")
+            })
+        }
         content.addArrangedSubview(label(MobileStrings.text("当前电脑"), size: 19, weight: .semibold))
         if origin.isEmpty {
             content.addArrangedSubview(card([label(MobileStrings.text("尚未选择电脑"), size: 17), label(MobileStrings.text("返回首页扫码或输入网关地址。"), secondary: true)]))
+        } else if cloudView {
+            content.addArrangedSubview(card([label(computerName(origin), size: 17, weight: .semibold),
+                button(MobileStrings.text("管理云服务"), symbol: "icloud") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.cloudDirectory() } }]))
         } else {
             content.addArrangedSubview(card([
                 label(computerName(origin), size: 17, weight: .semibold), label(origin, size: 13, secondary: true),
@@ -2775,7 +3610,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let self, let sheet, let check, let updateStatus else { return }
             self.checkUpdate(current: current, sheet: sheet, check: check, status: updateStatus)
         }, for: .touchUpInside)
-        content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge · " + current, size: 14), label(MobileStrings.text("手动检查更新，不会自动安装"), size: 13, secondary: true), check, updateStatus, label(MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), size: 13, secondary: true)]))
+        content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge " + current, size: 14), sourceSwitch(label(MobileStrings.text("更新提醒")), name: MobileStrings.text("更新提醒"), on: appUpdates.enabled) { [weak self] enabled in
+            self?.appUpdates.enabled = enabled
+            if !enabled { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["bridge-app-update"]) }
+            self?.cancelSync(); self?.sync()
+        }, check, updateStatus, label(MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), size: 13, secondary: true)]))
     }
     private func checkUpdate(current: String, sheet: UIViewController, check: UIButton, status: UILabel) {
         check.isEnabled = false; status.text = MobileStrings.text("正在检查更新…")
@@ -2795,19 +3634,78 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 check.isEnabled = true
                 let url = candidate?.page ?? URL(string: MobileRelease.repository + "/releases")!
                 if !failed && candidate == nil { status.text = MobileStrings.text("当前已是此通道最新版本。"); return }
-                let skipKey = "skip-mobile-update:" + MobileRelease.channel(current)
-                let skipped = candidate?.version == self.defaults.string(forKey: skipKey)
-                status.text = MobileStrings.text(failed ? "检查失败，请检查网络后重试。也可以打开版本页面。" : skipped ? "已跳过此版本，仍可手动更新" : "发现新版本") + (candidate.map { " · " + $0.version } ?? "")
-                let alert = UIAlertController(title: status.text, message: candidate.map { MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。") + "\n\n" + $0.notes }, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: MobileStrings.text("稍后"), style: .cancel))
-                if let candidate { alert.addAction(UIAlertAction(title: MobileStrings.text("跳过此版本"), style: .default) { _ in
-                    self.defaults.set(candidate.version, forKey: skipKey)
-                    status.text = MobileStrings.text("已跳过此版本，仍可手动更新") + " · " + candidate.version
-                }) }
-                alert.addAction(UIAlertAction(title: MobileStrings.text(failed ? "版本页面" : "查看新版与安装指引"), style: .default) { _ in UIApplication.shared.open(url) })
+                status.text = MobileStrings.text(failed ? "检查失败，请检查网络后重试。也可以打开版本页面。" : "发现新版本") + (candidate.map { " " + $0.version } ?? "")
+                if let candidate { self.showAppUpdate(candidate, from: sheet); return }
+                let alert = UIAlertController(title: status.text, message: nil, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+                alert.addAction(UIAlertAction(title: "GitHub Releases ↗", style: .default) { _ in UIApplication.shared.open(url) })
                 sheet.present(alert, animated: true)
             }
         }.resume()
+    }
+    private func receiveAppUpdate(_ snapshot: [String: Any]) {
+        appUpdates.receive(snapshot)
+        guard let release = appUpdates.pending(), UIApplication.shared.applicationState == .active else { return }
+        if web == nil, presentedViewController == nil { showPendingAppUpdate(); return }
+        guard !updateNotificationPending else { return }
+        updateNotificationPending = true
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in DispatchQueue.main.async {
+            guard let self else { return }
+            guard self.appUpdates.pending()?.version == release.version, UIApplication.shared.applicationState == .active,
+                  settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
+                  settings.alertSetting == .enabled else { self.updateNotificationPending = false; return }
+            let content = UNMutableNotificationContent()
+            content.title = MobileStrings.text("发现新版本") + " " + release.version
+            content.body = MobileStrings.text("查看新版与安装指引")
+            content.userInfo = ["appUpdate": true]
+            center.add(UNNotificationRequest(identifier: "bridge-app-update", content: content, trigger: nil)) { error in DispatchQueue.main.async {
+                self.updateNotificationPending = false
+                if error == nil { self.appUpdates.shown(release) }
+            } }
+        } }
+    }
+    private func showPendingAppUpdate() {
+        guard web == nil, presentedViewController == nil, let release = appUpdates.pending() else { return }
+        showAppUpdate(release, from: self)
+    }
+    func openAppUpdateNotification() {
+        guard let release = appUpdates.latest() else { return }
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController { presenter = next }
+        showAppUpdate(release, from: presenter)
+    }
+    private func showAppUpdate(_ release: MobileRelease, from presenter: UIViewController) {
+        guard UIApplication.shared.applicationState == .active, presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil else { return }
+        let page = UIViewController(); page.title = MobileStrings.text("发现新版本") + " " + release.version
+        page.view.backgroundColor = .systemBackground
+        let content = scrollContent(in: page.view), navigation = UINavigationController(rootViewController: page)
+        navigation.modalPresentationStyle = .pageSheet
+        navigation.sheetPresentationController?.detents = [.medium(), .large()]
+        navigation.sheetPresentationController?.prefersGrabberVisible = true
+        page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak navigation] _ in navigation?.dismiss(animated: true) })
+        content.addArrangedSubview(label(release.notes, size: 15))
+        let actions = UIStackView(); actions.axis = .horizontal; actions.spacing = 4; actions.distribution = .fillProportionally
+        let links = homeTextButton("GitHub Releases ↗") { UIApplication.shared.open(release.page) }
+        let update = homeTextButton(MobileStrings.text("更新")) { [weak navigation] in
+            guard let navigation else { return }
+            let guide = UIAlertController(title: MobileStrings.text("查看新版与安装指引"), message: MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), preferredStyle: .alert)
+            guide.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+            guide.addAction(UIAlertAction(title: MobileStrings.text("安装指引"), style: .default) { _ in
+                UIApplication.shared.open(URL(string: MobileRelease.repository + "/blob/v" + release.version + "/mobile/README.md")!)
+            })
+            navigation.present(guide, animated: true)
+        }
+        let skip = homeTextButton(MobileStrings.text("跳过")) { [weak self, weak navigation] in self?.appUpdates.skip(release); navigation?.dismiss(animated: true) }
+        [links, update, skip].forEach { button in
+            button.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var result = attributes; result.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 14)); return result
+            }
+            button.titleLabel?.numberOfLines = 0; actions.addArrangedSubview(button)
+        }
+        content.addArrangedSubview(actions)
+        presenter.present(navigation, animated: true) { self.appUpdates.shown(release) }
     }
     private var pushSupported: Bool { Bundle.main.object(forInfoDictionaryKey: "BridgePushEnabled") as? Bool == true }
     private func enableNativePush() {
@@ -2867,6 +3765,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         content.addArrangedSubview(button(MobileStrings.text("取消"), symbol: "xmark") { [weak page] in page?.dismiss(animated: true) })
     }
     private func removeConnection(_ target: String, eraseCache: Bool) {
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self else { return }
+            let webLogins = cookies.filter { DownloadManager.cloudCookieMatches($0, origin: target) }
+            self.removeConnection(target, eraseCache: eraseCache, webLogins: webLogins)
+        }
+    }
+    private func removeConnection(_ target: String, eraseCache: Bool, webLogins: [HTTPCookie]) {
         let revision = generation
         let addresses = [target, target == origin ? documentAddress : target]
         removingOfflineRoutes.formUnion(addresses)
@@ -2881,7 +3786,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 }
                 let retained = try archive.unlink(address: target, erase: eraseCache)
                 DispatchQueue.main.async {
-                    self.finishRemoveConnection(target, revision: revision, offlineAddresses: addresses)
+                    self.finishRemoveConnection(target, revision: revision, offlineAddresses: addresses, webLogins: webLogins)
                     if retained { self.routeNotice(MobileStrings.text("已保留离线聊天记录")) }
                 }
             } catch {
@@ -2892,7 +3797,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         }
     }
-    private func finishRemoveConnection(_ target: String, revision: Int, offlineAddresses: [String]) {
+    private func finishRemoveConnection(_ target: String, revision: Int, offlineAddresses: [String], webLogins: [HTTPCookie]) {
         revokeConnection(target) {
             self.clearChannels(target);DeviceBinding.clear(target)
             if target == self.origin, #available(iOS 16.2, *) { Task { await LiveActivityController.shared.stop() } }
@@ -2900,15 +3805,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if self.defaults.string(forKey: "active") == target { self.defaults.removeObject(forKey: "active") }
             self.defaults.removeObject(forKey: "notificationsMuted:" + target); self.defaults.removeObject(forKey: "connection:" + target); self.defaults.removeObject(forKey: "cursor:" + target); self.defaults.removeObject(forKey: "stream:" + target); self.defaults.removeObject(forKey: "name:" + target); self.defaults.removeObject(forKey: "last-opened:" + target)
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-                for cookie in cookies where self.cookieMatches(cookie, address: target) { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) }
+                for cookie in cookies {
+                    let removedLogin = DownloadManager.cloudCookieMatches(cookie, origin: target)
+                        && webLogins.contains { $0.name == cookie.name && $0.value == cookie.value }
+                    if removedLogin || self.cookieMatches(cookie, address: target) { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) }
+                }
             }
             if self.origin == target { self.origin = "" }
             if self.generation == revision { self.home() }
             self.removingOfflineRoutes.subtract(offlineAddresses)
         }
     }
-    private func scan() {
-        AVCaptureDevice.requestAccess(for: .video) { allowed in DispatchQueue.main.async { guard allowed else { self.info(MobileStrings.text("未获得相机权限，请粘贴网关地址。")); return }; let scanner = Scanner(); scanner.result = { [weak self] value in self?.dismiss(animated: true) { self?.choose(value) } }; self.present(scanner, animated: true) } }
+    private func scan(result: ((String) -> Void)? = nil) {
+        AVCaptureDevice.requestAccess(for: .video) { allowed in DispatchQueue.main.async { guard allowed else { self.info(MobileStrings.text("未获得相机权限，请粘贴网关地址。")); return }; let scanner = Scanner(); scanner.result = { [weak self] value in self?.dismiss(animated: true) { if let result { result(value) } else { self?.choose(value) } } }; self.present(scanner, animated: true) } }
     }
 }
 
@@ -3015,6 +3924,56 @@ enum ComputerNotificationSummary {
 
 enum MobileStrings {
     static let values: [String: String] = [
+        "云服务": "Cloud service",
+        "国内直连最佳": "Best for direct access in China",
+        "更多选项": "More options",
+        "官方云服务": "Official cloud service",
+        "自建云服务": "Self-hosted cloud service",
+        "添加云服务": "Add cloud service",
+        "登录云账号": "Sign in to cloud account",
+        "服务器地址": "Server address",
+        "账号": "Account",
+        "密码": "Password",
+        "登录": "Sign in",
+        "管理": "Manage",
+        "管理云服务": "Manage cloud service",
+        "仅移除此手机上的配对和电脑条目，保留缓存与草稿。云账号和电脑端不受影响。": "Remove only this phone’s pairing and computer entry. Keep cached chats and drafts. The cloud account and computer are unchanged.",
+        "重新登录": "Sign in again",
+        "编辑登录配置": "Edit sign-in settings",
+        "退出云账号": "Sign out of cloud account",
+        "删除云服务配置": "Delete cloud service settings",
+        "返回云电脑列表": "Back to cloud computers",
+        "更新登录配置？": "Update sign-in settings?",
+        "验证成功后替换此配置；更换服务器或账号需重新配对。": "Replace these settings after verification. Changing server or account requires pairing again.",
+        "从本机清除此配置、设备别名、配对密钥和云页面草稿。": "Remove these settings, device aliases, pairing keys and cloud page drafts from this device.",
+        "退出此账号下所有电脑，保留配置和设备别名。": "Sign out of every computer in this account. Keep settings and device aliases.",
+        "本机配置已更新，远端退出暂未确认。": "Local settings were updated. Remote sign-out has not been confirmed.",
+        "添加云服务后，登录并选择要连接的电脑。": "Add a cloud service, sign in and choose a computer.",
+        "已退出": "Signed out",
+        "离线": "Offline",
+        "状态未知": "Status unknown",
+        "隐藏未配对设备": "Hide unpaired devices",
+        "仅影响“我的电脑”列表，可在下方查看并配对全部设备。": "Only affects My Computers. View and pair all devices below.",
+        "已配对 · 连接已关闭": "Paired · Access disabled",
+        "等待配对确认": "Awaiting pairing confirmation",
+        "配对已撤销": "Pairing revoked",
+        "连接已关闭，请在电脑端允许此设备连接。": "Access is disabled. Allow this device to connect from your computer.",
+        "这台电脑当前离线，请上线后配对": "This computer is offline. Bring it online to pair.",
+        "电脑状态未知，请刷新状态": "Computer status is unknown. Refresh to check.",
+        "已允许连接": "Ready to connect",
+        "需要扫码配对": "Scan to pair",
+        "扫码配对": "Scan to pair",
+        "重新配对": "Pair again",
+        "在电脑云服务页面生成配对二维码。": "Generate a pairing QR code in the computer's cloud service page.",
+        "粘贴配对码": "Paste pairing code",
+        "粘贴电脑上的完整配对码": "Paste the full pairing code from your computer",
+        "配对码": "Pairing code",
+        "配对": "Pair",
+        "配对已提交，请刷新云电脑状态。": "Pairing submitted. Refresh the cloud computer status.",
+        "云连接暂不可用，请重新连接电脑": "Cloud connection unavailable. Reconnect to the computer.",
+        "云登录存储暂不可用": "Cloud sign-in storage is unavailable",
+        "云服务不可用": "Cloud service is unavailable",
+        "云服务请求未完成": "Cloud service request did not complete",
         "离线聊天": "Offline chats",
         "离线会话": "Offline session",
         "保留的离线记录": "Retained offline history",
@@ -3155,7 +4114,8 @@ enum MobileStrings {
 "请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，不含路径、账号和参数。":"Enter a complete HTTPS gateway address, or a local HTTP address, without a path, credentials or parameters.",
         "通知收件箱": "Notification inbox",
         "手机设置": "Mobile settings",
-"应用更新": "App updates",
+"更新提醒": "Update notifications", "更新": "Update", "跳过": "Skip", "安装指引": "Installation guide",
+        "应用更新": "App updates",
 "手动检查更新，不会自动安装": "Manual update checks, no automatic installation",
 "检查更新": "Check for updates",
 "正在检查更新…": "Checking for updates…",

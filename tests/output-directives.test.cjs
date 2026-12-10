@@ -12,6 +12,18 @@ function load(){
   return window.BridgeOutputDirectives;
 }
 const directives=load();
+test('native trailers are hidden only with role or attachment evidence outside literal examples',()=>{
+  const md=markdownit({html:false});directives.install(md);
+  const memory='<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[test]\n</citation_entries>\n<rollout_ids>\nfixture\n</rollout_ids>\n</oai-mem-citation>';
+  const image='<image name=[Image #1] path="/fixture/image.png">\n</image>';
+  const env={chatAssistant:true,chatImagePaths:['/fixture/image.png']};
+  const plain=source=>md.parse(source,env).map(token=>token.content).join('');
+  assert.equal(plain('Answer\n\n'+memory),'Answer');
+  assert.equal(plain('Question\n\n'+image),'Question');
+  for(const text of ['```xml\n'+memory+'\n```','> '+memory.replaceAll('\n','\n> '),'Example `'+image+'`',image.replace('/fixture/image.png','/private/secret.png')])assert.notEqual(plain(text),'');
+  assert.ok(md.parse(memory,{chatAssistant:false}).some(token=>token.content.includes('oai-mem-citation')));
+  assert.ok(plain(memory+'\n\nExplanation').includes('oai-mem-citation'));
+});
 test('complete directives consume escaped quotes and multiline source exactly',()=>{
   const source='::code-comment{title="Fix \\"quote\\"" body="first\nsecond" file="/src/a.js" start=12 end=14 priority=2}';
   const result=directives.read(source);

@@ -42,7 +42,7 @@ class Handler(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 source = (ROOT / 'mobile/ios/BridgePreview/App.swift').read_text()
-probe = source.split('final class GatewayReachability:', 1)[1].split('final class BridgeController:', 1)[0]
+probe = source.split('final class GatewayReachability:', 1)[1].split('private final class OfflineReaderResources:', 1)[0]
 runner = '''
 let base = CommandLine.arguments[1]
 for (route, expected) in [("valid",true),("html",false),("wrong",false),("large",false),("error",false),("redirect",false),("offline",false),("slow",true),("timeout",false),("drip",false)] {

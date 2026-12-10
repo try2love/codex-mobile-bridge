@@ -1,0 +1,4 @@
+{
+    global: RegisterBridgeCloud;
+    local: *;
+};

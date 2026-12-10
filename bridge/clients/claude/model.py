@@ -113,6 +113,7 @@ def transcript(value):
     command_chain = {}
     tasks = {}
     task_creations = {}
+    tool_calls = {}
     def task_snapshot():
         return [dict(task) for task in tasks.values()]
     for index, event in enumerate(rows(value)):
@@ -121,6 +122,12 @@ def transcript(value):
             continue
         kind = event.get('type')
         message = event.get('message') if isinstance(event.get('message'), dict) else event
+        if kind == 'system' and event.get('subtype') == 'compact_boundary':
+            event_id = event.get('uuid') or message.get('id') or gateway_id('compact', json.dumps(event, sort_keys=True))
+            result.append({'id': str(event_id), 'eventId': str(event_id), 'role': 'activity', 'kind': 'contextCompaction',
+                           'title': '上下文已压缩', 'text': '', 'status': 'completed',
+                           **({'timestamp': event['timestamp']} if event.get('timestamp') is not None else {})})
+            continue
         role = message.get('role', kind)
         if role not in ('user', 'assistant'):
             continue
@@ -168,17 +175,25 @@ def transcript(value):
                                 if params.get('subject'):task['content']=params['subject']
                                 if params.get('status'):task['status']=params['status']
                             task_changed=True
-                result.append({'id':str(event_id)+':tool:'+str(part),'role':'activity','kind':'step','title':title,'text':body or name,'status':block.get('status',''), 'tool':name, **({'tasks':task_snapshot()} if task_changed else {})})
+                result.append({'id':str(event_id)+':tool:'+str(part),'role':'activity','kind':'step','title':title,'text':body or name,'status':block.get('status',''), 'tool':name,
+                               **({'toolName':name[:160]} if isinstance(block.get('name'), str) and block['name'] else {}),
+                               'activityInputLength':len(body or name), 'activityOutputOffset':len(body or name), **({'tasks':task_snapshot()} if task_changed else {})})
+                if isinstance(block.get('id'), str) and block['id']:
+                    tool_calls[block['id']] = result[-1]
                 if isinstance(params,dict) and name in ('Write','Edit','MultiEdit'):
                     content=params.get('content')
                     if content is None and 'new_string' in params:
                         content='\n'.join('-'+s for s in str(params.get('old_string','')).splitlines())+'\n'+'\n'.join('+'+s for s in str(params['new_string']).splitlines())
                     if name == 'MultiEdit' and isinstance(params.get('edits'), list):
                         content='\n\n'.join('\n'.join('-'+s for s in str(e.get('old_string','')).splitlines())+'\n'+'\n'.join('+'+s for s in str(e.get('new_string','')).splitlines()) for e in params['edits'] if isinstance(e,dict))
-                    if content is not None:result.append({'id':str(event_id)+':code:'+str(part),'role':'activity','kind':'code','title':params.get('file_path','文件变更'),'language':'diff' if name!='Write' else '', 'changeType':'write' if name=='Write' else 'edit', 'text':str(content)})
+                    if content is not None:result.append({'id':str(event_id)+':code:'+str(part),'role':'activity','kind':'code','activityType':'file-edit','title':params.get('file_path','文件变更'),'language':'diff' if name!='Write' else '', 'changeType':'write' if name=='Write' else 'edit', 'text':str(content)})
             elif block.get('type') == 'tool_result':
                 flush();content=block.get('content','')
                 if isinstance(content,list):content='\n'.join(str(b.get('text','')) for b in content if isinstance(b,dict))
+                call = tool_calls.get(block.get('tool_use_id')) if isinstance(block.get('tool_use_id'), str) else None
+                status = 'failed' if block.get('is_error') is True else 'completed' if block.get('is_error') is False else None
+                if call is not None and status:
+                    call['status'] = status
                 created=task_creations.pop(str(block.get('tool_use_id')),None)
                 if created in tasks:
                     if block.get('is_error'):tasks.pop(created)
@@ -188,7 +203,10 @@ def transcript(value):
                         except (ValueError,TypeError,AttributeError):native=None
                         key=str(native or (match.group(1) if match else ''))
                         if key:tasks[key]=tasks.pop(created)
-                if content:result.append({'id':str(event_id)+':result:'+str(part),'role':'activity','kind':'step','title':'执行结果','text':str(content)[:30000],**({'tasks':task_snapshot()} if created else {})})
+                if content:result.append({'id':str(event_id)+':result:'+str(part),'role':'activity','kind':'step','title':'执行结果','text':str(content)[:30000],
+                                          **({'status':status} if status else {}),
+                                          'activityInputLength':0, 'activityOutputOffset':0,
+                                          **({'toolName':call['toolName']} if call is not None and call.get('toolName') else {'activityType':'tool-output'}), **({'tasks':task_snapshot()} if created else {})})
             elif block.get('type') in ('image', 'input_image'):
                 flush()
                 source = block.get('imageRef') or ({'event': event.get('uuid') or message.get('id'), 'part': part}

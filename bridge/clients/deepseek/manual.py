@@ -17,8 +17,10 @@ PACKAGE = 'dsh-codex-mobile-bridge'
 # Wire schemas are reviewed independently of plugin release versions.
 PROTOCOL = 1
 SUPPORTED_REVISIONS = (9, 11)
-# Previously shipped 0.1.0 bundle: retained without trusting arbitrary legacy code.
-LEGACY_HASHES = {'host.mjs': '80cc10b76e18621b90dbdd5675ce8dd3932eb381a3380f0a538a76b4bcc77ebf', 'index.mjs': 'fcec77a5c6fa824cce97d668bf099c1bd720e7d23ef34d553e699bc1c708b647', 'package.json': '40cc010b6b09629f589e1fefa077a155849d97d1be9a3dcb310423f245478219', 'cordis.patch.yml': '88dd63b62c0021216c2f94171bc1585e5ba19fcce739a8b6ef02b2206a1e4af0'}
+
+
+class PluginUpgradeRequired(ValueError):
+    pass
 
 def _compatible(plugin):
     return (isinstance(plugin, dict) and plugin.get('name') == PACKAGE
@@ -104,12 +106,13 @@ class ManualDeepSeek(DeepSeek):
     def _package(self, binding):
         package = Path(binding['packageDirectory'])
         if binding.get('plugin') is None:
-            # Legacy bundles have no negotiation metadata; retain exact verification.
+            # A metadata-free bundle can only be tied to this trusted export.
+            # Unknown old packages need an explicit plugin-manager upgrade.
             expected = package_files()
             for name in ('host.mjs', 'index.mjs', 'package.json', 'cordis.patch.yml'):
                 content = (package/name).read_bytes()
-                if content != expected[name] and hashlib.sha256(content).hexdigest() != LEGACY_HASHES[name]:
-                    raise ValueError('DSH 插件版本不匹配，请重新安装通用插件')
+                if content != expected[name]:
+                    raise PluginUpgradeRequired('DSH 旧通用插件缺少可核验的协议声明，请在原客户端升级插件；原绑定和凭据保留')
             return
         manifest = json.loads((package/'package.json').read_text('utf-8'))
         declared = {'name': manifest.get('name'), 'version': manifest.get('version'), **manifest.get('dshBridge', {})}

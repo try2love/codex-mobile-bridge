@@ -9,6 +9,8 @@ import re
 import shlex
 import sys
 import subprocess
+import threading
+import time
 from functools import lru_cache
 
 from bridge.platforms.electron import package_manifest
@@ -17,12 +19,267 @@ from bridge.platforms.electron import package_manifest
 BUNDLE_IDS = {'com.google.antigravity': 'app', 'com.google.antigravity-ide': 'ide'}
 CLI_RELEASES = ('https://antigravity-cli-auto-updater-974169037036.us-central1.run.app',
                 'https://storage.googleapis.com/antigravity-public/antigravity-cli')
+_LOGIN_WRITER_NAMES = ('agy', 'agy.exe', 'antigravity', 'antigravity.exe', 'antigravity ide',
+                       'antigravity ide.exe', 'antigravity-ide')
+_GUI_IMAGE_NAMES = frozenset({'antigravity', 'antigravity-ide'})
+_CHROMIUM_CHILD_TYPES = frozenset({'zygote', 'gpu-process', 'utility', 'renderer',
+                                   'crashpad-handler', 'ppapi', 'ppapi-broker', 'broker'})
+_FORBIDDEN_EVAL_FLAGS = frozenset({'-e', '-p', '--eval', '--print', '--run', '--expose-internals'})
+_FORBIDDEN_EVAL_PREFIXES = ('--eval=', '--print=', '--run=', '--expose-internals=')
+_FORBIDDEN_SIDECAR_FLAGS = _FORBIDDEN_EVAL_FLAGS | frozenset({'--user-data-dir', '--profile', '--new-window', '--hub'})
+_FORBIDDEN_SIDECAR_PREFIXES = _FORBIDDEN_EVAL_PREFIXES + ('--user-data-dir=', '--profile=', '--new-window=', '--hub=')
+_GUI_ENV_KEYS = ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
+                 'XAUTHORITY', 'XDG_SESSION_TYPE')
 
 
-def login_processes():
+def _read_proc_cmdline_raw(path):
+    try:
+        return (path/'cmdline').read_bytes().decode('utf-8', 'replace').rstrip('\0')
+    except OSError:
+        return ''
+
+
+def linux_process_argv(pid):
+    """读取同用户 Linux 进程的原始 NUL 分隔命令行参数（保留含空格路径）。"""
+    if sys.platform != 'linux':
+        return None
+    path = Path('/proc')/str(pid)
+    try:
+        if path.stat().st_uid != os.getuid():
+            return None
+        raw = (path/'cmdline').read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    return raw.rstrip(b'\0').decode('utf-8', 'replace').split('\0')
+
+
+def _windows_split_cmdline(command):
+    if os.name == 'nt':
+        from bridge.platforms.windows.force_exit import _windows_argv
+        return _windows_argv(command)
+    # Pure-Python Win32 CommandLineToArgvW-compatible parser for non-Windows hosts/tests.
+    text = command or ''
+    args, current = [], []
+    in_quotes = False
+    i, length = 0, len(text)
+    while i < length:
+        while i < length and text[i] in ' \t':
+            i += 1
+        if i >= length:
+            break
+        current = []
+        while i < length:
+            ch = text[i]
+            if not in_quotes and ch in ' \t':
+                break
+            if ch == '\\':
+                slashes = 0
+                while i < length and text[i] == '\\':
+                    slashes += 1
+                    i += 1
+                if i < length and text[i] == '"':
+                    current.append('\\' * (slashes // 2))
+                    if slashes % 2 == 1:
+                        current.append('"')
+                    else:
+                        in_quotes = not in_quotes
+                    i += 1
+                else:
+                    current.append('\\' * slashes)
+            elif ch == '"':
+                if in_quotes and i + 1 < length and text[i + 1] == '"':
+                    current.append('"')
+                    i += 2
+                else:
+                    in_quotes = not in_quotes
+                    i += 1
+            else:
+                current.append(ch)
+                i += 1
+        args.append(''.join(current))
+    return tuple(args)
+
+
+def _linux_argv_tokens(raw_cmdline, *, expected_image=None):
+    if not raw_cmdline:
+        return ()
+    parts = [part for part in raw_cmdline.split('\0') if part != '']
+    if len(parts) == 1:
+        text = parts[0].strip()
+        if expected_image:
+            target = os.path.normcase(str(expected_image))
+            text_cf = os.path.normcase(text)
+            for prefix in (target, '"' + target + '"'):
+                if text_cf == prefix:
+                    return (str(expected_image),)
+                if text_cf.startswith(prefix) and text[len(prefix):len(prefix) + 1].isspace():
+                    rest = text[len(prefix):].strip()
+                    try:
+                        return (str(expected_image), *shlex.split(rest))
+                    except ValueError:
+                        return (str(expected_image), *rest.split())
+        if any(ch.isspace() for ch in text):
+            try:
+                return tuple(shlex.split(text))
+            except ValueError:
+                return tuple(text.split())
+    return tuple(parts)
+
+
+def _argv_chromium_child_type(argv):
+    if not argv or len(argv) < 2:
+        return None
+    kinds = []
+    for index, argument in enumerate(argv[1:], 1):
+        if argument in _FORBIDDEN_EVAL_FLAGS or argument.startswith(_FORBIDDEN_EVAL_PREFIXES):
+            return None
+        if argument == '--type':
+            kinds.append(argv[index + 1] if index + 1 < len(argv) else '')
+        elif argument.startswith('--type='):
+            kinds.append(argument.partition('=')[2])
+    return kinds[0] if len(kinds) == 1 and kinds[0] in _CHROMIUM_CHILD_TYPES else None
+
+
+def _chromium_child_type(raw_cmdline, *, expected_image=None):
+    return _argv_chromium_child_type(_linux_argv_tokens(raw_cmdline, expected_image=expected_image))
+
+
+def _is_sandbox_helper(comm, raw_cmdline):
+    return comm == 'chrome-sandbox' or re.search(r'(?:^|/)chrome-sandbox(?=$|[\0\s])', raw_cmdline or '') is not None
+
+
+def _verified_linux_gui_root(raw_image, pid):
+    """核验可读 /proc/<pid>/exe 指向的 Linux 进程是否为可信 Antigravity 主 GUI。"""
+    clean = _clean_proc_path(raw_image)
+    if clean is None or clean.name.casefold() not in _GUI_IMAGE_NAMES:
+        return False
+    raw_cmd = _read_proc_cmdline_raw(Path('/proc')/str(pid))
+    if _chromium_child_type(raw_cmd, expected_image=str(clean)) is not None:
+        return False
+    env = _proc_env(pid, keys=(b'APPIMAGE', b'APPDIR', b'ELECTRON_RUN_AS_NODE'))
+    if env.get('ELECTRON_RUN_AS_NODE') == '1':
+        return False
+    if not raw_image.endswith(' (deleted)'):
+        try:
+            if _unpacked_installation(clean) is not None:
+                return True
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    # FUSE 或 EXTRACT_AND_RUN 模式下的主界面进程同样必须归属已签章 AppImage
+    host = _appimage_extract_host(pid, clean.parent, require_metadata=False)
+    if host is not None:
+        _, host_path = host
+        if _appimage_metadata(host_path):
+            return True
+        if clean.parent.is_dir():
+            try:
+                if _unpacked_installation(clean) is not None:
+                    return True
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+    appimage_raw = env.get('APPIMAGE')
+    if appimage_raw:
+        try:
+            appimage_path = Path(appimage_raw).resolve(strict=True)
+            if _appimage_fuse_match(appimage_path, clean.name.casefold(), clean.parent, pid=pid) is not None:
+                return True
+        except (OSError, RuntimeError):
+            pass
+    return False
+
+
+def verified_helper_identity(pid):
+    """核验 Linux 不可转储 Electron/Chromium 沙箱子进程并锁定其代际与所属 GUI 根进程。"""
+    path = Path('/proc')/str(pid)
+    try:
+        stat = path.stat()
+        before = (path/'stat').read_text().rsplit(')', 1)[1].split()
+    except FileNotFoundError:
+        if not path.exists():
+            raise ProcessLookupError('process exited') from None
+        raise PermissionError('Antigravity 进程信息不可读') from None
+    if stat.st_uid != os.getuid():
+        raise PermissionError('Antigravity 进程用户不匹配')
+    if before[0] in ('Z', 'X'):
+        raise PermissionError('Antigravity 进程已退出')
+    comm = (path/'comm').read_text().strip().casefold()
+    raw_cmdline = _read_proc_cmdline_raw(path)
+    kind = _chromium_child_type(raw_cmdline)
+    if not kind and _is_sandbox_helper(comm, raw_cmdline):
+        kind = 'chrome-sandbox'
+    if not kind:
+        raise PermissionError('无法核验非 Electron 辅助子进程')
+
+    # 沿同用户父进程链向上穿越最多 16 层（仅允许经过同类 Chromium helper / zygote），直达可读且可信的 GUI 主进程
+    parent = int(before[1])
+    seen = {int(pid)}
+    root_pid = None
+    for _ in range(16):
+        if parent <= 1 or parent in seen:
+            break
+        seen.add(parent)
+        anc = Path('/proc')/str(parent)
+        try:
+            if anc.stat().st_uid != os.getuid():
+                break
+            fields = (anc/'stat').read_text().rsplit(')', 1)[1].split()
+            if fields[0] in ('Z', 'X'):
+                break
+            anc_comm = (anc/'comm').read_text().strip().casefold()
+            anc_cmd = _read_proc_cmdline_raw(anc)
+            try:
+                anc_raw = os.readlink(anc/'exe')
+            except PermissionError:
+                if not (_chromium_child_type(anc_cmd) or _is_sandbox_helper(anc_comm, anc_cmd)):
+                    break
+                parent = int(fields[1])
+                continue
+            if _verified_linux_gui_root(anc_raw, parent):
+                root_pid = parent
+                break
+            anc_clean = _clean_proc_path(anc_raw)
+            if (anc_clean is not None and anc_clean.name.casefold() in _GUI_IMAGE_NAMES
+                    and _chromium_child_type(anc_cmd, expected_image=str(anc_clean))):
+                parent = int(fields[1])
+                continue
+            if _is_sandbox_helper(anc_comm, anc_cmd):
+                parent = int(fields[1])
+                continue
+            break
+        except (OSError, ValueError, IndexError):
+            break
+    if root_pid is None:
+        raise PermissionError('无法追溯到可信 Antigravity GUI 主进程')
+    after = (path/'stat').read_text().rsplit(')', 1)[1].split()
+    if before[19] != after[19]:
+        raise ProcessLookupError('process changed')
+    return {'pid': int(pid), 'parent': int(after[1]), 'uid': stat.st_uid, 'ruid': stat.st_uid,
+            'image': '', 'birth': after[19], 'zombie': False, 'helper': True,
+            'root_pid': root_pid, 'kind': kind}
+
+
+def _exiting_helper_state(pid, expected):
+    """在正常退出等待期核验已预审的不可转储子进程：允许父进程先退重挂，但严禁 PID 重用。"""
+    path = Path('/proc')/str(pid)
+    try:
+        stat = path.stat()
+        fields = (path/'stat').read_text().rsplit(')', 1)[1].split()
+    except FileNotFoundError:
+        return 'exited'
+    except (OSError, ValueError, IndexError):
+        return 'changed'
+    if fields[0] in ('Z', 'X'):
+        return 'exited'
+    if stat.st_uid != expected.get('uid') or fields[19] != expected.get('birth'):
+        return 'changed'
+    return 'alive'
+
+
+def login_processes(*, exiting_helpers=None):
     """Fresh process inventory covering frontends and servers sharing the login."""
-    names = ('agy', 'agy.exe', 'antigravity', 'antigravity.exe', 'antigravity ide',
-             'antigravity ide.exe', 'antigravity-ide')
+    names = _LOGIN_WRITER_NAMES
     def relevant(image):
         path = Path(image)
         if path.name.casefold() in names:
@@ -61,14 +318,30 @@ def login_processes():
                 if state not in ('Z', 'X'):
                     raise ValueError('无法核验同用户进程，请稍后重试账号操作') from None
             except PermissionError:
-                # Non-dumpable login helpers such as sd-pam are not clients.
-                # Keep an unreadable native candidate blocked, not silently idle.
+                # 不可转储进程（如 sd-pam 或 Electron 沙箱子进程）：仅放行可追溯到已核验 GUI 主进程的沙箱子进程
+                pid = int(path.name)
+                if exiting_helpers and pid in exiting_helpers:
+                    state = _exiting_helper_state(pid, exiting_helpers[pid])
+                    if state == 'exited':
+                        continue
+                    if state == 'alive':
+                        result.append(pid)
+                        continue
+                    raise ValueError('Antigravity 进程或安装已变化，尚未切换账号，请重新检查') from None
                 try:
                     name = (path/'comm').read_text().strip().casefold()
                 except FileNotFoundError:
                     continue
-                if not name or name in names or name.startswith(('antigravity', 'language_server')):
-                    raise ValueError('无法核验 Antigravity 进程，请先在原客户端处理') from None
+                if name == 'chrome-sandbox' or not name or name in names or name.startswith(('antigravity', 'language_server')):
+                    try:
+                        verified_helper_identity(pid)
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    except (PermissionError, ValueError):
+                        if name == 'chrome-sandbox':
+                            continue
+                        raise ValueError('无法核验 Antigravity 进程，请先在原客户端处理') from None
+                    result.append(pid)
         return result
     if sys.platform == 'win32':
         # Credential Manager is per user, including CLI processes in other sessions.
@@ -179,14 +452,15 @@ def _unpacked_installation(path):
 def _fuse_installation(appimage_path, mount_root):
     """验证 FUSE 只读挂载目录中的 Antigravity 主程序或桌面元数据（免 unsquashfs）。"""
     for member, payload_name in (('antigravity.desktop', 'antigravity'), ('antigravity-ide.desktop', 'antigravity-ide')):
+        # 优先读取 .desktop 保持与冷启动 _appimage_metadata() 返回的 version/surface 一致
+        desktop_info = _read_mounted_desktop(mount_root, member)
+        if desktop_info:
+            return {'application': str(appimage_path), 'executable': str(appimage_path), **desktop_info}
         exe = mount_root/payload_name
         if exe.is_file() and os.access(exe, os.X_OK):
             unpacked = _unpacked_installation(exe)
             if unpacked:
                 return unpacked
-        desktop_info = _read_mounted_desktop(mount_root, member)
-        if desktop_info:
-            return {'application': str(appimage_path), 'executable': str(appimage_path), **desktop_info}
     return None
 
 
@@ -216,22 +490,56 @@ def _extract_run_installation(path, image_identity):
         return None
     for root in roots:
         try:
+            pid = int(root.name)
             before = (root/'stat').read_text().rsplit(')', 1)[1].split()
             if before[0] == 'Z' or root.stat().st_uid != os.getuid():
                 continue
             raw_image = os.readlink(root/'exe')
             clean_path = _clean_proc_path(raw_image)
-            if not raw_image.endswith(' (deleted)') or clean_path is None:
+            if clean_path is None:
                 continue
-            if not _trusted_appimage_runtime(raw_image, int(root.name)):
+            # Strictly bind the running process's APPIMAGE to the target path's exact file identity.
+            env = _proc_env(pid)
+            env_appimage_raw = env.get('APPIMAGE')
+            if not env_appimage_raw:
                 continue
-            unpacked = _unpacked_surface(clean_path)
+            env_appimage = Path(env_appimage_raw).resolve(strict=True)
+            if appimage.file_identity(env_appimage) != image_identity:
+                continue
+            unpacked = None
+            if clean_path.name.startswith('language_server'):
+                if not _trusted_appimage_runtime(raw_image, pid):
+                    continue
+                unpacked = _unpacked_surface(clean_path)
+            elif clean_path.name.casefold() in _GUI_IMAGE_NAMES:
+                appdir_raw = env.get('APPDIR')
+                appdir_path = _clean_proc_path(appdir_raw) if appdir_raw else None
+                if (appdir_path is None or appdir_path.is_symlink() or not appdir_path.is_dir()
+                        or not clean_path.is_relative_to(appdir_path)):
+                    continue
+                if not raw_image.endswith(' (deleted)'):
+                    if (clean_path.is_symlink() or not os.access(clean_path, os.X_OK)
+                            or not clean_path.resolve(strict=True).is_relative_to(appdir_path.resolve(strict=True))):
+                        continue
+                host = _appimage_extract_host(
+                    pid, appdir_path, appimage_path=env_appimage,
+                    expected_identity=image_identity, require_metadata=False,
+                )
+                if host is None:
+                    continue
+                info = _unpacked_installation(clean_path)
+                if info and Path(info['executable']).parent.resolve(strict=True).is_relative_to(appdir_path.resolve(strict=True)):
+                    unpacked = info['surface']
+            else:
+                continue
             after = (root/'stat').read_text().rsplit(')', 1)[1].split()
             if (before[19] != after[19] or root.stat().st_uid != os.getuid() or
-                    not unpacked or appimage.file_identity(path) != image_identity):
+                    os.readlink(root/'exe') != raw_image or
+                    not unpacked or appimage.file_identity(path) != image_identity or
+                    appimage.file_identity(env_appimage) != image_identity):
                 continue
             surfaces.setdefault((unpacked, before[19]), clean_path)
-        except (OSError, ValueError, TypeError, IndexError):
+        except (OSError, RuntimeError, ValueError, TypeError, IndexError):
             continue
     product_surfaces = {surface for surface, _ in surfaces}
     if len(product_surfaces) != 1:
@@ -327,13 +635,28 @@ def _proc_env(pid, keys=(b'APPIMAGE', b'APPDIR')):
             return result
     except (OSError, ValueError, IndexError):
         return result
+    wanted = None if keys is None else {k.encode('ascii') if isinstance(k, str) else k for k in keys}
     for entry in raw.split(b'\x00'):
         if b'=' not in entry:
             continue
         key, value = entry.split(b'=', 1)
-        if key in keys:
-            result[key.decode('ascii')] = value.decode('utf-8', 'surrogateescape')
+        if wanted is None or key in wanted:
+            result[key.decode('ascii', 'replace')] = value.decode('utf-8', 'surrogateescape')
     return result
+
+
+def linux_gui_environment(pids):
+    """从已核验的 Linux 运行进程树提取缺失的图形会话变量（绝不猜测未出现的值）。"""
+    collected = {}
+    wanted = tuple(key.encode('ascii') for key in _GUI_ENV_KEYS)
+    for pid in pids:
+        if not pid:
+            continue
+        env = _proc_env(pid, keys=wanted)
+        for key in _GUI_ENV_KEYS:
+            if not os.environ.get(key) and key not in collected and env.get(key):
+                collected[key] = env[key]
+    return collected
 
 
 def _clean_proc_path(raw):
@@ -353,9 +676,188 @@ def _parent_before(path, *markers):
                 yield path.parents[len(path.parts) - 1 - idx]
 
 
+def _appimage_extract_host(pid, payload_root, *, appimage_path=None, expected_identity=None, require_metadata=True):
+    """沿同用户父进程链追溯解压模式 AppImage 宿主；返回 (host_pid, host_path) 或 None。"""
+    from bridge.platforms.linux import appimage
+    seen = {int(pid)}
+    try:
+        cursor_root = Path('/proc')/str(pid)
+        if cursor_root.stat().st_uid != os.getuid():
+            return None
+        parent = int((cursor_root/'stat').read_text().rsplit(')', 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    for _ in range(16):
+        if parent <= 1 or parent in seen:
+            break
+        seen.add(parent)
+        anc_root = Path('/proc')/str(parent)
+        try:
+            if anc_root.stat().st_uid != os.getuid():
+                break
+            fields = (anc_root/'stat').read_text().rsplit(')', 1)[1].split()
+            if fields[0] == 'Z':
+                break
+            anc_raw = os.readlink(anc_root/'exe')
+            anc_path = _clean_proc_path(anc_raw)
+            if anc_path is None:
+                break
+            after = (anc_root/'stat').read_text().rsplit(')', 1)[1].split()
+            if (fields[19] != after[19] or anc_root.stat().st_uid != os.getuid() or
+                    os.readlink(anc_root/'exe') != anc_raw):
+                break
+            if not anc_raw.endswith(' (deleted)'):
+                resolved = anc_path.resolve(strict=True)
+                if (appimage_path is None or resolved == appimage_path) and os.access(resolved, os.X_OK) and appimage.is_type2(resolved):
+                    if expected_identity is not None and appimage.file_identity(resolved) != expected_identity:
+                        break
+                    if not require_metadata or _appimage_metadata(resolved):
+                        return parent, resolved
+            # 中间父进程必须留在同一解包根目录内，防止跨进程树伪造来源
+            if payload_root is None or not anc_path.is_relative_to(payload_root):
+                break
+            parent = int(after[1])
+        except (OSError, RuntimeError, ValueError, IndexError):
+            break
+    return None
+
+
+def _appimage_fuse_match(appimage_path, payload_name, payload_root, *, pid=None):
+    """核验 FUSE 只读挂载 AppImage 运行时是否绑定指定路径/进程。"""
+    from bridge.platforms.linux import appimage
+    try:
+        runtimes = appimage.runtime_candidates(appimage_path, payload_name)
+    except (OSError, ValueError):
+        return None
+    for row in runtimes:
+        if pid is not None and row.get('pid') == pid:
+            return row
+        if pid is None and payload_root is not None and Path(row['executable']).is_relative_to(payload_root):
+            return row
+    return None
+
+
+def appimage_gui_runtime(found, pid, row):
+    """核验 Linux Type 2 AppImage 的主 GUI 进程并返回运行时模式与宿主 PID。"""
+    if sys.platform != 'linux' or found.get('packageType') != 'appimage':
+        return None
+    clean = _clean_proc_path(row.get('image', ''))
+    if clean is None:
+        return None
+    payload_name = 'antigravity-ide' if found.get('surface') == 'ide' else 'antigravity'
+    if clean.name.casefold() != payload_name:
+        return None
+    from bridge.platforms.linux import appimage
+    try:
+        appimage_path = Path(found['executable']).resolve(strict=True)
+        expected_identity = (
+            tuple(found['installationIdentity']) if found.get('installationIdentity')
+            else appimage.file_identity(appimage_path)
+        )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    fuse_row = _appimage_fuse_match(appimage_path, payload_name, clean.parent, pid=pid)
+    if fuse_row is not None and fuse_row.get('birth') == row.get('birth'):
+        return {'mode': 'fuse', 'appimage_pid': fuse_row.get('keeperPid'), 'payload_image': str(clean)}
+    host = _appimage_extract_host(
+        pid, clean.parent, appimage_path=appimage_path,
+        expected_identity=expected_identity, require_metadata=False,
+    )
+    if host is not None:
+        host_pid, _ = host
+        return {'mode': 'extract', 'appimage_pid': host_pid, 'payload_image': str(clean)}
+    return None
+
+
+def _has_forbidden_sidecar_flag(args):
+    return any(arg in _FORBIDDEN_SIDECAR_FLAGS or arg.startswith(_FORBIDDEN_SIDECAR_PREFIXES) for arg in args)
+
+
+def is_scoped_electron_helper(pid, *, parent, gui_pid, server_pid, command=None, expected_image=None):
+    """核验同一 GUI 树内允许随退出收尾的 Chromium/Sidecar 内部子进程。"""
+    if sys.platform == 'linux':
+        raw_cmd = _read_proc_cmdline_raw(Path('/proc')/str(pid)) if command is None else command
+        tokens = _linux_argv_tokens(raw_cmd, expected_image=expected_image)
+        if _argv_chromium_child_type(tokens) is not None:
+            return True
+        env = _proc_env(pid, keys=(b'ELECTRON_RUN_AS_NODE',))
+        if env.get('ELECTRON_RUN_AS_NODE') == '1' and parent in {gui_pid, server_pid}:
+            if len(tokens) < 2:
+                return False
+            # 拒绝交互式命令行/求值/自定义 profile/hub 参数，仅放行 GUI/LS 派生的内部 worker
+            return not _has_forbidden_sidecar_flag(tokens[1:])
+        return False
+    if sys.platform in ('win32', 'darwin'):
+        if sys.platform == 'darwin':
+            from bridge.platforms.macos.codex_daemon_env import process_arguments
+            try:
+                tokens = tuple(process_arguments(pid))
+            except (OSError, ValueError):
+                return False
+        elif command is None:
+            if os.name != 'nt':
+                return False
+            from bridge.platforms.windows.zcode_pipe import process_args
+            try:
+                tokens = tuple(process_args(pid))
+            except (OSError, ValueError):
+                return False
+        else:
+            try:
+                tokens = _windows_split_cmdline(command)
+            except ValueError:
+                return False
+        if not tokens:
+            return False
+        if expected_image and os.path.normcase(tokens[0]) != os.path.normcase(str(expected_image)):
+            return False
+        if _argv_chromium_child_type(tokens) is not None:
+            return True
+        if parent == server_pid and len(tokens) >= 2 and not _has_forbidden_sidecar_flag(tokens[1:]):
+            # 仅放行由语言服务直接派生的非交互式 Node sidecar 脚本，拒绝二次 GUI 或工作区路径
+            return any(
+                arg.startswith(('--import=', '--require='))
+                or arg.casefold().endswith(('.js', '.mjs', '.cjs'))
+                for arg in tokens[1:]
+            )
+        return False
+    return False
+
+
+def _has_antigravity_image_basename(image, *, allow_cli=True):
+    """Cheap pure-string pre-filter before touching filesystem or /proc."""
+    if not image:
+        return False
+    base = os.path.basename(str(image).removesuffix(' (deleted)'))
+    if base.startswith('language_server'):
+        return True
+    return allow_cli and base.casefold() in ('agy', 'agy.exe')
+
+
+_APPIMAGE_TRUST_CACHE_TTL = 5.0
+_APPIMAGE_TRUST_CACHE = {}
+_APPIMAGE_TRUST_CACHE_LOCK = threading.Lock()
+
+
+def _appimage_trust_signature():
+    appimage_mod = sys.modules.get('bridge.platforms.linux.appimage')
+    return (
+        Path,
+        _proc_env,
+        _appimage_metadata,
+        _unpacked_surface,
+        _fuse_installation,
+        getattr(appimage_mod, 'is_type2', None) if appimage_mod is not None else None,
+        getattr(appimage_mod, '_mounts', None) if appimage_mod is not None else None,
+        getattr(appimage_mod, 'runtime_candidates', None) if appimage_mod is not None else None,
+    )
+
+
 def _trusted_appimage_runtime(image, pid):
     """核验 Linux AppImage 解压或 FUSE 运行时派生出的 language_server 进程。"""
     if sys.platform != 'linux' or pid is None:
+        return False
+    if not _has_antigravity_image_basename(image, allow_cli=False):
         return False
     clean_path = _clean_proc_path(image)
     if clean_path is None:
@@ -371,6 +873,37 @@ def _trusted_appimage_runtime(image, pid):
             return False
     except (OSError, ValueError, IndexError):
         return False
+
+    cache_key = (int(pid), proc_stat[19], str(image))
+    sig = _appimage_trust_signature()
+    now = time.monotonic()
+    with _APPIMAGE_TRUST_CACHE_LOCK:
+        cached = _APPIMAGE_TRUST_CACHE.get(cache_key)
+        if cached is not None:
+            if (now - cached['verified_at']) >= _APPIMAGE_TRUST_CACHE_TTL or not all(
+                a is b for a, b in zip(cached['signature'], sig)
+            ):
+                _APPIMAGE_TRUST_CACHE.pop(cache_key, None)
+                cached = None
+
+    if cached is not None:
+        try:
+            env_stat = (proc_root/'environ').stat()
+            env_stamp = (env_stat.st_ino, env_stat.st_size, env_stat.st_mtime_ns) if env_stat.st_size > 0 else None
+            if cached['env_stamp'] != env_stamp:
+                raise OSError('environ changed')
+            if cached['appimage_path'] is not None and _file_identity(cached['appimage_path']) != cached['appimage_identity']:
+                raise OSError('appimage changed')
+            if cached['appdir_existed'] and not cached['appdir_path'].is_dir():
+                raise OSError('appdir removed')
+            if cached['asar_identity'] is not None and _file_identity(cached['asar_path']) != cached['asar_identity']:
+                raise OSError('asar changed')
+            return True
+        except OSError:
+            with _APPIMAGE_TRUST_CACHE_LOCK:
+                if _APPIMAGE_TRUST_CACHE.get(cache_key) is cached:
+                    _APPIMAGE_TRUST_CACHE.pop(cache_key, None)
+
     def process_unchanged():
         try:
             after = (proc_root/'stat').read_text().rsplit(')', 1)[1].split()
@@ -393,7 +926,7 @@ def _trusted_appimage_runtime(image, pid):
     appdir_path = None
     if 'APPDIR' in env:
         appdir_path = _clean_proc_path(env['APPDIR'])
-        if (appdir_path is None or appdir_path.is_symlink() or not appdir_path.is_dir()
+        if (appdir_path is None or appdir_path.is_symlink()
                 or not clean_path.is_relative_to(appdir_path)):
             return False
 
@@ -401,6 +934,33 @@ def _trusted_appimage_runtime(image, pid):
     payload_root = appdir_path or next(_parent_before(clean_path, 'resources', 'extensions'), None)
     if payload_root is None:
         return False
+
+    def cache_verified():
+        try:
+            env_stat = (proc_root/'environ').stat()
+            env_stamp = (env_stat.st_ino, env_stat.st_size, env_stat.st_mtime_ns) if env_stat.st_size > 0 else None
+            appimage_stat = _file_identity(appimage_path) if appimage_path is not None else None
+            appdir_existed = bool(appdir_path is not None and appdir_path.is_dir())
+            asar_path = (appdir_path/'resources/app.asar') if appdir_existed else None
+            asar_identity = _file_identity(asar_path) if (asar_path is not None and asar_path.is_file()) else None
+        except OSError:
+            return
+        with _APPIMAGE_TRUST_CACHE_LOCK:
+            _APPIMAGE_TRUST_CACHE[cache_key] = {
+                'verified_at': time.monotonic(),
+                'signature': _appimage_trust_signature(),
+                'env_stamp': env_stamp,
+                'appimage_path': appimage_path,
+                'appimage_identity': appimage_stat,
+                'appdir_path': appdir_path,
+                'appdir_existed': appdir_existed,
+                'asar_path': asar_path,
+                'asar_identity': asar_identity,
+            }
+            if len(_APPIMAGE_TRUST_CACHE) > 32:
+                for stale in list(_APPIMAGE_TRUST_CACHE.keys())[:-16]:
+                    if stale != cache_key:
+                        _APPIMAGE_TRUST_CACHE.pop(stale, None)
 
     # 1. APPIMAGE_EXTRACT_AND_RUN=1 模式：沿同用户父进程链追溯，确保解包进程链直达已签章核验的 AppImage 宿主
     seen = {int(pid)}
@@ -433,18 +993,24 @@ def _trusted_appimage_runtime(image, pid):
             if not anc_raw.endswith(' (deleted)'):
                 resolved = anc_path.resolve(strict=True)
                 if appimage_path is not None and resolved == appimage_path:
-                    if _appimage_metadata(resolved):
-                        return process_unchanged() and ancestor_unchanged()
+                    if _appimage_metadata(resolved) and (appdir_path is None or appdir_path.is_dir() or str(image).endswith(' (deleted)')):
+                        if process_unchanged() and ancestor_unchanged():
+                            cache_verified()
+                            return True
+                        return False
                     # With APPIMAGE_EXTRACT_AND_RUN, the temporary tree is a
                     # sibling product image removed during startup. Trust it
                     # only when the executing Type 2 image is the exact
                     # APPIMAGE file and that process tree contains its APPDIR
                     # with a valid Antigravity app.asar manifest.
-                    if (appdir_path is not None and image_identity is not None and
+                    if (appdir_path is not None and appdir_path.is_dir() and image_identity is not None and
                             clean_path.is_relative_to(appdir_path) and
                             _unpacked_surface(clean_path) is not None and
                             appimage.file_identity(resolved) == image_identity):
-                        return process_unchanged() and ancestor_unchanged()
+                        if process_unchanged() and ancestor_unchanged():
+                            cache_verified()
+                            return True
+                        return False
             # 中间父进程必须留在同一解包根目录内，防止跨进程树伪造来源
             if not anc_path.is_relative_to(payload_root):
                 break
@@ -457,7 +1023,7 @@ def _trusted_appimage_runtime(image, pid):
             break
 
     # 2. FUSE 挂载模式：核验 APPDIR 为同用户只读 FUSE 挂载，且存在绑定该 AppImage 与 pipe 的真实运行时
-    if appimage_path is not None and appdir_path is not None:
+    if appimage_path is not None and appdir_path is not None and appdir_path.is_dir():
         from bridge.platforms.linux import appimage
         try:
             if appdir_path in appimage._mounts():
@@ -468,6 +1034,7 @@ def _trusted_appimage_runtime(image, pid):
                     runtimes = appimage.runtime_candidates(appimage_path, payload_name)
                     if (any(Path(row['executable']).is_relative_to(appdir_path) for row in runtimes) and
                             appimage.file_identity(appimage_path) == image_identity and process_unchanged()):
+                        cache_verified()
                         return True
         except (OSError, ValueError):
             return False
@@ -499,6 +1066,8 @@ def _trusted_directory_image(image):
     raw = str(image)
     if raw.endswith(' (deleted)'):
         return False
+    if not _has_antigravity_image_basename(raw):
+        return False
     image = Path(raw).resolve()
     if image.name.casefold() in ('agy', 'agy.exe'):
         return installation(image) is not None
@@ -521,6 +1090,8 @@ def _trusted_directory_image(image):
 
 
 def _trusted_image(image, *, pid=None):
+    if not _has_antigravity_image_basename(image):
+        return False
     return _trusted_directory_image(image) or _trusted_appimage_runtime(image, pid)
 
 
@@ -581,22 +1152,24 @@ def _listener(pid, port, image):
             from bridge.platforms.windows.loopback import listener_identity
         return listener_identity(port, image)['pid'] == pid
     # Linux exposes socket ownership through /proc without running lsof.
-    sockets = set()
-    for fd in (Path('/proc')/str(pid)/'fd').iterdir():
-        try:
-            match = re.fullmatch(r'socket:\[(\d+)\]', os.readlink(fd))
-            if match:
-                sockets.add(match[1])
-        except OSError:
-            continue
+    hex_port = f'{port:04X}'
     listeners = []
     for name in ('tcp', 'tcp6'):
         for line in (Path('/proc/net')/name).read_text().splitlines()[1:]:
             fields = line.split()
             address, number = fields[1].split(':')
-            if int(number, 16) == port and fields[3] == '0A':
+            if number == hex_port and fields[3] == '0A':
                 listeners.append((address, fields[9]))
-    return len(listeners) == 1 and listeners[0][0] == '0100007F' and listeners[0][1] in sockets
+    if len(listeners) != 1 or listeners[0][0] != '0100007F':
+        return False
+    expected_socket = f'socket:[{listeners[0][1]}]'
+    for fd in (Path('/proc')/str(pid)/'fd').iterdir():
+        try:
+            if os.readlink(fd) == expected_socket:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 _PORT_RE = re.compile(r'Language server listening on \w+ port at (\d+) for (?:local )?HTTP\b')
@@ -639,13 +1212,142 @@ def _csrf_token(pid, args):
     return None
 
 
-def endpoint(surface, home):
+_MAX_HUB_DISCOVERY_BYTES = 16384
+
+
+def _daemon_hub_token(home, data_name, pid):
+    """Read a bounded csrfToken for a verified PID; httpPort serves the hub UI."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    surface_dir = Path(home)/'.gemini'/data_name
+    daemon_dir = surface_dir/'daemon'
+    if surface_dir.is_symlink() or daemon_dir.is_symlink() or not daemon_dir.is_dir():
+        return None
+    candidates = []
+    try:
+        for entry in daemon_dir.glob('hub_*.json'):
+            try:
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                info = entry.stat()
+                if hasattr(os, 'getuid') and info.st_uid != os.getuid():
+                    continue
+                if not 0 < info.st_size <= _MAX_HUB_DISCOVERY_BYTES:
+                    continue
+                candidates.append((info.st_mtime_ns, entry))
+            except OSError:
+                continue
+    except OSError:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, path in candidates[:16]:
+        try:
+            with path.open('rb') as stream:
+                raw = stream.read(_MAX_HUB_DISCOVERY_BYTES + 1)
+            if len(raw) > _MAX_HUB_DISCOVERY_BYTES:
+                continue
+            data = json.loads(raw.decode('utf-8'))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict) or type(data.get('pid')) is not int or data.get('pid') != pid:
+            continue
+        token = data.get('csrfToken')
+        valid_token = token if (isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{16,256}', token)) else None
+        return valid_token
+    return None
+
+
+_ENDPOINT_CACHE_TTL = 3.0
+_ENDPOINT_NEGATIVE_CACHE_TTL = 2.0
+_ENDPOINT_CACHE = {}
+_ENDPOINT_CACHE_LOCK = threading.Lock()
+
+
+def _endpoint_runtime_signature():
+    """Capture active probe callables/env so test monkeypatches never hit stale cache."""
+    desktop_probe = None
+    macos_env_probe = None
+    if sys.platform == 'linux':
+        mod = sys.modules.get('bridge.platforms.linux.desktop')
+        desktop_probe = getattr(mod, '_process_rows', None) if mod is not None else None
+    elif sys.platform == 'darwin':
+        mod = sys.modules.get('bridge.platforms.macos.desktop')
+        desktop_probe = getattr(mod, '_process_rows', None) if mod is not None else None
+        env_mod = sys.modules.get('bridge.platforms.macos.codex_daemon_env')
+        macos_env_probe = getattr(env_mod, '_environment', None) if env_mod is not None else None
+    elif sys.platform == 'win32':
+        mod = sys.modules.get('bridge.platforms.windows.desktop')
+        desktop_probe = getattr(mod, '_rows', None) if mod is not None else None
+    home_attr = Path.__dict__.get('home') if isinstance(Path, type) else getattr(Path, 'home', None)
+    return (
+        (sys.platform, os.environ.get('APPDATA', '') if sys.platform == 'win32' else ''),
+        (_candidates, _identity, _listener, _trusted_image, _csrf_token, _daemon_hub_token,
+         Path, home_attr, desktop_probe, macos_env_probe),
+    )
+
+
+def _signature_matches(left, right):
+    return left[0] == right[0] and all(a is b for a, b in zip(left[1], right[1]))
+
+
+def invalidate_endpoint_cache(surface=None):
+    """Clear cached Antigravity endpoint entries globally or for one surface."""
+    with _ENDPOINT_CACHE_LOCK:
+        if surface is None:
+            _ENDPOINT_CACHE.clear()
+        else:
+            for key in [k for k in _ENDPOINT_CACHE if k[0] == surface]:
+                _ENDPOINT_CACHE.pop(key, None)
+    if surface is None:
+        with _APPIMAGE_TRUST_CACHE_LOCK:
+            _APPIMAGE_TRUST_CACHE.clear()
+
+
+def endpoint(surface, home, *, expected_identity=None):
     """Return one same-user, same-surface server, or fail without contacting it."""
-    if Path(home).resolve() != Path.home().resolve():
+    resolved_home = Path(home).resolve()
+    if resolved_home != Path.home().resolve():
         raise ValueError('Antigravity 本机控制只支持当前系统用户资料')
     data_name = {'app': 'antigravity', 'ide': 'antigravity-ide', 'cli': 'antigravity-cli'}.get(surface)
     if not data_name:
         raise ValueError('Antigravity 来源无效')
+
+    cache_key = (surface, str(resolved_home))
+    sig = _endpoint_runtime_signature()
+    now = time.monotonic()
+    cached = None
+    with _ENDPOINT_CACHE_LOCK:
+        entry = _ENDPOINT_CACHE.get(cache_key)
+        if entry is not None:
+            if not _signature_matches(entry['signature'], sig):
+                _ENDPOINT_CACHE.pop(cache_key, None)
+            elif entry.get('negative'):
+                if expected_identity is None and (now - entry['verified_at']) < _ENDPOINT_NEGATIVE_CACHE_TTL:
+                    raise ValueError(entry['error'])
+                _ENDPOINT_CACHE.pop(cache_key, None)
+            elif (now - entry['verified_at']) < _ENDPOINT_CACHE_TTL and (
+                expected_identity is None or entry['identity'] == expected_identity
+            ):
+                cached = entry
+            else:
+                _ENDPOINT_CACHE.pop(cache_key, None)
+
+    if cached is not None:
+        try:
+            pid = cached['pid']
+            if _identity(pid) == cached['identity'] and _listener(pid, cached['port'], cached['identity']['image']):
+                return {
+                    'address': cached['address'],
+                    'token': cached['token'],
+                    'identity': dict(cached['identity']),
+                    'surface': cached['surface'],
+                }
+        except (OSError, ValueError):
+            pass
+        with _ENDPOINT_CACHE_LOCK:
+            if _ENDPOINT_CACHE.get(cache_key) is cached:
+                _ENDPOINT_CACHE.pop(cache_key, None)
+
     matches = []
     for pid, args in _candidates():
         if _flag(args, '--app_data_dir') != data_name:
@@ -657,6 +1359,8 @@ def endpoint(surface, home):
         if not _trusted_image(before['image'], pid=before['pid']):
             continue
         token = _csrf_token(before['pid'], args)
+        if not token:
+            token = _daemon_hub_token(home, data_name, before['pid'])
         if not token or not re.fullmatch(r'[A-Za-z0-9_-]{16,256}', token):
             continue
         # Read only the matching product's log. A log port alone is never
@@ -685,8 +1389,34 @@ def endpoint(surface, home):
             except (OSError, ValueError):
                 continue  # An old log port is not a current native endpoint.
     if len(matches) != 1:
-        raise ValueError('未找到唯一、同用户且属于此来源的 Antigravity 原生服务；请在电脑打开相应应用')
-    return matches[0]
+        error_msg = '未找到唯一、同用户且属于此来源的 Antigravity 原生服务；请在电脑打开相应应用'
+        with _ENDPOINT_CACHE_LOCK:
+            _ENDPOINT_CACHE[cache_key] = {
+                'negative': True,
+                'error': error_msg,
+                'verified_at': time.monotonic(),
+                'signature': sig,
+            }
+        raise ValueError(error_msg)
+    match = matches[0]
+    match_port = int(match['address'].rsplit(':', 1)[1])
+    with _ENDPOINT_CACHE_LOCK:
+        _ENDPOINT_CACHE[cache_key] = {
+            'pid': match['identity']['pid'],
+            'identity': dict(match['identity']),
+            'port': match_port,
+            'token': match['token'],
+            'address': match['address'],
+            'surface': match['surface'],
+            'verified_at': time.monotonic(),
+            'signature': sig,
+        }
+    return {
+        'address': match['address'],
+        'token': match['token'],
+        'identity': dict(match['identity']),
+        'surface': match['surface'],
+    }
 
 
 def verify_endpoint(value):

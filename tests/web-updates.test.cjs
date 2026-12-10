@@ -1,0 +1,469 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {readFileSync}=require('node:fs');
+const {runInNewContext}=require('node:vm');
+const source=readFileSync('web/shared/updates.js','utf8');
+const tick=()=>new Promise(setImmediate);
+async function runTimer(f,ms){const entry=[...f.timers].find(([,value])=>value.ms===ms);assert.ok(entry,`missing ${ms}ms timer`);f.timers.delete(entry[0]);entry[1].fn();await tick();}
+
+function fixture(extra={}){
+  const window=new EventTarget(),document=new EventTarget(),timers=new Map();let serial=0;
+  document.hidden=false;
+  const context={window,document,location:new URL('https://gateway.test/'),URL,navigator:{onLine:true},AbortController,TextDecoder,
+    setTimeout(fn,ms){timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id),...extra};
+  runInNewContext(source,context);
+  return {window,document,context,updates:window.BridgeUpdates,timers,async open(){
+    const next=[...timers].find(([,entry])=>entry.ms===80);assert.ok(next);timers.delete(next[0]);next[1].fn();await tick();
+  }};
+}
+
+test('one WebSocket subscribes to multiple topics and reconciles after a hidden page returns',async()=>{
+  const sockets=[];
+  class WebSocket {
+    constructor(url,protocols){sockets.push(this);this.url=url;this.protocols=protocols;}
+    send(data){this.data=JSON.parse(data);}
+    close(){this.closed=true;}
+    push(value){this.onmessage({data:JSON.stringify(value)});}
+  }
+  const f=fixture({WebSocket,fetch(){assert.fail('direct socket should be used');}}),counts=[0,0];
+  f.updates.listen({kind:'clients'},()=>counts[0]++);
+  f.updates.listen({kind:'notifications'},()=>counts[1]++);
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));
+  await f.open();assert.equal(sockets.length,1);assert.equal(sockets[0].url,'wss://gateway.test/api/updates');
+  assert.deepEqual([...sockets[0].protocols],['bridge.updates.v1','fixture']);
+  sockets[0].onopen();assert.deepEqual(sockets[0].data.specs.map(spec=>spec.kind),['clients','notifications']);
+  sockets[0].push({changed:[0,1],unavailable:[]});sockets[0].push({heartbeat:true});await tick();
+  assert.deepEqual(counts,[1,1]);
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(sockets[0].closed,true);sockets[0].push({changed:[1],unavailable:[]});await tick();
+  assert.deepEqual(counts,[1,1]);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();
+  sockets[1].onopen();sockets[1].push({changed:[0,1],unavailable:[]});await tick();
+  assert.deepEqual(counts,[2,2]);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('relayed event stream stays idle on heartbeats and coalesces changes during a read',async()=>{
+  const calls=[];
+  const f=fixture({WebSocket:class{constructor(){assert.fail('relay uses the HTTP stream');}},async fetch(path,options){
+    const body=new ReadableStream({start(controller){
+      calls.push({path,options,push:text=>controller.enqueue(new TextEncoder().encode(text))});
+      options.signal.addEventListener('abort',()=>controller.close(),{once:true});
+    }});
+    return new Response(body,{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.window.BridgeSharedRelay=true;f.window.BridgeRelayURL=path=>'/d/test'+path;
+  let reads=0,release;
+  f.updates.listen({kind:'clients'},()=>{if(++reads===1)return new Promise(done=>release=done);});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));
+  await f.open();assert.equal(calls.length,1);assert.equal(calls[0].path,'/d/test/api/updates');
+  assert.equal(calls[0].options.headers['X-CSRF-Token'],'fixture');
+  calls[0].push(': heartbeat\n\n');await tick();assert.equal(reads,0);
+  for(let i=0;i<100;i++)calls[0].push('data: {"changed":[0],"unavailable":[]}\n\n');
+  await tick();assert.equal(reads,1);release();await tick();assert.equal(reads,2);
+  f.updates.suspend();await tick();assert(calls[0].options.signal.aborted);
+});
+
+test('a failed consumer retries its read while a healthy subscription only sends heartbeats',async()=>{
+  let push,reads=0,errors=0;
+  const f=fixture({async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  f.updates.listen({kind:'session'},async()=>{if(++reads===1)throw Object.assign(Error('temporary failure'),{status:503});},{failed(){errors++;}});
+  f.updates.bind('fixture',()=>{});await f.open();push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  for(let i=0;i<10;i++){push(': heartbeat\n\n');await tick();}
+  assert.equal(reads,1);assert.equal(errors,1);await runTimer(f,1000);assert.equal(reads,2);
+  assert.deepEqual([...f.timers.values()].map(x=>x.ms),[40000]);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('consumer retries and late failures cannot escape an authentication scope or unlisten',async()=>{
+  let push,finish,reads=0;
+  const f=fixture({async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const off=f.updates.listen({kind:'clients'},()=>{reads++;return new Promise((_,reject)=>finish=reject);});
+  f.updates.bind('first',()=>{});await f.open();push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  f.updates.bind('second',()=>{});finish(Error('old result'));await tick();
+  assert.equal([...f.timers.values()].some(x=>x.ms===1000),false);off();f.updates.suspend();await tick();assert.equal(f.timers.size,0);assert.equal(reads,1);
+});
+
+for(const status of [404,405,501])test(`unsupported update endpoint ${status} falls back to scoped visible reads`,async()=>{
+  let reads=0,calls=0;
+  const f=fixture({async fetch(){calls++;return new Response('{}',{status,headers:{'Content-Type':'application/json'}});}});
+  f.window.BridgeSharedRelay=true;f.updates.listen({kind:'clients'},()=>{reads++;});f.updates.bind('fixture',()=>{});await f.open();
+  assert.equal(reads,1);await runTimer(f,3000);assert.equal(reads,2);assert.equal(calls,1);
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));assert.equal(f.timers.size,0);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();assert.equal(reads,3);assert.equal(calls,1);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('authentication rejection never enables compatibility polling',async()=>{
+  let reads=0,rejected=0;
+  const f=fixture({async fetch(){return new Response('{"authStatus":"revoked"}',{status:401,headers:{'Content-Type':'application/json'}});}});
+  f.window.BridgeSharedRelay=true;f.updates.listen({kind:'clients'},()=>{reads++;});f.updates.bind('fixture',()=>{rejected++;});await f.open();
+  assert.equal(reads,0);assert.equal(rejected,1);assert.equal(f.timers.size,0);f.updates.suspend();
+});
+
+test('production chat timeline recovers the final update after a transient recent-page failure',async()=>{
+  let push,reads=0,merged=0;const notices=[];
+  const f=fixture({timelineText:value=>value,async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const Type=runInNewContext(readFileSync('web/features/chat/timeline-sync.js','utf8')+';ChatTimelineSync',f.context);
+  const sync=Object.assign(Object.create(Type.prototype),{active:()=>true,target:{updates:{kind:'session'}},abort:new AbortController(),enabled:true,version:'old',host:{status:value=>notices.push(value)},refreshRunning(){},unavailable:()=>false,
+    read:async()=>{if(++reads===1)throw Object.assign(Error('busy'),{status:503});return {sourceVersion:'new'};},mergeRecent:async()=>{merged++;},reconcile:async()=>{}});
+  sync.updates();f.updates.bind('fixture',()=>{});await f.open();push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  assert.equal(reads,1);assert.equal(notices.at(-1),'重新连接中');push(': heartbeat\n\n');await tick();await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(merged,1);f.updates.suspend();await tick();
+});
+
+function observedChat(f,read){
+  const notices=[],rendered=[],writes=[];
+  f.window.BridgeChatSync={foreground:()=>true};
+  const Type=runInNewContext(readFileSync('web/features/chat/timeline-sync.js','utf8')+';ChatTimelineSync',f.context);
+  const host={abort:new AbortController(),active:()=>true,cached:false,following:false,
+    status:value=>notices.push(value),renderSync(page){
+      const meta=page.value?.meta||{};rendered.push(meta);notices.push(meta.connected?'已连接':'暂未连接');
+    }};
+  const sync=new Type({host,target:{updates:{kind:'session'},reconnectUrl:'/reconnect',request:async(...args)=>{writes.push(args);return {ok:true};}}});
+  sync.enabled=true;sync.read=read;
+  const page=connected=>({sourceVersion:'unchanged-transcript',index:[],rows:[],turns:[],meta:{connected,requests:[],access:{source:'desktop',canReconnect:true}}});
+  sync.accept(page(true));sync.updates();
+  return {sync,notices,rendered,writes,page};
+}
+
+test('verified channel handoff replaces a silent old socket and immediately refreshes the visible chat',async()=>{
+ const sockets=[];let streams=0,reads=0;
+ const f=fixture({timelineText:value=>value,WebSocket:class{
+  constructor(){sockets.push(this);}send(){}close(){this.closed=true;}
+ },async fetch(){streams++;return new Response(new ReadableStream(),{headers:{'Content-Type':'text/event-stream'}});}});
+ const chat=observedChat(f,async()=>{reads++;return chat.page(true);});
+ f.updates.bind('fixture',()=>assert.fail('handoff must preserve authentication'));await f.open();
+ assert.equal(sockets.length,1);
+ // The native peer has already verified the replacement HTTPS route. The
+ // document stays on its LAN origin and the old socket never emits close.
+ f.window.BridgeChannelLink={alternate:true};
+ f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(sockets[0].closed,true,'do not wait for the old 40s watchdog');
+ assert.equal(reads,1,'read current state immediately on the authenticated new route');
+ await f.open();assert.equal(streams,1);assert.equal(sockets.length,1);
+ assert.equal(chat.writes.length,0);assert.equal(chat.notices.at(-1),'已连接');
+ chat.sync.dispose();f.updates.suspend();await tick();
+});
+
+test('verified return to the original route cancels the stream and ignores its late data',async()=>{
+ const sockets=[],streams=[];let reads=0;
+ const f=fixture({WebSocket:class{constructor(){sockets.push(this);}send(){}close(){}},async fetch(path,options){
+  return new Response(new ReadableStream({start(controller){streams.push({options,push:()=>controller.enqueue(new TextEncoder().encode('data: {"changed":[0],"unavailable":[]}\n\n'))});}}),{headers:{'Content-Type':'text/event-stream'}});
+ }});
+ f.window.BridgeChannelLink={alternate:true};
+ f.updates.listen({kind:'session'},()=>{reads++;});f.updates.bind('fixture',()=>assert.fail('same binding'));await f.open();
+ f.window.BridgeChannelLink.alternate=false;f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(streams[0].options.signal.aborted,true);assert.equal(reads,1);
+ streams[0].push();await tick();assert.equal(reads,1,'old route cannot refresh the new connection');
+ await f.open();assert.equal(sockets.length,1);f.updates.suspend();
+});
+
+test('handoff clears consumer retry delays and coalesces repeated changes behind an in-flight read',async()=>{
+ let socket,reads=0,healthy=false,release;
+ const f=fixture({WebSocket:class{constructor(){socket=this;}send(){}close(){}push(){this.onmessage({data:'{"changed":[0],"unavailable":[]}'});}}});
+ f.updates.listen({kind:'session'},()=>{reads++;if(!healthy)return false;return new Promise(resolve=>release=resolve);});
+ f.updates.bind('fixture',()=>{});await f.open();socket.push();await tick();
+ assert.ok([...f.timers.values()].some(value=>value.ms===1000));
+ healthy=true;f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(reads,2);assert.equal([...f.timers.values()].some(value=>value.ms===1000),false);
+ f.window.dispatchEvent(new Event('bridge-channel-changed'));f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(reads,2);release();await tick();assert.equal(reads,3,'one pending refresh survives rapid changes');
+ f.updates.suspend();release();await tick();assert.equal(f.timers.size,0);
+});
+
+for(const inactive of ['hidden','native-background','offline','suspended'])test(`handoff never resumes a ${inactive} page`,async()=>{
+ let reads=0;
+ const f=fixture({WebSocket:class{constructor(){}send(){}close(){}}});
+ f.updates.listen({kind:'session'},()=>{reads++;});f.updates.bind('fixture',()=>{});await f.open();
+ if(inactive==='hidden')f.document.hidden=true;
+ if(inactive==='native-background')f.window.BridgeChatForeground=false;
+ if(inactive==='offline')f.context.navigator.onLine=false;
+ if(inactive==='suspended')f.updates.suspend();
+ f.window.dispatchEvent(new Event('bridge-channel-changed'));await tick();
+ assert.equal(reads,0);assert.equal(f.timers.size,0);f.updates.suspend();
+});
+
+test('fresh native changes bypass a failed chat read backoff without waiting for its 30 second timer',async()=>{
+ let socket,healthy=false,reads=0;
+ const f=fixture({timelineText:value=>value,WebSocket:class{
+  constructor(){socket=this;}send(){}close(){}
+  push(value){this.onmessage({data:JSON.stringify(value)});}
+ }});
+ const chat=observedChat(f,async()=>{reads++;if(!healthy)throw Object.assign(Error('temporary outage'),{status:503});return {...chat.page(true),meta:{...chat.page(true).meta,status:'active'}};});
+ f.updates.bind('fixture',()=>assert.fail('no authentication change'));await f.open();
+ socket.push({changed:[0],unavailable:[]});await tick();
+ for(const delay of [1000,2000,4000,8000,16000])await runTimer(f,delay);
+ assert.equal(reads,6);assert.ok([...f.timers.values()].some(timer=>timer.ms===30000));
+ healthy=true;socket.push({heartbeat:true});await tick();assert.equal(reads,6);
+ socket.push({changed:[0],unavailable:[]});await tick();
+ assert.equal(reads,7,'new content must be read immediately while the old retry timer is pending');
+ assert.equal(chat.rendered.at(-1).status,'active');
+ assert.equal([...f.timers.values()].some(timer=>timer.ms===30000),false);
+ assert.equal(chat.writes.length,0,'read recovery must never replay a send');
+ chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('a change arriving during a failed read is consumed before scheduling a retry',async()=>{
+ let socket,finish,reads=0;
+ const f=fixture({WebSocket:class{constructor(){socket=this;}send(){}close(){}push(value){this.onmessage({data:JSON.stringify(value)});}}});
+ f.updates.listen({kind:'session'},()=>++reads===1?new Promise(resolve=>finish=resolve):true);
+ f.updates.bind('fixture',()=>{});await f.open();socket.push({changed:[0],unavailable:[]});await tick();
+ for(let i=0;i<10;i++)socket.push({changed:[0],unavailable:[]});
+ finish(false);await tick();assert.equal(reads,2);assert.equal([...f.timers.values()].some(timer=>timer.ms===1000),false);
+ f.updates.suspend();await tick();
+});
+
+test('a successful unchanged chat read clears a transient foreground connection notice',async()=>{
+  let push,reads=0;
+  const f=fixture({timelineText:value=>value,async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const chat=observedChat(f,async()=>{if(++reads===1)throw Object.assign(Error('brief network loss'),{status:503});return chat.page(true);});
+  f.updates.bind('fixture',()=>assert.fail('network recovery must not change identity'));await f.open();
+  push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  assert.equal(chat.notices.at(-1),'重新连接中');
+  for(let i=0;i<10;i++){push(': heartbeat\n\n');await tick();}
+  assert.equal(reads,1);await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(chat.notices.at(-1),'已连接');assert.equal(chat.writes.length,0);
+  chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('foreground owner recovery accepts fresh metadata even with an unchanged transcript version',async()=>{
+  let push,reads=0;
+  const f=fixture({timelineText:value=>value,Date,async fetch(){return new Response(new ReadableStream({start(c){push=text=>c.enqueue(new TextEncoder().encode(text));}}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.window.BridgeSharedRelay=true;
+  const chat=observedChat(f,async()=>({...chat.page(++reads!==1),sourceVersion:'current-projection'}));
+  f.updates.bind('fixture',()=>assert.fail('same owner recovery must not log out'));await f.open();
+  push('data: {"changed":[0],"unavailable":[]}\n\n');await tick();
+  assert.equal(chat.rendered.at(-1).connected,false);assert.equal(chat.writes.length,1);
+  assert.equal(chat.writes[0][0],'/reconnect');assert.deepEqual({...chat.writes[0][1]},{progressive:true});
+  assert.equal(chat.notices.at(-1),'暂未连接','a passive reconnect acknowledgement is not a connection proof');
+  await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(chat.rendered.at(-1).connected,true);assert.equal(chat.writes.length,1);
+  chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('a foreground heartbeat timeout reconnects subscriptions without disconnecting the native owner',async()=>{
+  const sockets=[];let reads=0;
+  const f=fixture({timelineText:value=>value,Math:{random:()=>0,min:Math.min},WebSocket:class{
+    constructor(){sockets.push(this);}send(){}close(){}
+    push(event){this.onmessage({data:JSON.stringify(event)});}
+  },fetch(){assert.fail('an established direct subscription must reconnect directly');}});
+  const chat=observedChat(f,async()=>{reads++;return chat.page(true);});
+  f.updates.bind('fixture',()=>assert.fail('heartbeat timeout is not revocation'));await f.open();
+  sockets[0].push({changed:[0],unavailable:[]});await tick();
+  const before=reads;await runTimer(f,40000);await runTimer(f,1000);await f.open();
+  assert.equal(sockets.length,2);assert.equal(chat.rendered.at(-1).connected,true);
+  sockets[1].push({changed:[0],unavailable:[]});await tick();
+  assert.equal(reads,before+1);assert.equal(chat.notices.at(-1),'已连接');assert.equal(chat.writes.length,0);
+  chat.sync.dispose();f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('quota read failures retry even when the subscription only sends heartbeats',async()=>{
+  const {QuotaContinuationToggle}=require('../web/shared/quota-continuation.js');
+  let socket,reads=0;
+  const f=fixture({WebSocket:class {
+    constructor(){socket=this;}send(){}close(){}
+    push(value){this.onmessage({data:JSON.stringify(value)});}
+  },fetch(){assert.fail('healthy direct subscription');}});
+  const input={checked:true,disabled:false},error={textContent:''};
+  const toggle=new QuotaContinuationToggle({input,error,read:async()=>{
+    if(++reads===1)throw Object.assign(Error('temporary failure'),{status:503});
+    return {enabled:false};
+  },write:async()=>assert.fail('read retry must not write')});
+  f.updates.listen({kind:'quota-continuation'},()=>toggle.refresh());
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'),['quota-continuation']);await f.open();
+  socket.push({changed:[0],unavailable:[]});await tick();
+  for(let i=0;i<12;i++)socket.push({heartbeat:true});await tick();
+  assert.equal(input.disabled,true);assert.equal(reads,1);
+  await runTimer(f,1000);
+  assert.equal(reads,2);assert.equal(input.checked,false);assert.equal(input.disabled,false);assert.equal(error.textContent,'');
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+for(const status of [503,401,403])test(`quota first subscription observes an overlapping manual read failure ${status}`,async()=>{
+  const {QuotaContinuationToggle}=require('../web/shared/quota-continuation.js');
+  let socket,reads=0,rejectRead;
+  const f=fixture({WebSocket:class {
+    constructor(){socket=this;}send(){}close(){}
+    push(value){this.onmessage({data:JSON.stringify(value)});}
+  },fetch(){assert.fail('healthy direct subscription');}});
+  const input={checked:true,disabled:true},error={textContent:''};
+  const toggle=new QuotaContinuationToggle({input,error,read:()=>{
+    if(++reads===1)return new Promise((_,reject)=>rejectRead=reject);
+    return Promise.resolve({enabled:false});
+  },write:async()=>assert.fail('read retry must not write')});
+  f.updates.listen({kind:'quota-continuation'},()=>toggle.refresh());
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'),['quota-continuation']);
+  const manual=toggle.refresh();
+  await f.open();socket.push({changed:[0],unavailable:[]});await tick();assert.equal(reads,1);
+  rejectRead(Object.assign(Error('quota read failed'),{status}));await manual;await tick();
+  for(let i=0;i<12;i++)socket.push({heartbeat:true});await tick();
+  assert.equal(input.disabled,true);assert.equal(error.textContent,'quota read failed');assert.equal(reads,1);
+  if(status===503){
+    await runTimer(f,1000);
+    assert.equal(reads,2);assert.equal(input.checked,false);assert.equal(input.disabled,false);assert.equal(error.textContent,'');
+  }else{
+    assert.deepEqual([...f.timers.values()].map(value=>value.ms),[40000]);
+  }
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('a cloud page keeps legacy topics subscribed and only polls an undeclared new topic',async()=>{
+  const calls=[],reads=[0,0];
+  const f=fixture({async fetch(_path,options){
+    const specs=JSON.parse(options.body).specs;
+    assert.deepEqual(specs,[{kind:'clients'}]);
+    return new Response(new ReadableStream({start(controller){
+      calls.push({specs,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.window.BridgeCloudWorkbench=true;
+  f.updates.listen({kind:'clients'},()=>reads[0]++);
+  let quotaVisible=true;
+  f.updates.listen({kind:'quota-continuation'},()=>reads[1]++,{active:()=>quotaVisible});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));await f.open();
+  calls[0].push({changed:[0],unavailable:[]});await tick();assert.deepEqual(reads,[1,1]);
+  calls[0].push({heartbeat:true});await tick();await runTimer(f,3000);assert.deepEqual(reads,[1,2]);assert.equal(calls.length,1);
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));assert.equal(f.timers.size,0);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();assert.deepEqual(reads,[1,3]);
+  quotaVisible=false;f.updates.sync();await f.open();assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('advertised topics share the event stream and a rebind discards legacy polling',async()=>{
+  const calls=[],reads=[0,0];
+  const f=fixture({async fetch(_path,options){return new Response(new ReadableStream({start(controller){
+    calls.push({specs:JSON.parse(options.body).specs,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+  }}),{headers:{'Content-Type':'text/event-stream'}});}});
+  f.updates.listen({kind:'clients'},()=>reads[0]++);
+  f.updates.listen({kind:'quota-continuation'},()=>reads[1]++);
+  f.updates.bind('old',()=>{});await f.open();assert.deepEqual(reads,[0,1]);
+  f.updates.bind('new',()=>{},['clients','quota-continuation']);await f.open();
+  assert.deepEqual(calls[1].specs,[{kind:'clients'},{kind:'quota-continuation'}]);
+  calls[0].push({changed:[0],unavailable:[]});await tick();assert.deepEqual(reads,[0,1]);
+  calls[1].push({changed:[0,1],unavailable:[]});await tick();assert.deepEqual(reads,[1,2]);
+  assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+for(const status of [400,401,403])test(`stream rejection ${status} stops all reads without compatibility downgrade`,async()=>{
+  let reads=0;
+  const f=fixture({async fetch(){return new Response('{}',{status,headers:{'Content-Type':'application/json'}});}});
+  f.updates.listen({kind:'clients'},()=>reads++);
+  f.updates.listen({kind:'quota-continuation'},()=>reads++);
+  f.updates.bind('fixture',()=>{});await f.open();
+  assert.equal(reads,0);assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);f.updates.suspend();
+});
+
+function terminalSpec(index){
+  return {kind:'terminal',provider:'codex',entry:'',host:'host-'+Math.floor(index/4),
+    id:'00000000-0000-4000-8000-'+String(index).padStart(12,'0'),
+    terminal:'10000000-0000-4000-8000-'+String(index).padStart(12,'0'),mode:'pty'};
+}
+
+test('retained terminals beyond the stream limit keep updating and return to a single stream after closing',async()=>{
+  const calls=[],counts=new Map(),offs=[];
+  const f=fixture({async fetch(_path,options){
+    const specs=JSON.parse(options.body).specs;
+    if(specs.length>16)return new Response('{}',{status:400});
+    return new Response(new ReadableStream({start(controller){
+      calls.push({specs,options,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.window.BridgeSharedRelay=true;
+  for(const spec of [{kind:'clients'},...Array.from({length:16},(_,i)=>terminalSpec(i))]){
+    const key=JSON.stringify(spec);counts.set(key,0);
+    offs.push(f.updates.listen(spec,()=>counts.set(key,counts.get(key)+1)));
+  }
+  f.updates.bind('fixture',()=>assert.fail('unexpected rejection'));await f.open();
+  assert.equal(calls.length,1,'active subscriptions must not overflow the server request');
+  assert.equal(calls[0].specs.length,16);
+  calls[0].push({changed:calls[0].specs.map((_,i)=>i),unavailable:[]});await tick();
+  assert.deepEqual([...counts.values()],Array(17).fill(1));
+  const overflow=[...counts.keys()].find(key=>!calls[0].specs.some(spec=>JSON.stringify(spec)===key));
+  await runTimer(f,3000);assert.equal(counts.get(overflow),2);
+  assert.equal([...counts.values()].reduce((sum,value)=>sum+value,0),18);
+  f.document.hidden=true;f.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(f.timers.size,0);assert.equal(calls[0].options.signal.aborted,true);
+  f.document.hidden=false;f.document.dispatchEvent(new Event('visibilitychange'));await f.open();
+  assert.equal(counts.get(overflow),3);
+  offs[[...counts.keys()].indexOf(overflow)]();await f.open();
+  assert.equal(calls.at(-1).specs.length,16);
+  assert.equal([...f.timers.values()].some(value=>value.ms===3000),false);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+for(const status of [401,403])test(`overflow topics remain stopped when the stream rejects authorization ${status}`,async()=>{
+  let reads=0;
+  const f=fixture({async fetch(_path,options){
+    assert.equal(JSON.parse(options.body).specs.length,16);
+    return new Response('{}',{status,headers:{'Content-Type':'application/json'}});
+  }});
+  f.window.BridgeSharedRelay=true;
+  f.updates.listen({kind:'clients'},()=>reads++);
+  for(let i=0;i<16;i++)f.updates.listen(terminalSpec(i),()=>reads++);
+  f.updates.bind('fixture',()=>{});await f.open();
+  assert.equal(reads,0);assert.equal(f.timers.size,0);f.updates.suspend();
+});
+
+test('HTTP 400 for one rejected topic isolates it without halting healthy subscriptions',async()=>{
+  const streams=[],counts={clients:0,list:0,session:0,bad:0},failures={clients:0,list:0,session:0,bad:0};
+  const f=fixture({async fetch(_path,options){
+    const specs=JSON.parse(options.body).specs;
+    if(specs.some(spec=>spec.kind==='terminal'&&spec.provider==='zcode'))return new Response('{}',{status:400,headers:{'Content-Type':'application/json'}});
+    return new Response(new ReadableStream({start(controller){
+      streams.push({specs,push:value=>controller.enqueue(new TextEncoder().encode('data: '+JSON.stringify(value)+'\n\n'))});
+      options.signal.addEventListener('abort',()=>{try{controller.close();}catch{}},{once:true});
+    }}),{headers:{'Content-Type':'text/event-stream'}});
+  }});
+  f.window.BridgeSharedRelay=true;
+  f.updates.listen({kind:'clients'},()=>counts.clients++,{failed:()=>failures.clients++});
+  f.updates.listen({kind:'list',provider:'antigravity',entry:''},()=>counts.list++,{failed:()=>failures.list++});
+  f.updates.listen({kind:'session',provider:'antigravity',entry:'',host:'local',id:'chat-1'},()=>counts.session++,{failed:()=>failures.session++});
+  f.updates.listen({kind:'terminal',provider:'zcode',entry:'',host:'local',id:'chat-1',terminal:'00000000-0000-4000-8000-000000000001',mode:'command'},()=>counts.bad++,{failed:()=>failures.bad++});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));
+  await f.open();
+  for(let i=0;i<10;i++)await tick();
+  const active=streams.at(-1);
+  assert.ok(active,'healthy stream should reopen after isolating rejected topic');
+  assert.deepEqual(active.specs.map(spec=>spec.kind).sort(),['clients','list','session']);
+  assert.equal(failures.bad,1);assert.equal(failures.clients,0);assert.equal(failures.list,0);assert.equal(failures.session,0);
+  active.push({changed:[0,1,2],unavailable:[]});await tick();
+  assert.deepEqual(counts,{clients:1,list:1,session:1,bad:0});
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});
+
+test('WebSocket 1008 for one rejected topic isolates it and keeps healthy topics on WebSocket',async()=>{
+  const sockets=[],counts={clients:0,list:0,bad:0},failures={clients:0,list:0,bad:0};
+  class WebSocket {
+    constructor(url,protocols){sockets.push(this);this.url=url;this.protocols=protocols;queueMicrotask(()=>this.onopen?.());}
+    send(data){
+      this.data=JSON.parse(data);
+      const hasBad=this.data.specs.some(spec=>spec.kind==='terminal'&&spec.provider==='zcode');
+      queueMicrotask(()=>{
+        if(this.closed)return;
+        if(hasBad)this.onclose?.({code:1008});
+        else this.onmessage?.({data:JSON.stringify({changed:this.data.specs.map((_,i)=>i),unavailable:[]})});
+      });
+    }
+    close(){this.closed=true;}
+    push(value){if(!this.closed)this.onmessage?.({data:JSON.stringify(value)});}
+  }
+  const f=fixture({WebSocket,fetch(){assert.fail('should stay on WebSocket without falling back to HTTP');}});
+  f.updates.listen({kind:'clients'},()=>counts.clients++,{failed:()=>failures.clients++});
+  f.updates.listen({kind:'list',provider:'antigravity',entry:''},()=>counts.list++,{failed:()=>failures.list++});
+  f.updates.listen({kind:'terminal',provider:'zcode',entry:'',host:'local',id:'chat-1',terminal:'00000000-0000-4000-8000-000000000001',mode:'command'},()=>counts.bad++,{failed:()=>failures.bad++});
+  f.updates.bind('fixture',()=>assert.fail('unexpected auth failure'));
+  await f.open();
+  for(let i=0;i<15;i++)await tick();
+  const active=sockets.at(-1);
+  assert.equal(active.closed,undefined);
+  assert.deepEqual(active.data.specs.map(spec=>spec.kind).sort(),['clients','list']);
+  assert.equal(failures.bad,1);assert.equal(failures.clients,0);assert.equal(failures.list,0);
+  assert.equal(counts.clients>=1&&counts.list>=1,true);assert.equal(counts.bad,0);
+  active.push({changed:[0,1],unavailable:[]});await tick();
+  assert.equal(counts.clients>=2&&counts.list>=2,true);
+  f.updates.suspend();await tick();assert.equal(f.timers.size,0);
+});

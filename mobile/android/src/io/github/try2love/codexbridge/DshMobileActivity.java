@@ -12,6 +12,9 @@ import android.widget.*;
 public final class DshMobileActivity extends Activity {
  private static boolean initialized;
  private WebView web;private String entry;private ValueCallback<Uri[]> files;private String filePage;
+ private boolean navigationFailed,connected;
+ // HTTP errors can arrive before onPageStarted for the same document.
+ private String failedMainDocument;
  @Override public void onCreate(Bundle state){
   super.onCreate(state);
   if(Build.VERSION.SDK_INT<28){finish();return;}
@@ -33,9 +36,10 @@ public final class DshMobileActivity extends Activity {
     String target=request.getUrl().toString();if(DshMobileURL.sameOrigin(target,entry))return false;
     if(request.isForMainFrame()&&request.hasGesture()&&("https".equals(request.getUrl().getScheme())||"http".equals(request.getUrl().getScheme())))new AlertDialog.Builder(ui.context).setMessage(MobileStrings.text(DshMobileActivity.this,"在浏览器打开外部链接？\n")+request.getUrl().getHost()).setPositiveButton(MobileStrings.text(DshMobileActivity.this,"打开"),(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl()));}catch(ActivityNotFoundException ignored){}}).setNegativeButton(MobileStrings.text(DshMobileActivity.this,"取消"),null).show();return true;
    }
-   @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){if(files!=null){files.onReceiveValue(null);files=null;}}
-   @Override public void onPageFinished(WebView view,String url){CookieManager.getInstance().flush();}
-   @Override public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error){if(request.isForMainFrame())Toast.makeText(DshMobileActivity.this,MobileStrings.text(DshMobileActivity.this,"连接失败，请刷新重试"),Toast.LENGTH_LONG).show();}
+   @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){navigationFailed=url.equals(failedMainDocument);if(files!=null){files.onReceiveValue(null);files=null;}}
+   @Override public void onPageFinished(WebView view,String url){if(url.equals(failedMainDocument))failedMainDocument=null;CookieManager.getInstance().flush();if(!connected&&!navigationFailed&&DshMobileURL.sameOrigin(url,entry)){connected=true;setResult(RESULT_OK,new Intent().putExtra("computer",getIntent().getStringExtra("computer")).putExtra("connectedAt",System.currentTimeMillis()));}}
+   @Override public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error){if(request.isForMainFrame()){failedMainDocument=request.getUrl().toString();navigationFailed=true;Toast.makeText(DshMobileActivity.this,MobileStrings.text(DshMobileActivity.this,"连接失败，请刷新重试"),Toast.LENGTH_LONG).show();}}
+   @Override public void onReceivedHttpError(WebView view,WebResourceRequest request,WebResourceResponse response){if(request.isForMainFrame()&&response.getStatusCode()>=400){failedMainDocument=request.getUrl().toString();navigationFailed=true;}}
   });
   web.setWebChromeClient(new WebChromeClient(){
    @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,FileChooserParams params){

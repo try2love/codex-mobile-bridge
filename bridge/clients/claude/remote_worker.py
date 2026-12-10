@@ -398,7 +398,7 @@ def session_paths(found, errors=None):
 def sessions(found, errors=None):
     errors = errors if errors is not None else []
     result = []
-    capable = archive_supported(found['binary'], os.environ.copy())
+    capable = archive_supported(found['binary'], {**os.environ, 'CLAUDE_CONFIG_DIR': str(found['directory'])})
     for path in session_paths(found, errors):
         row = saved(path, found)
         if row:
@@ -426,7 +426,7 @@ def session(found, native):
     path = session_path(found, native)
     row = saved(path, found)
     if row:
-        capable = archive_supported(found['binary'], os.environ.copy())
+        capable = archive_supported(found['binary'], {**os.environ, 'CLAUDE_CONFIG_DIR': str(found['directory'])})
         return {**row, **archive_file_state(found['directory'], path, native),
                 'capabilities': {'archive': capable, 'unarchive': capable}}
     raise ValueError('原 Claude Code 会话不可用')
@@ -620,7 +620,7 @@ def command(request):
         if operation == 'archive':
             assert_session_closed(found)
             archive_assert_no_cli(found['binary'])
-            if not archive_supported(found['binary'], os.environ.copy()):
+            if not archive_supported(found['binary'], {**os.environ, 'CLAUDE_CONFIG_DIR': str(found['directory'])}):
                 raise ValueError('原 Claude Code 二进制归档能力已变化，请重新核对')
             archive_file_change(found['directory'], session_path(found, native), native, request.get('archived'))
             row = session(found, native)

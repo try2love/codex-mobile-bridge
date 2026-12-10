@@ -66,10 +66,13 @@ class HostFileNavigationTests(unittest.TestCase):
             with self.assertRaises((ValueError, PermissionError)):
                 operate(None, 'upload', {**params, 'path': str(self.other/'link/escape.txt')})
 
-    def test_project_operations_and_sends_do_not_gain_host_scope(self):
-        for action in ('references', 'git-status', 'git-action'):
+    def test_project_operations_and_implicit_references_do_not_gain_host_scope(self):
+        for action in ('git-status', 'git-action'):
             with self.subTest(action=action), self.assertRaises(PermissionError):
                 self.read(action, (self.other/'报告.txt').as_posix())
+        outside = (self.other/'报告.txt').as_posix()
+        with self.assertRaises((ValueError, PermissionError)):
+            self.read('references', references=[{'path': outside, 'absolutePath': outside}])
         with self.assertRaises(PermissionError):
             operate(str(self.project), 'preview', {'path': '../other/报告.txt'})
         (self.project/'inside.txt').write_text('inside')

@@ -46,9 +46,11 @@ class AccountsPanel {
     this.reminders=this.node('div');this.updates=this.node('section');this.tools.append(this.reminders,this.updates);this.management.append(this.tools);
     this.desktopRuntime=this.node('section',undefined,'accounts-native-runtime');this.desktopRuntime.hidden=true;
     this.runtimeStatus=this.node('p',undefined,'account-muted');
+    this.runtimeRegistration=this.node('p',undefined,'account-muted');this.runtimeRegistration.hidden=true;
     this.initializeRuntime=this.button('初始化连接',()=>{if(window.confirm(this.text('确认所有 Codex 桌面任务已结束，并初始化原生连接？正在运行的 App 会正常退出并重新启动；账号和聊天记录保持不变。')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true});});
     this.forceInitializeRuntime=this.button('强制继续初始化',()=>{if(window.confirm(this.text('部分任务状态无法核验。继续会正常重启 Codex App，可能中断这些任务或待确认操作；聊天记录保留，可稍后继续。是否继续？')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true});});this.forceInitializeRuntime.hidden=true;
-    this.desktopRuntime.append(this.node('h3','Codex 原生会话连接'),this.runtimeStatus,this.initializeRuntime,this.forceInitializeRuntime);this.root.insertBefore(this.desktopRuntime,this.root.children[0]||null);
+    this.releaseRuntime=this.button('解除桌面 App 接管',()=>{if(window.confirm(this.text('解除 Codex 桌面 App 接管并停止自动准备？当前桌面任务继续运行；完全退出并重开 Codex 后恢复普通启动。')))return this.perform({action:'releaseDesktopRuntime',confirmed:true});});this.releaseRuntime.hidden=true;
+    this.desktopRuntime.append(this.node('h3','Codex 原生会话连接'),this.runtimeStatus,this.runtimeRegistration,this.initializeRuntime,this.forceInitializeRuntime,this.releaseRuntime);this.root.insertBefore(this.desktopRuntime,this.root.children[0]||null);
     if(!this.desktop){this.root.append(this.node('p','官方账号登录请在电脑端完成。','account-muted'));return;}
     const scanDetails=this.node('details');scanDetails.append(this.node('summary','扫描本机配置'));
     this.scanSource=this.field('Codex 配置目录');this.scanSource.input.placeholder=this.configurationPlaceholder||this.text('留空使用当前 Codex 数据目录');
@@ -129,8 +131,7 @@ class AccountsPanel {
     const value=this.value;if(!value&&!this.readFailed)return;
     const phase=value?.switch?.phase||'idle',enrollment=value?.enrollment?.phase,update=value?.desktopUpdate?.state;
     const pending=value?.sshHosts?.some(host=>host.state==='checking')||!['idle','complete','restored','failed','interrupted'].includes(phase)||['starting','waiting'].includes(enrollment)||['checking','requesting','needsDesktop'].includes(update)||value?.current?.status==='checking'||['idle','loading'].includes(value?.globalReset?.state)||value?.globalReset?.refresh?.checking||this.globalResetRefreshIntent||this.accountRows().some(row=>row.details?.usage?.status==='loading'||row.details?.models?.status==='loading');
-    const sshRetry=Math.min(300000,...(value?.sshHosts||[]).filter(host=>host.state==='offline'&&host.nextRetryAt).map(host=>Math.max(5000,host.nextRetryAt*1000-Date.now()+1000)));
-    this.timer=setTimeout(()=>{if(this.visible())return this.refresh();},this.readFailed?10000:pending?2000:sshRetry);
+    if(pending&&!this.readFailed)this.timer=setTimeout(()=>{if(this.visible())return this.refresh();},2000);
   }
   visible(){const dialog=this.root.closest('dialog');return !this.root.closest('[hidden],.client-config-hidden')&&!document.hidden&&(!dialog||dialog.open);}
   resume(){
@@ -444,11 +445,25 @@ class AccountsPanel {
     const switching=!['idle','complete','restored','failed'].includes(phase);
     const runtime=value.desktopRuntime||{};this.desktopRuntime.hidden=runtime.supported!==true||value.scope==='profile';
     const preparation=runtime.preparation||{};
-    this.runtimeStatus.textContent=this.text(runtime.error||({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。'))+(preparation.reason?' · '+this.text(preparation.reason):'');
-    this.initializeRuntime.textContent=this.text('重新准备连接');
+    this.runtimeStatus.textContent=this.text(runtime.error||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
+    const registration=runtime.launchRegistration;
+    const registrationError=registration?.error||(registration?.state==='unchecked'?registration.lastError:null)||preparation.ordinaryLaunchError;
+    this.runtimeRegistration.hidden=runtime.disabled===true||!registration&&!registrationError;
+    this.runtimeRegistration.className=registrationError&&registration?.state!=='ready'?'error':'account-muted';
+    this.runtimeRegistration.textContent=runtime.disabled===true?'':registration?.state==='ready'
+      ?this.text(runtime.currentLaunch||preparation.state==='ready'?'普通启动自动接入已登记。':'普通启动自动接入已登记；下次启动 Codex 时生效。')
+      :registrationError?this.text(preparation.state==='ready'?'当前连接可用，但普通启动自动接入尚未就绪。':'普通启动自动接入尚未就绪。')+' '+this.text(registrationError)
+      :this.text('正在核验普通启动自动接入。');
+    if(runtime.disabled!==true&&runtime.currentLaunch){
+      const loaded=({loaded:'本次 Codex 已加载接入组件。','not-loaded':'接入组件尚未加载；下次启动 Codex 时生效。',starting:'正在加载 Codex 接入组件。',unavailable:'本次 Codex 接入尚未核验，请检查连接状态。'})[runtime.currentLaunch.state];
+      if(loaded){this.runtimeRegistration.hidden=false;this.runtimeRegistration.textContent+=' '+this.text(loaded);}
+    }
+    this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':'重新准备连接');
     this.initializeRuntime.disabled=this.busy||switching||(!this.desktop&&value.canManageDesktop===false);
     this.forceInitializeRuntime.hidden=!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
     this.forceInitializeRuntime.disabled=this.initializeRuntime.disabled;
+    this.releaseRuntime.hidden=runtime.releaseSupported!==true||runtime.disabled===true||runtime.configured!==true;
+    this.releaseRuntime.disabled=this.initializeRuntime.disabled;
     const resetAccount=this.accountRows().find(row=>row.id===this.resetAccountId);
     if(this.resetDialog?.open&&(switching||!resetAccount||this.resetAccountKey&&this.resetAccountKey!==resetAccount.accountKey))this.resetDialog.close();
     this.status.textContent=this.text(labels[phase]||phase)+(value.switch?.error?' · '+this.text(value.switch.error):'');

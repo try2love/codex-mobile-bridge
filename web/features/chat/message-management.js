@@ -9,7 +9,7 @@ class MessageManagement {
     const head=this.node('div','picker-head'),title=this.node('h2');title.id='message-management-title';title.textContent=this.t('消息管理');
     this.closeButton=this.button('关闭',()=>this.dialog.close());head.append(title,this.closeButton);
     this.status=this.node('p','message-management-status');this.status.setAttribute('role','status');
-    this.content=this.node('div','message-management-content');this.content.tabIndex=-1;this.content.addEventListener('scroll',()=>{this.scrollEpoch=(this.scrollEpoch||0)+1;this.scrollingUntil=Date.now()+500;},{passive:true});
+    this.content=this.node('div','message-management-content');this.content.tabIndex=-1;this.content.addEventListener('scroll',()=>{this.scrollEpoch=(this.scrollEpoch||0)+1;this.scrollingUntil=Date.now()+500;if(this.nativeDirty)this.flushNativeRefresh();},{passive:true});
     this.refreshButton=this.button('刷新',()=>this.refresh());
     const headerActions=this.node('div','message-management-header-actions');headerActions.append(this.refreshButton,this.closeButton);head.append(headerActions);
     this.dialog.append(head,this.status,this.content);this.doc.body.append(this.dialog);
@@ -28,19 +28,30 @@ class MessageManagement {
     this.dialog.showModal();this.generation++;await this.refresh();
   }
   locked(){return this.busy||!!this.drag||!!this.editor||Date.now()<(this.scrollingUntil||0);}
-  stopNativeRefresh(){clearInterval(this.nativeTimer);this.nativeTimer=null;}
+  stopNativeRefresh(){this.unlisten?.();this.unlisten=null;this.nativeDirty=false;clearTimeout(this.nativeScrollTimer);}
+  flushNativeRefresh(){
+    clearTimeout(this.nativeScrollTimer);
+    if(!this.nativeDirty||this.refreshing||this.busy||this.drag||this.editor||this.doc.hidden||!this.dialog.open)return;
+    const remaining=(this.scrollingUntil||0)-Date.now();
+    if(remaining>0){this.nativeScrollTimer=setTimeout(()=>this.flushNativeRefresh(),remaining);return;}
+    return this.refresh(true);
+  }
   async refresh(quiet=false){
     if(this.busy||this.drag)return;
     if(quiet&&(this.refreshing||this.locked()||this.doc.hidden||!this.dialog.open))return;
     const token=this.generation,request=this.refreshGeneration=(this.refreshGeneration||0)+1,editor=this.editor,scroll=this.scrollEpoch||0;const valid=()=>this.current(token)&&request===this.refreshGeneration&&!this.busy&&!this.drag&&this.editor===editor&&(this.scrollEpoch||0)===scroll;
-    this.refreshing=request;if(!quiet)this.status.textContent=this.t('正在读取消息…');
+    this.refreshing=request;this.nativeDirty=false;if(!quiet)this.status.textContent=this.t('正在读取消息…');
     try{
       const records=await this.localRecords(this.target),ids=records.map(r=>r.id);if(this.editor?.id)ids.push(this.editor.id);
-      const data=await this.load(this.target,{ids:[...new Set(ids)]});if(!valid())return;
-      const remaining=await this.localRecords(this.target);if(!valid())return;
+      const data=await this.load(this.target,{ids:[...new Set(ids)]});if(!valid()){if(quiet&&this.current(token))this.nativeDirty=true;return;}
+      const remaining=await this.localRecords(this.target);if(!valid()){if(quiet&&this.current(token))this.nativeDirty=true;return;}
       this.status.textContent='';
       if(data.nativeQueue===undefined)this.stopNativeRefresh();
-      else if(!this.nativeTimer)this.nativeTimer=setInterval(()=>this.refresh(true),3000);
+      else if(!this.unlisten){
+        const {provider,host,session:id}=this.target;
+        this.unlisten=window.BridgeUpdates?.listen({kind:'queue',provider,host,id,entry:host?.startsWith('codex:')?host:''},
+          ()=>{this.nativeDirty=true;return this.flushNativeRefresh();},{active:()=>this.current(token)});
+      }
       if(quiet&&JSON.stringify([data,remaining])===JSON.stringify([this.data,this.local]))return;
       this.data=data;this.local=remaining;
       if(this.editor?.status==='unknown'&&this.editApplied(data,this.editor)){await this.persistEditor(null);this.editor=null;}
@@ -51,8 +62,8 @@ class MessageManagement {
         if(blockedReason!==this.editor.blockedReason||baseVersion!==this.editor.baseVersion){const updated={...this.editor,blockedReason,baseVersion};await this.persistEditor(updated);this.editor=updated;}
       }
       this.render();
-    }catch(error){if(valid())this.status.textContent=error.message||String(error);}
-    finally{if(this.refreshing===request)this.refreshing=null;}
+    }catch(error){if(valid()){this.status.textContent=error.message||String(error);return false;}}
+    finally{if(this.refreshing===request){this.refreshing=null;queueMicrotask(()=>this.flushNativeRefresh());}}
   }
   // Background state must not replace an actively edited list or its scroll position.
   update(){if(this.dialog.open&&!this.locked())return this.refresh();}
@@ -60,7 +71,7 @@ class MessageManagement {
   async action(callback){
     if(this.busy||this.drag)return;this.busy=true;this.closeButton.disabled=true;this.refreshButton.disabled=true;this.content.inert=true;this.status.textContent='';
     try{await callback();return true;}catch(error){this.status.textContent=error.message||String(error);return false;}
-    finally{this.busy=false;this.closeButton.disabled=false;this.refreshButton.disabled=false;this.content.inert=false;}
+    finally{this.busy=false;this.closeButton.disabled=false;this.refreshButton.disabled=false;this.content.inert=false;queueMicrotask(()=>this.flushNativeRefresh());}
   }
   render(){
     const scroll=this.content.scrollTop;this.content.replaceChildren();
@@ -70,14 +81,17 @@ class MessageManagement {
     const canReorder=this.data.capabilities?.reorder!==false;
     for(const [index,row] of this.queue.entries()){
       const item=this.node('li','message-management-row');item.dataset.id=row.id;
-      const handle=this.button('拖动排序',()=>{});handle.className='message-management-handle';handle.textContent='⠿';handle.setAttribute('aria-label',this.t('拖动排序'));handle.disabled=!canReorder||!!this.editor;
+      const handle=this.button('拖动排序',()=>{});handle.className='message-management-handle';handle.textContent='⠿';handle.setAttribute('aria-label',this.t('拖动排序'));handle.disabled=!canReorder||!!this.editor;if(!canReorder&&this.data.desktopQueue)handle.hidden=true;
       handle.addEventListener('pointerdown',event=>this.startDrag(event,row.id));
-      const copy=this.node('div','message-management-copy'),text=this.node('div','message-management-text');text.textContent=row.text||'';copy.append(text);
+      const copy=this.node('div','message-management-copy'),text=this.node('div','message-management-text');text.textContent=row.text||'';
+      if(this.data.capabilities?.modeSwitch){const mode=this.node('small','message-management-mode');mode.textContent=this.t(row.mode==='steer'?'插话':'排队');copy.append(mode);}
+      copy.append(text);
       if(row.attachments?.length){const files=this.node('small');files.textContent=row.attachments.map(f=>typeof f==='string'?f:f.name).join(' · ');copy.append(files);}
       const controls=this.node('div','message-management-actions');
       if(canReorder){const up=this.button('上移',()=>this.move(row.id,-1)),down=this.button('下移',()=>this.move(row.id,1));up.disabled=!!this.editor||index===0;down.disabled=!!this.editor||index===this.queue.length-1;controls.append(up,down);}
-      if(this.data.capabilities?.edit!==false)controls.append(this.button('编辑',()=>this.editRow(row)));
-      if(this.data.capabilities?.withdraw!==false)controls.append(this.button('撤回',()=>this.withdrawRow(row)));
+      if(this.data.capabilities?.modeSwitch){const nextMode=row.mode==='steer'?'queue':'steer';controls.append(this.button(nextMode==='steer'?'改为插话':'改为排队',()=>this.switchModeRow(row,nextMode)));}
+      if(this.data.capabilities?.edit!==false)controls.append(this.button('编辑',()=>this.data.capabilities?.composerEdit?this.editToComposerRow(row):this.editRow(row)));
+      if(this.data.capabilities?.withdraw!==false)controls.append(this.button(this.data.desktopQueue?'取消':'撤回',()=>this.withdrawRow(row)));
       item.append(handle,copy,controls);this.list.append(item);
     }
     if((this.data.reason||this.data.capabilities?.reason)){const reason=this.node('p','muted');reason.textContent=this.t(this.data.reason||this.data.capabilities.reason);queueSection.append(reason);}
@@ -116,6 +130,17 @@ class MessageManagement {
   async withdrawRow(row){
     const ok=await this.action(async()=>{await this.withdraw(this.target,{version:this.data.version,expectedAccount:this.data.draftAccountIdentity,id:row.id});this.onChanged(this.target);});if(ok)await this.refresh();
   }
+  async switchModeRow(row,mode){
+    const ok=await this.action(async()=>{await this.switchMode(this.target,{id:row.id,mode});this.onChanged(this.target);});if(ok)await this.refresh();
+  }
+  async editToComposerRow(row){
+    const token=this.generation;
+    const ok=await this.action(async()=>{await this.edit(this.target,{id:row.id});this.onChanged(this.target);});
+    if(!this.current(token))return;
+    if(ok){this.dialog.close();return;}
+    try{this.editor=await this.loadEditor(this.target);this.persistedEditor=this.cloneValue(this.editor);this.render();}
+    catch(error){this.status.textContent=error.message||String(error);}
+  }
   async editRow(row){
     if(this.editor){this.status.textContent=this.t('请先完成或放弃当前编辑');return;}
     const ok=await this.action(async()=>{
@@ -129,6 +154,7 @@ class MessageManagement {
     return (data.queue||[]).some(matches)||(data.receipts||[]).some(row=>row.id===editor.sourceId&&row.edit?.status==='applied'&&row.edit.id===editor.attempt&&row.edit.text===editor.body.text);
   }
   renderEditor(){
+    if(this.editor.operation==='desktop-edit'){this.renderDesktopEditor();return;}
     const section=this.section('编辑待发送消息'),help=this.node('p','muted');help.textContent=this.t('保存后原位更新消息，原附件、Skill 和发送设置保持不变。');section.append(help);
     if(this.editor.status==='unknown'||this.editor.operation!=='edit'){
       this.empty(section,'这次保存的结果尚未确认，请刷新检查；不会自动再次保存。');
@@ -143,6 +169,16 @@ class MessageManagement {
     this.editInput.addEventListener('input',()=>{this.editor.body.text=this.editInput.value;this.persistEditor(this.editor).catch(error=>{this.status.textContent=error.message||String(error);});});
     const save=this.button('保存',()=>this.submitEditor());save.disabled=unavailable;
     section.append(this.editInput,save,this.button('放弃编辑',()=>this.discardEditor()));
+  }
+  renderDesktopEditor(){
+    const section=this.section('编辑待发送消息');
+    this.empty(section,this.editor.status==='ready'?'编辑内容已保留，可移入输入框继续编辑。':'这次操作的结果尚未确认，原消息内容已保留。请先核对队列和聊天记录，避免重复发送。');
+    const text=this.node('div','message-management-text');text.textContent=this.editor.body.text;section.append(text);
+    section.append(this.button('移入输入框',async()=>{
+      if(this.editor.status!=='ready'&&!await this.confirm(this.t('原消息可能已经送达。确定将保留的内容移入输入框？')))return;
+      const ok=await this.action(async()=>{await this.restoreDesktopEditor(this.target,this.editor);this.editor=null;this.persistedEditor=null;});
+      if(ok)this.dialog.close();
+    }),this.button('结束编辑',()=>this.endUnknownEditor()));
   }
   async endUnknownEditor(){
     if(!this.editor||(this.editor.status!=='unknown'&&this.editor.operation==='edit')||!await this.confirm(this.t('消息可能已经送达。忽略仅移除此记录，不会撤销或重新发送消息。')))return;
@@ -180,7 +216,7 @@ class MessageManagement {
     // Moving a row can release its pointer capture. Keep the gesture on the document.
     this.doc.addEventListener('pointermove',move);this.doc.addEventListener('pointerup',end);this.doc.addEventListener('pointercancel',end);
   }
-  cancelDrag(){const drag=this.drag;this.drag=null;drag?.cleanup?.();}
+  cancelDrag(){const drag=this.drag;this.drag=null;drag?.cleanup?.();if(drag)queueMicrotask(()=>this.flushNativeRefresh());}
   dispose(){this.generation++;this.stopNativeRefresh();this.cancelDrag();this.dialog.remove();}
 }
 if(typeof module!=='undefined')module.exports={MessageManagement};

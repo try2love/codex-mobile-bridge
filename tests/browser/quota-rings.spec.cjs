@@ -22,6 +22,8 @@ test('remaining quota is independent from model settings and shares the same acc
   let reads=0,percent=66.6,offline=false;
   await context.route('**/api/account?**',route=>{reads++;if(offline)return route.fulfill({status:500,json:{error:'quota fixture offline'}});return route.fulfill({contentType:'application/json',body:JSON.stringify({visible:true,accountKey:'fixture-account',updatedAt:1795200000,limits:[{id:'codex',name:'Codex',windows:[{kind:'primary',remainingPercent:percent,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:21,windowDurationMins:10080,resetsAt:2000600000}]}]})});});
   await page.goto('/?case=session-menu');await expect(page.locator('#app')).toBeVisible();
+  // The app can appear before the later appearance script has bound its inputs.
+  await expect(page.locator('#bootstrap-status')).toBeHidden();
   await page.evaluate(async()=>{
     await BridgeFeatures.load('chat');BridgeI18n.setLanguage('zh');workbench.open('synthetic-quota','local');
     document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;
@@ -158,8 +160,10 @@ test('context dialog updates in place as readings and available operations chang
 });
 
 for(const provider of ['codex','antigravity'])test(`offline composer opens read-only snapshots for ${provider}`,async({page,context})=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto('/?case=session-menu');
   await expect(page.locator('#app')).toBeVisible();
+  await expect(page.locator('#bootstrap-status')).toBeHidden();
   const network=[];
   await context.route('**/api/**',route=>{
     const url=new URL(route.request().url());
@@ -188,7 +192,7 @@ for(const provider of ['codex','antigravity'])test(`offline composer opens read-
       currentId='offline-catalog';currentHost='local';
       workbench.open(currentId,currentHost);
       $('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');
-      state={id:currentId,access:{source:'history'},readOnly:true};
+      state={id:currentId,access:{source:'history'},readOnly:true,requests:[],submissions:[]};
       document.dispatchEvent(new CustomEvent('bridge-hot-offline',{detail:{active:true}}));
       syncCodexOfflineComposer();
       composerToolbar.sync();
@@ -226,6 +230,7 @@ for(const provider of ['codex','antigravity'])test(`offline composer opens read-
   await expect(empty).toContainText('本机暂无记录');
   await expect(empty).not.toContainText('本机同步模型');
   expect(network).toEqual([]);
+  expect(errors).toEqual([]);
 });
 
 test('cold offline composer loads persisted readings through the native storage port',async({page,context})=>{
@@ -271,6 +276,8 @@ test('cold offline composer loads persisted readings through the native storage 
     const reply=await route.fetch();
     await route.fulfill({response:reply,body:(await reply.text()).replace('<html ','<html data-bridge-offline ')});
   });
+  // Finish online setup before counting requests from the cold offline page.
+  await page.goto('about:blank');
   await context.route('**/api/**',route=>{network.push(new URL(route.request().url()).pathname);return route.abort();});
   await page.goto('/?case=session-menu&cold-composer=1');
   await expect(page.locator('#app')).toBeVisible();
@@ -323,6 +330,7 @@ test('cold offline composer loads persisted readings through the native storage 
     accountsPanel.accept({accounts:[],activeId:'another-account'});
     if((await BridgeOfflineComposer.get(route))?.context?.usage)throw Error('Prior account reading is visible after account switch');
   },session);
+  await page.goto('about:blank');
   await context.route('**/api/**',route=>{network.push(new URL(route.request().url()).pathname);return route.abort();});
   await page.goto('/?case=session-menu&cold-composer=1');
   await page.locator('#sessions .session').filter({hasText:'本机持久化会话'}).click();

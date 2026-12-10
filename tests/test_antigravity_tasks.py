@@ -207,6 +207,109 @@ class AntigravityTasksTests(unittest.TestCase):
                 adapter.call('stop-task', gateway_id('app', CID), {'taskId': 'bg:12'})
             opened.assert_not_called()
 
+    def test_tasks_live_reconciliation_swarm_board_and_bounded_detail_inspection(self):
+        live_only_cid = '55555555-6666-4777-8888-999999999999'
+        sys_dir = self.root / 'brain' / CID / '.system_generated'
+        swarm_dir = sys_dir / 'swarm'
+        swarm_dir.mkdir(parents=True, exist_ok=True)
+        (swarm_dir / 'swarm.json').write_text(json.dumps({'version': 1, 'title': 'Audit Swarm'}), encoding='utf-8')
+        (swarm_dir / 'plan.json').write_text(json.dumps({
+            'goal': {'title': 'Quant Audit Swarm', 'line': 'Verify signals'},
+            'tasks': {'alpha-cross': 'Check IC decay'},
+        }), encoding='utf-8')
+        (swarm_dir / 'members.json').write_text(json.dumps({
+            'title': 'Quant Audit Swarm',
+            'members': {
+                'alpha-cross': {'conversation_id': CHILD_RUN, 'role': 'worker', 'phase': 'RUNNING', 'model': 'gemini-4'},
+            },
+        }), encoding='utf-8')
+        (swarm_dir / 'board.jsonl').write_text(
+            json.dumps({'seq': 1, 'agent': 'coordinator', 'kind': 'brief', 'time': '2026-11-21 01:00:00', 'text': '@alpha-cross Go'}) + '\n' +
+            json.dumps({'seq': 2, 'agent': 'alpha-cross', 'time': '2026-11-21 01:02:00', 'text': 'Done check.'}) + '\n',
+            encoding='utf-8',
+        )
+        tasks_dir = sys_dir / 'tasks'
+        tasks_dir.mkdir(parents=True, exist_ok=True)
+        # >64 KiB log to verify 64 KiB tail cap + truncated flag
+        big_log = ('A' * 70000) + '\nTAIL_MARKER\n'
+        (tasks_dir / 'task-12.log').write_text(big_log, encoding='utf-8')
+
+        child_logs = self.root / 'brain' / CHILD_DONE / '.system_generated' / 'logs'
+        child_logs.mkdir(parents=True, exist_ok=True)
+        (child_logs / 'transcript.jsonl').write_text(
+            json.dumps({'step_index': 0, 'type': 'USER_INPUT', 'content': 'Run audit'}) + '\n' +
+            json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'Audit finished.'}) + '\n',
+            encoding='utf-8',
+        )
+
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        bg_reply = {
+            'tasks': [{
+                'conversationId': CID,
+                'task': {'taskId': f'{CID}/task-12', 'toolSummary': 'Dev server', 'stepIndex': 12, 'isDaemon': True},
+            }]
+        }
+        # Live LS reports ONLY live_only_cid as running (CHILD_RUN is stale in SQLite!)
+        traj_reply = {'trajectorySummaries': {
+            live_only_cid: {'status': 'CASCADE_RUN_STATUS_RUNNING', 'trajectoryMetadata': {'parentCascadeId': CID}},
+        }}
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'source_identity', return_value='source'), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=lambda m, p=None, **kw: (
+                    bg_reply if m == 'ListBackgroundTasks' else traj_reply
+                )):
+            tasks = adapter.call('tasks', sid)['tasks']
+            by_id = {t['id']: t for t in tasks}
+            self.assertIn('swarm:board', by_id)
+            self.assertEqual(by_id['swarm:board']['kind'], 'swarm')
+            self.assertFalse(by_id['swarm:board']['cancellable'])
+            self.assertTrue(by_id['swarm:board']['expandable'])
+            self.assertEqual(by_id['swarm:board']['status'], 'running')
+            # Stale SQLite running child downgraded when live LS verified
+            self.assertEqual(by_id[CHILD_RUN]['status'], 'completed')
+            self.assertFalse(by_id[CHILD_RUN]['cancellable'])
+            # Live-only child not yet flushed to SQLite is included and cancellable
+            self.assertEqual(by_id[live_only_cid]['status'], 'running')
+            self.assertTrue(by_id[live_only_cid]['cancellable'])
+            # Inspectable bg & child tasks marked expandable
+            self.assertTrue(by_id['bg:12']['expandable'])
+            self.assertTrue(by_id[CHILD_DONE]['expandable'])
+
+            # Detail mode: swarm:board
+            board_res = adapter.call('tasks', sid, {'taskId': 'swarm:board'})
+            self.assertEqual(board_res['task']['id'], 'swarm:board')
+            self.assertEqual(board_res['detail']['kind'], 'swarm')
+            self.assertFalse(board_res['detail']['truncated'])
+            self.assertEqual(len(board_res['detail']['entries']), 2)
+            self.assertEqual(board_res['detail']['entries'][1]['text'], 'Done check.')
+
+            # Detail mode: bg:12 capped at 64 KiB
+            bg_res = adapter.call('tasks', sid, {'taskId': 'bg:12'})
+            self.assertEqual(bg_res['detail']['kind'], 'background')
+            self.assertTrue(bg_res['detail']['truncated'])
+            self.assertLessEqual(len(bg_res['detail']['text'].encode('utf-8')), 65536)
+            self.assertIn('TAIL_MARKER', bg_res['detail']['text'])
+
+            # Detail mode: subagent transcript
+            sub_res = adapter.call('tasks', sid, {'taskId': CHILD_DONE})
+            self.assertEqual(sub_res['detail']['kind'], 'subagent')
+            self.assertFalse(sub_res['detail']['truncated'])
+            self.assertTrue(any('Audit finished.' in e['text'] for e in sub_res['detail']['entries']))
+
+            # Invalid/escaped taskIds rejected
+            for bad in ('../etc/passwd', 'bg:../1', CID, OTHER_CID, 'bg:999', 'unknown'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    adapter.call('tasks', sid, {'taskId': bad})
+
+            # Symlinked board.jsonl or task log rejected
+            outside = Path(self.temp.name) / 'secret.log'
+            outside.write_text('TOP_SECRET', encoding='utf-8')
+            (tasks_dir / 'task-99.log').symlink_to(outside)
+            with self.assertRaises(ValueError):
+                adapter.call('tasks', sid, {'taskId': 'bg:99'})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,284 @@
+'use strict';
+
+// One subscription for the page. Consumers keep only one pending read.
+window.BridgeUpdates=(()=>{
+  const listeners=new Set(),path='/api/updates';
+  const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
+  let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
+  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
+  function stop(){
+    clearTimeout(timer);timer=null;
+    for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}
+    const previous=connection;connection=null;
+    clearTimeout(previous?.pollTimer);
+    previous?.abort.abort();previous?.socket?.close();
+  }
+  function dispatch(listener){
+    listener.dirty=true;
+    if(listener.busy||listener.retry)return;
+    const current=context;
+    listener.busy=true;
+    void (async()=>{
+      try{
+        while(listener.dirty&&context===current&&listeners.has(listener)&&visible()&&listener.active()){
+          listener.dirty=false;
+          let error,retry=false;
+          try{retry=await listener.changed()===false;}catch(value){error=value;retry=![400,401,403,404,405,410,422].includes(value?.status);}
+          if(context!==current||!listeners.has(listener))return;
+          if(!visible()||!listener.active()){listener.dirty=true;return;}
+          if(error&&!window.BridgePageLifecycle?.cancelled(error))listener.failed?.(error);
+          if(retry){
+            if(listener.dirty)continue; // A newer revision arrived during this read.
+            listener.dirty=true;
+            listener.retry=setTimeout(()=>{listener.retry=null;if(context===current&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);},Math.min(30000,1000*2**Math.min(listener.failures||0,5)));
+            listener.failures=(listener.failures||0)+1;break;
+          }
+          listener.failures=0;
+        }
+      }finally{listener.busy=false;if(context!==current&&listener.dirty&&listeners.has(listener)&&visible()&&listener.active())dispatch(listener);}
+    })();
+  }
+  function invalidate(listener){
+    // A newer gateway revision is fresh evidence, not another retry of the
+    // failed read. Do not hold it behind an older exponential backoff.
+    clearTimeout(listener.retry);listener.retry=null;listener.failures=0;
+    dispatch(listener);
+  }
+  function listen(spec,changed,{active=()=>true,failed}={}){
+    const listener={key:JSON.stringify(spec),changed,active,failed};
+    listeners.add(listener);sync();
+    return ()=>{clearTimeout(listener.retry);listeners.delete(listener);sync();};
+  }
+  function sync(){
+    const keys=visible()?[...new Set([...listeners].filter(item=>item.active()).map(item=>item.key))].sort():[];
+    const key=keys.join('\n');
+    if(key===desired&&(timer||connection?.key===key))return;
+    clearTimeout(timer);timer=null;desired=key;
+    if(!keys.length){stop();preferStream=false;return;}
+    // Hold the active stream until layout and provider changes settle.
+    timer=setTimeout(()=>{stop();void open(key,keys);},80);
+  }
+  async function open(key,allKeys){
+    const current=context,stream=connection={key,abort:new AbortController()};
+    const activeKeys=allKeys.filter(value=>!current.rejectedSpecs.has(value));
+    // The gateway accepts 16 specs per stream; excess topics use the same
+    // scoped polling as undeclared topics until subscriptions are removed.
+    const keys=activeKeys.filter(value=>current.topics.has(JSON.parse(value).kind)).slice(0,16);
+    const legacy=activeKeys.filter(value=>!keys.includes(value));
+    const body=JSON.stringify({specs:keys.map(value=>JSON.parse(value))});
+    const matches=()=>connection===stream&&context===current&&!stream.abort.signal.aborted;
+    const poll=pollKeys=>{
+      if(!matches()||!visible())return;
+      clearTimeout(stream.pollTimer);
+      for(const listener of listeners)if(pollKeys.includes(listener.key)&&listener.active())dispatch(listener);
+      stream.pollTimer=setTimeout(()=>poll(pollKeys),3000);
+    };
+    const pollLegacy=()=>{if(legacy.length&&!stream.pollTimer)poll(legacy);};
+    if(unsupported){if(activeKeys.length)poll(activeKeys);return;}
+    if(!keys.length){if(legacy.length)poll(legacy);return;}
+    let watchdog,reader,terminal=false,fallbackOnly=false,reopen=false;
+    stream.abort.signal.addEventListener('abort',()=>clearTimeout(watchdog),{once:true});
+    const watch=()=>{clearTimeout(watchdog);watchdog=setTimeout(()=>{
+      stream.abort.abort('timeout');stream.socket?.close();
+    },40000);};
+    const visit=(index,call)=>{
+      if(!Number.isInteger(index)||!keys[index])throw Error('Invalid update index');
+      for(const listener of listeners)if(listener.key===keys[index]&&listener.active())call(listener);
+    };
+    const receive=text=>{
+      if(text.length>4096)throw Error('Update frame too large');
+      const event=JSON.parse(text);
+      if(event.heartbeat===true){pollLegacy();return;}
+      const {changed,unavailable}=event;
+      if(!Array.isArray(changed)||!Array.isArray(unavailable))throw Error('Invalid update event');
+      if(changed.length)failures=0;
+      for(const index of changed)visit(index,invalidate);
+      for(const index of unavailable)visit(index,item=>item.failed?.(Object.assign(Error('Update source unavailable'),{code:'source_unavailable'})));
+      pollLegacy();
+    };
+    const isolate=async(subset,probe)=>{
+      const rejected=[],healthy=[];
+      const split=async list=>{
+        if(!matches()||!list.length)return true;
+        const outcome=await probe(list);
+        if(!matches())return false;
+        if(outcome==='ok'){healthy.push(...list);return true;}
+        if(outcome==='rejected'){
+          if(list.length===1){rejected.push(list[0]);return true;}
+          const mid=Math.ceil(list.length/2);
+          return await split(list.slice(0,mid))&&await split(list.slice(mid));
+        }
+        return false;
+      };
+      const mid=Math.ceil(subset.length/2);
+      if(!await split(subset.slice(0,mid))||!await split(subset.slice(mid)))return null;
+      return {rejected,healthy};
+    };
+    const probeWs=subset=>new Promise(resolve=>{
+      let settled=false;
+      const done=(outcome,socket)=>{if(settled)return;settled=true;clearTimeout(probeTimer);socket?.close();resolve(outcome);};
+      const address=new URL(path,location.href);
+      address.protocol=address.protocol==='https:'?'wss:':'ws:';
+      const socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
+      const probeTimer=setTimeout(()=>done('error',socket),10000);
+      stream.abort.signal.addEventListener('abort',()=>done('abort',socket),{once:true});
+      socket.onopen=()=>{if(matches()&&!settled)socket.send(JSON.stringify({specs:subset.map(value=>JSON.parse(value))}));else done('abort',socket);};
+      socket.onmessage=()=>done('ok',socket);
+      socket.onclose=event=>done(event.code===1008?'rejected':'error',socket);
+      socket.onerror=()=>done('error',socket);
+    });
+    const probeHttp=async subset=>{
+      const controller=new AbortController(),onAbort=()=>controller.abort();
+      stream.abort.signal.addEventListener('abort',onAbort,{once:true});
+      try{
+        const res=await fetch(window.BridgeRelayURL?.(path)||path,{
+          method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal:controller.signal,
+          headers:{'Content-Type':'application/json','X-CSRF-Token':current.csrf},
+          body:JSON.stringify({specs:subset.map(value=>JSON.parse(value))}),
+        });
+        if(res.status===400)return 'rejected';
+        if(res.ok&&res.body&&res.headers.get('Content-Type')?.startsWith('text/event-stream')){
+          controller.abort();void res.body.cancel().catch(()=>{});return 'ok';
+        }
+        return 'error';
+      }catch{return 'error';}
+      finally{stream.abort.signal.removeEventListener('abort',onAbort);controller.abort();}
+    };
+    const rejectIsolated=(isolated,error)=>{
+      for(const bad of isolated.rejected){
+        if(current.rejectedSpecs.size>=64)current.rejectedSpecs.delete(current.rejectedSpecs.values().next().value);
+        current.rejectedSpecs.add(bad);
+        for(const item of listeners)if(item.key===bad&&item.active())item.failed?.(error);
+      }
+      reopen=true;
+    };
+    try{
+      if(!window.BridgeSharedRelay&&!window.BridgeChannelLink?.alternate&&!preferStream&&typeof WebSocket==='function'){
+        // The ordinary gateway gives the browser an upgrade; proxies that
+        // cannot upgrade can deliver the same invalidations as a stream.
+        let received=false;
+        try{
+          const address=new URL(path,location.href);
+          address.protocol=address.protocol==='https:'?'wss:':'ws:';
+          await new Promise((resolve,reject)=>{
+            const socket=stream.socket=new WebSocket(address.href,['bridge.updates.v1',current.csrf]);
+            watch();
+            socket.onopen=()=>{if(matches())socket.send(body);};
+            socket.onmessage=event=>{
+              if(!matches())return;
+              try{receive(event.data);received=true;watch();}
+              catch(error){reject(error);socket.close();}
+            };
+            socket.onclose=event=>reject(Object.assign(Error('Update socket closed'),{code:event.code}));
+            socket.onerror=()=>reject(Error('Update socket unavailable'));
+            stream.abort.signal.addEventListener('abort',resolve,{once:true});
+          });
+        }catch(error){
+          if(!matches())return;
+          if(received&&error.code!==4401)throw error;
+          if(!received&&error.code===1008){
+            clearTimeout(watchdog);stream.socket?.close();stream.socket=null;
+            if(keys.length>1){
+              const isolated=await isolate(keys,probeWs);
+              if(!matches())return;
+              if(isolated&&isolated.rejected.length&&isolated.healthy.length){rejectIsolated(isolated,error);return;}
+              if(isolated&&isolated.rejected.length&&!isolated.healthy.length){terminal=true;throw error;}
+            }else{
+              terminal=true;throw error;
+            }
+          }
+          preferStream=true;
+        }finally{
+          if(!received&&stream.abort.signal.reason==='timeout')preferStream=true;
+          clearTimeout(watchdog);stream.socket?.close();stream.socket=null;
+        }
+        if(!matches())return;
+      }
+      watch();
+      const response=await fetch(window.BridgeRelayURL?.(path)||path,{
+        method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',signal:stream.abort.signal,
+        headers:{'Content-Type':'application/json','X-CSRF-Token':current.csrf},body,
+      });
+      if(!matches())return;
+      if([404,405,501].includes(response.status)){
+        unsupported=true;terminal=true;fallbackOnly=true;clearTimeout(watchdog);poll(activeKeys);return;
+      }
+      if(response.status===401||response.status===403){
+        terminal=true;
+        const value=await response.json().catch(()=>null);
+        if(matches()&&(response.status===401||value?.authStatus==='revoked'))current.rejected(value?.authStatus);
+      }
+      if(response.status===400&&keys.length>1){
+        clearTimeout(watchdog);
+        const isolated=await isolate(keys,probeHttp);
+        if(!matches())return;
+        if(isolated&&isolated.rejected.length&&isolated.healthy.length){
+          rejectIsolated(isolated,Object.assign(Error('Update stream unavailable'),{status:400}));
+          return;
+        }
+      }
+      if(!response.ok||!response.body||!response.headers.get('Content-Type')?.startsWith('text/event-stream')){
+        terminal||=[400,404,405,501].includes(response.status)||response.ok;
+        throw Object.assign(Error('Update stream unavailable'),{status:response.status});
+      }
+      pollLegacy();
+      reader=response.body.getReader();
+      const decoder=new TextDecoder();
+      let buffer='';
+      while(matches()){
+        watch();const {value,done}=await reader.read();
+        if(done)throw Error('Update stream closed');
+        if(!matches())return;
+        buffer+=decoder.decode(value,{stream:true});
+        let end;
+        while((end=buffer.indexOf('\n\n'))>=0){
+          const line=buffer.slice(0,end);buffer=buffer.slice(end+2);
+          if(line.startsWith(':'))continue;
+          if(!line.startsWith('data: '))throw Error('Invalid update event');
+          receive(line.slice(6));
+        }
+        if(buffer.length>4096)throw Error('Update frame too large');
+      }
+    }catch(error){
+      if(connection===stream&&context===current&&(!stream.abort.signal.aborted||stream.abort.signal.reason==='timeout')){
+        for(const item of listeners)if(activeKeys.includes(item.key)&&item.active())item.failed?.(error);
+      }
+    }finally{
+      clearTimeout(watchdog);if(reader)void reader.cancel().catch(()=>{});
+      if(!fallbackOnly)clearTimeout(stream.pollTimer);
+      if(connection===stream&&reopen){
+        connection=null;
+        if(context===current&&visible())void open(key,allKeys);
+      }else if(connection===stream&&!terminal){
+        connection=null;
+        if(visible()&&!timer)timer=setTimeout(()=>{timer=null;sync();},Math.min(30000,1000*2**Math.min(failures++,5))+Math.random()*500);
+      }
+    }
+  }
+  for(const name of ['online','offline','bridge-chat-foreground','pagehide','pageshow']){
+    window.addEventListener(name,event=>{
+      if(event.type==='pagehide')hidden=true;
+      if(event.type==='pageshow')hidden=false;
+      sync();
+    });
+  }
+  window.addEventListener('bridge-channel-changed',()=>{
+    // The native peer has authenticated the new route. An old socket can stay
+    // silent after a network change; do not wait for its watchdog or backoff.
+    stop();failures=0;preferStream=false;
+    if(visible())for(const listener of listeners){
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+    }
+    sync();
+  });
+  window.addEventListener('bridge-page-read-state',()=>{
+    if(visible())for(const listener of listeners){
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+    }
+    sync();
+  });
+  document.addEventListener('bridge-hot-offline',sync);
+  document.addEventListener('visibilitychange',sync);
+  return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
+    suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
+})();

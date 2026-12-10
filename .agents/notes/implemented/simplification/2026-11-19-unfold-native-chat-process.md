@@ -2,6 +2,8 @@
 
 Status: implemented
 
+Codex 生产展示的后续决定见[窄宽屏过程与当轮审阅](../feature/2026-12-08-codex-responsive-turn-review.md)；跨 Agent 的后续呈现见[共享会话呈现与原生语义边界](../architecture/2026-12-09-shared-agent-conversation.md)。本记录保留当时的范围与取舍。
+
 ## 问题
 
 整轮、连续活动批次及过程目录三种展示同时存在，过程摘要字段与原生详情读取边界尚未统一，运行中回看及完成态排布无法满足实际使用。用户明确要求回退到 v2.2.1 及此前的非分组版本。

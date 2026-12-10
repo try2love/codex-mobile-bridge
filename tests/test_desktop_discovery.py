@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import plistlib
@@ -228,16 +227,20 @@ class DeepSeekSetupTests(unittest.TestCase):
         config = (self.adapter.directory/'connection.json').read_bytes()
         source = self.adapter.directory/'mobile-host.mjs'
         current = source.read_bytes()
-        previous = b'// recognized prior connector fixture\n'
+        from bridge.clients.deepseek import provenance
+        previous = (Path(__file__).parent/'fixtures/deepseek/revision3-host.mjs').read_bytes()
         source.write_bytes(previous)
-        # Stand in for an explicitly allowlisted release, never arbitrary edits.
-        with patch('bridge.clients.deepseek.setup.PREVIOUS_SOURCE', hashlib.sha256(previous).hexdigest()):
-            discovered = self.adapter.ensure_installed()
-            self.assertTrue(discovered['updateRequired'])
-            self.assertFalse(discovered['changed'])
-            self.assertEqual(source.read_bytes(), previous)
-            self.assertEqual(config, (self.adapter.directory/'connection.json').read_bytes())
-            result = self.adapter.update_existing()
+        # Model the old installer recording its own shipped artifact. Discovery
+        # must verify that receipt and never authorize an arbitrary source hash.
+        receipt = provenance.read_receipt(self.home, self.adapter.directory)
+        with patch.object(provenance, 'packaged_source', return_value=(previous, {'protocol': 1, 'revision': 3})):
+            self.adapter._record_installation(previous, previous=receipt)
+        discovered = self.adapter.ensure_installed()
+        self.assertTrue(discovered['updateRequired'])
+        self.assertFalse(discovered['changed'])
+        self.assertEqual(source.read_bytes(), previous)
+        self.assertEqual(config, (self.adapter.directory/'connection.json').read_bytes())
+        result = self.adapter.update_existing()
         self.assertTrue(result['changed'])
         self.assertTrue(result['restartRequired'])
         self.assertEqual(source.read_bytes(), current)
@@ -249,9 +252,9 @@ class DeepSeekSetupTests(unittest.TestCase):
         (self.adapter.directory/'mobile-host.mjs').write_text('// older adapter')
         before = {path: path.read_bytes() for path in self.adapter.directory.iterdir()}
         before[self.profile] = self.profile.read_bytes()
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '源码与安装记录不符'):
             self.adapter.ensure_installed()
-        with self.assertRaisesRegex(ValueError, '无法验证'):
+        with self.assertRaisesRegex(ValueError, '源码与安装记录不符'):
             self.adapter.update_existing()
         self.assertEqual(before, {path: path.read_bytes() for path in before})
 

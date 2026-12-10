@@ -1,0 +1,23 @@
+{
+  "android-test-json": {
+    "version": "20240303",
+    "url": "https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar",
+    "sha256": "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed"
+  },
+  "android-platform-verifier": {
+    "version": "0.2.0",
+    "url": "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/1aa691352a5e0c215210dfc9a3c2f2078639dc91/android-release-support/maven/org/rustls/rustls-platform-verifier/0.2.0/rustls-platform-verifier-0.2.0.aar",
+    "sha256": "aa021794230fbc2f0be355999e2cf67398dd563de066a2e17001ffbd0b69101b"
+  },
+  "android-zxing": {
+    "version": "3.5.3",
+    "url": "https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar",
+    "sha256": "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"
+  },
+  "harmony-commandline-tools": {
+    "version": "6.0.1.268",
+    "metadataUrl": "https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/3c035617b43ad1c352f91f6aae8e062876d5298c/versions/6.0.1.268.json",
+    "downloadHost": "contentcenter-vali-drcn.dbankcdn.cn",
+    "sha256": "b2cb85f4ddd074d12d371e506072226776a709e80ab02d0b7c56f94a3daa6f0b"
+  }
+}

@@ -161,7 +161,10 @@ class ManualPluginTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '凭据已改变'): adapter.call('send')
         self.assertEqual(len(self.calls), before)
         (self.package/'host.mjs').write_text('different plugin')
-        with self.assertRaisesRegex(ValueError, '版本不匹配'): ManualDeepSeek(self.directory/'binding.json')
+        preserved = {path: path.read_bytes() for path in self.directory.iterdir() if path.is_file()}
+        with self.assertRaisesRegex(ValueError, '升级插件.*原绑定和凭据保留'):
+            ManualDeepSeek(self.directory/'binding.json')
+        self.assertEqual(preserved, {path: path.read_bytes() for path in preserved})
 
     def test_changed_instance_and_symlink_are_rejected(self):
         with self.assertRaisesRegex(ValueError, '实例已改变'):

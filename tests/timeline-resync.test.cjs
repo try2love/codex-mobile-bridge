@@ -2,28 +2,60 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync('web/features/chat/timeline.js','utf8');
 function fixture(pages){
- const ctx=vm.createContext({window:{},BridgeI18n:{t:s=>s}});vm.runInContext(source,ctx);const Type=vm.runInContext('ChatTimeline',ctx),abort=new AbortController(),calls=[],received=[];
- const ui=Object.assign(Object.create(Type.prototype),{sequence:1,epoch:'same',before:'same.old',generation:0,windowRevision:0,abort,active:()=>true,
+ let change;
+ const ctx=vm.createContext({window:{BridgeUpdates:{listen(_spec,callback){change=callback;return ()=>{};}}},BridgeI18n:{t:s=>s}});
+ vm.runInContext(source,ctx);const Type=vm.runInContext('ChatTimeline',ctx),abort=new AbortController(),calls=[],received=[];
+ const ui=Object.assign(Object.create(Type.prototype),{sequence:1,epoch:'same',before:'same.old',generation:0,windowRevision:0,abort,active:()=>true,updateSpec:{kind:'session'},
   read:async(action,params)=>{calls.push({...params});return pages.shift();},
   apply(page,reset){assert.equal(reset,false);received.push(...page.rows);this.sequence=page.sequence;if(!pages.length)abort.abort();},pause:async()=>{}});
- return {ui,calls,received};
+ ui.updates();return {ui,calls,received,change};
 }
 test('bounded resync retains the loaded cursor and revisits edits made during catch-up',async()=>{
  const f=fixture([{sequence:30,rows:['a'],next:'same.a'}, {sequence:32,rows:['b'],next:null}, {sequence:34,rows:['a-edited'],next:null}]);
- await f.ui.updates();assert.deepEqual(f.received,['a','b','a-edited']);assert.deepEqual(f.calls.map(c=>c.after),[1,1,30]);
+ await f.change();assert.deepEqual(f.received,['a','b']);assert.equal(f.calls.length,2);
+ await f.change();assert.deepEqual(f.received,['a','b','a-edited']);assert.deepEqual(f.calls.map(c=>c.after),[1,1,30]);
  assert.deepEqual(f.calls.map(c=>c.through),['','same.a','']);assert.ok(f.calls.every(c=>c.start==='same.old'&&c.paged===1));
 });
 test('history expansion during catch-up restarts bounded resync without clearing rows',async()=>{
  const f=fixture([{sequence:20,rows:['discard'],next:'same.x'},{sequence:21,rows:['fresh'],next:null}]);
  const read=f.ui.read;let first=true;f.ui.read=async(...args)=>{const page=await read(...args);if(first){first=false;f.ui.windowRevision++;f.ui.before='same.older';}return page;};
- await f.ui.updates();assert.deepEqual(f.received,['fresh']);assert.equal(f.calls[1].after,-1);assert.equal(f.calls[1].through,'');assert.equal(f.calls[1].start,'same.older');
+ await f.change();assert.deepEqual(f.received,['fresh']);assert.equal(f.calls[1].after,-1);assert.equal(f.calls[1].through,'');assert.equal(f.calls[1].start,'same.older');
 });
 
 function syncProjection(){
- const context=vm.createContext({queueMicrotask,window:{},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ const context=vm.createContext({queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
- return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync})',context);
+ return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
 }
+
+function bodyReads(){
+ const {ChatTimelineSync,window}=syncProjection(),calls=[];
+ window.BridgeChatSync.read=(_target,mode,params,source,active,signal)=>new Promise((resolve,reject)=>calls.push({mode,params,source,active,signal,resolve,reject}));
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},clearRevision:0,bodyReads:new Map(),active:()=>true});
+ return {sync,calls};
+}
+test('concurrent readers of the same body chunk share one request and can retry a failure',async()=>{
+ const {sync,calls}=bodyReads(),query={key:'reply',version:'v1',offset:0};
+ const first=sync.read('body',query),second=sync.read('body',{offset:0,version:'v1',key:'reply'});
+ assert.equal(calls.length,1);
+ calls[0].reject(Error('connection interrupted'));
+ assert.deepEqual((await Promise.allSettled([first,second])).map(result=>result.status),['rejected','rejected']);
+ assert.equal(sync.bodyReads.size,0);
+ const retry=sync.read('body',query);assert.equal(calls.length,2);
+ calls[1].resolve({...query,text:'complete',next:null});assert.equal((await retry).text,'complete');
+ assert.equal(sync.bodyReads.size,0);
+});
+test('body sharing never crosses offsets, versions, cache clearing, signals or file patches',async()=>{
+ const {sync,calls}=bodyReads(),query={key:'reply',version:'v1',offset:0};
+ const old=sync.read('body',query);sync.clearRevision++;
+ const reads=[sync.read('body',query),sync.read('body',{...query,offset:10}),sync.read('body',{...query,version:'v2'}),
+  sync.read('body',query,'live'),...Array.from({length:2},()=>sync.read('body',{...query,fileIndex:0})),
+  ...Array.from({length:2},()=>sync.read('body',query,'manual',new AbortController().signal))];
+ assert.equal(calls.length,9);assert.equal(calls[0].active(),false);
+ for(const call of calls)call.resolve({...call.params,text:'current',next:null});
+ assert.equal(await old,null);assert.equal((await Promise.all(reads)).length,8);assert.equal(sync.bodyReads.size,0);
+});
 
 test('opening process disclosure drains every page and closing cancels further reads',async()=>{
  const {ChatTimelineSync}=syncProjection(),calls=[];
@@ -47,6 +79,25 @@ test('a visible running process drains its older pages without waiting for a dis
   read:async(_mode,query)=>{calls.push(query);return query.after==='latest'?{rows:[{key:'recent',order:2}],previous:'recent',next:null}:{rows:[{key:'earlier',order:1}],previous:null,next:'recent'};}});
  sync.refreshRunning();await new Promise(setImmediate);
  assert.equal(group.open,true);assert.equal(calls.length,2);assert.deepEqual(Array.from(group.rows,row=>row.key),['earlier','recent']);assert.equal(group.previous,null);
+});
+
+for(const choice of ['open','closed','other-turn'])test(`cached process disclosure survives fresh history only for the same process: ${choice}`,async()=>{
+ const {ChatTimelineSync}=syncProjection(),calls=[];
+ const host={cached:true,renderSync(page){this.cached=page.cached;}};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),active:()=>true,refreshRunning(){},
+  read:async(mode,query)=>{calls.push({mode,...query});return {rows:[{key:'fresh-step',turnId:'turn',role:'activity',order:1}],next:null,previous:null};}});
+ const page=(turnId,cursor)=>({index:[{key:'process'}],rows:[{key:'process',kind:'processPage',turnId,order:0}],turns:[{id:turnId,status:'completed',processes:[{key:'process',processCursor:cursor,version:cursor}]}]});
+ sync.accept(page('turn','cached-cursor'),{cached:true});
+ sync.disclosure('turn',true);
+ if(choice==='closed')sync.disclosure('turn',false);
+ assert.equal(calls.length,0,'a cached screen must not read with stale cursors');
+ await sync.mergeRecent(page(choice==='other-turn'?'different-turn':'turn','fresh-cursor'),'manual');
+ await new Promise(setImmediate);
+ assert.equal(calls.length,choice==='open'?1:0);
+ if(choice==='open'){
+  assert.equal(calls[0].key,'fresh-cursor');
+  assert.equal(sync.processes.get('process').rows[0].key,'fresh-step');
+ }
 });
 
 test('native range order updates older rows without crossing the current turn',()=>{
@@ -123,7 +174,7 @@ test('a connecting empty response does not suppress a later local first screen',
  const preview=new Promise(resolve=>{release=resolve;});
  const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{abort:new AbortController(),target:{scope:'s'},rows:[],clearRevision:0,
   initial:{preview,promise:Promise.resolve({page:{index:[],rows:[],meta:{loadingHistory:true},turns:[]}}),valid:()=>true,mayPreview:()=>true,close(){}},
-  active:()=>true,accept(page,options){this.rows=page.rows;this.host.cached=!!options?.cached;},host:{},
+  active:()=>true,accept(page,options){this.rows=page.rows;this.host.cached=!!options?.cached;},host:{active:()=>true},
   mergeRecent:async()=>{},});
  await sync.start();release({index:[{key:'saved'}],rows:[{key:'saved',text:'Saved first screen'}]});
  await new Promise(setImmediate);assert.equal(sync.rows[0]?.text,'Saved first screen');
@@ -140,9 +191,44 @@ test('a changed process cursor requests a fresh screen instead of leaving a perm
 
 test('returning to a visible chat retries open failed processes without deleting its displayed rows',()=>{
  const {ChatTimelineSync}=syncProjection(),group={cursor:'process',version:'v1',loadedVersion:'v1',rows:[{key:'saved'}],turnId:'turn',error:'later',open:true};
- let cancelled=0,woken=0;
- const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host:{},processes:new Map([['process',group]]),turns:new Map(),cancelWatch(){cancelled++;},wake(){woken++;}});
+ let reads=0;
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host:{},processes:new Map([['process',group]]),turns:new Map(),loop:true,readChange(){reads++;}});
  sync.resume();
  assert.equal(sync.needsRefresh,true);assert.equal(group.error,null);assert.equal(group.loadedVersion,null);
- assert.equal(group.rows[0].key,'saved');assert.equal(cancelled,1);assert.equal(woken,1);
+ assert.equal(group.rows[0].key,'saved');assert.equal(reads,1);
+});
+
+test('late cached preview never replaces a newer live refresh after a pending first response',async()=>{
+ const {ChatTimelineSync}=syncProjection();let release;
+ const preview=new Promise(resolve=>{release=resolve;});
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{abort:new AbortController(),target:{scope:'s'},rows:[],clearRevision:0,
+  initial:{preview,promise:Promise.resolve({page:{index:[],rows:[],meta:{loadingHistory:true}}}),valid:()=>true,mayPreview:()=>true,close(){}},
+  active:()=>true,host:{active:()=>true},accept(page){this.rows=page.rows;},mergeRecent:async()=>{}});
+ await sync.start();sync.value={meta:{loadingHistory:false}};sync.rows=[{key:'live',text:'Verified live reply'}];
+ release({rows:[{key:'saved',text:'Stale cache'}]});await new Promise(setImmediate);
+ assert.equal(sync.rows[0].key,'live');
+});
+
+test('pending live history retains cached rows and permissions until a complete authoritative page',async()=>{
+ const {ChatTimelineSync}=syncProjection(),host={active:()=>true,renderSync(page){this.cached=page.cached;}};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),active:()=>true,
+  refreshRunning(){assert.equal(this.host.cached,false);}});
+ sync.accept({index:[{key:'saved'}],rows:[{key:'saved',text:'Saved reply'}],hasMore:true,before:'local-cursor'},{cached:true});
+ await sync.mergeRecent({index:[],rows:[],meta:{loadingHistory:true}},'manual');
+ assert.equal(host.cached,true);assert.equal(sync.rows[0].text,'Saved reply');assert.equal(sync.before,'local-cursor');
+ await sync.mergeRecent({index:[],rows:[],meta:{loadingHistory:false}},'live');
+ assert.equal(host.cached,false);assert.equal(sync.rows.length,0);
+});
+
+test('a late preview respects native visibility independently of connectivity',async()=>{
+ const f=syncProjection();let release;
+ const preview=new Promise(resolve=>release=resolve),page={rows:[{key:'saved',text:'Saved first screen'}]};
+ const sync=Object.assign(Object.create(f.ChatTimelineSync.prototype),{abort:new AbortController(),target:{scope:'s'},rows:[],clearRevision:0,
+  initial:{preview,promise:Promise.resolve({page:{index:[],rows:[],meta:{loadingHistory:true}}}),valid:()=>true,mayPreview:()=>true,close(){}},
+  active:()=>true,host:{active:()=>true},accept(page){this.rows=page.rows;},mergeRecent:async()=>{}});
+ await sync.start();f.window.BridgeChatForeground=false;release(page);await new Promise(setImmediate);
+ assert.equal(sync.rows.length,0,'native background may not apply a delayed cache snapshot');
+ f.window.BridgeChatForeground=true;f.navigator.onLine=false;assert.equal(sync.previewActive(),true);
+ f.document.hidden=true;assert.equal(sync.previewActive(),false);
+ f.document.hidden=false;sync.abort.abort();assert.equal(sync.previewActive(),false);
 });

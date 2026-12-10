@@ -32,6 +32,145 @@ def projection(turns, sequence=1, **meta):
 
 
 class TimelineSyncTests(unittest.TestCase):
+    def test_prefetch_selects_two_turns_instead_of_two_messages(self):
+        turns = example_turns()
+        turns[-1]['messages'].extend([
+            {'id': 'followup', 'role': 'user', 'kind': 'userMessage', 'text': 'followup'},
+            {'id': 'final', 'role': 'assistant', 'kind': 'agentMessage', 'text': 'final'},
+        ])
+        mode, options = sync.parse_query({'mode': ['recent'], 'turnLimit': ['2']})
+        page = sync.page(projection(turns), mode, **options)
+        self.assertEqual({row['turnId'] for row in page['rows']}, {'turn-63', 'turn-64'})
+        self.assertEqual([row['text'] for row in page['rows'] if row.get('originalQuestion')], ['question-63', 'question-64'])
+        self.assertTrue(page['hasMore'])
+        self.assertEqual(page['before'], page['rows'][0]['key'])
+        self.assertEqual(len({row['turnId'] for row in sync.page(projection(turns), 'recent')['rows']}), 9)
+        for query in ({'turnLimit': ['0']}, {'turnLimit': ['26']}, {'mode': ['older'], 'turnLimit': ['2']}):
+            with self.assertRaises(ValueError):
+                sync.parse_query(query)
+
+    @staticmethod
+    def rollout_input_fixture():
+        return [
+            {'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 't'}},
+            {'type': 'response_item', 'payload': {'type': 'message', 'id': 'msg-model-input', 'role': 'user',
+                'content': [{'type': 'input_text', 'text': 'original'}]}},
+            {'type': 'event_msg', 'payload': {'type': 'item_completed', 'thread_id': 'chat', 'turn_id': 't',
+                'item': {'type': 'UserMessage', 'id': 'native-input', 'client_id': 'accepted-request',
+                         'content': [{'type': 'text', 'text': 'original', 'text_elements': []}]}}},
+            {'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'rollout-tool',
+                'name': 'exec_command', 'arguments': 'older private command'}},
+            {'type': 'response_item', 'payload': {'type': 'message', 'id': 'msg-old-answer', 'role': 'assistant',
+                'content': [{'type': 'output_text', 'text': 'obsolete saved answer'}]}},
+            {'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': 't'}},
+        ]
+
+    @staticmethod
+    def rollout_input_session(records):
+        from bridge.app.service import LiveSession
+        from bridge.features.sessions.store import SessionStore
+
+        session = LiveSession('chat')
+        with session.condition:
+            session.set_history(SessionStore._decode_history('chat', {'cwd': '/fixture'}, records, True))
+            session.state = {'id': 'chat', 'turns': [{'turnId': 't', 'status': 'completed', '_itemsComplete': False,
+                'items': [{'type': 'commandExecution', 'id': 'native-tool', 'command': 'current command'},
+                          {'type': 'agentMessage', 'id': 'native-answer', 'text': 'current answer'}]}]}
+            session.connected = True
+            session.changed()
+        return session
+
+    def test_rollout_native_input_survives_different_process_identity_without_duplicate_on_full_page(self):
+        session = self.rollout_input_session(self.rollout_input_fixture())
+        native_before = copy.deepcopy(session.state)
+        view = session.timeline_view(True, sync_history=True)
+        data = sync.page(projection(view['turns']), 'recent')
+        self.assertEqual([r['text'] for r in data['rows'] if sync.primary(r)], ['original', 'current answer'])
+        original = next(r for r in data['rows'] if r['role'] == 'user')
+        self.assertTrue(original['originalQuestion'])
+        self.assertTrue(original['editable'])
+        self.assertFalse(view['turns'][0]['itemsComplete'])
+        self.assertEqual(session.state, native_before)
+        self.assertEqual([m['id'] for m in view['turns'][0]['messages']], ['native-input', 'native-tool', 'native-answer'])
+        session.state['turns'][0]['items'].insert(0, {'type': 'userMessage', 'id': 'native-input',
+            'content': [{'type': 'text', 'text': 'original'}]})
+        session.state['turns'][0].pop('_itemsComplete')
+        with session.condition:
+            session.changed()
+        full = sync.page(projection(session.timeline_view(True, sync_history=True)['turns']), 'recent')
+        self.assertEqual([(r['key'], r['text']) for r in full['rows'] if r['role'] == 'user'],
+                         [(original['key'], 'original')])
+
+    def test_rollout_input_requires_same_turn_unambiguous_native_content_evidence(self):
+        for reason in ('missing', 'other-thread', 'other-turn', 'different-text', 'different-attachment',
+                       'no-id', 'ambiguous', 'approval-answer'):
+            with self.subTest(reason=reason):
+                records = self.rollout_input_fixture()
+                event = records[2]['payload']
+                if reason == 'missing':
+                    records.pop(2)
+                elif reason == 'other-thread':
+                    event['thread_id'] = 'another-chat'
+                elif reason == 'other-turn':
+                    event['turn_id'] = 'another-turn'
+                elif reason == 'different-text':
+                    event['item']['content'][0]['text'] = 'edited input'
+                elif reason == 'different-attachment':
+                    event['item']['content'].append({'type': 'localImage', 'path': '/different.png'})
+                elif reason == 'no-id':
+                    event['item'].pop('id')
+                elif reason == 'ambiguous':
+                    duplicate = copy.deepcopy(records[2])
+                    duplicate['payload']['item']['id'] = 'another-native-input'
+                    records.insert(3, duplicate)
+                else:
+                    text = '<send_user_message_question_reply>' + json.dumps([
+                        {'questionItemId': 'card', 'question': 'Confirm?', 'answer': 'Done'}
+                    ]) + '</send_user_message_question_reply>'
+                    records[1]['payload']['content'][0]['text'] = event['item']['content'][0]['text'] = text
+                session = self.rollout_input_session(records)
+                view = session.timeline_view(True, sync_history=True)
+                self.assertFalse(any(m['role'] == 'user' for m in view['turns'][0]['messages']))
+                self.assertFalse(view['turns'][0]['itemsComplete'])
+
+    def test_rollout_input_never_replaces_visible_native_input_or_authoritative_empty_turn(self):
+        for partial in (False, True):
+            for input_text in ('original', 'edited and resent'):
+                with self.subTest(partial=partial, input_text=input_text):
+                    session = self.rollout_input_session(self.rollout_input_fixture())
+                    turn = session.state['turns'][0]
+                    turn['_itemsComplete'] = not partial
+                    turn['items'].insert(0, {'type': 'userMessage', 'id': 'current-input',
+                        'content': [{'type': 'text', 'text': input_text}]})
+                    with session.condition:
+                        session.changed()
+                    view = session.timeline_view(True, sync_history=True)
+                    self.assertEqual([(m['id'], m['text']) for m in view['turns'][0]['messages'] if m['role'] == 'user'],
+                                     [('current-input', input_text)])
+        session = self.rollout_input_session(self.rollout_input_fixture())
+        session.state['turns'][0]['_itemsComplete'] = True
+        with session.condition:
+            session.changed()
+        self.assertFalse(any(m['role'] == 'user' for m in session.timeline_view(True, sync_history=True)['turns'][0]['messages']))
+        session = self.rollout_input_session(self.rollout_input_fixture())
+        session.state['turns'][0]['turnId'] = 'edited-turn'
+        with session.condition:
+            session.changed()
+        self.assertFalse(any(m['role'] == 'user' for m in session.timeline_view(True, sync_history=True)['turns'][0]['messages']))
+
+    def test_rollout_original_precedes_partial_steering_without_changing_native_message_identity(self):
+        session = self.rollout_input_session(self.rollout_input_fixture())
+        steering = {'type': 'steeringUserMessage', 'id': 'supplement', 'status': 'accepted',
+                    'input': [{'type': 'text', 'text': 'one more constraint'}]}
+        session.state['turns'][0]['items'].insert(0, steering)
+        with session.condition:
+            session.changed()
+        view = session.timeline_view(True, sync_history=True)
+        users = [m for m in view['turns'][0]['messages'] if m['role'] == 'user']
+        self.assertEqual([(m['id'], m['_firstUser']) for m in users], [('native-input', True), ('supplement', False)])
+        self.assertFalse(view['turns'][0]['itemsComplete'])
+        self.assertEqual(session.state['turns'][0]['items'][0], steering)
+
     def test_changed_process_cursors_are_recoverable_without_replaying_a_write(self):
         timeline = projection(example_turns()[:1])
         key = next(iter(timeline.process_groups))

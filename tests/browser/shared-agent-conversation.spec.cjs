@@ -1,0 +1,202 @@
+'use strict';
+const {test,expect}=require('@playwright/test');
+
+async function openAgent(page,provider,{completed=false}={}){
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async({provider,completed})=>{
+    await BridgeFeatures.load('chat');
+    const root=document.createElement('div');root.className='app';root.dataset.agentFixture='';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
+    const select=document.createElement('select'),fixture=window.agentFixture={calls:[],copies:[],notices:[]};
+    const command='printf "你好 🧭" '+ 'long_argument_'.repeat(22),output=Array.from({length:32},(_,i)=>'line '+i+' '+ 'result '.repeat(15)).join('\n');
+    fixture.command=command;fixture.output=output;
+    const turn=completed?{turnId:'native-turn',turnStatus:'completed',turnStartedAt:Date.now()-46000,turnCompletedAt:Date.now()}:{turnId:'native-turn',turnStatus:'inProgress'},now=new Date().toISOString();
+    fixture.messages=[{id:'user',key:'user',version:'1',role:'user',text:'请检查项目。',timestamp:now,...turn},
+      {id:'command',key:'command',version:'1',role:'activity',kind:'commandExecution',text:command+'\n\n'+output,activityInputLength:Array.from(command).length,activityOutputOffset:Array.from(command).length+2,...turn},
+      {id:'reasoning',key:'reasoning',version:'1',role:'reasoning',text:'核对实际结果。',...turn},
+      {id:'answer',key:'answer',version:'1',role:'assistant',phase:'final_answer',text:'实际结果保留正文颜色。\n\n'+Array(10).fill('继续阅读正文。').join('\n\n'),timestamp:now,forkMessageId:'native-message',...turn}];
+    fixture.detail=()=>({connected:true,session:{id:'fixture-chat',title:provider+' 会话',status:'idle',model:'native-model',effort:'high'},capabilities:{send:true,fork:provider==='claude',editMessage:false},messages:fixture.messages});
+    const view=fixture.view=new DesktopSessionsView({root,select,notify:text=>fixture.notices.push(text),onSelect(){},csrf:()=>'',onUnauthorized(){},request:async(url,body)=>{
+      fixture.calls.push({url,body});if(body)return {status:'accepted'};if(url.includes('/detail'))return fixture.detail();return {connected:true,sessions:[{id:'fixture-chat',title:provider+' 会话'}]};
+    }});
+    view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);await view.choose(provider);await view.open('fixture-chat');clearTimeout(view.timer);
+    view.input.value='保留本地草稿';view.messages.scrollTop=0;view.reading={top:0,following:false};
+    BridgeClipboard.copy=async getText=>{fixture.copies.push(await getText());return true;};
+  },{provider,completed});
+}
+
+test.beforeEach(async({context,baseURL})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+});
+
+for(const provider of ['claude','deepseek','zcode','antigravity']){
+  test(provider+' completed groups honor shared folding settings and preserve manual reading',async({page})=>{
+    await openAgent(page,provider,{completed:true});
+    const root=page.locator('[data-agent-fixture]'),outer=root.locator('.chat-turn-completion'),group=root.locator('.chat-process-group:not(.is-prose)'),inner=group.locator('.chat-process-group-toggle');
+    const narrow=page.viewportSize().width<=720;
+    if(!narrow){await expect(inner).toBeHidden();await expect(outer).toHaveAttribute('aria-expanded','true');return;}
+    await expect(outer).toHaveAttribute('aria-expanded','false');await outer.click();await expect(inner).toHaveAttribute('aria-expanded','false');
+    await inner.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+    await page.evaluate(()=>agentFixture.view.renderMessages(agentFixture.messages));await expect(inner).toHaveAttribute('aria-expanded','true');
+    await page.evaluate(()=>BridgeChatCustomization.open(agentFixture.view.chat));const dialog=page.locator('.chat-customization');
+    await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
+    const setting=dialog.getByLabel('展开用时时，同时展开思考与执行',{exact:true});await setting.check();await setting.uncheck();
+    await expect(inner).toHaveAttribute('aria-expanded','false');
+    await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
+    await expect(inner).toHaveAttribute('aria-expanded','true');
+    await page.evaluate(()=>{const settings=BridgeAppearance.get();settings.chatLayouts.narrow.expandProcessGroups=true;BridgeAppearance.commit(settings);});
+    await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+    await inner.click();await page.evaluate(()=>agentFixture.view.renderMessages(agentFixture.messages));await expect(inner).toHaveAttribute('aria-expanded','false');
+    await page.evaluate(()=>{
+      const f=agentFixture,common=f.messages[1],at=f.messages.findIndex(row=>row.id==='answer');
+      f.messages.splice(at,0,{...common,id:'late-prose',key:'late-prose',role:'assistant',phase:'commentary',text:'补收执行结果。'},
+        {...common,id:'late-thought',key:'late-thought',role:'reasoning',text:'保留原有阅读状态。'},
+        {...common,id:'late-command',key:'late-command',text:'pwd\n\n/project',activityInputLength:3,activityOutputOffset:5});
+      f.view.renderMessages(f.messages);
+    });
+    await expect(inner).toHaveCount(2);await expect(inner.first()).toHaveAttribute('aria-expanded','false');await expect(inner.last()).toHaveAttribute('aria-expanded','true');
+    await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+    expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  });
+  test(provider+' uses shared process cards and retains reading on refresh',async({page},info)=>{
+    const errors=[];page.on('pageerror',error=>errors.push(error.message));await openAgent(page,provider);
+    const root=page.locator('[data-agent-fixture]'),command=root.locator('[data-key=command]');
+    await expect(root.locator('.chat-process-group')).toHaveCount(1);
+    await expect(command.locator(':scope > summary')).toHaveCSS('display','flex');
+    await command.locator(':scope > summary').click();await expect(command).toHaveAttribute('open');
+    await expect.poll(()=>command.evaluate(node=>!node.__disclosureAnimation)).toBe(true);
+    await expect(command.locator('[data-part=input] pre')).toHaveText(await page.evaluate(()=>agentFixture.command));
+    await command.getByRole('button',{name:'复制命令',exact:true}).click();await command.getByRole('button',{name:'复制输出',exact:true}).click();
+    await expect.poll(()=>page.evaluate(()=>agentFixture.copies)).toEqual(await page.evaluate(()=>[agentFixture.command,agentFixture.output]));
+    const input=command.locator('[data-part=input]'),output=command.locator('[data-part=output]');
+    await input.getByRole('button',{name:'取消自动换行',exact:true}).click();await output.locator('summary').click();await expect(output).not.toHaveAttribute('open');
+    await page.evaluate(()=>{const f=agentFixture;f.messages=f.messages.map(row=>row.id==='command'?{...row,version:'2',text:row.text+'\nnew output'}:row);f.view.renderMessages(f.messages);});
+    await expect(command).toHaveAttribute('open');await expect(input).toHaveAttribute('data-wrap','false');await expect(output).not.toHaveAttribute('open');
+    await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+    for(const [density,gap] of [['compact',4],['standard',6],['relaxed',8]]){
+      expect(await page.evaluate(density=>{const p=BridgeAppearance.get();BridgeAppearance.preview({...p,density,fontSize:19});const n=agentFixture.view.messageNodes.get('answer').node;return {gap:parseFloat(getComputedStyle(n).marginTop),font:getComputedStyle(n.querySelector('.message-copy')).fontSize};},density)).toEqual({gap,font:'19px'});
+    }
+    await expect(root.locator('[data-key=answer] .message-fork')).toHaveCount(provider==='claude'?1:0);
+    const geometry=await command.locator(':scope > summary').evaluate(n=>{const icon=n.querySelector('svg').getBoundingClientRect(),label=n.querySelector('.chat-activity-text').getBoundingClientRect();return {center:Math.abs(icon.top+icon.height/2-label.top-label.height/2),font:getComputedStyle(n).fontSize,overflow:n.scrollWidth-n.clientWidth};});
+    expect(geometry.center).toBeLessThanOrEqual(1);expect(geometry.font).toBe('19px');expect(geometry.overflow).toBeLessThanOrEqual(1);
+    const sizes=await root.evaluate(n=>({width:n.clientWidth,scroll:n.scrollWidth}));expect(sizes.scroll).toBeLessThanOrEqual(sizes.width+1);
+    await page.screenshot({path:info.outputPath(provider+'-process.png'),animations:'disabled'});expect(errors).toEqual([]);
+    expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+  });
+}
+
+test('shared request cards keep exact native choices, scopes, focus and drafts',async({page},info)=>{
+  await openAgent(page,'antigravity');
+  await page.evaluate(()=>{
+    const f=agentFixture;f.questions={id:'native-question',tool:'Question',needsInput:true,exclusiveWriteIn:true,canCancel:false,input:{questions:[{id:'single',question:'选择布局',options:[{label:'手机'},{label:'电脑'}]},{id:'multi',question:'检查内容',multiSelect:true,allowCustom:false,canSkip:true,options:[{label:'过程'},{label:'文件'}]}]}};
+    f.view.renderRequests([f.questions]);
+  });
+  const root=page.locator('[data-agent-fixture]'),card=root.locator('.approval');
+  await card.getByRole('combobox').selectOption('__custom__');const reply=card.getByRole('textbox');await reply.fill('平板横屏');
+  await page.evaluate(()=>agentFixture.view.renderRequests([agentFixture.questions]));await expect(reply).toBeFocused();await expect(reply).toHaveValue('平板横屏');
+  await card.getByLabel('过程',{exact:true}).check();await card.getByLabel('文件',{exact:true}).check();
+  await expect(card.getByRole('button',{name:'拒绝',exact:true})).toHaveCount(0);await page.screenshot({path:info.outputPath('native-question.png'),animations:'disabled'});
+  await card.getByRole('button',{name:'提交回答',exact:true}).click();
+  const sent=await page.evaluate(()=>agentFixture.calls.find(call=>call.body)?.body);expect(sent.requestId).toBe('native-question');expect(sent.decision).toBe('accept');expect(sent.answers).toEqual({single:{answers:['平板横屏']},multi:{answers:['过程','文件']}});
+  await page.evaluate(()=>agentFixture.view.renderRequests([{id:'native-permission',tool:'运行命令',input:{command:'npm test'},decisions:[{id:'deny-once',label:'拒绝本次'},{id:'accept_once',label:'允许本次'}]}]));
+  await expect(card.getByRole('button',{name:'允许本次',exact:true})).toBeVisible();await card.getByRole('button',{name:'拒绝本次',exact:true}).click();
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body).at(-1).body.decision)).toBe('deny-once');
+});
+
+test('native metadata renders without inventing child navigation or workspace patches',async({page})=>{
+  await openAgent(page,'deepseek');
+  await page.evaluate(()=>{
+    const f=agentFixture;f.view.renderMessages([{id:'compact',role:'activity',kind:'contextCompaction',title:'上下文已压缩',text:''},{id:'result',role:'activity',text:'only output',activityInputLength:0,activityOutputOffset:0},{id:'child',role:'activity',agentEvent:{event:'observed',agents:[{id:'native-child',name:'reviewer',status:'running'}]}},{id:'files',key:'files',role:'fileChanges',fileSummary:{count:1,added:2,removed:1,files:[{path:'/fixture/very-long-name.test.js',added:2,removed:1}]}}]);
+  });
+  const root=page.locator('[data-agent-fixture]');await expect(root.locator('.chat-compaction')).toHaveText('上下文已压缩');
+  await root.locator('[data-key=result] > summary').click();await expect(root.locator('[data-key=result] [data-part=input]')).toHaveCount(0);await expect(root.locator('[data-key=result] [data-part=output] pre')).toHaveText('only output');
+  await expect(root.locator('.chat-agent-link')).toHaveText('reviewer运行中');await expect(root.locator('button.chat-agent-link')).toHaveCount(0);
+  await root.locator('.edited-files-card > summary').click();await expect(root.locator('.chat-filename-extension')).toHaveText('.js');await expect(root.locator('button.edited-files-path')).toHaveCount(0);
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
+
+
+test('native file evidence opens the shared diff without substituting the current workspace',async({page})=>{
+  await openAgent(page,'zcode');
+  await page.evaluate(()=>{
+    const f=agentFixture;f.patchReads=[];f.view.syncTimeline={cached:false,syncTarget:{},sync:{read:async(kind,args)=>{f.patchReads.push({kind,args});return {key:'files',version:'v1',fileIndex:0,offset:0,next:null,available:true,text:'@@ -1 +1 @@\n-old value\n+new value\n'};}}};
+    f.view.renderMessages([{id:'files',key:'files',version:'v1',detailCursor:'native-files',role:'fileChanges',fileSummary:{count:1,added:1,removed:1,files:[{path:'/fixture/example.js',added:1,removed:1}]}}]);
+  });
+  const root=page.locator('[data-agent-fixture]');await root.locator('.edited-files-card > summary').click();await root.locator('button.edited-files-path').click();
+  await expect(root.locator('.chat-diff-line.added code')).toHaveText('new value');await expect(root.locator('.chat-diff-line.removed code')).toHaveText('old value');
+  expect(await page.evaluate(()=>agentFixture.patchReads)).toEqual([{kind:'body',args:{key:'native-files',version:'v1',fileIndex:0,offset:0}}]);
+  expect(await page.evaluate(()=>agentFixture.calls.some(call=>call.url.includes('/workspace')||call.body))).toBe(false);
+  await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+});
+
+test('responsive groups keep manual reading and separate unknown from completed turns',async({page})=>{
+  await openAgent(page,'claude');await page.setViewportSize({width:390,height:844});
+  const root=page.locator('[data-agent-fixture]'),command=root.locator('[data-key=command]'),group=root.locator('.chat-process-group').first();
+  await expect(group).not.toHaveClass(/is-wide/);await command.locator(':scope > summary').click();
+  await expect(command).toHaveAttribute('open');expect(await group.locator('.chat-process-group-body').evaluate(n=>n.getBoundingClientRect().height)).toBeLessThanOrEqual(844*.35+1);
+  await page.setViewportSize({width:1280,height:900});await expect(group).toHaveClass(/is-wide/);await expect(command).toHaveAttribute('open');
+  await page.evaluate(()=>{const f=agentFixture;f.messages=f.messages.map(row=>({...row,turnStatus:'completed',turnCompletionKnown:false}));f.view.renderMessages(f.messages);});
+  await page.setViewportSize({width:390,height:844});await expect(group).not.toHaveClass(/is-wide/);await expect(group).not.toHaveClass(/chat-process-collapsed/);await expect(command).toHaveAttribute('open');
+  await page.evaluate(()=>{const f=agentFixture;f.messages=f.messages.map(row=>({...row,turnCompletionKnown:true,turnStartedAt:Date.parse('2026-12-09T01:00:00Z'),turnCompletedAt:Date.parse('2026-12-09T01:00:12Z')}));f.view.reading={following:true,top:0};f.view.messages.scrollTop=f.view.messages.scrollHeight;f.view.renderMessages(f.messages);});
+  await expect(root.locator('.chat-turn-completion')).toContainText('12');
+  await expect(group).toHaveClass(/chat-process-collapsed/);await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+});
+
+test('semantic icons stay centered and distinct in the shared production renderer',async({page},info)=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));await openAgent(page,'claude');
+  const result=await page.evaluate(()=>{
+    const f=agentFixture;
+    const kinds=['Read','Grep','Glob','Bash','Write','Skill','WebSearch','Task','future_tool'];
+    f.messages=kinds.map((toolName,i)=>({id:'icon-'+i,role:'activity',kind:'tool',toolName,title:toolName,text:'原生记录',turnId:'icons',version:'1'}));
+    f.view.renderMessages(f.messages);
+    return kinds.map((_,i)=>f.view.messageNodes.get('icon-'+i).node.querySelector('summary svg').dataset.processIcon);
+  });
+  expect(result).toEqual(['file-read','text-search','file-search','command','file-edit','skill','web-search','agent','tool']);
+  const root=page.locator('[data-agent-fixture]');
+  for(const fontSize of [14,20,26]){
+    await page.evaluate(fontSize=>BridgeAppearance.preview({...BridgeAppearance.get(),fontSize}),fontSize);
+    const geometry=await root.locator('[data-key^="icon-"] > summary').evaluateAll(nodes=>nodes.map(node=>{
+      const a=node.querySelector('svg').getBoundingClientRect(),b=node.querySelector('.chat-activity-text').getBoundingClientRect();
+      return {center:Math.abs(a.top+a.height/2-b.top-b.height/2),size:a.width,font:parseFloat(getComputedStyle(node).fontSize)};
+    }));
+    for(const value of geometry){expect(value.center).toBeLessThanOrEqual(1);expect(value.size).toBeCloseTo(value.font,0);}
+  }
+  const first=root.locator('[data-key=icon-0]');await first.locator('summary').click();await expect(first).toHaveAttribute('open');
+  await page.evaluate(()=>{const f=agentFixture;f.messages[0]={...f.messages[0],activityType:'file-create',version:'2'};f.view.renderMessages(f.messages);});
+  await expect(first).toHaveAttribute('open');await expect(first.locator('summary > svg')).toHaveAttribute('data-process-icon','file-create');
+  await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+  await page.screenshot({path:info.outputPath('semantic-process-icons.png'),animations:'disabled'});
+  expect(errors).toEqual([]);expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
+
+test('all approved glyphs and permission icons use the same vectors in light and dark',async({page},info)=>{
+  await openAgent(page,'antigravity');
+  await page.evaluate(()=>{
+    const root=document.createElement('section');root.dataset.iconCatalog='';root.style.cssText='position:fixed;inset:0;overflow:auto;padding:20px;z-index:100;background:var(--page);color:var(--text);display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-content:start';
+    for(const [key,value] of Object.entries(BridgeProcessIcons.icons)){
+      const row=document.createElement('div');row.style.cssText='display:flex;align-items:center;gap:10px;height:34px;font-size:18px';row.append(BridgeProcessIcons.create(key),value.label);root.append(row);
+    }
+    document.body.append(root);
+  });
+  await expect(page.locator('[data-icon-catalog] svg')).toHaveCount(37);
+  for(const scheme of ['light','dark']){
+    await page.emulateMedia({colorScheme:scheme});await page.screenshot({path:info.outputPath('icon-catalog-'+scheme+'.png'),animations:'disabled',fullPage:false});
+  }
+  await page.evaluate(()=>document.querySelector('[data-icon-catalog]').remove());
+  await page.evaluate(()=>agentFixture.view.renderRequests([{id:'native-pending',tool:'运行命令',input:{command:'test'},decisions:[{id:'deny',label:'拒绝'},{id:'allow',label:'允许'}]}]));
+  await expect(page.locator('.approval-heading svg')).toHaveAttribute('data-process-icon','permission');
+});
+
+for(const [provider,names,icons] of [
+  ['deepseek',['read','terminal_send','web_search','todo_write','schedule_create'],['file-read','terminal-input','web-search','plan','schedule']],
+  ['zcode',['Read','Bash','Agent','TodoRead','Skill'],['file-read','command','agent','plan','skill']],
+  ['antigravity',['read_file','swarm','read_board','post_message','update_focus'],['file-read','collaboration','board-read','board-write','focus']],
+])test(provider+' maps its verified native identities in the production view',async({page})=>{
+  await openAgent(page,provider);
+  const rendered=await page.evaluate(names=>{
+    const f=agentFixture;f.messages=names.map((toolName,index)=>({id:'native-'+index,role:'activity',toolName,title:toolName,text:'原生输出',turnId:'native'}));f.view.renderMessages(f.messages);
+    return names.map((_,index)=>f.view.messageNodes.get('native-'+index).node.querySelector('summary svg').dataset.processIcon);
+  },names);
+  expect(rendered).toEqual(icons);
+  await expect(page.locator('[data-agent-fixture] .ds-composer textarea')).toHaveValue('保留本地草稿');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});

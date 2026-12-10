@@ -108,6 +108,28 @@ test('desktop fast polling is limited to visible startup states and deduplicates
  ui.panel.clients[0].connectionState='starting';ui.panel.clients[0].connected=false;ui.document.hidden=true;await ui.panel.pollClients(true);assert.equal(ui.calls.length,1);ui.document.hidden=false;ui.nodes['clients-page'].hidden=true;await ui.panel.pollClients(true);assert.equal(ui.calls.length,1);
 });
 
+test('desktop steady client checks observe external starts and exits without profile writes',async()=>{
+ const ui=fixture();let running=false;
+ ui.setHandler(async()=>({clients:[{id:'codex',name:'Codex',installed:true,enabled:true,running,connected:running}]}));
+ await ui.panel.refreshClients();assert.equal(ui.panel.clients[0].running,false);
+ assert.equal(ui.panel.pollInterval,15000,'native processes can change without a profile-file event');
+ running=true;await ui.poll();assert.equal(ui.panel.clients[0].running,true);
+ running=false;await ui.poll();assert.equal(ui.panel.clients[0].running,false);
+ assert.ok(ui.calls.every(body=>body.action==='clients'&&body.refresh===false));
+ assert.equal(ui.timers.filter(Boolean).length,1,'steady checks share the existing client timer');
+ ui.document.hidden=true;ui.panel.syncPolling();assert.equal(ui.timers.filter(Boolean).length,0);
+ ui.document.hidden=false;ui.nodes['clients-page'].hidden=true;ui.panel.syncPolling();assert.equal(ui.timers.filter(Boolean).length,0);
+});
+
+test('hidden desktop client checks do not restart their shared timer after a late read',async()=>{
+ const ui=fixture();ui.panel.clients=[{id:'codex',enabled:true,running:false}];ui.panel.renderClients();
+ let finish;ui.setHandler(()=>new Promise(resolve=>finish=resolve));const first=ui.poll(),duplicate=ui.poll();
+ assert.equal(ui.calls.length,1,'steady ticks share the pending status read');
+ ui.document.hidden=true;ui.panel.syncPolling();assert.equal(ui.timers.filter(Boolean).length,0);
+ finish({clients:[{id:'codex',enabled:true,running:true}]});await Promise.all([first,duplicate]);
+ assert.equal(ui.timers.filter(Boolean).length,0,'a response received while hidden cannot resume probing');
+});
+
 test('desktop pending inventory preserves displayed rows and polls until a ready snapshot',async()=>{
  const ui=fixture(),cached=[{id:'codex',name:'Codex',enabled:true,connected:true}];ui.panel.clients=cached;ui.panel.renderClients();
  ui.setHandler(async()=>({clients:[],pending:true}));await ui.panel.refreshClients();
@@ -293,10 +315,23 @@ test('Claude restart requires confirmation and connected clients no longer offer
 });
 
 const clientState=reason=>({id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'failed',reason});
-test('periodic client refresh keeps list and open detail status on the same snapshot',async()=>{
+test('status invalidation keeps list and open detail on the same snapshot',async()=>{
   const ui=fixture();ui.panel.clients=[clientState('正在等待 Claude 连接')];ui.panel.renderClients();await ui.panel.refresh();
-  ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.poll();
+  ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.panel.readVisibleClients();
   assert.match(ui.text(),/未收到 Claude 连接确认/);assert.equal(ui.statuses.claude.textContent,'未收到 Claude 连接确认，请检查登录和目录信任后重试');
+});
+test('client discovery completion refreshes after an in-flight pending reply',async()=>{
+  const ui=fixture(),ready=clientState('扫描完成后的连接状态');
+  let finish;
+  ui.setHandler(()=>ui.calls.length===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve({clients:[ready]}));
+  const first=ui.panel.refreshClients();
+  const completion=ui.panel.readVisibleClients(true);
+  assert.equal(ui.calls.length,1);
+  finish({clients:[],pending:true});
+  await Promise.all([first,completion]);
+  assert.equal(ui.calls.length,2);
+  assert.equal(ui.panel.clientsPending,false);
+  assert.match(ui.text(),/扫描完成后的连接状态/);
 });
 test('concurrent status and client reads converge regardless of completion order',async()=>{
   for(const statusFirst of [true,false]){
@@ -763,7 +798,7 @@ test('Codex alone creates no other account editors or account reads; invisible l
   ui.panel.clients=[{id:'codex',enabled:true},{id:'claude',enabled:true,nativeEnabled:false},{id:'deepseek',enabled:false}];
   ui.panel.renderClients();
   assert.deepEqual(Object.keys(ui.panel.accountPanels),[]);assert.equal(ui.calls.length,0);
-  assert.deepEqual(ui.timers.filter(Boolean).map(timer=>timer.ms),[15000]);
+  assert.equal(ui.panel.pollInterval,15000);assert.equal(ui.timers.filter(Boolean).length,1);
   ui.nodes['clients-page'].hidden=true;ui.panel.syncPolling();
   assert.equal(ui.timers.filter(Boolean).length,0);
   ui.nodes['clients-page'].hidden=false;ui.panel.clients[2].enabled=true;ui.panel.renderClients();
@@ -780,6 +815,16 @@ test('DSH missing connector repair previews paths and requires the explicit repa
  assert.match(ui.prompts[0],/backed up/);assert.match(ui.prompts[0],/F:\/old/);assert.match(ui.prompts[0],/F:\/gateway/);assert.doesNotMatch(ui.prompts[0],/[\u4e00-\u9fff]/);
  const cancelled=fixture();cancelled.panel.clients=[];cancelled.confirm(false);cancelled.setHandler(async body=>body.action==='deepseek-recovery-preview'?{token:'cancel',canRecover:true,configurationRepair:true,oldDirectory:'old',newDirectory:'new'}:body.action==='status'?{backends:{}}:{clients:[]});
  await cancelled.panel.recoverDeepseek(true);assert.equal(cancelled.calls.some(row=>row.action==='deepseek-recovery-confirm'),false);
+});
+
+test('DSH legacy source repair explains in-place preservation before the existing confirmation',async()=>{
+ const ui=fixture();ui.english();ui.panel.clients=[];
+ ui.setHandler(async body=>body.action==='deepseek-recovery-preview'?{token:'source-repair',canRecover:true,configurationRepair:true,sourceRepair:true,oldDirectory:'F:/original/deepseek',newDirectory:'F:/original/deepseek'}:body.action==='status'?{backends:{}}:{clients:[]});
+ await ui.panel.recoverDeepseek(true);
+ assert.match(ui.prompts[0],/original directory/);assert.match(ui.prompts[0],/Credentials and bindings will be preserved/);
+ assert.doesNotMatch(ui.prompts[0],/directory is missing|[\u4e00-\u9fff]/);
+ const confirmed=ui.calls.find(row=>row.action==='deepseek-recovery-confirm');
+ assert.equal(confirmed.confirmConfigurationRepair,true);assert.equal(confirmed.token,'source-repair');
 });
 
 
@@ -799,4 +844,22 @@ test('Antigravity cached source keeps manual entry when its next directory read 
  ui.setHandler(async body=>{if(body.operation!=='catalog')return state;if(fail)throw Error('offline');return {models:[{id:'original'}],cache:{identity:body.surface,updatedAt:100},capabilities:{models:true,manualModels:true,effort:false}};});
  await ui.panel.manageClient(client);await new Promise(setImmediate);const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]'),source=root.querySelector('[aria-label="会话来源"]'),model=root.querySelector('[aria-label="模型"]');
  source.value='ide';await source.onchange();fail=true;source.value='app';await source.onchange();assert.ok(model.children.some(row=>row.value==='__manual__'));model.value='__manual__';model.onchange();const manual=root.querySelector('[aria-label="手动输入模型"]');assert.equal(manual.disabled,false);assert.equal(manual.hidden,false);assert.equal(root.querySelector('[aria-label="思考强度"]').parent.hidden,true);
+});
+
+test('Antigravity management preserves currentEffort and enables saving effort-only changes',async()=>{
+ const ui=fixture(),client={id:'antigravity',name:'Antigravity',enabled:true,capabilities:{management:true}};ui.panel.clients=[client];
+ const state={enabled:true,surfaces:[{id:'app',name:'APP',connected:true,historyAvailable:true,sessions:[{id:'chat',model:'gemini-pro',effort:'low'}]}],permissionOptions:[]};
+ ui.setHandler(async body=>{
+  if(body.operation==='settings'){state.surfaces[0].sessions[0].effort=body.effort;return {status:'accepted'};}
+  if(body.operation!=='catalog')return state;
+  return {models:[{id:'gemini-pro',name:'Gemini Pro',efforts:['low','medium','high'],defaultEffort:'medium'}],cache:{identity:'verified-account',updatedAt:100},capabilities:{models:true,effort:true,manualModels:true,manualEffort:false}};
+ });
+ await ui.panel.manageClient(client);await new Promise(setImmediate);
+ const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');
+ const effort=root.querySelector('[aria-label="思考强度"]'),save=root.querySelectorAll('button').find(b=>b.textContent==='应用模型');
+ assert.equal(effort.value,'low');assert.equal(save.disabled,true);
+ effort.value='high';effort.onchange();assert.equal(save.disabled,false);
+ await save.onclick();
+ const write=ui.calls.find(body=>body.operation==='settings');
+ assert.equal(write.model,'gemini-pro');assert.equal(write.effort,'high');
 });

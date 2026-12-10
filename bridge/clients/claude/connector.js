@@ -226,7 +226,9 @@
       .filter(row => ['user', 'assistant', 'result'].includes(row.type || row.message?.role) ||
         row.type==='system'&&row.subtype==='compact_boundary')
       .map(row => {
-        if(row.type==='system')return {type:'system',subtype:'compact_boundary'};
+        if(row.type==='system')return {type:'system',subtype:'compact_boundary',
+          ...(typeof row.uuid==='string'?{uuid:row.uuid}:{}),
+          ...(typeof row.timestamp==='string'||typeof row.timestamp==='number'?{timestamp:row.timestamp}:{})};
         if(row.type==='result'){
           const modelUsage=row.modelUsage&&typeof row.modelUsage==='object'&&!Array.isArray(row.modelUsage)
             ? Object.fromEntries(Object.entries(row.modelUsage).filter(([model,usage])=>
@@ -246,7 +248,8 @@
           (Array.isArray(source.content) ? source.content : []).filter(b =>
             ['text','input_text','output_text','tool_use','tool_result','image','input_image','thinking_summary'].includes(b.type))
           .map(b => b.type === 'tool_use' ? {type:b.type,name:b.name,input:b.input,id:b.id} :
-            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id} :
+            b.type === 'tool_result' ? {type:b.type,content:b.content,tool_use_id:b.tool_use_id,
+              ...(typeof b.is_error==='boolean'?{is_error:b.is_error}:{})} :
             ['image','input_image'].includes(b.type) ? {type:b.type,imageRef:{event:row.uuid||source.id,part:source.content.indexOf(b)}} : b.type === 'thinking_summary' ? {type:b.type,text:b.text || b.summary} : {type:b.type,text:b.text});
         const result = row.toolUseResult;
         if (result && typeof result === 'object') {

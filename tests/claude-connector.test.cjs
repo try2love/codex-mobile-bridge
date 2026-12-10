@@ -141,6 +141,31 @@ const waitFor = async predicate => {
   request=pack({generation:'next',type:'request',seq:++seq,surface:'cowork',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});
   await waitFor(()=>response.seq===seq&&response.done);
   assert.equal(response.result.contextUsage,null);assert.equal(response.result.contextUsageStatus,'unsupported');
+  const semanticsTranscript=api.getTranscript;
+  api.getTranscript=async()=>[
+    {type:'system',subtype:'compact_boundary',uuid:'native-compact',timestamp:'2026-12-09T10:00:00Z',private:'PRIVATE_COMPACT'},
+    {type:'system',subtype:'compact_boundary'},
+    {type:'user',uuid:'receipts',message:{role:'user',content:[
+      {type:'tool_result',tool_use_id:'failed-tool',content:'permission denied',is_error:true,private:'PRIVATE_TOOL'},
+      {type:'tool_result',tool_use_id:'success-tool',content:'🦊\n\nready',is_error:false},
+      {type:'tool_result',tool_use_id:'unknown-tool',content:'unclassified result'},
+      {type:'tool_result',tool_use_id:'malformed-tool',content:'unclassified result',is_error:'true'},
+    ]}},
+  ];
+  request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'getTranscript',args:['local_test'],expires:Date.now()/1000+10});
+  await waitFor(()=>response.seq===seq&&response.done);
+  assert.deepEqual(response.result.slice(0,2),[
+    {type:'system',subtype:'compact_boundary',uuid:'native-compact',timestamp:'2026-12-09T10:00:00Z'},
+    {type:'system',subtype:'compact_boundary'},
+  ]);
+  assert.deepEqual(response.result[2].message.content,[
+    {type:'tool_result',tool_use_id:'failed-tool',content:'permission denied',is_error:true},
+    {type:'tool_result',tool_use_id:'success-tool',content:'🦊\n\nready',is_error:false},
+    {type:'tool_result',tool_use_id:'unknown-tool',content:'unclassified result'},
+    {type:'tool_result',tool_use_id:'malformed-tool',content:'unclassified result'},
+  ]);
+  assert.ok(!JSON.stringify(response).includes('PRIVATE_'));
+  api.getTranscript=semanticsTranscript;
   const imageData='iVBORw0KGgo=',originalTranscript=api.getTranscript;
   api.getTranscript=async()=>[{type:'user',uuid:'native-image',message:{role:'user',content:[{type:'unknown',secret:'PRIVATE'},
     {type:'image',source:{type:'base64',media_type:'image/png',data:imageData}}]}}];

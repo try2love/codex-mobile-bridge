@@ -154,6 +154,12 @@ class Auth:
         self.session_sync = namespace(data_dir, self.cookie_name, config.get('username') or '')
 
     @property
+    def gateway_id(self):
+        # Discovery and non-sensitive display preferences identify the same
+        # persisted gateway, independently of renewable login sessions.
+        return hashlib.sha256(self.cookie_name.encode()).hexdigest()[:32]
+
+    @property
     def draft_identity(self):
         # The persisted cookie namespace follows the data directory. Neither
         # renewable session tokens nor password hashes belong in a draft key.

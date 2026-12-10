@@ -1,0 +1,21 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const preferences=require('../web/features/settings/chat-preferences.js'),appearance=require('../web/features/settings/presentation.js');
+test('legacy appearance migrates without resetting font, spacing or list preferences',()=>{
+  const value=appearance.normalize({fontSize:23,codeSize:18,density:'compact',listFontSize:20,showToolImages:false});
+  for(const layout of ['narrow','wide'])assert.equal(preferences.resolve(value,layout).fontSize,23);
+  assert.equal(value.listFontSize,20);assert.equal(value.showToolImages,false);
+  assert.equal(value.chatLayouts.narrow.workspaceMode,'auto');assert.equal(value.chatLayouts.wide.workspaceMode,'pinned');
+});
+test('layout overrides round trip independently and invalid values cannot hide unknown actions',()=>{
+  const value=appearance.normalize({chatLayouts:{narrow:{fontSize:19,actionOrder:['time','time','delete','copy'],hiddenActions:['delete','quote'],processHeight:100},wide:{fontSize:24,workspaceMode:'auto'}}});
+  assert.equal(value.chatLayouts.narrow.fontSize,19);assert.equal(value.chatLayouts.wide.fontSize,24);
+  assert.deepEqual(value.chatLayouts.narrow.actionOrder,['time','copy','quote','edit','fork']);assert.deepEqual(value.chatLayouts.narrow.hiddenActions,['quote']);
+  assert.equal(value.chatLayouts.narrow.processHeight,35);assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(value))),value);
+});
+test('completed process group expansion is opt in and survives shared appearance serialization',()=>{
+  for(const input of [undefined,null,0,1,'true',false])assert.equal(preferences.normalize({expandProcessGroups:input},'narrow').expandProcessGroups,false);
+  const value=appearance.normalize({chatLayouts:{narrow:{expandProcessGroups:true}}});
+  assert.equal(value.chatLayouts.narrow.expandProcessGroups,true);assert.equal(value.chatLayouts.wide.expandProcessGroups,false);
+  assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(value))),value);
+});

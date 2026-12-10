@@ -10,7 +10,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from bridge.features.terminals.manager import CommandJob, RemoteCommandJob, TerminalManager, TerminalSessionMissing, MAX_OUTPUT
+from bridge.features.terminals.manager import CommandJob, RemoteCommandJob, TerminalManager, TerminalSessionMissing, TerminalProjectUnavailable, MAX_OUTPUT
 
 
 class TerminalTests(unittest.TestCase):
@@ -93,6 +93,34 @@ class TerminalHttpTests(unittest.TestCase):
     tearDown = support.HttpTests.tearDown
     request = support.HttpTests.request
     login = support.HttpTests.login
+    def test_explicit_home_is_scoped_to_info_or_open_and_keeps_auth_csrf(self):
+        path='/api/sessions/'+support.THREAD+'/terminal'
+        auth=self.login();calls=[]
+        self.server.bridge.terminal=lambda thread,owner,action,params:calls.append((thread,owner,action,params)) or {'cwd':'/verified-home'}
+        self.assertEqual(self.request('GET',path+'?directory=home')[0],401)
+        self.assertEqual(self.request('GET',path+'?directory=home',headers=auth)[0],200)
+        self.assertEqual(calls[-1][2],'info')
+        self.assertEqual(calls[-1][3]['directory'],'home')
+        body={'action':'open','id':str(uuid.uuid4()),'cols':80,'rows':24,'directory':'home'}
+        self.assertEqual(self.request('POST',path,body,{'Cookie':auth['Cookie']})[0],403)
+        self.assertEqual(self.request('POST',path,body,{**auth,'Origin':'https://evil.example'})[0],403)
+        self.assertEqual(self.request('POST',path,body,auth)[0],200)
+        self.assertEqual(calls[-1][3]['directory'],'home')
+        for change in ({'directory':'/arbitrary'}, {'directory':None}, {'cwd':'/arbitrary'}, {'action':'start'}):
+            self.assertEqual(self.request('POST',path,{**body,**change},auth)[0],400)
+        for query in ('directory=/arbitrary','directory=home&directory=project','mode=pty&id='+body['id']+'&directory=home'):
+            self.assertEqual(self.request('GET',path+'?'+query,headers=auth)[0],400)
+
+    def test_only_verified_missing_project_offers_the_home_recovery_code(self):
+        path='/api/sessions/'+support.THREAD+'/terminal';auth=self.login()
+        self.server.bridge.terminal=lambda *args: (_ for _ in ()).throw(TerminalProjectUnavailable('聊天项目目录不可用'))
+        status,_,body=self.request('GET',path,headers=auth)
+        self.assertEqual(status,409);self.assertEqual(body['code'],'terminal_project_unavailable')
+        for error,status in [(PermissionError('denied'),403),(ValueError('unsupported'),400),(KeyError('missing chat'),404)]:
+            self.server.bridge.terminal=lambda *args: (_ for _ in ()).throw(error)
+            result=self.request('GET',path,headers=auth)
+            self.assertEqual(result[0],status);self.assertNotIn('code',result[2])
+
     def test_missing_terminal_has_distinct_code_from_missing_thread(self):
         path='/api/sessions/'+support.THREAD+'/terminal?mode=pty&id='+str(uuid.uuid4())
         auth=self.login()

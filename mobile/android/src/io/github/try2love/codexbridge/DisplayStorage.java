@@ -30,12 +30,35 @@ final class DisplayStorage {
   return released;
  }
  static Object execute(File root,String binding,JSONObject command)throws Exception {
+  return execute(root,binding,"",command);
+ }
+ static String gateway(JSONObject auth){
+  JSONObject display=auth.optJSONObject("displayPreferences");
+  String id=display==null?"":display.optString("gatewayId");
+  return auth.optBoolean("authenticated")&&display!=null&&display.optInt("version")==1&&id.matches("[0-9a-f]{32}")?id:"";
+ }
+ private static JSONObject row(File file,String key)throws Exception {
+  if(!file.isFile())return null;
+  JSONObject row=new JSONObject(new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8));
+  if(!key.equals(row.getString("key"))||!row.has("value"))throw new IOException("Invalid display record");
+  return row;
+ }
+ private static void save(File file,JSONObject value)throws Exception {
+  Files.createDirectories(file.getParentFile().toPath());File pending=new File(file.getParentFile(),file.getName()+".pending");
+  Files.write(pending.toPath(),value.toString().getBytes(StandardCharsets.UTF_8));
+  Files.move(pending.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+ }
+ static Object execute(File root,String binding,String gateway,JSONObject command)throws Exception {
   File dir=new File(root,digest(binding));String op=command.getString("op"),key=command.optString("key");
   File legacyDir=dir;
   // Only non-sensitive display preferences survive credential rotation.
   int separator=binding.indexOf('\0');
-  if((key.equals("appearance")||key.equals("composer-preferences"))&&separator>=0)
-   dir=new File(root,digest(binding.substring(0,separator)+"\\0preferences-v1"));
+  boolean preference=(key.equals("appearance")||key.equals("composer-preferences"))&&separator>=0;
+  File previousDir=dir;
+  if(preference){
+   previousDir=new File(root,digest(binding.substring(0,separator)+"\\0preferences-v1"));
+   dir=gateway.matches("[0-9a-f]{32}")?new File(root,digest(gateway+"\\0preferences-v1")):previousDir;
+  }
   if(key.length()>8192)throw new IOException("Invalid display key");
   if(op.equals("list")){
    JSONArray keys=new JSONArray();File[] files=dir.listFiles();if(files!=null)for(File file:files){
@@ -44,6 +67,17 @@ final class DisplayStorage {
    }return keys;
   }
   File file=new File(dir,digest(key)+".json");
+  if(preference&&(op.equals("read")||op.equals("write"))){
+   JSONObject selected=row(file,key);boolean changed=false;
+   for(File source:new File[]{new File(previousDir,file.getName()),new File(legacyDir,file.getName())}){
+    if(source.equals(file))continue;
+    JSONObject old=row(source,key);
+    // Untimestamped legacy values only fill an empty destination. A later
+    // explicit save can win, but old files stay available for rollback.
+    if(old!=null&&(selected==null||old.optLong("updatedAt",0)>selected.optLong("updatedAt",0))){selected=old;changed=true;}
+   }
+   if(changed)save(file,selected);
+  }
   if(op.equals("read")){
    if(!file.isFile()){
     File legacy=new File(legacyDir,file.getName());
@@ -53,8 +87,16 @@ final class DisplayStorage {
    return new JSONObject(new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8)).get("value");}
   if(op.equals("remove")){Files.deleteIfExists(file.toPath());return true;}
   if(!op.equals("write"))throw new IOException("Invalid display operation");
-  Files.createDirectories(dir.toPath());File pending=new File(dir,file.getName()+".pending");
-  Files.write(pending.toPath(),new JSONObject().put("key",key).put("value",command.get("value")).toString().getBytes(StandardCharsets.UTF_8));
-  Files.move(pending.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);return true;
+  JSONObject previous=preference?row(file,key):null;
+  boolean explicit=command.optBoolean("explicit",true);
+  if(preference&&!explicit&&previous!=null)return true;
+  JSONObject value=new JSONObject().put("key",key).put("value",command.get("value"));
+  if(preference&&explicit){
+   File clock=new File(root,"preferences-clock.json");
+   long last=clock.isFile()?new JSONObject(new String(Files.readAllBytes(clock.toPath()),StandardCharsets.UTF_8)).getLong("updatedAt"):0;
+   long next=Math.max(System.currentTimeMillis(),Math.max(last,previous==null?0:previous.optLong("updatedAt",0))+1);
+   save(clock,new JSONObject().put("updatedAt",next));value.put("updatedAt",next);
+  }
+  save(file,value);return true;
  }
 }

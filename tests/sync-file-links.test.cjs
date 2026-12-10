@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 
 async function fixture(){
- const stored=new Map(),context=vm.createContext({window:{addEventListener(){},dispatchEvent(){}},
+ const stored=new Map(),context=vm.createContext({window:{addEventListener(){},removeEventListener(){},dispatchEvent(){}},document:{hidden:false},navigator:{onLine:true},
    sessionStorage:{getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,value),removeItem:key=>stored.delete(key)},
    setTimeout,clearTimeout,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},URLSearchParams,TextEncoder,crypto:require('node:crypto').webcrypto,BridgeI18n:{t:value=>value}});
  for(const file of ['sync-cache.js','sync-transport.js'])vm.runInContext(fs.readFileSync('web/features/chat/'+file,'utf8'),context);
@@ -13,7 +13,7 @@ async function fixture(){
  const files=[{id:'file',reference:'/audit/report.md',references:[],scope:'host',path:'/audit/report.md'}];
  const page={version:'page',rows:[row],index:[row],files,meta:{},turns:[]};
  await cache.write(scope,'recent',{},page);
- return {window:context.window,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
+ return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
 test('a pending cache persistence job does not block the next online validation',async()=>{
@@ -61,6 +61,66 @@ test('body reuse retains file metadata and upgrades older cached chunks once',as
  authorized=false;
  assert.equal(await f.read(target,'body',params,'manual',()=>true),null);
  assert.equal(requests,1);
+});
+test('a native online reply reuses a saved full body before fetching it again',async()=>{
+ const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
+ const body={...params,text:'已保存的完整正文\n'.repeat(2000),next:null,files:[]};
+ await f.cache.write(f.scope,'body',params,body);
+ f.window.CodexBridgeNativeOffline={request:async()=>({clearRevision:0})};
+ let requests=0;
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return body;}};
+ assert.equal((await f.read(target,'body',params,'manual',()=>true)).text,body.text);
+ assert.equal(requests,0);
+});
+test('cached body previews remain local and are invalidated by native account and cache changes',async()=>{
+ const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
+ const body={...params,text:'完整缓存正文',next:null,files:f.files};
+ await f.cache.write(f.scope,'body',params,body);
+ assert.equal((await f.cache.previewBody(f.scope,params)).text,body.text);
+ f.cache.requireValidation();assert.equal(await f.cache.previewBody(f.scope,params),null);
+ let release;
+ f.window.CodexBridgeNativeOffline={request:()=>new Promise(resolve=>{release=resolve;})};
+ f.cache.nativeReady=Promise.resolve({recordPages:1});
+ const pending=f.cache.previewBody(f.scope,params);await new Promise(setImmediate);
+ f.cache.cleared({[f.scope]:['turn']},false);release({body});assert.equal(await pending,null);
+});
+test('prefetch requests two turns and warms only ordinary full replies with sequential chunks',async()=>{
+ const f=await fixture(),calls=[],sizes=[];
+ const answer={...f.row,text:'preview',truncated:true,detailCursor:f.row.key},tool={...f.row,key:'tool',role:'activity',truncated:true};
+ const page={...f.page,rows:[answer,tool],index:[answer,tool]};
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,active:()=>true,onTransfer:size=>sizes.push(size),request:async url=>{
+  const query=new URL(url,'https://fixture').searchParams;calls.push(Object.fromEntries(query));
+  if(query.get('mode')==='recent')return page;
+  assert.equal(query.get('key'),answer.key);
+  const offset=Number(query.get('offset'));
+  return {key:answer.key,version:answer.version,offset,text:offset?'尾部':'完整',next:offset?null:2,files:[]};
+ }};
+ await f.window.BridgeChatSync.prefetch(target);
+ assert.equal(calls[0].turnLimit,'2');assert.deepEqual(calls.map(call=>call.mode),['recent','body','body']);
+ assert.deepEqual(calls.slice(1).map(call=>call.offset),['0','2']);assert(sizes.every(size=>size>0));
+ assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,'preview');
+ assert.equal((await f.cache.previewBody(f.scope,{key:answer.key,version:answer.version,offset:2})).text,'尾部');
+});
+
+test('lazy activity boundaries survive cached body reuse and offline row projection',async()=>{
+ const f=await fixture(),params={key:f.row.key,offset:0,version:f.row.version};
+ const body={key:f.row.key,version:f.row.version,offset:0,text:'🧭\n\noutput',next:null,activityInputLength:1,activityOutputOffset:3};
+ await f.cache.write(f.scope,'body',params,body);
+ const cached=await f.cache.read(f.scope,'body',params),recent=await f.cache.read(f.scope,'recent',{});
+ assert.equal(cached.activityInputLength,1);assert.equal(cached.activityOutputOffset,3);
+ assert.equal(recent.rows[0].activityInputLength,1);assert.equal(recent.rows[0].activityOutputOffset,3);
+});
+
+test('operation identity survives saved history and lazy body metadata without storing arbitrary fields',async()=>{
+ const f=await fixture();
+ const row={...f.row,role:'activity',kind:'commandExecution',toolName:'exec_command',activityType:'file-read',commandActions:[{type:'read'}],privateToolInput:'must not persist'};
+ await f.cache.write(f.scope,'recent',{}, {...f.page,version:'icons',rows:[row],index:[row]});
+ const first=(await f.cache.read(f.scope,'recent',{})).rows[0];
+ assert.equal(first.activityType,'file-read');assert.deepEqual(Array.from(first.commandActions,action=>action.type),['read']);assert.equal(first.privateToolInput,undefined);
+ const params={key:row.key,version:row.version,offset:0};
+ await f.cache.write(f.scope,'body',params,{key:row.key,version:row.version,offset:0,text:'output',next:null,activityType:'file-read',commandActions:[{type:'read'}]});
+ const body=await f.cache.read(f.scope,'body',params),recent=(await f.cache.read(f.scope,'recent',{})).rows[0];
+ assert.equal(body.activityType,'file-read');assert.equal(recent.activityType,'file-read');assert.deepEqual(Array.from(recent.commandActions,action=>action.type),['read']);
 });
 
 test('a changed body version cannot persist new chunks with the old cached row preview',async()=>{
@@ -234,4 +294,57 @@ test('process lookup includes page manifests whose persistence is still pending'
  f.cache.onlinePage(f.scope,'process',params,{version:'fresh',rows:fresh,index:fresh},f.cache.onlineKnown(f.scope,'process',params));
  const known=await f.cache.known(f.scope,'process',{key:'group',before:'new-0'},'manual');
  assert.equal(known.probe,true);assert.equal(known.get('indexOnly'),'1');
+});
+
+test('turn patch reads bypass message-body cache and retain the exact file index',async()=>{
+ const f=await fixture(),requests=[];
+ const target={scope:f.scope,url:'/api/sessions/chat/sync?host=fixture',request:async url=>{
+   requests.push(new URL(url,'http://fixture'));return {text:'+turn patch',fileIndex:2,version:'v'};
+ }};
+ f.cache.read=()=>{throw Error('patch must not read ordinary body cache');};
+ f.cache.write=()=>{throw Error('patch must not overwrite ordinary body cache');};
+ const result=await f.read(target,'body',{key:'native-summary',version:'v',offset:0,fileIndex:2},'manual',()=>true);
+ assert.equal(result.text,'+turn patch');assert.equal(requests[0].searchParams.get('fileIndex'),'2');
+ f.window.OfflineChatReader={enabled:true};
+ await assert.rejects(()=>f.read(target,'body',{fileIndex:2},'manual',()=>true),/离线/);
+ assert.equal(requests.length,1);
+});
+
+test('browser first screen prefers an authorized resident page over stalled persistence',async()=>{
+ const f=await fixture(),known=f.cache.onlineKnown(f.scope,'recent');
+ f.cache.onlinePage(f.scope,'recent',{},f.page,known);
+ const read=f.cache.disk.readRefs;f.cache.disk.readRefs=()=>new Promise(()=>{});
+ try{
+  const page=await Promise.race([f.cache.localPreview(f.scope),new Promise(resolve=>setTimeout(()=>resolve(null),80))]);
+  assert.equal(page?.rows[0].text,f.row.text);assert.deepEqual(Array.from(page.meta.requests),[]);assert.equal(page.files.length,0);
+ }finally{f.cache.disk.readRefs=read;}
+ f.cache.requireValidation();assert.equal(await f.cache.localPreview(f.scope),null,'resident previews must retain the existing authorization gate');
+ await f.cache.suspend('signed-out');assert.equal(await f.cache.localPreview(f.scope),null);
+});
+
+test('pending owner history cannot replace either resident or persisted first screens',async()=>{
+ const f=await fixture(),known=f.cache.onlineKnown(f.scope,'recent');
+ f.cache.onlinePage(f.scope,'recent',{},f.page,known);
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,
+  request:async()=>({index:[],rows:[],meta:{loadingHistory:true},version:'pending'})};
+ const response=await f.read(target,'recent',{},'live',()=>true);
+ assert.equal(response.meta.loadingHistory,true);
+ assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,f.row.text);
+ await f.cache.pending.get(f.scope);
+ f.cache.resident.clear();assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,f.row.text);
+});
+
+test('native background blocks local preview while foreground offline can still read it',async()=>{
+ const f=await fixture();let previews=0,requests=0;
+ const preview=f.cache.localPreview.bind(f.cache);f.cache.localPreview=scope=>{previews++;return preview(scope);};
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return f.page;}};
+ f.window.BridgeChatForeground=false;
+ let pending=f.window.BridgeChatSync.begin(target,()=>true);await pending.promise;
+ assert.equal(previews,0);assert.equal(pending.preview,null);assert.equal(requests,0);pending.close();
+ f.window.BridgeChatForeground=true;f.navigator.onLine=false;
+ pending=f.window.BridgeChatSync.begin(target,()=>true);
+ assert.equal((await pending.preview).rows[0].text,f.row.text);await pending.promise;
+ assert.equal(previews,1);assert.equal(requests,0);assert.equal(pending.mayPreview(),true);
+ f.window.BridgeChatForeground=false;assert.equal(pending.mayPreview(),false,'an in-flight preview cannot enter a background App');
+ f.window.BridgeChatForeground=true;f.document.hidden=true;assert.equal(pending.mayPreview(),false);pending.close();
 });

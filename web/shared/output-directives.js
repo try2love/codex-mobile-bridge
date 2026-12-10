@@ -107,6 +107,27 @@
     card.append(heading,content,location,button('复制批注源码',event=>window.BridgeClipboard?.copy(()=>item.source,event.currentTarget)));return card;
   }
   window.BridgeOutputDirectives={read,create,review,reviewUrl,isReviewTarget,install(markdown){
+    // Native transport trailers are not prose. Consume only a complete,
+    // top-level trailer in the correct role, outside literal/quoted examples.
+    markdown.block.ruler.before('paragraph','native_chat_trailer',(state,startLine,endLine,silent)=>{
+      if(state.level!==0||state.sCount[startLine]>=4)return false;
+      const offset=state.bMarks[startLine]+state.tShift[startLine],tail=state.src.slice(offset);
+      if(tail.length>maxLength)return false;
+      const memory=state.env.chatAssistant&&/^<oai-mem-citation>\s*<citation_entries>[\s\S]*?<\/citation_entries>\s*<rollout_ids>[\s\S]*?<\/rollout_ids>\s*<\/oai-mem-citation>\s*$/.test(tail);
+      let images=false;
+      if(tail.startsWith('<image ')&&state.env.chatImagePaths?.length){
+        const wrapper=/<image name=\[Image #\d+\] path="([^"\n]+)">\s*<\/image>/g;
+        let end=0,count=0,valid=true;
+        for(const match of tail.matchAll(wrapper)){
+          if(tail.slice(end,match.index).trim()||!state.env.chatImagePaths.includes(match[1])){valid=false;break;}
+          count++;end=match.index+match[0].length;
+        }
+        images=valid&&count>0&&!tail.slice(end).trim();
+      }
+      if(!memory&&!images)return false;
+      if(!silent)state.line=endLine;
+      return true;
+    });
     markdown.block.ruler.before('paragraph','output_directive',(state,startLine,endLine,silent)=>{
       const offset=state.bMarks[startLine]+state.tShift[startLine];
       const item=readState(state,offset);

@@ -24,9 +24,12 @@
     "features/chat/session-transfer.js",
     "features/chat/history-transfer-task.js",
     "features/chat/history-transfer.js",
+    "features/chat/approval-ui.js",
+    "features/settings/display-preferences.js",
     "shell/app.js"
   ],
-  "/bootstrap.js": ["features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js"],
+  "/bootstrap.js": ["shared/page-lifecycle.js", "features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js", "shared/interface-icons.js", "shared/process-icons.js", "shared/control-hints.js"],
+  "/cloud-web.js": "hosts/cloud-web.js",
   "/style.css": [
     "shell/style.css",
     "layouts/wide/shell.css",
@@ -39,9 +42,10 @@
     "features/chat/composer-commands.css",
     "features/chat/message-management.css",
     "features/chat/session-menu.css",
+    "features/chat/approval-ui.css",
     "shared/visualize.css"
   ],
-  "/activity.js": ["features/chat/history-cache.js", "features/chat/sync-transport.js", "features/chat/activity.js"],
+  "/activity.js": ["shared/updates.js", "features/chat/history-cache.js", "features/chat/sync-transport.js", "features/chat/reading-state.js", "features/chat/activity.js", "features/chat/activity-icons.js", "features/chat/turn-presentation.js"],
   "/attachments.js": [
     "features/chat/composer-state.js",
     "features/chat/composer-preferences.js",
@@ -63,7 +67,7 @@
     "shared/composer-icons.js",
     "features/chat/permissions.js"
   ],
-  "/timeline.js": ["features/chat/timeline-sync.js", "features/chat/timeline.js"],
+  "/timeline.js": ["features/chat/timeline-sync.js", "features/chat/timeline.js", "features/chat/turn-review.js"],
   "/account.css": ["features/accounts/account.css", "features/accounts/quota-display.css"],
   "/account.js": ["features/accounts/quota-display.js", "features/accounts/account.js"],
   "/accounts.js": ["features/accounts/api-editor.js", "features/accounts/accounts.js"],
@@ -105,11 +109,11 @@
     "layouts/medium/workbench.css",
     "features/workspace/workbench-input.css"
   ],
-  "/workbench.js": "features/workspace/workbench.js",
+  "/workbench.js": ["shared/splitter.js", "features/workspace/workbench.js"],
   "/source-view.js": "features/workspace/source-view.js",
   "/code-syntax.js": "shared/code-syntax.js",
   "/vendor/prism/source-view.min.js": "vendor/prism/source-view.min.js",
-  "/presentation.js": "features/settings/presentation.js",
+  "/presentation.js": ["features/settings/chat-preferences.js", "features/settings/presentation.js", "features/settings/chat-customization-preview.js", "features/settings/chat-customization.js"],
   "/i18n.js": "shared/i18n.js",
   "/markdown.js": [
     "shared/mermaid-renderer.js",
@@ -134,12 +138,14 @@
     "shared/presentation.css",
     "hosts/mobile-header.css",
     "shared/presentation-content.css",
+    "features/chat/turn-presentation.css",
     "layouts/compact/presentation.css",
     "shared/presentation-controls.css",
     "hosts/mobile-footer.css",
     "hosts/mobile-controls.css",
     "features/chat/composer-toolbar.css",
-    "features/chat/history-transfer.css"
+    "features/chat/history-transfer.css",
+    "features/settings/chat-customization.css"
   ],
   "/host.js": [
     "hosts/environment.js",

@@ -1,5 +1,7 @@
 # 项目开发导航
 
+本分支统一维护桌面控制台、直连与云接入。多个入口共用的行为在共享模块修改；各入口适配各自的认证、权限和传输。同步 `try2love/codex-mobile-bridge` 时按功能与验收结果处理差异，保留本分支已验收的通用改动。规则见[统一维护范围](.agents/notes/implemented/process/2026-11-30-unified-maintenance-scope.md)。
+
 先读 [docs/architecture/README.md](docs/architecture/README.md)，按功能、客户端和操作系统定位改动。运行与协议约束见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 开发与验收流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。新增依赖须通过模块边界检查；不要通过扩大例外清单掩盖无关跨层调用。
@@ -14,3 +16,7 @@
 - 验证入口见 [tests/README.md](tests/README.md)。`python -B scripts/test-backend.py --source-only` 不执行 Swift 或 Windows 原生编译/执行夹具；`npm run test:desktop` 自动发现真正的 Node 测试。浏览器夹具单独运行，不可将加载或空跑算作通过。
 - 真实客户端操作、构建、安装、推送、版本号及发布按本次用户授权范围执行。源码整理不隐含这些授权。
 - `.tmp/` 放临时测试文件；`.local/` 放本机运行数据与本地归档；二者均不提交。不要提交凭据、聊天数据、安装包或测试截图。
+
+## 项目级 Agent Skills
+
+团队共用的 Skill 固定在 `.agents/skills/`，以仓库内快照作为共同版本。开始任务时读取适用的 `SKILL.md`：非平凡改动遵循 `write-notes-like-deepseek`；涉及 Apple 平台或跨平台界面设计、评审时使用 `apple-design`。来源提交与更新方式见[项目 Skills 清单](.agents/skills/README.md)。

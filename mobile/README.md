@@ -1,8 +1,24 @@
-# Android 与 iOS App
+# Android、iOS 与 HarmonyOS App
 
 手机扫描网关二维码后连接 Codex、Claude Desktop 和 DeepSeek Harness，电脑继续执行任务。手机 App 保存多台电脑，提供原生扫码、剪贴板、文件下载和通知；浏览器入口同时保留。
 
 **[v2.2.1 发布页](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.1)** · [完整更新说明](../RELEASE_NOTES.md) · [桌面客户端接入](../docs/deepseek-harness.md)
+
+## v2.2.3-preview.2
+
+修复云协议升级后的连接失败；请同时更新网关和 Android／iOS App。Android 为 **2.2.3-preview.2/build 112**，iOS 为 **2.2.3/build 112**，鸿蒙为 **2.2.3-preview.2/build 112**。覆盖安装时保留原应用标识、签名和数据。关联 [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)。
+
+**English:** Restore cloud connectivity after the protocol upgrade. Update the gateway and Android/iOS app together. Android **2.2.3-preview.2/build 112**, iOS **2.2.3/build 112**, HarmonyOS **2.2.3-preview.2/build 112**. Retain the existing application identity, signature and data when installing in place. [PR #132](https://github.com/try2love/codex-mobile-bridge/pull/132)
+
+## v2.2.3-preview.1
+
+新增云服务账号入口、云电脑分组与加密连接，修复经云网页或配对云通道下载宿主机文件的问题；聊天与通知使用共享更新订阅，并兼容旧网关。建议同时更新网关和手机 App。
+
+Android 为 **2.2.3-preview.1/build 111**，沿用 v2.2.1、v2.2.2 的应用标识和持久签名；iOS 为 **2.2.3/build 111**，使用自己的原签名身份覆盖安装。请勿先卸载或清除数据。
+
+鸿蒙交付 **2.2.3-preview.1/build 111** 未签名 HAP、专用源码 ZIP 与[签名安装说明](harmony/INSTALL.md)。真机安装需自行签名；源码可在 DevEco Studio 打开。鸿蒙入口和能力见[客户端说明](harmony/README.md)。
+
+**English:** This preview adds cloud accounts, grouped cloud computers and encrypted connections, fixes native file downloads over cloud web and paired cloud routes, and shares subscription updates between chats and notifications while retaining older-gateway compatibility. Update the gateway and mobile app together. Android **2.2.3-preview.1/build 111** retains the application and signing identities from v2.2.1/v2.2.2; iOS **2.2.3/build 111** requires your existing signing identity. Install in place without clearing data. HarmonyOS **2.2.3-preview.1/build 111** includes an unsigned HAP, dedicated source ZIP and [signing/install instructions](harmony/INSTALL.md); physical devices require your own signature.
 
 ## v2.2.2
 
@@ -245,4 +261,4 @@ iOS 构建入口 `scripts/build-mobile-ios.py` 生成未签名 IPA 和包含受�
 
 ## HarmonyOS 实验工程
 
-[HarmonyOS 客户端](harmony/README.md)提供独立的单入口网页壳源码。当前未完成 DevEco 构建与真机验收，支持范围和签名配置见该目录说明。
+[HarmonyOS 客户端](harmony/README.md)提供独立的直连与原生云入口，已有未签名 HAP 构建和组件回归；签名安装与真机行为仍待验收。当前差异见 [iOS/鸿蒙 0603 Test 清单](../docs/mobile-parity-test-0603.md)。

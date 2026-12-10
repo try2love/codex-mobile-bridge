@@ -18,6 +18,27 @@ import Foundation
   precondition(!MobileRelease.newer("2.0.0-preview.999999999999999999999999",than:"2.0.0"))
   precondition(MobileRelease.channel("2.0.0-preview.1") == "preview")
   precondition(MobileRelease.channel("2.0.0") == "stable")
+  let suite = "bridge-release-tests-" + UUID().uuidString, defaults = UserDefaults(suiteName: suite)!
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let notices = MobileUpdateNotice(defaults: defaults, current: "2.0.0-preview.1")
+  func snapshot(_ version: String, cloud: Bool = false) -> [String: Any] {
+   let release: [String: Any] = ["version": version, "notes": "Update", "size": 1234, "sha256": String(repeating: "a", count: 64), "prerelease": version.contains("-")]
+   return cloud ? ["schema": 1, "releases": [], "platforms": ["iOS": [release]]] : ["schema": 1, "platform": "iOS", "releases": [release]]
+  }
+  notices.receive(snapshot("2.0.0-preview.2"))
+  check(notices.pending()?.version == "2.0.0-preview.2")
+  notices.shown(notices.pending()!)
+  notices.receive(snapshot("2.0.0-preview.2", cloud: true)); check(notices.pending() == nil)
+  notices.receive(snapshot("2.0.0-preview.3", cloud: true)); check(notices.pending()?.version == "2.0.0-preview.3")
+  notices.skip(notices.pending()!); check(notices.pending() == nil)
+  check(MobileUpdateNotice(defaults: defaults, current: "2.0.0-preview.1").pending() == nil)
+  notices.receive(snapshot("2.0.0-preview.2")); check(notices.latest()?.version == "2.0.0-preview.3")
+  var wrong = snapshot("2.0.0-preview.4"); wrong["platform"] = "Android"
+  notices.receive(wrong); check(notices.latest()?.version == "2.0.0-preview.3")
+  check(MobileRelease.announcement(snapshot("2.1.0-preview.1"), current: "2.0.0") == nil)
+  notices.enabled = false; notices.receive(snapshot("2.0.0-preview.4")); check(notices.pending() == nil)
+  notices.enabled = true; notices.receive(snapshot("2.0.0-preview.4")); check(notices.pending()?.version == "2.0.0-preview.4")
+  check(MobileUpdateNotice(defaults: defaults, current: "2.0.0-preview.4").latest() == nil)
   print("Swift: mobile release channel, version and asset checks passed")
  }
 }

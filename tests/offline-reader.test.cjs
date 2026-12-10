@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function fixture(){
+function fixture({withGeneratedImage=false}={}){
   const window={},document={documentElement:{hasAttribute:()=>false,dataset:{}},dispatchEvent(){}};
   class CustomEvent{constructor(type,options){this.type=type;this.detail=options?.detail;}}
   const context=vm.createContext({window,document,CustomEvent,URL,URLSearchParams,setTimeout,clearTimeout});
@@ -15,6 +15,9 @@ function fixture(){
     message('tool','activity',3,{kind:'commandExecution'}),
     message('answer','assistant',4,{forkable:true}),
   ];
+  const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR7kAAAAASUVORK5CYII=';
+  if(withGeneratedImage)entries.push({...message('generated','activity',3.5,{kind:'imageGeneration'}),
+    attachments:[{type:'toolImage',dataUrl:image}]});
   const reader=window.OfflineChatReader;
   reader.enableHot(async(action,fields)=>{
     calls.push({action,...fields});
@@ -44,6 +47,11 @@ test('offline final-answer presentation survives removing write capabilities',as
   const f=fixture();const page=await f.request('recent'),answer=page.rows.find(row=>row.key==='answer');
   assert.equal(answer.phase,'final_answer');assert.equal(answer.forkable,false);
 });
+test('offline generated image appears between the process and the answer',async()=>{
+  const f=fixture({withGeneratedImage:true});const page=await f.request('recent');
+  assert.deepEqual(Array.from(page.rows,row=>row.key),['question','generated','answer']);
+  assert.match(page.rows[1].attachments[0].offlineImage,/^data:image\/png;base64,/);
+});
 test('missing offline process is reported rather than silently returned as complete',async()=>{
   const f=fixture();await f.request('recent');await assert.rejects(f.request('process',{key:'other-epoch.missing'}));
 });
@@ -71,4 +79,31 @@ test('message pages keep first screen bounded and fetch process/body pages on de
  assert.equal(calls.at(-1).after,'next');
  const body=await f.request('body',{key:'epoch.answer',version:'v',offset:0});assert.equal(body.text,'Full answer');
  const older=await f.request('older',{before:'older'});assert(older.rows[0].order<page.rows[0].order);
+});
+
+for(const eol of ['\n','\r\n'])test(`offlineReader.capture handles Codex and sync timelines with ${eol==='\n'?'LF':'CRLF'} checkout`,()=>{
+ const app=fs.readFileSync('web/shell/app.js','utf8').replace(/\r?\n/g,eol).replace(/\r\n/g,'\n');
+ assert.equal(app.includes('syncProcesses'),false,'removed hallucinated syncProcesses property');
+ const start=app.indexOf('  offlineReader.capture=()=>{\n'),end=app.indexOf('\n  };\n}',start)+6;
+ assert.ok(start>0&&end>start);
+ const offlineReader={};
+ const codexRow={key:'codex-a',turnId:'turn-c',role:'assistant'};
+ const codexUser={key:'codex-q',turnId:'turn-c',role:'user'};
+ const desktopUser={key:'agy-q',id:'agy-q',turnId:'turn-a',role:'user'};
+ const desktopReply={key:'agy-a',id:'agy-a',turnId:'turn-a',role:'assistant'};
+ const desktopStep={key:'agy-step',id:'agy-step',turnId:'turn-a',role:'activity'};
+ let desktopAnchor={key:'agy-a',offset:12};
+ const context=vm.createContext({
+   offlineReader,
+   isCodexClient:provider=>provider==='codex',
+   clientNavigation:{provider:'antigravity'},
+   chatTimeline:{capture:()=>({key:'codex-a',offset:5}),rows:new Map([['codex-q',{row:codexUser}],['codex-a',{row:codexRow}]])},
+   desktopSessions:{syncTimeline:{capture:()=>desktopAnchor,sync:{rows:[desktopUser,desktopReply],processes:new Map([['proc-1',{rows:[desktopStep]}]])}}},
+ });
+ vm.runInContext(app.slice(start,end),context);
+ assert.deepEqual({...offlineReader.capture()},{key:'agy-a',offset:12,turnId:'turn-a',questionKey:'agy-q'});
+ desktopAnchor={key:'agy-step',offset:4};
+ assert.deepEqual({...offlineReader.capture()},{key:'agy-step',offset:4,turnId:'turn-a',questionKey:'agy-q'});
+ context.clientNavigation.provider='codex';
+ assert.deepEqual({...offlineReader.capture()},{key:'codex-a',offset:5,turnId:'turn-c',questionKey:'codex-q'});
 });

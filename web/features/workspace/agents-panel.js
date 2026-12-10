@@ -1,8 +1,15 @@
 'use strict';
 
 class AgentsPanel {
-  constructor(workbench,session,tab){Object.assign(this,{workbench,session,tab});this.node=(...a)=>workbench.node(...a);this.button=(...a)=>workbench.button(...a);this.windowState={};this.load();}
-  url(id=''){return this.session.provider?ClientIdentity.path(this.session.provider,'tasks',this.session.id):'/api/sessions/'+this.session.id+'/subagents?host='+encodeURIComponent(this.session.host)+(id?'&id='+encodeURIComponent(id):'');}
+  constructor(workbench,session,tab){Object.assign(this,{workbench,session,tab});this.node=(...a)=>workbench.node(...a);this.button=(...a)=>workbench.button(...a);this.windowState={};
+    const client=session.provider||'codex',provider=ClientIdentity.family(client),host=session.host||'local';
+    this.unlisten=window.BridgeUpdates?.listen({kind:'agents',provider,host,id:session.id,
+      entry:provider==='codex'?(host.startsWith('codex:')?host:''):(client===provider?'':client)},()=>this.load(),{
+      active:()=>!this.disposed&&this.workbench.isVisible(session,tab),
+    });
+    this.load();
+  }
+  url(id=''){return this.session.provider?ClientIdentity.path(this.session.provider,'tasks',this.session.id,id?{id}:{}):'/api/sessions/'+this.session.id+'/subagents?host='+encodeURIComponent(this.session.host)+(id?'&id='+encodeURIComponent(id):'');}
   async load(){
     this.controller?.abort();const controller=this.controller=new AbortController();
     if(!this.list){
@@ -12,7 +19,7 @@ class AgentsPanel {
     }
     try{
       const result=await this.workbench.request(this.url(),undefined,controller.signal);if(controller.signal.aborted)return;
-      if(Array.isArray(result.tasks)){this.renderTasks(result.tasks);return;}
+      if(Array.isArray(result.tasks)){this.renderTasks(result.tasks);if(this.selectedTask)return await this.readTaskDetail();return;}
       this.status.textContent=BridgeI18n.t('当前聊天派生的任务 · 已保存记录')+(result.limited?BridgeI18n.t(' · 显示前 128 项'):'');
       const stamp=JSON.stringify(result);if(stamp!==this.stamp){
         this.stamp=stamp;const scroll=this.list.scrollTop;this.list.replaceChildren();
@@ -24,17 +31,26 @@ class AgentsPanel {
         }};draw(this.session.id,0);
         if(!result.agents.length)this.list.append(this.node('p','wb-empty',BridgeI18n.t('此聊天还没有已保存的子智能体任务。')));this.list.scrollTop=scroll;
       }
-      if(this.selected)await this.readDetail();
-    }catch(e){if(!controller.signal.aborted)this.status.textContent=BridgeI18n.t(e.message);}
-    finally{clearTimeout(this.timer);if(!this.disposed)this.timer=setTimeout(()=>{if(this.workbench.isVisible(this.session,this.tab)&&!document.hidden)this.load();else this.schedule();},10000);}
+      if(this.selected)return await this.readDetail();
+    }catch(e){if(!controller.signal.aborted){this.status.textContent=BridgeI18n.t(e.message);return false;}}
   }
-  schedule(){clearTimeout(this.timer);if(!this.disposed)this.timer=setTimeout(()=>{if(this.workbench.isVisible(this.session,this.tab)&&!document.hidden)this.load();else this.schedule();},10000);}
-  renderTasks(tasks){
-    this.status.textContent=BridgeI18n.t('当前会话的后台任务');const stamp=JSON.stringify(tasks);if(stamp===this.stamp)return;this.stamp=stamp;
-    const scroll=this.list.scrollTop;this.list.replaceChildren();
+  taskStatusLabel(status){
     const labels={running:'运行中',stopping:'正在停止',completed:'已完成',resultPending:'等待交付结果',failed:'失败',cancelled:'已取消',killed:'已停止',idle:'空闲',unknown:'状态未知'};
+    return BridgeI18n.t(labels[status]||'状态未知');
+  }
+  renderTasks(tasks){
+    this.status.textContent=BridgeI18n.t('当前会话的后台任务');const stamp=JSON.stringify([tasks,BridgeI18n.language()]);if(stamp===this.stamp)return;this.stamp=stamp;
+    const scroll=this.list.scrollTop;this.list.replaceChildren();
     for(const task of tasks){
-      const row=this.node('div','wb-agent-card');row.append(this.node('strong','',task.title),this.node('small','',BridgeI18n.t(labels[task.status]||'状态未知')));
+      const expandable=task.expandable===true||task.kind==='swarm';
+      const row=this.node('div','wb-agent-card'+(expandable?' wb-task-expandable':''));row.dataset.task=task.id;
+      const title=this.workbench.raw(this.node('strong','',task.title||task.id));
+      const meta=this.node('small','',[this.taskStatusLabel(task.status),task.kind==='swarm'?BridgeI18n.t('协作面板'):''].filter(Boolean).join(' · '));
+      const subtitle=task.subtitle?this.workbench.raw(this.node('small','wb-task-subtitle',task.subtitle)):null;
+      if(expandable){
+        const trigger=this.button('',()=>this.showTask(task));trigger.className='wb-task-trigger';
+        trigger.append(title,meta,...(subtitle?[subtitle]:[]));row.append(trigger);
+      }else row.append(title,meta,...(subtitle?[subtitle]:[]));
       if(task.cancellable&&this.workbench.stopTask){const stop=this.button(BridgeI18n.t('停止此任务'),async()=>{
         if(this.stopping||this.disposed)return;this.stopping=true;stop.disabled=true;
         try{const result=await this.workbench.stopTask(this.session,task.id);if(result)this.workbench.notify(BridgeI18n.t('已提交停止请求'));}
@@ -43,8 +59,56 @@ class AgentsPanel {
     }
     if(!tasks.length)this.list.append(this.node('p','wb-empty',BridgeI18n.t('当前会话没有后台任务。')));this.list.scrollTop=scroll;
   }
+  showTask(task){
+    this.window?.destroy();this.detailController?.abort();this.selected=null;this.selectedTask=task;this.detailStamp=null;
+    this.detail=this.node('div','wb-agent-detail');this.detail.textContent=BridgeI18n.t('正在读取任务记录…');
+    this.window=new FloatingPanel({host:this.tab.body,content:this.detail,title:task.title||task.id,state:this.windowState,node:this.node,button:this.button,close:()=>{this.detailController?.abort();this.selectedTask=null;this.window=null;}});
+    this.readTaskDetail();
+  }
+  async readTaskDetail(){
+    this.detailController?.abort();const controller=this.detailController=new AbortController(),task=this.selectedTask;
+    if(!task)return;
+    try{
+      const result=await this.workbench.request(this.url(task.id),undefined,controller.signal);if(controller.signal.aborted)return;
+      const stamp=JSON.stringify([result,BridgeI18n.language()]);if(stamp===this.detailStamp)return;this.detailStamp=stamp;
+      const scroll=this.detail.scrollTop,follow=this.detail.scrollHeight-this.detail.clientHeight-scroll<60;this.detail.replaceChildren();
+      const summary=result.task||task,detail=result.detail||{},kind=detail.kind||summary.kind;
+      this.detail.append(this.node('p','wb-status',this.taskStatusLabel(summary.status)));
+      if(detail.truncated)this.detail.append(this.node('p','wb-status',BridgeI18n.t('内容较长，仅展示最新部分。')));
+      const hasText=typeof detail.text==='string'&&detail.text.length>0;
+      const hasEntries=Array.isArray(detail.entries)&&detail.entries.length>0;
+      if(hasText){
+        if(kind==='swarm'||kind==='subagent'){
+          const overview=this.workbench.raw(this.node('div','wb-task-overview'));
+          if(typeof renderMarkdown==='function')renderMarkdown(overview,detail.text,[],()=>'');
+          else overview.textContent=detail.text;
+          this.detail.append(overview);
+        }else this.detail.append(this.workbench.raw(this.node('pre','wb-task-log',detail.text)));
+      }
+      if(hasEntries){
+        for(const entry of detail.entries){
+          const body=this.node('div','wb-agent-message');
+          const stampText=entry.time||(typeof entry.timestamp==='number'&&Number.isFinite(entry.timestamp)?new Date(entry.timestamp).toLocaleString(typeof BridgeI18n==='undefined'?'zh-CN':BridgeI18n.locale()):entry.timestamp||'');
+          const header=[entry.seq!=null?'#'+entry.seq:'',entry.agent||entry.sender||entry.role||'',entry.kind||'',stampText].filter(Boolean).join(' · ');
+          if(header)body.append(this.workbench.raw(this.node('small','',header)));
+          const content=String(entry.text??entry.message??entry.content??'');
+          if(content){
+            const text=this.workbench.raw(this.node('div','message-body'));
+            if(typeof renderMarkdown==='function')renderMarkdown(text,content,[],()=>'');else text.textContent=content;
+            body.append(text);
+            const actions=this.node('div','message-actions'),copy=this.button(BridgeI18n.t('复制'),()=>window.BridgeClipboard?.copy(()=>content,copy));copy.className='plain message-copy';
+            actions.append(copy);body.append(actions);
+          }
+          this.detail.append(body);
+        }
+      }else if(!hasText){
+        this.detail.append(this.node('p','wb-empty',BridgeI18n.t('暂无可展示的任务详情。')));
+      }
+      this.detail.scrollTop=follow?this.detail.scrollHeight:scroll;
+    }catch(e){if(!controller.signal.aborted){this.detail.textContent=BridgeI18n.t(e.message);return false;}}
+  }
   show(agent){
-    this.window?.destroy();this.detailController?.abort();this.selected=agent;this.detailStamp=null;
+    this.window?.destroy();this.detailController?.abort();this.selectedTask=null;this.selected=agent;this.detailStamp=null;
     this.detail=this.node('div','wb-agent-detail');this.detail.textContent=BridgeI18n.t('正在读取任务记录…');
     this.window=new FloatingPanel({host:this.tab.body,content:this.detail,title:agent.nickname||agent.title,state:this.windowState,node:this.node,button:this.button,close:()=>{this.detailController?.abort();this.selected=null;this.window=null;}});this.readDetail();
   }
@@ -71,7 +135,7 @@ class AgentsPanel {
       }
       if(!result.turns.length)this.detail.append(this.node('p','wb-empty',BridgeI18n.t('任务尚未写入聊天记录。')));
       this.detail.scrollTop=follow?this.detail.scrollHeight:scroll;
-    }catch(e){if(!controller.signal.aborted)this.detail.textContent=BridgeI18n.t(e.message);}
+    }catch(e){if(!controller.signal.aborted){this.detail.textContent=BridgeI18n.t(e.message);return false;}}
   }
-  dispose(){this.disposed=true;clearTimeout(this.timer);this.controller?.abort();this.detailController?.abort();this.window?.destroy();}
+  dispose(){this.disposed=true;this.unlisten?.();this.controller?.abort();this.detailController?.abort();this.window?.destroy();}
 }

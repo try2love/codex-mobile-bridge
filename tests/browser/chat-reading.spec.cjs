@@ -1,0 +1,305 @@
+'use strict';
+const {test,expect}=require('@playwright/test');
+
+test.beforeEach(async({page,context,baseURL})=>{
+  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+  await page.goto('/?case=success');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(async()=>{await BridgeFeatures.load('chat');BridgeUpdates.suspend();});
+});
+async function mount(page,{cached=true,long=false,savedBody=false,native=false}={}){
+  await page.evaluate(async({cached,long,savedBody,native})=>{
+    document.getElementById('login').hidden=true;document.getElementById('app').hidden=false;
+    document.getElementById('welcome').hidden=true;document.getElementById('chat').hidden=false;document.getElementById('app').classList.add('chat-open');
+    workbench.open('reading-fixture','local',{cwd:'/fixture'});
+    const f=window.readingFixture={calls:[],status:[]},container=document.getElementById('messages');container.replaceChildren();
+    const row=(key,role,text,extra={})=>({key,id:key,version:'v1',role,text,turnId:'turn',turnStatus:'completed',phase:role==='assistant'?'final_answer':undefined,...extra});
+    f.complete='## 完整回复\n\n'+Array.from({length:160},(_,i)=>`第 ${i+1} 段：保留长回复的完整内容和阅读位置。`).join('\n\n')+'\n\nFULL_REPLY_END';
+    f.rows=[row('input','user','请展示完整内容。'),row('reply','assistant',long?f.complete.slice(0,100):'缓存里的完整回答。',{truncated:long,detailCursor:'reply'})];
+    f.page={index:f.rows,rows:f.rows,files:[],turns:[],meta:{requests:[],connected:true},hasMore:false};
+    f.initial=new Promise(resolve=>{f.release=()=>resolve({page:f.page});f.fail=()=>resolve({error:Error('fixture offline')});});
+    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'reading-fixture'});
+    const target={scope:BridgeChatSync.scope('codex','local','reading-fixture'),url:'/fixture/sync',authorized:()=>true,request:async url=>{
+      const query=new URL(url,location.href).searchParams;f.calls.push(Object.fromEntries(query));
+      if(query.get('mode')==='body'){
+        const offset=Number(query.get('offset')),chars=Array.from(f.complete),end=Math.min(chars.length,offset+1600);
+        return {key:'reply',version:'v1',offset,text:chars.slice(offset,end).join(''),next:end===chars.length?null:end,files:[]};
+      }
+      return f.page;
+    }};
+    if(savedBody){
+      const body={key:'reply',version:'v1',offset:0,text:f.complete,next:null,files:[]};
+      await BridgeChatSyncCache.write(target.scope,'recent',{},f.page);
+      await BridgeChatSyncCache.write(target.scope,'body',{key:'reply',version:'v1',offset:0},body);
+      if(native){
+        window.CodexBridgeNativeOffline={request:async event=>event.type==='read'&&event.body?{body}:{clearRevision:0,recordPages:1}};
+        BridgeChatSyncCache.nativeReady=Promise.resolve({recordPages:1});
+      }
+    }
+    f.timeline=new ChatTimeline({url:action=>'/fixture/'+action+'?id=fixture',request:target.request,
+      renderMeta(){},renderText:renderMarkdown,status:text=>f.status.push(text),syncTarget:target,
+      initialSync:{promise:f.initial,preview:cached?Promise.resolve(f.page):null,mayPreview:()=>true,valid:()=>true,close(){},cancel(){}}});
+    // No real Agent, notification, send, owner activation or draft persistence.
+    document.getElementById('message').value='保留这份未发送草稿';
+    f.start=f.timeline.start();
+  },{cached,long,savedBody,native});
+}
+
+test('notification detail consumes its completion before returning to a stale activity list',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(()=>{
+    const f=readingFixture;
+    currentId='reading-fixture';currentHost='local';clientNavigation.provider='codex';chatTimeline=f.timeline;
+    f.timeline.onReady=reportVisibleChat;
+    f.page.meta.status='idle';
+    f.activity={id:currentId,host:currentHost,connected:true,status:'active',turnId:'turn',turnStatus:'inProgress'};
+    sessionActivity.update([f.activity]);
+    const button=document.createElement('button');button.className='session';button.dataset.id=currentId;button.dataset.host=currentHost;
+    button.innerHTML='<strong>通知进入的聊天</strong>';$('sessions').replaceChildren(button);renderActivity();
+  });
+  await expect(page.locator('#sessions .session-indicator.running')).toHaveCount(1);
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+  await page.evaluate(()=>{
+    // The notification route never populated the activity list's terminal state.
+    // This is the first list refresh after leaving the displayed conversation.
+    $('app').classList.remove('chat-open');
+    sessionActivity.update([{...readingFixture.activity,status:'idle',turnStatus:'completed'}]);renderActivity();
+  });
+  await expect(page.locator('#sessions .session-indicator')).toHaveCount(0);
+  await page.evaluate(()=>{
+    sessionActivity.update([{...readingFixture.activity,status:'idle',turnId:'next-unseen-turn',turnStatus:'completed'}]);renderActivity();
+  });
+  await expect(page.locator('#sessions .session-indicator.completed')).toHaveCount(1);
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
+for(const native of [false,true])test((native?'native':'browser')+' saved complete reply paints before network and survives live promotion',async({page})=>{
+  await mount(page,{long:true,savedBody:true,native});
+  await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
+  expect(await page.evaluate(()=>readingFixture.calls.length)).toBe(0);
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
+  expect(await page.evaluate(()=>readingFixture.calls.length)).toBe(0);
+  expect(await page.evaluate(()=>{const t=readingFixture.timeline;return t.fullText(t.rows.get('reply').row);})).toBe(await page.evaluate(()=>readingFixture.complete));
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
+test('slow live updates stay quiet while explicit refresh and failures remain visible',async({page})=>{
+  await mount(page);await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await page.evaluate(()=>{
+    const f=readingFixture,s=f.timeline.sync;f.liveReads=0;
+    s.target.request=()=>{f.liveReads++;return new Promise(resolve=>{f.releaseLive=()=>resolve(f.page);});};
+    f.live=s.readChange();
+  });
+  await expect.poll(()=>page.evaluate(()=>readingFixture.liveReads)).toBe(1);
+  await page.waitForTimeout(350);
+  await expect(page.locator('#timeline > .chat-reading-feedback')).not.toHaveClass(/is-visible/);
+  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+  await page.evaluate(async()=>{readingFixture.releaseLive();await readingFixture.live;});
+});
+
+test('cached first screen stays readable under slow refresh and failed retry',async({page},info)=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await mount(page);
+  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+  const hint=page.locator('#timeline > .chat-reading-feedback');
+  await expect(hint.locator('button')).toHaveText('正在刷新…');await expect(hint).toHaveClass(/is-visible/);
+  await expect(page.locator('#older')).toBeHidden();
+  const before=await page.locator('#messages').evaluate(n=>n.getBoundingClientRect().top);
+  await hint.evaluate(n=>Promise.all(n.getAnimations({subtree:true}).map(a=>a.finished)));
+  await page.screenshot({path:info.outputPath('cache-refresh.png')});
+  await page.evaluate(async()=>{readingFixture.fail();await readingFixture.start;});
+  await expect(hint.locator('button')).toHaveText('暂未更新，点击重试');
+  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+  await hint.getByRole('button').click();await expect(hint).not.toHaveClass(/is-visible/);
+  expect(await page.locator('#messages').evaluate(n=>n.getBoundingClientRect().top)).toBeCloseTo(before,0);
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+  expect(await page.locator('#timeline').evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);expect(errors).toEqual([]);
+});
+
+test('a cache miss has a small initial hint and a quick response never flashes it',async({page})=>{
+  await mount(page,{cached:false});const hint=page.locator('#timeline > .chat-reading-feedback');
+  await expect(hint.locator('button')).toHaveText('正在加载…');await expect(hint).toHaveClass(/is-visible/);
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});await expect(hint).not.toHaveClass(/is-visible/);
+  await page.evaluate(()=>readingFixture.timeline.dispose());
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await expect(hint).not.toHaveClass(/is-visible/);
+});
+
+test('long Codex replies fill all chunks automatically without losing cached content or drafts',async({page},info)=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await mount(page,{long:true});
+  await expect(page.locator('#messages')).toContainText('完整回复');
+  expect(await page.evaluate(()=>readingFixture.calls.length)).toBe(0,'cached cursors cannot fetch bodies before live verification');
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
+  await expect(page.locator('#messages .detail-more:visible')).toHaveCount(0);
+  expect(await page.evaluate(()=>readingFixture.calls.filter(c=>c.mode==='body').length)).toBeGreaterThan(2);
+  expect(await page.evaluate(()=>readingFixture.timeline.fullText(readingFixture.rows[1]))).toBe(await page.evaluate(()=>readingFixture.complete));
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+  await page.locator('#timeline').evaluate(n=>n.scrollTop=0);await page.screenshot({path:info.outputPath('complete-reply.png')});expect(errors).toEqual([]);
+});
+
+for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' uses the same top feedback and automatic full replies',async({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.evaluate(async provider=>{
+    const root=document.createElement('div');root.className='app';root.dataset.agentReading='';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
+    const f=window.agentReading={provider,calls:[]},select=document.createElement('select');
+    f.bodyGate=new Promise(resolve=>{f.releaseBody=resolve;});
+    f.text='完整模型输出\n\n'+Array(100).fill('长回复应自动显示，保留中文与🧭。').join('\n\n')+'\n\nAGENT_REPLY_END';
+    const row={id:'reply',key:'reply',version:'v1',role:'assistant',phase:'final_answer',text:f.text.slice(0,80),truncated:true,detailCursor:'reply',order:0};
+    f.page={index:[row],rows:[row],turns:[],files:[],session:{id:'fixture',title:'独立阅读测试',status:'idle'},connected:true,capabilities:{send:false}};
+    const view=f.view=new DesktopSessionsView({root,select,notify(){},onSelect(){},csrf:()=>'',onUnauthorized(){},request:async url=>url.includes('/detail')?{session:{id:'fixture',title:'独立阅读测试'},messages:[],connected:true}:{sessions:[],connected:true}});
+    view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);await view.choose(provider);view.prepareChat('fixture');
+    view.input.value='保留 Agent 草稿';view.readFeedback=BridgeChatReading.feedback({viewport:view.messages,hasContent:()=>!!view.historyMessages?.length,retry(){}});
+    const promise=new Promise(resolve=>{f.release=()=>resolve({page:f.page});});
+    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'reading-fixture'});
+    const target={scope:BridgeChatSync.scope(provider,'local','fixture'),url:'/fixture/sync',provider,authorized:()=>true,request:async url=>{
+      const q=new URL(url,location.href).searchParams,offset=Number(q.get('offset'));f.calls.push({mode:q.get('mode'),offset});
+      if(offset===0)await f.bodyGate;
+      const chars=Array.from(f.text),end=Math.min(chars.length,offset+900);
+      return {key:'reply',version:'v1',offset,text:chars.slice(offset,end).join(''),next:end===chars.length?null:end,files:[]};
+    }};
+    f.start=view.startHistorySync(target,{promise,preview:Promise.resolve(f.page),valid:()=>true,mayPreview:()=>true,close(){},cancel(){}},()=>true,view.generation,view.detailRevision);
+  },provider);
+  const root=page.locator('[data-agent-reading]');await expect(root.locator('.ds-message-list,.ds-messages')).toContainText('完整模型输出');
+  await expect(root.locator('.chat-reading-feedback button')).toHaveText('正在刷新…');
+  expect(await page.evaluate(()=>agentReading.calls.length)).toBe(0);
+  await page.evaluate(async()=>{agentReading.release();await agentReading.start;});
+  await expect.poll(()=>page.evaluate(()=>agentReading.calls.length)).toBe(1);
+  // A file-list refresh replaces the row while its first body chunk is in flight.
+  await page.evaluate(()=>{
+    const f=agentReading,view=f.view;f.oldNode=view.messageNodes.get('reply').node;
+    view.sessionFiles=[{id:'file-refresh',path:'/fixture/readme.md',reference:'readme.md'}];view.renderMessages(view.historyMessages);
+  });
+  expect(await page.evaluate(()=>agentReading.oldNode.isConnected)).toBe(false);
+  await page.evaluate(()=>agentReading.releaseBody());
+  await expect(root).toContainText('AGENT_REPLY_END');await expect(root.locator('.detail-more:visible')).toHaveCount(0);
+  const offsets=await page.evaluate(()=>agentReading.calls.filter(call=>call.mode==='body').map(call=>call.offset));
+  expect(new Set(offsets).size).toBe(offsets.length);
+  await expect(root.locator('.ds-composer textarea')).toHaveValue('保留 Agent 草稿');expect(errors).toEqual([]);
+});
+
+test('a running turn without a final answer keeps its shaded locator through reconnection',async({page},info)=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await page.evaluate(()=>{
+    const f=readingFixture,t=f.timeline;f.startTime=Date.now()-125000;
+    f.running=[{key:'question',id:'question',version:'v1',role:'user',text:'执行中的原始输入',turnId:'running-turn',order:0},
+      {key:'progress',id:'progress',version:'v1',role:'assistant',phase:'commentary',text:Array(50).fill('正在执行，尚未生成最终回复。').join('\n\n'),turnId:'running-turn',order:1}];
+    f.runningPage={index:f.running,rows:f.running,turns:[{id:'running-turn',status:'inProgress',startedAt:f.startTime}],meta:{connected:true,requests:[]},files:[]};
+    t.sync.clearWindow();t.sync.accept(f.runningPage);t.following=false;
+    t.viewport.scrollTop=0;
+  });
+  const timer=page.locator('#messages .chat-turn-locator'),viewport=page.locator('#timeline');
+  await expect(timer).toHaveCount(1);await expect(timer).toContainText('用时 2 分钟');
+  await page.waitForFunction(()=>!readingFixture.timeline.suppress);
+  await viewport.evaluate(n=>n.scrollTop=0);
+  await expect(timer).not.toHaveClass(/is-stuck/);await expect(timer).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await viewport.evaluate(n=>n.scrollTop=n.scrollHeight);
+  await expect(timer).toHaveClass(/is-stuck/);await expect(timer).not.toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await timer.evaluate(n=>Promise.all(n.getAnimations({subtree:true}).map(a=>a.finished)));
+  await page.screenshot({path:info.outputPath('running-without-final.png')});
+  const start=await timer.evaluate(n=>n.__chatTurn.start);
+  await page.evaluate(async()=>{
+    const f=readingFixture,t=f.timeline;f.clockText=t.container.querySelector('.chat-turn-locator').textContent;
+    t.readFeedback.begin('manual');
+    t.sync.paint({cached:true});
+    await t.sync.mergeRecent({index:[],rows:[],meta:{loadingHistory:true,connected:false}},'live');
+  });
+  await expect(timer).toHaveClass(/is-stuck/);
+  const hint=page.locator('#timeline > .chat-reading-feedback');
+  await expect(hint).toHaveClass(/is-visible/);
+  const overlap=await page.evaluate(()=>{
+    const a=document.querySelector('#messages .chat-turn-locator').getBoundingClientRect(),b=document.querySelector('#timeline > .chat-reading-feedback button').getBoundingClientRect();
+    return Math.min(a.right,b.right)-Math.max(a.left,b.left)>0&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>0;
+  });
+  expect(overlap,'refresh feedback and the pinned clock must remain separately readable').toBe(false);
+  await hint.evaluate(n=>Promise.all(n.getAnimations({subtree:true}).map(a=>a.finished)));
+  await page.screenshot({path:info.outputPath('timer-refresh.png')});
+  expect(await timer.innerText()).toBe(await page.evaluate(()=>readingFixture.clockText));
+  await page.evaluate(async()=>{await readingFixture.timeline.sync.mergeRecent(readingFixture.runningPage,'live');});
+  expect(await timer.evaluate(n=>n.__chatTurn.start)).toBe(start);await expect(timer).toHaveClass(/is-stuck/);
+  await timer.click();await expect(timer).not.toHaveClass(/is-stuck/);await expect(timer).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+  // Native completion removes only floating behavior and keeps the recorded duration.
+  await page.evaluate(()=>{const f=readingFixture;f.timeline.sync.accept({...f.runningPage,turns:[{id:'running-turn',status:'completed',startedAt:f.startTime,completedAt:f.startTime+130000}]});});
+  await expect(page.locator('#messages .chat-turn-locator')).toHaveCount(0);
+  await expect(page.locator('#messages .chat-turn-completion')).toContainText('2 分钟 10 秒');
+});
+
+test('automatic reply completion above the reading position does not move the visible message',async({page})=>{
+  await mount(page,{cached:false});await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await page.evaluate(()=>{
+    const f=readingFixture,t=f.timeline;
+    f.longPart=new Promise(resolve=>{f.finishBody=()=>resolve({key:'long',version:'v1',offset:0,text:Array(140).fill('补齐较早回复的正文。').join('\n\n'),next:null,files:[]});});
+    t.readDetails=()=>f.longPart;
+    const rows=[{key:'long',id:'long',version:'v1',role:'assistant',text:'较早回复预览',truncated:true,detailCursor:'long',order:0},
+      {key:'anchor',id:'anchor',version:'v1',role:'assistant',text:Array(60).fill('继续阅读这里，不要跳转。').join('\n\n'),order:1}];
+    t.sync.clearWindow();t.sync.accept({index:rows,rows,meta:{requests:[]},files:[],turns:[]});
+  });
+  await page.waitForFunction(()=>!readingFixture.timeline.suppress);
+  await page.evaluate(()=>{const t=readingFixture.timeline,node=t.findNode('anchor');t.viewport.scrollTop+=node.getBoundingClientRect().top-t.viewport.getBoundingClientRect().top;t.following=false;t.anchor=t.capture();});
+  const anchor=page.locator('#messages [data-key=anchor]'),before=await anchor.evaluate(n=>n.getBoundingClientRect().top);
+  await page.evaluate(()=>readingFixture.finishBody());
+  await expect(page.locator('#messages [data-key=long] .message-body')).toContainText('补齐较早回复的正文。');
+  expect(Math.abs(await anchor.evaluate(n=>n.getBoundingClientRect().top)-before)).toBeLessThanOrEqual(1);
+});
+
+test('a long reply interrupted during reading resumes automatically on the next live refresh',async({page})=>{
+  await mount(page,{cached:false,long:true});
+  await page.evaluate(()=>{
+    const f=readingFixture,t=f.timeline,read=t.readDetails.bind(t);f.bodyFailure=true;
+    t.readDetails=(row,offset)=>offset>0&&f.bodyFailure?Promise.reject(Error('fixture dropped connection')):read(row,offset);
+    f.release();
+  });
+  await expect(page.locator('#messages .detail-more:visible')).toHaveText('读取失败，点击重试');
+  await expect(page.locator('#messages')).toContainText('第 20 段');
+  await page.evaluate(async()=>{readingFixture.bodyFailure=false;await readingFixture.timeline.sync.mergeRecent(readingFixture.page,'live');});
+  await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');await expect(page.locator('#messages .detail-more:visible')).toHaveCount(0);
+});
+
+for(const provider of ['claude','deepseek'])test(provider+' retries failed history from the real feedback button',async({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.evaluate(async provider=>{
+    const root=document.createElement('div');root.className='app';root.dataset.retryAgent='';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
+    const f=window.retryAgent={reads:0},row={id:'answer',key:'answer',version:'v1',role:'assistant',phase:'final_answer',text:'恢复后的完整回复。',order:0};
+    f.page={index:[row],rows:[row],turns:[],files:[],session:{id:'retry-fixture',title:'独立重试测试',status:'idle'},connected:true,capabilities:{send:false}};
+    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'retry-fixture'});
+    const view=f.view=new DesktopSessionsView({root,select:document.createElement('select'),notify(){},onSelect(){},csrf:()=>'',onUnauthorized(){},request:async url=>{
+      if(new URL(url,location.href).searchParams.get('mode')==='recent'){
+        f.reads++;if(f.reads===1)throw Error('fixture disconnected');
+        return new Promise(resolve=>{f.release=()=>resolve(f.page);});
+      }
+      return {sessions:[],connected:true};
+    }});
+    view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);await view.choose(provider);view.prepareChat('retry-fixture');
+    view.input.value='保留重试草稿';await view.detail(view.generation);
+  },provider);
+  const root=page.locator('[data-retry-agent]'),hint=root.locator('.chat-reading-feedback');
+  await expect(hint.getByRole('button')).toHaveText('暂未更新，点击重试');
+  expect(await page.evaluate(()=>retryAgent.reads)).toBe(1);
+  await hint.getByRole('button').click();
+  await expect.poll(()=>page.evaluate(()=>retryAgent.reads)).toBe(2);
+  await expect(hint.getByRole('button')).toBeDisabled();
+  await page.evaluate(async()=>{retryAgent.release();await retryAgent.view.syncTimeline.sync.starting;});
+  await expect(root.locator('.ds-message-list,.ds-messages')).toContainText('恢复后的完整回复。');
+  await expect(hint).not.toHaveClass(/is-visible/);await expect(root.locator('.ds-composer textarea')).toHaveValue('保留重试草稿');
+  expect(errors).toEqual([]);
+});
+
+test('a running turn without process rows or native start time still has a state locator',async({page})=>{
+  await mount(page,{cached:false});await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await page.evaluate(()=>{
+    const f=readingFixture,t=f.timeline,row={key:'running-input',id:'running-input',version:'v1',role:'user',text:'等待原生运行结果',turnId:'running',order:0};
+    f.noClock={index:[row],rows:[row],turns:[{id:'running',status:'inProgress'}],meta:{connected:true,requests:[]},files:[]};
+    t.sync.clearWindow();t.sync.accept(f.noClock);
+  });
+  const locator=page.locator('#messages .chat-turn-locator');
+  await expect(locator).toHaveText('正在思考与执行…');await expect(locator).toBeEnabled();
+  await locator.click();expect(await locator.evaluate(n=>n.__chatTurn.start)).toBeUndefined();
+  await page.evaluate(()=>readingFixture.timeline.sync.paint({cached:true}));await expect(locator).toHaveText('正在思考与执行…');
+  await page.evaluate(async()=>{await readingFixture.timeline.sync.mergeRecent(readingFixture.noClock,'live');});
+  await expect(locator).toHaveText('正在思考与执行…');
+  await page.evaluate(()=>{const f=readingFixture;f.timeline.sync.accept({...f.noClock,turns:[{id:'running',status:'completed'}]});});
+  await expect(locator).toHaveCount(0);await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});

@@ -7,7 +7,7 @@ const {createHash}=require('node:crypto');
 const {manifest}=require('../desktop/features/updates/updater.cjs');
 const version=require('../package.json').version;
 const publicKey=fs.readFileSync(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'),'utf8');
-const isAsset=name=>/\.(dmg|zip|exe|deb|AppImage|apk|ipa)$/.test(name)||name==='bridge-update.json';
+const isAsset=name=>/\.(dmg|zip|exe|deb|AppImage|apk|ipa|hap)$/.test(name)||name==='bridge-update.json';
 const digest=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function releaseAssetNames(v=version){
   const prefix=`Codex-Mobile-Bridge-${v}-`;
@@ -17,6 +17,7 @@ function releaseAssetNames(v=version){
     `${prefix}Linux-amd64.deb`,`${prefix}Linux-x86_64.AppImage`,
     `${prefix}Linux-arm64.deb`,`${prefix}Linux-arm64.AppImage`,
     `${prefix}Android.apk`,`${prefix}iOS-unsigned.ipa`,`${prefix}iOS-source.zip`,
+    `${prefix}HarmonyOS-unsigned.hap`,`${prefix}HarmonyOS-source.zip`,
     'bridge-update.json',
   ].sort();
 }

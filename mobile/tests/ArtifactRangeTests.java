@@ -20,7 +20,7 @@ public class ArtifactRangeTests {
   AtomicReference<String> expectedCookie=new AtomicReference<>("fixture=initial"),cookie=new AtomicReference<>("fixture=initial");
   AtomicReference<String> conflict=new AtomicReference<>();
   AtomicReference<Throwable> serverFailure=new AtomicReference<>();
-  server.createContext("/api/",e->{
+  HttpHandler rangeHandler=e->{
    try{
     requests.incrementAndGet();String scenario=e.getRequestURI().getQuery();
     require("BridgeMobile/0.1-Android".equals(e.getRequestHeaders().getFirst("User-Agent")),"native user agent");
@@ -43,7 +43,9 @@ public class ArtifactRangeTests {
     int finish=interruptFirst.getAndSet(false)?first+(last-first)/2:last;
     for(int offset=first;offset<=finish;offset+=16384){int count=Math.min(16384,finish-offset+1);e.getResponseBody().write(payload,offset,count);e.getResponseBody().flush();if("slow".equals(scenario))try{Thread.sleep(6);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();}}
    }catch(IOException cancelled){/* An intentional pause can close an in-flight response. */}catch(Throwable failure){serverFailure.compareAndSet(null,failure);}finally{try{e.close();}catch(Exception ignored){}}
-  });
+  };
+  String cloud=base+"/d/01234567-89ab-cdef-0123-456789abcdef";
+  server.createContext("/api/",rangeHandler);server.createContext(cloud.substring(base.length())+"/api/",rangeHandler);
   server.start();ArtifactDownload.Cookies cookies=()->{cookieReads.incrementAndGet();return cookie.get();};
   try{
    check(ArtifactDownload.accepts(base+WORKSPACE+"?path=test",base),"Claude workspace accepted");
@@ -82,6 +84,23 @@ public class ArtifactRangeTests {
    ArtifactDownload.Task large=new ArtifactDownload.Task(base+WORKSPACE+"?large",base,directory.toFile());large.run(cookies,null);check(large.state==ArtifactDownload.State.COMPLETE&&large.total==55L*1024*1024&&large.result().file.length()==large.total,"gateway-approved large workspace file streams to disk");large.cancel();clean(directory);
    ArtifactDownload.Task empty=new ArtifactDownload.Task(base+ATTACHMENT+"?empty",base,directory.toFile());empty.run(cookies,null);check(empty.state==ArtifactDownload.State.COMPLETE&&empty.total==0&&empty.result().file.length()==0,"416 empty file completes");empty.cancel();clean(directory);
    ArtifactDownload.Task cancelled=new ArtifactDownload.Task(base+ATTACHMENT+"?slow",base,directory.toFile());cancelled.run(cookies,t->{if(t.downloaded>0)t.cancel();});check(cancelled.state==ArtifactDownload.State.CANCELLED,"cancel active response");clean(directory);cancelled.run(cookies,null);check(cancelled.state==ArtifactDownload.State.CANCELLED,"cancelled task cannot restart");
+   expectedCookie.set("bridge_dev_web_client=initial");cookie.set("bridge_dev_web_client=initial");
+   ArtifactDownload.Task cloudTask=new ArtifactDownload.Task(cloud+WORKSPACE+"?slow",base,cloud,directory.toFile());AtomicBoolean cloudPause=new AtomicBoolean();
+   cloudTask.run(cookies,t->{if(t.downloaded>0&&cloudPause.compareAndSet(false,true))t.pause();});
+   check(cloudTask.state==ArtifactDownload.State.PAUSED&&cloudTask.resumable(),"cloud pause preserves resumable bytes");
+   long cloudOffset=cloudTask.downloaded;cookie.set("");cloudTask.run(cookies,null);
+   check(cloudTask.state==ArtifactDownload.State.FAILED&&cloudTask.downloaded==cloudOffset,"revoked cloud session does not append bytes");
+   expectedCookie.set("bridge_dev_web_client=renewed");cookie.set("bridge_dev_web_client=renewed");cloudTask.run(cookies,null);
+   check(cloudTask.state==ArtifactDownload.State.COMPLETE&&Arrays.equals(Files.readAllBytes(cloudTask.result().file.toPath()),payload),"cloud resume uses current cookies and preserves exact bytes");
+   check(cloudTask.origin.equals(base)&&cloudTask.scope.equals(cloud),"cloud resume retains saved owner and captured computer");cloudTask.cancel();clean(directory);
+   ArtifactDownload.Task cloudCancelled=new ArtifactDownload.Task(cloud+WORKSPACE+"?slow",base,cloud,directory.toFile());
+   cloudCancelled.run(cookies,t->{if(t.downloaded>0)t.cancel();});
+   check(cloudCancelled.state==ArtifactDownload.State.CANCELLED,"cloud connection removal cancels active download");clean(directory);
+   cloudCancelled.run(cookies,null);check(cloudCancelled.state==ArtifactDownload.State.CANCELLED,"cancelled cloud task never resumes");
+   ArtifactDownload.Task cloudRestart=new ArtifactDownload.Task(cloud+WORKSPACE+"?weak",base,cloud,directory.toFile());cloudRestart.run(cookies,null);
+   check(cloudRestart.state==ArtifactDownload.State.FAILED&&cloudRestart.restartRequired,"cloud invalid response requires restart");cloudRestart.cancel();clean(directory);
+   ArtifactDownload.Task retried=new ArtifactDownload.Task(cloudRestart.url,cloudRestart.origin,cloudRestart.scope,directory.toFile());
+   check(retried.scope.equals(cloud)&&retried.origin.equals(base),"cloud restart preserves both scopes");retried.cancel();
    if(serverFailure.get()!=null)throw new AssertionError("server assertion",serverFailure.get());
    System.out.println(checks+" resumable download checks passed (real HTTP Range, pause, renewed cookies, ETag, limits, cleanup)");
   }finally{server.stop(0);}

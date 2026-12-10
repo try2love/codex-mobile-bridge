@@ -57,6 +57,9 @@ async function main(){
   const runtime=path.join(path.dirname(executable),'resources/gateway/codex-mobile-gateway.exe');
   await fs.mkdir(path.join(root,'.tmp'),{recursive:true});
   const data=await fs.mkdtemp(path.join(root,'.tmp','Windows App \u4e2d\u6587 '));
+  // Exercise a real language transition even when the hosted OS starts in English.
+  await fs.mkdir(path.join(data,'desktop-runtime'),{recursive:true});
+  await fs.writeFile(path.join(data,'desktop-runtime/language.json'),JSON.stringify({language:'zh-CN'}));
   const port=await freePort(),debugPort=await freePort();
   const env={...process.env,CMB_DATA_DIR:data,PATH:path.join(process.env.SystemRoot,'System32')};
   for(const key of ['CMB_PYTHON','PYTHONPATH','PYTHONHOME','ELECTRON_RUN_AS_NODE'])delete env[key];
@@ -106,6 +109,7 @@ async function main(){
   launch();
   try{
     await connectApp();
+    assert.equal(await client.evaluate('document.documentElement.lang'),'zh-CN');
     assert.equal(await client.evaluate('typeof require'),'undefined');
     assert.equal(await client.evaluate('snapshot.preferences.port'),port);
     assert.equal(await client.evaluate('snapshot.notifications.enabled'),false);
@@ -115,13 +119,19 @@ async function main(){
     assert.equal(await client.evaluate("Boolean(document.getElementById('test-bark'))"),true);
     assert.equal(await client.evaluate("document.querySelectorAll('.connection-card').length"),3);
     // Only local access is started. The synthetic SSH/NAS entries never connect.
-    await client.evaluate("document.querySelector('[data-tab=network]').click();for(const node of document.querySelectorAll('[data-connection-field=enabled]')){node.checked=false;node.dispatchEvent(new Event('input',{bubbles:true}));}document.getElementById('lan').checked=false;document.getElementById('lan').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('settings').requestSubmit()");
-    await until(()=>client.evaluate('!dirty&&snapshot.preferences.connections.every(row=>!row.enabled)'),'Parallel connection settings');
+    await client.evaluate("document.querySelector('[data-tab=network]').click()");
+    const enabledConnections=await client.evaluate('snapshot.preferences.connections.filter(row=>row.enabled).map(row=>row.id)');
+    for(const id of enabledConnections){
+      await client.evaluate(`document.getElementById(${JSON.stringify('connection-'+id+'-enabled')}).click()`);
+      await until(()=>client.evaluate(`!networkApplying&&snapshot.preferences.connections.find(row=>row.id===${JSON.stringify(id)})?.enabled===false`),'Connection disabled: '+id);
+    }
+    await client.evaluate("document.getElementById('lan').click()");
+    await until(()=>client.evaluate('!networkApplying&&snapshot.preferences.lan===false'),'LAN disabled');
     assert.equal(await client.evaluate('snapshot.preferences.lan'),false);
     await client.evaluate("tab('overview')");
     await client.evaluate("document.getElementById('start').click()");started=true;
     await until(()=>client.evaluate('snapshot.runtime.running'),'Bundled gateway startup',90000);
-    assert.equal(await client.evaluate("document.getElementById('port').disabled"),true);
+    assert.equal(await client.evaluate("document.getElementById('port-trigger').disabled"),false);
     const base='http://127.0.0.1:'+port;
     assert.equal((await get(base+'/api/sessions')).status,401);
     for(const route of ['/','/app.js','/i18n.js','/markdown.js','/timeline.js','/vendor/katex/katex.min.js'])assert.equal((await get(base+route)).status,200,route);
@@ -134,10 +144,10 @@ async function main(){
       const filename=path.join(data,name+'.png');await fs.writeFile(filename,Buffer.from(image.data,'base64'));return filename;
     }
     const screenshots=[await screenshot('overview')];
-    await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('ntfy-topic').value='unsaved-topic';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('language').value='en';document.getElementById('language').dispatchEvent(new Event('change'))");
-    await until(()=>client.evaluate("document.documentElement.lang==='en'&&!document.getElementById('language').disabled"),'English switch');
+    await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('ntfy-topic').value='unsaved-topic';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-set-language=en]').click()");
+    await until(()=>client.evaluate("document.documentElement.lang==='en'&&!document.querySelector('[data-set-language=en]').disabled"),'English switch');
     assert.equal(await client.evaluate("document.getElementById('page-title').textContent"),require('../web/shared/i18n.js').dictionary['消息通知']);
-    assert.equal(await client.evaluate("document.getElementById('status').textContent"),'Running');
+    assert.equal(await client.evaluate("document.getElementById('hero-title').textContent"),'Gateway running');
     assert.equal(await client.evaluate("document.getElementById('ntfy-topic').value"),'unsaved-topic');
     assert.equal(await client.evaluate('dirty'),true);
     assert.equal(await client.evaluate("document.getElementById('save').textContent"),'Save settings');
@@ -148,9 +158,16 @@ async function main(){
       await client.evaluate(`tab('${panel}')`);
       assert.equal(await client.evaluate('document.documentElement.scrollWidth>innerWidth'),false,panel);
       screenshots.push(await screenshot('english-'+panel));
+      if(panel==='network'){
+        // Purchase content is supplied by the server; ordinary packaging smoke stays offline.
+        assert.equal(await client.evaluate("document.querySelector('[data-cloud-open-sponsor]').getAttribute('aria-controls')"),'cloud-sponsor-dialog');
+        assert.equal(await client.evaluate("document.querySelector('#cloud-sponsor-dialog').open"),false);
+        assert.equal(await client.evaluate("document.querySelector('[data-cloud-show-sponsor-qr]')===null"),true);
+        assert.equal(await client.evaluate("document.querySelector('[data-cloud-web-allow]').hidden"),true);
+      }
     }
-    await client.evaluate("document.getElementById('language').value='zh';document.getElementById('language').dispatchEvent(new Event('change'))");
-    await until(()=>client.evaluate("document.documentElement.lang==='zh-CN'&&!document.getElementById('language').disabled"),'Chinese switch');
+    await client.evaluate("document.querySelector('[data-set-language=zh]').click()");
+    await until(()=>client.evaluate("document.documentElement.lang==='zh-CN'&&!document.querySelector('[data-set-language=zh]').disabled"),'Chinese switch');
     assert.equal(await client.evaluate("document.getElementById('save').textContent"),'保存配置');
     assert.equal(await client.evaluate("document.getElementById('ntfy-topic').value"),'unsaved-topic');
     await client.call('Emulation.clearDeviceMetricsOverride');
@@ -189,15 +206,15 @@ async function main(){
     await client.evaluate("document.querySelector('[data-tab=overview]').click();document.getElementById('stop').click()");
     await until(()=>client.evaluate('!snapshot.runtime.running'),'Graceful stop');started=false;
     assert.equal((await worker('snapshot')).runtime.running,false);
-    await client.evaluate("document.getElementById('language').value='en';document.getElementById('language').dispatchEvent(new Event('change'))");
-    await until(()=>client.evaluate("document.documentElement.lang==='en'&&!document.getElementById('language').disabled"),'Persist English');
+    await client.evaluate("document.querySelector('[data-set-language=en]').click()");
+    await until(()=>client.evaluate("document.documentElement.lang==='en'&&!document.querySelector('[data-set-language=en]').disabled"),'Persist English');
     client.close();child.kill();await exited;launch();await connectApp();
     assert.equal(await client.evaluate('snapshot.notifications.hasBarkKey'),true);
     assert.equal(await client.evaluate('snapshot.notifications.barkKey'),'');
     assert.equal(await client.evaluate('snapshot.auth.sessionHours'),0);
     assert.equal(await client.evaluate('document.documentElement.lang'),'en');
-    assert.equal(await client.evaluate("document.getElementById('language').value"),'en');
-    assert.equal(await client.evaluate("document.getElementById('start').textContent"),'Start gateway');
+    assert.equal(await client.evaluate("document.querySelector('[data-set-language=en]').getAttribute('aria-pressed')"),'true');
+    assert.equal(await client.evaluate("document.getElementById('hero-start-label').textContent"),'Start gateway');
     assert.equal(await client.evaluate('snapshot.loginStartup.supported'),true);
     assert.equal(await client.evaluate("$('login-startup-setting').hidden"),false);
     const previousStartup=await client.evaluate('snapshot.loginStartup.enabled');

@@ -300,7 +300,7 @@ class ComposerToolbar {
       card.append(ComposerUI.node('strong', '', ComposerUI.t(status)), ComposerUI.node('p', '', row.body.text));
       const attachments=(row.body.attachments?.length||0)+(row.body.references?.length||0);
       if(attachments)card.append(ComposerUI.node('small','muted',ComposerUI.t('附件：')+attachments));
-      if (row.state === 'failed' && row.error) card.append(ComposerUI.node('small','muted',row.error));
+      if (row.state === 'failed' && row.error) card.append(ComposerUI.node('small','muted',ComposerUI.t(row.error)));
       if (row.state === 'checking') {
         card.append(ComposerUI.node('small','muted',ComposerUI.t('请检查原会话中的发送结果。')));
       } else {

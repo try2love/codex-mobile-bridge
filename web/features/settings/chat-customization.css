@@ -1,0 +1,125 @@
+[data-chat-layout] .message{font-size:var(--message-size);line-height:var(--message-leading);font-variant-numeric:tabular-nums}
+[data-chat-layout] .message.user{display:grid;grid-template-columns:fit-content(100%);justify-content:end;background:transparent;padding:0;border-radius:0}
+[data-chat-layout] .message .message-body{font-size:var(--message-size);font-family:inherit}
+[data-chat-layout] .message.user>.message-body{background:var(--user);border-radius:18px;padding:var(--bubble-padding) 14px}
+[data-chat-layout] .message>.message-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:var(--message-gap);font-size:var(--message-meta-size,var(--message-size));justify-content:var(--assistant-actions-align,start)}
+[data-chat-layout] .message.user>.message-actions{min-width:0;justify-content:var(--user-actions-align,end)}
+[data-chat-layout] .message.user>.timeline-attachments{text-align:right;min-width:0}
+[data-chat-layout] .message.user :is(.attachment-image,.artifact-image){margin-inline-start:auto;margin-inline-end:0}
+[data-chat-layout] .message-actions button{position:relative;align-items:center;justify-content:center;gap:6px;min-width:40px;min-height:40px;padding:4px 8px;border:0;background:transparent;color:var(--muted);font:inherit;line-height:1.4;border-radius:8px}
+[data-chat-layout] .message-actions button:active{background:var(--surface)}
+[data-chat-layout] .message-actions button:focus-visible{outline:1px solid var(--muted);outline-offset:1px}
+[data-chat-layout] .message-actions button:is(.message-copy,.message-quote,.message-edit,.message-fork)::before{content:'';display:block;flex:none;width:var(--message-icon-size,18px);height:var(--message-icon-size,18px);background:var(--muted);mask:var(--message-action-icon) center/contain no-repeat;transition:opacity .16s ease,transform .16s ease}
+[data-chat-layout][data-action-style=icons] .message-actions button:is(.message-copy,.message-quote,.message-edit,.message-fork){width:40px;padding:0;overflow:hidden;text-indent:-10000px;white-space:nowrap}
+[data-chat-layout][data-action-style=icons] .message-actions button:is(.message-copy,.message-quote,.message-edit,.message-fork)::before{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);text-indent:0}
+[data-chat-layout][data-action-style=text] .message-actions button:is(.message-copy,.message-quote,.message-edit,.message-fork)::before{display:none}
+[data-chat-layout] .message-actions .message-time{align-self:center;padding:4px 0;margin-inline:4px;font:inherit;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+[data-chat-layout] .message-actions .message-copy{order:var(--action-copy-order,0);display:var(--action-copy-display,inline-flex)}
+[data-chat-layout] .message-actions .message-quote{order:var(--action-quote-order,1);display:var(--action-quote-display,inline-flex)}
+[data-chat-layout] .message-actions .message-edit{order:var(--action-edit-order,2);display:var(--action-edit-display,inline-flex)}
+[data-chat-layout] .message-actions .message-fork{order:var(--action-fork-order,3);display:var(--action-fork-display,inline-flex)}
+[data-chat-layout] .message-actions .message-time{order:var(--action-time-order,4);display:var(--action-time-display,block)}
+[data-chat-layout] .message-actions [hidden]{display:none}
+[data-chat-layout] .chat-process-group:not(.is-prose):not(.is-single) .chat-process-group-body{max-block-size:var(--process-max-height,35dvh);overflow:auto}
+.workbench-tabs{transition:max-height .2s ease,min-height .2s ease,padding .2s ease,opacity .16s ease,border-width .2s ease;max-height:80px;overflow:hidden}
+.workbench-tabs.is-collapsed{max-height:0;min-height:0;padding-block:0;border-bottom-width:0;opacity:0;pointer-events:none}
+.wb-workspace-entry{display:inline-flex;align-items:center;justify-content:center;flex:none;width:40px;height:40px;padding:8px;border:0;background:transparent;color:var(--muted);border-radius:8px}
+.wb-workspace-entry svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
+.wb-workspace-entry:active{background:var(--surface)}
+.wb-open-pages{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.wb-open-pages button{max-width:100%;min-height:40px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);padding:6px 12px}
+.wb-new-tab .wb-tab-choices button{min-height:52px}
+.wb-customize-entry{margin-top:12px;width:100%;min-height:40px}
+.chat-customization{box-sizing:border-box;width:min(96vw,1180px);max-width:100%;height:92dvh;max-height:92dvh;margin:auto;padding:0;border:1px solid var(--line);border-radius:18px;background:var(--page);color:var(--text);box-shadow:0 16px 60px #0003;overflow:hidden;animation:chat-customization-enter .2s ease-out}
+.chat-customization[open]{display:flex;flex-direction:column}
+.chat-customization::backdrop{background:#0003}
+.chat-customization-head,.chat-customization-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;flex:none}
+.chat-customization-head h2{margin:0;font-size:17px;font-weight:600}
+.chat-customization :is(.chat-customization-head,.chat-customization-footer,.chat-customization-scope,.chat-preview-controls,.chat-customization-content) button{min-height:40px;font-size:14px}
+.chat-customization-scope{display:flex;gap:4px;margin:0 16px 10px;padding:3px;background:var(--surface);border-radius:10px;flex:none}
+.chat-customization-scope button{flex:1;border-radius:8px}
+.chat-customization-scope [aria-pressed=true]{background:var(--page);color:var(--text);box-shadow:0 1px 4px #0001}
+.chat-preview-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 16px 6px;flex:none}
+.chat-preview-actions{display:flex;align-items:center;gap:8px}
+.chat-preview-controls select{min-height:36px;max-width:60%;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:inherit;font-size:13px}
+.chat-customization-body{display:grid;grid-template-columns:minmax(0,calc(var(--chat-preview-ratio,50%) - 12px)) 24px minmax(0,1fr);min-height:0;flex:1;border-top:1px solid var(--line)}
+.chat-customization-preview{position:relative;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;background:var(--page);text-align:start}
+.chat-customization-preview[data-chat-layout=narrow]{width:min(100%,430px);justify-self:center;box-sizing:border-box}
+.chat-customization-divider{position:relative;cursor:col-resize;touch-action:none;user-select:none;-webkit-user-select:none;outline-offset:-4px}
+.chat-customization-divider::before{content:'';position:absolute;inset:0 50%;width:1px;background:var(--line)}
+.chat-customization-divider::after{content:'';position:absolute;left:50%;top:50%;width:4px;height:40px;border-radius:4px;transform:translate(-50%,-50%);background:var(--muted);opacity:.55;transition:opacity .16s}
+.chat-customization-divider:is(:hover,:focus-visible)::after,.is-resizing>.chat-customization-divider::after{opacity:1}
+.chat-customization-divider:focus-visible{outline:1px solid var(--muted)}
+.chat-customization-body.is-resizing{cursor:col-resize;user-select:none;-webkit-user-select:none}
+.chat-preview-timeline{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;padding:6px 14px;scrollbar-width:thin}
+.chat-preview-messages{display:flex;flex-direction:column;gap:var(--message-gap);min-width:0;max-width:790px;margin:auto}
+.chat-preview-messages>.message{margin-block:0}
+.chat-preview-messages>.message.user{align-self:flex-end;max-width:92%;margin-left:20px}
+.chat-preview-tabs{display:flex;align-items:center;justify-content:space-between;padding:0 8px;flex:none;min-height:36px;font-size:13px}
+.chat-preview-tabs strong{font-weight:500}
+.chat-preview-tabs[data-pinned=false]>strong{visibility:hidden}
+.chat-preview-tools{display:flex;flex-wrap:wrap;gap:4px;padding:4px 8px;border-block:1px solid var(--line)}
+.chat-preview-tools[hidden]{display:none}
+.chat-preview-tools button{display:inline-flex;align-items:center;gap:6px}
+.chat-preview-composer{display:flex;align-items:flex-end;gap:8px;flex:none;padding:6px 10px;border-top:1px solid var(--line);background:var(--page)}
+.chat-preview-composer textarea{flex:1;min-width:0;resize:none;border:0;border-radius:8px;padding:6px 8px;font:inherit;font-size:var(--message-size);line-height:1.35;background:var(--surface);color:var(--text)}
+.chat-preview-composer button{border-radius:12px;min-width:60px}
+.chat-preview-panel{position:absolute;inset:0;background:var(--page);overflow:auto;display:flex;flex-direction:column;z-index:2;animation:chat-customization-enter .16s ease-out}
+.chat-preview-panel>.message-body,.chat-preview-panel>p{padding:8px 16px;margin:0}
+.chat-preview-terminal{padding:16px;font:var(--code-size,13px)/1.6 ui-monospace,monospace;color:var(--text);background:var(--surface);margin:0;min-height:100%;overflow:auto}
+.chat-preview-panel-head{display:flex;align-items:center;gap:8px;padding:8px 12px;flex:none}
+.chat-preview-panel-head button{margin-left:auto}
+.chat-customization.is-full-preview{width:100%;height:100dvh;max-height:100dvh;max-width:100%;margin:0;border:0;border-radius:0}
+.chat-customization.is-full-preview .chat-customization-scope,.chat-customization.is-full-preview .chat-customization-content,.chat-customization.is-full-preview .chat-customization-divider,.chat-customization.is-full-preview .chat-customization-footer,.chat-customization.is-full-preview>.chat-preview-controls button{display:none}
+.chat-customization.is-full-preview>.chat-customization-body{display:flex;justify-content:center}
+.chat-customization.is-full-preview .chat-customization-preview{flex:1;height:auto;min-height:0;border-bottom:0}
+.chat-customization.is-full-preview .chat-customization-preview[data-chat-layout=narrow]{max-width:430px;border-inline:1px solid var(--line)}
+.chat-customization.is-full-preview .chat-preview-composer{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.chat-customization.is-full-preview .chat-preview-composer textarea{max-width:790px}
+.chat-customization-confirm{max-width:min(360px,calc(100vw - 32px));box-sizing:border-box;padding:20px;border:1px solid var(--line);border-radius:18px;background:var(--page);color:var(--text);box-shadow:0 16px 60px #0003;animation:chat-customization-enter .16s ease-out}
+.chat-customization-confirm::backdrop{background:#0004}
+.chat-customization-confirm h2{font-size:17px;margin:0 0 16px}
+.chat-customization-confirm-actions{display:flex;flex-direction:column;gap:6px}
+.chat-customization-confirm-actions button{min-height:44px;border-radius:10px}
+.chat-customization-confirm .destructive{color:var(--red)}
+.chat-customization-content{padding:0 16px 16px;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;min-height:0;min-width:0}
+.chat-customization-content fieldset{margin:16px 0 0;padding:0;border:0;min-width:0}
+.chat-customization-content legend{font-size:14px;font-weight:600;margin-bottom:8px;padding:0}
+.chat-customization-row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;font-size:14px}
+.chat-customization-row select{max-width:66%;min-width:0;padding:7px 8px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:8px;font:inherit}
+.chat-customization-content input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);flex:none}
+.chat-customization-slider{display:grid;grid-template-columns:1fr auto;gap:6px;font-size:14px;padding:8px 0}
+.chat-customization-slider output{font-variant-numeric:tabular-nums;color:var(--muted)}
+.chat-customization-slider>input{grid-column:1/-1;width:100%;accent-color:var(--accent);margin:0;min-height:28px}
+.chat-customization-follow{grid-column:1/-1;display:flex;align-items:center;gap:8px;min-height:32px;color:var(--muted);font-size:13px}
+.chat-customization-order-row{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;border-radius:8px;background:var(--page)}
+.chat-customization-order-row>span{flex:1;min-width:0}
+.chat-customization-order-name{display:flex;align-items:center;gap:8px}
+.chat-customization-order-label{min-width:0;overflow-wrap:anywhere}
+.chat-customization-order-row>button{min-width:36px;padding:0}
+.chat-customization-drag{touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;color:var(--muted)}
+.chat-customization-order-row.is-dragging{background:var(--surface);box-shadow:0 2px 10px #0001}
+.chat-customization-footer{border-top:1px solid var(--line);padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.chat-customization-footer .primary{min-width:88px;border-radius:10px}
+.chat-customization :is(button,select,input):focus-visible{outline:1px solid var(--muted);outline-offset:2px}
+.chat-customization.is-closing{opacity:0;transform:translateY(10px);transition:opacity .16s,transform .16s}
+@keyframes chat-customization-enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:720px){
+  .chat-customization{width:100%;height:96dvh;max-height:96dvh;margin:auto 0 0;border-radius:18px 18px 0 0;border-bottom:0}
+  .chat-customization-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,calc(var(--chat-preview-ratio,50%) - 12px)) 24px minmax(0,1fr)}
+  .chat-customization-divider,.chat-customization-body.is-resizing{cursor:row-resize}
+  .chat-customization-divider::before{inset:50% 0;width:auto;height:1px}
+  .chat-customization-divider::after{width:40px;height:4px}
+  .chat-preview-controls{margin-inline:12px;gap:4px}.chat-preview-actions{gap:4px}
+  .chat-preview-controls button{padding-inline:6px}
+  .message-actions button{touch-action:manipulation}
+}
+@media(prefers-reduced-motion:reduce){.workbench-tabs,.chat-customization,.chat-customization.is-closing{animation:none;transition:none}}
+[data-chat-layout] .message-actions .message-copy{--message-action-icon:var(--bridge-ui-copy)}
+[data-chat-layout] .message-actions .message-quote{--message-action-icon:var(--bridge-ui-quote)}
+[data-chat-layout] .message-actions .message-edit{--message-action-icon:var(--bridge-ui-edit)}
+[data-chat-layout] .message-actions .message-fork{--message-action-icon:var(--bridge-ui-fork)}
+[data-chat-layout] .message-actions .message-copy[data-copied=true]{--message-action-icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20d%3D%22m5%2012%205%205L20%207%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E")}
+.bridge-ui-icon{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.bridge-control-hint{position:fixed;z-index:10000;max-width:min(280px,calc(100vw - 16px));padding:6px 9px;border-radius:7px;background:var(--text);color:var(--page);font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;pointer-events:none;opacity:0;transition:opacity .12s}
+.bridge-control-hint.is-visible{opacity:1}

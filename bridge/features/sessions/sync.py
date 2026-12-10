@@ -24,11 +24,11 @@ def digest(value):
 def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
-        'recent': {'limit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText'},
+        'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},
-        'body': {'key', 'offset', 'version', 'ifVersion'},
+        'body': {'key', 'offset', 'version', 'ifVersion', 'fileIndex'},
         'watch': {'ifVersion', 'waitMs'},
     }
     if mode in fields and mode != 'watch':
@@ -50,7 +50,7 @@ def parse_query(query):
             if value != '1':
                 raise ValueError('无效同步参数')
             value = True
-        elif name in ('limit', 'offset', 'waitMs'):
+        elif name in ('limit', 'turnLimit', 'offset', 'waitMs', 'fileIndex'):
             if not value.isascii() or not value.isdigit() or len(value) > 9:
                 raise ValueError('无效同步参数')
             value = int(value)
@@ -58,6 +58,8 @@ def parse_query(query):
                 raise ValueError('同步等待超过限制')
             if name == 'limit' and not 1 <= value <= 100:
                 raise ValueError('无效同步页大小')
+            if name == 'turnLimit' and not 1 <= value <= 25:
+                raise ValueError('无效同步回合数')
         elif not (_VERSION if name in ('version', 'ifVersion') else _ITEM).fullmatch(value):
             if not (name == 'after' and value == 'latest'):
                 raise ValueError('无效同步游标')
@@ -98,7 +100,7 @@ def cursors(row):
     return {'detailCursor': row['key']}
 
 
-def select_page(timeline, mode, limit=20, before=None, start=None, end=None):
+def select_page(timeline, mode, limit=20, before=None, start=None, end=None, turnLimit=None):
     """Return a contiguous projection, including the initial input of a cut turn."""
     source = timeline.conversation_rows
     positions = timeline.conversation_positions
@@ -119,6 +121,9 @@ def select_page(timeline, mode, limit=20, before=None, start=None, end=None):
     default_count = 20 if mode == 'recent' else limit
     anchors = [i for i in range(stop) if primary(source[i])]
     first = anchors[-default_count] if len(anchors) >= default_count else 0
+    if mode == 'recent' and turnLimit is not None:
+        recent_turns = set(list(dict.fromkeys(row['turnId'] for row in source[:stop]))[-turnLimit:])
+        first = next((i for i, row in enumerate(source[:stop]) if row['turnId'] in recent_turns), 0)
     if not before and first:
         first_turn = source[first]['turnId']
         initial = next((i for i, row in enumerate(source[:first])
@@ -187,7 +192,7 @@ def page(timeline, mode, *, known=None, ifVersion=None, omitTurn=(), indexOnly=F
     index_fields = ('key', 'version', 'role', 'kind', 'turnId', 'turnStatus', 'turnStartedAt', 'turnCompletedAt',
                     'turnCompletionKnown', 'timestamp', 'originalQuestion', 'phase', 'interaction', 'editable', 'forkable',
                     'editMessageId', 'forkMessageId', 'revertMessageId', 'revertStepIndex', 'order',
-                    'detailCursor', 'processCursor', 'model', 'effort')
+                    'detailCursor', 'processCursor', 'model', 'effort', 'activityType', 'commandActions')
     index = [{**{key: row[key] for key in index_fields if key in row},
               **({'model': row.get('model'), 'effort': row.get('effort')} if assistant_output(row) else {})}
              for row in rows]
@@ -264,8 +269,9 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
         while first and known.get(group[first - 1]['key']) == group[first - 1]['version']:
             row = group[first - 1]
             item = {field: row[field] for field in
-                    ('key', 'version', 'role', 'kind', 'title', 'toolName', 'status', 'turnId', 'turnStatus',
-                     'phase', 'timestamp', 'interaction', 'originalQuestion', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort') if field in row}
+                    ('key', 'version', 'role', 'kind', 'title', 'toolName', 'activityType', 'commandActions', 'status', 'turnId', 'turnStatus',
+                     'phase', 'timestamp', 'interaction', 'originalQuestion', 'turnStartedAt', 'turnCompletedAt', 'turnCompletionKnown', 'model', 'effort', 'agentEvent') if field in row}
+            item.update({field: row[field] for field in ('activityInputLength', 'activityOutputOffset') if field in row})
             if assistant_output(row):
                 item.update(model=row.get('model'), effort=row.get('effort'))
             item.update(order=row['order'] - group[0]['order'], detailCursor=row['key'])
@@ -284,15 +290,18 @@ def process(timeline, *, key, before=None, after=None, limit=20, known=None, ifV
             'hasMore': bool(result['next']), 'deleted': deleted, 'files': []}
 
 
-def body(timeline, *, key, offset=0, version=None, ifVersion=None):
+def body(timeline, *, key, offset=0, version=None, ifVersion=None, fileIndex=None):
     position = timeline.positions.get(key)
     if position is None:
         raise SyncCursorChanged('这条内容已更新，正在更新聊天')
     entry = timeline.rows[position]
+    if fileIndex is not None:
+        return timeline.detail(timeline.cursor(key), offset=offset, version=version, fileIndex=fileIndex)
     if ifVersion == entry['version']:
         detail = timeline.detail(timeline.cursor(key), offset=offset, version=version)
         reused_bytes = len(detail['text'].encode('utf-8'))
         return {'key': key, 'version': ifVersion, 'notModified': True, 'files': [],
+                **{field: detail[field] for field in ('activityType', 'commandActions') if field in detail},
                 **({'reusedBytes': reused_bytes} if reused_bytes else {})}
     return timeline.detail(timeline.cursor(key), offset=offset, version=version)
 

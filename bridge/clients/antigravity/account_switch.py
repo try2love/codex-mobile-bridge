@@ -15,7 +15,14 @@ def switch_account(store, adapter, descriptor, identifier):
             target = endpoint(surface, adapter.home)
             native.bind_server(plan, target)
             if adapter.hooks:
-                adapter.hooks.assert_account_idle()
+                store_obj = getattr(adapter, 'store', None)
+                if store_obj is not None and hasattr(store_obj, 'resolve_session'):
+                    def _label_session(sid):
+                        row = store_obj.resolve_session(sid)
+                        return (row or {}).get('title') or ''
+                    adapter.hooks.assert_account_idle(session_label=_label_session)
+                else:
+                    adapter.hooks.assert_account_idle()
             adapter.cli.assert_idle(surface, target['identity'])
             verify_endpoint(target)
             native.verify(plan)
@@ -23,6 +30,8 @@ def switch_account(store, adapter, descriptor, identifier):
         # This retains the existing all-writers-stopped checks, conditional
         # rollback and read-back verification. No profile tree is copied.
         result = store.restore(identifier)
+        if hasattr(adapter.cli, '_invalidate_trajectories_cache'):
+            adapter.cli._invalidate_trajectories_cache()
         if not plan:
             return result
         try:
@@ -31,6 +40,9 @@ def switch_account(store, adapter, descriptor, identifier):
             # Once native startup may have happened, its credential refreshes
             # must not be overwritten by a speculative rollback or a retry.
             return {**result, 'message': '登录配置已应用，但未确认原客户端重新打开；请在电脑端检查。未重复启动，未回退或清除配置。'}
+        finally:
+            if hasattr(adapter.cli, '_invalidate_trajectories_cache'):
+                adapter.cli._invalidate_trajectories_cache()
         # Starting a process is not proof of login. public() derives activeIds
         # exclusively from GetUserStatus; never assign a last-switched ID.
         try:

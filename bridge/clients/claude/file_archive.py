@@ -7,20 +7,14 @@ import sys
 import shutil
 import re
 import shlex
-import threading
-from collections import OrderedDict
 from functools import lru_cache
 import uuid
 import tempfile
 from pathlib import Path
 
-# Populated only after native picker hide/restore acceptance for an exact version.
-VERIFIED_PICKER_VERSIONS = {
-    ('darwin', '2.1.292'): '97a01e5bc74a199e67189435d0331ea3a24eac2e07db4b76d9148c5b0386138f',
-    ('linux', '2.1.308'): '356733f185fa988e6bf3aa9a555269fdd167982a2e2a80d3c8a78037bb92ad58',
-}
-_verified_versions = OrderedDict()
-_version_lock = threading.Lock()
+ARCHIVE_VALIDATOR_REVISION = 1
+ARCHIVE_CHECKS = ('isolated', 'visibleCurrent', 'visibleAll', 'hiddenCurrent',
+                  'hiddenAll', 'restoredCurrent', 'restoredAll', 'bytesPreserved')
 
 
 def _binary_stamp(path):
@@ -29,33 +23,73 @@ def _binary_stamp(path):
 
 
 def supported(binary, environment):
-    if not any(platform == sys.platform for platform, version in VERIFIED_PICKER_VERSIONS):
+    """Read a host-local native acceptance receipt; discovery never starts a CLI."""
+    if sys.platform not in ('darwin', 'linux') or not environment.get('CLAUDE_CONFIG_DIR'):
         return False
     try:
-        path = Path(binary).resolve(strict=True)
-        stamp = _binary_stamp(path)
-        digest = _binary_hash(str(path), *stamp)
-        if not any(platform == sys.platform and expected == digest
-                   for (platform, version), expected in VERIFIED_PICKER_VERSIONS.items()):
+        directory = Path(environment['CLAUDE_CONFIG_DIR'])
+        receipt = capability_path(directory)
+        _private_capability(receipt.parent)
+        _private_capability(receipt)
+        if not receipt.is_file() or receipt.stat().st_size > 16384:
             return False
-        # Only a successful exact-binary proof is reusable. Auth, process/task
-        # ownership and archive guards are still checked afresh by the caller.
-        key = (sys.platform, str(path), *stamp, digest)
-        with _version_lock:
-            version = _verified_versions.get(key)
-            if version is not None:
-                return _binary_stamp(path) == stamp and VERIFIED_PICKER_VERSIONS.get((sys.platform, version)) == digest
-            result = subprocess.run([str(path), '--version'], env=environment, capture_output=True,
-                                    text=True, timeout=5)
-            version = result.stdout.split()[0]
-            if result.returncode or VERIFIED_PICKER_VERSIONS.get((sys.platform, version)) != digest or _binary_stamp(path) != stamp:
-                return False
-            _verified_versions[key] = version
-            if len(_verified_versions) > 8:
-                _verified_versions.popitem(last=False)
-            return True
-    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        value = json.loads(receipt.read_text('utf-8'))
+        if (not isinstance(value, dict) or value.get('schema') != 1
+                or value.get('validatorRevision') != ARCHIVE_VALIDATOR_REVISION
+                or value.get('profile') != _identity(directory)
+                or not _complete_checks(value.get('checks'))):
+            return False
+        return value.get('binary') == capability_identity(binary)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return False
+
+
+def capability_path(directory):
+    directory = Path(directory)
+    _owned(directory)
+    for parent in directory.parents:
+        if parent.is_symlink():
+            raise ValueError('Claude 归档能力记录路径不可验证')
+    return directory/'bridge-capabilities'/'file-archive.json'
+
+
+def _private_capability(path):
+    _owned(path)
+    if path.stat().st_mode & 0o077:
+        raise ValueError('Claude 归档能力记录必须为当前用户私有')
+    for parent in path.parents:
+        if parent.is_symlink():
+            raise ValueError('Claude 归档能力记录路径不可验证')
+
+
+def capability_identity(binary):
+    path = Path(binary).resolve(strict=True)
+    stamp = _binary_stamp(path)
+    digest = _binary_hash(str(path), *stamp)
+    if _binary_stamp(path) != stamp:
+        raise ValueError('Claude 原生程序在核验期间变化')
+    return {'platform': sys.platform, 'path': str(path), 'stamp': list(stamp), 'sha256': digest}
+
+
+def record_capability(directory, binary, identity, checks):
+    """Called by the explicit isolated validator, never by ordinary discovery."""
+    if (sys.platform not in ('darwin', 'linux')
+            or not _complete_checks(checks)
+            or capability_identity(binary) != identity):
+        raise ValueError('Claude 原生归档验收未完成或程序已变化')
+    path = capability_path(directory)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    _private_capability(path.parent)
+    if path.exists() or path.is_symlink():
+        _private_capability(path)
+    _write(path, {'schema': 1, 'validatorRevision': ARCHIVE_VALIDATOR_REVISION,
+                  'profile': _identity(directory), 'binary': identity, 'checks': checks})
+    return path
+
+
+def _complete_checks(checks):
+    return (isinstance(checks, dict) and set(checks) == set(ARCHIVE_CHECKS)
+            and all(checks[name] is True for name in ARCHIVE_CHECKS))
 
 
 @lru_cache(maxsize=8)

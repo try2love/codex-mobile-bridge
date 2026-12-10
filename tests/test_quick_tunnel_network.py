@@ -41,6 +41,21 @@ class QuickTunnelNetworkTests(unittest.TestCase):
         self.assertEqual(self.tunnel.url, 'https://existing.trycloudflare.com')
         self.process.terminate.assert_not_called()
 
+    def test_failed_child_restarts_back_off_and_stable_connection_resets_delay(self):
+        waits = []
+        def wait(delay):
+            waits.append(delay)
+            return len(waits) > 8
+        def spawn():
+            return len(waits) == 7
+        self.tunnel.broken.set()
+        with patch.object(self.tunnel.closed, 'wait', side_effect=wait), \
+             patch.object(self.tunnel, '_spawn', side_effect=spawn), \
+             patch.object(self.tunnel, '_retire'), patch.object(self.tunnel, 'status'), \
+             patch.object(self.tunnel, 'clock', side_effect=[0, 31]):
+            self.tunnel._supervise()
+        self.assertEqual(waits, [0, 2, 4, 8, 16, 32, 60, 2, 4])
+
     def test_two_explicit_failures_after_grace_trigger_recovery_with_cooldown(self):
         with patch.object(self.tunnel, '_local_readiness', return_value=False) as ready:
             self.tunnel.network_changed()

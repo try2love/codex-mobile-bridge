@@ -18,6 +18,7 @@ android = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/MainActivit
 monitor = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/TaskNotifications.java').read_text(encoding="utf-8")
 assert 'root.post(this::requestStartupNotifications)' in android
 methods = section(android, ' void toggleBackgroundNotifications()', ' void testNotification()')
+methods = methods.replace('SharedPreferences.Editor edit', 'Prefs edit')
 methods += next(line for line in android.splitlines() if 'public void onRequestPermissionsResult(' in line)
 channel = section(monitor, ' static void createChannel(', '\n}')
 channel = channel.replace('android.media.AudioAttributes', 'AudioAttributes').replace('android.provider.Settings', 'Settings')
@@ -33,10 +34,12 @@ class AudioAttributes {static final int USAGE_NOTIFICATION=5,CONTENT_TYPE_SONIFI
 class NotificationChannel {String id,sound;int importance;AudioAttributes audio;NotificationChannel(String i,String name,int level){id=i;importance=level;}void setSound(String uri,AudioAttributes attrs){sound=uri;audio=attrs;}}
 class NotificationManager {static final int IMPORTANCE_HIGH=4;boolean enabled=true;int creates;Map<String,NotificationChannel> channels=new HashMap<>();boolean areNotificationsEnabled(){return enabled;}NotificationChannel getNotificationChannel(String id){return channels.get(id);}void createNotificationChannel(NotificationChannel value){creates++;channels.put(value.id,value);}}
 class MobileStrings {static String text(Context c,String s){return s;}}
+class AppUpdateNotifications {static final String ENABLED="appUpdateNotifications";}
 class Prefs {Map<String,Boolean> values=new HashMap<>();boolean contains(String k){return values.containsKey(k);}boolean getBoolean(String k,boolean d){return values.getOrDefault(k,d);}Prefs edit(){return this;}Prefs putBoolean(String k,boolean v){values.put(k,v);return this;}void apply(){}}
 class TaskNotifications extends Context { CHANNEL }
 class MonitorService {static int starts,refreshes;static boolean succeeds=true;static void refresh(){refreshes++;}static boolean startBackground(MainActivity app){starts++;if(!succeeds)app.prefs.putBoolean("backgroundNotifications",false);return succeeds;}}
 class MainActivity extends Activity {
+ Object cloudScanner;void launchCloudScanner(){}
  Prefs prefs=new Prefs();int permission=-1,requests,code,monitors,other;List<String> messages=new ArrayList<>();
  int checkSelfPermission(String p){return permission;}
  void requestPermissions(String[] p,int c){requests++;code=c;}
@@ -54,7 +57,8 @@ public class NotificationPermissions {
   MainActivity granted=new MainActivity();granted.permission=0;granted.requestStartupNotifications();check(granted.requests==0&&granted.prefs.getBoolean("alerts",false),"already authorized upgrade enables alerts");
   Build.VERSION.SDK_INT=32;MainActivity old=new MainActivity();old.requestStartupNotifications();check(old.requests==0&&old.prefs.getBoolean("alerts",false),"old Android enables without runtime prompt");MainActivity blocked=new MainActivity();blocked.manager.enabled=false;blocked.requestStartupNotifications();check(!blocked.prefs.getBoolean("alerts",true),"respect system block on old Android");
   Build.VERSION.SDK_INT=35;MainActivity manual=new MainActivity();manual.onRequestPermissionsResult(22,new String[]{"notifications"},new int[]{-1});check(manual.messages.get(0).equals("请在系统设置中允许通知。"),"notification denial must not show camera copy");
-  MonitorService.starts=0;MonitorService.refreshes=0;MainActivity background=new MainActivity();background.permission=0;background.toggleBackgroundNotifications();check(background.prefs.getBoolean("backgroundNotifications",false)&&background.prefs.getBoolean("alerts",false)&&MonitorService.starts==1,"background enabled manually");background.toggleBackgroundNotifications();check(!background.prefs.getBoolean("backgroundNotifications",true)&&MonitorService.refreshes==1,"manual pause refreshes service");
+  MonitorService.starts=0;MonitorService.refreshes=0;MainActivity background=new MainActivity();background.permission=0;background.toggleBackgroundNotifications();check(background.prefs.getBoolean("backgroundNotifications",false)&&!background.prefs.getBoolean("alerts",false)&&MonitorService.starts==1,"background enabled manually without changing task alert choice");background.toggleBackgroundNotifications();check(!background.prefs.getBoolean("backgroundNotifications",true)&&MonitorService.refreshes==1,"manual pause refreshes service");
+  MainActivity independent=new MainActivity();independent.prefs.putBoolean("alerts",true).putBoolean("backgroundNotifications",true);independent.toggleNotifications();check(independent.prefs.getBoolean("backgroundNotifications",false),"update reception survives task alerts off");independent.prefs.putBoolean("appUpdateNotifications",false).putBoolean("alerts",true);independent.toggleNotifications();check(!independent.prefs.getBoolean("backgroundNotifications",true),"no background when all alert types are off");
   MainActivity permission=new MainActivity();permission.toggleBackgroundNotifications();check(permission.code==26&&!permission.prefs.getBoolean("backgroundNotifications",false),"background waits for explicit permission");permission.permission=0;permission.onRequestPermissionsResult(26,new String[]{"notifications"},new int[]{0});check(permission.prefs.getBoolean("backgroundNotifications",false),"permission grant starts background");
   MonitorService.succeeds=false;MainActivity failed=new MainActivity();failed.permission=0;failed.toggleBackgroundNotifications();check(!failed.prefs.getBoolean("backgroundNotifications",true)&&failed.messages.size()==1,"failed launch rolls back preference and explains recovery");
   System.out.println("PASS Android startup grant/deny/dismiss, upgrade, stored settings, channel sound and mute preservation");

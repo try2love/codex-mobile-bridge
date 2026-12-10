@@ -575,6 +575,72 @@ class CliBridgeTests(CliBridgeFixture):
             'status': 'disconnected', 'clientId': 'desktop-owner'}})
         self.assertFalse(session.connected)
 
+    def test_existing_desktop_owner_activation_waits_for_snapshot_access(self):
+        self.use_ide_origin()
+        self.cli.available.return_value = False
+        self.desktop_owner()
+        session = self.bridge.session(self.thread_id, attach=False)
+        allow_snapshot, access_started, release_access, decision = (threading.Event() for _ in range(4))
+        outcome = {}
+        worker = None
+        follow, access = self.bridge.ipc.follow, self.bridge._access
+
+        class ActivationCondition(threading.Condition):
+            def __enter__(self):
+                # Wake the test when activation attempts the publication lock,
+                # or when the old implementation has already returned below.
+                if threading.current_thread() is worker and access_started.is_set():
+                    decision.set()
+                return super().__enter__()
+
+        session.condition = ActivationCondition(threading.RLock())
+
+        def publish(*args, **kwargs):
+            self.assertTrue(allow_snapshot.wait(5), 'activation did not reach its endpoint check')
+            return follow(*args, **kwargs)
+
+        def calculate_access(origin, current=None):
+            if current is session and session.connected:
+                access_started.set()
+                self.assertTrue(release_access.wait(5), 'snapshot publication was not released')
+            return access(origin, current)
+
+        def endpoint_changed():
+            allow_snapshot.set()
+            self.assertTrue(access_started.wait(5), 'snapshot did not reach access calculation')
+            return False
+
+        def activate():
+            try:
+                result = self.bridge.activate(self.thread_id)
+                outcome['session'] = result
+                outcome['access'] = dict(result.access)
+            except BaseException as exc:
+                outcome['error'] = exc
+            finally:
+                decision.set()
+
+        worker = threading.Thread(target=activate)
+        self.bridge.ipc.follow = Mock(side_effect=publish)
+        self.bridge.ipc.endpoint_changed = Mock(side_effect=endpoint_changed)
+        with patch.object(self.bridge, '_access', side_effect=calculate_access):
+            try:
+                worker.start()
+                self.assertTrue(decision.wait(5), 'activation neither waited nor returned')
+            finally:
+                allow_snapshot.set()
+                release_access.set()
+                worker.join(5)
+                self.wait_for_background_read()
+        self.assertFalse(worker.is_alive(), 'activation did not finish')
+        if 'error' in outcome:
+            raise outcome['error']
+        self.assertIs(outcome['session'], session)
+        self.assertTrue(outcome['access']['canChangeModel'])
+        self.assertEqual(outcome['access']['runtime'], 'desktop')
+        self.assertTrue(outcome['access']['canConfigure'])
+        self.cli.attach.assert_not_called()
+
     def test_desktop_owner_disconnect_after_goal_has_history_only_window_then_rejoins(self):
         self.use_ide_origin()
         completed = {**self.native_state, 'threadGoal': {

@@ -201,6 +201,17 @@ class LoginHttpTests(unittest.TestCase):
         client.close()
         return result
 
+    def test_display_identity_is_authenticated_and_independent_of_session_namespace(self):
+        self.assertNotIn('displayPreferences', self.request('/api/auth')[2])
+        token, _ = self.server.auth.new_session('127.0.0.1', 'BridgeMobile/0.1-Android')
+        cookie = self.server.auth.cookie_name + '=' + token
+        identity = self.server.display_gateway_id
+        self.server.auth.session_sync = {'version': 1, 'gatewayId': 'separate-cloud-history'}
+        auth = self.request('/api/auth', headers={'Cookie': cookie})[2]
+        self.assertEqual(auth['displayPreferences'], {'version': 1, 'gatewayId': identity, 'sync': True})
+        self.assertEqual(auth['sessionSync']['gatewayId'], 'separate-cloud-history')
+        self.assertNotIn('displayPreferences', self.request('/api/auth', headers={'Cookie': cookie + 'invalid'})[2])
+
     def test_live_remaining_attempts_reload_block_and_no_public_unblock(self):
         for remaining in range(4, -1, -1):
             status, _, value = self.request('/api/login', {'username': 'tester', 'password': 'wrong'})

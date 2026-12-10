@@ -33,4 +33,50 @@ struct MobileRelease {
             return MobileRelease(version: version, notes: String((row["body"] as? String ?? "").prefix(12000)))
         }.max { newer($1.version, than: $0.version) }
     }
+
+    // Only the authenticated gateway's bounded iOS catalog is accepted. URLs
+    // are derived locally; an Android APK or an arbitrary link is never used.
+    static func announcement(_ snapshot: [String: Any], current: String) -> MobileRelease? {
+        guard snapshot["schema"] as? Int == 1 else { return nil }
+        let rows = snapshot["platform"] as? String == "iOS" ? snapshot["releases"] :
+            (snapshot["platforms"] as? [String: Any])?["iOS"]
+        guard let rows = rows as? [[String: Any]], rows.count <= 2 else { return nil }
+        return rows.compactMap { row -> MobileRelease? in
+            guard let version = row["version"] as? String, version.count <= 80,
+                  newer(version, than: current), current.contains("-") || (row["prerelease"] as? Bool == false && !version.contains("-")),
+                  let size = row["size"] as? Int, size > 0, size <= 512 * 1024 * 1024,
+                  let digest = row["sha256"] as? String, digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return nil }
+            return MobileRelease(version: version, notes: String((row["notes"] as? String ?? "").prefix(12000)))
+        }.max { newer($1.version, than: $0.version) }
+    }
+}
+
+/// Reminder state is app-wide and separate from per-gateway task cursors.
+final class MobileUpdateNotice {
+    private let defaults: UserDefaults
+    private let current: String
+    private var channel: String { MobileRelease.channel(current) }
+    init(defaults: UserDefaults, current: String) { self.defaults = defaults; self.current = current }
+    var enabled: Bool {
+        get { defaults.object(forKey: "appUpdateNotifications") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "appUpdateNotifications") }
+    }
+    func receive(_ snapshot: [String: Any]) {
+        guard enabled, let candidate = MobileRelease.announcement(snapshot, current: current) else { return }
+        if let old = latest(), MobileRelease.newer(old.version, than: candidate.version) { return }
+        defaults.set(["version": candidate.version, "notes": candidate.notes], forKey: "app-update-latest:" + channel)
+    }
+    func latest() -> MobileRelease? {
+        guard let row = defaults.dictionary(forKey: "app-update-latest:" + channel), let version = row["version"] as? String,
+              MobileRelease.newer(version, than: current), current.contains("-") || !version.contains("-") else { return nil }
+        return MobileRelease(version: version, notes: String((row["notes"] as? String ?? "").prefix(12000)))
+    }
+    func pending() -> MobileRelease? {
+        guard enabled, let value = latest(),
+              defaults.string(forKey: "app-update-shown:" + channel) != value.version,
+              defaults.string(forKey: "skip-mobile-update:" + channel) != value.version else { return nil }
+        return value
+    }
+    func shown(_ value: MobileRelease) { defaults.set(value.version, forKey: "app-update-shown:" + channel) }
+    func skip(_ value: MobileRelease) { defaults.set(value.version, forKey: "skip-mobile-update:" + channel); shown(value) }
 }

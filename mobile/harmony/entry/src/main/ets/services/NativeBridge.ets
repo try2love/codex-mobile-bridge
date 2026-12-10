@@ -1,7 +1,11 @@
 import { webview } from '@kit.ArkWeb';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import { DocumentGuard } from './DocumentGuard';
 import { NativePreferences } from './NativePreferences';
+import { GatewayHttp } from './GatewayHttp';
+import { DeviceBinding } from './DeviceBinding';
+import { ArchiveObject } from './OfflineArchive';
 
 interface DisplayRequest {
   id: string;
@@ -10,15 +14,29 @@ interface DisplayRequest {
   value?: Object;
 }
 
+const MAX_BLOB_SAVE_BYTES = 18 * 1024 * 1024;
+const MAX_BLOB_PAYLOAD_CHARS = 26 * 1024 * 1024;
+
 export class NativeBridge {
   private controller: webview.WebviewController;
   private guard: DocumentGuard;
   private prefs: NativePreferences;
   private token: string;
+  private displayBinding: string = '';
+  private displayIdentity: Promise<string> | null = null;
+  channels: ((value: string) => string | null) | undefined = undefined;
   offline: ((value: string) => string | null) | undefined = undefined;
   systemBars: ((top: string, bottom: string, current: () => boolean) => void) | undefined = undefined;
+  saveFile: ((name: string, bytes: Uint8Array, current: () => boolean) => void) | undefined = undefined;
   constructor(controller: webview.WebviewController, guard: DocumentGuard, prefs: NativePreferences, token: string) {
     this.controller = controller; this.guard = guard; this.prefs = prefs; this.token = token;
+  }
+
+  private static sanitizeFilename(raw: Object | undefined): string {
+    const rawName = typeof raw === 'string' ? raw : 'download';
+    let name = rawName.replace(/\\/g, '/').split('/').pop() || 'download';
+    name = name.replace(/[\u0000-\u001f\u007f]/g, '_').trim();
+    return !name || name === '.' || name === '..' ? 'download' : name.slice(0, 180);
   }
 
   prompt(url: string, message: string, value: string): string | null {
@@ -37,6 +55,23 @@ export class NativeBridge {
       pasteboard.getSystemPasteboard().setDataSync(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value));
       return 'copied';
     }
+    if (action === 'codexbridge-save-file') {
+      if (!this.saveFile || value.length > MAX_BLOB_PAYLOAD_CHARS || !this.guard.consumeTouch()) { return null; }
+      try {
+        const parsed = JSON.parse(value) as Record<string, Object>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { return null; }
+        const dataBase64 = parsed['dataBase64'];
+        if (typeof dataBase64 !== 'string') { return null; }
+        const bytes = dataBase64.length > 0 ? new util.Base64Helper().decodeSync(dataBase64) : new Uint8Array(0);
+        if (bytes.byteLength > MAX_BLOB_SAVE_BYTES) { return null; }
+        const safeName = NativeBridge.sanitizeFilename(parsed['name']);
+        const generation = this.guard.generation;
+        this.saveFile(safeName, bytes, () => this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation));
+        return 'saving';
+      } catch {
+        return null;
+      }
+    }
     if (action === 'codexbridge-theme' && ['system', 'light', 'dark'].includes(value)) {
       this.prefs.save('theme', value).catch(() => {}); return 'saved';
     }
@@ -50,21 +85,43 @@ export class NativeBridge {
       const generation = this.guard.generation;
       this.display(command, generation).catch(() => {}); return 'queued';
     }
-    if (action === 'codexbridge-channels' || action === 'codexbridge-uu') { return '{}'; }
+    if (action === 'codexbridge-channel-failure') { return this.channels ? this.channels('failure') : null; }
+    if (action === 'codexbridge-channels') { return this.channels ? this.channels(value) : '{}'; }
+    if (action === 'codexbridge-uu') { return '{}'; }
     if (action === 'codexbridge-modal') { return 'saved'; }
     return null;
   }
 
   private async display(command: DisplayRequest, generation: number): Promise<void> {
-    let value: Object | null = null;
-    if (command.op === 'write') {
-      if (!command.value || typeof command.value !== 'object' || Array.isArray(command.value)) { return; }
-      await this.prefs.save(command.key, JSON.stringify(command.value)); value = true;
-    } else {
-      const raw = this.prefs.read(command.key); value = raw ? JSON.parse(raw) as Object : null;
+    const base = this.guard.base, cookie = DeviceBinding.cookies(base);
+    const current = (): boolean => this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation) && DeviceBinding.cookies(base) === cookie;
+    let value: Object | null = null, ok = true;
+    try {
+      if (!cookie || !current()) { return; }
+      const binding = JSON.stringify([generation, base, cookie]);
+      if (this.displayBinding !== binding || !this.displayIdentity) {
+        this.displayBinding = binding;
+        this.displayIdentity = new GatewayHttp(5000).json(base, '/api/auth', cookie).then(result => {
+          const auth = result as ArchiveObject, display = auth['displayPreferences'] as ArchiveObject;
+          if (!current() || auth['authenticated'] !== true) { throw new Error('登录已变化'); }
+          return display?.['version'] === 1 && typeof display['gatewayId'] === 'string' && /^[a-f0-9]{32}$/.test(display['gatewayId'] as string) ?
+            'gateway:' + display['gatewayId'] : 'origin:' + base;
+        });
+      }
+      const scope = await this.displayIdentity;
+      if (!current()) { return; }
+      if (command.op === 'write') {
+        if (!command.value || typeof command.value !== 'object' || Array.isArray(command.value)) { return; }
+        await this.prefs.save(command.key, JSON.stringify(command.value), scope); value = true;
+      } else {
+        const raw = this.prefs.read(command.key, scope); value = raw ? JSON.parse(raw) as Object : null;
+      }
+    } catch {
+      if (!current()) { return; }
+      this.displayIdentity = null; ok = false;
     }
-    if (!this.guard.accepts(this.controller.getUrl(), this.controller.getUrl(), generation)) { return; }
-    const reply = JSON.stringify({ id: command.id, ok: true, value });
+    if (!current()) { return; }
+    const reply = JSON.stringify({ id: command.id, ok, value });
     await this.controller.runJavaScript('window.BridgeMobileStorage?.receive(' + JSON.stringify(this.token) + ',' + reply + ')');
   }
 }

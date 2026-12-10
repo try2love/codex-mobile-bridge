@@ -1,5 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const crypto=require('node:crypto');
 const {stripTypeScriptTypes}=require('node:module'),{DatabaseSync}=require('node:sqlite');
 
 async function fixture(){
@@ -106,12 +107,13 @@ test('Harmony lists attachment-, Skill-, and work-mode-only drafts without chat 
  }finally{f.close();}
 });
 
-function bridgeFixture(f){
- const replies=[],base='https://gateway.example';
+function bridgeFixture(f,base='https://gateway.example'){
+ const replies=[];
+ f.context.Digest={sha256:async value=>crypto.createHash('sha256').update(value).digest('hex')};
  f.context.url={URL:{parseURL:value=>new URL(value)}};
  f.context.webview={WebCookieManager:{fetchCookieSync:()=> 'session=fixture'}};
  f.context.DeviceBinding={cookies:()=> 'session=fixture',capture:async()=>{},clear:async()=>{}};
- for(const name of ['GatewayUrl','DocumentGuard','GatewayHttp','OfflineBridge']){
+ for(const name of ['GatewayUrl','CloudScope','DocumentGuard','GatewayHttp','OfflineBridge']){
   const text=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/'+name+'.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class').replaceAll('export interface','interface');
   vm.runInContext(stripTypeScriptTypes(text)+'\nglobalThis.'+name+'='+name+';',f.context);
  }
@@ -121,7 +123,7 @@ function bridgeFixture(f){
  const proof={authenticated:true,sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)}};
  bridge.http.json=async()=>proof;
  const send=value=>bridge.enqueue(JSON.stringify({requestId:String(replies.length+1),gatewayId:'a'.repeat(32),identity:'b'.repeat(64),...value}));
- return {bridge,replies,proof,send};
+ return {bridge,replies,proof,send,guard};
 }
 test('Harmony archive requires independent gateway proof and rejects page-supplied account identities',async()=>{
  const f=await fixture();try{
@@ -156,5 +158,32 @@ test('a late Harmony authentication proof cannot reauthorize an account after lo
   release(b.proof);await new Promise(setImmediate);
   assert.equal(f.sql.prepare('SELECT status FROM accounts').get().status,'loggedOut');
   assert(b.replies.some(reply=>reply.ok===false));assert.equal(b.bridge.account,null);
+ }finally{f.close();}
+});
+
+test('Harmony cloud preview reads the exact valid archive without establishing write authority',async()=>{
+ const f=await fixture();try{
+  const base='http://127.0.0.1:32123',address='https://'+'a'.repeat(64)+'.cloud.codexbridge.invalid',rawGateway='a'.repeat(32),identity='b'.repeat(64);
+  const b=bridgeFixture(f,base);f.context.CloudScope.add({origin:base,archiveOrigin:address,authority:'c'.repeat(32)});
+  const gateway=await f.context.CloudScope.gateway(base,rawGateway),account=await f.archive.bind(address,'Cloud',gateway,identity);
+  await f.archive.merge(account,{sessionId:f.session,title:'Saved cloud chat',source:'live',syncedAt:100,clearRevision:account.revision,turns:[{id:'turn',questionTime:100,messages:[message('answer','Saved text',1)]}]});
+  let calls=0;b.bridge.http.json=async()=>{calls++;throw Error('Must not authenticate to preview');};
+  b.send({type:'preview',action:'list'});await new Promise(setImmediate);
+  assert.equal(b.replies.at(-1).ok,true);assert.equal(b.replies.at(-1).value.composerWritable,false);assert.equal(b.replies.at(-1).value.sessions[0].title,'Saved cloud chat');
+  assert.equal(b.bridge.account,null);assert.equal(calls,0);
+  b.send({type:'preview',action:'composerWrite',sessionId:f.session,value:{draft:{text:'No'}}});await new Promise(setImmediate);assert.equal(b.replies.at(-1).ok,false);
+  b.send({type:'preview',action:'list',identity:'d'.repeat(64)});await new Promise(setImmediate);assert.equal(b.replies.at(-1).ok,false);
+  await f.archive.status(account,'loggedOut');b.send({type:'preview',action:'list'});await new Promise(setImmediate);assert.equal(b.replies.at(-1).ok,false);
+  assert.equal(calls,0);
+ }finally{f.close();}
+});
+
+test('self-hosted handoff links the existing archive only after fresh native identity verification',async()=>{
+ const f=await fixture();try{
+  const b=bridgeFixture(f);let target='http://192.168.1.2:8787';b.bridge.route=()=>target;
+  const old=await f.archive.forAddress('https://gateway.example');assert.ok(old);
+  await b.bridge.move('https://gateway.example');const linked=await f.archive.forAddress(target);assert.equal(linked.id,old.id);
+  target='https://other.example';b.bridge.http.json=async()=>({...b.proof,sessionSync:{...b.proof.sessionSync,identity:'c'.repeat(64)}});
+  await assert.rejects(b.bridge.move('https://gateway.example'));assert.equal(await f.archive.forAddress(target),null);
  }finally{f.close();}
 });

@@ -203,9 +203,16 @@ def write_json(path, value):
         return
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    data = (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+        os.chmod(temporary, 0o600)
+        temporary.replace(path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def valid_url(value, allow_path=False):
@@ -411,10 +418,15 @@ def publish(config, title, body, click=''):
     if config.get('token'):
         headers['Authorization'] = 'Bearer ' + config['token']
     request = Request(server + '/', data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers)
-    with build_opener(NoRedirect(), HTTPSHandler(context=client_context())).open(request, timeout=8) as response:
-        if not 200 <= response.status < 300:
-            raise RuntimeError('ntfy 未接受通知')
-        response.read(65536)
+    try:
+        with build_opener(NoRedirect(), HTTPSHandler(context=client_context())).open(request, timeout=8) as response:
+            if not 200 <= response.status < 300:
+                raise RuntimeError('ntfy 未接受通知')
+            response.read(65536)
+    except HTTPError as error:
+        if getattr(error, 'fp', None) is not None:
+            error.close()
+        raise
 
 
 def publish_bark(config, title, body, click=''):
@@ -599,6 +611,16 @@ def channels(config):
     return result
 
 
+def _desktop_detail_reader(selected):
+    """Use only an explicitly implemented optional notification detail reader."""
+    if callable(getattr(type(selected), 'notification_detail', None)):
+        return selected.notification_detail
+    instance_dict = getattr(selected, '__dict__', None)
+    if isinstance(instance_dict, dict) and callable(instance_dict.get('notification_detail')):
+        return instance_dict['notification_detail']
+    return None
+
+
 class Notifications:
     def __init__(self, bridge, data_dir, origins=lambda: [], public_url=lambda: '', *, desktop_sessions=None):
         self.bridge, self.data_dir, self.origins = bridge, Path(data_dir), origins
@@ -606,12 +628,14 @@ class Notifications:
         self.desktop_sessions = desktop_sessions
         self.desktop_poll_at = 0
         self.desktop_details = {}
-        self.desktop_cursor = 0
+        self.desktop_read_order = {}
+        self.desktop_read_sequence = 0
         self.lock = threading.RLock()
         self.delivery_lock = threading.Lock()
         self.delivery_wakeup = threading.Event()
         self.delivery_queue = {}
         self.delivery_worker = None
+        self.push_worker = None
         self.closed = threading.Event()
         self.ledger = read_json(self.data_dir/'notification-delivery.json', {})
         self.completions = read_json(self.data_dir/'notification-completions.json', {})
@@ -695,7 +719,7 @@ class Notifications:
             return policy['notifyOnCompletion' if event['kind'] == 'completion' else 'notifyOnRequest']
         snapshot = self.mobile.read(after, allowed)
         return {**snapshot, 'enabled': enabled, 'clients': [
-            {**row, 'unread': snapshot['unread'][row['id']]} for row in clients]}
+            {**row, 'unread': snapshot['unread'].get(row['id'], 0)} for row in clients]}
 
     def start(self):
         self.delivery_worker = threading.Thread(target=self._delivery_run, daemon=True)
@@ -714,6 +738,8 @@ class Notifications:
             self.worker.join(timeout=2)
         if self.delivery_worker:
             self.delivery_worker.join(timeout=2)
+        if self.push_worker:
+            self.push_worker.join(timeout=2)
         for session in self.attached.values():
             session.watched = False
 
@@ -915,10 +941,18 @@ class Notifications:
                 pending = previous['pending'] + [t['turnId'] for t in turns if t.get('turnId') in eligible and t.get('status') == 'completed']
                 current['pending'] = list(dict.fromkeys(pending))
                 # A reconnect may temporarily supply only an older page or no turns.
-                if previous['anchor'] is not None and anchor is None and not any(t.get('turnId') in previous['running'] or t.get('status') == 'inProgress' for t in turns):
+                if (previous['anchor'] is not None and anchor is None
+                        and not (ordered and type(previous.get('sequence')) is not int)
+                        and not any(t.get('turnId') in previous['running'] or t.get('status') == 'inProgress' for t in turns)):
                     current['anchor'] = previous['anchor']
                 present = {t.get('turnId') for t in turns}
-                current['running'] += [turn_id for turn_id in previous['running'] if turn_id not in present]
+                carried = [turn_id for turn_id in previous['running'] if turn_id not in present]
+                # A failed live turn can recover between polls without another
+                # observed inProgress snapshot. Retain eligibility, not an alert.
+                recovering = [t['turnId'] for t in turns if t.get('turnId') in eligible
+                              and t.get('status') in ('failed', 'blocked')
+                              and t.get('endReason') not in ('aborted', 'interrupted', 'forked')]
+                current['running'] += recovering + carried[:64]
             current['pending'] = [turn_id for turn_id in current['pending'] if not self.ledger.get(self._delivery_key(row, turn_id, completion=True, target=target), {}).get('delivered')]
             if current != previous:
                 self.completions[key] = current
@@ -955,18 +989,55 @@ class Notifications:
             if ordered and previous and type(previous.get('sequence')) is int:
                 newer = [t for t in turns if t['sequence'] > previous['sequence']]
             known = (previous or {}).get('turns', {})
+            pending = (previous or {}).get('pending') or ''
+            delivery = self._delivery_key(row, pending, completion='attention', target=target)
+            if self.ledger.get(delivery, {}).get('delivered'):
+                pending = ''
+            if ordered and previous and type(previous.get('sequence')) is not int and anchor is None and not newer:
+                # Re-baseline an unsequenced record whose old anchor scrolled off the tail page.
+                migrated_turns = {
+                    turn['turnId']: {
+                        'status': ('inProgress' if turn.get('willRetry') is True else turn.get('status')),
+                        'episode': known.get(turn['turnId'], {}).get('episode', 0),
+                        'sequence': turn['sequence'],
+                    }
+                    for turn in turns
+                }
+                self.attention[key] = {
+                    'anchor': turns[-1]['turnId'],
+                    'turns': dict(list(migrated_turns.items())[-128:]),
+                    'pending': pending,
+                    'title': row.get('title') or previous.get('title') or '聊天',
+                    'sequence': max(t['sequence'] for t in turns),
+                }
+                write_json(self.data_dir/'notification-attention.json', self.attention)
+                return [delivery] if pending else []
             # A truncated/older page is not a recovery or a new failure.
-            if previous and anchor is None and not newer and not any(known.get(t['turnId'], {}).get('status') == 'inProgress' for t in turns):
+            # A live run is also a safe new baseline when pagination has removed
+            # the old anchor. Otherwise a long Codex chat remains permanently
+            # frozen at its first page and never observes later failures.
+            # Unseen terminal history alone still cannot create an alert.
+            if previous and anchor is None and not newer and not any(
+                    t.get('status') == 'inProgress' or t.get('willRetry') is True
+                    or known.get(t['turnId'], {}).get('status') == 'inProgress' for t in turns):
                 return []
             eligible = {t['turnId'] for t in newer}
             observed = dict(known)
-            pending = ''
+            # A migrated pending failure may be outside this page. Preserve it
+            # until delivered, superseded by a new turn, or observed recovering.
+            pending = '' if newer else pending
+            try:
+                pending_turn = json.loads(pending)[0] if pending else None
+            except (ValueError, TypeError, IndexError):
+                pending_turn = None
             for turn in turns:
                 identifier = turn['turnId']
                 status = turn.get('status')
                 if turn.get('willRetry') is True:
                     status = 'inProgress'
                 failed = status in ('failed', 'blocked') and turn.get('endReason') not in ('aborted', 'interrupted', 'forked')
+                if identifier == pending_turn and not failed:
+                    pending = ''
                 old = known.get(identifier, {})
                 episode = old.get('episode', 0)
                 new_boundary = ordered and type(old.get('sequence')) is int and turn['sequence'] > old['sequence']
@@ -1295,14 +1366,26 @@ class Notifications:
         listed = time.monotonic()
         rows = manager.notification_rows()
         logging.debug('notification stage=desktop-list work_ms=%.1f count=%d', (time.monotonic() - listed) * 1000, len(rows))
+        visible = {(row['host'], row['id']) for row in rows}
+        self.desktop_read_order = {key: order for key, order in self.desktop_read_order.items() if key in visible}
         if not rows:
             return False
-        # Rotate bounded history reads so one large client's history cannot block
-        # permission notifications or continuously reread every idle transcript.
-        offset = self.desktop_cursor % len(rows)
-        rows = rows[offset:] + rows[:offset]
-        self.desktop_cursor = (offset + 8) % len(rows)
+        # Prioritize active or recently changed sessions so cold-cache backfill
+        # never starves live completion notifications behind idle chats.
         changed, reads = False, 0
+        active_or_changed, cold_candidates = [], []
+
+        def dispatch_turns(item_row, item_current, item_title, turns):
+            nonlocal changed
+            previews = ({t['turnId']: self._answer_preview(t) for t in turns if t.get('turnId')}
+                        if config.get('includeAnswer') else {})
+            for channel, target in targets.items():
+                keys = self._completion_pending({**item_current, 'title': item_title}, turns, target)
+                changed = self._dispatch(config, item_row, item_title, channel, target, keys, True,
+                                         answer_previews=previews) or changed
+                keys = self._attention_pending({**item_current, 'title': item_title}, turns, target)
+                changed = self._dispatch(config, item_row, item_title, channel, target, keys, 'attention') or changed
+
         for row in rows:
             if self.closed.is_set():
                 break
@@ -1326,13 +1409,34 @@ class Notifications:
             key = (row['host'], row['id'])
             signature = (row.get('updatedAt'), row.get('status'), row.get('error'))
             cached = self.desktop_details.get(key)
-            if cached is None or cached[0] != signature or row.get('status') == 'active':
-                if reads >= 8:
-                    continue
+            if row.get('status') == 'active' or (cached is not None and cached[0] != signature):
+                active_or_changed.append((row, selected, current, title, key, signature))
+            elif cached is None:
+                cold_candidates.append((row, selected, current, title, key, signature))
+            else:
+                dispatch_turns(row, current, title, cached[1])
+
+        active_or_changed.sort(key=lambda item: self.desktop_read_order.get(item[4], 0))
+        cold_candidates.sort(key=lambda item: (self.desktop_read_order.get(item[4], 0),
+                                               -float(item[0].get('updatedAt') or 0)))
+        # Active/changed rows lead, but reserve one slot for cold history when
+        # both queues remain busy. Failed reads advance the same fair rotation.
+        active_budget = 7 if cold_candidates else 8
+        for limit, batch in ((active_budget, active_or_changed), (8, cold_candidates)):
+            for row, selected, current, title, key, signature in batch:
+                if self.closed.is_set():
+                    break
+                if reads >= limit:
+                    break
                 reads += 1
+                self.desktop_read_sequence += 1
+                self.desktop_read_order[key] = self.desktop_read_sequence
                 try:
                     read_started = time.monotonic()
-                    detail = selected.call(row['provider'], 'detail', row['id'])
+                    detail_reader = _desktop_detail_reader(selected)
+                    detail = (detail_reader(row['provider'], row['id'])
+                              if detail_reader is not None else
+                              selected.call(row['provider'], 'detail', row['id']))
                     logging.debug('notification stage=desktop-detail provider=%s work_ms=%.1f',
                                  row['provider'], (time.monotonic() - read_started) * 1000)
                     if detail.get('connected') is False or not isinstance(detail.get('turns'), list):
@@ -1341,12 +1445,7 @@ class Notifications:
                     self.desktop_details[key] = cached
                 except (OSError, ValueError):
                     continue
-            for channel, target in targets.items():
-                keys = self._completion_pending({**current, 'title': title}, cached[1], target)
-                previews = {t['turnId']: self._answer_preview(t) for t in cached[1] if t.get('turnId')} if config.get('includeAnswer') else {}
-                changed = self._dispatch(config, row, title, channel, target, keys, True, answer_previews=previews) or changed
-                keys = self._attention_pending({**current, 'title': title}, cached[1], target)
-                changed = self._dispatch(config, row, title, channel, target, keys, 'attention') or changed
+                dispatch_turns(row, current, title, cached[1])
         return changed
 
     def _status(self, channel=None, **values):

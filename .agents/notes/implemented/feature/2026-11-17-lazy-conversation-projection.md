@@ -2,6 +2,8 @@
 
 Status: implemented
 
+普通模型正文改为自动连续补齐，见[缓存首屏与完整回复](../bug-fix/2026-12-09-chat-cache-first-screen-and-complete-replies.md)；有界传输与过程分页继续保留。
+
 当前 UI 的分组展示与聚合读取已由[恢复逐条中间过程展示](../simplification/2026-11-19-unfold-native-chat-process.md)取代；下文保留原决定及兼容端点背景。
 
 [同轮过程折叠](../bug-fix/2026-11-19-native-turn-process-disclosure.md)更新了下文的共享 UI 展开规则。分页、游标校验及存储边界继续适用。

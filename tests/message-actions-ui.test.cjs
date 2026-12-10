@@ -5,7 +5,7 @@ function timeline(){
  const context=vm.createContext({BridgeI18n:{t:s=>s}});vm.runInContext(source('timeline.js'),context);
  const row={key:'row',version:'v',text:'preview',truncated:true};
  const Type=vm.runInContext('ChatTimeline',context);
- const stub=Object.assign(Object.create(Type.prototype),{abort:{signal:{aborted:false}},epoch:'epoch',rows:new Map([['row',{row}]])});
+ const stub=Object.assign(Object.create(Type.prototype),{abort:{signal:{aborted:false}},epoch:'epoch',details:new Map(),rows:new Map([['row',{row}]])});
  return {row,stub,read:()=>stub.fullText(row)};
 }
 test('copy loads all detail pages and rejects version/offset changes',async()=>{

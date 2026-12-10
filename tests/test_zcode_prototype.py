@@ -105,8 +105,9 @@ class ZCodePrototypeTests(unittest.TestCase):
         self.assertTrue(capabilities['send'])
         self.assertFalse(capabilities['projectReferences'])
         self.assertTrue(capabilities['attachments'])
+        self.assertIsNot(capabilities.get('terminal'), False)
         detail = project_snapshot(snapshot, str(self.project))
-        self.assertIn('原项目目录已不可用', detail['notice'])
+        self.assertEqual(detail['notice'], '原项目目录已不可用；文字会话仍可继续，项目文件和 Git 暂不可用。')
         with self.assertRaisesRegex(ValueError, '原项目目录不可用'):
             project_files(self.project, ['missing.md'])
 

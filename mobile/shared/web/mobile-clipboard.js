@@ -10,7 +10,19 @@
     const language = BridgeI18n.language();
     if (language !== nativeLanguage && nativePrompt('codexbridge-language:__BRIDGE_CLIPBOARD_TOKEN__', language) === 'saved') nativeLanguage = language;
   };
-  document.addEventListener('bridge-language', syncLanguage); syncLanguage();
+  window.BridgeNativeLanguage = {
+    get value() { return nativeLanguage; },
+    apply(language) {
+      if (!['zh', 'en'].includes(language)) return;
+      nativeLanguage = language;
+      const field = document.getElementById?.('phone-language');
+      if (typeof field?.onchange === 'function' && typeof BridgeI18n !== 'undefined' && BridgeI18n.language() !== language) {
+        field.value = language; field.onchange();
+      }
+    }
+  };
+  document.addEventListener('bridge-language', syncLanguage);
+  if (window.BridgeCloudWorkbench) window.BridgeNativeLanguage.apply(nativeLanguage); else syncLanguage();
   let clicked = false;
   document.addEventListener('click', event => {
     clicked = event.isTrusted && !!event.target.closest?.('.message-copy, .code-copy');
@@ -30,7 +42,7 @@
         if (text.length > 262144) throw new Error('内容过长，请分段复制');
         if (nativePrompt(command, text) !== 'copied') throw new Error('复制失败，请重试');
         button.textContent = translate('已复制');
-        setTimeout(() => { button.textContent = label; }, 1500);
+        setTimeout(() => { button.textContent = label; }, 2500);
       } catch (error) {
         button.textContent = label;
         document.dispatchEvent(new CustomEvent('bridge-message-error', { detail: error.message }));

@@ -131,14 +131,31 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 validate('GET', '/api/desktop-sessions/'+provider+'/send')
         for method, action in [('GET', 'create-models'), ('GET', 'tasks'), ('GET', 'catalog?section=commands&sessionId=native-session'),
-                               ('POST', 'resume'), ('POST', 'compact'), ('POST', 'goal'), ('POST', 'queue-action')]:
+                               ('GET', 'organization'), ('POST', 'organization'),
+                               ('POST', 'resume'), ('POST', 'compact'), ('POST', 'goal'), ('POST', 'queue-action'),
+                               ('POST', 'revert'), ('POST', 'fork'), ('POST', 'rename'), ('POST', 'stop-task')]:
             validate(method, '/api/desktop-sessions/antigravity/' + action)
-        for method, action in [('POST', 'work-mode'), ('GET', 'compact'), ('POST', 'eval')]:
+        for method, action in [('POST', 'work-mode'), ('GET', 'compact'), ('GET', 'revert'), ('GET', 'fork'),
+                               ('GET', 'rename'), ('GET', 'stop-task'), ('POST', 'eval')]:
             with self.assertRaises(PermissionError):
                 validate(method, '/api/desktop-sessions/antigravity/' + action)
         for path in ('/api/clients/scan', '/api/desktop-sessions/codex/list', '/api/desktop-sessions/arbitrary/list'):
             with self.assertRaises(PermissionError):
                 validate('POST', path)
+
+    def test_display_preferences_only_allows_exact_get_and_post(self):
+        for method in ('GET', 'POST'):
+            validate(method, '/api/display-preferences', 0 if method == 'GET' else 20)
+            for path in ('/api/display-preferences?', '/api/display-preferences?key=appearance',
+                         '/api/display-preferences/', '/api/display-preferences/private',
+                         '/api/display-preferences/../accounts', '/api/display-preferences%3fkey=appearance'):
+                with self.subTest(method=method, path=path), self.assertRaises((ValueError, PermissionError)):
+                    validate(method, path)
+        for method in ('PUT', 'DELETE', 'PATCH', 'HEAD'):
+            with self.subTest(method=method), self.assertRaises(ValueError):
+                validate(method, '/api/display-preferences')
+        with self.assertRaises(ValueError):
+            validate('GET', '/api/display-preferences', 1)
 
 
 try:
@@ -219,6 +236,30 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 return connector
             await asyncio.sleep(.02)
         self.fail('Connector did not come online')
+
+    async def test_updates_stream_through_the_existing_relay_connection(self):
+        device = await self.device('Event gateway')
+        auth = await self.phone(device)
+        self.state.timeout = 3
+        await self.real_connector(device)
+        path = f'/d/{device["deviceId"]}/api/updates'
+        async with self.client.post(path, headers=auth, json={'specs': [{'kind': 'clients'}]}) as stream:
+            self.assertEqual(stream.status, 200)
+            self.assertEqual(stream.headers['Content-Type'], 'text/event-stream')
+            self.assertNotIn('Content-Length', stream.headers)
+            for _ in range(3):
+                line = await asyncio.wait_for(stream.content.readline(), 2)
+                if line.startswith(b'data: '):
+                    break
+            self.assertEqual(json.loads(line[6:]), {'changed': [0], 'unavailable': []})
+            self.assertEqual((await self.client.get(path.removesuffix('/updates') + '/sessions', headers=auth)).status, 200)
+            await self.client.post(path.removesuffix('/updates') + '/logout', headers=auth, json={})
+            for _ in range(100):
+                if not self.state.pending:
+                    break
+                await asyncio.sleep(.01)
+            self.assertFalse(self.state.pending)
+        self.assertEqual((await self.client.post(path, headers=auth, json={'specs': [{'kind': 'clients'}]})).status, 401)
 
     async def test_mobile_update_assistance_through_authenticated_connector(self):
         from test_mobile_updates import fixture_service, VALUE, PAYLOAD, completed
@@ -335,10 +376,11 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
         data = bytes(range(256))
         root = Path(self.temp.name) / 'native-workspace'; root.mkdir()
         (root / 'example.bin').write_bytes(data)
-        def workspace(provider, sid):
+        def workspace(provider, sid, *, terminal=False):
             require(provider)
             self.assertEqual(sid, 'native-session')
             def files(thread, action, body):
+                self.assertFalse(terminal)
                 if action == 'upload':
                     uploads.append(base64.b64decode(body['encoded']))
                     return {'ok': True}
@@ -346,8 +388,10 @@ class RelayIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     from bridge.features.workspace.workspace import operate
                     return operate(root, action, body)
                 return {'data': base64.b64encode(data).decode(), 'name': 'example.bin'}
-            return SimpleNamespace(identifier=THREAD, workspace=files,
-                                   terminal=lambda thread, owner, action, body: {'owner': owner, 'provider': provider, 'action': action})
+            def terminal_action(thread, owner, action, body):
+                self.assertTrue(terminal)
+                return {'owner': owner, 'provider': provider, 'action': action}
+            return SimpleNamespace(identifier=THREAD, workspace=files, terminal=terminal_action)
         manager = SimpleNamespace(clients_status=lambda: {'clients': [{'id': 'deepseek', 'enabled': True}]},
                                   toggle_client=control, require_enabled=require, call=call, list_with_activity=lambda p: call(p, 'list', None, {}), workspace_bridge=workspace)
         connector = await self.real_connector(a, manager)

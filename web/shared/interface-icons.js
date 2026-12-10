@@ -1,0 +1,28 @@
+'use strict';
+(() => {
+  const paths={
+    copy:'M8 8h12v12H8zM16 5V3H3v13h2',
+    edit:'m4 16 12-12 4 4-12 12H4zm10-10 4 4',
+    fork:'M3 17h18m-4-4 4 4-4 4M7 17 19 5m-6 0h6v6',
+    quote:'M4 5h6v8H4zM10 13c0 4-2 6-5 6M14 5h6v8h-6zM20 13c0 4-2 6-5 6',
+    time:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
+    workspace:'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18M10 10v10',
+    files:'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+    terminal:'M4 5h16v14H4zM7 9l3 3-3 3m6 0h4',
+    git:'M7 6v12M7 12h6a4 4 0 0 0 4-4V6M5 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0M5 20a2 2 0 1 0 4 0 2 2 0 1 0-4 0M15 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+    sideChat:'M4 4h16v12H9l-5 4zM8 8h8M8 12h5',
+    agents:'M12 3 21 12 12 21 3 12zM12 7l5 5-5 5-5-5z',
+  };
+  function create(name){
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.classList.add('bridge-ui-icon');svg.dataset.icon=name;
+    const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[name]);svg.append(path);return svg;
+  }
+  if(typeof module!=='undefined')module.exports={paths};
+  if(typeof document==='undefined')return;
+  window.BridgeUIIcons={create,paths};
+  for(const name of ['copy','edit','fork','quote']){
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="'+paths[name]+'" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    document.documentElement.style.setProperty('--bridge-ui-'+name,'url("data:image/svg+xml,'+encodeURIComponent(svg)+'")');
+  }
+})();

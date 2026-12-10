@@ -5,5 +5,7 @@
   "main": "",
   "author": "",
   "license": "AGPL-3.0-only",
-  "dependencies": {}
+  "dependencies": {
+    "libbridge_cloud.so": "file:./src/main/cpp/types/libbridge_cloud"
+  }
 }

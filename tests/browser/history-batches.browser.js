@@ -63,9 +63,10 @@ async function runHistoryBatchBrowserChecks(){
       check((timeline?timeline.rows.size:view.historyMessages.length)===202,provider+' retains all 200 raw tools plus current reply and user supplement');
       check(getNode('current')===currentNode&&body.isConnected&&!mutations.some(record=>[...record.removedNodes].some(node=>node===currentNode||node===body||node.contains?.(body))),provider+' history never detaches or replaces the current reply body');
       check(Math.abs(currentNode.getBoundingClientRect().top-top)<3,provider+' combined history preserves the current reading anchor');
-      const user=getNode('supplement'),tools=[...container.children].filter(node=>node.dataset.key?.startsWith('tool-'));
+      const user=getNode('supplement'),tools=[...container.querySelectorAll('[data-key]')].filter(node=>node.dataset.key.startsWith('tool-'));
       check(user.parentElement===container&&user.getBoundingClientRect().height>0,provider+' user supplement stays in its chronological position');
-      check(!container.querySelector('.chat-activity-group')&&tools.length===200,provider+' all loaded activities remain direct native rows');
+      check(tools.length===200&&tools.every((node,index)=>node===getNode('tool-'+(index+1))),provider+' all loaded native activities retain their chronological order and identity');
+      check(tools.every(node=>node.closest('.chat-process-group')?.parentElement===container)&&!user.closest('.chat-process-group'),provider+' shared process grouping preserves every native tool and the independent user supplement');
       check(getNode('tool-1').isConnected&&getNode('tool-200').isConnected,provider+' loaded history is not hidden in a local group page');
       check(timeline?timeline.meta.requests[0].id===pending.id:view.state.requests[0].id===pending.id&&view.requests.children.length>0,provider+' historical reads never replace current approvals');
       check(!notices.length,provider+' history completes without a retry or error notice');

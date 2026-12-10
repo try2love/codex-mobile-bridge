@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import logging
 import threading
 import time
 import uuid
@@ -24,7 +25,34 @@ from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
 NAME = 'codex-desktop'
 
 
+def inherited_cli(arguments):
+    """Legacy native tool configs can still point at the gateway executable."""
+    if (os.environ.get('CMB_CODEX_DESKTOP_CONFIGURATION')
+            or not os.environ.get('CODEX_CLI_PATH')
+            or os.path.normcase(str(Path(os.environ['CODEX_CLI_PATH']).resolve())) !=
+               os.path.normcase(str(Path(sys.executable).resolve()))):
+        return None
+    from bridge.platforms.windows import codex_launch
+    home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
+    config = _read(directory(home)/'settings.json')
+    if config.get('version') != VERSION or config.get('home') != str(home):
+        raise ValueError('原生辅助调用配置不匹配')
+    from .desktop_runtime_selection import active_cli
+    active = active_cli(home)
+    cli = str(active) if active is not None else codex_launch.registered_cli(config)
+    if (Path(cli).resolve() == Path(sys.executable).resolve() or
+            codex_launch.owned_launcher(cli,directory(home))):
+        raise ValueError('原生辅助调用不能重新进入网关')
+    env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
+    env['CODEX_CLI_PATH'] = cli
+    return subprocess.call([cli,*arguments],env=env,stdin=sys.stdin,stdout=sys.stdout,
+                           stderr=sys.stderr,creationflags=subprocess.CREATE_NO_WINDOW)
+
+
 def _verify(record):
+    from .desktop_runtime import takeover_disabled
+    if takeover_disabled(record['home']):
+        raise ValueError('Codex 桌面 App 接管已解除')
     if _read(directory(record['home']) / 'active.json') != record:
         raise ValueError('Codex 原生连接记录已变化')
     verify_record(record)
@@ -32,7 +60,16 @@ def _verify(record):
 
 class MetadataClient:
     def __init__(self, profile, record):
-        self.service = LocalService(profile, NAME)
+        from .desktop_runtime import require_adapter_image, settings
+        def verify_peer(peer):
+            _verify(record)
+            if any(peer.get(key) != record['adapter'].get(key) for key in ('pid', 'created', 'session', 'image')):
+                raise ValueError('原生元数据连接进程与当前记录不匹配')
+            config = settings(record['home'])
+            if config is None:
+                raise ValueError('原生元数据连接配置已变化')
+            require_adapter_image(config, peer)
+        self.service = LocalService(profile, NAME, peer_verifier=verify_peer)
         self.record = record
         self.closed = False
 
@@ -84,16 +121,25 @@ def ordinary_run(configuration, arguments):
     if hashlib.sha256(helper.read_bytes()).hexdigest() != helper.parent.name:
         raise ValueError('普通启动分派器身份已变化')
     parent = process_identity(dispatcher['parent'])
-    cli = codex_launch.bundled_cli(parent['image'], record.get('cliRelative'))
     selected_app = codex_launch.selected_application(parent['image'], record)
-    if selected_app and record.get('cliRelative') is None:
-        from bridge.platforms.windows.discovery import cached_runtime_candidates
-        candidates=cached_runtime_candidates(record['cli'])
-        cli=str(candidates[0].resolve()) if candidates else record['cli']
+    from .desktop_runtime import takeover_disabled
+    disabled = takeover_disabled(home)
+    from .desktop_runtime_selection import active_cli
+    if selected_app:
+        active = active_cli(home, application=parent['image'])
+        cli = str(active) if active is not None else codex_launch.registered_cli(
+            {**record, 'application': parent['image']})
+    else:
+        try:
+            cli = codex_launch.bundled_cli(parent['image'])
+        except ValueError:
+            active = active_cli(home)
+            cli = str(active) if active is not None else codex_launch.registered_cli(record)
     current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
     sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
-    if current_home != home or sqlite_home != home or not selected_app:
+    if current_home != home or sqlite_home != home or not selected_app or disabled:
         env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
+        env['CODEX_CLI_PATH'] = cli
         return subprocess.call([cli, *arguments], env=env, stdin=sys.stdin, stdout=sys.stdout,
                                stderr=sys.stderr, creationflags=subprocess.CREATE_NO_WINDOW)
     from .desktop_runtime import desktop_owner
@@ -133,6 +179,9 @@ def run(configuration, arguments, *, dispatcher=None):
     if config.get('sandboxFamily'):
         env['CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY'] = config['sandboxFamily']
     cli = config['cli']
+    # Built-in tools may persist this value without Bridge's private dispatch
+    # variable. Their native auth/CLI subprocess must not enter the gateway.
+    env['CODEX_CLI_PATH'] = cli
     if server_arguments(arguments, Path('unused.sock')) is None:
         # Windows CRT process overlay can crash before forwarding startup output.
         return subprocess.call([cli, *arguments], env=env, stdin=sys.stdin, stdout=sys.stdout,
@@ -214,7 +263,9 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
     def handle(connection):
         try:
             with connection:
-                native.require_peer(connection, server=True)
+                from .desktop_runtime import require_gateway_image
+                native.require_peer(connection, server=True,
+                                    verify_image=lambda peer: require_gateway_image(config, peer))
                 pipe = native.byte_stream(connection)
                 deadline = time.monotonic() + 95
                 message = read_packet(lambda size: pipe.recv(size, timeout=deadline-time.monotonic()))
@@ -238,8 +289,8 @@ def _serve(config, app, arguments, initialize, env, native, *, dispatcher=None):
                 except (OSError, ValueError, AppServerError, EOFError) as exc:
                     response = {'ok': False, 'error': str(exc), 'notSent': not dispatched or isinstance(exc, AppServerRequestNotSent)}
                 write_packet(lambda data: pipe.send(data, timeout=5), response)
-        except (OSError, ValueError, EOFError, KeyError, TypeError):
-            pass
+        except (OSError, ValueError, EOFError, KeyError, TypeError) as exc:
+            logging.getLogger(__name__).warning('Codex local metadata peer rejected: %s', exc)
         finally:
             slots.release()
 

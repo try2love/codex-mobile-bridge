@@ -26,10 +26,17 @@ def executable():
     return next((str(p) for p in candidates if p.is_file() and os.access(p, os.X_OK)), '')
 
 
+def cli_environment():
+    environment = os.environ.copy()
+    if sys.platform == 'darwin':
+        environment['TAILSCALE_BE_CLI'] = '1'
+    return environment
+
+
 def command_json(binary, arguments):
     try:
         result = subprocess.run([binary, *arguments], stdin=subprocess.DEVNULL, capture_output=True,
-                                encoding='utf-8', errors='replace', timeout=8,
+                                encoding='utf-8', errors='replace', timeout=8, env=cli_environment(),
                                 **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError('无法连接 Tailscale，请打开客户端并检查系统网络权限。') from exc
@@ -39,9 +46,9 @@ def command_json(binary, arguments):
             raise ValueError()
     except (ValueError, TypeError) as exc:
         # CLI output can contain account details and login URLs; do not relay it.
-        raise ValueError('无法读取 Tailscale 状态，请更新官方客户端并完成登录。') from exc
+        raise ValueError('无法读取 Tailscale 状态，请检查客户端是否正常运行后重试。') from exc
     if result.returncode and not value.get('BackendState'):
-        raise ValueError('无法读取 Tailscale 状态，请更新官方客户端并完成登录。')
+        raise ValueError('无法读取 Tailscale 状态，请检查客户端是否正常运行后重试。')
     return value
 
 
@@ -148,6 +155,11 @@ def inspect(entry):
     match = re.match(r'(\d+)\.(\d+)', version)
     if not match or tuple(map(int, match.groups())) < (1, 52):
         raise ValueError('请更新 Tailscale 至 1.52 或更高版本。')
+    if status.get('BackendState') == 'Stopped':
+        return {'state': 'offline', 'available': True, 'message': '在电脑的 Tailscale 客户端开启连接，然后重新检测。'}
+    if status.get('BackendState') == 'NeedsMachineAuth':
+        return {'state': 'auth', 'available': True, 'authUrl': authorization_url(status.get('AuthURL', '')),
+                'message': '请完成设备授权，再回到这里重新检测。'}
     if status.get('BackendState') != 'Running':
         return {'state': 'login', 'available': True, 'version': version,
                 'authUrl': authorization_url(status.get('AuthURL', '')),
@@ -317,7 +329,7 @@ class TailscaleTunnel:
                             [binary, self.entry['tailscaleMode'], '--https=' + str(self.entry['tailscalePort']),
                              'http://127.0.0.1:' + str(self.port)], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            encoding='utf-8', errors='replace', **flags)
+                            encoding='utf-8', errors='replace', env=cli_environment(), **flags)
                     reader = self.reader = threading.Thread(
                         target=self._read, args=(process,), name='tailscale-entry-output', daemon=True)
                     reader.start()

@@ -114,9 +114,13 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             if reply_models:
                 message.update(reply_models.get(row.get('entityId'), {}))
         if row['kind'] == 'toolCall':
-            message.update(title=row.get('toolName', '执行过程'), text='\n'.join(
-                value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-                for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error')) if value))
+            fields = [value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ''
+                      for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error'))]
+            message.update(title=row.get('toolName', '执行过程'), text='\n'.join(value for value in fields if value),
+                           activityInputLength=len(fields[0]),
+                           activityOutputOffset=len(fields[0]) + (1 if fields[0] and any(fields[1:]) else 0))
+            if isinstance(row.get('toolName'), str) and row['toolName']:
+                message['toolName'] = row['toolName'][:160]
         if row.get('attachments'):
             message['attachments'] = attachments(snapshot['sessionId'], row['attachments'], row.get('sourceCommandId'))
         if row.get('entityId'):
@@ -199,7 +203,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                              _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed') is True,
                              'plan': True, 'goal': True, 'goalEdit': False, 'create': True}}
     if not project_available:
-        value['notice'] = '原项目目录已不可用；文字会话仍可继续，项目文件、终端和 Git 暂不可用。'
+        value['notice'] = '原项目目录已不可用；文字会话仍可继续，项目文件和 Git 暂不可用。'
     return value
 
 
@@ -730,7 +734,7 @@ class ZCodePrototype(ZCodeDesktop):
             return result
         if not isinstance(sid, str) or not sid.startswith('sess_'):
             raise ValueError('ZCode 会话标识无效')
-        if action not in ('attach', 'detach', 'resume', 'history', 'detail', 'receipt', 'send', 'stop', 'respond', 'catalog', 'settings', 'access', 'work-mode', 'goal', 'compact', 'tasks', 'stop-task', 'fork', 'edit-message', 'rename'):
+        if action not in ('attach', 'detach', 'resume', 'history', 'detail', 'receipt', 'send', 'stop', 'respond', 'catalog', 'settings', 'access', 'work-mode', 'goal', 'compact', 'tasks', 'stop-task', 'fork', 'edit-message'):
             raise ValueError('尚未验证的 ZCode 操作')
         body = dict(body or {})
         if action == 'access':
@@ -744,8 +748,6 @@ class ZCodePrototype(ZCodeDesktop):
             if body.get('mode') not in ACCESS or set(body) - {'id', 'mode', 'confirmed'} or (
                     body['mode'] == 'yolo' and body.get('confirmed') is not True):
                 raise ResumePreflightBlocked('请确认本次权限切换')
-        if action == 'rename':
-            body.setdefault('id', str(uuid.uuid4()))  # Outer RenameCommands owns durable deduplication.
         if sid not in self.workspaces:
             self.workspaces[sid] = self.transport({'action': 'target', 'workspace': self.workspace,
                                                   'sessionId': sid})['workspace']
@@ -753,7 +755,7 @@ class ZCodePrototype(ZCodeDesktop):
         request = {'action': action, 'workspace': workspace, 'sessionId': sid,
                    'anchorSessionId': self.sid,
                    'binding': None if action == 'attach' else self.bindings.get(workspace)}
-        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message', 'rename'):
+        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message'):
             uuid.UUID(body.get('id', ''))
             if not request['binding']:
                 raise BridgeUnavailable('必须先显式接入原生测试会话')
@@ -873,7 +875,7 @@ class ZCodePrototype(ZCodeDesktop):
                         value['history'].update(hasMore=True, before=SAVED_SYNC_CURSOR + boundary)
                         value['notice'] = '更早内容和可用的执行过程来自 ZCode 已保存的记录。'
             return value
-        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message', 'rename'):
+        if action in ('send', 'stop', 'respond', 'settings', 'access', 'work-mode', 'goal', 'compact', 'stop-task', 'fork', 'edit-message'):
             status = result['status']
             # 原生回执的 result 字段可能显式为 null；若直接 .get('result', {}).get(...) 会抛出 AttributeError，
             # 导致已被原 App 接受的 send 被 requests.sqlite 误记为 status='unknown' 并阻塞后续归档。

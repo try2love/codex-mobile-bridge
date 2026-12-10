@@ -1,5 +1,7 @@
 'use strict';
-const chatSyncForeground=()=>!globalThis.document?.hidden&&globalThis.window?.BridgeChatForeground!==false&&
+const chatSyncVisible=()=>!globalThis.document?.hidden&&globalThis.window?.BridgeChatForeground!==false;
+const chatSyncForeground=()=>chatSyncVisible()&&
+  globalThis.window?.BridgePageLifecycle?.canRead()!==false&&
   (globalThis.navigator?.onLine!==false||!!globalThis.window?.OfflineChatReader?.enabled);
 function chatSyncScope(provider,host,id,legacyScope){
   return window.BridgeChatSyncCache?.scope(provider,host,id,legacyScope)||'';
@@ -14,6 +16,7 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
     if(mode==='body'){
       const body=await cache.read(scope,mode,params);
       if(body?.version===params.version&&body.offset===params.offset&&Array.isArray(body.files))return {body};
+      return null;
     }
     return {known:await cache.known(scope,mode,params,source,{legacyScope})};
   })();
@@ -22,6 +25,14 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
 }
 async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal){
   const reader=window.OfflineChatReader;
+  // Per-file turn patches are not ordinary message bodies. Never read or write
+  // them using the message-body cache key, which deliberately has no file index.
+  if(mode==='body'&&params.fileIndex!==undefined){
+    if(reader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
+    if(signal?.aborted||!active()||target.authorized?.()===false)return null;
+    const query=new URLSearchParams({mode,...params});
+    return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
+  }
   if(reader?.enabled){
     if(source!=='manual'||mode==='watch'||signal?.aborted||!active()||target.authorized?.()===false)return null;
     const query=new URLSearchParams({mode,...params});
@@ -35,7 +46,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const cache=window.BridgeChatSyncCache;
   const independent=source!=='prefetch'&&cache?.onlineKnown;
   let known=independent&&target.scope?cache.onlineKnown(target.scope,mode,params,source):undefined;
-  const saved=independent&&target.scope&&!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold)
+  const saved=independent&&target.scope&&(mode==='body'||!window.CodexBridgeNativeOffline&&(source==='manual'||mode==='process'&&known.cold))
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
   const cached=mode==='body'&&target.scope?(independent?saved?.body||known?.body:await cache?.read(target.scope,mode,params)):null;
@@ -50,7 +61,8 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       const query=new URLSearchParams({mode,...params});
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
-      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,undefined,target.authorized);
+      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
+      if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
       if(!value?.pending)return value;
       if(value.scanReset&&!restarted){scan='';restarted=true;continue;}
       if(!value.scan||value.scan===scan)throw Error(BridgeI18n.t('读取失败，点击重试'));
@@ -84,6 +96,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     if(!wire)return null;
   }
   if(target.authorized&&!target.authorized())return null;
+  // Owner/history discovery is not an authoritative empty conversation. Keep
+  // the previous first screen in memory and on disk until real history arrives.
+  if(mode==='recent'&&wire.index?.length===0&&(wire.session||wire.meta)?.loadingHistory)return wire;
   if(!target.scope||!cache)return wire;
   if(independent){
     let page=cache.onlinePage(target.scope,mode,params,wire,known);
@@ -132,9 +147,9 @@ function beginSelectedChatSync(target,active){
     .then(page=>({page}),error=>({error}));
   const cache=window.BridgeChatSyncCache,epoch=cache?.epoch,generation=cache?.generation;
   // An already authorized tab can read its local preview while loading the renderer.
-  const mayPreview=()=>valid()&&cache?.active(target.scope)&&cache.epoch===epoch&&
+  const mayPreview=()=>valid()&&chatSyncVisible()&&cache?.active(target.scope)&&cache.epoch===epoch&&
     cache.generation===generation;
-  const preview=target.scope&&active()&&chatSyncForeground()&&mayPreview()
+  const preview=target.scope&&active()&&mayPreview()
     ?cache.localPreview(target.scope).catch(()=>null):null;
   return {
     promise,preview,mayPreview,close,get removedTurns(){return removedTurns;},
@@ -142,6 +157,20 @@ function beginSelectedChatSync(target,active){
     cancel(){cancelled=true;close();window.BridgeSyncPrefetch?.settled(target.scope,token);}
   };
 }
-window.BridgeChatSync={foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,
-  prefetch:target=>readChatSync(target,'recent',{},'prefetch',target.active||chatSyncForeground)
-};
+async function prefetchChatSync(target){
+  const active=target.active||chatSyncForeground;
+  const page=await readChatSync(target,'recent',{turnLimit:2},'prefetch',active,target.signal);
+  // Warm the two turns' visible replies, never their collapsed tool output.
+  for(const row of page?.rows||[]){
+    if(!active())break;
+    if(!row.truncated||row.role!=='assistant'||row.phase==='commentary')continue;
+    let offset=0;
+    do{
+      const body=await readChatSync(target,'body',{key:row.key,version:row.version,offset},'prefetch',active,target.signal);
+      if(!body||body.key!==row.key||body.version!==row.version||body.offset!==offset||body.next!==null&&body.next<=offset)break;
+      offset=body.next;
+    }while(offset!==null&&active());
+  }
+  return page;
+}
+window.BridgeChatSync={visible:chatSyncVisible,foreground:chatSyncForeground,scope:chatSyncScope,read:readChatSync,begin:beginSelectedChatSync,prefetch:prefetchChatSync};

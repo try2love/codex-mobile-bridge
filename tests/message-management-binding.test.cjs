@@ -197,3 +197,76 @@ test('receipt cannot clear an edit made while the send waits for storage coordin
  ui.drafts.coordinate=coordinate;ui.response.receipts=[{id:'id',status:'accepted'}];await ui.binding.reconcile();
  assert.equal(ui.drafts.load(ui.scope)?.text,'edited before storage lock');assert.equal(ui.drafts.pendingSend(ui.scope),null);
 });
+
+test('antigravity desktop-queue target loads detail.queued and dispatches queue-action mutations',async()=>{
+ const loaded=[];
+ const ui=fixture({request:async(url,value)=>{
+  if(!value)return {queued:[{id:'q-1',text:'follow up',mode:'queue',createdAt:100},{id:'q-2',text:'urgent',mode:'steer',createdAt:200}],draftAccountIdentity:baseScope.account};
+  if(value.operation==='edit')return {status:'accepted',text:'follow up'};
+  return {status:'accepted'};
+ }});
+ ui.target={scope:{...baseScope,provider:'antigravity'},drafts:ui.drafts,uuid:()=>'op-uuid',kind:'desktop-queue',
+  detailUrl:'/api/desktop-sessions/antigravity/detail?sessionId=agy-1',
+  queueActionUrl:'/api/desktop-sessions/antigravity/queue-action',sessionId:'agy-1',
+  loadToComposer:text=>{loaded.push(text);return true;}};
+ const data=await ui.binding.load(ui.target.scope);
+ assert.equal(data.reason,undefined);assert.equal(data.desktopQueue,true);assert.equal(data.nativeQueue,undefined);
+ assert.deepEqual(data.capabilities,{reorder:false,withdraw:true,edit:true,modeSwitch:true,composerEdit:true});
+ assert.deepEqual(data.queue.map(r=>[r.id,r.mode,r.text]),[['q-1','queue','follow up'],['q-2','steer','urgent']]);
+ await ui.binding.panel.options.switchMode(ui.target.scope,{id:'q-1',mode:'steer'});
+ assert.deepEqual(ui.calls.at(-1),{url:'/api/desktop-sessions/antigravity/queue-action',value:{id:'op-uuid',sessionId:'agy-1',queueId:'q-1',operation:'steer'}});
+ await ui.binding.panel.options.edit(ui.target.scope,{id:'q-1'});
+ assert.deepEqual(ui.calls.at(-1),{url:'/api/desktop-sessions/antigravity/queue-action',value:{id:'op-uuid',sessionId:'agy-1',queueId:'q-1',operation:'edit'}});
+ assert.deepEqual(loaded,['follow up']);
+ await ui.binding.panel.options.withdraw(ui.target.scope,{id:'q-2'});
+ assert.deepEqual(ui.calls.at(-1),{url:'/api/desktop-sessions/antigravity/queue-action',value:{id:'op-uuid',sessionId:'agy-1',queueId:'q-2',operation:'cancel'}});
+ assert.equal(ui.changed,3);
+});
+
+function desktopQueueFixture(options={}){
+ const ui=fixture(options);
+ ui.target={...ui.target,scope:{...baseScope,provider:'antigravity'},kind:'desktop-queue',
+  detailUrl:'/detail',queueActionUrl:'/queue-action',sessionId:'chat',
+  loadToComposer:text=>!!ui.drafts.save(ui.target.scope,{text})};
+ return ui;
+}
+const queuedDetail={queued:[{id:'queue-id',text:'retain this body',mode:'queue'}],draftAccountIdentity:baseScope.account};
+
+test('desktop edit saves body and stable request before a lost reply and reload never repeats mutation',async()=>{
+ const local=storage();let ui;
+ ui=desktopQueueFixture({local,request:async(url,value)=>{
+  if(!value)return queuedDetail;
+  const editor=ui.binding.loadEditor(ui.target.scope);
+  assert.equal(editor.body.text,'retain this body');assert.equal(editor.id,value.id);
+  throw Error('connection lost after removal');
+ }});
+ await assert.rejects(ui.binding.change(ui.target.scope,'edit',{id:'queue-id'}),/connection lost/);
+ const fresh=desktopQueueFixture({local,request:async()=>({...queuedDetail,queued:[]})});
+ assert.equal(fresh.binding.loadEditor(fresh.target.scope).body.text,'retain this body');
+ await fresh.binding.load(fresh.target.scope);
+ assert.ok(fresh.calls.every(call=>call.value===undefined));
+ await fresh.binding.restoreDesktopEditor(fresh.target.scope,fresh.binding.loadEditor(fresh.target.scope));
+ assert.equal(fresh.drafts.load(fresh.target.scope).text,'retain this body');
+ assert.equal(fresh.binding.loadEditor(fresh.target.scope),null);
+});
+
+for(const field of ['account','session'])test(`late desktop edit after ${field} switch keeps original recovery body`,async()=>{
+ let finish,started;const pending=new Promise(resolve=>started=resolve);
+ const ui=desktopQueueFixture({request:(url,value)=>value?new Promise(resolve=>{finish=resolve;started();}):queuedDetail});
+ const old={...ui.target.scope},task=ui.binding.change(old,'edit',{id:'queue-id'});
+ await pending;ui.target={...ui.target,scope:{...old,[field]:'new'}};
+ finish({status:'accepted',text:'retain this body'});await assert.rejects(task,/切换/);
+ assert.equal(ui.drafts.read(ui.drafts.key(old,'queue-editor')).body.text,'retain this body');
+ assert.equal(ui.drafts.load(ui.target.scope),null);
+});
+
+test('failed desktop recovery storage prevents removal and failed composer storage preserves ready editor',async()=>{
+ const failed=desktopQueueFixture({local:{getItem:()=>null,setItem(){throw Error('full');},removeItem(){}},request:()=>queuedDetail});
+ await assert.rejects(failed.binding.change(failed.target.scope,'edit',{id:'queue-id'}),/存储/);
+ assert.ok(failed.calls.every(call=>call.value===undefined));
+ const ui=desktopQueueFixture({request:(url,value)=>value?{status:'accepted',text:'retain this body'}:queuedDetail});
+ ui.target.loadToComposer=()=>false;
+ await assert.rejects(ui.binding.change(ui.target.scope,'edit',{id:'queue-id'}),/存储/);
+ assert.equal(ui.binding.loadEditor(ui.target.scope).status,'ready');
+ assert.equal(ui.binding.loadEditor(ui.target.scope).body.text,'retain this body');
+});

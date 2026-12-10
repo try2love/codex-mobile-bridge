@@ -20,7 +20,8 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private final Handler handler=new Handler(Looper.getMainLooper());
  private final LinearLayout notificationHost;
  private final LinearLayout body,systemHost;
- private final SettingsUi.ToggleRow taskToggle,backgroundToggle;
+ private final SettingsUi.ToggleRow taskToggle,backgroundToggle,updateToggle;
+ private final TextView updateValue;
  private final View backgroundDivider;
  private final FrameLayout screen;
  private final ScrollView scroll;
@@ -45,12 +46,18 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   notificationHost=ui.column();body.addView(notificationHost);
   LinearLayout notifications=ui.section(notificationHost,"通知");
   taskToggle=ui.toggle(notifications,"任务通知",prefs.getBoolean("alerts",false),owner::toggleNotifications);
-  backgroundToggle=ui.toggle(notifications,"后台通知",prefs.getBoolean("backgroundNotifications",false),owner::toggleBackgroundNotifications);backgroundDivider=notifications.getChildAt(1);
+  updateToggle=ui.toggle(notifications,"更新提醒",prefs.getBoolean(AppUpdateNotifications.ENABLED,true),owner::toggleAppUpdateNotifications);
+  backgroundToggle=ui.toggle(notifications,"后台通知",prefs.getBoolean("backgroundNotifications",false),owner::toggleBackgroundNotifications);backgroundDivider=notifications.getChildAt(3);
   ui.hint(backgroundToggle.row,"后台通知功能说明",()->new AlertDialog.Builder(getContext()).setTitle(ui.L("后台通知功能说明")).setMessage(ui.L("后台通知仍在完善中，开启后可能增加耗电或发热。\n遇到问题或有改进建议，欢迎提交 Issue 或 PR。感谢支持！")).setPositiveButton(ui.L("关闭"),null).show());
   systemHost=ui.column();systemHost.setPadding(0,ui.dp(16),0,0);notificationHost.addView(systemHost);buildNotifications();
   LinearLayout app=ui.section(body,"应用");themeRow(app);
+  if(owner.cloudAvailable())ui.action(app,"云服务","",owner::cloudAccount);
+  if(owner.getPackageName().endsWith(".reviewtest"))ui.action(app,"复制云连接诊断","",()->CloudDiagnostics.copy(owner));
   ui.action(app,"保留的离线记录","",owner::retainedOffline);
   ui.action(app,"清除离线缓存","",owner::clearOffline);
+  LinearLayout available=ui.action(app,"应用更新","",()->{});updateValue=ui.value(available,"");refreshUpdate();
+  android.view.ViewGroup.LayoutParams availableLayout=updateValue.getLayoutParams();available.removeView(updateValue);available.addView(updateValue,available.getChildCount()-1,availableLayout);
+  available.setOnClickListener(v->{if(AppUpdateNotifications.available(owner)!=null)owner.showAppUpdate(this);else owner.checkUpdate(this,available,updateValue);});
   LinearLayout update=ui.action(app,"检查更新","",()->{});TextView value=ui.value(update,owner.appVersion());
   android.view.ViewGroup.LayoutParams valueLayout=value.getLayoutParams();update.removeView(value);update.addView(value,update.getChildCount()-1,valueLayout);
   update.setOnClickListener(v->owner.checkUpdate(this,update,value));
@@ -85,8 +92,10 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  @Override protected void onStop(){prefs.unregisterOnSharedPreferenceChangeListener(this);handler.removeCallbacksAndMessages(null);if(pageAnimator!=null){pageAnimator.cancel();pageAnimator=null;}releaseFrame();TransitionManager.endTransitions(body);if(themePicker!=null)themePicker.dismiss();super.onStop();}
  @Override public void onSharedPreferenceChanged(SharedPreferences preferences,String key){
   if("settingsTheme".equals(key)){owner.reopenSettings(this);return;}
-  if("alerts".equals(key)||"backgroundNotifications".equals(key))refresh(true);
+  if(AppUpdateNotifications.AVAILABLE.equals(key))refreshUpdate();
+  if("alerts".equals(key)||"backgroundNotifications".equals(key)||AppUpdateNotifications.ENABLED.equals(key))refresh(true);
  }
+ private void refreshUpdate(){MobileRelease release=AppUpdateNotifications.available(owner);updateValue.setText(release==null?owner.appVersion():ui.L("发现新版本")+" "+release.version);}
  void refresh(){refresh(false);}
  private void refresh(boolean animate){
   if(closing)return;
@@ -97,21 +106,21 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private String statusSignature(){
   NotificationManager manager=(NotificationManager)owner.getSystemService(Context.NOTIFICATION_SERVICE);
   PowerManager power=(PowerManager)owner.getSystemService(Context.POWER_SERVICE);
-  return prefs.getBoolean("alerts",false)+":"+prefs.getBoolean("backgroundNotifications",false)+":"+manager.areNotificationsEnabled()+":"+blocked("foreground-tasks")+":"+blocked("background-monitor")+":"+power.isIgnoringBatteryOptimizations(owner.getPackageName())+":"+connectionStates();
+  return prefs.getBoolean("alerts",false)+":"+prefs.getBoolean(AppUpdateNotifications.ENABLED,true)+":"+prefs.getBoolean("backgroundNotifications",false)+":"+manager.areNotificationsEnabled()+":"+blocked("foreground-tasks")+":"+blocked("app-updates")+":"+blocked("background-monitor")+":"+power.isIgnoringBatteryOptimizations(owner.getPackageName())+":"+connectionStates();
  }
  private void buildNotifications(){
   signature=statusSignature();systemHost.removeAllViews();
-  boolean alerts=prefs.getBoolean("alerts",false),background=alerts&&prefs.getBoolean("backgroundNotifications",false);
-  taskToggle.checked(alerts);backgroundToggle.checked(background);backgroundToggle.row.setVisibility(alerts?View.VISIBLE:View.GONE);backgroundDivider.setVisibility(alerts?View.VISIBLE:View.GONE);systemHost.setVisibility(alerts?View.VISIBLE:View.GONE);
-  if(!alerts)return;
+  boolean alerts=prefs.getBoolean("alerts",false),updates=prefs.getBoolean(AppUpdateNotifications.ENABLED,true),enabled=alerts||updates,background=enabled&&prefs.getBoolean("backgroundNotifications",false);
+  taskToggle.checked(alerts);updateToggle.checked(updates);backgroundToggle.checked(background);backgroundToggle.row.setVisibility(enabled?View.VISIBLE:View.GONE);backgroundDivider.setVisibility(enabled?View.VISIBLE:View.GONE);systemHost.setVisibility(enabled?View.VISIBLE:View.GONE);
+  if(!enabled)return;
   LinearLayout system=ui.section(systemHost,"系统权限");
   boolean allowed=((NotificationManager)owner.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
-  boolean tasksBlocked=blocked("foreground-tasks"),backgroundBlocked=background&&blocked("background-monitor");
-  String permission=allowed?(tasksBlocked||backgroundBlocked?"需处理":"已允许"):"前往授权";
+  boolean tasksBlocked=alerts&&blocked("foreground-tasks"),backgroundBlocked=background&&blocked("background-monitor"),updatesBlocked=updates&&blocked("app-updates");
+  String permission=allowed?(tasksBlocked||backgroundBlocked||updatesBlocked?"需处理":"已允许"):"前往授权";
   LinearLayout permissions=ui.action(system,"通知权限",permission,()->openSetting(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,owner.getPackageName())));
-  if(!allowed||tasksBlocked||backgroundBlocked)((TextView)permissions.getChildAt(1)).setTextColor(ui.danger);
-  if(tasksBlocked||backgroundBlocked){
-   String warning=tasksBlocked?(backgroundBlocked?"任务提醒与后台运行频道已关闭":"任务提醒频道已关闭"):"后台运行频道已关闭";
+  if(!allowed||tasksBlocked||backgroundBlocked||updatesBlocked)((TextView)permissions.getChildAt(1)).setTextColor(ui.danger);
+  if(tasksBlocked||backgroundBlocked||updatesBlocked){
+   String warning=updatesBlocked?"更新提醒频道已关闭":tasksBlocked?(backgroundBlocked?"任务提醒与后台运行频道已关闭":"任务提醒频道已关闭"):"后台运行频道已关闭";
    LinearLayout labels=(LinearLayout)permissions.getChildAt(0);TextView detail=ui.text(warning,12,ui.danger);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=ui.dp(4);labels.addView(detail,p);
   }
   if(background){
@@ -129,9 +138,9 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private void showNotificationSources(){
   LinearLayout content=ui.column();content.setPadding(ui.dp(8),ui.dp(8),ui.dp(8),ui.dp(8));
   TextView hint=ui.text("仅控制这台手机的任务提醒，不影响聊天和通知收件箱。",13,ui.muted);hint.setPadding(ui.dp(16),ui.dp(8),ui.dp(16),ui.dp(12));content.addView(hint);
-  if(owner.saved().isEmpty())content.addView(ui.text("尚未保存电脑连接",15,ui.muted));
+  if(owner.notificationAddresses().isEmpty())content.addView(ui.text("尚未保存电脑连接",15,ui.muted));
   LinearLayout list=ui.column();content.addView(list);
-  for(String address:new TreeSet<>(owner.saved())){
+  for(String address:owner.notificationAddresses()){
    SettingsUi.ToggleRow[] choice=new SettingsUi.ToggleRow[1];
    choice[0]=ui.toggle(list,owner.computerName(address),NotificationSources.enabled(prefs,address),()->{
     boolean enabled=!NotificationSources.enabled(prefs,address);
@@ -140,7 +149,8 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
     MonitorService.refresh();
    });
    LinearLayout labels=(LinearLayout)choice[0].row.getChildAt(0);
-   TextView url=ui.text(address,12,ui.muted);url.setPadding(0,ui.dp(4),ui.dp(8),0);labels.addView(url);
+   CloudNotificationSources.Source source=CloudNotificationSources.get(address);
+   TextView url=ui.text(source==null?address:ui.L("云服务"),12,ui.muted);url.setPadding(0,ui.dp(4),ui.dp(8),0);labels.addView(url);
    choice[0].row.setContentDescription(owner.computerName(address)+", "+address+", "+ui.L(NotificationSources.enabled(prefs,address)?"已开启":"已关闭"));
   }
   ScrollView scroll=new ScrollView(getContext());scroll.addView(content);
@@ -149,7 +159,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private boolean blocked(String id){NotificationChannel channel=((NotificationManager)owner.getSystemService(Context.NOTIFICATION_SERVICE)).getNotificationChannel(id);return channel!=null&&channel.getImportance()==NotificationManager.IMPORTANCE_NONE;}
  private Map<String,String> connectionStates(){
   Map<String,NotificationReceiver.Status> statuses=MonitorService.connectionStates();Map<String,String> result=new TreeMap<>();
-  for(String address:owner.saved()){
+  for(String address:owner.notificationAddresses()){
    NotificationReceiver.Status status=statuses.get(address);
    result.put(address,status==NotificationReceiver.Status.RECEIVING?"已连接":status==NotificationReceiver.Status.RETRYING?"正在重试":"请重新登录");
   }
@@ -160,7 +170,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   for(Map.Entry<String,String> row:connectionStates().entrySet()){
    if(message.length()>0)message.append("\n\n");message.append(owner.computerName(row.getKey())).append('\n').append(row.getKey()).append('\n').append(ui.L(row.getValue()));
   }
-  new AlertDialog.Builder(getContext()).setTitle(ui.L("电脑连接")).setMessage(message).setNegativeButton(ui.L("关闭"),null).setPositiveButton(ui.L("刷新状态"),(d,w)->{MonitorService.refresh();showConnections();}).show();
+  new AlertDialog.Builder(getContext()).setTitle(ui.L("电脑连接")).setMessage(message).setNegativeButton(ui.L("关闭"),null).setPositiveButton(ui.L("刷新状态"),(d,w)->{MonitorService.retrySources();showConnections();}).show();
  }
  private Intent detailsIntent(){return new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+owner.getPackageName()));}
  private void openSetting(Intent intent){try{owner.startActivity(intent);}catch(RuntimeException unavailable){try{owner.startActivity(detailsIntent());}catch(RuntimeException denied){Toast.makeText(getContext(),ui.L("请从系统设置打开本应用的详情页。"),Toast.LENGTH_LONG).show();}}}

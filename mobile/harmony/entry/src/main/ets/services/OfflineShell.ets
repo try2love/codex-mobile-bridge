@@ -25,7 +25,7 @@ export class OfflineShell {
     const file = OfflineShell.contains(value) && method === 'GET' ? this.manifest[path] : undefined;
     response.setResponseCode(file ? 200 : 403); response.setReasonMessage(file ? 'OK' : 'Forbidden');
     response.setResponseEncoding('utf-8');
-    const types: Record<string, string> = { html: 'text/html', js: 'application/javascript', css: 'text/css', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp', woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', bcmap: 'application/octet-stream' };
+    const types: Record<string, string> = { 'html': 'text/html', 'js': 'application/javascript', 'css': 'text/css', 'json': 'application/json', 'svg': 'image/svg+xml', 'png': 'image/png', 'webp': 'image/webp', 'woff2': 'font/woff2', 'woff': 'font/woff', 'ttf': 'font/ttf', 'bcmap': 'application/octet-stream' };
     const extension = file?.split('.').pop() || '';
     response.setResponseMimeType(types[extension] || 'application/octet-stream');
     response.setResponseHeader([

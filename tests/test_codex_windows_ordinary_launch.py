@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -47,6 +48,45 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
                 codex_launch.install(self.root, self.config, self.helper, ['gateway.exe'])
             write.assert_not_called();environment.assert_not_called()
 
+    def test_explicit_app_launch_exports_dispatcher_without_private_gateway_environment(self):
+        with patch.object(runtime.sys,'platform','win32'), \
+             patch.object(runtime,'takeover_disabled',return_value=False), \
+             patch.object(runtime,'settings',return_value=self.config), \
+             patch.object(runtime,'exclusive_lock',return_value=nullcontext()), \
+             patch.object(codex_launch,'install',return_value=str(self.helper)) as install:
+            value=runtime.launch_environment(self.home,self.application)
+        self.assertEqual(value['CODEX_CLI_PATH'],str(self.helper))
+        self.assertNotIn('CMB_CODEX_DESKTOP_CONFIGURATION',value)
+        self.assertFalse(install.call_args.kwargs['register_environment'])
+
+    def test_legacy_persisted_gateway_path_without_private_environment_is_native_only(self):
+        with patch.dict(os.environ,{'USERPROFILE':str(self.home),'CODEX_HOME':str(self.home),
+                'CODEX_CLI_PATH':windows.sys.executable},clear=True), \
+             patch.object(windows,'_read',return_value=self.config), \
+             patch.object(windows.subprocess,'CREATE_NO_WINDOW',0,create=True), \
+             patch.object(windows.subprocess,'call',return_value=0) as call, \
+             patch.object(windows,'run') as share:
+            self.assertEqual(windows.inherited_cli(['app-server']),0)
+        self.assertEqual(call.call_args.args[0],[str(self.cli),'app-server'])
+        self.assertEqual(call.call_args.kwargs['env']['CODEX_CLI_PATH'],str(self.cli))
+        share.assert_not_called()
+
+    def test_legacy_owned_gateway_forwards_auxiliary_cli_arguments_verbatim(self):
+        arguments = ['--profile', 'my profile', '--version']
+        with patch.dict(os.environ, {'USERPROFILE':str(self.home),'CODEX_HOME':str(self.home),
+                'CODEX_CLI_PATH':windows.sys.executable}, clear=True), \
+             patch.object(windows, '_read', return_value=self.config), \
+             patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(windows.subprocess, 'call', return_value=23) as call:
+            self.assertEqual(windows.inherited_cli(arguments), 23)
+        self.assertEqual(call.call_args.args[0], [str(self.cli), *arguments])
+
+    def test_unknown_cli_override_does_not_turn_gateway_into_a_cli(self):
+        with patch.dict(os.environ, {'CODEX_CLI_PATH':'C:/another/custom-codex.exe'}, clear=True), \
+             patch.object(windows, '_read') as read, patch.object(windows.subprocess, 'call') as call:
+            self.assertIsNone(windows.inherited_cli(['--version']))
+        read.assert_not_called();call.assert_not_called()
+
     def test_selected_installation_follows_registered_identity_without_a_version_path(self):
         with patch.object(codex_launch, 'application_user_model_id', return_value=self.record['applicationUserModelId']):
             self.assertTrue(codex_launch.selected_application(self.home/'Future/ChatGPT.exe', self.record))
@@ -85,6 +125,36 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             self.assertEqual(windows.ordinary_run(path,['app-server']),0)
             share.assert_called_once_with(path,['app-server'],dispatcher=self.dispatcher)
 
+    def test_computer_use_caller_passes_through_registered_cli_without_a_writer(self):
+        self.parent = {**self.parent, 'image':str(self.home/'sky/codex-computer-use.exe')}
+        path = self.invoke(environment={'CODEX_CLI_PATH':str(self.helper)})
+        with patch.object(codex_launch, 'application_user_model_id', return_value=''), \
+             patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(windows.subprocess, 'call', return_value=0) as call, \
+             patch.object(windows, 'run') as share, patch.object(windows, '_write') as write:
+            self.assertEqual(windows.ordinary_run(path,['app-server']),0)
+            self.assertEqual(call.call_args.args[0], [str(self.cli),'app-server'])
+            self.assertEqual(call.call_args.kwargs['env']['CODEX_CLI_PATH'],str(self.cli))
+            self.assertNotIn('CMB_CODEX_DESKTOP_CONFIGURATION',call.call_args.kwargs['env'])
+            share.assert_not_called(); write.assert_not_called()
+
+    def test_computer_use_caller_uses_downloaded_native_cache_when_no_bundle_exists(self):
+        self.parent = {**self.parent, 'image':str(self.home/'sky/codex-computer-use.exe')}
+        local=self.home/'Local'
+        old=local/'OpenAI/Codex/bin/previous/codex.exe';old.parent.mkdir(parents=True);old.write_bytes(b'old')
+        new=local/'OpenAI/Codex/bin/update/codex.exe';new.parent.mkdir(parents=True);new.write_bytes(b'new')
+        os.utime(old,(100,100));os.utime(new,(200,200))
+        self.cli.unlink()
+        path=self.invoke(config={**self.config,'cli':str(old)},
+            record={**self.record,'cli':str(old),'cliRelative':None},environment={'LOCALAPPDATA':str(local)})
+        with patch.object(codex_launch,'application_user_model_id',return_value=''), \
+             patch.object(windows.subprocess,'CREATE_NO_WINDOW',0,create=True), \
+             patch.object(windows.subprocess,'call',return_value=0) as call, \
+             patch.object(windows,'run') as share:
+            self.assertEqual(windows.ordinary_run(path,['app-server']),0)
+            self.assertEqual(call.call_args.args[0],[str(new),'app-server'])
+            share.assert_not_called()
+
     def test_changed_dispatcher_binary_cannot_create_native_writer(self):
         self.helper.write_bytes(b'replaced')
         path = self.invoke()
@@ -93,7 +163,7 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
                 windows.ordinary_run(path,['app-server'])
             share.assert_not_called()
 
-    def test_downloaded_runtime_follows_the_same_native_cache_policy_without_a_hash_pin(self):
+    def test_installed_runtime_precedes_unverified_download_cache_without_a_hash_pin(self):
         local=self.home/'Local'
         old=local/'OpenAI/Codex/bin/previous/codex.exe';old.parent.mkdir(parents=True);old.write_bytes(b'old')
         new=local/'OpenAI/Codex/bin/additive-update/codex.exe';new.parent.mkdir(parents=True);new.write_bytes(b'new')
@@ -106,9 +176,41 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
              patch.object(runtime,'initialization_lock',return_value=nullcontext()), \
              patch.object(windows,'_write') as write,patch.object(windows,'run',return_value=0):
             windows.ordinary_run(path,['app-server'])
-            self.assertEqual(json.loads(write.call_args.args[1])['cli'],str(new))
+            self.assertEqual(json.loads(write.call_args.args[1])['cli'],str(self.cli))
         from bridge.platforms.windows.discovery import cached_runtime_candidates
         self.assertEqual(cached_runtime_candidates(self.cli,env={'LOCALAPPDATA':str(local)}),[])
+
+    def test_active_app_keeps_its_verified_download_runtime(self):
+        old = self.home/'Local/OpenAI/Codex/bin/active/codex.exe'
+        old.parent.mkdir(parents=True); old.touch()
+        config = {**self.config, 'cli': str(old)}
+        path = self.invoke(config=config, record={**self.record, 'cli': str(old), 'cliRelative': None})
+        with patch('bridge.clients.codex.desktop_runtime_selection.active_cli', return_value=old) as active, \
+             patch.object(runtime, 'desktop_owner', return_value=(self.parent,None)), \
+             patch.object(windows, '_write') as write, patch.object(windows, 'run', return_value=0):
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+        active.assert_called_once_with(self.home, application=self.parent['image'])
+        write.assert_not_called()
+
+    def test_computer_use_auxiliary_caller_keeps_the_live_app_runtime(self):
+        old = self.home/'Local/OpenAI/Codex/bin/active/codex.exe'
+        old.parent.mkdir(parents=True); old.touch()
+        self.parent = {**self.parent, 'image': str(self.home/'sky/codex-computer-use.exe')}
+        path = self.invoke(config={**self.config, 'cli': str(old)},
+                           record={**self.record, 'cli': str(old), 'cliRelative': None})
+        with patch('bridge.clients.codex.desktop_runtime_selection.active_cli', return_value=old), \
+             patch.object(codex_launch, 'application_user_model_id', return_value=''), \
+             patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(windows.subprocess, 'call', return_value=0) as call, \
+             patch.object(windows, 'run') as share, patch.object(windows, '_write') as write:
+            self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+        self.assertEqual(call.call_args.args[0], [str(old), 'app-server'])
+        share.assert_not_called(); write.assert_not_called()
+
+    def test_registered_explicit_external_cli_is_not_replaced_by_app_bundle(self):
+        outside = self.home/'explicit-cli.exe'; outside.touch()
+        record = {**self.record, 'cli': str(outside), 'cliRelative': None}
+        self.assertEqual(codex_launch.registered_cli(record), str(outside))
 
     def test_new_package_path_rebinds_same_identity_but_not_an_existing_writer(self):
         old = {**self.config,'application':str(self.home/'Old/ChatGPT.exe'),

@@ -16,7 +16,9 @@ app.on('browser-window-created',(_,win)=>{
     async function until(code){const end=Date.now()+20000;while(Date.now()<end){try{if(await evaluate(code))return;}catch{}await new Promise(r=>setTimeout(r,150));}throw Error('Timeout: '+code);}
     const save=async()=>{await evaluate("$('settings').requestSubmit()");await until('!saving&&!dirty');};
     try{
-      await until('Boolean(snapshot)&&Boolean(credentialLoad)');await evaluate('credentialLoad');
+      await until('Boolean(snapshot)');
+      await evaluate("tab('devices')");
+      await until('Boolean(credentialLoad)');await evaluate('credentialLoad');
       for(const language of ['zh','en']){
         await evaluate("$('language').value='"+language+"';$('language').onchange()");
         await evaluate("tab('network')");

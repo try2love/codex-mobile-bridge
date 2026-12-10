@@ -9,12 +9,28 @@ function load(name,context){
 }
 function fixture(){
  const copied=[],saved=new Map(),scripts=[],base='https://gateway.example/d/'+'a'.repeat(32);let current=base+'/';
- const context=vm.createContext({url:{URL:{parseURL:value=>new URL(value)}},pasteboard:{MIMETYPE_TEXT_PLAIN:'text/plain',createData:(_type,value)=>value,getSystemPasteboard:()=>({setDataSync:value=>copied.push(value)})}});
+ let gateway='a'.repeat(32),authWait=null,cookie='fixture-cookie';
+ const context=vm.createContext({DeviceBinding:{cookies:()=>cookie},GatewayHttp:class {async json(){if(authWait)await authWait;return {authenticated:true,displayPreferences:{version:1,gatewayId:gateway}};}},url:{URL:{parseURL:value=>new URL(value)}},pasteboard:{MIMETYPE_TEXT_PLAIN:'text/plain',createData:(_type,value)=>value,getSystemPasteboard:()=>({setDataSync:value=>copied.push(value)})}});
  load('GatewayUrl',context);const Guard=load('DocumentGuard',context),guard=new Guard();guard.navigate(base);
- const Bridge=load('NativeBridge',context),prefs={read:key=>saved.get(key)||'',save:async(key,value)=>saved.set(key,value)};
+ const Bridge=load('NativeBridge',context),prefs={read:(key,scope)=>saved.get(scope+':'+key)||'',save:async(key,value,scope)=>saved.set(scope+':'+key,value)};
  const bridge=new Bridge({getUrl:()=>current,runJavaScript:async value=>scripts.push(value)},guard,prefs,'fixture-secret');
- return {bridge,guard,base,copied,saved,scripts,current:value=>current=value};
+ return {bridge,guard,base,copied,saved,scripts,current:value=>current=value,gateway:value=>gateway=value,delay:value=>authWait=value,cookie:value=>cookie=value};
 }
+test('Harmony preferences keep gateway styles isolated and preserve legacy bytes',async()=>{
+ const stored=new Map([['appearance','{"fontSize":30}']]);let flushes=0;
+ const context=vm.createContext({preferences:{getPreferences:async()=>({getSync:(key,fallback)=>stored.get(key)??fallback,putSync:(key,value)=>stored.set(key,value),flush:async()=>{flushes++;}})}});
+ const Preferences=load('NativePreferences',context),prefs=new Preferences();await prefs.init({});
+ assert.equal(prefs.read('appearance'),'');
+ await assert.rejects(prefs.save('appearance','{"fontSize":12}'));
+ await prefs.save('appearance','{"fontSize":18}','gateway:a');
+ await prefs.save('composer-preferences','{"layout":"compact"}','gateway:a');
+ assert.equal(prefs.read('appearance','gateway:a'),'{"fontSize":18}');
+ assert.equal(prefs.read('appearance','gateway:b'),'');
+ assert.equal(prefs.read('composer-preferences','gateway:b'),'');
+ assert.equal(stored.get('appearance'),'{"fontSize":30}');
+ await prefs.save('theme','dark');assert.equal(prefs.read('theme'),'dark');
+ assert.equal(flushes,3);
+});
 test('Harmony native copy requires current origin, private token and one real touch',()=>{
  const f=fixture(),copy=(url=f.base,token='fixture-secret')=>f.bridge.prompt(url,'codexbridge-copy:'+token,'private text');
  assert.equal(copy(),null);f.guard.touch();assert.equal(copy('https://other.example'),null);
@@ -23,13 +39,22 @@ test('Harmony native copy requires current origin, private token and one real to
  f.current(f.base+'/');f.guard.foreground=false;assert.equal(copy(),null);
 });
 test('Harmony native preferences use shared display replies and discard old document results',async()=>{
- const f=fixture(),command={id:'1',op:'write',key:'appearance',value:{theme:'dark',fontSize:18}};
+ const f=fixture(),command={id:'1',op:'write',key:'appearance',value:{theme:'dark',fontSize:18,listFontSize:16,listDensity:'compact',listSessionGap:5,listHeaderGap:8}};
  assert.equal(f.bridge.prompt(f.base,'codexbridge-display:fixture-secret',JSON.stringify(command)),'queued');
- await new Promise(setImmediate);assert.deepEqual(JSON.parse(f.saved.get('appearance')),command.value);assert.match(f.scripts[0],/BridgeMobileStorage/);
+ await new Promise(setImmediate);assert.deepEqual(JSON.parse(f.saved.get('gateway:'+ 'a'.repeat(32)+':appearance')),command.value);assert.match(f.scripts[0],/BridgeMobileStorage/);
  f.scripts.length=0;
  assert.equal(f.bridge.prompt(f.base,'codexbridge-display:fixture-secret',JSON.stringify({...command,id:'2'})),'queued');
  f.guard.navigate('https://another.example');await new Promise(setImmediate);assert.equal(f.scripts.length,0);
  assert.equal(f.bridge.prompt('https://another.example','codexbridge-display:fixture-secret',JSON.stringify({...command,key:'password'})),null);
+});
+test('Harmony shares direct/cloud display cache only after native gateway verification',async()=>{
+ const f=fixture(),prompt=(op,value)=>f.bridge.prompt(f.guard.base,'codexbridge-display:fixture-secret',JSON.stringify({id:'1',op,key:'appearance',value}));
+ prompt('write',{fontSize:18});await new Promise(setImmediate);
+ const cloud='http://127.0.0.1:32123';f.guard.navigate(cloud);f.current(cloud+'/');prompt('read');await new Promise(setImmediate);
+ assert.match(f.scripts.at(-1),/fontSize.*18/);
+ f.gateway('b'.repeat(32));f.guard.navigate(cloud);prompt('read');await new Promise(setImmediate);assert.match(f.scripts.at(-1),/"value":null/);
+ let resolve;f.delay(new Promise(r=>resolve=r));f.guard.navigate(cloud);prompt('write',{fontSize:30});f.cookie('replaced');resolve();await new Promise(setImmediate);
+ assert.equal(f.saved.size,1,'An old authentication response cannot write either gateway cache');
 });
 test('Harmony touch expires and navigation invalidates every prior document generation',()=>{
  const f=fixture(),generation=f.guard.generation;
@@ -52,7 +77,7 @@ function httpFixture({status=200,effectiveUrl,parts=[Buffer.from('{"ok":true}')]
    sessions.push(session);return session;
   }
  }});
- load('GatewayUrl',context);const Http=load('GatewayHttp',context);
+ load('GatewayUrl',context);load('CloudScope',context);const Http=load('GatewayHttp',context);
  return {http:new Http(),requests,sessions,context};
 }
 test('Harmony credential requests are bounded, exact-origin and explicitly refuse automatic redirects',async()=>{
@@ -77,4 +102,16 @@ test('Harmony streaming errors cannot turn a partially written attachment into a
  assert.equal(Download.accepts(base+'/api/sessions/diagnostics?thread=12345678-1234-4234-9234-123456789012',base),true);
  assert.equal(Download.accepts(base+'/api/sessions/diagnostics?thread=all',base),false);
  assert.equal(Download.filename('attachment; filename="../../notes.txt"'),'notes.txt');assert.equal(Download.filename("attachment; filename*=UTF-8''%ZZ"),'download');
+});
+
+test('Harmony cloud requests use only current native capabilities at their exact loopback origin',async()=>{
+ const f=httpFixture(),origin='http://127.0.0.1:32123',grant='a'.repeat(32);
+ f.context.CloudScope.add({origin,authority:grant,archiveOrigin:'https://'+'b'.repeat(64)+'.cloud.codexbridge.invalid'});
+ await f.http.json(origin,'/api/auth','cloud:'+grant);
+ assert.equal(f.requests[0].headers['X-CMB-Cloud-View'],grant);
+ assert.equal(f.requests[0].headers.Cookie,undefined);
+ await assert.rejects(f.http.json('http://127.0.0.1:32124','/api/auth','cloud:'+grant));
+ f.context.CloudScope.remove(origin);
+ await assert.rejects(f.http.json(origin,'/api/auth','cloud:'+grant));
+ assert.equal(f.requests.length,1);
 });

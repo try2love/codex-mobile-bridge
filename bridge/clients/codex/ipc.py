@@ -178,6 +178,13 @@ class DesktopIPC:
                     if remaining <= 0:
                         raise IPCError("桌面读取超时；尚未取得实时会话状态。")
                     sock = connect_stream(self.path, timeout=min(5, remaining))
+                if hosted:
+                    from bridge.clients.codex.desktop_runtime import verify_hosted_peer
+                    try:
+                        verify_hosted_peer(sock, hosted)
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        sock.close()
+                        raise IPCError('原生桌面连接对端身份无法核验，请查看网关诊断。') from exc
             except OSError as exc:
                 raise IPCError("桌面 App 未连接，请打开 Codex App。") from exc
             with self.lock:
@@ -285,7 +292,17 @@ class DesktopIPC:
 
     def follow(self, session_id, owner, enabled=True, host="local"):
         if self.hosted and (owner in self.legacy_owners or host != 'local'):
-            return self._legacy_connection().follow(session_id, owner, enabled, host)
+            if enabled:
+                client = self._legacy_connection()
+            else:
+                # A closed connection has no subscription left to release.
+                # Idle retirement holds the session registry lock; reconnecting
+                # here could wait for an event reader that needs that same lock.
+                with self.lock:
+                    client = self.legacy
+                if client is None:
+                    return
+            return client.follow(session_id, owner, enabled, host)
         message = {"type": "broadcast", "sourceClientId": self.client_id,
                    "method": "thread-stream-following-changed", "version": 1,
                    "params": {"hostId": host, "conversationId": session_id, "following": enabled}}

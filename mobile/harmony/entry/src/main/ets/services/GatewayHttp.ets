@@ -1,3 +1,4 @@
+import { CloudScope } from './CloudScope';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import { GatewayUrl } from './GatewayUrl';
@@ -19,7 +20,7 @@ export class GatewayHttp {
   cancel(): void { for (const session of this.sessions) { this.close(session); } }
 
   async request(base: string, path: string, cookie: string, limit: number,
-    consume?: (data: ArrayBuffer) => void, body?: string): Promise<GatewayResponse> {
+    consume?: (data: ArrayBuffer) => void, body?: string, extra: Record<string, string> = {}): Promise<GatewayResponse> {
     if (GatewayUrl.origin(base) !== base || !path.startsWith('/api/') ||
       /[%\\]|(?:^|\/)\.{1,2}(?:\/|$)/.test(path.split('?')[0]) || /[\r\n]/.test(cookie)) {
       throw new Error('无效网关请求');
@@ -38,10 +39,17 @@ export class GatewayHttp {
     } });
     const session = client; this.sessions.add(session);
     try {
-      const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', {
-        Cookie: cookie, Origin: GatewayUrl.httpOrigin(base), 'User-Agent': MobileIdentity.userAgent(),
+      const headers: Record<string, string> = {
+        'Origin': GatewayUrl.httpOrigin(base), 'User-Agent': MobileIdentity.userAgent(),
         'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'
-      });
+      };
+      if (cookie.startsWith('cloud:')) { headers['X-CMB-Cloud-View'] = CloudScope.header(base, cookie); }
+      else { headers['Cookie'] = cookie; }
+      for (const key of Object.keys(extra)) {
+        if (!['Range', 'If-Range', 'X-CSRF-Token'].includes(key) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
+        headers[key] = extra[key];
+      }
+      const request = new rcp.Request(base + path, body === undefined ? 'GET' : 'POST', headers);
       if (body !== undefined) { request.content = body; }
       const response = await session.fetch(request);
       if (overflow || failed) { throw new Error('无法安全接收网关响应'); }

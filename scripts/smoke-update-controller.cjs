@@ -115,12 +115,20 @@ async function windowBridgeSnapshot(cdp){
 async function rendererManagementState(cdp){
   const value=await cdp.call('Runtime.evaluate',{returnByValue:true,expression:`(()=>{
     if(typeof desktopConnections==='undefined'||!desktopConnections)return null;
+    const overview=typeof desktopOverview==='undefined'?null:desktopOverview.widgets?.data;
     return {scanning:desktopConnections.scanning??null,busy:!!desktopConnections.busy,
       clientsLoading:!!desktopConnections.clientsLoading,choosingClient:desktopConnections.choosingClient??null,
+      overviewReady:!!overview,overviewLoading:!!(overview?.devicesReading||overview?.accountReading||
+        Object.values(overview?.clientQuotas||{}).some(entry=>entry.reading)),
       statusLoaded:!!desktopConnections.connectionValue,scanError:!!desktopConnections.scanError,
       scanMessage:desktopConnections.scanMessage??'',statusError:desktopConnections.statusError??''};
   })()`});
   return value.result.value;
+}
+function managementReady(value){
+  const discoveryIdle=value&&(value.scanning===null&&!value.statusLoaded||value.scanning===false&&value.statusLoaded);
+  return Boolean(discoveryIdle&&!value.busy&&!value.clientsLoading&&!value.choosingClient&&
+    value.overviewReady&&!value.overviewLoading);
 }
 
 class CDP{
@@ -181,15 +189,15 @@ async function runScenario(gatewayRunning){
     await until(async()=>{const value=await cdp.call('Runtime.evaluate',{returnByValue:true,expression:"typeof document.getElementById('check-update').onclick==='function'"});return value.result.value===true;},'renderer update handlers');
     await until(async()=>{const value=await windowBridgeSnapshot(cdp);return value.runtime.running===gatewayRunning&&(!gatewayRunning||!quickTunnel||value.quickTunnel?.state==='ready');},'renderer gateway and tunnel state match fixture',180000);
     // Discovery is lazy until the clients page is opened. An untouched panel
-    // is idle, not an unfinished scan; if scanning did start, await its reads.
+    // is idle, not an unfinished scan. The overview also reads device state;
+    // await it before the single update click without weakening write guards.
     const management=await until(async()=>{
       const value=await rendererManagementState(cdp);
       if(value?.choosingClient==='claude'){
         // Hosts with Claude installed offer its setup guide after discovery; defer it like a user.
         await cdp.call('Runtime.evaluate',{expression:`document.querySelector('dialog[open][aria-labelledby="claude-setup-title"] button[data-i18n="稍后设置"]')?.click()`});
       }
-      const discoveryIdle=value&&(value.scanning===null&&!value.statusLoaded||value.scanning===false&&value.statusLoaded);
-      return discoveryIdle&&!value.busy&&!value.clientsLoading&&!value.choosingClient?value:null;
+      return managementReady(value)?value:null;
     },'initial client discovery settled',180000);
     console.log('Initial client management',JSON.stringify(management));
     await cdp.call('Runtime.evaluate',{expression:`document.querySelector('[data-tab="advanced"]').click();document.querySelector('[data-maintenance-tab="updates"]').click()`});
@@ -278,4 +286,4 @@ async function main(){
   }
 }
 if(require.main===module)main().catch(error=>{console.error(error.stack||error);process.exitCode=1;});
-module.exports={stubUpdaterSource};
+module.exports={stubUpdaterSource,rendererManagementState,managementReady};

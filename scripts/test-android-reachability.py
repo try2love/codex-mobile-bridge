@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the Android production reachability probe with isolated HTTP fixtures."""
-import hashlib
+from build_dependencies import dependency, verify
 import os
 from pathlib import Path
 import shutil
@@ -13,8 +13,8 @@ WORK.mkdir(parents=True, exist_ok=True)
 jar = ROOT / '.tmp/mobile-tools/json-20240303.jar'
 jar.parent.mkdir(parents=True, exist_ok=True)
 if not jar.exists():
-    urllib.request.urlretrieve('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar', jar)
-assert hashlib.sha256(jar.read_bytes()).hexdigest() == '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
+    urllib.request.urlretrieve(dependency('android-test-json')['url'], jar)
+verify('android-test-json', jar)
 clock = WORK / 'android/os/SystemClock.java'
 clock.parent.mkdir(parents=True, exist_ok=True)
 clock.write_text('package android.os;public class SystemClock {public static long elapsedRealtime(){return System.nanoTime()/1000000;}}')

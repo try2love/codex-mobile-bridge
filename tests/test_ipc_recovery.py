@@ -3,12 +3,13 @@ import os
 import socket
 import time
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
 from bridge.clients.codex.ipc import DesktopIPC, IPCError
+from bridge.clients.codex.desktop_host import _Follower
 import test_bridge
 from test_bridge import DesktopFixture, THREAD
 
@@ -16,6 +17,100 @@ from test_bridge import DesktopFixture, THREAD
 class RecoveryTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown
+
+    def test_idle_release_cannot_unfollow_a_new_live_session(self):
+        old = self.bridge.session(THREAD)
+        old.touched = time.monotonic() - 301
+        follower = _Follower(Mock(), 'owner', 'token', 'generation', Mock())
+        follower.authenticated = True
+        follower.following.add(THREAD)
+        releasing, resume_release, opening = threading.Event(), threading.Event(), threading.Event()
+        follow = self.bridge.ipc.follow
+
+        def observed_follow(sid, owner, enabled=True, host='local'):
+            if not enabled:
+                releasing.set()
+                self.assertTrue(resume_release.wait(3))
+            follower.handle({'type': 'broadcast', 'sourceClientId': follower.client_id,
+                'method': 'thread-stream-following-changed', 'targetClientIds': [owner] if owner else [],
+                'params': {'hostId': host, 'conversationId': sid, 'following': enabled}})
+            follow(sid, owner, enabled, host)
+
+        def reopen():
+            opening.set()
+            return self.bridge.session(THREAD)
+
+        with patch.object(self.bridge.ipc, 'follow', side_effect=observed_follow), ThreadPoolExecutor(2) as pool:
+            evict = pool.submit(self.bridge._maintain_session, old)
+            self.assertTrue(releasing.wait(2))
+            fresh = pool.submit(reopen)
+            self.assertTrue(opening.wait(2))
+            try:
+                # The old implementation lets the replacement finish before
+                # releasing the old subscription; a correct one serializes it.
+                fresh.result(timeout=.2)
+            except TimeoutError:
+                pass
+            finally:
+                resume_release.set()
+            evict.result(timeout=2)
+            current = fresh.result(timeout=2)
+        self.assertIsNot(current, old)
+        self.assertTrue(current.connected)
+        # Exercise the native guard itself, without a real model write.
+        follower.handle({'sourceClientId': follower.client_id, 'targetClientId': 'owner',
+            'method': 'thread-follower-load-complete-history', 'params': {'conversationId': THREAD}})
+
+    def test_explicit_unverified_owner_invalidates_connected_state_without_replaying(self):
+        session = self.bridge.session(THREAD)
+        error = IPCError('原生桌面 owner 尚未核验')
+        error.not_sent = True
+        with patch.object(self.bridge.ipc, 'request', side_effect=error) as request:
+            with self.assertRaises(IPCError):
+                self.bridge._call(session, 'thread-follower-start-turn', {})
+            request.assert_called_once()
+        self.assertFalse(session.connected)
+
+    def test_idle_release_never_initializes_an_absent_or_closed_legacy_route(self):
+        ipc = self.bridge.ipc
+        with patch.object(ipc, '_legacy_connection', side_effect=AssertionError('retirement must not connect')):
+            for legacy in (None, DesktopIPC('/fixture/not-connected')):
+                session = self.bridge.session(THREAD)
+                session.touched = time.monotonic() - 301
+                ipc.hosted = True
+                ipc.legacy_owners.add(session.owner)
+                ipc.legacy = legacy
+                try:
+                    self.bridge._maintain_session(session)
+                    self.assertNotIn(THREAD, self.bridge.live)
+                finally:
+                    ipc.hosted = False
+                    ipc.legacy_owners.clear()
+                    ipc.legacy = None
+
+    def test_idle_release_uses_the_existing_legacy_subscription(self):
+        ipc = self.bridge.ipc
+        session = self.bridge.session(THREAD)
+        session.touched = time.monotonic() - 301
+        ipc.hosted = True
+        ipc.legacy_owners.add(session.owner)
+        legacy = ipc.legacy = Mock()
+        try:
+            with patch.object(ipc, '_legacy_connection', side_effect=AssertionError('must not reconnect')):
+                self.bridge._maintain_session(session)
+            legacy.follow.assert_called_once_with(THREAD, session.owner, False, self.bridge.native_host)
+        finally:
+            ipc.hosted = False
+            ipc.legacy = None
+            ipc.legacy_owners.clear()
+
+    def test_uncertain_write_is_never_replayed_as_an_owner_recovery(self):
+        session = self.bridge.session(THREAD)
+        with patch.object(self.bridge.ipc, 'request', side_effect=IPCError('桌面响应超时')) as request:
+            with self.assertRaises(IPCError):
+                self.bridge._call(session, 'thread-follower-start-turn', {})
+            request.assert_called_once()
+        self.assertFalse(session.connected)
 
     def test_observed_socket_disconnect_recovers_before_old_success_cooldown(self):
         if os.name == 'nt':

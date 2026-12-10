@@ -20,8 +20,20 @@ test('opening the current desktop chat keeps its draft, message nodes and workbe
  assert.ok(nodes.every((node,index)=>node===view.messageList.children[index]));
  view.prepareChat=prepare;
 });
+test('desktop history navigation cancellation retains state without a failure banner',async()=>{
+ const ui=await opened(),view=ui.view;
+ ui.run(`window.BridgePageLifecycle={cancelled:error=>error?.code==='page_read_cancelled'};
+ globalThis.ChatTimelineSync=class {updates(){}unavailable(){return false;}async start(){throw Object.assign(Error('Page read cancelled'),{code:'page_read_cancelled'});}};`);
+ let stale=0;const original=view.staleDetail.bind(view);view.staleDetail=()=>{stale++;original();};
+ await view.startHistorySync({},null,()=>true,view.generation,view.detailRevision);
+ assert.equal(stale,0);assert.doesNotMatch(view.status.textContent,/Page read cancelled/);
+ view.syncTimeline=null;
+ ui.setHandler(async()=>{throw Object.assign(Error('Page read cancelled'),{code:'page_read_cancelled'});});
+ await assert.rejects(view.detail(view.generation),{code:'page_read_cancelled'});
+ assert.equal(stale,0);
+});
 function fixture({storage=new Map(),sessionStore=new Map()}={}){
- const listeners={};let document;
+ const listeners={},documentListeners=new Map();let document;
  class Node {
   constructor(tag='div'){this.nodeType=tag==='#text'?3:1;this.tagName=tag.toUpperCase();this.children=[];this.parentElement=null;this.dataset={};this.attributes={};this.hidden=false;this.disabled=false;this.value='';this.className='';this._text='';this.style={setProperty(){}};this.scrollHeight=100;this.scrollTop=0;this.clientHeight=100;this.clientWidth=1000;this.open=false;this.options=this.children;this.classList={contains:n=>this.className.split(' ').includes(n),add:(...ns)=>this.className=[...new Set([...this.className.split(' ').filter(Boolean),...ns])].join(' '),remove:(...ns)=>this.className=this.className.split(' ').filter(n=>!ns.includes(n)).join(' '),toggle:(n,v)=>{v=v??!this.classList.contains(n);this.classList[v?'add':'remove'](n);return v;}};}
   get textContent(){return this._text+this.children.map(n=>n.textContent).join('');}set textContent(v){this._text=String(v??'');this.children=[];this.options=this.children;}
@@ -37,16 +49,17 @@ function fixture({storage=new Map(),sessionStore=new Map()}={}){
   add(option){this.append(option);if(this.children.length===1)this.value=option.value;}
   setAttribute(k,v){this.attributes[k]=String(v);if(k==='class')this.className=v;if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=v;}
   getAttribute(k){return this.attributes[k];}removeAttribute(k){delete this.attributes[k];}addEventListener(type,fn){this['on'+type]=fn;}removeEventListener(type,fn){if(this['on'+type]===fn)this['on'+type]=null;}
-  matches(selector){return selector.split(',').some(s=>{s=s.trim();if(s==='input:checked')return this.tagName==='INPUT'&&this.checked;if(s.startsWith('.'))return s.slice(1).split('.').every(name=>this.classList.contains(name));if(s.startsWith('#'))return this.id===s.slice(1);const attr=s.match(/^\[([^=\]]+)(?:="?([^"\]]+)"?)?\]$/);if(attr)return attr[2]===undefined?this.attributes[attr[1]]!==undefined:this.attributes[attr[1]]===attr[2];return this.tagName===s.toUpperCase();});}
+  matches(selector){return selector.split(',').some(s=>{s=s.trim();if(s==='input:checked')return this.tagName==='INPUT'&&this.checked;if(s.startsWith('.'))return s.slice(1).split('.').every(name=>this.classList.contains(name));if(s.startsWith('#'))return this.id===s.slice(1);const attr=s.match(/^\[([^=\]]+)(?:="?([^"\]]+)"?)?\]$/);if(attr){const value=attr[1].startsWith('data-')?this.dataset[attr[1].slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]:this.attributes[attr[1]];return attr[2]===undefined?value!==undefined:value===attr[2];}return this.tagName===s.toUpperCase();});}
   closest(selector){return this.matches(selector)?this:this.parentElement?.closest(selector)||null;}
   querySelectorAll(selector){return this.children.flatMap(n=>[...(n.matches(selector)?[n]:[]),...n.querySelectorAll(selector)]);}querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
   showModal(){this.open=true;}close(){this.open=false;this.onclose?.();}focus(){document.activeElement=this;}select(){}setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;}click(){return this.onclick?.({preventDefault(){}});}contains(n){return n===this||this.children.some(c=>c.contains(n));}
  }
- document={body:new Node('body'),documentElement:new Node('html'),hidden:false,activeElement:null,getSelection:()=>null,createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag),createTextNode:text=>{const n=new Node('#text');n.textContent=text;return n;},querySelectorAll:s=>document.body.querySelectorAll(s),querySelector:s=>document.body.querySelector(s),getElementById:id=>document.body.querySelector('#'+id),addEventListener:(type,fn)=>listeners[type]=fn,dispatchEvent:event=>listeners[event.type]?.(event)};
+ document={body:new Node('body'),documentElement:new Node('html'),hidden:false,activeElement:null,getSelection:()=>null,createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag),createTextNode:text=>{const n=new Node('#text');n.textContent=text;return n;},querySelectorAll:s=>document.body.querySelectorAll(s),querySelector:s=>document.body.querySelector(s),getElementById:id=>document.body.querySelector('#'+id),addEventListener(type,fn){if(!documentListeners.has(type))documentListeners.set(type,new Set());documentListeners.get(type).add(fn);},removeEventListener:(type,fn)=>documentListeners.get(type)?.delete(fn),dispatchEvent:event=>{for(const fn of documentListeners.get(event.type)||[])fn(event);}};
  const root=new Node('div');root.className='app';document.body.append(root);const select=new Node('select'),calls=[],notices=[];let uploadHandler=async()=>({ok:true,status:200,json:async()=>({image:true,size:16,name:'image.png'})}),handler=async(url,body)=>body?{status:'accepted'}:url.includes('/detail')?{session:{id:'a',title:'Chat',model:'model-a',effort:'high',status:'idle',capabilities:{send:true,queue:true,steer:true}},messages:[]}:url.includes('/workspace')?{entries:[],total:0,project:'/project'}:{sessions:[]};
  const context=vm.createContext({ComposerToolbar:class{addChoices(){return [];}requestSync(){}resizeInput(){}actionMode(){return this.sendState?.().running?this.controls.sendMode.value:'send';}constructor({input,controls,sendState}){this.input=input;this.controls=controls;this.sendState=sendState;}sync(){}setCollapsed(value){this.input.closest('.ds-composer-body').hidden=value;}anchor(id){return this.controls[id];}},document,window:{addEventListener:(type,fn)=>listeners['window:'+type]=fn,removeEventListener:(type,fn)=>{if(listeners['window:'+type]===fn)delete listeners['window:'+type];},dispatchEvent:event=>listeners['window:'+event.type]?.(event)},navigator:{},location:{pathname:'/'},history:{replaceState(){}},localStorage:{get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},sessionStorage:{get length(){return sessionStore.size;},key:i=>[...sessionStore.keys()][i],getItem:k=>sessionStore.get(k),setItem:(k,v)=>sessionStore.set(k,v),removeItem:k=>sessionStore.delete(k)},crypto:{getRandomValues:array=>webcrypto.getRandomValues(array)},Uint8Array,TextEncoder,Option:class extends Node{constructor(text,value){super('option');this.textContent=text;this.value=value;this.setAttribute('value',value);}},ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},AbortController,URLSearchParams,requestAnimationFrame:fn=>fn(),cancelAnimationFrame(){},getComputedStyle:()=>({getPropertyValue:()=>8}),setTimeout(){return 1;},clearTimeout(){},fetch:async(url,options)=>{calls.push({url,upload:options});return uploadHandler(url,options);},renderMarkdown:(node,text)=>node.textContent=text,CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/shell/app.js'),'utf8').match(/^function uuid\(\).*$/m)[0],context);
- for(const file of ['web/layouts/viewport.js','web/features/chat/activity.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ for(const file of ['web/shared/interface-icons.js','web/layouts/viewport.js','web/features/chat/activity.js','web/shared/process-icons.js','web/features/chat/activity-icons.js','web/features/chat/turn-presentation.js','web/features/chat/approval-ui.js','web/features/chat/composer-drafts.js','web/features/chat/composer-quotes.js','web/features/chat/attachments.js','web/shared/i18n.js','web/features/accounts/quota-display.js','web/features/clients/client-lifecycle.js','web/features/chat/message-actions.js','web/shared/composer-icons.js','web/features/chat/permissions.js','web/features/chat/modes.js','web/shared/splitter.js','web/features/workspace/workbench.js','web/features/chat/list-sync.js','web/shared/creation-model-picker.js','web/features/clients/desktop-sessions.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
+ require('./fixtures/codex-entry-predicates.cjs')(context);
  const View=vm.runInContext('DesktopSessionsView',context),view=new View({root,select,request:(url,body,signal)=>{calls.push({url,body});return handler(url,body,signal);},notify:text=>notices.push(text),onSelect(){},csrf:()=>'csrf-test',onUnauthorized(){}});
  return {view,root,document,calls,notices,storage,sessionStore,setHandler:fn=>handler=fn,setUploadHandler:fn=>uploadHandler=fn,run:s=>vm.runInContext(s,context),text:n=>n.textContent};
 }
@@ -68,6 +81,7 @@ test('online desktop sync keeps writable state without showing offline reader st
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),0);
  assert.equal(ui.view.canMutate(),true);
+ assert.equal(ui.view.syncTimeline.compact,false);ui.view.conversation.clientWidth=390;assert.equal(ui.view.syncTimeline.compact,true);
  ui.run('window.OfflineChatReader.enabled=true');
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),1);
@@ -137,7 +151,7 @@ test('native details expose each intermediate row without process-directory requ
   {id:'final',role:'assistant',text:'Final reply'},
  ];
  const calls=ui.calls.length;view.applyDetail({session:{id:'a',title:'A',status:'active'},messages:rows});
- assert.deepEqual(view.messageList.children.filter(node=>node.dataset.key).map(node=>node.dataset.key),rows.map(row=>row.id));
+ assert.deepEqual(view.messageList.querySelectorAll('.timeline-row').map(node=>node.dataset.key),rows.map(row=>row.id));
  assert.equal(view.messageList.querySelector('.chat-activity-group'),null);
  assert.equal(view.messageList.querySelector('.chat-process-page'),null);
  const tool=view.messageNodes.get('tool').node;tool.open=true;tool.ontoggle();
@@ -204,7 +218,7 @@ test('native context reuses activity folding and retains explicit expansion afte
  const message={id:'context',role:'activity',kind:'context',title:'上下文',text:'Exact native context'};
  const detail={connected:true,session:{id:'a',title:'Chat',status:'idle'},messages:[message]};
  view.applyDetail(detail);const node=view.messageNodes.get('context').node;
- assert.equal(node.tagName,'DETAILS');assert.equal(!!node.open,false);assert.equal(node.querySelector('.activity-body').textContent,'');
+ assert.equal(node.tagName,'DETAILS');assert.equal(!!node.open,false);assert.equal(node.querySelector('.chat-activity-detail').textContent,'');
  node.open=true;node.ontoggle();assert.match(node.textContent,/Exact native context/);view.applyDetail(detail);assert.equal(view.messageNodes.get('context').node,node);assert.equal(node.open,true);
 });
 test('native history images use the shared preview markup and survive unchanged refreshes',async()=>{
@@ -474,12 +488,27 @@ test('Claude type filter uses full inventory and returns to all when a type disa
 test('single-source Claude and DSH rows retain their type label above the date',()=>{
  const ui=fixture();
  for(const [provider,backend,label] of [['claude','code','Code'],['claude','cowork','Cowork'],['claude','cli','CLI'],['deepseek','chat','APP']]){
-  ui.view.provider=provider;ui.view.rows=[{id:'single',backend,title:'Only source',updatedAt:1}];ui.view.renderList();
+  ui.view.provider=provider;ui.view.rows=[{id:'single',backend,title:'Only source',updatedAt:1,lastUserInputAt:1795800000000}];ui.view.renderList();
   const row=ui.view.rowsRoot.querySelector('.session');
   assert.equal(ui.view.surface.hidden,true);assert.ok(row.classList.contains('ds-session-row'));
   assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[1].textContent,label);
   assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));
  }
+});
+test('project rows contain only the title while recent rows retain source and location',()=>{
+ const ui=fixture(),view=ui.view;view.provider='claude';view.listMode.value='project';view.rows=[
+  {id:'path',title:'Path group',backend:'code',cwd:'/path',updatedAt:5,lastUserInputAt:1795800000000},
+  {id:'empty',title:'No metadata',backend:'code',cwd:'/path',updatedAt:4},
+  {id:'named',title:'Named project',backend:'code',projectId:'p',projectName:'Project',cwd:'/named',updatedAt:3},
+  {id:'wsl',title:'WSL group',backend:'cli',runtime:'wsl',host:'wsl:fixture',hostLabel:'Ubuntu',cwd:'/wsl',sectionId:'s',sectionName:'Section',updatedAt:2},
+  {id:'different-label',title:'Unmatched host label',backend:'cli',runtime:'wsl',host:'wsl:fixture',hostLabel:'Other distribution',cwd:'/wsl',sectionId:'s',sectionName:'Section',updatedAt:1}
+ ];view.renderList();
+ const rows=new Map(view.rowsRoot.querySelectorAll('.session').map(node=>[node.dataset.id,node]));
+ for(const row of rows.values()){assert.equal(row.querySelector('small'),null);assert.equal(row.querySelector('.ds-session-type'),null);assert.equal(row.children.length,1);}
+ assert.match(rows.get('named').title,/\/named/);assert.match(rows.get('different-label').title,/Other distribution/);
+ view.listMode.value='recent';view.renderList();
+ assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('small').textContent,'Ubuntu · /wsl');
+ assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
 });
 test('Claude type choice survives provider switches but not loss of that type',async()=>{
  const ui=fixture();ui.setHandler(async url=>({sessions:url.includes('/claude/')?[{id:'code',title:'Code',backend:'code'},{id:'cowork',title:'Cowork',backend:'cowork'}]:[]}));await ui.view.choose('claude');ui.view.surface.value='cowork';ui.view.surface.onchange();await ui.view.choose('deepseek');assert.equal(ui.view.surface.hidden,true);await ui.view.choose('claude');assert.equal(ui.view.surface.value,'cowork');assert.deepEqual(ui.view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['cowork']);
@@ -744,7 +773,7 @@ test('form submission respects the session send capability',async()=>{
  const ui=await opened();ui.view.state.capabilities.send=false;ui.view.updateComposer();ui.view.input.value='must not send';await ui.view.form.onsubmit({preventDefault(){}});assert.equal(ui.calls.some(c=>c.body),false);
 });
 test('question cards submit exact native question keys and do not invent Harness denial',async()=>{
- const ui=await opened();ui.view.renderRequests([{id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}}]);const form=ui.view.requests.querySelector('form'),inputs=form.querySelectorAll('input');inputs[1].checked=true;inputs[2].value='custom detail';await form.onsubmit({preventDefault(){}});await Promise.resolve();const body=ui.calls.find(c=>c.body).body;assert.equal(body.requestId,'q1');assert.equal(body.decision,'accept');assert.deepEqual(Array.from(body.answers['native-id'].answers),['B','custom detail']);
+ const ui=await opened();ui.view.renderRequests([{id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}}]);const form=ui.view.requests.querySelector('form');form.querySelector('select').value='B';form.querySelector('textarea').value='custom detail';await form.onsubmit({preventDefault(){}});await Promise.resolve();const body=ui.calls.find(c=>c.body).body;assert.equal(body.requestId,'q1');assert.equal(body.decision,'accept');assert.deepEqual(Array.from(body.answers['native-id'].answers),['B','custom detail']);
  await ui.view.choose('deepseek');await ui.view.open('a');ui.view.renderRequests([{id:'q2',tool:'Question',needsInput:true,input:{questions:[]}}]);assert.equal(ui.view.requests.querySelectorAll('button').length,1);ui.view.renderRequests([{id:'approval',tool:'Write',needsInput:false,input:{reason:'write a file'}}]);await ui.view.requests.querySelectorAll('button')[1].click();assert.equal(ui.calls.filter(c=>c.body).at(-1).body.decision,'decline');
 });
 test('skills send only selectable installed skills and preserve failed-send selection',async()=>{
@@ -764,7 +793,7 @@ test('Claude request-size limit stays in attachment help and rejects oversized i
  }
 });
 test('history updates retain expanded activities and honor visibility settings',async()=>{
- const ui=await opened();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'before'}]);ui.view.messageList.children[0].open=true;ui.view.messageList.children[0].ontoggle();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'after'},{id:'thought',role:'reasoning',text:'summary'}]);assert.equal(ui.view.messageList.children[0].open,true);ui.document.documentElement.dataset.showProcess='false';ui.document.documentElement.dataset.showReasoning='false';ui.view.renderMessages(ui.view.lastMessages);assert.ok(ui.view.messageList.children.every(n=>n.hidden));
+ const ui=await opened();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'before'}]);ui.view.messageNodes.get('step').node.open=true;ui.view.messageNodes.get('step').node.ontoggle();ui.view.renderMessages([{id:'step',role:'activity',title:'Write',text:'after'},{id:'thought',role:'reasoning',text:'summary'}]);assert.equal(ui.view.messageNodes.get('step').node.open,true);ui.document.documentElement.dataset.showProcess='false';ui.document.documentElement.dataset.showReasoning='false';ui.view.renderMessages(ui.view.lastMessages);assert.ok([...ui.view.messageNodes.values()].every(({node})=>node.hidden));
 });
 
 test('skill selection clears after acceptance and expired choices cannot be submitted',async()=>{
@@ -772,7 +801,11 @@ test('skill selection clears after acceptance and expired choices cannot be subm
  await ui.view.skills();dialog=ui.document.querySelector('dialog');check=dialog.querySelector('.skill-option').querySelector('input');check.checked=true;check.onchange();dialog.close();available=false;await ui.view.skills();assert.ok(ui.view.skillPills.children[0].classList.contains('invalid'));const count=ui.calls.filter(c=>c.body).length;ui.view.input.value='do not submit expired skill';await ui.view.submit();assert.equal(ui.calls.filter(c=>c.body).length,count);assert.match(ui.view.error.textContent,/失效/);
 });
 test('request updates and language changes preserve answers already entered',async()=>{
- const ui=await opened(),question={id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}};ui.view.renderRequests([question]);let inputs=ui.view.requests.querySelector('form').querySelectorAll('input');inputs[1].checked=true;inputs[2].value='written answer';ui.view.renderRequests([question,{id:'approval',tool:'Write',input:{reason:'write'}}]);inputs=ui.view.requests.querySelector('form').querySelectorAll('input');assert.equal(inputs[1].checked,true);assert.equal(inputs[2].value,'written answer');ui.view.state.requests=[question];ui.view.relabel();inputs=ui.view.requests.querySelector('form').querySelectorAll('input');assert.equal(inputs[1].checked,true);assert.equal(inputs[2].value,'written answer');
+ const ui=await opened(),question={id:'q1',tool:'AskUserQuestion',needsInput:true,input:{questions:[{id:'native-id',question:'Choose',options:[{label:'A'},{label:'B'}]}]}};
+ ui.view.renderRequests([question]);const original=ui.view.requests.querySelector('form');original.querySelector('select').value='B';original.querySelector('textarea').value='written answer';original.querySelector('textarea').focus();
+ ui.view.renderRequests([question,{id:'approval',tool:'Write',input:{reason:'write'}}]);assert.equal(ui.view.requests.querySelector('form'),original);assert.equal(ui.document.activeElement,original.querySelector('textarea'));
+ ui.view.state.requests=[question];ui.run("BridgeI18n.setLanguage('en')");ui.view.relabel();const form=ui.view.requests.querySelector('form');assert.equal(form.querySelector('select').value,'B');assert.equal(form.querySelector('textarea').value,'written answer');
+
 });
 
 
@@ -1026,7 +1059,7 @@ test('Desktop disconnect does not disable a separately connected Claude CLI chat
 });
 
 test('Claude list identifies Code, Cowork and CLI beside each title with metadata below',async()=>{
- const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}];
+ const ui=fixture();ui.view.provider='claude';ui.view.rows=[{id:'a',backend:'code',title:'Desktop code',updatedAt:1},{id:'b',backend:'cowork',title:'Desktop cowork',updatedAt:3},{id:'c',backend:'cli',title:'Terminal session',updatedAt:2}].map(row=>({...row,lastUserInputAt:1795800000000}));
  ui.view.renderList();const rows=ui.view.rowsRoot.querySelectorAll('.session');assert.deepEqual(rows.map(n=>n.dataset.id),['b','c','a']);assert.deepEqual(rows.map(n=>n.querySelector('.ds-session-type').textContent),['Cowork','CLI','Code']);for(const row of rows){assert.equal(row.children[0].tagName,'STRONG');assert.equal(row.children[1].className,'ds-session-type');assert.equal(row.children[2].tagName,'SMALL');assert.ok(row.children[2].querySelector('time'));}
  ui.run("BridgeI18n.setLanguage('en')");ui.view.sid='c';ui.view.applyDetail(cliDetail());assert.match(ui.view.notice.textContent,/Read the saved history/);assert.equal(ui.view.resumeButton.textContent,'Continue chat');
 });
@@ -1179,6 +1212,13 @@ test('native branch actions require capability and canonical message identity an
  const branch=ui.calls.find(c=>c.url.endsWith('/fork'));assert.equal(branch.body.sessionId,'a');assert.equal(branch.body.messageId,'native-uuid');assert.equal(Object.hasOwn(branch.body,'text'),false);assert.equal(openedChild,'child');assert.ok(saved>0);assert.equal(ui.view.input.value,'source draft');
 });
 
+test('successful native fork opens the child and reports settings persistence warning',async()=>{
+ const ui=await opened(),notices=[];ui.view.applyDetail({session:{id:'a',title:'A'},capabilities:{fork:true},messages:[]});
+ ui.view.notify=message=>notices.push(message);ui.view.refresh=async()=>{};let selected;ui.view.open=async id=>{selected=id;};
+ ui.setHandler(async(url,body)=>body?{status:'ready',result:{id:'child',warning:'分支已创建，但继承的设置未保存；请在新会话中核对模型与模式。'}}:{sessions:[]});
+ await ui.view.fork('native-uuid');assert.equal(selected,'child');assert.equal(notices.length,1);assert.match(notices[0],/设置未保存/);
+});
+
 test('uncertain branch retries keep the same receipt and a late result cannot switch chats',async()=>{
  const ui=await opened();ui.view.applyDetail({session:{id:'a',title:'A'},capabilities:{fork:true},messages:[]});ui.view.refresh=async()=>{};let finish;const ids=[];
  ui.setHandler(async(url,body)=>{if(body){ids.push(body.id);return {status:'unknown',message:'Check Desktop'};}return {sessions:[]};});
@@ -1325,7 +1365,7 @@ test('empty Claude and DSH catalogs retain manual model and effort without fake 
 });
 test('model catalog account mismatch remains blocked and does not expose manual writes',async()=>{
  const ui=await opened();ui.view.state.modelCatalogIdentity='account-a';ui.view.state.capabilities={models:true,effort:true};ui.setHandler(async()=>({models:[],capabilities:{models:true},cache:{identity:'account-b'}}));await ui.view.models();
- const dialog=ui.document.querySelector('dialog');assert.match(dialog.querySelector('.error').textContent,/账号已切换/);assert.equal(dialog.querySelector('.primary').disabled,true);await dialog.querySelector('form').onsubmit({preventDefault(){}});assert.equal(ui.calls.filter(call=>call.body).length,0);
+ const dialog=ui.document.querySelector('dialog');assert.match(dialog.querySelectorAll('.error').filter(node=>!node.hidden).map(node=>node.textContent).join('\n'),/账号已切换/);assert.equal(dialog.querySelector('.primary').disabled,true);await dialog.querySelector('form').onsubmit({preventDefault(){}});assert.equal(ui.calls.filter(call=>call.body).length,0);
 });
 
 test('older model cache cannot erase verified live manual capability or revive an old DSH runtime',async()=>{
@@ -1856,19 +1896,18 @@ test('interactive questions support canSkip, exclusiveWriteIn and explicit canCa
   {id:'1',question:'Optional note',multiSelect:true,canSkip:true,options:[{id:'x',label:'Check X'}]}
  ]}};
  ui.view.renderRequests([req]);
- const form=ui.view.requests.querySelector('form'),allInputs=form.querySelectorAll('input');
- const radios=allInputs.filter(n=>n.type==='radio'),checkboxes=allInputs.filter(n=>n.type==='checkbox'),texts=allInputs.filter(n=>n.type!=='radio'&&n.type!=='checkbox');
- // exclusiveWriteIn clears radio when typing and clears write-in when selecting radio
- radios[0].checked=true;radios[0].onchange();texts[0].value='Custom';texts[0].oninput();assert.equal(radios[0].checked,false);
- radios[1].checked=true;radios[1].onchange();assert.equal(texts[0].value,'');
- // second question skip checkbox clears inputs and submits skipped:true
+ const form=ui.view.requests.querySelector('form'),select=form.querySelector('select'),texts=form.querySelectorAll('textarea'),checkboxes=form.querySelectorAll('input');
+ // Native exclusive write-ins are one answer; choosing a fixed option clears custom text.
+ select.value='Option A';select.onchange();texts[0].value='Custom';texts[0].oninput();assert.equal(select.value,'__custom__');
+ select.value='Option B';select.onchange();assert.equal(texts[0].value,'');
+ // The second question can explicitly skip, clearing its checked option.
  checkboxes[1].checked=true;checkboxes[2].checked=true;checkboxes[2].onchange();assert.equal(checkboxes[1].checked,false);
  await form.onsubmit({preventDefault(){}});
  await new Promise(setImmediate);
  const acceptWrite=ui.calls.filter(c=>c.body).at(-1).body;
  assert.equal(acceptWrite.decision,'accept');
  assert.deepEqual(JSON.parse(JSON.stringify(acceptWrite.answers)),{'0':{answers:['Option B']},'1':{answers:[],skipped:true}});
- const buttons=form.querySelectorAll('button');assert.equal(buttons.length,2);assert.equal(buttons[1].textContent,'取消');
+ const buttons=form.querySelector('.ds-request-actions').querySelectorAll('button');assert.equal(buttons.length,2);assert.equal(buttons[1].textContent,'取消');
  await buttons[1].click();
  await new Promise(setImmediate);
  assert.equal(ui.calls.filter(c=>c.body).at(-1).body.decision,'decline');
@@ -1882,11 +1921,12 @@ test('schema questions restrict fixed choices without changing other question wr
  ]}};
  ui.view.renderRequests([req]);
  let form=ui.view.requests.querySelector('form');
- assert.equal(form.querySelectorAll('input').length,3);
- form.answerInputs[0].area.querySelectorAll('input')[0].checked=true;
- form.answerInputs[1].custom.value='preserved draft';
+ assert.equal(form.querySelectorAll('input').length,2);
+ assert.equal(form.answerInputs[0].field.querySelector('textarea'),null);
+ form.answerInputs[0].field.querySelectorAll('input')[0].checked=true;
+ form.answerInputs[1].field.querySelector('textarea').value='preserved draft';
  ui.view.renderRequests([req]);form=ui.view.requests.querySelector('form');
- assert.equal(form.answerInputs[1].custom.value,'preserved draft');
+ assert.equal(form.answerInputs[1].field.querySelector('textarea').value,'preserved draft');
  await form.onsubmit({preventDefault(){}});await new Promise(setImmediate);
  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.filter(c=>c.body).at(-1).body.answers)),{choices:{answers:['1']},note:{answers:['preserved draft']}});
 });
@@ -2293,4 +2333,214 @@ test('desktop account change saves the previous draft before invalidating the ma
  view.refresh=async()=>ui.run("window.offlineAccountActions.push('refresh')");
  await view.accountChanged(view.provider,{activeId:'old'},{activeId:'new'});
  assert.deepEqual(Array.from(ui.run('window.offlineAccountActions')),['save',view.provider+'|local','refresh']);
+});
+
+test('uploadBinary converts Blob payloads to ArrayBuffer and maps AbortError to retry message',async()=>{
+ const ui=await opened(),view=ui.view;
+ const buffer=new Uint8Array([1,2,3,4]).buffer;
+ ui.run('globalThis.BridgeHost={kind:()=> "harmony"};globalThis.Blob=class { constructor(buf){ this._buf=buf; } arrayBuffer(){ return Promise.resolve(this._buf); } };');
+ const blob=ui.run('new Blob(new Uint8Array([1,2,3,4]).buffer)');
+ const ok=await view.uploadBinary('/api/uploads',blob,'image/png');
+ assert.equal(ok.image,true);
+ const upload=ui.calls.find(c=>c.upload).upload;
+ assert.ok(upload.body instanceof ArrayBuffer);
+ assert.equal(upload.body.byteLength,buffer.byteLength);
+ assert.ok(upload.signal);
+ ui.setUploadHandler(async()=>{throw Object.assign(Error('aborted'),{name:'AbortError'});});
+ await assert.rejects(()=>view.uploadBinary('/api/uploads',blob,'image/png'),/附件上传中断，请重试/);
+});
+
+test('upload deadline includes a stalled Blob read and prevents a late request',async()=>{
+ const ui=await opened(),view=ui.view;
+ ui.run(`globalThis.Blob=class { arrayBuffer(){return new Promise(resolve=>{window.finishUploadRead=resolve;});} };
+  globalThis.BridgeHost={kind:()=> 'harmony'};
+  const originalTimeout=setTimeout;globalThis.setTimeout=(fn,ms)=>{if(ms===45000){window.expireUpload=fn;return 987;}return originalTimeout(fn,ms);};`);
+ const blob=ui.run('new Blob()');let outcome='pending';
+ const request=view.uploadBinary('/api/uploads',blob,'image/png').then(()=>{outcome='resolved';},error=>{outcome=error.message;});
+ ui.run('window.expireUpload()');
+ for(let i=0;i<10;i++)await Promise.resolve();
+ assert.match(outcome,/附件上传中断，请重试/);
+ ui.run('window.finishUploadRead(new Uint8Array([1]).buffer)');
+ await request;for(let i=0;i<10;i++)await Promise.resolve();
+ assert.equal(ui.calls.filter(c=>c.upload).length,0);
+});
+
+test('only fresh displayed desktop detail keeps its scoped notification bookmark',async()=>{
+ const ui=await opened(),view=ui.view,read={host:'desktop:claude',threadId:'a',streamId:'stream',cursor:2};
+ const detail={session:{id:'a',title:'A'},messages:[{id:'reply',role:'assistant',text:'Latest reply'}],notificationRead:read};
+ view.applyDetail(detail);assert.equal(view.notificationRead,read);
+ view.applyDetail(detail,true);assert.equal(view.notificationRead,null);
+ view.applyDetail({...detail,connected:false});assert.equal(view.notificationRead,null);
+ view.applyDetail({...detail,loadingHistory:true});assert.equal(view.notificationRead,null);
+ view.applyDetail(detail);view.staleDetail();assert.equal(view.notificationRead,null);
+ view.applyDetail(detail);view.prepareChat('b');assert.equal(view.notificationRead,null);
+});
+
+for(const action of ['fork','revert'])test('blocked '+action+' uses a fresh id on manual retry',async()=>{
+ const ui=await opened(),view=ui.view,ids=[];
+ const body=action==='fork'?{messageId:'4'}:{stepIndex:5,messageId:'a'.repeat(64),conversationOnly:true};
+ view.freshDetail=true;view.refresh=async()=>{};
+ ui.setHandler(async(_url,request)=>{
+  ids.push(request.id);
+  return ids.length===1?{status:'blocked',id:request.id,message:'Busy'}:{status:'ready'};
+ });
+ assert.equal(await view.mutate(action,body,'a'),null);
+ assert.equal(view.pending.size,0);
+ view.freshDetail=true;
+ assert.equal((await view.mutate(action,body,'a')).status,'ready');
+ assert.equal(ids.length,2);assert.notEqual(ids[0],ids[1]);
+});
+
+test('a blocked send keeps the draft and attachment and retries with a new id after reloading',async()=>{
+ const storage=new Map(),sessionStore=new Map(),ids=[];
+ const detail={session:{id:'a',title:'A',status:'idle'},capabilities:{send:true,attachments:true},draftAccountIdentity:'account-a',messages:[]};
+ async function openPage(){
+  const ui=fixture({storage,sessionStore});ui.view.bindDraftGateway('gateway-a');
+  ui.setHandler(async(url,body)=>{
+   if(!body)return url.includes('/detail')?detail:{sessions:[]};
+   ids.push(body.id);assert.deepEqual(Array.from(body.attachments),['file-a']);
+   return ids.length===1?{status:'blocked',id:body.id,message:'Busy'}:{status:'accepted'};
+  });
+  await ui.view.choose('antigravity');await ui.view.open('a');
+  ui.view.refresh=async()=>{};
+  return ui.view;
+ }
+ const first=await openPage();
+ first.input.value='keep this draft';first.input.oninput();
+ first.attachments.rows.push({id:'file-a',name:'a.txt',status:'ready'});
+ first.attachments.save(first.attachments.key,first.attachments.rows);
+ await first.submit();
+ assert.equal(ids.length,1);assert.equal(first.error.textContent,'Busy');
+ assert.equal(first.pending.size,0);assert.equal(first.composerDrafts.pending(first.draftScope),null);
+ assert.equal(first.input.value,'keep this draft');assert.deepEqual(Array.from(first.attachments.ids()),['file-a']);
+ const second=await openPage();assert.equal(second.input.value,'keep this draft');
+ await second.submit();
+ assert.equal(ids.length,2);assert.notEqual(ids[1],ids[0]);assert.equal(second.input.value,'');
+});
+
+test('a late blocked receipt leaves a newer send in another tab and the current account untouched',async()=>{
+ const storage=new Map(),ui=fixture({storage}),peer=fixture({storage}),view=ui.view;
+ view.bindDraftGateway('gateway-a');await view.choose('antigravity');await view.open('a');
+ const scopeFor=account=>({gateway:'gateway-a',provider:'antigravity',account,host:'local',session:'a'});
+ const original=scopeFor('account-a'),other=scopeFor('account-b');
+ view.bindDraftScope({draftAccountIdentity:original.account});view.refresh=async()=>{};
+ let finish,originalId;
+ ui.setHandler((_url,body)=>new Promise(resolve=>{originalId=body.id;finish=resolve;}));
+ view.input.value='submitted';const inFlight=view.submit();
+ peer.view.composerDrafts.begin(original,{text:'new on first account'},'new-id');
+ peer.view.composerDrafts.begin(other,{text:'other account pending'},'other-id');
+ view.bindDraftScope({draftAccountIdentity:other.account});view.input.value='current draft';view.input.oninput();
+ finish({status:'blocked',id:originalId,message:'Old receipt'});await inFlight;
+ assert.equal(peer.view.composerDrafts.pending(original).id,'new-id');
+ assert.equal(peer.view.composerDrafts.pending(other).id,'other-id');
+ assert.equal(view.input.value,'current draft');assert.equal(ui.notices.includes('Old receipt'),false);
+});
+
+test('an unmatched blocked send receipt preserves its request ID as an unknown outcome',async()=>{
+ const ui=await opened(),view=ui.view,ids=[];
+ view.bindDraftGateway('gateway-a');view.bindDraftScope({draftAccountIdentity:'account-a'});view.refresh=async()=>{};
+ ui.setHandler(async(_url,body)=>{ids.push(body.id);return {status:'blocked',id:'unrelated-id',message:'Unconfirmed'};});
+ view.input.value='draft';await view.submit();view.freshDetail=true;await view.submit();
+ assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
+ assert.equal(view.composerDrafts.pending(view.draftScope).id,ids[0]);assert.equal(view.manageMessages.hidden,false);
+});
+
+test('Antigravity queued strip shows pending items and loadQueuedDraft restores text safely',async()=>{
+ const ui=fixture(),view=ui.view;let managed=0;view.onManageMessages=()=>managed++;
+ view.bindDraftGateway('gateway-a');
+ await view.choose('antigravity');await view.open('a');
+ view.applyDetail({draftAccountIdentity:'account-a',session:{id:'a',title:'AGY',status:'active'},capabilities:{send:true,queue:true,steer:true},queued:[{id:'q1',text:'Follow up prompt',mode:'steer'}],messages:[]});
+ assert.equal(view.queued.length,1);assert.equal(view.queuedStrip.hidden,false);
+ assert.match(view.queuedStrip.textContent,/待发送队列（1）/);assert.match(view.queuedStrip.textContent,/插话 · Follow up prompt/);
+ await view.queuedStrip.querySelector('button').click();assert.equal(managed,1);
+ view.loadQueuedDraft('Follow up prompt');assert.equal(view.input.value,'Follow up prompt');
+ view.loadQueuedDraft('Second item');assert.equal(view.input.value,'Follow up prompt\n\nSecond item');
+ assert.equal(view.composerDrafts.load(view.draftScope).text,view.input.value);
+ view.composerDrafts.save=()=>null;assert.equal(view.loadQueuedDraft('not saved'),false);
+ assert.equal(view.input.value,'Follow up prompt\n\nSecond item');
+ view.applyDetail({session:{id:'a',title:'AGY',status:'idle'},capabilities:{send:true},queued:[],messages:[]});
+ assert.equal(view.queuedStrip.hidden,true);
+});
+
+test('stop-task runs concurrently while a send is in flight and when parent session is idle',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ view.applyDetail({session:{id:'a',title:'AGY',status:'idle'},capabilities:{send:true,stop:true,tasks:true},messages:[]});
+ view.refresh=async()=>{};
+ let finishSend;const stopCalls=[];
+ ui.setHandler(async(url,body)=>{
+  if(url.endsWith('/send'))return new Promise(resolve=>finishSend=resolve);
+  if(url.endsWith('/stop-task')){stopCalls.push(body);return {status:'accepted'};}
+  return {status:'accepted'};
+ });
+ const idleStop=await view.workbench.stopTask({provider:'antigravity',id:'a'},'bg-idle');
+ assert.equal(idleStop.status,'accepted');assert.equal(stopCalls.at(-1).taskId,'bg-idle');
+ view.freshDetail=true;view.input.value='hello';const sending=view.submit();
+ assert.equal(view.busy,true);
+ const concurrentStop=await view.workbench.stopTask({provider:'antigravity',id:'a'},'subagent-1');
+ assert.equal(concurrentStop.status,'accepted');assert.equal(stopCalls.at(-1).taskId,'subagent-1');
+ finishSend({status:'accepted'});await sending;assert.equal(view.busy,false);
+});
+
+test('truncated editMessage and revert fetch full body via syncMessageText instead of truncated preview',async()=>{
+ const ui=await opened(),view=ui.view;
+ const fullBody='FULL-UNTRUNCATED-USER-MESSAGE';
+ const message={id:'u1',key:'u1',version:'v1',role:'user',text:'TRUNCATED...',truncated:true,detailCursor:'cursor-1',editMessageId:'edit-1',revertStepIndex:2,revertMessageId:'b'.repeat(64)};
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{editMessage:true,revert:true},messages:[message]});
+ view.syncTimeline={sync:{read:async(_mode,params)=>{assert.equal(params.key,'cursor-1');return {key:'u1',version:'v1',offset:0,text:fullBody,next:null};}}};
+ let openPromise,openedText='';
+ view.messageActions={open:(_action,_row,timeline)=>{openPromise=timeline.fullText().then(text=>{openedText=text;});}};
+ view.editMessage(message,()=>view.syncMessageText(message));
+ await openPromise;
+ assert.equal(openedText,fullBody);
+ let revertOrder=[];
+ view.syncTimeline={sync:{read:async()=>{revertOrder.push('read');return {key:'u1',version:'v1',offset:0,text:fullBody,next:null};}}};
+ view.mutate=async(action)=>{revertOrder.push(action);return {status:'accepted'};};
+ view.input.value='';view.revert(message);
+ const dialog=ui.document.body.querySelector('dialog');
+ await dialog.querySelector('form').onsubmit({preventDefault(){}});
+ assert.deepEqual(revertOrder,['read','revert']);
+ assert.equal(view.input.value,fullBody);
+});
+
+test('create surfaces unconfirmed title notice and default-model quotaAvailable keeps quotaButton visible',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');
+ ui.setHandler(async(url,body)=>{
+  if(url.includes('/projects'))return {environments:[{key:'app',surface:'app',name:'APP',createRequiresMessage:false}],projects:[{key:'p1',name:'Proj',cwd:'/p',environment:'app'}]};
+  if(url.endsWith('/create'))return {status:'accepted',result:{id:'agy:new'},titleStatus:'unconfirmed',notice:'会话已创建，标题结果待核对；请在原客户端检查'};
+  if(url.includes('/detail'))return {session:{id:'agy:new',title:'New',model:'',quotaWindows:[],quotaAvailable:true,status:'idle'},capabilities:{send:true},messages:[]};
+  return {sessions:[]};
+ });
+ await view.create();
+ const dialog=ui.document.body.querySelector('dialog');
+ await dialog.querySelector('form').onsubmit({preventDefault(){}});
+ assert.ok(ui.notices.includes('会话已创建，标题结果待核对；请在原客户端检查'));
+ assert.equal(view.sid,'agy:new');
+ assert.equal(view.quotaButton.hidden,false);assert.equal(view.quotaButton.disabled,false);
+});
+
+test('bindListCache preloads antigravity snapshots, renderMessages updates mutable buttons on busy/canMutate, and relabel translates status/workMode',async()=>{
+ const storage=new Map();
+ storage.set('desktop-list-v1:id-1:host-1:antigravity',JSON.stringify({rows:[{id:'cached-agy',title:'Cached AGY'}]}));
+ const ui=fixture({storage}),view=ui.view;
+ view.bindListCache('id-1','host-1');
+ assert.equal(view.providerViews.get('antigravity')?.rows?.[0]?.id,'cached-agy');
+ await view.choose('antigravity');await view.open('a');
+ const msg={id:'m1',role:'user',text:'hi',revertStepIndex:0,revertMessageId:'c'.repeat(64)};
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:[msg]});
+ assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,false);
+ view.busy=true;view.renderMessages([msg]);
+ assert.equal(view.messageList.querySelector('.message-actions').querySelectorAll('button').find(b=>b.textContent==='撤回').disabled,true);
+ view.busy=false;view.setStatus('重新连接中');
+ ui.run("BridgeI18n.setLanguage('en')");view.relabel();
+ assert.equal(view.status.textContent,'Reconnecting');
+ assert.deepEqual(view.workMode.options.map(o=>o.textContent),['Default mode','Plan mode','Goal mode']);
+});
+
+test('cold CreationModelPicker outage shows truthful refresh guidance instead of misleading manual-submit hint',async()=>{
+ const ui=fixture(),Picker=ui.run('window.BridgeCreationModelPicker');
+ const picker=new Picker({root:ui.document.createElement('section')});
+ await picker.load('cold-outage',async()=>{throw Error('目录暂不可用');});
+ assert.doesNotMatch(picker.feedback.textContent,/可手动填写模型/);
+ assert.match(picker.feedback.textContent,/刷新模型确认账号后方可创建/);
+ picker.dispose();
 });

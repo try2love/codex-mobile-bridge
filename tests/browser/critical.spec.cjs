@@ -1,6 +1,6 @@
 'use strict';
 const {test, expect} = require('@playwright/test');
-const {readFileSync} = require('node:fs');
+const {readFileSync,writeFileSync} = require('node:fs');
 const path = require('node:path');
 
 test.beforeEach(async ({context, request, baseURL}) => {
@@ -17,6 +17,133 @@ async function ready(page, scenario = 'success') {
     return status && (status.hidden || status.dataset.state === 'failed');
   });
 }
+
+test('dismissed navigation recovers reads without pageshow or a document replacement',async({page})=>{
+  await ready(page,'session-menu');
+  await page.evaluate(()=>{
+    window.navigationEvidence={beforeunload:0,pagehide:0,pageshow:0};
+    for(const name of Object.keys(navigationEvidence))addEventListener(name,()=>navigationEvidence[name]++);
+    addEventListener('beforeunload',event=>{event.preventDefault();event.returnValue='';});
+    const link=document.createElement('a');link.id='test-leave';link.href='/?case=success';link.textContent='Navigate';
+    link.style.cssText='position:fixed;top:8px;right:8px;z-index:99999';document.body.append(link);
+    document.getElementById('message').value='Keep this unsent draft';
+  });
+  let dialogs=0;
+  page.on('dialog',async dialog=>{expect(dialog.type()).toBe('beforeunload');dialogs++;await dialog.dismiss();});
+  await page.locator('#test-leave').click();
+  await expect.poll(()=>page.evaluate(()=>window.BridgePageLifecycle.canRead())).toBe(true);
+  expect(dialogs).toBe(1);expect(await page.evaluate(()=>navigationEvidence)).toEqual({beforeunload:1,pagehide:0,pageshow:0});
+  expect(await page.locator('#message').inputValue()).toBe('Keep this unsent draft');
+  expect(await page.evaluate(async()=>!!(await api('/api/auth')).authenticated)).toBe(true);
+});
+
+test('approval language switch preserves answers and drafts without requests',async({page})=>{
+  await ready(page);
+  await page.evaluate(()=>BridgeUpdates.suspend());
+  await page.evaluate(readFileSync(path.join(__dirname,'i18n.browser.js'),'utf8'));
+  const result=await page.evaluate(()=>runI18nTests());
+  expect(result.passed).toBe(11);
+});
+
+test('select choices retain focus without a residual outline in every host',async({browser,baseURL})=>{
+  const results=[];
+  for(const [host,userAgent] of [['browser',undefined],['ios','BridgeMobile/1.0-iOS'],['android','BridgeMobile/1.0-Android'],['harmony','BridgeMobile/1.0-HarmonyOS']]){
+    const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,...(userAgent?{userAgent}:{})});
+    await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+    const page=await context.newPage();
+    try{
+      await ready(page,'session-menu');await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+      await page.evaluate(native=>document.documentElement.classList.toggle('bridge-mobile',native),host!=='browser');
+      expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host);
+      const select=page.locator('#list-mode');await select.focus();await page.keyboard.press('ArrowDown');
+      await select.selectOption('project');await expect(select).toBeFocused();
+      const keyboard=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
+      expect(keyboard.outline,host+' keyboard outline').toBe('none');expect(keyboard.shadow).toBe('none');
+      await select.tap();await page.keyboard.press('Escape');await select.selectOption('recent');await expect(select).toBeFocused();
+      const touch=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
+      expect(touch.outline,host+' touch outline').toBe('none');expect(touch.shadow).toBe('none');
+      await page.keyboard.press('Tab');expect(await select.evaluate(node=>document.activeElement===node)).toBe(false);
+      await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
+      for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
+        const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');
+        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('none');await expect(control).toBeFocused();
+      }
+      await page.keyboard.press('Escape');
+      const picker=page.locator('.client-picker');await picker.focus();await page.keyboard.press('Enter');
+      await expect(page.locator('.client-picker-dialog')).toBeVisible();await page.locator('.client-picker-options [data-client-id="codex"]').press('Enter');
+      await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('none');
+      await page.keyboard.press('Enter');await page.keyboard.press('Escape');await expect(picker).toBeFocused();
+      await page.evaluate(()=>{
+        document.getElementById('chat').hidden=false;document.getElementById('welcome').hidden=true;document.getElementById('app').classList.add('chat-open');
+        state={status:'active',connected:true};document.getElementById('message').value='Synthetic unsent draft';composerToolbar.setCollapsed(false);
+        const submit=composerToolbar.submitControl;submit.send.disabled=false;submit.stop.hidden=false;submit.mode.disabled=false;
+        for(const option of submit.mode.options)option.disabled=false;submit.sync();
+      });
+      const caret=page.locator('#chat .composer-submit-caret');await expect(caret).toBeVisible();await caret.focus();await page.keyboard.press('Enter');
+      await expect(page.locator('.composer-submit-menu[open]')).toBeVisible();await page.keyboard.press('Escape');await expect(caret).toBeFocused();
+      await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');await expect(caret).toBeFocused();
+      const custom=await caret.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow}));
+      expect(custom.outline,host+' custom follow-up picker').toBe('none');expect(custom.shadow).toBe('none');
+      expect(await page.locator('#message').inputValue()).toBe('Synthetic unsent draft');
+      results.push({host,keyboard,touch,custom});
+    }finally{await context.close();}
+  }
+  await test.info().attach('select-focus',{body:JSON.stringify(results,null,2),contentType:'application/json'});
+});
+
+test('reading density controls both chat-list modes and preserves their visible conversation',async({page})=>{
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.evaluate(()=>BridgeUpdates.suspend()); // Keep synthetic rows stable during layout measurements.
+  await page.evaluate(readFileSync(path.join(__dirname,'chat-list-density.browser.js'),'utf8'));
+  const measurements=[];
+  for(const width of [390,844,1440]){
+    await page.setViewportSize({width,height:844});
+    const result=await page.evaluate(()=>runChatListDensityChecks());
+    expect(result.passed).toBeGreaterThan(150);measurements.push(...result.measurements);
+    if(width===390||width===1440)for(const density of width===390?['standard','compact']:['standard']){
+      await page.evaluate(async density=>{
+        showProjectListPreview();
+        const select=document.getElementById('appearance-list-density');select.value=density;select.onchange();
+        await new Promise(requestAnimationFrame);document.getElementById('sessions').scrollTop=0;await new Promise(requestAnimationFrame);
+      },density);
+      await page.screenshot({path:test.info().outputPath('density-'+width+'-'+density+'.png')});
+      if(width===390&&density==='compact'){
+        const appearance=await page.evaluate(()=>JSON.parse(localStorage.getItem('bridge-appearance')));
+        await page.evaluate(async()=>{const font=document.getElementById('appearance-list-font');font.value=28;font.oninput();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);});
+        await page.screenshot({path:test.info().outputPath('list-font-28-390.png')});
+        await page.evaluate(async appearance=>{localStorage.setItem('bridge-appearance',JSON.stringify(appearance));document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:appearance}));await new Promise(requestAnimationFrame);},appearance);
+      }
+      if(width===390&&density==='standard'){await page.evaluate(()=>{document.getElementById('appearance-dialog').showModal();document.getElementById('appearance-list-font').scrollIntoView({block:'center'});});await page.screenshot({path:test.info().outputPath('reading-settings-390.png')});await page.evaluate(()=>document.getElementById('appearance-dialog').close());}
+    }
+  }
+  const geometry=test.info().outputPath('chat-list-density-geometry.json');writeFileSync(geometry,JSON.stringify(measurements,null,2));
+  await test.info().attach('chat-list-density-geometry',{path:geometry,contentType:'application/json'});
+});
+
+test('native connection shows persistent registration failures and next-launch readiness',async({page})=>{
+  await ready(page);
+  await page.evaluate(()=>BridgeFeatures.load('accounts'));
+  const result=await page.evaluate(()=>{
+    const checks=[];
+    for(const desktop of [false,true]){
+      const root=document.createElement('div');root.style.cssText='position:fixed;inset:0;background:white;overflow:auto;z-index:999999';document.body.append(root);
+      let writes=0;const panel=new AccountsPanel({root,desktop,read:async()=>({}),request:async()=>{writes++;return {};}});
+      const value={accounts:[],canManageDesktop:true,switch:{operation:'desktopRuntime',phase:'complete'},desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'},launchRegistration:{state:'failed',error:'fixture conflict'}}};
+      panel.accept(value);
+      checks.push(!panel.runtimeRegistration.hidden&&panel.runtimeRegistration.textContent.includes('fixture conflict')&&panel.runtimeRegistration.textContent.includes('当前连接可用'));
+      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'},currentLaunch:{state:'not-loaded'}}});
+      checks.push(panel.runtimeRegistration.textContent.includes('组件尚未加载')&&!panel.forceInitializeRuntime.hidden);
+      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'},currentLaunch:{state:'loaded'}}});
+      checks.push(panel.runtimeRegistration.textContent.includes('本次 Codex 已加载'));
+      panel.accept({...value,desktopRuntime:{...value.desktopRuntime,disabled:true,preparation:{state:'disabled'},launchRegistration:{state:'ready'}}});
+      checks.push(panel.runtimeRegistration.hidden&&panel.runtimeRegistration.textContent===''&&panel.initializeRuntime.textContent==='重新启用原生连接');
+      checks.push(writes===0);panel.clear();root.remove();
+    }
+    return checks;
+  });
+  expect(result).toEqual([true,true,true,true,true,true,true,true,true,true]);
+});
 
 test('Git diff reading controls change rendered text and persist in historical diffs',async({page})=>{
   await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));
@@ -145,10 +272,18 @@ test('history cache logout session and namespace forget defeat stale writes from
 
 test('quota account switch stays below native connection and syncs across gateway pages', async ({page, context}, info) => {
   let enabled=false;
+  const streams=new Map();
+  const publish=()=>{for(const [socket,specs] of streams){const index=specs.findIndex(spec=>spec.kind==='quota-continuation');if(index>=0)socket.send(JSON.stringify({changed:[index],unavailable:[]}));}};
+  const subscribers=()=>[...streams.values()].filter(specs=>specs.some(spec=>spec.kind==='quota-continuation')).length;
+  await context.routeWebSocket('**/api/updates',socket=>{
+    socket.onMessage(data=>{streams.set(socket,JSON.parse(data).specs);publish();});
+    socket.onClose(()=>streams.delete(socket));
+  });
   await context.route('**/api/accounts',route=>route.fulfill({json:{accounts:[],current:{kind:'signedOut',status:'ready'},switch:{phase:'complete'},desktopRuntime:{supported:true,configured:true},canManageDesktop:true}}));
   await context.route('**/api/quota-continuation',async route=>{
     if(route.request().method()==='POST')enabled=route.request().postDataJSON().enabled;
     await route.fulfill({contentType:'application/json',body:JSON.stringify({enabled,error:''})});
+    if(route.request().method()==='POST')publish();
   });
   await ready(page,'session-menu');
   await expect(page.locator('#sidebar #quota-continue-enabled')).toHaveCount(0);
@@ -157,16 +292,24 @@ test('quota account switch stays below native connection and syncs across gatewa
   expect(await page.locator('#quota-continue-setting').evaluate(node=>node.previousElementSibling.classList.contains('accounts-native-runtime'))).toBe(true);
   const toggle=page.locator('#quota-continue-enabled');
   await expect(toggle).toBeVisible();await expect(toggle).toBeEnabled();
+  await expect.poll(subscribers).toBe(1);
   await expect(toggle).not.toBeChecked();await toggle.check();
   await expect(toggle).toBeChecked();
   const other=await context.newPage();
   await ready(other,'session-menu');
   await other.locator('#accounts-button').click();
   await expect(other.locator('#quota-continue-enabled')).toBeChecked();
+  await expect.poll(subscribers).toBe(2);
   await other.locator('#quota-continue-enabled').uncheck();
   await page.bringToFront();
   await expect(toggle).not.toBeChecked({timeout:15000});
   await expect(page.locator('#quota-continue-error')).toBeEmpty();
+  await page.evaluate(()=>document.getElementById('accounts-dialog').close());
+  await expect.poll(subscribers).toBe(1);
+  await other.locator('#quota-continue-enabled').check();
+  await page.locator('#accounts-button').click();
+  await expect(toggle).toBeChecked();
+  await expect.poll(subscribers).toBe(2);
   await info.attach('quota-account-switch',{body:await page.screenshot({path:path.resolve(__dirname,'../../.tmp/quota-account-'+info.project.name+'.png')}),contentType:'image/png'});
   await other.close();
 });
@@ -495,6 +638,7 @@ for (const [name, file, invoke] of [
   ['shared chat reading state across refreshes', 'chat-reading-state', 'runChatReadingStateChecks'],
   ['native turn process folding experiment', 'turn-fold', 'runTurnFoldBrowserChecks'],
   ['account-scoped drafts and late send acknowledgement', 'persistent-drafts', 'runPersistentDraftTests'],
+  ['page read recovery preserves accepted sends and drafts', 'page-read-recovery', 'runPageReadRecoveryChecks'],
   ['API form labels, layout and upstream model selection', 'api-form', 'runApiFormBrowserChecks'],
   ['shared session menu on desktop and mobile', 'session-menu', 'runSessionMenuBrowserChecks'],
   ['composer quotes retain draft and layout', 'composer-quotes', 'runComposerQuoteLayoutChecks'],
@@ -700,6 +844,10 @@ for(const surface of ['code','cowork','deepseek']){
   await ready(page,'session-menu');await expect(page.locator('#login')).toBeHidden();
   await page.addScriptTag({url:'/__browser/agent-model-settings.browser.js'});
   await page.evaluate(surface=>runAgentModelSettingsChecks({provider:surface==='deepseek'?'deepseek':'claude',surface,leaveOpen:true}),surface);
+  await page.waitForFunction(()=>!clientNavigation.loading&&!clientNavigation.pending.size&&!clientNavigation.choosing&&!document.hidden);
+  const refreshed=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/clients'&&response.request().method()==='GET');
+  await page.evaluate(()=>clientNavigation.refresh({silent:true}));await refreshed;
+  await page.waitForFunction(()=>!clientNavigation.loading);
   await expect(page.locator('.ds-model-dialog[open]')).toBeVisible();await expect(page.locator('#app')).toHaveClass(/chat-open/);
   for(const theme of ['light','dark']){await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.screenshot({path:testInfo.outputPath(surface+'-'+theme+'-model-settings.png')});}
  });
@@ -733,6 +881,16 @@ test('Codex project trust cancellation prevents creation and confirmation stays 
 });
 
 test('message management keeps native Codex items visible and read only as the queue changes', async ({page}) => {
+  let sendChange,activeSocket;
+  await page.routeWebSocket(/\/api\/updates$/, socket=>{
+    socket.onMessage(raw=>{
+      const specs=JSON.parse(String(raw)).specs;
+      const index=specs.findIndex(spec=>spec.kind==='queue');
+      socket.send(JSON.stringify({changed:specs.map((_,i)=>i),unavailable:[]}));
+      if(index>=0){activeSocket=socket;sendChange=()=>socket.send(JSON.stringify({changed:[index],unavailable:[]}));}
+    });
+    socket.onClose(()=>{if(activeSocket===socket){activeSocket=null;sendChange=null;}});
+  });
   await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));
   await page.evaluate(async()=>{
     BridgeI18n.setLanguage('en');
@@ -749,22 +907,26 @@ test('message management keeps native Codex items visible and read only as the q
         queue:[{id:'gateway-item',text:'Bridge draft',status:'queued'}],nativeQueue:fixture.rows};
     };
     messageManagement.request=(...args)=>api(...args);
+    BridgeUpdates.bind('fixture',()=>{});
     await openMessageManagement();
   });
   const dialog=page.locator('dialog.message-management[open]');
   await expect(dialog.getByText('Bridge draft')).toBeVisible();
+  await expect.poll(()=>typeof sendChange).toBe('function');
   await page.evaluate(()=>{__nativeQueueFixture.rows=[{id:'desktop-item',text:'Queued on my computer',attachments:['report.png']}];});
+  sendChange();
   const native=dialog.locator('section').filter({has:page.getByRole('heading',{name:'Queued in Codex'})});
   await expect(native.getByText('Queued on my computer')).toBeVisible({timeout:7000});
   await expect(native.getByText('report.png')).toBeVisible();
   await expect(native.getByRole('button')).toHaveCount(0);
   await expect(dialog.getByRole('button',{name:'Edit',exact:true})).toHaveCount(1);
   await page.evaluate(()=>{__nativeQueueFixture.rows=[];});
+  sendChange();
   await expect(native).toHaveCount(0,{timeout:7000});
   await dialog.getByRole('button',{name:/^(Close|关闭)$/}).click();
   await expect(dialog).toHaveCount(0);
-  await expect.poll(()=>page.evaluate(()=>messageManagement.panel.nativeTimer)).toBe(null);
-  expect(await page.evaluate(()=>({writes:__nativeQueueFixture.writes,timer:messageManagement.panel.nativeTimer}))).toEqual({writes:0,timer:null});
+  await expect.poll(()=>page.evaluate(()=>messageManagement.panel.unlisten)).toBe(null);
+  expect(await page.evaluate(()=>__nativeQueueFixture.writes)).toBe(0);
 });
 
 test('Codex chat header uses the same host title when history is still unnamed', async ({page}) => {
@@ -934,14 +1096,18 @@ test('shared client shell preserves navigation scroll and switches exact instanc
 test('every desktop client uses the shared next-level management shell',async({page},info)=>{
  const root=path.resolve(__dirname,'../..');
  const clients=[{id:'codex',name:'Codex'},{id:'claude',name:'Claude'},{id:'deepseek',name:'DSH'},{id:'zcode',name:'ZCode',configurationNotice:'原 App 账号',capabilities:{accounts:true}}, {id:'codex:'+'a'.repeat(32),name:'工作 Codex',kind:'codex-local'}, {id:'wsl:'+'b'.repeat(32),name:'Ubuntu Codex',kind:'wsl-cli'}].map(c=>({...c,enabled:true,configured:true,installed:true,connected:true}));
- const bootstrap=`window.testCalls=[];window.bridgeDesktop={};window.loadWslAccounts=async()=>{};
+ const bootstrap=`window.testCalls=[];window.bridgeDesktop={};
+ window.loadWslAccounts=()=>new Promise((resolve,reject)=>{
+   const script=document.createElement('script');
+   script.src='../web/features/accounts/wsl-accounts.js';
+   script.onload=resolve;script.onerror=reject;document.head.append(script);
+ });
  window.testPanel=new DesktopConnectionsPanel({root:document.getElementById('desktop-connections'),feedback:message=>{throw Error(message)},api:{desktopSessions:async body=>{testCalls.push(body);return {accounts:[],activeIds:[],capabilities:{quota:false}}},cliAccess:async body=>{testCalls.push(body);return {provider:body.provider,entry:body.entry,available:true,accounts:[],capabilities:{}}}}});
  testPanel.clients=${JSON.stringify(clients)};testPanel.renderClients();document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=!['accounts','account','desktop-sessions','harness'].includes(node.dataset.panel));GatewayLayout.tab('accounts');`;
  await page.route('**/desktop/**',async route=>{const filename=new URL(route.request().url()).pathname;
   if(filename==='/desktop/shell/renderer.js')return route.fulfill({contentType:'text/javascript',body:bootstrap});
   const file=path.resolve(root,'.'+filename);if(!file.startsWith(root+path.sep))return route.abort();
-  try{let body=readFileSync(file);if(filename==='/desktop/index.html')body=Buffer.from(body.toString().replace('<script src="shell/layout.js">','<script src="../web/features/accounts/wsl-accounts.js"></script><script src="shell/layout.js">'));
-  return route.fulfill({body,contentType:filename.endsWith('.html')?'text/html':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
+  try{return route.fulfill({body:readFileSync(file),contentType:filename.endsWith('.html')?'text/html':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
  await page.route('**/web/**',route=>{const filename=new URL(route.request().url()).pathname;try{return route.fulfill({body:readFileSync(path.resolve(root,'.'+filename)),contentType:filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
@@ -1046,7 +1212,9 @@ test('inline account connection methods confirm switches and keep normal lists q
  await page.route('**/api/clients',route=>{if(route.request().method()==='POST'){const body=route.request().postDataJSON();writes.push(body);client={...client,connectionMode:body.connectionMode};}return route.fulfill({json:{clients:clients(),gatewayRunning:true}});});
  await page.route('**/api/desktop-sessions/zcode/list',route=>route.fulfill({json:{sessions:[{id:'sess_fixture',title:'独立布局验收聊天',cwd:'/fixture',backend:'desktop'}],connected:false,readOnly:true,sessionAccess:true}}));
  await page.route('**/api/desktop-sessions/zcode/accounts',route=>route.fulfill({json:{accounts:[],activeIds:[],current:{name:'官方账号'},capabilities:{quota:false,addApi:false}}}));
- await ready(page,'session-menu');await page.evaluate(()=>clientNavigation.choose('zcode'));
+ await ready(page,'session-menu');
+ await page.locator('.client-picker').click();
+ await page.locator('.client-picker-options [data-client-id="zcode"]').click();
  await expect(page.locator('.ds-list-status')).toHaveText('');await expect(page.locator('.ds-list-status')).toBeHidden();
  await page.locator('#accounts-button').click();
  const options=page.locator('.accounts-management-action .client-connection-options'),local=options.locator('[data-connection-mode="private-pipe"]'),official=options.locator('[data-connection-mode="official-remote"]');
@@ -1265,6 +1433,18 @@ test.beforeEach(async({page})=>{
  });
 });
 
+test('shared divider supports mouse and keyboard without changing the chat draft',async({page})=>{
+ test.skip(!await page.evaluate(()=>BridgeWorkbench.canSplit()),'Requires two wide panes');
+ await page.locator('#chat .wb-split-button').click();await expect(page.locator('#chat')).toHaveClass(/wb-split/);
+ const divider=page.locator('#chat .wb-divider'),left=page.locator('#chat .wb-main-pane');
+ const initial=(await left.boundingBox()).width,box=await divider.boundingBox();
+ await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+40,box.y+box.height/2,{steps:6});await page.mouse.up();
+ expect((await left.boundingBox()).width).toBeGreaterThan(initial+30);await expect(divider).toBeFocused();
+ await divider.press('Home');expect((await left.boundingBox()).width).toBeCloseTo(initial,0);
+ await divider.press('ArrowLeft');expect((await left.boundingBox()).width).toBeLessThan(initial);
+ await expect(page.locator('#message')).toHaveValue('Unsent parent draft');await expect(page.locator('#chat .wb-layout')).not.toHaveClass(/wb-resizing/);
+});
+
 test('split opens files directly from main and child chats and restores the last tool',async({page},testInfo)=>{
  const wide=await page.evaluate(()=>BridgeWorkbench.canSplit());
  const button=page.locator('#chat .wb-split-button');
@@ -1362,7 +1542,7 @@ test('desktop update cache and official version controls keep download and insta
   try{return route.fulfill({body:readFileSync(file),contentType:filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}
  });
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
- await expect(page.locator('#sidebar-status')).toHaveText('未启动');
+ await expect(page.locator('#hero-title')).toHaveText('网关已停止');
  expect(await page.evaluate(()=>fixtureCacheCalls.length+fixtureVersionCalls.length)).toBe(0);
  await page.locator('[data-tab=advanced]').click();await page.locator('[data-maintenance-tab=updates]').click();
  await expect(page.locator('.update-cache-entry')).toHaveCount(2);
@@ -1372,7 +1552,7 @@ test('desktop update cache and official version controls keep download and insta
  await page.locator('#update-cache-all').check();await expect(page.locator('#update-cache-delete')).toBeEnabled();
  await page.locator('#update-cache-delete').click();await expect(page.locator('#update-cache-state')).toHaveText('已取消删除，缓存已保留。');
  await expect(page.locator('[data-update-cache-id="stable.zip"]')).toBeChecked();
- await page.locator('#language').selectOption('en');
+ await page.locator('[data-set-language=en]').click();
  await expect(page.locator('#update-cache')).toBeVisible();await expect(page.locator('#update-cache h2')).toHaveText('Download cache');
  await expect(page.locator('#update-versions .update-version-fields label > span')).toHaveText(['Release channel','Version','Package format']);
  await expect(page.locator('.update-cache-in-use')).toHaveText('In use');
@@ -1399,8 +1579,8 @@ test('desktop update cache and official version controls keep download and insta
  }
  await page.evaluate(()=>{fixtureEntries=[];});await page.locator('#update-cache-refresh').click();await expect(page.locator('#update-cache-state')).toHaveText('No downloaded packages.');
  await expect(page.locator('#update-cache-all')).toBeDisabled();await expect(page.locator('#update-cache-delete')).toBeDisabled();
- await expect(page.getByLabel('Theme',{exact:true})).toBeVisible();
- await expect(page.locator('#appearance option')).toHaveText(['System','Light','Dark']);
+ await expect(page.getByRole('group',{name:'Appearance'})).toBeVisible();
+ await expect(page.locator('[data-set-theme]')).toHaveText(['Auto','Light','Dark']);
  await page.evaluate(()=>{fixtureSnapshot.update.canInstall=false;render(fixtureSnapshot);});
  await expect(page.locator('#update-versions-install')).toBeHidden();await expect(page.locator('#install-update')).toBeHidden();
  await expect(page.locator('#update-versions-download')).toBeEnabled();
