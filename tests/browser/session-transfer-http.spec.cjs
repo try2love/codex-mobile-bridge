@@ -348,6 +348,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         await expect.poll(async()=>await loadedSteps.count()===24||await next.isVisible()).toBe(true);
         if(await loadedSteps.count()<24)await next.click();
         await expect(loadedSteps).toHaveCount(24);
+        for(const group of await chat.locator('.chat-process-group-toggle[aria-expanded="false"]:visible').all())await group.click();
         await expect(chat.getByRole('button',{name:'加载后续过程'})).toHaveCount(0);
         const requests=pages.filter(value=>value.mode==='process');
         expect(requests).toHaveLength(2);
@@ -358,6 +359,7 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         await tool.locator(':scope > summary').click();
         const output=tool.locator('[data-part="output"] .activity-body, [data-part="body"] .activity-body');
         await expect(output).toContainText('Long detail marker');
+        await tool.evaluate(node=>Promise.all(node.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{}))));
         await tool.getByRole('button',{name:'继续加载正文'}).click();
         await expect(output).toContainText('SECOND CHUNK');
       }

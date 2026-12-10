@@ -45,6 +45,10 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
       const key=await row.getAttribute('data-key');
       processDetailKeys.add(await page.evaluate(key=>chatTimeline.sync?chatTimeline.rows.get(key).row.detailCursor:key,key));
     }
+    async function openGroups(){
+      for(const group of await page.locator('#messages .chat-process-group-toggle[aria-expanded="false"]:visible').all())await group.click();
+    }
+    await openGroups();
     let releaseBody,bodyReady,held=false;
     const bodyGate=new Promise(resolve=>releaseBody=resolve),bodyStarted=new Promise(resolve=>bodyReady=resolve);
     await page.route(processDetail,async route=>{
@@ -57,7 +61,7 @@ for(const legacy of [false,true])test(`${legacy?'timeline':'sync'} process detai
       await completion.click();releaseBody();
       await expect.poll(()=>page.evaluate(key=>chatTimeline.details.has(key),nativeKey)).toBe(true);
       await expect(native).not.toBeVisible();
-      await completion.click();
+      await completion.click();await openGroups();
       await tool.locator(':scope > summary, :scope > .activity > summary').click();
     }finally{
       releaseBody();
