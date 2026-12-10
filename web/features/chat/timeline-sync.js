@@ -54,7 +54,7 @@ class ChatTimelineSync {
     window.addEventListener('bridge-cache-cleared',this.onClear);
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
-  previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&!globalThis.document?.hidden&&this.target.authorized?.()!==false;}
+  previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
   dispose(){this.initial?.cancel();this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
@@ -82,7 +82,7 @@ class ChatTimelineSync {
     this.host.readFeedback?.begin();
     const {scope}=this.target,initial=this.initial,revision=this.clearRevision;
     let wire=false;
-    if(scope&&(!this.value||(this.value.session||this.value.meta)?.loadingHistory)&&!this.rows.length){
+    if(this.previewActive()&&scope&&(!this.value||(this.value.session||this.value.meta)?.loadingHistory)&&!this.rows.length){
       const preview=initial?.preview||window.BridgeChatSyncCache?.localPreview(scope);
       preview?.then(page=>{
         const current=this.value?.session||this.value?.meta;

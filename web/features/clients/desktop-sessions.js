@@ -412,11 +412,13 @@ class DesktopSessionsView {
               window.BridgeChatForeground!==false&&navigator.onLine!==false&&!this.workbench.isFileVisible&&this.canResume())await this.continueChat();
     }catch(error){if(generation===this.generation&&sid===this.sid)this.showReadFailure(error);}
   }
-  async detail(generation){
+  async detail(generation,{refresh=false}={}){
     const sid=this.sid,provider=this.provider,revision=this.detailRevision;
-    if(this.syncTimeline)return this.syncTimeline.sync.starting;
+    if(this.syncTimeline)return refresh?this.syncTimeline.sync.start():this.syncTimeline.sync.starting;
     if(!this.readFeedback)this.readFeedback=window.BridgeChatReading?.feedback({viewport:this.messages,
-      hasContent:()=>!!this.historyMessages?.length,retry:()=>this.detail(this.generation).catch(error=>this.showReadFailure(error))});
+      hasContent:()=>!!this.historyMessages?.length,retry:()=>this.detail(this.generation,{refresh:true}).catch(error=>{
+        if(provider===this.provider&&sid===this.sid&&revision===this.detailRevision)this.showReadFailure(error);
+      })});
     this.readFeedback?.begin();
     const active=()=>generation===this.generation&&revision===this.detailRevision&&provider===this.provider&&sid===this.sid&&this.isChatOpen&&!this.root.hidden;
     const legacyScope=this.historyCacheScope(),offline=window.OfflineChatReader?.enabled;

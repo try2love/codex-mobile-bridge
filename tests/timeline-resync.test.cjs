@@ -23,9 +23,10 @@ test('history expansion during catch-up restarts bounded resync without clearing
 });
 
 function syncProjection(){
- const context=vm.createContext({queueMicrotask,window:{},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ const context=vm.createContext({queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
- return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync})',context);
+ return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
 }
 
 test('opening process disclosure drains every page and closing cancels further reads',async()=>{
@@ -189,4 +190,17 @@ test('pending live history retains cached rows and permissions until a complete 
  assert.equal(host.cached,true);assert.equal(sync.rows[0].text,'Saved reply');assert.equal(sync.before,'local-cursor');
  await sync.mergeRecent({index:[],rows:[],meta:{loadingHistory:false}},'live');
  assert.equal(host.cached,false);assert.equal(sync.rows.length,0);
+});
+
+test('a late preview respects native visibility independently of connectivity',async()=>{
+ const f=syncProjection();let release;
+ const preview=new Promise(resolve=>release=resolve),page={rows:[{key:'saved',text:'Saved first screen'}]};
+ const sync=Object.assign(Object.create(f.ChatTimelineSync.prototype),{abort:new AbortController(),target:{scope:'s'},rows:[],clearRevision:0,
+  initial:{preview,promise:Promise.resolve({page:{index:[],rows:[],meta:{loadingHistory:true}}}),valid:()=>true,mayPreview:()=>true,close(){}},
+  active:()=>true,host:{active:()=>true},accept(page){this.rows=page.rows;},mergeRecent:async()=>{}});
+ await sync.start();f.window.BridgeChatForeground=false;release(page);await new Promise(setImmediate);
+ assert.equal(sync.rows.length,0,'native background may not apply a delayed cache snapshot');
+ f.window.BridgeChatForeground=true;f.navigator.onLine=false;assert.equal(sync.previewActive(),true);
+ f.document.hidden=true;assert.equal(sync.previewActive(),false);
+ f.document.hidden=false;sync.abort.abort();assert.equal(sync.previewActive(),false);
 });

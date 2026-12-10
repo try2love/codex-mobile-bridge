@@ -154,7 +154,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     turn.observedAt=running&&live?Date.now():existing.get(key)?.__chatTurn?.observedAt;
     const duration=chatTurnCompletionLabel(turn,{live});
     const runningLabel=typeof BridgeI18n==='undefined'?'正在思考与执行…':BridgeI18n.t('正在思考与执行…');
-    let label=running&&process.length?((live||locate)&&duration||runningLabel):duration;
+    let label=running?duration||runningLabel:duration;
     if(!label)continue;
     const foldable=process.length>0&&(turn.status==='completed'&&!!turn.answerKey||stopped&&!turn.answerKey);
     const control=existing.get(key)||document.createElement('button');

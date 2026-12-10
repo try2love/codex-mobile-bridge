@@ -181,3 +181,49 @@ test('a long reply interrupted during reading resumes automatically on the next 
   await page.evaluate(async()=>{readingFixture.bodyFailure=false;await readingFixture.timeline.sync.mergeRecent(readingFixture.page,'live');});
   await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');await expect(page.locator('#messages .detail-more:visible')).toHaveCount(0);
 });
+
+for(const provider of ['claude','deepseek'])test(provider+' retries failed history from the real feedback button',async({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.evaluate(async provider=>{
+    const root=document.createElement('div');root.className='app';root.dataset.retryAgent='';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
+    const f=window.retryAgent={reads:0},row={id:'answer',key:'answer',version:'v1',role:'assistant',phase:'final_answer',text:'恢复后的完整回复。',order:0};
+    f.page={index:[row],rows:[row],turns:[],files:[],session:{id:'retry-fixture',title:'独立重试测试',status:'idle'},connected:true,capabilities:{send:false}};
+    await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'retry-fixture'});
+    const view=f.view=new DesktopSessionsView({root,select:document.createElement('select'),notify(){},onSelect(){},csrf:()=>'',onUnauthorized(){},request:async url=>{
+      if(new URL(url,location.href).searchParams.get('mode')==='recent'){
+        f.reads++;if(f.reads===1)throw Error('fixture disconnected');
+        return new Promise(resolve=>{f.release=()=>resolve(f.page);});
+      }
+      return {sessions:[],connected:true};
+    }});
+    view.setClientStates([{id:provider,name:provider,enabled:true,connected:true,historyAvailable:true}]);await view.choose(provider);view.prepareChat('retry-fixture');
+    view.input.value='保留重试草稿';await view.detail(view.generation);
+  },provider);
+  const root=page.locator('[data-retry-agent]'),hint=root.locator('.chat-reading-feedback');
+  await expect(hint.getByRole('button')).toHaveText('暂未更新，点击重试');
+  expect(await page.evaluate(()=>retryAgent.reads)).toBe(1);
+  await hint.getByRole('button').click();
+  await expect.poll(()=>page.evaluate(()=>retryAgent.reads)).toBe(2);
+  await expect(hint.getByRole('button')).toBeDisabled();
+  await page.evaluate(async()=>{retryAgent.release();await retryAgent.view.syncTimeline.sync.starting;});
+  await expect(root.locator('.ds-message-list,.ds-messages')).toContainText('恢复后的完整回复。');
+  await expect(hint).not.toHaveClass(/is-visible/);await expect(root.locator('.ds-composer textarea')).toHaveValue('保留重试草稿');
+  expect(errors).toEqual([]);
+});
+
+test('a running turn without process rows or native start time still has a state locator',async({page})=>{
+  await mount(page,{cached:false});await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  await page.evaluate(()=>{
+    const f=readingFixture,t=f.timeline,row={key:'running-input',id:'running-input',version:'v1',role:'user',text:'等待原生运行结果',turnId:'running',order:0};
+    f.noClock={index:[row],rows:[row],turns:[{id:'running',status:'inProgress'}],meta:{connected:true,requests:[]},files:[]};
+    t.sync.clearWindow();t.sync.accept(f.noClock);
+  });
+  const locator=page.locator('#messages .chat-turn-locator');
+  await expect(locator).toHaveText('正在思考与执行…');await expect(locator).toBeEnabled();
+  await locator.click();expect(await locator.evaluate(n=>n.__chatTurn.start)).toBeUndefined();
+  await page.evaluate(()=>readingFixture.timeline.sync.paint({cached:true}));await expect(locator).toHaveText('正在思考与执行…');
+  await page.evaluate(async()=>{await readingFixture.timeline.sync.mergeRecent(readingFixture.noClock,'live');});
+  await expect(locator).toHaveText('正在思考与执行…');
+  await page.evaluate(()=>{const f=readingFixture;f.timeline.sync.accept({...f.noClock,turns:[{id:'running',status:'completed'}]});});
+  await expect(locator).toHaveCount(0);await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});

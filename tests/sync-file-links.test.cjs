@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 
 async function fixture(){
- const stored=new Map(),context=vm.createContext({window:{addEventListener(){},dispatchEvent(){}},
+ const stored=new Map(),context=vm.createContext({window:{addEventListener(){},removeEventListener(){},dispatchEvent(){}},document:{hidden:false},navigator:{onLine:true},
    sessionStorage:{getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,value),removeItem:key=>stored.delete(key)},
    setTimeout,clearTimeout,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}},URLSearchParams,TextEncoder,crypto:require('node:crypto').webcrypto,BridgeI18n:{t:value=>value}});
  for(const file of ['sync-cache.js','sync-transport.js'])vm.runInContext(fs.readFileSync('web/features/chat/'+file,'utf8'),context);
@@ -13,7 +13,7 @@ async function fixture(){
  const files=[{id:'file',reference:'/audit/report.md',references:[],scope:'host',path:'/audit/report.md'}];
  const page={version:'page',rows:[row],index:[row],files,meta:{},turns:[]};
  await cache.write(scope,'recent',{},page);
- return {window:context.window,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
+ return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
 test('a pending cache persistence job does not block the next online validation',async()=>{
@@ -293,4 +293,19 @@ test('pending owner history cannot replace either resident or persisted first sc
  assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,f.row.text);
  await f.cache.pending.get(f.scope);
  f.cache.resident.clear();assert.equal((await f.cache.localPreview(f.scope)).rows[0].text,f.row.text);
+});
+
+test('native background blocks local preview while foreground offline can still read it',async()=>{
+ const f=await fixture();let previews=0,requests=0;
+ const preview=f.cache.localPreview.bind(f.cache);f.cache.localPreview=scope=>{previews++;return preview(scope);};
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async()=>{requests++;return f.page;}};
+ f.window.BridgeChatForeground=false;
+ let pending=f.window.BridgeChatSync.begin(target,()=>true);await pending.promise;
+ assert.equal(previews,0);assert.equal(pending.preview,null);assert.equal(requests,0);pending.close();
+ f.window.BridgeChatForeground=true;f.navigator.onLine=false;
+ pending=f.window.BridgeChatSync.begin(target,()=>true);
+ assert.equal((await pending.preview).rows[0].text,f.row.text);await pending.promise;
+ assert.equal(previews,1);assert.equal(requests,0);assert.equal(pending.mayPreview(),true);
+ f.window.BridgeChatForeground=false;assert.equal(pending.mayPreview(),false,'an in-flight preview cannot enter a background App');
+ f.window.BridgeChatForeground=true;f.document.hidden=true;assert.equal(pending.mayPreview(),false);pending.close();
 });
