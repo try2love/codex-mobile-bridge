@@ -91,7 +91,7 @@ test('account Web footer opens management panels and returns to the computer dir
 
 test('account login, live desktop assets, previews, computer storage and logout',async({page,context,baseURL},testInfo)=>{
  await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
- const errors=[],bad=[];let signingOut=false,departingEvents=[];
+ const errors=[],bad=[],revokedReads=new Set();let signingOut=false,departingEvents=[];
  async function navigate(url){
   const previous=new URL(page.url());
   departingEvents=previous.pathname.startsWith('/d/')?['api/cloud/events','api/updates'].map(path=>previous.pathname+path):[];
@@ -108,6 +108,7 @@ test('account login, live desktop assets, previews, computer storage and logout'
  page.on('response',r=>{
   const path=new URL(r.url()).pathname;
   if(signingOut&&[401,502].includes(r.status())&&/\/api\/(?:cloud\/events|updates)$/.test(path))return;
+  if(signingOut&&revokedReads.has(r.request())&&[401,502].includes(r.status())&&/\/api\/(?:auth|display-preferences)$/.test(path))return;
   if(r.status()>=400&&path!='/favicon.ico'){const item={status:r.status(),path,document:new URL(page.url()).pathname,departing:departingEvents.slice(),signingOut};bad.push(item);r.text().then(body=>{item.body=body;},error=>{item.readError=error.message;});}
  });
  const pending=new Set(), eventStreams=new Set();
@@ -148,6 +149,9 @@ test('account login, live desktop assets, previews, computer storage and logout'
  await expect.poll(()=>pending.size).toBe(0);
  await expect.poll(()=>eventStreams.size).toBeGreaterThan(0);
  const logout=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/api/logout'));
+ // A periodic read can begin after the idle check; revocation may reject only
+ // those already pending GETs, never a new post-logout request or active error.
+ for(const request of pending)if(request.method()==='GET')revokedReads.add(request);
  signingOut=true;
  await page.evaluate(()=>document.getElementById('logout').click());
  expect((await logout).status()).toBe(200);
