@@ -33,7 +33,7 @@ ACCEPTANCE_FILES = {'scripts/prepare-upgrade-acceptance.py', 'scripts/smoke-publ
                     'tests/test_ci_test_scope.py', 'tests/test_bridge.py', 'tests/test_hosted_desktop.py',
                     'tests/test_antigravity_reading.py', 'tests/test_retained_index_history.py',
                     'tests/test_history_control_separation.py', 'tests/test_progressive_loading.py',
-                    'tests/browser/session-transfer-http.spec.cjs',
+                    'tests/browser/session-transfer-http.spec.cjs', 'tests/browser/chat-prefetch.spec.cjs',
                     'tests/desktop-appearance.test.cjs', 'tests/harmony-gateway-url.test.cjs',
                     'tests/test_claude_native_helper.py',
                     'tests/test_desktop.py', 'tests/test_desktop_discovery.py',

@@ -38,7 +38,10 @@ for(const provider of ['codex','claude','deepseek','zcode','antigravity'])test(p
     },{provider,id})).toBe(true);
     hold=true;await entry.click();
     const chat=page.locator(codex?'#messages':'.ds-conversation .ds-messages');
-    await expect(chat).toContainText('Answer 89');expect(held).toBeGreaterThan(0);
+    await expect(chat).toContainText('Answer 89');
+    // The cached preview can paint before Playwright observes the manual read.
+    // Keep its response blocked until both independent events have occurred.
+    await expect.poll(()=>held).toBeGreaterThan(0);
     await expect(chat).not.toContainText('Question 80');
     hold=false;release();await expect(chat).toContainText('Question 80');
     await expect(chat).toContainText('Answer 89');
