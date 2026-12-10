@@ -30,7 +30,7 @@ on:
       baseline_scope:
         description: Baselines to verify (reuse completed evidence when selecting one)
         type: choice
-        options: [all, previous-preview]
+        options: [all, previous-preview, current-preview]
         default: all
       target_os:
         description: Acceptance platforms
