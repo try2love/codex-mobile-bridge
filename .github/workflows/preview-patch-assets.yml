@@ -3,12 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       release_plan:
-        description: Reviewed source, successful runs, draft identity and Android digest
+        description: Reviewed source, successful runs, release identity and Android digest
         required: true
         type: string
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: preview4-release-assets
+  cancel-in-progress: false
 jobs:
   publish:
     runs-on: ubuntu-24.04
@@ -38,7 +41,7 @@ jobs:
           const git=args=>cp.execFileSync('git',args,{encoding:'utf8'}).trim();
           git(['merge-base','--is-ancestor',plan.source,'HEAD']);
           const acceptanceDifference=(from,to)=>{
-            const code="import importlib.util,subprocess,sys; s=importlib.util.spec_from_file_location('acceptance','scripts/prepare-upgrade-acceptance.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); changed=set(subprocess.check_output(['git','diff','--name-only',sys.argv[1],sys.argv[2]],text=True).splitlines()); assert not changed-m.ACCEPTANCE_FILES, 'Unexpected product differences: '+repr(sorted(changed-m.ACCEPTANCE_FILES))";
+            const code="import importlib.util,subprocess,sys; s=importlib.util.spec_from_file_location('acceptance','scripts/prepare-upgrade-acceptance.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); changed=set(subprocess.check_output(['git','diff','--name-only',sys.argv[1],sys.argv[2]],text=True).splitlines()); allowed=m.ACCEPTANCE_FILES|{'RELEASE_NOTES.md','scripts/publish-preview-hotfix.cjs','tests/preview-hotfix.test.cjs'}; assert not changed-allowed, 'Unexpected product differences: '+repr(sorted(changed-allowed))";
             cp.execFileSync('python3',['-c',code,from,to],{stdio:'pipe'});
           };
           for(const sha of [plan.desktopSource,plan.ciSource,plan.cloudSource,plan.upgradeSource,plan.nativeSource])acceptanceDifference(plan.source,sha);
@@ -64,12 +67,25 @@ jobs:
           const nativeJobs=api('/actions/runs/'+plan.nativeRun+'/jobs?per_page=100').jobs;
           assert.equal(nativeJobs.find(job=>job.name==='native-codex')?.conclusion,'success','Real Windows Codex upgrade must pass');
           const release=api('/releases/'+plan.releaseId);
-          assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,true);assert.equal(release.prerelease,true);
+          if(plan.hotfix===true){
+            assert.match(plan.tagSource,/^[a-f0-9]{40}$/);
+            assert.equal(api('/git/ref/tags/'+plan.tag).object.sha,plan.tagSource);
+            require('./scripts/publish-preview-hotfix.cjs').validateExisting(plan,release);
+            const jobs=api('/actions/runs/'+plan.upgradeRun+'/jobs?per_page=100').jobs;
+            for(const name of ['desktop-Windows-x64','desktop-macOS-x64','desktop-macOS-arm64','desktop-Linux-x64','desktop-Linux-arm64']){
+              const matches=jobs.filter(job=>job.name.startsWith('upgrade (')&&job.name.includes(name+','));
+              assert.equal(matches.length,1);assert.equal(matches[0].conclusion,'success');
+            }
+          }else{
+            assert.equal(release.tag_name,plan.tag);assert.equal(release.target_commitish,plan.source);assert.equal(release.draft,true);assert.equal(release.prerelease,true);
+          }
           assert.equal(api('/git/ref/heads/main').object.sha,plan.main);assert.equal(api('/releases/latest').tag_name,plan.stableTag);
           const notes=require('./scripts/release-assets.cjs').currentReleaseNotes(fs.readFileSync('RELEASE_NOTES.md','utf8'));
-          assert.equal(crypto.createHash('sha256').update(notes).digest('hex'),plan.notesSha256);assert.equal(release.body.trimEnd(),notes.trimEnd());
+          assert.equal(crypto.createHash('sha256').update(notes).digest('hex'),plan.notesSha256);
+          if(plan.hotfix!==true)assert.equal(release.body.trimEnd(),notes.trimEnd());
           assert.match(plan.android.sha256,/^[a-f0-9]{64}$/);assert.ok(Number.isSafeInteger(plan.android.size)&&plan.android.size>0);
           fs.mkdirSync('.tmp/preview4-release/assets',{recursive:true});fs.writeFileSync('.tmp/preview4-release/plan.json',JSON.stringify(plan));
+          fs.writeFileSync('.tmp/preview4-release/notes.md',notes);
           for(const key of ['desktopRun','ciRun','harmonyRun','upgradeRun'])fs.appendFileSync(process.env.GITHUB_OUTPUT,key+'='+plan[key]+'\n');
           JS
       - uses: actions/download-artifact@v4
@@ -97,10 +113,25 @@ jobs:
           path: .tmp/preview4-release/assets
           run-id: ${{ steps.guard.outputs.upgradeRun }}
           github-token: ${{ github.token }}
+      - name: Verify the same-version candidate before signing
+        if: fromJSON(inputs.release_plan).hotfix == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-preview-hotfix.cjs prepare
+      - name: Sign the verified same-version manifest
+        if: fromJSON(inputs.release_plan).hotfix == true
+        env:
+          CMB_UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node scripts/sign-update.cjs .tmp/preview4-release/assets .tmp/preview4-release/notes.md
       - name: Assemble, verify remote readback and publish the approved preview
         env:
           GH_TOKEN: ${{ github.token }}
+          SAME_VERSION_PATCH: ${{ fromJSON(inputs.release_plan).hotfix == true }}
         run: |
+          if [ "$SAME_VERSION_PATCH" = "true" ]; then
+            node scripts/publish-preview-hotfix.cjs publish
+            exit 0
+          fi
           node - <<'JS'
           const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
           const plan=require(process.cwd()+'/.tmp/preview4-release/plan.json'),{verifyRelease,releaseAssetNames}=require('./scripts/release-assets.cjs');
@@ -137,6 +168,7 @@ jobs:
           fs.writeFileSync(path.join(root,'verification.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify({...result,assets:expected.length}));
           JS
       - name: Verify public update selection for every platform
+        if: fromJSON(inputs.release_plan).hotfix != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -167,4 +199,6 @@ jobs:
           path: |
             .tmp/preview4-release/verification.json
             .tmp/preview4-release/catalogue-verification.json
+            .tmp/preview4-release/hotfix-journal.json
+            .tmp/preview4-release/original-release.json
           if-no-files-found: warn

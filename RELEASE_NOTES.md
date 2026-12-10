@@ -1,6 +1,10 @@
 <a id="v223-preview4"></a>
 ## v2.2.3-preview.4 · 聊天阅读升级、布局自定义与连接恢复优化
 
+**2026-12-10 同版本补丁**：改善缓存首屏、完整回答自动补全与重试，减少重复读取，保留运行计时和阅读状态；修复返回前台后的预览刷新。新增内层过程组展开设置，支持拖动调整聊天布局设置中的预览与控制区大小。手机构建号更新为 **141**。
+
+已安装 Preview 4 的用户，请在网关的“应用与维护 → 应用更新 → 历史版本与安装包”中刷新列表，重新选择 **2.2.3-preview.4**，点击“切换版本并重启”；Linux 按提示打开安装包覆盖安装。手机 App 请重新下载并覆盖安装。普通“检查更新”不会将同版本补丁显示为更高版本。[本次补丁源码](https://github.com/try2love/codex-mobile-bridge/tree/a34bb2419023950e095b40c0c672f4e6e06a7ecd)，版本标签保持不变。
+
 本次预览版重点改善手机和 Web 的聊天阅读与操作体验，统一多 Agent 的过程呈现，并完善云连接、Codex 原生接入与客户端更新提醒。建议网关与手机 App 配套更新。
 
 - **统一聊天过程展示**：改善 Codex、Claude、DeepSeek、ZCode 和 Antigravity 的过程卡片、工具输出及回答排版。窄屏优先展示回答，宽屏方便查看执行过程；更新内容和切换窗口宽度时保留阅读位置与展开状态。文件、终端、搜索、浏览器等操作采用统一图标。
@@ -20,6 +24,10 @@
 感谢 [@mc373906408](https://github.com/mc373906408) 的云连接和 Codex 原生接入贡献，保留原作者提交。
 
 ### English
+
+**Same-version patch, December 10, 2026:** Improve cached first screens, automatic completion of reply bodies and retries; reduce duplicate reads while preserving running timers and reading state. Restore preview refresh after returning to the foreground. Add configurable expansion of nested activity groups and a draggable divider between the chat-layout preview and settings. Mobile build is now **141**.
+
+If Preview 4 is already installed, refresh **History versions and packages** under the gateway's update settings, select **2.2.3-preview.4** again, then choose **Switch version and restart**. On Linux, open the package when prompted and install it in place. Download and install the mobile app again without uninstalling it. The ordinary update check does not identify a same-version patch as a newer version. [Source for these patched packages](https://github.com/try2love/codex-mobile-bridge/tree/a34bb2419023950e095b40c0c672f4e6e06a7ecd); the version tag is unchanged.
 
 This preview improves chat reading and controls on phones and the Web, unifies agent activity presentation, and refines cloud connections, native Codex access and mobile update notifications. Update the gateway and mobile app together.
 
