@@ -46,7 +46,7 @@ class ChatTimelineSync {
   constructor({target,initial,host}){
     Object.assign(this,{target,initial,host});
     this.abort=host.abort;this.rows=[];this.turns=new Map();this.processes=new Map();this.files=new Map();this.ranges=new Map();
-    this.clearRevision=0;
+    this.clearRevision=0;this.bodyReads=new Map();
     this.onClear=event=>{
       const turns=event.detail?.turnsByScope?.[target.scope];
       if(turns?.length)this.invalidate(turns);
@@ -69,9 +69,20 @@ class ChatTimelineSync {
   }
   async read(mode,params={},source='manual',signal){
     const revision=this.clearRevision;
-    let page;
-    try{page=await window.BridgeChatSync.read(this.target,mode,params,source,()=>this.active()&&revision===this.clearRevision,signal);}
+    // A repaint may replace a reply while its chunk is still being read. Share
+    // only that ordinary body read, never file patches or cancellable requests.
+    const key=mode==='body'&&params.fileIndex===undefined&&!signal&&this.active()
+      ?JSON.stringify([revision,source,Object.entries(params).sort(([a],[b])=>a.localeCompare(b))]):null;
+    let page,request=key&&this.bodyReads.get(key);
+    try{
+      if(!request){
+        request=window.BridgeChatSync.read(this.target,mode,params,source,()=>this.active()&&revision===this.clearRevision,signal);
+        if(key)this.bodyReads.set(key,request);
+      }
+      page=await request;
+    }
     catch(error){if(mode==='body'&&error.code==='sync_cursor_changed'&&this.active())this.resume();throw error;}
+    finally{if(key&&this.bodyReads.get(key)===request)this.bodyReads.delete(key);}
     if(mode==='body'&&page&&page.version!==params.version&&revision===this.clearRevision&&this.active()){
       this.resume();throw Error(timelineText('消息内容已变化，请重试'));
     }

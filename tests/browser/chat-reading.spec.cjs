@@ -81,6 +81,7 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
   await page.evaluate(async provider=>{
     const root=document.createElement('div');root.className='app';root.dataset.agentReading='';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
     const f=window.agentReading={provider,calls:[]},select=document.createElement('select');
+    f.bodyGate=new Promise(resolve=>{f.releaseBody=resolve;});
     f.text='完整模型输出\n\n'+Array(100).fill('长回复应自动显示，保留中文与🧭。').join('\n\n')+'\n\nAGENT_REPLY_END';
     const row={id:'reply',key:'reply',version:'v1',role:'assistant',phase:'final_answer',text:f.text.slice(0,80),truncated:true,detailCursor:'reply',order:0};
     f.page={index:[row],rows:[row],turns:[],files:[],session:{id:'fixture',title:'独立阅读测试',status:'idle'},connected:true,capabilities:{send:false}};
@@ -90,7 +91,8 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
     const promise=new Promise(resolve=>{f.release=()=>resolve({page:f.page});});
     await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'reading-fixture'});
     const target={scope:BridgeChatSync.scope(provider,'local','fixture'),url:'/fixture/sync',provider,authorized:()=>true,request:async url=>{
-      const q=new URL(url,location.href).searchParams,offset=Number(q.get('offset'));f.calls.push(q.get('mode'));
+      const q=new URL(url,location.href).searchParams,offset=Number(q.get('offset'));f.calls.push({mode:q.get('mode'),offset});
+      if(offset===0)await f.bodyGate;
       const chars=Array.from(f.text),end=Math.min(chars.length,offset+900);
       return {key:'reply',version:'v1',offset,text:chars.slice(offset,end).join(''),next:end===chars.length?null:end,files:[]};
     }};
@@ -100,7 +102,17 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
   await expect(root.locator('.chat-reading-feedback button')).toHaveText('正在刷新…');
   expect(await page.evaluate(()=>agentReading.calls.length)).toBe(0);
   await page.evaluate(async()=>{agentReading.release();await agentReading.start;});
+  await expect.poll(()=>page.evaluate(()=>agentReading.calls.length)).toBe(1);
+  // A file-list refresh replaces the row while its first body chunk is in flight.
+  await page.evaluate(()=>{
+    const f=agentReading,view=f.view;f.oldNode=view.messageNodes.get('reply').node;
+    view.sessionFiles=[{id:'file-refresh',path:'/fixture/readme.md',reference:'readme.md'}];view.renderMessages(view.historyMessages);
+  });
+  expect(await page.evaluate(()=>agentReading.oldNode.isConnected)).toBe(false);
+  await page.evaluate(()=>agentReading.releaseBody());
   await expect(root).toContainText('AGENT_REPLY_END');await expect(root.locator('.detail-more:visible')).toHaveCount(0);
+  const offsets=await page.evaluate(()=>agentReading.calls.filter(call=>call.mode==='body').map(call=>call.offset));
+  expect(new Set(offsets).size).toBe(offsets.length);
   await expect(root.locator('.ds-composer textarea')).toHaveValue('保留 Agent 草稿');expect(errors).toEqual([]);
 });
 

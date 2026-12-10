@@ -29,6 +29,34 @@ function syncProjection(){
  return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
 }
 
+function bodyReads(){
+ const {ChatTimelineSync,window}=syncProjection(),calls=[];
+ window.BridgeChatSync.read=(_target,mode,params,source,active,signal)=>new Promise((resolve,reject)=>calls.push({mode,params,source,active,signal,resolve,reject}));
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},clearRevision:0,bodyReads:new Map(),active:()=>true});
+ return {sync,calls};
+}
+test('concurrent readers of the same body chunk share one request and can retry a failure',async()=>{
+ const {sync,calls}=bodyReads(),query={key:'reply',version:'v1',offset:0};
+ const first=sync.read('body',query),second=sync.read('body',{offset:0,version:'v1',key:'reply'});
+ assert.equal(calls.length,1);
+ calls[0].reject(Error('connection interrupted'));
+ assert.deepEqual((await Promise.allSettled([first,second])).map(result=>result.status),['rejected','rejected']);
+ assert.equal(sync.bodyReads.size,0);
+ const retry=sync.read('body',query);assert.equal(calls.length,2);
+ calls[1].resolve({...query,text:'complete',next:null});assert.equal((await retry).text,'complete');
+ assert.equal(sync.bodyReads.size,0);
+});
+test('body sharing never crosses offsets, versions, cache clearing, signals or file patches',async()=>{
+ const {sync,calls}=bodyReads(),query={key:'reply',version:'v1',offset:0};
+ const old=sync.read('body',query);sync.clearRevision++;
+ const reads=[sync.read('body',query),sync.read('body',{...query,offset:10}),sync.read('body',{...query,version:'v2'}),
+  sync.read('body',query,'live'),...Array.from({length:2},()=>sync.read('body',{...query,fileIndex:0})),
+  ...Array.from({length:2},()=>sync.read('body',query,'manual',new AbortController().signal))];
+ assert.equal(calls.length,9);assert.equal(calls[0].active(),false);
+ for(const call of calls)call.resolve({...call.params,text:'current',next:null});
+ assert.equal(await old,null);assert.equal((await Promise.all(reads)).length,8);assert.equal(sync.bodyReads.size,0);
+});
+
 test('opening process disclosure drains every page and closing cancels further reads',async()=>{
  const {ChatTimelineSync}=syncProjection(),calls=[];
  const group={cursor:'process',version:'v1',rows:[],turnId:'turn'};
