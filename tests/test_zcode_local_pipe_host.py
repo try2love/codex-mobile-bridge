@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -10,6 +12,34 @@ from bridge.clients.zcode import local_pipe_host as host
 
 
 class PrivateCallerTests(unittest.TestCase):
+    def test_linux_updated_gateway_keeps_peer_pid_uid_and_role_checks(self):
+        with tempfile.TemporaryDirectory(dir='.tmp') as directory:
+            profile = Path(directory).resolve()
+            (profile/'gateway-control.json').write_text(json.dumps({'pid': 81}))
+            native = Mock()
+            native.identity.return_value = {'image': 'gateway-image'}
+            peer = Mock()
+            peer.getsockopt.return_value = struct.pack('3i', 81, 501, 0)
+            prefix = host.gateway_command()[1:]
+            argv = ['executable', *prefix, 'serve', '--data-dir', str(profile),
+                    '--connection-secrets-stdin', '--defer-legacy-credentials']
+            with patch.object(host.sys, 'platform', 'linux'), \
+                    patch.object(host, 'platform_pipe', return_value=native), \
+                    patch.object(host.os, 'getuid', return_value=501, create=True), \
+                    patch.object(socket, 'SO_PEERCRED', 17, create=True), \
+                    patch.object(socket, 'fromfd', create=True) as fromfd, \
+                    patch.object(Path, 'read_bytes', return_value=('\0'.join(argv) + '\0').encode()) as cmdline:
+                fromfd.return_value.__enter__.return_value = peer
+                host.require_peer(Mock(), profile, profile/'ZCode', server=True)
+                for pid, uid in ((82, 501), (81, 502)):
+                    peer.getsockopt.return_value = struct.pack('3i', pid, uid, 0)
+                    with self.assertRaises(PermissionError):
+                        host.require_peer(Mock(), profile, profile/'ZCode', server=True)
+                peer.getsockopt.return_value = struct.pack('3i', 81, 501, 0)
+                cmdline.return_value = ('\0'.join(argv + ['--unexpected']) + '\0').encode()
+                with self.assertRaises(PermissionError):
+                    host.require_peer(Mock(), profile, profile/'ZCode', server=True)
+
     def test_windows_holder_keeps_verified_application_url_case(self):
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory).resolve()
@@ -67,6 +97,16 @@ class PrivateCallerTests(unittest.TestCase):
             with patch.object(host.sys, 'platform', 'win32'), patch.object(host, 'platform_pipe', return_value=native):
                 native.process_args.return_value = argv + ['--connection-secrets-stdin']
                 host.require_peer(None, profile, app, server=True)
+                for flags in (['--defer-legacy-credentials'],
+                              ['--connection-secrets-stdin', '--defer-legacy-credentials'],
+                              ['--defer-legacy-credentials', '--connection-secrets-stdin']):
+                    native.process_args.return_value = argv + flags
+                    host.require_peer(None, profile, app, server=True)
+                for flags in (['--defer-legacy-credentials'] * 2, ['--data-dir', str(profile/'other')],
+                              ['--defer-legacy-credentials=1']):
+                    native.process_args.return_value = argv + flags
+                    with self.assertRaises(PermissionError):
+                        host.require_peer(None, profile, app, server=True)
                 native.process_args.return_value = argv + ['--other']
                 with self.assertRaises(PermissionError):
                     host.require_peer(None, profile, app, server=True)

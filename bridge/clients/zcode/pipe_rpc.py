@@ -60,6 +60,16 @@ ACTIONS = frozenset(
 )
 
 
+def gateway_serve_arguments(profile):
+    """Exact gateway roles, including the credential guard used after updates."""
+    base = ['serve', '--data-dir', str(profile)]
+    return [base + list(flags) for flags in (
+        (), ('--connection-secrets-stdin',), ('--defer-legacy-credentials',),
+        ('--connection-secrets-stdin', '--defer-legacy-credentials'),
+        ('--defer-legacy-credentials', '--connection-secrets-stdin'),
+    )]
+
+
 def remaining(deadline):
     left = deadline - time.monotonic()
     if left <= 0:

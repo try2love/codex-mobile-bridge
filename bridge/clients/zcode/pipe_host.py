@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from bridge.features.accounts.accounts import private_json
-from bridge.clients.zcode.pipe_rpc import ACTIONS, KEYS, MAX_FRAME, PipeTransport
+from bridge.clients.zcode.pipe_rpc import ACTIONS, KEYS, MAX_FRAME, PipeTransport, gateway_serve_arguments
 from bridge.clients.zcode.transport import operation_timeout
 from bridge.platforms.macos import zcode_pipe
 from bridge.platforms.macos.desktop import commands
@@ -98,9 +98,9 @@ def active_gateway(profile, signature, connection):
     # Protect against a signed gateway for a different running data profile.
     control = read_json(profile / "gateway-control.json")
     def verify_role(identity):
-        expected = identity["image"] + " serve --data-dir " + str(profile)
+        expected = [identity["image"] + " " + " ".join(args) for args in gateway_serve_arguments(profile)]
         cmd = commands([identity["pid"]]).get(identity["pid"])
-        if cmd not in (expected, expected + " --connection-secrets-stdin"):
+        if cmd not in expected:
             raise PermissionError("Gateway does not serve this data directory")
 
     identity = signature.require(connection, control["pid"], relocated_holder=verify_role)

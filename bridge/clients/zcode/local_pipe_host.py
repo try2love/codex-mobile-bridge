@@ -13,7 +13,7 @@ import threading
 import time
 from multiprocessing.connection import Client, Listener
 
-from bridge.clients.zcode.pipe_rpc import ACTIONS, KEYS, MAX_FRAME, PipeTransport, QuitUnsupported
+from bridge.clients.zcode.pipe_rpc import ACTIONS, KEYS, MAX_FRAME, PipeTransport, QuitUnsupported, gateway_serve_arguments
 from bridge.clients.zcode.transport import operation_timeout
 
 
@@ -61,15 +61,13 @@ def require_peer(conn, profile, application, *, server):
     if owner['image'] != native.identity(os.getpid())['image']:
         raise PermissionError('私有连接的网关程序不匹配')
     # An OS-verified executable and the exact serving role are both required.
-    expected = prefix[1:] + holder_args(profile, application)
+    expected = [prefix[1:] + holder_args(profile, application)]
     if server:
         control = json.loads((profile/'gateway-control.json').read_text(encoding='utf-8'))
         if control['pid'] != pid:
             raise PermissionError('仅允许当前资料目录的运行中网关接入')
-        expected = prefix[1:] + ['serve', '--data-dir', str(profile)]
-        if argv[-1:] == ['--connection-secrets-stdin']:
-            expected.append('--connection-secrets-stdin')
-    if argv[1:] != expected:
+        expected = [prefix[1:] + args for args in gateway_serve_arguments(profile)]
+    if argv[1:] not in expected:
         raise PermissionError('私有连接的程序角色或资料目录不匹配')
 
 
