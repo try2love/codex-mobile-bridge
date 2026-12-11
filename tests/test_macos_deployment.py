@@ -33,6 +33,11 @@ class MacDeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'update-launcher requires macOS 26.0; package supports 13.0'):
                 compat.verify_binary(self.binary('update-launcher'), '13.0')
 
+    def test_python_library_is_checked_even_when_its_launcher_supports_old_systems(self):
+        with patch.object(compat, 'verify_binary', side_effect=[['11.0'], ValueError('requires macOS 14.0')]):
+            with self.assertRaisesRegex(ValueError, 'compatible CPython distribution'):
+                compat.verify_python(self.binary('libpython3.13.dylib'))
+
     def test_every_universal_slice_must_support_the_floor(self):
         output = 'helper (architecture arm64):\n'+commands()+'helper (architecture x86_64):\n'+commands('15.0')
         with patch.object(compat.subprocess, 'check_output', return_value=output):

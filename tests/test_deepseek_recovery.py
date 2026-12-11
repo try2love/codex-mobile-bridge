@@ -3,6 +3,7 @@ import copy
 import hashlib
 import signal
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -388,8 +389,11 @@ class RecoveryQuitTests(unittest.TestCase):
                 patch('bridge.clients.deepseek.recovery._quitting_snapshot', return_value=self.before), \
                 patch('bridge.clients.deepseek.recovery._app', return_value=self.app), \
                 patch('bridge.clients.deepseek.recovery.subprocess.run'), \
-                patch('bridge.clients.deepseek.recovery.time.monotonic', side_effect=[0, 16]), \
+                patch('bridge.clients.deepseek.recovery.time', Mock(monotonic=Mock(side_effect=[0, 16]))), \
                 patch('bridge.clients.deepseek.recovery.os.kill') as kill:
+            # Background consumers must not exhaust this fixture's two ticks.
+            time.monotonic()
+            time.monotonic()
             with self.assertRaisesRegex(ValueError, '未终止后台任务'):
                 _quit({}, self.before)
             kill.assert_not_called()

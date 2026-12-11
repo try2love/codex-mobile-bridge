@@ -3,6 +3,7 @@ import json
 import plistlib
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +63,19 @@ def verify_binary(binary, minimum=None):
     if any(version(value) > version(minimum) for value in versions):
         raise ValueError(f'{Path(binary).name} requires macOS {max(versions, key=version)}; package supports {minimum}')
     return versions
+
+
+def verify_python(library):
+    """A deployment flag cannot lower the floor of a precompiled Python."""
+    if not library:
+        raise ValueError('No Python shared library available for the Mac package')
+    binaries = [Path(sys.executable).resolve(), Path(library)]
+    try:
+        for binary in binaries:
+            verify_binary(binary)
+    except (ValueError, OSError) as exc:
+        raise ValueError('Python build cannot target macOS '+minimum_version()+
+                         '; use a compatible CPython distribution instead of Xcode Python: '+str(exc)) from exc
 
 
 def verify_bundle(app):

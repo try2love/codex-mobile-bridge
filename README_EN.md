@@ -635,6 +635,8 @@ packaged users do not install Python dependencies themselves.
 
 For packaging, use a project-local Python environment on the target OS:
 
+macOS builds target 13.0. Create the environment with a compatible CPython 3.13 distribution, such as a Python.org universal build or Python Build Standalone, rather than the Python bundled with Xcode. Mac builds also require Go 1.27.3 to compile the locked Cloudflare source for older systems. The build checks Python's deployment target, and package verification checks every native helper and dependency. An environment variable alone cannot lower an existing binary's OS requirement.
+
 ```sh
 python -m pip install -r requirements-desktop.txt
 python scripts/build-desktop.py

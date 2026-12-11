@@ -75,7 +75,7 @@
       }
     ],
     "mac": {
-      "minimumSystemVersion": "15.0",
+      "minimumSystemVersion": "13.0",
       "target": [
         "dmg",
         "zip"
