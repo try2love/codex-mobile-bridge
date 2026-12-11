@@ -29,6 +29,28 @@ function syncProjection(){
  return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
 }
 
+test('a recovered original input precedes its running process before and after hydration',()=>{
+ const {ChatTimelineSync}=syncProjection(),frames=[];
+ const host={renderSync(page){this.cached=page.cached;frames.push(page.rows.map(row=>row.key));}};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),refreshRunning(){}});
+ const question={key:'question',role:'user',originalQuestion:true,turnId:'running',order:20,text:'Original input'};
+ const step={key:'step',role:'assistant',phase:'commentary',turnId:'running',order:1,text:'Working'};
+ sync.accept({recordPage:1,index:[question,step],rows:[question,step],turns:[{id:'running',status:'inProgress'}]},{cached:true});
+ assert.deepEqual(Array.from(sync.rows,row=>row.key),['question','step']);
+ sync.accept({rows:[step,{...step,key:'next-step',order:2}]});
+ assert.deepEqual(Array.from(sync.rows,row=>row.key),['question','step','next-step']);
+ sync.accept({rows:[{...question,order:0},step,{...step,key:'next-step',order:2}]});
+ assert(frames.every(rows=>rows[0]==='question'),'no intermediate paint may place the original input at the bottom');
+});
+
+test('ordering never promotes steering or approval replies as original inputs',()=>{
+ const {mergeChatSyncRows:merge}=syncProjection();
+ const rows=[{key:'process',turnId:'turn',role:'activity'},
+  {key:'steer',turnId:'turn',role:'user',originalQuestion:false},
+  {key:'approval',turnId:'turn',role:'user',originalQuestion:true,interaction:'response'}];
+ assert.deepEqual(Array.from(merge([],rows),row=>row.key),rows.map(row=>row.key));
+});
+
 function bodyReads(){
  const {ChatTimelineSync,window}=syncProjection(),calls=[];
  window.BridgeChatSync.read=(_target,mode,params,source,active,signal)=>new Promise((resolve,reject)=>calls.push({mode,params,source,active,signal,resolve,reject}));

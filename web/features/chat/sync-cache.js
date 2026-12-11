@@ -292,11 +292,16 @@
     }
     async nativeChanged(){
       if(!this.owner||!native())return;
-      const owner=this.owner,state=await this.event('state');
+      // The page can bind before Android transfers its native message port.
+      // A later native state publication retries that authenticated binding,
+      // including when there are no cleared records to reconcile.
+      const owner=this.owner,ready=this.event('state');
+      this.nativeReady=ready.catch(()=>null);
+      const state=await ready;
       if(!state||this.owner!==owner)return;
-      if(!Object.values(state.tombstones||{}).some(ids=>ids.length))return;
       const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
       this.nativeState=state;
+      if(!Object.values(state.tombstones||{}).some(ids=>ids.length))return;
       const catalogs=await this.disk.list('catalog');
       for(const {scope} of catalogs){
         const [gateway,identity]=JSON.parse(scope);

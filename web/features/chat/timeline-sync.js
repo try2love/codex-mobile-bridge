@@ -19,7 +19,19 @@ function mergeChatSyncRows(loaded,incoming,{older=false,range=false}={}){
   if(!boundary&&range&&loaded.length)return loaded;
   if(!boundary&&!older)merged.push(...loaded,...pending);
   else merged.push(...pending,...retained(boundary));
-  return merged;
+  // Archive pages and newly loaded native windows can have different numeric
+  // positions. The explicit original-input marker is a stronger turn boundary;
+  // never let a retained process precede it while history is being hydrated.
+  const originals=new Map();
+  for(const row of merged)if(row.turnId&&row.role==='user'&&row.originalQuestion===true&&row.interaction!=='response')
+    originals.set(row.turnId,originals.has(row.turnId)?null:row);
+  const ordered=[],seen=new Set();
+  for(const row of merged){
+    const original=originals.get(row.turnId);
+    if(original&&!seen.has(row.turnId)){ordered.push(original);seen.add(row.turnId);}
+    if(row!==original)ordered.push(row);
+  }
+  return ordered;
 }
 
 const chatSyncContextFields=['contextUsage','contextUsageStatus','lastPromptContextUsage'];

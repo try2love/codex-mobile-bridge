@@ -16,6 +16,25 @@ async function fixture(){
  return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
+test('a native channel becoming ready repairs the failed first archive binding',async()=>{
+ const f=await fixture();let ready=false,reads=0;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(!ready)throw Error('Native archive unavailable');
+  if(event.type==='read'){reads++;return {page:{recordPage:1,rows:[f.row],turns:[]}};}
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ f.window.OfflineChatReader={projectPage:page=>page};
+ await f.cache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'new-document'});
+ const scope=f.cache.scope('claude','local','chat');
+ assert.equal(await f.cache.nativeReady,null);
+ ready=true;
+ await f.cache.nativeChanged();
+ assert.equal((await f.cache.localPreview(scope))?.rows[0].text,f.row.text);
+ assert.equal(reads,1);
+ const known=f.cache.onlineKnown(scope,'recent');
+ assert.equal(known.clearRevision,'0','fresh writes must share the repaired native binding');
+});
+
 test('a pending cache persistence job does not block the next online validation',async()=>{
  const f=await fixture();let release;
  f.cache.pending.set(f.scope,new Promise(resolve=>{release=resolve;}));

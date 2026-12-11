@@ -73,6 +73,57 @@ test('notification detail consumes its completion before returning to a stale ac
   await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
 });
 
+test('late native archive readiness shows saved content while the selected chat is still refreshing',async({page})=>{
+ await mount(page,{cached:false});
+ await page.evaluate(async()=>{
+  const f=readingFixture,previous=f.timeline;previous.dispose();f.release();await f.start;
+  let ready=false;
+  window.CodexBridgeNativeOffline={request:async event=>{
+    if(!ready)throw Error('Native archive unavailable');
+    if(event.type==='read')return {page:{recordPage:1,rows:f.rows.map((row,i)=>({...row,order:i})),turns:[],syncedAt:Date.now()}};
+    return {recordPages:1,clearRevision:'0',tombstones:{}};
+  }};
+  await BridgeChatSyncCache.bind({sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)},listCacheIdentity:'late-native-document'});
+  await BridgeChatSyncCache.nativeReady;
+  ready=true;await BridgeChatSyncCache.nativeChanged();
+  const target={...previous.sync.target,scope:BridgeChatSync.scope('codex','local','reading-fixture'),
+    request:()=>new Promise(resolve=>f.releaseNetwork=()=>resolve(f.page))};
+  document.getElementById('messages').replaceChildren();
+  f.timeline=new ChatTimeline({url:action=>'/fixture/'+action,request:target.request,renderMeta(){},renderText:renderMarkdown,status(){},
+    syncTarget:target,initialSync:BridgeChatSync.begin(target,()=>true)});
+  f.start=f.timeline.start();
+ });
+ await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+ await expect(page.locator('.chat-reading-feedback')).toContainText('正在刷新');
+ await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+ await page.evaluate(async()=>{readingFixture.releaseNetwork();await readingFixture.start;});
+ await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+});
+
+test('cached running input stays above the timer as process pages and live history arrive',async({page})=>{
+ await mount(page,{cached:false});
+ await page.evaluate(()=>{
+  const f=readingFixture,s=f.timeline.sync;s.clearWindow();
+  f.question={key:'running-input',version:'v',role:'user',originalQuestion:true,turnId:'running',order:80,text:'执行中的原始输入'};
+  f.step={key:'running-step',version:'v',role:'assistant',phase:'commentary',turnId:'running',order:1,text:'正在执行当前任务。'};
+  f.turns=[{id:'running',status:'inProgress',startedAt:Date.now()-60000}];
+  s.accept({recordPage:1,index:[f.step,f.question],rows:[f.step,f.question],turns:f.turns},{cached:true});
+ });
+ const order=()=>page.locator('#messages > [data-key]').evaluateAll(nodes=>nodes.map(node=>node.dataset.key));
+ expect((await order())[0]).toBe('running-input');
+ await expect(page.locator('#messages .chat-turn-locator')).toHaveCount(1);
+ await page.evaluate(()=>{
+  const f=readingFixture;f.timeline.sync.accept({rows:[f.step,{...f.step,key:'next-step',order:2}],turns:f.turns});
+ });
+ expect((await order())[0]).toBe('running-input');
+ await page.evaluate(async()=>{
+  const f=readingFixture;f.page={index:[f.question,f.step],rows:[{...f.question,order:0},f.step],turns:f.turns,meta:{connected:true},files:[]};
+  f.release();await f.start;
+ });
+ expect((await order())[0]).toBe('running-input');
+ await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
 for(const native of [false,true])test((native?'native':'browser')+' saved complete reply paints before network and survives live promotion',async({page})=>{
   await mount(page,{long:true,savedBody:true,native});
   await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
