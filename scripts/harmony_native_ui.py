@@ -13,7 +13,8 @@ def prepare(root: Path, destination: Path):
     namespace = '{http://schemas.android.com/apk/res/android}'
     icons = {'computer': 'ic_computer', 'bell': 'ic_bell', 'settings': 'ic_settings',
              'cloud': 'ic_cloud', 'more': 'ic_more', 'chevron': 'ic_chevron_right',
-             'refresh': 'ic_menu_refresh_cw', 'appearance': 'ic_menu_palette'}
+             'refresh': 'ic_menu_refresh_cw', 'appearance': 'ic_menu_palette',
+             'user': 'ic_menu_user_round', 'apps': 'ic_menu_monitor'}
     for mode, folder in [('light', 'values'), ('dark', 'values-night')]:
         palette = {row.attrib['name'].removeprefix('settings_'): row.text
                    for row in ET.parse(android / 'res' / folder / 'colors.xml').getroot()}
@@ -35,7 +36,7 @@ def prepare(root: Path, destination: Path):
                         attrs[output] = row.attrib[namespace+source]
                 ET.SubElement(svg, 'path', attrs)
             ET.ElementTree(svg).write(target / (name+'.svg'), encoding='utf-8')
-        for name, data in {'back':'M15 6l-6 6 6 6', 'close':'M6 6l12 12M6 18 18 6',
+        for name, data in {'back':'M12 5l-7 7 7 7M5 12h14', 'close':'M6 6l12 12M6 18 18 6',
                            'plus':'M12 4v16M4 12h16', 'history':'M4 7v5h5M4 12a8 8 0 1 1 2 5M12 7v5l3 2'}.items():
             (target / (name+'.svg')).write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="'+data+'" fill="none" stroke="'+palette['text']+'" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>')
         shutil.copyfile(root / ('web/icon-ui-dark.png' if mode == 'dark' else 'web/icon-ui.png'), target / 'brand.png')

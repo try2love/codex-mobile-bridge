@@ -64,18 +64,21 @@ export struct PhoneAction {
   @Prop primary: boolean = false;
   @Prop danger: boolean = false;
   @Prop available: boolean = true;
+  @Prop compact: boolean = false;
+  @Prop plain: boolean = false;
   action: () => void = () => {};
   @StorageLink('phoneDark') dark: boolean = false;
   @StorageLink('phoneLanguage') language: string = 'zh';
   build() {
     Button({ type: ButtonType.Normal }) {
-      Text(PhoneStyle.text(this.label, this.language)).fontSize(15).fontWeight(FontWeight.Medium)
+      Text(PhoneStyle.text(this.label, this.language)).fontSize(this.compact ? 14 : 16)
         .textAlign(TextAlign.Center).maxLines(2).width('100%')
-        .fontColor(PhoneStyle.color(this.primary ? 'surface' : this.danger ? 'danger' : 'text', this.dark))
-    }.width('100%').constraintSize({ minHeight: 48 })
-      .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(12)
-      .backgroundColor(PhoneStyle.color(this.primary ? 'text' : 'pressed', this.dark))
+        .fontColor(PhoneStyle.color(this.primary ? 'surface' : this.danger ? 'danger' : this.plain ? 'muted' : 'text', this.dark))
+    }.width('100%').constraintSize({ minHeight: this.compact ? 48 : 54 })
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(12)
+      .backgroundColor(this.plain ? Color.Transparent : PhoneStyle.color(this.primary ? 'text' : 'pressed', this.dark))
       .enabled(this.available).onClick(this.action).accessibilityText(PhoneStyle.text(this.label, this.language))
+      .id('phone-action:' + this.label)
   }
 }
 
@@ -99,10 +102,10 @@ export struct PhoneRow {
           Text(PhoneStyle.text(this.value, this.language)).fontSize(13).constraintSize({ maxWidth: '42%' })
             .fontColor(PhoneStyle.color('muted', this.dark))
         }
-        PhoneIcon({ name: 'chevron', iconSize: 18 })
-      }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
-    }.width('100%').backgroundColor(PhoneStyle.color('surface', this.dark)).borderRadius(12)
-      .enabled(this.available).onClick(this.action)
+        PhoneIcon({ name: 'chevron', iconSize: 24 })
+      }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    }.width('100%').backgroundColor(PhoneStyle.color('surface', this.dark)).borderRadius(0)
+      .enabled(this.available).onClick(this.action).id('phone-action:' + this.label)
   }
 }
 
@@ -120,8 +123,25 @@ export struct PhoneToggle {
       Toggle({ type: ToggleType.Switch, isOn: this.checked }).selectedColor(PhoneStyle.color('accent', this.dark))
         .enabled(this.available).accessibilityText(PhoneStyle.text(this.label, this.language)).id('phone-toggle:' + this.label).onChange(this.change)
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 6, bottom: 6 })
-      .backgroundColor(PhoneStyle.color('surface', this.dark)).borderRadius(12)
+      .backgroundColor(PhoneStyle.color('surface', this.dark))
   }
+}
+
+@Component
+export struct PhoneSection {
+  @Prop label: string = '';
+  @StorageLink('phoneDark') dark: boolean = false;
+  @StorageLink('phoneLanguage') language: string = 'zh';
+  build() {
+    Text(PhoneStyle.text(this.label, this.language)).fontSize(12).fontColor(PhoneStyle.color('muted', this.dark))
+      .width('100%').padding({ left: 16, right: 16, bottom: 8, top: 8 })
+  }
+}
+
+@Component
+export struct PhoneDivider {
+  @StorageLink('phoneDark') dark: boolean = false;
+  build() { Divider().strokeWidth(0.5).color(PhoneStyle.color('line', this.dark)).margin({ left: 16, right: 16 }) }
 }
 
 @Component

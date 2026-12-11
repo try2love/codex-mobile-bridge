@@ -1,3 +1,8 @@
+import { CachePage } from './CachePage';
+import { notificationManager } from '@kit.NotificationKit';
+import { GatewayHttp } from '../services/GatewayHttp';
+import { DshMobileStore, DshEntry } from '../services/DshMobile';
+import { DshPage } from './DshPage';
 import { GatewayChannels } from '../services/GatewayChannels';
 import { ChannelSession, ChannelPeer } from '../services/ChannelSession';
 import { MobileUpdate, UpdateState, MobileUpdateNotice, ReleaseNotice } from '../services/MobileUpdate';
@@ -32,7 +37,7 @@ import { NotificationRoute } from '../services/NotificationRoute';
 import { CloudPage } from './CloudPage';
 import { TaskNotifications } from '../services/TaskNotifications';
 import { HomeDirectory, HomeEntry, HomeSnapshot, HomeClient } from '../services/HomeDirectory';
-import { PhoneStyle, PhoneIcon, PhoneIconButton, PhoneHeader, PhoneAction, PhoneRow, PhoneToggle, PhoneField } from '../components/PhoneUi';
+import { PhoneStyle, PhoneIcon, PhoneIconButton, PhoneHeader, PhoneAction, PhoneRow, PhoneToggle, PhoneField, PhoneSection, PhoneDivider } from '../components/PhoneUi';
 
 Environment.envProp('colorMode', ColorMode.LIGHT);
 AppStorage.setOrCreate('phoneDark', false);
@@ -59,6 +64,26 @@ struct Index {
   @State cloudRename: CloudDevice | null = null;
   @State inboxOpen: boolean = false;
   @State inboxRows: ArchiveObject[] = [];
+  @State dshInputOpen: boolean = false;
+  @State dshInput: string = '';
+  @State dshEntries: DshEntry[] = [];
+  @State dshTarget: string = '';
+  @State dshId: string = '';
+  @State menuOpen: boolean = false;
+  @State sourcesOpen: boolean = false;
+  @State sourceRows: ArchiveObject[] = [];
+  @State tasksEnabled: boolean = false;
+  @State notificationAllowed: boolean = false;
+  @State inboxLoading: boolean = false;
+  @State inboxError: string = '';
+  @State inboxSource: string = '';
+  @State cacheOpen: boolean = false;
+  @State cacheInitial: number = 0;
+  private inboxSnapshot: ArchiveObject | null = null;
+  private inboxRevision: number = 0;
+  private directRevision: number = 0;
+  private directNotices: Map<string, TaskNotifications> = new Map();
+  private dsh: DshMobileStore = new DshMobileStore();
   private homeDirectory: HomeDirectory = new HomeDirectory();
   private homeTimer: number = -1;
   private homeRevision: number = 0;
@@ -111,10 +136,12 @@ struct Index {
       rows.push({ id, address: device.archiveOrigin || '', name: device.name || device.gateway.name,
         device, recent: this.store.recent(id) });
     }
+    this.dshEntries = this.dsh.list();
+    for (const entry of this.dshEntries) { rows.push({ id: 'dsh:' + entry.id, address: entry.origin, name: entry.name, device: null, recent: entry.recent }); }
     this.homeEntries = HomeDirectory.order(rows);
   }
   private async refreshHome(): Promise<void> {
-    this.stopHome(); this.rebuildHome();
+    this.stopHome(); this.rebuildHome(); this.refreshDirectNotifications();
     if (!this.ready || !this.appForeground || this.inWeb || this.cloudPage) { return; }
     const revision = this.homeRevision; this.homeRefreshing = true;
     const current = (): boolean => this.homeRevision === revision && this.appForeground && !this.inWeb && !this.cloudPage;
@@ -132,13 +159,15 @@ struct Index {
       if (current()) { this.homeRefreshing = false; this.homeTimer = setTimeout(() => { this.refreshHome(); }, 30000); }
     }
   }
-  private homeClients(entry: HomeEntry): HomeClient[] { return this.homeSnapshots.find(row => row.base === entry.address)?.clients || []; }
+  private homeClients(entry: HomeEntry): HomeClient[] { return entry.id.startsWith('dsh:') ? [] : this.homeSnapshots.find(row => row.base === entry.address)?.clients || []; }
   private homeStatus(entry: HomeEntry): string {
+    if (entry.id.startsWith('dsh:')) { return 'DSH Mobile'; }
     if (entry.device) { return entry.device.gateway.online ? '在线' : '离线'; }
     const snapshot = this.homeSnapshots.find(row => row.base === entry.address);
     return snapshot ? snapshot.online ? '在线' : '离线' : '状态未知';
   }
   private openHomeEntry(entry: HomeEntry, provider: string = ''): void {
+    if (entry.id.startsWith('dsh:')) { const dsh = this.dshEntries.find(row => 'dsh:' + row.id === entry.id); if (dsh) { this.openDsh(dsh); } return; }
     if (entry.device) {
       if (entry.device.status !== 'active' || entry.device.access_allowed === false) { this.cloudSelection = entry.device.profile; this.animate(() => { this.cloudPage = true; }); return; }
       this.stopHome(); this.connectingByUser = true;
@@ -146,7 +175,112 @@ struct Index {
     } else { this.stopHome(); this.connectingByUser = true; this.connect(entry.address, '', 'local', provider); }
   }
   private openCloudPage(profile: string = '', rename: CloudDevice | null = null): void { this.stopHome(); this.cloudSelection = profile; this.cloudRename = rename; this.animate(() => { this.cloudPage = true; }); }
-  private openInbox(): void { this.inboxRows = this.notifications.history(); this.animate(() => { this.inboxOpen = true; }); }
+  private notificationSources(): Map<string, TaskNotifications> {
+    const values = new Map(this.directNotices);
+    if (this.activeOrigin && !this.cloudConnection && this.notifications.sourceKey().startsWith('direct:')) { values.set(this.activeOrigin, this.notifications); }
+    for (const key of this.cloudNotices.keys()) { values.set(key, this.cloudNotices.get(key)!); }
+    return values;
+  }
+  private sourceName(key: string): string { return this.cloud.route(key)?.['name'] as string || this.store.name(key); }
+  private async refreshSources(): Promise<void> {
+    this.tasksEnabled = this.notifications.tasksEnabled();
+    notificationManager.isNotificationEnabled().then(value => { this.notificationAllowed = value; }).catch(() => {});
+    const rows: ArchiveObject[] = [];
+    for (const base of this.store.list()) {
+      const account = await this.archive.serial(() => this.archive.forAddress(base)) as ArchiveAccount | null;
+      if (!account) { continue; }
+      const key = 'direct:' + account.gateway + ':' + account.identity;
+      if (!rows.some(row => row['settingKey'] === key)) { rows.push({ 'key': base, 'settingKey': key, 'name': this.sourceName(base), 'enabled': this.notifications.sourceEnabled(key) }); }
+    }
+    for (const device of this.cloud.directory()['devices'] as CloudDevice[] || []) {
+      if (!HomeDirectory.paired(device) || !device.archiveOrigin) { continue; }
+      const key = device.archiveOrigin;
+      rows.push({ 'key': key, 'settingKey': key, 'name': device.name || device.gateway.name, 'enabled': this.notifications.sourceEnabled(key) });
+    }
+    // Recheck the retained routes; a removed or replaced account cannot reappear
+    // through a late settings read. These switches never authorize a connection.
+    this.sourceRows = rows.filter(row => this.store.list().includes(row['key'] as string) || !!this.cloud.route(row['key'] as string));
+  }
+  private async refreshDirectNotifications(): Promise<void> {
+    if (!this.ready || !this.appForeground) { return; }
+    const revision = ++this.directRevision, addresses = this.store.list();
+    for (const base of Array.from(this.directNotices.keys())) {
+      if (!addresses.includes(base) || base === this.activeOrigin) { this.directNotices.get(base)?.detach(); this.directNotices.delete(base); }
+    }
+    let index = 0; const identities: Set<string> = new Set<string>([this.notifications.sourceKey()]);
+    const current = (): boolean => revision === this.directRevision && this.appForeground;
+    const worker = async (): Promise<void> => {
+      while (current() && index < addresses.length) {
+        const base = addresses[index++]; if (base === this.activeOrigin) { continue; }
+        const cookie = DeviceBinding.cookies(base); if (!cookie) { continue; }
+        const account = await this.archive.serial(() => this.archive.forAddress(base)) as ArchiveAccount | null;
+        if (!current() || !account || account.status !== 'valid') { continue; }
+        try {
+          const proof = await new GatewayHttp(4000).json(base, '/api/auth', cookie) as ArchiveObject, sync = proof['sessionSync'] as ArchiveObject;
+          if (!current() || DeviceBinding.cookies(base) !== cookie || proof['authenticated'] !== true || sync?.['gatewayId'] !== account.gateway || sync?.['identity'] !== account.identity) { continue; }
+          // Multiple addresses of the same account share one receiver/cursor.
+          const identity = 'direct:' + account.gateway + ':' + account.identity;
+          if (identities.has(identity)) { this.directNotices.get(base)?.detach(); this.directNotices.delete(base); continue; }
+          identities.add(identity);
+          const receiver = this.directNotices.get(base) || new TaskNotifications(); await receiver.init(getContext(this) as common.UIAbilityContext);
+          if (!current()) { receiver.detach(); return; }
+          this.connectUpdateReceiver(receiver); receiver.configure(account, base, cookie); this.directNotices.set(base, receiver);
+        } catch { /* Keep an existing receiver's own bounded retry on transient failures. */ }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]); if (current()) { this.refreshSources(); }
+  }
+  private openSettings(): void { this.refreshSources(); this.animate(() => { this.menuOpen = false; this.settingsOpen = true; }); }
+  private async setTaskNotifications(value: boolean): Promise<void> {
+    try { await this.notifications.enableTasks(value); for (const receiver of this.notificationSources().values()) { receiver.recover(); } this.refreshSources(); }
+    catch { this.toast('请在系统设置中允许通知'); this.refreshSources(); }
+  }
+  private async testNotification(): Promise<void> {
+    try {
+      await notificationManager.requestEnableNotification(getContext(this) as common.UIAbilityContext);
+      setTimeout(() => { notificationManager.publish({ id: 317, label: 'bridge-local-test', notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+        content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT, normal: { title: this.L('手机通知测试'), text: this.L('本机通知已开启') } } }).catch(() => {}); }, 10000);
+      this.toast('10 秒后显示本地测试通知，可以先返回桌面。此测试不代表远程推送已经接通。');
+    } catch { this.toast('请在系统设置中允许通知'); }
+  }
+  private openInbox(): void {
+    this.refreshSources(); this.inboxRows = []; this.inboxError = ''; this.inboxSource = ''; this.inboxSnapshot = null;
+    this.animate(() => { this.menuOpen = false; this.inboxOpen = true; });
+    const sources = this.notificationSources(), active = this.cloudConnection?.archiveOrigin || this.activeOrigin;
+    if (sources.has(active)) { this.readInbox(active); }
+    else if (sources.size === 1) { this.readInbox(Array.from(sources.keys())[0]); }
+  }
+  private async readInbox(source: string): Promise<void> {
+    const receiver = this.notificationSources().get(source); if (!receiver) { this.inboxSource = source; this.inboxError = '电脑暂未连接，请连接后重试'; return; }
+    const revision = ++this.inboxRevision; this.inboxSource = source; this.inboxLoading = true; this.inboxError = ''; this.inboxRows = []; this.inboxSnapshot = null;
+    try {
+      const data = await receiver.inbox();
+      if (revision === this.inboxRevision && this.inboxOpen) { this.inboxSnapshot = data; this.inboxRows = data['rows'] as ArchiveObject[]; }
+    } catch (error) { if (revision === this.inboxRevision) { this.inboxError = (error as Error).message; } }
+    finally { if (revision === this.inboxRevision) { this.inboxLoading = false; } }
+  }
+  private async clearInbox(): Promise<void> {
+    const receiver = this.notificationSources().get(this.inboxSource), snapshot = this.inboxSnapshot;
+    if (!receiver || !snapshot) { return; }
+    const result = await this.getUIContext().getPromptAction().showDialog({ title: this.L('清空通知？'), buttons: [{ text: this.L('取消'), color: this.c('muted') }, { text: this.L('清空'), color: this.c('danger') }] });
+    if (result.index !== 1) { return; }
+    try { await receiver.clearInbox(snapshot); this.readInbox(this.inboxSource); } catch (error) { this.inboxError = (error as Error).message; }
+  }
+  private webAction(selector: string): void {
+    this.menuOpen = false;
+    if (this.controllerAttached && this.guard.accepts(this.controller.getUrl(), this.controller.getUrl())) {
+      this.controller.runJavaScript('document.querySelector(' + JSON.stringify(selector) + ')?.click()').catch(() => {});
+    }
+  }
+  private async openDsh(entry: DshEntry): Promise<void> {
+    try { const target = await this.dsh.load(entry.id); this.stopHome(); this.animate(() => { this.dshId = entry.id; this.dshTarget = target; this.dshInputOpen = false; this.dshInput = ''; }); }
+    catch (error) { this.toast((error as Error).message); }
+  }
+  private async manageDsh(entry: DshEntry): Promise<void> {
+    const result = await this.getUIContext().getPromptAction().showDialog({ title: entry.name, message: entry.origin,
+      buttons: [{ text: this.L('取消'), color: this.c('muted') }, { text: this.L('移除这台电脑'), color: this.c('danger') }] });
+    if (result.index === 1) { await this.dsh.remove(entry.id); this.rebuildHome(); }
+  }
   @State peers: ChannelPeer[] = [];
   @State channelRows: string[] = [];
   @State managingChannels: string = '';
@@ -225,6 +359,8 @@ struct Index {
   private foregroundChanged = (foreground: boolean): void => {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
+    this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.visibility(foreground); }
+    if (foreground) { this.refreshDirectNotifications(); this.refreshSources(); }
     if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); this.channel.check('foreground'); this.channel.enroll(); }
     else { this.stopHome(); this.channel.stop(); this.downloads.pause(); this.updater.cancel(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
     this.updateForeground();
@@ -246,7 +382,7 @@ struct Index {
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
     this.offline.authorized = (account, base, cookie, gateway) => {
-      if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie, gateway); this.channel.enroll(); }
+      if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie, gateway); this.channel.enroll(); this.refreshDirectNotifications(); }
       if (this.connectingByUser) {
         this.rememberEntry().catch(() => {});
       }
@@ -260,7 +396,7 @@ struct Index {
     this.bridge.offline = value => this.offline.enqueue(value);
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
-    Promise.all([this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.updateNotices.init(context), this.cloud.init(context), archive]).then(() => {
+    Promise.all([this.dsh.init(context), this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.updateNotices.init(context), this.cloud.init(context), archive]).then(() => {
       this.addresses = this.store.list();
       this.readAppearance();
       this.ready = true; this.applyAppTheme(); this.updateNoticesEnabled = this.updateNotices.enabled(); this.refreshCloudNotifications(); this.notificationTap(); this.showPendingUpdate();
@@ -269,7 +405,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
-    this.stopHome();
+    this.stopHome(); this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.detach(); }
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
     clearTimeout(this.networkTimer); this.cloudRevision++; this.stopCloudNotifications(); this.closeCloud();
@@ -432,12 +568,12 @@ struct Index {
     } catch (error) { if (revision === this.cloudRevision) { this.toast((error as Error).message); } }
     finally { if (revision === this.cloudRevision) { this.opening = false; this.notificationTap(); } }
   }
-  private async openNotification(requested: string = ''): Promise<void> {
+  private async openNotification(requested: string = '', selected: ArchiveObject | null = null): Promise<void> {
     if (!this.ready || !this.appForeground || this.opening) { return; }
     const key = requested || NotificationRoute.take(); if (!key) { return; }
     CloudDiagnostics.record('notification.tap', 'open');
     const revision = ++this.notificationRevision;
-    const route = this.notifications.route(key);
+    const route = selected || this.notifications.route(key);
     if (route?.['appUpdate'] === true) { this.showReleaseNotice(this.updateNotices.latest()); return; }
     if (!route || typeof route['base'] !== 'string') { return; }
     const base = route['base'] as string, thread = route['thread'] as string || '', host = route['host'] as string || 'local';
@@ -613,6 +749,8 @@ struct Index {
       const next = this.addresses.filter((value: string) => value !== origin);
       await this.store.save(next);
       this.addresses = next;
+      this.directRevision++; this.directNotices.get(origin)?.detach(); this.directNotices.delete(origin);
+      if (origin === this.activeOrigin && !this.cloudConnection) { this.notifications.detach(); }
       this.rebuildHome();
     } catch { this.toast('未能保存地址列表'); }
     finally { this.opening = false; this.notificationTap(); }
@@ -637,7 +775,12 @@ struct Index {
     if (this.managingChannels) { this.animate(() => { this.managingChannels = ''; }); return true; }
     if (this.managedComputer) { this.animate(() => { this.managedComputer = null; }); return true; }
     if (this.updateOpen) { this.animate(() => { this.updateOpen = false; }); this.updater.cancel(); return true; }
-    if (this.inboxOpen) { this.animate(() => { this.inboxOpen = false; }); return true; }
+    if (this.cacheOpen) { this.animate(() => { this.cacheOpen = false; }); return true; }
+    if (this.dshTarget) { this.animate(() => { this.dshTarget = ''; this.dshId = ''; }); this.refreshHome(); return true; }
+    if (this.dshInputOpen) { this.animate(() => { this.dshInputOpen = false; this.dshInput = ''; }); return true; }
+    if (this.menuOpen) { this.animate(() => { this.menuOpen = false; }); return true; }
+    if (this.sourcesOpen) { this.animate(() => { this.sourcesOpen = false; }); return true; }
+    if (this.inboxOpen) { this.inboxRevision++; this.animate(() => { this.inboxOpen = false; }); return true; }
     if (this.cloudPage) { (getContext(this) as common.UIAbilityContext).eventHub.emit('bridge-cloud-back'); return true; }
     if (this.offlineAccount) { this.animate(() => { this.offlineAccount = null; }); this.updateForeground(); return true; }
     if (this.recordsOpen) { this.animate(() => { this.recordsOpen = false; }); this.updateForeground(); return true; }
@@ -650,7 +793,7 @@ struct Index {
   private async records(): Promise<void> {
     if (!this.ready) { return; }
     this.offlineAccounts = await this.archive.serial(() => this.archive.available()) as ArchiveAccount[];
-    this.animate(() => { this.settingsOpen = false; this.recordsOpen = true; }); this.updateForeground();
+    this.animate(() => { this.recordsOpen = true; }); this.updateForeground();
   }
   private async browse(account: ArchiveAccount): Promise<void> {
     if (['revoked', 'unknownRejected'].includes(account.status)) { this.toast('登录状态需要验证，请使用原账号重新连接'); return; }
@@ -659,12 +802,7 @@ struct Index {
     this.offlineAccount = current; this.updateForeground();
   }
   private async clearRecords(account: ArchiveAccount): Promise<void> {
-    const result = await this.getUIContext().getPromptAction().showDialog({ title: '清除离线缓存？',
-      message: '清除“' + account.name + '”保存在此设备上的聊天、附件、草稿和待发送内容，电脑上的内容和绑定保持不变。',
-      buttons: [{ text: '取消', color: '#64748B' }, { text: '清除', color: '#DC2626' }] });
-    if (result.index !== 1) { return; }
-    await this.archive.serial(async () => { await this.archive.clear(account, 0, Number.MAX_SAFE_INTEGER, true); return null; });
-    this.offline.publish(); await this.records();
+    this.cacheInitial = account.id; this.animate(() => { this.cacheOpen = true; });
   }
   private async reconnectOffline(): Promise<void> {
     const account = this.offlineAccount; if (!account) { return; }
@@ -707,11 +845,13 @@ struct Index {
         .accessibilityText(this.L('连接 ') + entry.name).enabled(!this.opening && !this.scanning)
       Row({ space: 8 }) {
         PhoneAction({ label: '重命名', available: !this.opening, action: () => {
-          if (entry.device) { this.openCloudPage(entry.device.profile, entry.device); }
+          if (entry.id.startsWith('dsh:')) { this.computerName = entry.name; this.renaming = entry.id; }
+          else if (entry.device) { this.openCloudPage(entry.device.profile, entry.device); }
           else { this.computerName = this.store.name(entry.address); this.animate(() => { this.renaming = entry.address; }); }
         } }).layoutWeight(1)
         PhoneAction({ label: '管理', available: !this.opening, action: () => {
-          if (entry.device) { this.openCloudPage(entry.device.profile); }
+          if (entry.id.startsWith('dsh:')) { const row = this.dshEntries.find(value => 'dsh:' + value.id === entry.id); if (row) { this.manageDsh(row).catch(() => {}); } }
+          else if (entry.device) { this.openCloudPage(entry.device.profile); }
           else { this.animate(() => { this.managedComputer = entry; }); }
         } }).layoutWeight(1)
       }.width('100%')
@@ -723,10 +863,10 @@ struct Index {
   homePage() {
     Column() {
       Row({ space: 8 }) {
-        Image($rawfile('generated/ui/' + (this.dark ? 'dark/' : 'light/') + 'brand.png')).width(32).height(32)
-        Text('Codex Bridge').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.c('text')).layoutWeight(1)
+        Image($rawfile('generated/ui/' + (this.dark ? 'dark/' : 'light/') + 'brand.png')).width(30).height(30)
+        Text('Codex Bridge').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.c('text')).layoutWeight(1)
         PhoneIconButton({ icon: 'bell', label: '通知', action: () => { this.openInbox(); } })
-        PhoneIconButton({ icon: 'settings', label: '手机设置', action: () => { this.animate(() => { this.settingsOpen = true; }); } })
+        PhoneIconButton({ icon: 'settings', label: '手机设置', action: () => { this.openSettings(); } })
       }.padding({ left: 20, right: 12, top: 8, bottom: 8 }).width('100%').backgroundColor(this.c('surface'))
       Scroll() {
         Column({ space: 16 }) {
@@ -739,16 +879,16 @@ struct Index {
             PhoneAction({ label: '云服务', primary: true, available: this.ready && !this.opening, action: () => { this.openCloudPage(); } })
             PhoneAction({ label: '扫码连接电脑', primary: true, available: this.ready && !this.opening && !this.scanning, action: () => { this.scan(); } })
             Row({ space: 8 }) {
-              PhoneAction({ label: '输入网关地址', available: this.ready && !this.opening, action: () => { this.animate(() => { this.addressOpen = true; }); } }).layoutWeight(1)
-              PhoneAction({ label: '离线聊天', available: this.ready, action: () => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); } }).layoutWeight(1)
+              PhoneAction({ label: '输入网关地址', compact: true, available: this.ready && !this.opening, action: () => { this.animate(() => { this.addressOpen = true; }); } }).layoutWeight(1)
+              PhoneAction({ label: 'DSH Mobile', available: this.ready, compact: true, action: () => { this.animate(() => { this.dshInputOpen = true; }); } }).layoutWeight(1)
             }.width('100%')
-          }.padding(16).width('100%').backgroundColor(this.c('surface')).borderRadius(16)
+          }.padding({ left: 20, right: 20, top: 16, bottom: 16 }).width('100%').backgroundColor(this.c('surface')).borderRadius(22)
           Row() {
             Text(this.L('我的电脑')).fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.c('text')).layoutWeight(1)
             if (this.homeRefreshing) { LoadingProgress().width(22).height(22).color(this.c('muted')) }
-            PhoneIconButton({ icon: 'refresh', label: '刷新状态', available: !this.homeRefreshing, action: () => { this.refreshHome(); } })
+            PhoneAction({ label: '刷新状态', compact: true, plain: true, available: !this.homeRefreshing, action: () => { this.refreshHome(); } }).width(96)
           }.width('100%')
-          if (!this.homeEntries.length) {
+          if (!this.homeEntries.length && !this.dshEntries.length) {
             Text(this.L('还没有连接的电脑')).fontSize(16).fontColor(this.c('muted')).padding(24)
               .width('100%').textAlign(TextAlign.Center).backgroundColor(this.c('surface')).borderRadius(16)
           }
@@ -766,11 +906,6 @@ struct Index {
 
       if (this.webUrl) {
         Column() {
-          Row() {
-            PhoneIconButton({ label: '电脑列表', action: () => { this.home(); } })
-            Text(this.cloudName || this.store.name(this.activeOrigin)).fontColor(this.c('text')).fontSize(15).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-            PhoneIconButton({ icon: 'more', label: '更多选项', action: () => { this.animate(() => { this.settingsOpen = true; }); } })
-          }.width('100%').padding({ left: 8, right: 8 }).backgroundColor(this.c('surface'))
           if (this.errorText) { Text(this.L(this.errorText)).fontColor('#B91C1C').padding(8) }
           Web({ src: this.webUrl, controller: this.controller })
             .width('100%').layoutWeight(1)
@@ -884,6 +1019,29 @@ struct Index {
         }.width('100%').height('100%')
           .visibility(this.inWeb ? Visibility.Visible : Visibility.None)
       }
+      if (this.inWeb) {
+        Column() {
+          Row() {
+            Blank()
+            PhoneIconButton({ icon: 'more', label: '更多选项', action: () => { this.animate(() => { this.menuOpen = !this.menuOpen; }); } })
+          }.width('100%').padding({ top: 4, right: 8 })
+          if (this.menuOpen) {
+            Column() {
+              PhoneRow({ label: '返回电脑列表', icon: 'computer', action: () => { this.menuOpen = false; this.home(); } })
+              PhoneDivider()
+              PhoneRow({ label: '账号与接入', icon: 'user', action: () => { this.menuOpen = false; if (this.guard.accepts(this.controller.getUrl(), this.controller.getUrl())) { this.controller.runJavaScript('if(typeof window.BridgeNavigation?.accounts==="function")window.BridgeNavigation.accounts();else document.getElementById("accounts-button")?.click()').catch(() => {}); } } })
+              PhoneRow({ label: '通知收件箱', icon: 'bell', action: () => { this.openInbox(); } })
+              PhoneDivider()
+              PhoneRow({ label: '外观与显示', icon: 'appearance', action: () => { this.webAction('[data-open-appearance]'); } })
+              PhoneRow({ label: '手机设置', icon: 'settings', action: () => { this.openSettings(); } })
+              PhoneDivider()
+              PhoneRow({ label: '刷新页面', icon: 'refresh', action: () => { this.menuOpen = false; this.controller.refresh(); } })
+              PhoneRow({ label: '切换底部 APP 图标', icon: 'apps', action: () => { this.webAction('#client-switch-toggle'); } })
+            }.width(260).borderRadius(16).clip(true).shadow({ radius: 16, color: '#22000000', offsetY: 4 })
+              .margin({ right: 12 }).transition(TransitionEffect.OPACITY)
+          }
+        }.width('100%').height('100%').alignItems(HorizontalAlign.End).hitTestBehavior(HitTestMode.Transparent)
+      }
       ForEach(this.peers, (peer: ChannelPeer) => {
         Web({ src: '', controller: peer.controller }).width(1).height(1).opacity(0.01)
           .javaScriptAccess(true).fileAccess(false).mixedMode(MixedMode.None).domStorageAccess(false)
@@ -899,10 +1057,36 @@ struct Index {
       }, (peer: ChannelPeer) => peer.id)
       if (this.settingsOpen) {
         Column() {
-          PhoneHeader({ title: '手机设置', close: () => { this.animate(() => { this.settingsOpen = false; }); } })
+          PhoneHeader({ title: '设置', close: () => { this.animate(() => { this.settingsOpen = false; }); } })
           Scroll() {
             Column({ space: 16 }) {
-              Column({ space: 1 }) {
+              Column() {
+                PhoneSection({ label: '通知' })
+                Column() {
+                  PhoneToggle({ label: '任务通知', checked: this.tasksEnabled, change: value => { this.setTaskNotifications(value); } })
+                  PhoneDivider()
+                  PhoneToggle({ label: '更新提醒', checked: this.updateNoticesEnabled, change: value => {
+                    if (value !== this.updateNoticesEnabled) { this.toggleUpdateNotices().catch(() => { this.toast('无法保存更新设置'); }); }
+                  } })
+                }.borderRadius(12).clip(true)
+              }
+              Column() {
+                PhoneSection({ label: '系统权限' })
+                Column() {
+                  PhoneRow({ label: '通知权限', icon: 'bell', value: this.notificationAllowed ? '已允许' : '前往授权', action: () => {
+                    notificationManager.openNotificationSettings(getContext(this) as common.UIAbilityContext).then(() => { this.refreshSources(); }).catch(() => { this.toast('无法打开系统通知设置'); });
+                  } })
+                  PhoneDivider()
+                  PhoneRow({ label: '通知来源', icon: 'computer', action: () => { this.refreshSources(); this.animate(() => { this.sourcesOpen = true; }); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '发送测试通知', value: '10 秒后提醒', action: () => { this.testNotification(); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '通知收件箱', icon: 'history', action: () => { this.openInbox(); } })
+                }.borderRadius(12).clip(true)
+              }
+              Column() {
+                PhoneSection({ label: '应用' })
+                Column() {
                 PhoneRow({ label: '主题', icon: 'appearance', value: this.theme === 'system' ? '跟随系统' : this.theme === 'dark' ? '深色' : '浅色', action: () => {
                   this.getUIContext().getPromptAction().showDialog({ title: this.L('主题'), buttons: [
                     { text: this.L('跟随系统'), color: this.c('text') }, { text: this.L('浅色'), color: this.c('text') }, { text: this.L('深色'), color: this.c('text') }
@@ -913,42 +1097,27 @@ struct Index {
                     { text: '简体中文', color: this.c('text') }, { text: 'English', color: this.c('text') }
                   ] }).then(result => { this.setLanguage(result.index === 1 ? 'en' : 'zh').catch(() => { this.toast('无法保存设置'); }); }).catch(() => {});
                 } })
-                if (this.inWeb) { PhoneRow({ label: '外观与显示', action: () => {
-                  this.settingsOpen = false; this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {});
-                } }) }
-              }.borderRadius(12).clip(true)
-              Column({ space: 1 }) {
-                PhoneRow({ label: '通知', icon: 'bell', action: () => { this.openInbox(); } })
-                if (this.activeOrigin) {
-                  PhoneToggle({ label: '任务提醒', checked: this.alertsEnabled, change: value => {
-                    this.activeNotifications()?.enable(value).then(() => { this.alertsEnabled = this.activeNotifications()?.enabled() ?? false; })
-                      .catch(() => { this.toast('请先登录电脑，并允许系统通知'); });
-                  } })
-                }
-                PhoneToggle({ label: '更新提醒', checked: this.updateNoticesEnabled, change: value => {
-                  if (value !== this.updateNoticesEnabled) { this.toggleUpdateNotices().catch(() => { this.toast('无法保存更新设置'); }); }
-                } })
-              }.borderRadius(12).clip(true)
-              Column({ space: 1 }) {
-                PhoneRow({ label: '云服务', icon: 'cloud', action: () => { this.openCloudPage(); } })
-                PhoneRow({ label: '保存的离线记录', icon: 'history', action: () => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); } })
-                PhoneRow({ label: '检查更新', value: MobileIdentity.version(), icon: 'refresh', action: () => { this.animate(() => { this.updateOpen = true; }); } })
-              }.borderRadius(12).clip(true)
-              if (this.inWeb) {
-                Column({ space: 1 }) {
-                  PhoneRow({ label: '刷新页面', icon: 'refresh', action: () => { this.settingsOpen = false; this.controller.refresh(); } })
-                  if (!this.cloudConnection && this.channelRows.length) {
-                    PhoneRow({ label: '管理连接信道', action: () => { this.managingChannels = this.activeOrigin; this.managedRows = this.channelRows; } })
-                  }
-                  PhoneRow({ label: '返回电脑列表', icon: 'computer', action: () => { this.home(); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '云服务', icon: 'cloud', action: () => { this.openCloudPage(); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '保留的离线记录', icon: 'history', action: () => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '清除离线缓存', action: () => { this.records().then(() => { this.recordsOpen = false; this.cacheInitial = 0; this.animate(() => { this.cacheOpen = true; }); }).catch(() => { this.toast('无法读取离线缓存'); }); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '应用更新', icon: 'refresh', value: MobileIdentity.version(), action: () => { this.animate(() => { this.updateOpen = true; }); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '检查更新', action: () => { this.animate(() => { this.updateOpen = true; }); this.updater.check(getContext(this) as common.UIAbilityContext, () => this.updateOpen); } })
                 }.borderRadius(12).clip(true)
+              }
+              if (this.inWeb && !this.cloudConnection && this.channelRows.length) {
+                PhoneRow({ label: '管理连接信道', action: () => { this.managingChannels = this.activeOrigin; this.managedRows = this.channelRows; } })
               }
               if (CloudDiagnostics.enabled) {
                 PhoneRow({ label: '复制云连接诊断', action: () => {
                   pasteboard.getSystemPasteboard().setDataSync(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.cloud.diagnostics())); this.toast('云连接诊断已复制');
                 } })
               }
-            }.padding(20).width('100%').constraintSize({ maxWidth: 680 })
+            }.padding({ left: 20, right: 20, top: 12, bottom: 24 }).width('100%').constraintSize({ maxWidth: 680 })
           }.layoutWeight(1).width('100%').align(Alignment.Top)
         }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)
       }
@@ -959,7 +1128,7 @@ struct Index {
             Column({ space: 16 }) {
               Column({ space: 12 }) {
                 Image($rawfile('generated/ui/' + (this.dark ? 'dark/' : 'light/') + 'brand.png')).width(64).height(64)
-                Text('Codex Bridge').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.c('text'))
+                Text('Codex Bridge').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.c('text'))
                 Text(MobileIdentity.version()).fontSize(15).fontColor(this.c('muted'))
               }.width('100%').padding(24)
               if (this.updateState.message) { Text(this.updateState.message).fontColor(this.c('muted')).fontSize(14).width('100%') }
@@ -998,14 +1167,14 @@ struct Index {
       }
       if (this.recordsOpen) {
         Column() {
-          PhoneHeader({ title: '保存的离线记录', close: () => { this.animate(() => { this.recordsOpen = false; }); this.updateForeground(); } })
+          PhoneHeader({ title: '保留的离线记录', close: () => { this.animate(() => { this.recordsOpen = false; }); this.updateForeground(); } })
           Scroll() {
             Column({ space: 12 }) {
               if (!this.offlineAccounts.length) { Text(this.L('暂无保留的离线记录')).fontSize(16).fontColor(this.c('muted')).padding(32) }
               ForEach(this.offlineAccounts, (account: ArchiveAccount) => {
                 Column({ space: 8 }) {
                   PhoneRow({ label: account.name, icon: 'history', action: () => { this.browse(account).catch(() => { this.toast('无法读取离线缓存'); }); } })
-                  PhoneAction({ label: '清除离线缓存', danger: true, action: () => { this.clearRecords(account).catch(() => { this.toast('无法清除离线缓存'); }); } })
+                  PhoneAction({ label: '清除离线缓存', compact: true, danger: true, action: () => { this.clearRecords(account).catch(() => { this.toast('无法清除离线缓存'); }); } })
                 }.padding(12).backgroundColor(this.c('surface')).borderRadius(16).width('100%')
               }, (account: ArchiveAccount) => String(account.id))
             }.padding(20).width('100%').constraintSize({ maxWidth: 680 })
@@ -1014,17 +1183,31 @@ struct Index {
       }
       if (this.inboxOpen) {
         Column() {
-          PhoneHeader({ title: '通知', close: () => { this.animate(() => { this.inboxOpen = false; }); } })
+          PhoneHeader({ title: '通知', close: () => { this.inboxRevision++; this.animate(() => { this.inboxOpen = false; }); } })
           Scroll() {
             Column({ space: 12 }) {
-              if (!this.inboxRows.length) { Text(this.L('暂无通知')).fontSize(16).fontColor(this.c('muted')).padding(32) }
+              if (!this.inboxSource) {
+                ForEach(this.sourceRows, (source: ArchiveObject) => {
+                  PhoneRow({ label: source['name'] as string, icon: 'computer', action: () => { this.readInbox(source['key'] as string); } })
+                }, (source: ArchiveObject) => source['key'] as string)
+                if (!this.sourceRows.length) { Text(this.L('请先连接并登录电脑')).fontSize(15).fontColor(this.c('muted')).padding(24) }
+              } else {
+                Row({ space: 8 }) {
+                  PhoneAction({ label: '选择电脑', compact: true, plain: true, action: () => { this.inboxRevision++; this.inboxSource = ''; this.inboxRows = []; this.inboxError = ''; } }).layoutWeight(1)
+                  PhoneAction({ label: '刷新', compact: true, plain: true, available: !this.inboxLoading, action: () => { this.readInbox(this.inboxSource); } }).layoutWeight(1)
+                }.width('100%')
+                if (this.inboxLoading) { LoadingProgress().width(32).height(32).color(this.c('muted')) }
+                if (this.inboxError) { Text(this.L(this.inboxError)).fontSize(14).fontColor(this.c('danger')).width('100%') }
+                if (!this.inboxLoading && !this.inboxError && !this.inboxRows.length) { Text(this.L('暂无通知')).fontSize(16).fontColor(this.c('muted')).padding(32) }
+                if (this.inboxRows.length) { PhoneAction({ label: '清空通知', compact: true, danger: true, action: () => { this.clearInbox(); } }) }
+              }
               ForEach(this.inboxRows, (row: ArchiveObject) => {
                 Column({ space: 8 }) {
                   Text(String(row['title'] || '任务提醒')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.c('text')).width('100%')
                   if (row['body']) { Text(String(row['body'])).fontSize(14).fontColor(this.c('muted')).width('100%').maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }) }
                   if (row['time']) { Text(new Date(row['time'] as number).toLocaleString()).fontSize(12).fontColor(this.c('muted')).width('100%') }
                 }.padding(16).borderRadius(16).backgroundColor(this.c('surface')).width('100%').onClick(() => {
-                  this.inboxOpen = false; this.settingsOpen = false; this.openNotification(row['key'] as string).catch(() => { this.toast('无法打开通知对应的聊天'); });
+                  this.inboxOpen = false; this.settingsOpen = false; this.openNotification(row['key'] as string, row).catch(() => { this.toast('无法打开通知对应的聊天'); });
                 })
               }, (row: ArchiveObject) => row['key'] as string)
             }.padding(20).width('100%').constraintSize({ maxWidth: 680 })
@@ -1085,6 +1268,40 @@ struct Index {
           }.layoutWeight(1).width('100%').align(Alignment.Top)
         }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)
       }
+      if (this.cacheOpen) {
+        CachePage({ archive: this.archive, accounts: this.offlineAccounts, initial: this.cacheInitial,
+          onClose: () => { this.animate(() => { this.cacheOpen = false; }); }, onCleared: () => { this.offline.publish(); this.toast('清理完成'); } })
+      }
+      if (this.sourcesOpen) {
+        Column() {
+          PhoneHeader({ title: '通知来源', close: () => { this.animate(() => { this.sourcesOpen = false; }); } })
+          Scroll() {
+            Column({ space: 1 }) {
+              if (!this.sourceRows.length) { Text(this.L('尚未保存电脑连接')).fontColor(this.c('muted')).padding(24) }
+              ForEach(this.sourceRows, (row: ArchiveObject) => {
+                PhoneToggle({ label: row['name'] as string, checked: row['enabled'] === true, change: value => {
+                  this.notifications.enableSource(value, row['settingKey'] as string).then(() => { for (const receiver of this.notificationSources().values()) { receiver.recover(); } this.refreshSources(); }).catch(() => { this.toast('无法保存设置'); });
+                } })
+              }, (row: ArchiveObject) => JSON.stringify(row))
+            }.width('100%').padding(20)
+          }.layoutWeight(1).width('100%').align(Alignment.Top)
+        }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)
+      }
+      if (this.dshInputOpen) {
+        Column() {
+          PhoneHeader({ title: 'DSH Mobile', close: () => { this.animate(() => { this.dshInputOpen = false; this.dshInput = ''; }); } })
+          Column({ space: 16 }) {
+            PhoneField({ label: 'DSH Mobile 地址', value: this.dshInput, placeholder: 'https://…', change: value => { this.dshInput = value; } })
+            PhoneAction({ label: '连接', primary: true, available: !!this.dshInput.trim(), action: () => {
+              this.dsh.save(this.dshInput).then(entry => { this.rebuildHome(); this.openDsh(entry); }).catch((error: Error) => { this.toast(error.message); });
+            } })
+          }.padding(20).width('100%')
+        }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)
+      }
+      if (this.dshTarget) {
+        DshPage({ target: this.dshTarget, onClose: () => { this.animate(() => { this.dshTarget = ''; this.dshId = ''; }); this.refreshHome(); },
+          onConnected: () => { this.dsh.connected(this.dshId).then(() => { this.rebuildHome(); }).catch(() => {}); } })
+      }
       if (this.addressOpen || this.renaming) {
         Column() {
           PhoneHeader({ title: this.renaming ? '重命名电脑' : '输入网关地址', close: () => { this.animate(() => { this.addressOpen = false; this.renaming = ''; }); } })
@@ -1096,7 +1313,7 @@ struct Index {
                 } })
               PhoneAction({ label: this.renaming ? '保存' : this.opening ? '正在连接…' : '连接', primary: true, available: !this.opening && (!!this.renaming || !!this.input.trim()), action: () => {
                 if (this.renaming) {
-                  this.store.rename(this.renaming, this.computerName).then(() => { this.renaming = ''; this.rebuildHome(); }).catch(() => { this.toast('未能保存电脑名称'); });
+                  (this.renaming.startsWith('dsh:') ? this.dsh.rename(this.renaming.slice(4), this.computerName) : this.store.rename(this.renaming, this.computerName)).then(() => { this.renaming = ''; this.rebuildHome(); }).catch(() => { this.toast('未能保存电脑名称'); });
                 } else { this.stopHome(); this.connectingByUser = true; this.connect(this.input); }
               } })
             }.padding(20).width('100%').constraintSize({ maxWidth: 680 })

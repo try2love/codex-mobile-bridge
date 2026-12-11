@@ -19,6 +19,20 @@ async function fixture(){
 }
 const message=(key,text,order,extra={})=>({key,version:'v1',role:extra.role||'assistant',text,order,row:{role:'assistant',order,...extra}});
 
+test('selective cache cleanup preserves bindings, composer drafts and queued messages',async()=>{
+ const f=await fixture();
+ try{
+  await f.merge({turns:[{id:'old',questionTime:10,messages:[message('old-answer','Old',0)]},{id:'new',questionTime:30,messages:[message('new-answer','New',0)]}]});
+  const value={title:'Keep',draft:{text:'Unsent draft'},outbox:[{id:'pending',text:'Queued'}]};
+  await f.archive.composer(f.account,'composerWrite',{sessionId:f.session,revision:0,value});
+  await f.archive.clear(f.account,0,20);
+  const retained=await f.archive.account(f.account.id);
+  assert.equal(retained.status,'valid');assert.equal((await f.archive.forAddress('https://gateway.example')).id,f.account.id);
+  assert.deepEqual(JSON.parse(JSON.stringify((await f.archive.composer(retained,'composerRead',{sessionId:f.session})).value)),value);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM records').get().n,1);
+ }finally{f.close();}
+});
+
 test('Harmony archive pages native records and preserves Unicode body chunks without reading one chat JSON',async()=>{
  const f=await fixture();
  try{

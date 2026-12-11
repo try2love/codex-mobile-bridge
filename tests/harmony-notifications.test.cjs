@@ -11,10 +11,10 @@ function fixture(){
     return cookie;
   }},GatewayHttp:class{
     cancel(){this.stop?.();}
-    async request(base,path,_cookie,_limit,consume){requests.push({base,path});if(streamStatus!==200){consume(new TextEncoder().encode('{"error":"Unavailable"}\n').buffer);return {status:streamStatus};}receive=consume;return new Promise(resolve=>{this.stop=()=>{receive=null;resolve({status:200});};receive(new TextEncoder().encode('data: changed\n\n').buffer);});}
+    async request(base,path,_cookie,_limit,consume,body,headers){requests.push({base,path,body,headers});if(body!==undefined)return {status:inboxStatus};if(streamStatus!==200){consume(new TextEncoder().encode('{"error":"Unavailable"}\n').buffer);return {status:streamStatus};}receive=consume;return new Promise(resolve=>{this.stop=()=>{receive=null;resolve({status:200});};receive(new TextEncoder().encode('data: changed\n\n').buffer);});}
     async json(base,path){requests.push({base,path});if(path==='/api/auth')return auth;if(inboxStatus!==200)throw new Error('网关请求失败 '+inboxStatus);return await reply;}
   },
-  notificationManager:{isNotificationEnabled:async()=>true,SlotType:{SOCIAL_COMMUNICATION:1},ContentType:{NOTIFICATION_CONTENT_BASIC_TEXT:0},requestEnableNotification:async()=>{permission++;},publish:async request=>posted.push(request)},
+  notificationManager:{isNotificationEnabled:async()=>true,SlotType:{SOCIAL_COMMUNICATION:1},ContentType:{NOTIFICATION_CONTENT_BASIC_TEXT:0},requestEnableNotification:async()=>{permission++;},publish:async request=>posted.push(request),cancel:async()=>{}},
   bundleManager:{BundleFlag:{GET_BUNDLE_INFO_DEFAULT:0},getBundleInfoForSelfSync:()=>({name:'io.github.fixture'})},wantAgent:{getWantAgent:async value=>value,OperationType:{START_ABILITY:0},WantAgentFlags:{UPDATE_PRESENT_FLAG:0}}
  });
  const gateway=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/GatewayUrl.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
@@ -171,4 +171,47 @@ test('Harmony home summaries and notification history retain only current authen
  assert.equal(JSON.stringify(history).includes('session=fixture'),false);
  let release;f.reply(new Promise(resolve=>release=resolve));const pending=f.change();await f.flush();f.notifications.detach();const count=summaries.length;
  release({clients:[{id:'codex',enabled:true,unread:97}],events:[]});await pending;assert.equal(summaries.length,count);assert.equal(f.notifications.history().length,1);
+});
+
+test('global task preference can be set before login and retains per-source choices',async()=>{
+ const f=fixture();await f.notifications.init({});await f.notifications.enableTasks(true);await f.flush();
+ assert.equal(f.notifications.tasksEnabled(),true);assert.equal(f.requests.length,0);
+ f.configure();await f.flush();assert.equal(f.notifications.enabled(),true);
+ await f.notifications.enableSource(false);assert.equal(f.notifications.enabled(),false);
+ await f.notifications.enableTasks(false);await f.notifications.enableTasks(true);
+ assert.equal(f.notifications.enabled(),false,'global switch must not reset source opt-out');
+ await f.notifications.enableSource(true);assert.equal(f.notifications.enabled(),true);f.notifications.detach();
+});
+test('an existing notification opt-in migrates to the home switch without overriding an explicit opt-out',async()=>{
+ const f=fixture();f.saved.set('enabled:https://gateway.example',true);await f.notifications.init({});f.configure();await f.flush();
+ assert.equal(f.saved.get('tasks-enabled'),true);f.notifications.detach();assert.equal(f.notifications.tasksEnabled(),true);
+ await f.notifications.enableTasks(false);f.configure();await f.flush();assert.equal(f.notifications.enabled(),false);f.notifications.detach();
+});
+test('server inbox is readable with alerts disabled and never emits old notifications',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Earlier task',createdAt:1700000000,threadId:'12345678-1234-4234-9234-123456789012',host:'local'}]});
+ const data=await f.notifications.inbox();assert.equal(data.rows.length,1);assert.equal(data.rows[0].title,'Earlier task');
+ assert.equal(data.rows[0].time,1700000000000);assert.equal(f.posted.length,0);
+ assert.equal([...f.saved.keys()].some(key=>key.startsWith('checkpoint:')),false);
+ assert.equal(JSON.stringify(data.rows).includes('session=fixture'),false);f.notifications.detach();
+});
+test('inbox ignores late results after identity loss and clear needs current CSRF proof',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();
+ let done;f.reply(new Promise(resolve=>done=resolve));const reading=f.notifications.inbox();await f.flush();f.notifications.detach();
+ done({enabled:true,streamId:'fixture-stream',cursor:1,events:[{sequence:1,title:'Late'}]});await assert.rejects(reading);assert.equal(f.notifications.history().length,0);
+ f.configure();f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Done'}]});
+ const data=await f.notifications.inbox();await assert.rejects(f.notifications.clearInbox(data));assert.equal(f.requests.some(row=>row.body),false);
+ f.auth({authenticated:true,csrf:'test-csrf',sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)}});
+ await f.notifications.clearInbox(data);const post=f.requests.find(row=>row.body);
+ assert.deepEqual(JSON.parse(post.body),{provider:'all',streamId:'fixture-stream',through:11});assert.equal(post.headers['X-CSRF-Token'],'test-csrf');
+ assert.equal((await f.notifications.inbox()).rows.length,0);assert.equal(f.notifications.history().length,0);f.notifications.detach();
+});
+
+test('reading a full server inbox retains every route without evicting delivered notifications',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:200,events:Array.from({length:200},(_,i)=>({sequence:i+1,title:'Task '+i,threadId:'12345678-1234-4234-9234-123456789012',host:'local'}))});
+ const before=[...f.saved.entries()],data=await f.notifications.inbox();
+ assert.equal(data.rows.length,200);assert.equal(new Set(data.rows.map(r=>r.key)).size,200);
+ for(const row of data.rows){assert.equal(row.thread,'12345678-1234-4234-9234-123456789012');assert.equal(row.gateway,'a'.repeat(32));assert.equal(row.identity,'b'.repeat(64));}
+ assert.deepEqual([...f.saved.entries()],before);assert.equal(f.posted.length,0);f.notifications.detach();
 });
