@@ -47,6 +47,9 @@ class HuaweiPushTests(unittest.TestCase):
             self.assertTrue(huawei.configured(self.config))
         (self.root/'account.json').write_text(json.dumps({**self.account, 'project_id': '../elsewhere'}))
         with self.assertRaises(ValueError): huawei.credentials(self.config)
+        for invalid in (None, [], 'not an account'):
+            (self.root/'account.json').write_text(json.dumps(invalid))
+            self.assertFalse(huawei.configured(self.config))
 
     def test_signed_v3_fixed_endpoint_and_provider_acknowledgement(self):
         client = Mock(); client.__enter__ = Mock(return_value=client); client.__exit__ = Mock(return_value=False)

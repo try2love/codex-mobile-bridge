@@ -11,6 +11,8 @@ def credentials(config):
     if not isinstance(config, dict) or not re.fullmatch(r'[A-Z_]{2,32}', config.get('category', '')):
         raise ValueError('华为推送场景未配置')
     value = json.loads(Path(config['credentialsFile']).read_text(encoding='utf-8'))
+    if not isinstance(value, dict):
+        raise ValueError('华为推送服务账号格式无效')
     if not re.fullmatch(r'[0-9]{1,64}', value.get('project_id', '')):
         raise ValueError('华为推送项目标识无效')
     for name in ('key_id', 'sub_account', 'private_key'):
