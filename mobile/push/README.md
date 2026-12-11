@@ -1,8 +1,8 @@
 # 原生系统推送：本地开发接入
 
-当前 preview 包没有配置 APNs 或 Firebase 项目，不能用于验证后台任务通知。手机收件箱与本地定时通知测试不等同于系统推送。
+当前预览包没有配置 APNs、Firebase 或华为推送项目，不能用于验证后台任务通知。手机收件箱与本地定时通知测试不等同于系统推送。
 
-本地开发链路为：电脑网关 → APNs / FCM → 手机系统。平台私钥只放在电脑网关的私有数据目录，不能打包进手机 App、源码或公开安装包。公开产品的统一推送中转尚未部署；国内无 Google 服务设备的厂商推送尚未接入。
+本地开发链路为：电脑网关 → APNs / FCM / Huawei Push Kit → 手机系统。平台私钥只放在电脑网关的私有数据目录，不能打包进手机 App、源码或公开安装包。公开产品的统一推送中转尚未部署；Android 国内厂商推送尚未接入，HarmonyOS 使用独立的 Push Kit 接口。
 
 ## 电脑网关
 
@@ -22,6 +22,11 @@
   "fcm": {
     "projectId": "your-firebase-project",
     "credentialsFile": "/private/path/firebase-service-account.json"
+  },
+  "huawei": {
+    "credentialsFile": "/private/path/huawei-service-account.json",
+    "category": "WORK",
+    "testMessage": true
   }
 }
 ```
@@ -50,6 +55,21 @@
 4. 手机设置中启用系统后台推送。系统通知权限仍由用户确认。
 
 该工程不代表国内厂商推送已支持。正式分发前需要分别完成 FCM 与目标厂商的真机验收。
+
+## HarmonyOS
+
+1. 在 AppGallery Connect 为实际 bundleName 创建 HarmonyOS 应用并开通 Push Kit，使用匹配的签名和 profile。实验安装身份与正式身份分别配置；不要把签名指纹写进代码。
+2. 从华为 API Console 创建该项目的服务账号，将原始 JSON 保存在网关私有目录。使用同一项目的 `project_id`、`key_id`、`sub_account`、`private_key` 生成 PS256 JWT，调用 V3 固定 HTTPS 地址。`category` 必须与华为批准的实际场景相符；示例中的 `WORK` 不是权益申请的替代。调试保留 `testMessage=true`。
+3. 源码网关需要本目录的可选推送依赖。`GET /api/mobile/push` 只有在华为配置文件和依赖存在时才报告 `huawei=true`；这仍不表示华为已接受凭据或通知已送达。
+4. 手机设置开启“任务通知”和“后台推送”，登录并打开电脑。状态区分别显示签名未配置、华为未开通、网关未配置、注册失败或已注册。前台接收和连接补收独立工作，未配置不会阻塞首页。
+5. 直连注册复用当前登录、身份校验和 CSRF。云服务通过已打开且验证过的工作台注册；只读通知通道不能写推送注册。尚未打开云电脑时仍可补收，不会借通知权限自动获取完整工作台权限。
+6. 推送仅携带来源摘要、事件流和顺序号；点击后从当前已认证收件箱查找对应事件，验证仍保留的电脑/账号后才跳转。命令、正文、账号凭据和访问地址不交给华为。
+7. Push Kit 与本地补收共用 `appMessageId`，使用系统的 24 小时跨渠道去重。前台推送不另弹系统通知，由现有收件箱呈现。它不抑制补收或提前推进游标。
+8. 关闭后台推送、停用任务/来源提醒或移除电脑时注销系统 Token。注销与在途注册串行；网络失败保留“关闭待同步”状态，重启或点击状态重试。Token 为本 App 共用，因此来源变动后其他来源会重新注册；云来源需重新打开工作台。关闭任务提醒不会修改原绑定或草稿。
+
+目前没有华为项目、服务账号或合适签名，尚未验证真实锁屏、进程退出后的远程送达。更新提醒继续使用现有连接补收；不将版本提示宣称为已接入 Huawei 后台推送。正式发布还需统一推送服务或受控自托管方案，不能向所有网关用户分发项目私钥。
+
+参考：[服务账号鉴权](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/push-jwt-token/)、[通知参数与跨渠道去重](https://developer.huawei.com/consumer/en/doc/harmonyos-references/push-scenariozed-api-request-param/)、[响应码](https://developer.huawei.com/consumer/en/doc/harmonyos-references/push-scenariozed-api-response/)。
 
 ## 验收
 

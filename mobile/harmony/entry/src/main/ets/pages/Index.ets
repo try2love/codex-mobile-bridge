@@ -36,6 +36,8 @@ import { ArchiveObject } from '../services/OfflineArchive';
 import { NotificationRoute } from '../services/NotificationRoute';
 import { CloudPage } from './CloudPage';
 import { TaskNotifications } from '../services/TaskNotifications';
+import { SystemPush } from '../services/SystemPush';
+import { PushIdentity } from '../services/PushIdentity';
 import { HomeDirectory, HomeEntry, HomeSnapshot, HomeClient } from '../services/HomeDirectory';
 import { PhoneStyle, PhoneIcon, PhoneIconButton, PhoneHeader, PhoneAction, PhoneRow, PhoneToggle, PhoneField, PhoneSection, PhoneDivider } from '../components/PhoneUi';
 
@@ -83,6 +85,12 @@ struct Index {
   private inboxRevision: number = 0;
   private directRevision: number = 0;
   private directNotices: Map<string, TaskNotifications> = new Map();
+  private systemPush: SystemPush = new SystemPush();
+  @State pushEnabled: boolean = false;
+  @State pushStatus: string = '未开启';
+  private resolvingPush: boolean = false;
+  private cloudPushEnroll: (() => void) | undefined = undefined;
+  private pushReceived = (): void => { if (this.appForeground) { for (const receiver of this.notificationSources().values()) { receiver.recover(); } this.cloudPushEnroll?.(); } };
   private dsh: DshMobileStore = new DshMobileStore();
   private homeDirectory: HomeDirectory = new HomeDirectory();
   private homeTimer: number = -1;
@@ -228,12 +236,31 @@ struct Index {
         } catch { /* Keep an existing receiver's own bounded retry on transient failures. */ }
       }
     };
-    await Promise.all([worker(), worker(), worker()]); if (current()) { this.refreshSources(); }
+    await Promise.all([worker(), worker(), worker()]); if (current()) { this.refreshSources(); this.notificationTap(); }
   }
   private openSettings(): void { this.refreshSources(); this.animate(() => { this.menuOpen = false; this.settingsOpen = true; }); }
   private async setTaskNotifications(value: boolean): Promise<void> {
-    try { await this.notifications.enableTasks(value); for (const receiver of this.notificationSources().values()) { receiver.recover(); } this.refreshSources(); }
+    this.tasksEnabled = value;
+    try { await this.notifications.enableTasks(value); if (!value) { await this.systemPush.reset(); } this.pushReceived(); this.refreshSources(); }
     catch { this.toast('请在系统设置中允许通知'); this.refreshSources(); }
+  }
+  private async changeSystemPush(value: boolean): Promise<void> {
+    // ArkUI switches change visually before an asynchronous permission result.
+    // Drive that state explicitly so denial rolls the control back as well.
+    this.pushEnabled = value;
+    try {
+      if (value) { await notificationManager.requestEnableNotification(getContext(this) as common.UIAbilityContext); }
+      await this.systemPush.setEnabled(value); this.pushReceived();
+    } catch { this.toast('请在系统设置中允许通知'); }
+    finally { this.pushEnabled = this.systemPush.enabled(); this.refreshSources(); }
+  }
+  private async enrollCloudPush(account: ArchiveAccount, base: string, cookie: string, gateway: string): Promise<void> {
+    const source = CloudScope.get(base); if (!source) { return; }
+    const current = (): boolean => this.appForeground && CloudScope.get(base) === source && DeviceBinding.cookies(base) === cookie &&
+      this.notifications.tasksEnabled() && this.notifications.sourceEnabled(source.archiveOrigin) && !!this.cloud.route(source.archiveOrigin);
+    const proof = await new GatewayHttp(10000).json(base, '/api/auth', cookie) as ArchiveObject, sync = proof['sessionSync'] as ArchiveObject;
+    if (!current() || proof['authenticated'] !== true || sync?.['gatewayId'] !== gateway || sync?.['identity'] !== account.identity) { return; }
+    await this.systemPush.enroll(source.archiveOrigin, base, cookie, proof, current);
   }
   private async testNotification(): Promise<void> {
     try {
@@ -378,17 +405,20 @@ struct Index {
     PhoneStyle.init(context);
     context.eventHub.on('bridge-foreground', this.foregroundChanged);
     context.eventHub.on('bridge-notification', this.notificationTap);
+    context.eventHub.on('bridge-push', this.pushReceived);
+    this.systemPush.changed = () => { this.pushEnabled = this.systemPush.enabled(); this.pushStatus = this.systemPush.status; };
     this.channel.init(context); this.downloads.init(context); this.connectUpdateReceiver(this.notifications);
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
     this.offline.authorized = (account, base, cookie, gateway) => {
       if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie, gateway); this.channel.enroll(); this.refreshDirectNotifications(); }
+      else { this.cloudPushEnroll = () => { this.enrollCloudPush(account, base, cookie, gateway).catch(() => {}); }; this.cloudPushEnroll(); }
       if (this.connectingByUser) {
         this.rememberEntry().catch(() => {});
       }
       this.alertsEnabled = this.activeNotifications()?.enabled() ?? false;
     };
-    this.offline.unauthorized = () => { this.channel.stop(); this.notifications.detach(); this.alertsEnabled = false; };
+    this.offline.unauthorized = () => { this.channel.stop(); this.notifications.detach(); this.alertsEnabled = false; this.systemPush.reset().then(() => { this.pushReceived(); }).catch(() => {}); };
     this.network.start().catch(() => {});
     this.offline.route = () => this.activeOrigin || this.guard.base;
     this.bridge.appearanceChanged = () => { this.readAppearance(); };
@@ -396,7 +426,7 @@ struct Index {
     this.bridge.offline = value => this.offline.enqueue(value);
     this.bridge.systemBars = (top, _bottom, current) => { SystemBars.apply(context, top, current).catch(() => {}); };
     this.bridge.saveFile = (fileName, bytes, current) => { this.saveBytesWithPicker(context, fileName, bytes, current).catch(() => {}); };
-    Promise.all([this.dsh.init(context), this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.updateNotices.init(context), this.cloud.init(context), archive]).then(() => {
+    Promise.all([this.dsh.init(context), this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.systemPush.init(context), this.updateNotices.init(context), this.cloud.init(context), archive]).then(() => {
       this.addresses = this.store.list();
       this.readAppearance();
       this.ready = true; this.applyAppTheme(); this.updateNoticesEnabled = this.updateNotices.enabled(); this.refreshCloudNotifications(); this.notificationTap(); this.showPendingUpdate();
@@ -408,12 +438,14 @@ struct Index {
     this.stopHome(); this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.detach(); }
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
+    (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-push', this.pushReceived);
     clearTimeout(this.networkTimer); this.cloudRevision++; this.stopCloudNotifications(); this.closeCloud();
     this.guard.foreground = false; this.downloads.pause(); this.channel.stop(); this.updater.cancel(); this.offline.detach(); this.network.stop(); this.notifications.detach();
     this.cleanupStagedUploads();
   }
 
   private connectUpdateReceiver(receiver: TaskNotifications): void {
+    receiver.registerPush = (source, base, cookie, proof, current) => { this.systemPush.enroll(source, base, cookie, proof, current).catch(() => {}); };
     receiver.summary = (base, data) => { this.homeSnapshots = [...this.homeSnapshots.filter(row => row.base !== base), { base, online: true, name: this.homeSnapshots.find(row => row.base === base)?.name, clients: HomeDirectory.clients(data) }]; };
     receiver.updatesEnabled = () => this.updateNotices.enabled();
     receiver.appUpdate = snapshot => { this.receiveAppUpdate(snapshot, receiver).catch(() => {}); };
@@ -502,6 +534,7 @@ struct Index {
         }
       }
       this.alertsEnabled = this.activeNotifications()?.enabled() ?? false;
+      this.notificationTap();
     } catch {} finally {
       if (revision === this.cloudNoticeRevision && this.appForeground) {
         this.cloudNoticeTimer = setTimeout(() => { this.refreshCloudNotifications(); }, 30000);
@@ -510,6 +543,7 @@ struct Index {
   }
   private async cloudChanged(profile: string, operation: string, binding: string = ''): Promise<void> {
     if (['visibility', 'rename'].includes(operation)) { this.rebuildHome(); return; }
+    if (['forgetBinding', 'logout', 'remove', 'login'].includes(operation)) { await this.systemPush.reset(); }
     if (operation === 'forgetBinding') {
       if (this.cloudConnection?.profile === profile && this.cloudConnection?.binding === binding) {
         this.cloudRevision++; this.opening = false; this.closeCloud(); this.home();
@@ -570,7 +604,22 @@ struct Index {
   }
   private async openNotification(requested: string = '', selected: ArchiveObject | null = null): Promise<void> {
     if (!this.ready || !this.appForeground || this.opening) { return; }
-    const key = requested || NotificationRoute.take(); if (!key) { return; }
+    let key = requested || NotificationRoute.take();
+    const push = NotificationRoute.push;
+    if (!key && !selected && push && !this.resolvingPush) {
+      this.resolvingPush = true;
+      try {
+        for (const receiver of this.notificationSources().values()) {
+          if (await PushIdentity.route(receiver.sourceKey()) !== push['route']) { continue; }
+          if (NotificationRoute.push !== push) { return; }
+          NotificationRoute.push = null;
+          selected = await receiver.pushRoute(push['route'] as string, push['stream'] as string, push['sequence'] as number);
+          if (selected) { key = selected['key'] as string; }
+          break;
+        }
+      } finally { this.resolvingPush = false; }
+    }
+    if (!key) { return; }
     CloudDiagnostics.record('notification.tap', 'open');
     const revision = ++this.notificationRevision;
     const route = selected || this.notifications.route(key);
@@ -749,9 +798,10 @@ struct Index {
       const next = this.addresses.filter((value: string) => value !== origin);
       await this.store.save(next);
       this.addresses = next;
+      await this.systemPush.reset();
       this.directRevision++; this.directNotices.get(origin)?.detach(); this.directNotices.delete(origin);
       if (origin === this.activeOrigin && !this.cloudConnection) { this.notifications.detach(); }
-      this.rebuildHome();
+      this.rebuildHome(); this.pushReceived();
     } catch { this.toast('未能保存地址列表'); }
     finally { this.opening = false; this.notificationTap(); }
   }
@@ -1065,6 +1115,12 @@ struct Index {
                 Column() {
                   PhoneToggle({ label: '任务通知', checked: this.tasksEnabled, change: value => { this.setTaskNotifications(value); } })
                   PhoneDivider()
+                  PhoneToggle({ label: '后台推送', checked: this.pushEnabled, change: value => { this.changeSystemPush(value); } })
+                  PhoneDivider()
+                  PhoneRow({ label: '推送状态', icon: 'bell', value: this.pushStatus, action: () => {
+                    this.systemPush.retry().then(() => { this.pushReceived(); }).catch(() => {});
+                  } })
+                  PhoneDivider()
                   PhoneToggle({ label: '更新提醒', checked: this.updateNoticesEnabled, change: value => {
                     if (value !== this.updateNoticesEnabled) { this.toggleUpdateNotices().catch(() => { this.toast('无法保存更新设置'); }); }
                   } })
@@ -1280,7 +1336,7 @@ struct Index {
               if (!this.sourceRows.length) { Text(this.L('尚未保存电脑连接')).fontColor(this.c('muted')).padding(24) }
               ForEach(this.sourceRows, (row: ArchiveObject) => {
                 PhoneToggle({ label: row['name'] as string, checked: row['enabled'] === true, change: value => {
-                  this.notifications.enableSource(value, row['settingKey'] as string).then(() => { for (const receiver of this.notificationSources().values()) { receiver.recover(); } this.refreshSources(); }).catch(() => { this.toast('无法保存设置'); });
+                  this.notifications.enableSource(value, row['settingKey'] as string).then(async () => { if (!value) { await this.systemPush.reset(); } this.pushReceived(); this.refreshSources(); }).catch(() => { this.toast('无法保存设置'); });
                 } })
               }, (row: ArchiveObject) => JSON.stringify(row))
             }.width('100%').padding(20)

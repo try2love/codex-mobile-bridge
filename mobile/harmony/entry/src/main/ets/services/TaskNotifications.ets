@@ -10,12 +10,14 @@ import { CloudConnection } from './CloudAccount';
 import { CloudScope } from './CloudScope';
 import { GatewayUrl } from './GatewayUrl';
 import { Digest } from './Digest';
+import { PushIdentity } from './PushIdentity';
 
 /** A foreground-only receiver. It never registers a cloud push or starts a task. */
 export class TaskNotifications {
   summary: ((base: string, snapshot: ArchiveObject) => void) | undefined = undefined;
   updatesEnabled: (() => boolean) | undefined = undefined;
   appUpdate: ((snapshot: ArchiveObject) => void) | undefined = undefined;
+  registerPush: ((source: string, base: string, cookie: string, proof: ArchiveObject, current: () => boolean) => void) | undefined = undefined;
   private prefs: preferences.Preferences | null = null;
   private context: common.UIAbilityContext | null = null;
   private http: GatewayHttp = new GatewayHttp(75000);
@@ -123,6 +125,13 @@ export class TaskNotifications {
     }
     data['rows'] = rows; return data;
   }
+  async pushRoute(route: string, stream: string, sequence: number): Promise<ArchiveObject | null> {
+    const key = this.key();
+    if (!this.enabled() || await PushIdentity.route(key) !== route) { return null; }
+    const snapshot = await this.inbox();
+    if (key !== this.key() || snapshot['streamId'] !== stream) { return null; }
+    return (snapshot['rows'] as ArchiveObject[]).find(row => row['sequence'] === sequence) || null;
+  }
   async clearInbox(snapshot: ArchiveObject): Promise<void> {
     const base = this.base, cookie = this.cookie, key = this.key();
     const proof = await this.verifiedRead();
@@ -135,6 +144,8 @@ export class TaskNotifications {
       if (row['source'] === key && row['stream'] === snapshot['streamId'] && (row['sequence'] as number) <= (snapshot['cursor'] as number)) {
         const id = row['key'] as string; this.prefs?.deleteSync('route:' + id);
         await notificationManager.cancel(parseInt(id.slice(0, 7), 16), id).catch(() => {});
+        // Push Kit uses the default label; local notifications retain their route label.
+        await notificationManager.cancel(parseInt(id.slice(0, 7), 16)).catch(() => {});
       }
     }
     await this.prefs?.flush(); this.recover();
@@ -142,7 +153,8 @@ export class TaskNotifications {
   private async routeFor(stream: string, event: ArchiveObject): Promise<ArchiveObject> {
     const base = this.base, cookie = this.cookie, identity = this.identity;
     const update = event['kind'] === 'appUpdate';
-    const messageId = await Digest.sha256(new util.TextEncoder().encodeInto(JSON.stringify(update ? ['app-update', event['version']] : [this.gateway, this.identity, stream, event['sequence']])));
+    const messageId = update ? await Digest.sha256(new util.TextEncoder().encodeInto(JSON.stringify(['app-update', event['version']]))) :
+      await PushIdentity.message(await PushIdentity.route(this.key()), stream, event['sequence'] as number);
     if (base !== this.base || cookie !== this.cookie || identity !== this.identity || !this.foreground || DeviceBinding.cookies(base) !== cookie) { throw new Error('通知连接已变化'); }
     const thread = typeof event['threadId'] === 'string' ? event['threadId'] as string : '', host = typeof event['host'] === 'string' ? event['host'] as string : 'local';
     if (thread) { GatewayUrl.chat(this.base, thread, host); }
@@ -223,6 +235,9 @@ export class TaskNotifications {
       const sync = proof['sessionSync'] as ArchiveObject;
       if (!this.current(generation) || proof['authenticated'] !== true) { return; }
       if (this.cloud ? proof['notifications'] !== true : (sync?.['version'] !== 1 || sync['gatewayId'] !== this.gateway || sync['identity'] !== this.identity)) { return; }
+      // Notification-only cloud grants deliberately cannot register a push device.
+      // Cloud registration happens only through an authenticated workbench view.
+      if (!this.cloud && this.enabled()) { this.registerPush?.(this.key(), this.base, this.cookie, proof, () => this.current(generation) && this.enabled()); }
       const result = await this.changes.request(this.base, '/api/updates', this.cookie, 1024 * 1024, chunk => {
         if (!this.current(generation) || bodyFailed) { throw new Error('通知连接已变化'); }
         // RCP supplies body chunks before the final HTTP status. Error pages

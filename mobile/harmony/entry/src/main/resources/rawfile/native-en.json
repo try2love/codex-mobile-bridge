@@ -77,5 +77,19 @@
   "云连接诊断已复制": "Cloud diagnostics copied",
   "离线（只读）": "Offline (read only)",
   "显示设置": "Display settings",
-  "无法读取离线资源，请重新编译安装包": "Offline resources are unavailable. Reinstall the app."
+  "无法读取离线资源，请重新编译安装包": "Offline resources are unavailable. Reinstall the app.",
+  "后台推送": "Background push",
+  "推送状态": "Push status",
+  "未开启": "Off",
+  "应用签名尚未配置": "App signing is not configured",
+  "华为推送尚未开通": "Huawei Push is not activated",
+  "当前设备不支持": "Not supported on this device",
+  "推送连接失败，可重试": "Connection failed, tap to retry",
+  "关闭待同步，请重试": "Disabling pending, tap to retry",
+  "正在连接推送": "Connecting to push",
+  "等待连接电脑": "Waiting for a computer connection",
+  "网关未配置推送": "Push is not configured on this gateway",
+  "已注册系统推送": "Registered for system push",
+  "推送注册失败，可重试": "Registration failed, tap to retry",
+  "无法保存推送设置": "Unable to save push settings"
 }

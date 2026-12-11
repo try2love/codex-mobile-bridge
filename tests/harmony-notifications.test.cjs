@@ -19,6 +19,8 @@ function fixture(){
  });
  const gateway=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/GatewayUrl.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
  vm.runInContext(stripTypeScriptTypes(gateway),context);
+ const identity=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/PushIdentity.ets','utf8').replace(/^import .*;\r?\n/gm,'').replace('export class','class');
+ vm.runInContext(stripTypeScriptTypes(identity),context);
  const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/TaskNotifications.ets','utf8').replace(/^import .*;\r?\n/gm,'').replace('export class','class');
  vm.runInContext(stripTypeScriptTypes(source)+';globalThis.TaskNotifications=TaskNotifications;',context);
  const notifications=new context.TaskNotifications(),flush=()=>new Promise(setImmediate);
@@ -214,4 +216,27 @@ test('reading a full server inbox retains every route without evicting delivered
  assert.equal(data.rows.length,200);assert.equal(new Set(data.rows.map(r=>r.key)).size,200);
  for(const row of data.rows){assert.equal(row.thread,'12345678-1234-4234-9234-123456789012');assert.equal(row.gateway,'a'.repeat(32));assert.equal(row.identity,'b'.repeat(64));}
  assert.deepEqual([...f.saved.entries()],before);assert.equal(f.posted.length,0);f.notifications.detach();
+});
+
+test('system push enrollment uses fresh direct auth and never widens notification-only cloud grants',async()=>{
+ const f=fixture(),registered=[];await f.notifications.init({});f.notifications.registerPush=(...args)=>registered.push(args);
+ f.configure();await f.notifications.enable(true);await f.flush();assert.equal(registered.length,1);
+ assert.equal(registered[0][0],'direct:'+'a'.repeat(32)+':'+'b'.repeat(64));assert.equal(registered[0][4](),true);
+ f.notifications.visibility(false);assert.equal(registered[0][4](),false);
+ f.notifications.visibility(true);f.auth({authenticated:true,notifications:true});f.cookie('cloud:'+'a'.repeat(32));
+ f.notifications.configureCloud({origin:'http://127.0.0.1:32123',authority:'a'.repeat(32),archiveOrigin:'https://'+'a'.repeat(64)+'.cloud.codexbridge.invalid',profile:'profile',binding:'binding',name:'computer'});
+ await f.flush();assert.equal(registered.length,1);f.notifications.detach();
+});
+test('push tap resolves only an existing authenticated event in its saved source and current stream',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ const route=crypto.createHash('sha256').update(f.notifications.sourceKey()).digest('hex');
+ const thread='12345678-1234-4234-9234-123456789012';
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:12,events:[{sequence:12,threadId:thread,host:'local',title:'Ready'}]});
+ assert.equal(await f.notifications.pushRoute('f'.repeat(64),'fixture-stream',12),null);
+ assert.equal(await f.notifications.pushRoute(route,'wrong-stream',12),null);
+ assert.equal(await f.notifications.pushRoute(route,'fixture-stream',99),null);
+ const resolved=await f.notifications.pushRoute(route,'fixture-stream',12);assert.equal(resolved.thread,thread);
+ const expected=crypto.createHash('sha256').update(route+':fixture-stream:12').digest('hex');assert.equal(resolved.key,expected);
+ f.auth({authenticated:true,sessionSync:{gatewayId:'d'.repeat(32),identity:'b'.repeat(64)}});
+ await assert.rejects(f.notifications.pushRoute(route,'fixture-stream',12));f.notifications.detach();
 });
