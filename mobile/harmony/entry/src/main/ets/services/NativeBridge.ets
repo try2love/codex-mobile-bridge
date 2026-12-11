@@ -28,6 +28,7 @@ export class NativeBridge {
   offline: ((value: string) => string | null) | undefined = undefined;
   systemBars: ((top: string, bottom: string, current: () => boolean) => void) | undefined = undefined;
   saveFile: ((name: string, bytes: Uint8Array, current: () => boolean) => void) | undefined = undefined;
+  appearanceChanged: (() => void) | undefined = undefined;
   constructor(controller: webview.WebviewController, guard: DocumentGuard, prefs: NativePreferences, token: string) {
     this.controller = controller; this.guard = guard; this.prefs = prefs; this.token = token;
   }
@@ -73,10 +74,10 @@ export class NativeBridge {
       }
     }
     if (action === 'codexbridge-theme' && ['system', 'light', 'dark'].includes(value)) {
-      this.prefs.save('theme', value).catch(() => {}); return 'saved';
+      this.prefs.save('theme', value).then(() => { this.appearanceChanged?.(); }).catch(() => {}); return 'saved';
     }
     if (action === 'codexbridge-language' && ['zh', 'en'].includes(value)) {
-      this.prefs.save('language', value).catch(() => {}); return 'saved';
+      this.prefs.save('language', value).then(() => { this.appearanceChanged?.(); }).catch(() => {}); return 'saved';
     }
     if (action === 'codexbridge-display' && value.length <= 65536) {
       const command = JSON.parse(value) as DisplayRequest;

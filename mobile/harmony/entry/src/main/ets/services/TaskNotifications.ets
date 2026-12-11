@@ -13,6 +13,7 @@ import { Digest } from './Digest';
 
 /** A foreground-only receiver. It never registers a cloud push or starts a task. */
 export class TaskNotifications {
+  summary: ((base: string, snapshot: ArchiveObject) => void) | undefined = undefined;
   updatesEnabled: (() => boolean) | undefined = undefined;
   appUpdate: ((snapshot: ArchiveObject) => void) | undefined = undefined;
   private prefs: preferences.Preferences | null = null;
@@ -67,6 +68,15 @@ export class TaskNotifications {
     if (!/^[a-f0-9]{64}$/.test(key)) { return null; }
     try { return JSON.parse(this.prefs?.getSync('route:' + key, '') as string) as ArchiveObject; } catch { return null; }
   }
+  history(): ArchiveObject[] {
+    try {
+      const rows: ArchiveObject[] = [];
+      for (const key of JSON.parse(this.prefs?.getSync('routes', '[]') as string) as string[]) {
+        const row = this.route(key); if (row) { row['key'] = key; rows.push(row); }
+      }
+      return rows;
+    } catch { return []; }
+  }
   detach(): void { this.stop(); this.base = ''; this.cookie = ''; this.identity = ''; this.cloud = null; this.account = null; }
   visibility(foreground: boolean): void { this.foreground = foreground; this.restart(); }
   private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel(); }
@@ -100,7 +110,8 @@ export class TaskNotifications {
     const thread = typeof event['threadId'] === 'string' ? event['threadId'] as string : '';
     const host = typeof event['host'] === 'string' ? event['host'] as string : 'local';
     if (thread) { GatewayUrl.chat(this.base, thread, host); }
-    this.prefs?.putSync('route:' + messageId, JSON.stringify({ 'base': this.cloud?.archiveOrigin || this.base, 'profile': this.cloud?.profile || '', 'binding': this.cloud?.binding || '', 'name': this.cloud?.name || '', 'gateway': this.archiveGateway, 'identity': this.identity, 'thread': thread, 'host': host, 'appUpdate': update }));
+    this.prefs?.putSync('route:' + messageId, JSON.stringify({ 'base': this.cloud?.archiveOrigin || this.base, 'profile': this.cloud?.profile || '', 'binding': this.cloud?.binding || '', 'name': this.cloud?.name || '', 'gateway': this.archiveGateway, 'identity': this.identity, 'thread': thread, 'host': host, 'appUpdate': update,
+      'title': String(event['title'] || '任务提醒').slice(0, 160), 'body': String(event['body'] || '').slice(0, 600), 'time': Date.now() }));
     const keys = JSON.parse(this.prefs?.getSync('routes', '[]') as string) as string[];
     const next = [messageId, ...keys.filter(key => key !== messageId)];
     for (const key of next.slice(64)) { this.prefs?.deleteSync('route:' + key); }
@@ -188,6 +199,7 @@ export class TaskNotifications {
       const started = Date.now(); CloudDiagnostics.record('notice.inbox', 'start');
       const data = await this.http.json(this.base, '/api/mobile/events' + query, this.cookie) as ArchiveObject;
       if (!this.current(generation)) { return 0; }
+      this.summary?.(this.cloud?.archiveOrigin || this.base, data);
       if (this.updatesEnabled?.() === true && data['appUpdate']) { this.appUpdate?.(data['appUpdate'] as ArchiveObject); }
       CloudDiagnostics.record('notice.inbox', 'received', started);
       if (typeof data['streamId'] !== 'string' || !(data['streamId'] as string).length || (data['streamId'] as string).length > 128 ||

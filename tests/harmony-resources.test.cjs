@@ -10,6 +10,16 @@ test('Harmony prepares the shared phone scripts and serves the complete offline 
   assert.equal(fs.existsSync(path.join(temporary,'mobile-session.js')),false);
   for(const [source,name] of [['LICENSE','LICENSE'],['NOTICE','NOTICE'],['mobile/NOTICE.md','Mobile-NOTICE.md'],['mobile/shared/cloud/LICENSE.upstream','LICENSE.upstream'],['native/bridge-vnt/vendor/vnt-core/LICENSE','VNT-Apache-2.0.txt']])
    assert.deepEqual(fs.readFileSync(path.join(temporary,'licenses',name)),fs.readFileSync(source));
+  for(const [mode,folder] of [['light','values'],['dark','values-night']]){
+   const palette=JSON.parse(fs.readFileSync(path.join(temporary,'ui',mode+'.json'))),source=fs.readFileSync('mobile/android/res/'+folder+'/colors.xml','utf8');
+   for(const key of ['page','surface','text','muted','accent'])assert.equal(palette[key],source.match(new RegExp('<color name="settings_'+key+'">([^<]+)</color>'))[1]);
+   for(const [name,android] of [['computer','ic_computer'],['cloud','ic_cloud'],['settings','ic_settings'],['bell','ic_bell']]){
+    const vector=fs.readFileSync('mobile/android/res/drawable/'+android+'.xml','utf8'),svg=fs.readFileSync(path.join(temporary,'ui',mode,name+'.svg'),'utf8');
+    for(const row of vector.matchAll(/android:pathData="([^"]+)"/g))assert(svg.includes(row[1]));
+   }
+   assert.deepEqual(fs.readFileSync(path.join(temporary,'ui',mode,'brand.png')),fs.readFileSync('web/icon-ui'+(mode==='dark'?'-dark':'')+'.png'));
+  }
+  const english=JSON.parse(fs.readFileSync(path.join(temporary,'ui/en.json')));assert.equal(english['云服务'],'Cloud service');assert.equal(english['网关地址'],'Gateway address');
   const manifest=JSON.parse(fs.readFileSync(path.join(temporary,'offline-shell/manifest.json')));
   assert(Object.keys(manifest).length>100);for(const value of Object.values(manifest))assert(fs.statSync(path.join(temporary,'offline-shell',value)).size>0);
   const resources={resourceManager:{getRawFileContentSync:key=>new Uint8Array(fs.readFileSync(key.startsWith('generated/')?path.join(temporary,key.slice('generated/'.length)):path.join('mobile/harmony/entry/src/main/resources/rawfile',key)))}};

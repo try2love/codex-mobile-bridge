@@ -162,3 +162,13 @@ test('Harmony interrupted update delivery is not acknowledged as shown',async()=
  await Promise.resolve();f.notifications.visibility(false);
  assert.equal(await posted,false);assert.equal(f.posted.length,0);f.notifications.detach();
 });
+
+test('Harmony home summaries and notification history retain only current authenticated results',async()=>{
+ const f=fixture(),summaries=[];await f.notifications.init({});f.notifications.summary=(base,row)=>summaries.push({base,row});f.configure();await f.notifications.enable(true);await f.flush();
+ const before=summaries.length;f.reply({enabled:true,streamId:'fixture-stream',cursor:11,clients:[{id:'codex',enabled:true,unread:1}],events:[{sequence:11,title:'Finished',body:'File ready',threadId:'12345678-1234-4234-9234-123456789012',host:'local'}]});
+ await f.change();assert.equal(summaries.length,before+1);assert.equal(summaries.at(-1).row.clients[0].unread,1);
+ const history=f.notifications.history();assert.equal(history.length,1);assert.equal(history[0].title,'Finished');assert.equal(history[0].body,'File ready');assert.equal(typeof history[0].time,'number');assert.equal(history[0].key.length,64);
+ assert.equal(JSON.stringify(history).includes('session=fixture'),false);
+ let release;f.reply(new Promise(resolve=>release=resolve));const pending=f.change();await f.flush();f.notifications.detach();const count=summaries.length;
+ release({clients:[{id:'codex',enabled:true,unread:97}],events:[]});await pending;assert.equal(summaries.length,count);assert.equal(f.notifications.history().length,1);
+});

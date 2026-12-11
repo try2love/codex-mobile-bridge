@@ -13,13 +13,18 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATHS = ('mobile/harmony', 'mobile/shared/web', 'mobile/shared/cloud', 'native/bridge-vnt', 'web', 'package.json',
+                'mobile/android/res', 'mobile/android/src/io/github/try2love/codexbridge/MobileStrings.java', 'scripts/harmony_native_ui.py',
                 'scripts/build_dependencies.py', 'scripts/build-dependencies.json',
                 'scripts/build-mobile-cloud-prototype.py', 'scripts/native_build_paths.py',
                 'scripts/build-mobile-harmony.py', 'scripts/prepare-harmony.py',
                 'scripts/build-offline-shell.py', 'bridge/api/assets.py',
                 'bridge/resources.py', 'bridge/__init__.py', 'bridge/api/__init__.py',
                 'mobile/NOTICE.md', 'mobile/licenses', 'LICENSE', 'NOTICE')
-REQUIRED_SOURCES = ('mobile/harmony/AppScope/app.json5', 'mobile/harmony/build-profile.json5',
+REQUIRED_SOURCES = ('scripts/harmony_native_ui.py', 'mobile/android/res/values/colors.xml',
+                    'mobile/android/res/values-night/colors.xml', 'mobile/android/src/io/github/try2love/codexbridge/MobileStrings.java',
+                    'mobile/harmony/entry/src/main/ets/components/PhoneUi.ets',
+                    'mobile/harmony/entry/src/main/resources/rawfile/native-en.json',
+                    'mobile/harmony/AppScope/app.json5', 'mobile/harmony/build-profile.json5',
                     'scripts/build_dependencies.py', 'scripts/build-dependencies.json',
                     'mobile/harmony/entry/src/main/module.json5', 'mobile/harmony/README.md',
                     'mobile/harmony/INSTALL.md', 'scripts/build-mobile-harmony.py',

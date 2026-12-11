@@ -10,9 +10,12 @@ import { NativePreferences } from '../services/NativePreferences';
 import { WebScriptLoader } from '../services/WebScriptLoader';
 import { MobileIdentity } from '../services/MobileIdentity';
 import { SystemBars } from '../services/SystemBars';
+import { PhoneStyle, PhoneIconButton } from '../components/PhoneUi';
 
 @Component
 export struct OfflinePage {
+  @StorageLink('phoneDark') dark: boolean = false;
+  @StorageLink('phoneLanguage') language: string = 'zh';
   archive: OfflineArchive | null = null;
   transfers: HistoryTransfer | null = null;
   prefs: NativePreferences = new NativePreferences();
@@ -91,13 +94,13 @@ export struct OfflinePage {
   }
   build() {
     Column() {
-      Row() {
-        Button('返回').onClick(() => { this.controller.runJavaScript('window.OfflineChatReader?.back()').catch(() => { this.onClose(); }); })
-        Text(this.account.status === 'valid' ? '离线' : '离线 · 只读').layoutWeight(1).fontSize(14)
-        Button('显示设置').onClick(() => { this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {}); })
-        Button('重新连接').onClick(() => { this.onReconnect(); })
-      }.padding(8).width('100%')
-      if (this.error) { Text(this.error).padding(16) }
+      Row({ space: 8 }) {
+        PhoneIconButton({ action: () => { this.controller.runJavaScript('window.OfflineChatReader?.back()').catch(() => { this.onClose(); }); } })
+        Text(PhoneStyle.text(this.account.status === 'valid' ? '离线' : '离线（只读）', this.language)).layoutWeight(1).fontSize(16).fontColor(PhoneStyle.color('text', this.dark))
+        PhoneIconButton({ icon: 'appearance', label: '显示设置', action: () => { this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {}); } })
+        PhoneIconButton({ icon: 'refresh', label: '重新连接', action: this.onReconnect })
+      }.padding(8).width('100%').backgroundColor(PhoneStyle.color('surface', this.dark))
+      if (this.error) { Text(PhoneStyle.text(this.error, this.language)).padding(16).fontColor(PhoneStyle.color('danger', this.dark)) }
       if (this.shell) {
         Web({ src: OfflineShell.ORIGIN + '/offline-reader.html', controller: this.controller })
           .width('100%').layoutWeight(1).javaScriptAccess(true).domStorageAccess(true).fileAccess(false).mixedMode(MixedMode.None)
@@ -128,6 +131,6 @@ export struct OfflinePage {
           .onShowFileSelector(event => { event?.result.handleFileList([]); return true; })
           .onSslErrorEventReceive(event => { event?.handler.handleCancel(); })
       }
-    }.width('100%').height('100%').backgroundColor($r('sys.color.ohos_id_color_background'))
+    }.width('100%').height('100%').backgroundColor(PhoneStyle.color('page', this.dark))
   }
 }
