@@ -10,7 +10,10 @@ function fixture(){
    add:async value=>assets.set(Buffer.from(value.get(1)).toString(),new Map(value)),query:async query=>{const row=assets.get(Buffer.from(query.get(1)).toString());return row?[row]:[];},remove:async query=>assets.delete(Buffer.from(query.get(1)).toString())},
   webview:{WebCookieManager:{fetchCookieSync:(...args)=>{
    assert(args.length>=1&&args.length<=2,'API 21 fetchCookieSync accepts only URL and incognito');
-   cookieReads.push(args);return cookie;
+   cookieReads.push(args);
+   if(!/^https?:\/\//.test(args[0]))throw Object.assign(new Error('Invalid cookie URL'),{code:17100002});
+   if(cookie instanceof Error)throw cookie;
+   return cookie;
   },configCookieSync:(...args)=>installed.push(args),saveCookieAsync:async()=>{}}},
   GatewayHttp:class{async json(){requests++;if(proof instanceof Error)throw proof;return proof;}}
  });
@@ -21,6 +24,19 @@ function fixture(){
  return {Binding:context.DeviceBinding,assets,installed,cookieReads,proof:value=>proof=value,cookie:value=>cookie=value,requests:()=>requests};
 }
 const base='https://gateway.example/d/'+'a'.repeat(32),token='x'.repeat(43),cookie='codex_mobile_session='+token;
+test('Harmony reads no Cookie for an empty address and handles native missing-cookie errors',()=>{
+ const f=fixture();
+ assert.equal(f.Binding.cookies(''),'');
+ assert.deepEqual(f.cookieReads,[]);
+
+ f.cookie(Object.assign(new Error('No valid cookie found for the specified URL'),{code:17100002}));
+ assert.equal(f.Binding.cookies(base),'');
+ assert.deepEqual(f.cookieReads,[[base+'/',false]]);
+
+ const failure=Object.assign(new Error('Unexpected ArkWeb failure'),{code:401});
+ f.cookie(failure);
+ assert.throws(()=>f.Binding.cookies(base),error=>error===failure);
+});
 test('Harmony binding tokens stay in unlocked-device assets and restore only after same-gateway verification',async()=>{
  const f=fixture();await f.Binding.capture(base,cookie,'codex_mobile_session');assert.equal(f.assets.size,1);
  const stored=[...f.assets.values()][0];assert.equal(stored.get(3),2);

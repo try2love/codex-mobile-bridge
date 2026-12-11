@@ -2,10 +2,14 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
 const {stripTypeScriptTypes}=require('node:module');
 function fixture(){
- const saved=new Map(),posted=[],requests=[],timers=new Map();let serial=0,cookie='session=fixture',streamStatus=200,inboxStatus=200,auth={authenticated:true,sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)}},reply={enabled:true,streamId:'fixture-stream',cursor:10,events:[],longPoll:60,revision:'c'.repeat(32)},permission=0,receive;
+ const saved=new Map(),posted=[],requests=[],cookieReads=[],timers=new Map();let serial=0,cookie='session=fixture',streamStatus=200,inboxStatus=200,auth={authenticated:true,sessionSync:{version:1,gatewayId:'a'.repeat(32),identity:'b'.repeat(64)}},reply={enabled:true,streamId:'fixture-stream',cursor:10,events:[],longPoll:60,revision:'c'.repeat(32)},permission=0,receive;
  const context=vm.createContext({Error,CloudDiagnostics:{record:()=>{}},url:{URL:{parseURL:value=>new URL(value)}},clearTimeout:id=>timers.delete(id),setTimeout:callback=>{timers.set(++serial,callback);return serial;},util:{TextEncoder:class{encodeInto(value){return new TextEncoder().encode(value);}},TextDecoder:{create:()=>({decodeToString:data=>new TextDecoder().decode(data)})}},Digest:{sha256:async data=>crypto.createHash('sha256').update(data).digest('hex')},
   preferences:{getPreferences:async()=>({getSync:(key,fallback)=>saved.get(key)??fallback,putSync:(key,value)=>saved.set(key,value),deleteSync:key=>saved.delete(key),flush:async()=>{}})},
-  DeviceBinding:{cookies:()=>cookie},GatewayHttp:class{
+  DeviceBinding:{cookies:base=>{
+    cookieReads.push(base);
+    if(!base)throw Object.assign(new Error('No valid cookie found for the specified URL'),{code:17100002});
+    return cookie;
+  }},GatewayHttp:class{
     cancel(){this.stop?.();}
     async request(base,path,_cookie,_limit,consume){requests.push({base,path});if(streamStatus!==200){consume(new TextEncoder().encode('{"error":"Unavailable"}\n').buffer);return {status:streamStatus};}receive=consume;return new Promise(resolve=>{this.stop=()=>{receive=null;resolve({status:200});};receive(new TextEncoder().encode('data: changed\n\n').buffer);});}
     async json(base,path){requests.push({base,path});if(path==='/api/auth')return auth;if(inboxStatus!==200)throw new Error('网关请求失败 '+inboxStatus);return await reply;}
@@ -18,11 +22,36 @@ function fixture(){
  const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/TaskNotifications.ets','utf8').replace(/^import .*;\r?\n/gm,'').replace('export class','class');
  vm.runInContext(stripTypeScriptTypes(source)+';globalThis.TaskNotifications=TaskNotifications;',context);
  const notifications=new context.TaskNotifications(),flush=()=>new Promise(setImmediate);
- return {notifications,saved,posted,requests,timers,flush,permission:()=>permission,cookie:value=>cookie=value,status:value=>streamStatus=value,inboxStatus:value=>inboxStatus=value,auth:value=>auth=value,reply:value=>reply=value,
+ return {notifications,saved,posted,requests,cookieReads,timers,flush,permission:()=>permission,cookie:value=>cookie=value,status:value=>streamStatus=value,inboxStatus:value=>inboxStatus=value,auth:value=>auth=value,reply:value=>reply=value,
   async tick(){assert.equal(timers.size,1);const [id,callback]=timers.entries().next().value;timers.delete(id);callback();await flush();},
   configure:()=>notifications.configure({gateway:'a'.repeat(32),identity:'b'.repeat(64)},'https://gateway.example',cookie),
   async change(){assert(receive);receive(new TextEncoder().encode('data: changed\n\n').buffer);await flush();}};
 }
+test('Harmony update notices wait for a bound gateway and a captured credential',async()=>{
+ const f=fixture();
+ await f.notifications.init({});
+ f.notifications.updatesEnabled=()=>true;
+ f.notifications.recover();
+ f.notifications.visibility(true);
+ f.cookie('');
+ f.configure();
+ await f.flush();
+ assert.deepEqual(f.cookieReads,[]);
+ assert.deepEqual(f.requests,[]);
+
+ f.cookie('session=fixture');
+ f.configure();
+ await f.flush();
+ assert.equal(f.notifications.enabled(),false);
+ assert.equal(f.requests[0].path,'/api/auth');
+ assert.ok(f.requests.some(row=>row.path==='/api/updates'));
+ const reads=f.cookieReads.length,requests=f.requests.length;
+ f.notifications.detach();
+ f.notifications.recover();
+ await f.flush();
+ assert.equal(f.cookieReads.length,reads);
+ assert.equal(f.requests.length,requests);
+});
 test('Harmony foreground notifications baseline old events, resume incrementally and retain only binding hashes',async()=>{
  const f=fixture();await f.notifications.init({});f.configure();assert.equal(f.requests.length,0);await f.notifications.enable(true);await f.flush();
  assert.equal(f.permission(),1);assert.equal(f.posted.length,0);assert.match(f.requests[0].path,/api\/auth/);

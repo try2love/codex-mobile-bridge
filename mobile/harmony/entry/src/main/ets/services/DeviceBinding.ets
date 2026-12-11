@@ -1,6 +1,7 @@
 import { CloudScope } from './CloudScope';
 import { asset } from '@kit.AssetStoreKit';
 import { util } from '@kit.ArkTS';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import { Digest } from './Digest';
 import { GatewayHttp } from './GatewayHttp';
@@ -15,7 +16,17 @@ export class DeviceBinding {
   private static async alias(base: string): Promise<Uint8Array> {
     return DeviceBinding.encoder.encodeInto('bridge-binding-' + await Digest.sha256(DeviceBinding.encoder.encodeInto(GatewayUrl.origin(base))));
   }
-  static cookies(base: string): string { return CloudScope.credential(base) ?? webview.WebCookieManager.fetchCookieSync(base + '/', false); }
+  static cookies(base: string): string {
+    if (!base) { return ''; }
+    const cloudCredential = CloudScope.credential(base);
+    if (cloudCredential !== undefined) { return cloudCredential; }
+    try {
+      return webview.WebCookieManager.fetchCookieSync(base + '/', false);
+    } catch (error) {
+      if ((error as BusinessError)?.code === 17100002) { return ''; }
+      throw error as Error;
+    }
+  }
   static credential(cookie: string, name: string): BindingValue | null {
     if (!/^codex_mobile_session(?:_[a-f0-9]{24})?$/.test(name)) { return null; }
     const matches = cookie.split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='));
