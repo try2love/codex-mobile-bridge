@@ -45,7 +45,7 @@ export struct OfflinePage {
         'window.OfflineChatHost=Object.freeze({postMessage:value=>window.prompt(' + JSON.stringify('codexbridge-reader:' + this.token) + ',value)});})();';
       // The offline reader has its own transport. Injecting mobile-offline here
       // would incorrectly suspend that transport while no gateway is connected.
-      this.scripts = [{ script: WebScriptLoader.load(context, this.token, this.prefs.read('language') || 'zh', OfflineShell.ORIGIN, false) + script, scriptRules: ['*'] }];
+      this.scripts = [{ script: WebScriptLoader.load(context, this.token, this.prefs.read('language') || 'zh', OfflineShell.ORIGIN, false, this.account.name) + script, scriptRules: ['*'] }];
     } catch { this.error = '无法读取离线资源，请重新编译安装包'; }
   }
   aboutToDisappear(): void {

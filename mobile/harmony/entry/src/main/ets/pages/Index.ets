@@ -559,7 +559,7 @@ struct Index {
       if (this.cloudConnection) { CloudScope.remove(this.cloudConnection.origin); }
       this.cloudConnection = next; CloudScope.add(next); await this.cloud.remember(next);
       if (revision !== this.cloudRevision || !this.appForeground) { return; }
-      const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token, this.prefs.read('language') || 'zh', next.origin);
+      const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token, this.prefs.read('language') || 'zh', next.origin, true, next.name);
       this.scripts = [{ script, scriptRules: ['*'] }]; this.activeOrigin = next.origin; this.channel.reset(next.origin); this.peers = []; this.cloudName = next.name;
       this.guard.navigate(next.origin); this.offline.detach(); this.notifications.detach(); this.cleanupStagedUploads();
       this.inWeb = true; this.cloudPage = false; this.updateForeground();
@@ -721,7 +721,7 @@ struct Index {
       this.cloudRevision++; this.closeCloud();
       const previousOrigin = this.activeOrigin;
       const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token,
-        this.prefs.read('language') || 'zh', origin);
+        this.prefs.read('language') || 'zh', origin, true, this.store.name(origin), !!this.channels.record(origin));
       this.scripts = [{ script, scriptRules: ['*'] }];
       this.activeOrigin = origin;
       this.channel.reset(origin); this.peers = [];

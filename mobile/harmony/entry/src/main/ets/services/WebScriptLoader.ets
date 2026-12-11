@@ -3,7 +3,8 @@ import { util } from '@kit.ArkTS';
 
 // Aplier's original PR #248 loader, bound to the shared sources at build time.
 export class WebScriptLoader {
-  static load(context: common.Context, token: string, language: string, base: string, includeOffline: boolean = true): string {
+  static load(context: common.Context, token: string, language: string, base: string, includeOffline: boolean = true,
+    connectionName: string = '', routeBound: boolean = false): string {
     const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
     let script = '';
     const names = ['channel-link.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js'];
@@ -11,6 +12,8 @@ export class WebScriptLoader {
     for (const name of names) {
       const source = decoder.decodeToString(context.resourceManager.getRawFileContentSync('generated/' + name));
       script += source.split('__BRIDGE_CLIPBOARD_TOKEN__').join(token)
+        .split("'__BRIDGE_CONNECTION_NAME__'").join(JSON.stringify(connectionName))
+        .split('__BRIDGE_ROUTE_BOUND__').join(routeBound ? 'yes' : 'no')
         .split('__BRIDGE_NATIVE_LANGUAGE__').join(language) + '\n';
     }
     const downloadSource = decoder.decodeToString(context.resourceManager.getRawFileContentSync('mobile-download.js'));

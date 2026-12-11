@@ -34,11 +34,17 @@ test('Harmony prepares the shared phone scripts and serves the complete offline 
   const shell=new context.OfflineShell(resources),origin=context.OfflineShell.ORIGIN;
   const response=shell.response(origin+'/offline-reader.html','GET');assert.equal(response.status,200);assert.equal(response.mime,'text/html');assert(response.bytes.byteLength>100);
   assert.match(response.headers.find(row=>row.headerKey==='Content-Security-Policy').headerValue,/connect-src 'none'/);
-  for(const value of ['https://other.example/offline-reader.html',origin+'/missing.js',origin+'/../manifest.json',origin+'/%2e%2e/manifest.json',origin+'/offline-reader.html?url=remote'])
+  const html=Buffer.from(response.bytes).toString('utf8'),assets=Array.from(html.matchAll(/\b(?:src|href|data-bridge-src|data-bridge-href)="(\/[^\"]+)"/g),match=>match[1]);
+  assert(assets.some(asset=>asset.includes('?v=')));
+  for(const asset of assets){const served=shell.response(origin+asset,'GET');assert.equal(served.status,200,asset);assert(served.bytes.byteLength>0);}
+  for(const value of ['https://other.example/offline-reader.html',origin+'/missing.js',origin+'/../manifest.json',origin+'/%2e%2e/manifest.json',origin+'/offline-reader.html?url=remote',
+   origin+'/bootstrap.js?v=remote',origin+'/bootstrap.js?v='+'a'.repeat(64)+'&url=remote',origin+'/missing.js?v='+'a'.repeat(64)])
    assert.equal(shell.response(value,'GET').status,403);
   assert.equal(shell.response(origin+'/offline-reader.html','POST').status,403);
-  const online=context.WebScriptLoader.load(resources,'private-token','en','https://gateway.example'),offline=context.WebScriptLoader.load(resources,'private-token','en',origin,false);
+  const alias='My "computer"\n家里的电脑';
+  const online=context.WebScriptLoader.load(resources,'private-token','en','https://gateway.example',true,alias,true),offline=context.WebScriptLoader.load(resources,'private-token','en',origin,false,alias);
   assert.match(online,/window\.CodexBridgeNativeOffline/);assert.doesNotMatch(offline,/window\.CodexBridgeNativeOffline/);
-  for(const script of [online,offline]){assert.doesNotMatch(script,/__BRIDGE_CLIPBOARD_TOKEN__|__BRIDGE_NATIVE_LANGUAGE__/);assert.match(script,/window!==window\.top/);new vm.Script(script);}
+  for(const script of [online,offline]){assert.doesNotMatch(script,/__BRIDGE_CLIPBOARD_TOKEN__|__BRIDGE_NATIVE_LANGUAGE__|__BRIDGE_CONNECTION_NAME__|__BRIDGE_ROUTE_BOUND__/);assert(script.includes(JSON.stringify(alias)));assert.match(script,/window!==window\.top/);new vm.Script(script);}
+  assert.match(online,/let bound = 'yes' === 'yes'/);assert.match(offline,/let bound = 'no' === 'yes'/);
  }finally{fs.rmSync(temporary,{recursive:true,force:true});}
 });

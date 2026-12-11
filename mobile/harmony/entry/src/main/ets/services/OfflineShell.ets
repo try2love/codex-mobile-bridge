@@ -17,11 +17,13 @@ export class OfflineShell {
     if (!this.manifest['/offline-reader.html']) { throw new Error('缺少离线页面'); }
   }
   static contains(value: string): boolean {
-    return value === OfflineShell.ORIGIN + '/' || value.startsWith(OfflineShell.ORIGIN + '/') && !/[?%\\]/.test(value);
+    // Shared shell resources carry a build-generated content digest. It is not a remote route.
+    const target = value.replace(/\?v=[a-f0-9]{64}(?=#|$)/, '');
+    return target.startsWith(OfflineShell.ORIGIN + '/') && !/[?%\\]/.test(target);
   }
   response(value: string, method: string): WebResourceResponse {
     const response = new WebResourceResponse();
-    const path = value.slice(OfflineShell.ORIGIN.length).split('#')[0];
+    const path = value.slice(OfflineShell.ORIGIN.length).split('#')[0].split('?')[0];
     const file = OfflineShell.contains(value) && method === 'GET' ? this.manifest[path] : undefined;
     response.setResponseCode(file ? 200 : 403); response.setReasonMessage(file ? 'OK' : 'Forbidden');
     response.setResponseEncoding('utf-8');
