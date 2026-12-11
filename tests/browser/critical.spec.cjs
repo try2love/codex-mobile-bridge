@@ -1112,7 +1112,7 @@ test('every desktop client uses the shared next-level management shell',async({p
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
  for(const client of clients){
-  await page.locator('[data-client-id="'+client.id+'"] button').filter({hasText:/^管理$/}).click();
+  await page.locator('#client-overview [data-manage-client="'+client.id+'"][data-manage-kind="settings"]').click();
   await expect(page.locator('#clients-page')).toBeHidden();await expect(page.locator('.client-config-back')).toBeInViewport();
   const section=client.kind==='codex-local'?'codex':client.id;
   await expect(page.locator('[data-client-config="'+section+'"]:visible').first()).toBeVisible();
@@ -1367,7 +1367,7 @@ test('Antigravity desktop management configures existing models and approvals pe
  window.testPanel=new DesktopConnectionsPanel({root:document.getElementById('desktop-connections'),feedback(){},api:{desktopSessions:async body=>{testCalls.push(body);if(window.__agyFail)throw Error('配置读取失败');if(body.operation==='catalog'&&window.__agyModelsFail)throw Error('模型目录暂不可用');if(body.operation==='catalog')return {models:[{id:'cli-model',name:'Gemini Pro'}],cache:{identity:'cli-account'},capabilities:{models:true,manualModels:true,manualEffort:false,effort:false}};if(['settings','access'].includes(body.operation)){if(body.surface!=='cli'||body.sessionId!=='cli-session')throw Error('Wrong source');const row=sources[1].sessions[0];if(body.operation==='settings')row.model=body.model;else row.permissionMode=body.mode;return {status:'accepted'};}return state();}}});testPanel.clients=[client];testPanel.renderClients();document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=!['accounts','account','desktop-sessions','harness'].includes(node.dataset.panel));GatewayLayout.tab('accounts');`;
  await page.route('**/desktop/**',async route=>{const filename=new URL(route.request().url()).pathname;if(filename==='/desktop/shell/renderer.js')return route.fulfill({contentType:'text/javascript',body:bootstrap});const file=path.resolve(root,'.'+filename);if(!file.startsWith(root+path.sep))return route.abort();try{return route.fulfill({body:readFileSync(file),contentType:filename.endsWith('.html')?'text/html':filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
  await page.route('**/web/**',route=>{const filename=new URL(route.request().url()).pathname;try{return route.fulfill({body:readFileSync(path.resolve(root,'.'+filename)),contentType:filename.endsWith('.js')?'text/javascript':filename.endsWith('.css')?'text/css':'image/png'});}catch{return route.abort();}});
- await page.goto('/desktop/index.html');await page.locator('[data-client-id="antigravity"] button').filter({hasText:/^管理$/}).click();
+ await page.goto('/desktop/index.html');await page.locator('#client-overview [data-manage-client="antigravity"][data-manage-kind="settings"]').click();
  const panel=page.locator('[data-antigravity-management]');await expect(panel.locator(':scope > [role=status]')).toContainText('本机历史可用 · 原生服务未连接');
  await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();await panel.getByLabel('会话来源',{exact:true}).selectOption('cli');await expect(panel.getByLabel('聊天',{exact:true})).toHaveValue('cli-session');
  await panel.getByLabel('模型',{exact:true}).selectOption('cli-model');await panel.getByRole('button',{name:'应用模型',exact:true}).click();

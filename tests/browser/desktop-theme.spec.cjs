@@ -14,14 +14,24 @@ test('desktop shell follows system colors without losing settings, controls or r
   await page.emulateMedia({colorScheme:'light'});
   await page.goto('/__fixture_health');
   await page.setContent(shell());
-  for(const [i,file] of files.entries()){
+  const styles=[...files,'desktop/shared/tokens.css','desktop/shared/ui.css','desktop/features/clients/clients.css'];
+  for(const [i,file] of styles.entries()){
     const url=baseURL+'/__fixture_desktop_style_'+i+'.css';
     await page.route(url,route=>route.fulfill({path:path.join(root,file),contentType:'text/css'}));
     await page.addStyleTag({url});
   }
   await page.evaluate(()=>{
     window.originalMain=document.querySelector('main');document.getElementById('username').value='unsaved-theme-draft';
-    const probe=document.createElement('article');probe.id='theme-probe';probe.innerHTML='<p class="account-muted">Shared account text</p><button>Action</button><button class="primary">Primary</button><input value="Editable"><input disabled value="Disabled"><select><option>Option</option></select><pre>Runtime log</pre><div class="error">Failure detail</div><div class="feedback">Saved feedback</div><p class="state-ready">Ready</p><table class="connection-table"><tr><td class="state-pending">Waiting</td></tr></table>';
+    const probe=document.createElement('article');probe.id='theme-probe';probe.innerHTML='<p class="account-muted">Shared account text</p><button>Action</button><button class="primary">Primary</button><input value="Editable"><input disabled value="Disabled"><select><option>Option</option></select><pre>Runtime log</pre><div class="error">Failure detail</div><div class="feedback">Saved feedback</div>';
+    const clients=document.createElement('section');
+    clients.id='clients-page';
+    clients.className='ui-scope';
+    clients.innerHTML=`<ul class="client-list ui-card squircle">
+      <li class="client-row"><span class="client-row-status is-jade">Ready</span></li>
+      <li class="client-row"><span class="client-row-status is-amber">Waiting</span></li>
+      <li class="client-row"><span class="client-row-status is-error">Failed</span></li>
+    </ul>`;
+    probe.append(clients);
     document.querySelector('main').prepend(probe);
     const dialog=document.createElement('dialog');dialog.className='account-reset-dialog';dialog.id='theme-dialog';dialog.innerHTML='<h2>Account settings</h2><p class="account-muted">Confirm the selected account.</p><button>Cancel</button>';document.body.append(dialog);
   });
@@ -29,9 +39,11 @@ test('desktop shell follows system colors without losing settings, controls or r
   await page.emulateMedia({colorScheme:'dark'});
   await expect.poll(()=>page.locator('html').evaluate(node=>getComputedStyle(node).colorScheme)).toBe('dark');
   expect(await page.locator('html').evaluate(node=>getComputedStyle(node).backgroundColor)).not.toBe(light);
+  await expect(page.locator('#theme-probe .client-row-status')).toHaveCount(3);
+  await page.locator('#theme-probe .ui-card').evaluate(card=>Promise.all(card.getAnimations().map(animation=>animation.finished)));
   const checks=await page.locator('#theme-probe').evaluate(probe=>{
     const luminance=color=>{const c=color.match(/[\d.]+/g).slice(0,3).map(Number).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2];};
-    return [...probe.querySelectorAll('p,button,input,select,pre,.error,.feedback,.state-pending')].map(node=>{
+    return [...probe.querySelectorAll('p,button,input,select,pre,.error,.feedback,.client-row-status')].map(node=>{
       let background=node;while(getComputedStyle(background).backgroundColor==='rgba(0, 0, 0, 0)')background=background.parentElement;
       const a=luminance(getComputedStyle(node).color),b=luminance(getComputedStyle(background).backgroundColor);
       return {tag:node.tagName,classes:node.className,contrast:(Math.max(a,b)+.05)/(Math.min(a,b)+.05)};

@@ -1497,13 +1497,31 @@ for(const platform of ['darwin','linux'])test(platform+' desktop does not initia
 });
 
 
-test('Codex quota remains visible in the client overview and pauses off the page',async()=>{
- const ui=await renderer('zh-CN',{DesktopConnectionsPanel:class{managementClients(){return this.rows||[];}},AccountsPanel:class{visible(){return false;}resume(){}render(){}refresh(){}}});
- ui.nodes.get('clients-page').hidden=false;assert.equal(ui.run('accountsPanel.visible()'),false);
- ui.run("desktopConnections.rows=[{id:'codex',enabled:true}]");assert.equal(ui.run('accountsPanel.visible()'),true);
- ui.nodes.get('clients-page').hidden=true;assert.equal(ui.run('accountsPanel.visible()'),false);
- ui.nodes.get('clients-page').hidden=false;ui.context.document.hidden=true;assert.equal(ui.run('accountsPanel.visible()'),false);
- ui.context.document.hidden=false;ui.nodes.get('clients-page').classList.contains=()=>true;assert.equal(ui.run('accountsPanel.visible()'),false);
+test('Codex home is separate from the legacy account detail and its reset forecast',async()=>{
+ const calls=[],ui=await renderer('zh-CN',{DesktopConnectionsPanel:class{
+   constructor({summaryRunning}){this.running=summaryRunning;}syncPolling(){}loadClients(){}
+ },AccountsPanel:class{
+   constructor(options){Object.assign(this,options);} visible(){return !!this.show;} resume(){} render(){} refresh(){calls.push('detail');}
+ }});
+ ui.nodes.get('accounts-content').hidden=true;
+ assert.equal(ui.run('desktopConnections.running()'),false);
+ ui.run("snapshot.runtime.running=true;tab('accounts')");
+ assert.equal(ui.run('desktopConnections.running()'),true);assert.deepEqual(calls,[]);
+ assert.equal(ui.run('accountsPanel.visible()'),false);
+ ui.api.accounts=async request=>calls.push({...request});
+ await ui.run("accountsPanel.show=true;accountsPanel.value={resetDynamicEnabled:true};accountsPanel.read(true)");
+ assert.deepEqual(calls,[{entry:'desktop',action:'list',resetForecast:'refresh'}]);
+});
+
+test('gateway changes invalidate home quota without touching the account detail',async()=>{
+ const results=[],ui=await renderer('zh-CN',{DesktopConnectionsPanel:class{
+   resetHomeWallets(){results.push('reset');}
+ },AccountsPanel:class{
+   visible(){return false;} resume(){results.push('resume');} refresh(){results.push('refresh');} render(){}
+ }});
+ results.length=0;
+ ui.publish({snapshot:{...ui.value,runtime:{...ui.value.runtime,instanceId:'new',running:true}}});
+ assert.deepEqual(results,['reset']);
 });
 
 test('update reminder routes directly to the maintenance update tab without a synthetic tab click',async()=>{
@@ -1513,12 +1531,14 @@ test('update reminder routes directly to the maintenance update tab without a sy
  const scope=vm.createContext({window:{},maintenance:panels.advanced,maintenanceTabs:{querySelectorAll:()=>tabs},description:{dataset:{}},back:{},client:null,
    descriptions:{advanced:'Application maintenance'},t:value=>value,selectClient(){},hasClient(){},clientPage(){},forgetClient(){},document:{querySelector:selector=>panels[selector.match(/data-panel="([^"]+)"/)[1]]}});
  const layout=fs.readFileSync(path.join(__dirname,'../desktop/shell/layout.js'),'utf8');
- vm.runInContext(layout.split('\n').find(line=>line.trim().startsWith('function maintenanceTab('))+'\n'+layout.split('\n').find(line=>line.trim().startsWith('window.GatewayLayout=')),scope);
+ const declarations=['function updateDescription(', 'function maintenanceTab(', 'window.GatewayLayout='];
+ vm.runInContext(declarations.map(prefix=>layout.split('\n').find(line=>line.trim().startsWith(prefix))).join('\n'),scope);
  ui.context.window.GatewayLayout=scope.window.GatewayLayout;
  const banner=ui.nodes.get('update-banner'),html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');banner.dataset.jump=html.match(/id="update-banner" data-jump="([^"]+)"/)[1];
  ui.context.document.querySelectorAll=selector=>selector==='[data-panel]'?Object.values(panels):selector==='[data-jump]'?[banner]:[];
  const code=fs.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');ui.run(code.split('\n').find(line=>line.startsWith("document.querySelectorAll('[data-jump]')")));
  banner.onclick();assert.equal(ui.run('activeTab'),'advanced');assert.equal(panels.updates.hidden,false);assert.equal(panels.advanced.hidden,true);assert.equal(panels.logs.hidden,true);assert.equal(tabs[1].classList.active,true);
+ assert.equal(scope.description.hidden,false);assert.equal(scope.description.textContent,'Application maintenance');
  ui.run("tab('logs')");assert.equal(panels.logs.hidden,false);assert.equal(panels.updates.hidden,true);
  ui.run("tab('advanced')");assert.equal(panels.advanced.hidden,false);assert.equal(panels.updates.hidden,true);assert.equal(tabs[0].classList.active,true);
 });

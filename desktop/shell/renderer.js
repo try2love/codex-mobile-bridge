@@ -92,7 +92,9 @@ let saving=false,startPending=false,stopPending=false,cloudflaredBusy=false,clou
 const titles={'desktop-sessions':'桌面会话',harness:'Harness 官方 Web',overview:t('概览'),network:t('网络访问'),devices:t('登录与设备'),notifications:t('消息通知'),advanced:t('应用与维护'),accounts:t('客户端与接入'),account:t('账户与额度'),updates:t('应用更新'),logs:t('运行日志')};
 const watchPanel=new WatchPanel({root:$('watches'),read:dataDir=>api.notificationWatches({action:'list',dataDir}),change:value=>api.notificationWatches(value)});
 const harnessPanel=typeof HarnessPanel==='undefined'?null:new HarnessPanel({root:$('harness-panel'),api,t,feedback});
-const desktopConnections=typeof DesktopConnectionsPanel==='undefined'?null:new DesktopConnectionsPanel({root:$('desktop-connections'),api,feedback});
+const accountSummaryScope=value=>JSON.stringify([value?.dataDir,value?.runtime?.instanceId,value?.runtime?.running]);
+const desktopConnections=typeof DesktopConnectionsPanel==='undefined'?null:new DesktopConnectionsPanel({root:$('desktop-connections'),api,feedback,
+  summaryScope:()=>accountSummaryScope(snapshot),summaryRunning:()=>snapshot?.runtime?.running!==false});
 const desktopOverview=new DesktopOverview({
   root:document.querySelector('[data-panel="overview"]'),hero:$('hero-card'),
   api,connections:desktopConnections,selectTab:tab,reportError:showError,
@@ -343,8 +345,13 @@ function render(value){
   $('login-startup-hint').textContent=t(value.loginStartup?.requiresApproval?'请在系统设置的登录项中允许此应用。':'开启后，登录电脑时自动启动网关。');
   if(snapshot&&(snapshot.runtime.instanceId!==value.runtime.instanceId||snapshot.dataDir!==value.dataDir)){resetPairing();connectionSetupState.clear();}
   if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();watchPanel.clear();devicesState=null;devicesDirty=false;$('device-list').replaceChildren();$('auto-blocks').replaceChildren();}
-  const appearanceChanged=snapshot?.dataDir!==value.dataDir;
-  snapshot=value;if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
+  const appearanceChanged=snapshot?.dataDir!==value.dataDir,accountScopeChanged=snapshot&&accountSummaryScope(snapshot)!==accountSummaryScope(value);
+  snapshot=value;
+  if(accountScopeChanged){
+    desktopConnections?.resetHomeWallets?.();
+    if(activeTab==='accounts'&&!$('clients-page').classList.contains('configuration-open'))void desktopConnections?.readVisibleClients?.(true);
+  }
+  if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
   if(appearanceChanged)credentialMigrationError='';
   renderCredentialMigration();
   if(!networkAdaptationBusy){if(typeof value.networkAdaptation?.enabled==='boolean')networkAdaptationError='';renderNetworkAdaptation(value.networkAdaptation??null);}
@@ -942,13 +949,12 @@ const claudeCliAccessPanel=typeof CliAccessPanel==='undefined'?null:new CliAcces
 document.addEventListener('bridge-client-config',event=>{if(event.detail==='deepseek')harnessPanel?.refresh();claudeCliAccessPanel?.clear();if(event.detail==='claude'&&!$('cli-access-claude-content').hidden)claudeCliAccessPanel?.refresh();});
 let codexAccountEntry='desktop';
 document.addEventListener('bridge-client-config',event=>{const next=event.detail?.startsWith('codex:')?event.detail:'desktop';if(codexAccountEntry!==next){codexAccountEntry=next;accountsPanel?.clear();accountsPanel?.resetForm();}if(event.detail==='codex'||next!=='desktop')accountsPanel?.refresh();});
-const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({root:$('accounts-content'),desktop:true,configurationPlaceholder:codexPathExample,read:force=>api.accounts({entry:codexAccountEntry,action:'list',resetForecast:accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?(force?'refresh':true):false}),request:value=>api.accounts({...value,entry:codexAccountEntry}),onUpdate:value=>{if(codexAccountEntry==='desktop')desktopConnections?.renderAccount(value);}});
-if(accountsPanel){
-  if(quotaContinuationSetting)accountsPanel.desktopRuntime?.after(quotaContinuationSetting);
-  if(desktopConnections)desktopConnections.onClientsRendered=()=>accountsPanel.resume();
-  const visible=accountsPanel.visible.bind(accountsPanel);
-  accountsPanel.visible=()=>visible()||(!document.hidden&&!$('clients-page').hidden&&!$('clients-page').classList.contains('configuration-open')&&!!desktopConnections?.managementClients().some(row=>row.id==='codex'&&row.enabled));
-}
+const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({
+  root:$('accounts-content'),desktop:true,configurationPlaceholder:codexPathExample,
+  read:force=>api.accounts({entry:codexAccountEntry,action:'list',resetForecast:accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?(force?'refresh':true):false}),
+  request:value=>api.accounts({...value,entry:codexAccountEntry}),
+});
+if(accountsPanel&&quotaContinuationSetting)accountsPanel.desktopRuntime?.after(quotaContinuationSetting);
 
 let wslAccountsLoading;
 window.loadWslAccounts=()=>{
