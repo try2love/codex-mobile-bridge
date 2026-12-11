@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 from native_build_paths import build_environment
 
@@ -11,6 +12,9 @@ root = Path(__file__).resolve().parents[1]
 crate = root / 'native/bridge-vnt'
 env = dict(os.environ, PATH=str(Path.home()/'.cargo/bin') + os.pathsep + os.environ['PATH'])
 env = build_environment(env, root)
+if sys.platform == 'darwin':
+    from macos_compat import minimum_version
+    env['MACOSX_DEPLOYMENT_TARGET'] = minimum_version()
 subprocess.run(['cargo', 'build', '--release', '--locked', '--manifest-path', str(crate/'Cargo.toml')], env=env, check=True)
 destination = root/'dist/vnt'
 destination.mkdir(parents=True, exist_ok=True)

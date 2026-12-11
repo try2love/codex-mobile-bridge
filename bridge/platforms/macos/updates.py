@@ -8,6 +8,15 @@ from .force_exit import Native
 from .codex_daemon_env import process_arguments
 
 
+def update_launch_command(target, transaction):
+    # The copied, currently working runtime survives the swap. A destination
+    # from an older release may contain a supervisor built for a newer OS.
+    helper = Path(transaction)/'helper/_internal/client-helpers/update-launcher'
+    if not helper.is_file() or helper.resolve() != helper.absolute():
+        raise ValueError('未找到更新事务中的有效启动助手。')
+    return [str(helper), str(target), str(transaction)]
+
+
 def require_update_ready(worker):
     worker = Path(worker).resolve()
     native = None

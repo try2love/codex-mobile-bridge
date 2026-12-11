@@ -217,4 +217,4 @@ class PublishedUpgradeProvenanceTests(unittest.TestCase):
                     self.assertEqual({row['artifact'] for row in rows}, expected.get(target,
                         {'desktop-macOS-arm64', 'desktop-macOS-x64', 'desktop-Windows-x64', 'desktop-Linux-x64', 'desktop-Linux-arm64'}))
                     if target == 'remaining':
-                        self.assertEqual({row['os'] for row in rows}, {'windows-latest', 'macos-26'})
+                        self.assertEqual({row['os'] for row in rows}, {'windows-latest', 'macos-15'})

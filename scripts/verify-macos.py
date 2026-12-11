@@ -16,9 +16,11 @@ from zcode_starter_bundle import helper_path, verify as verify_zcode_starter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bridge.platforms.macos import release_identity
+from scripts.macos_compat import minimum_version, verify_bundle
 
 
 def verify(app, arch):
+    native_binaries = verify_bundle(app)
     metadata = json.loads((app/'Contents/Resources/update-version.json').read_text(encoding='utf-8'))
     if metadata.get('platform') != 'darwin' or metadata.get('arch') != arch:
         raise RuntimeError(f'Bundled gateway metadata does not match macOS {arch}: {metadata}')
@@ -29,7 +31,7 @@ def verify(app, arch):
     if not (cloudflared.parent/'LICENSE').is_file():
         raise RuntimeError('Missing bundled cloudflared license')
     subprocess.run([str(cloudflared), '--version'], check=True, timeout=10)
-    helpers = [runtime.parent/'_internal/client-helpers'/name for name in ('claude-bridge-helper', 'zcode-bridge-helper', 'update-launcher')]
+    helpers = [runtime.parent/'_internal/client-helpers'/name for name in ('claude-bridge-helper', 'zcode-bridge-helper', 'codex-launcher', 'update-launcher')]
     for helper in helpers:
         subprocess.run(['codesign', '--verify', '--strict', str(helper)], check=True)
         subprocess.run([str(helper), '--self-check'], check=True, timeout=10)
@@ -45,7 +47,7 @@ def verify(app, arch):
     subprocess.run(['codesign', '--verify', '--strict', '--verbose=2', str(runtime)], check=True)
     subprocess.run([str(runtime), '--help'], check=True, stdout=subprocess.DEVNULL, timeout=30)
     subprocess.run([sys.executable, str(Path(__file__).with_name('verify-https.py')), str(runtime)], check=True)
-    print(f'PASS: macOS {arch}, app signature, nested code and bundled runtime; notarization not checked.')
+    print(f'PASS: macOS {arch}, {len(native_binaries)} native binaries support deployment target {minimum_version()}, app signature, nested code and bundled runtime; notarization not checked.')
 
 
 def single_app(directory):
