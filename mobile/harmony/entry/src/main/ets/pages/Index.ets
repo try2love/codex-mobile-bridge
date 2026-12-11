@@ -19,6 +19,7 @@ import { DocumentGuard } from '../services/DocumentGuard';
 import { NativeBridge } from '../services/NativeBridge';
 import { NativePreferences } from '../services/NativePreferences';
 import { WebScriptLoader } from '../services/WebScriptLoader';
+import { WebNavigation } from '../services/WebNavigation';
 import { AttachmentDownload, DownloadState } from '../services/AttachmentDownload';
 import { RdbArchiveDatabase } from '../services/ArchiveDatabase';
 import { OfflineArchive, ArchiveAccount } from '../services/OfflineArchive';
@@ -137,6 +138,8 @@ struct Index {
   }
   private stopHome(): void { this.homeRevision++; clearTimeout(this.homeTimer); this.homeDirectory.cancel(); this.homeRefreshing = false; }
   private home(): void {
+    this.cancelConnectionDeadline(); this.recoveryOpen = false;
+    this.webBackRevision++; this.webBackPending = false;
     this.animate(() => { this.inWeb = false; this.settingsOpen = false; }); this.updateForeground(); this.syncTheme(); this.refreshHome();
   }
   private rebuildHome(): void {
@@ -332,6 +335,125 @@ struct Index {
       this.controller.runJavaScript('document.querySelector(' + JSON.stringify(selector) + ')?.click()').catch(() => {});
     }
   }
+  private async backFromWeb(): Promise<void> {
+    if (this.webBackPending || !this.inWeb) { return; }
+    if (!this.controllerAttached) { this.home(); return; }
+    const generation = this.guard.generation, url = this.controller.getUrl();
+    if (!this.guard.accepts(url, url, generation)) { this.home(); return; }
+    const revision = ++this.webBackRevision;
+    const current = (): boolean => revision === this.webBackRevision && this.inWeb && this.controller.getUrl() === url && this.guard.accepts(url, url, generation);
+    this.webBackPending = true;
+    try {
+      const handled = await this.controller.runJavaScript(WebNavigation.back());
+      if (current() && handled === 'false') { this.home(); }
+    } catch {
+      if (current()) {
+        if (!this.webReady) { this.home(); } else { this.showConnectionRecovery('暂时无法连接电脑'); }
+      }
+    } finally { if (revision === this.webBackRevision) { this.webBackPending = false; } }
+  }
+  private cancelConnectionDeadline(): void { clearTimeout(this.connectionDeadline); this.connectionDeadline = -1; }
+  private watchConnection(): void {
+    this.cancelConnectionDeadline();
+    const generation = this.guard.generation;
+    this.connectionDeadline = setTimeout(() => {
+      this.connectionDeadline = -1;
+      if (generation === this.guard.generation && this.appForeground && this.inWeb && !this.webReady) {
+        this.showConnectionRecovery(this.errorText || '暂时无法连接电脑');
+      }
+    }, 30000);
+  }
+  private showConnectionRecovery(message: string): void {
+    if (!this.inWeb || !this.appForeground) { return; }
+    this.cancelConnectionDeadline();
+    this.animate(() => { this.errorText = message; this.recoveryOpen = true; });
+  }
+  private navigationStarted(target: string): void {
+    this.webBackRevision++; this.webBackPending = false;
+    this.navigationTarget = target; this.navigationBegun = false; this.webReady = false; this.navigationFailed = false;
+    this.animate(() => { this.recoveryOpen = false; this.errorText = ''; });
+    this.watchConnection();
+  }
+  private interceptNavigation(target: string, mainFrame: boolean): boolean {
+    if (!mainFrame && target === 'about:blank') { return false; }
+    if (!GatewayUrl.sameOrigin(target, this.guard.base)) { return true; }
+    // ArkWeb can report the HTTP response before onPageBegin. Register the
+    // request first, so its failure belongs to this navigation, not the old URL.
+    if (mainFrame) { this.navigationStarted(target); }
+    return false;
+  }
+  private navigationBeginning(target: string): void {
+    if (this.navigationBegun || !this.navigationMatches(target)) { this.navigationStarted(target); }
+    else if (!this.navigationFailed) { this.watchConnection(); }
+    this.navigationBegun = true;
+  }
+  private navigationMatches(target: string): boolean {
+    return GatewayUrl.sameOrigin(target, this.guard.base) && GatewayUrl.sameOrigin(this.navigationTarget, this.guard.base) &&
+      GatewayUrl.apiPath(target, this.guard.base) === GatewayUrl.apiPath(this.navigationTarget, this.guard.base);
+  }
+  private navigationError(target: string, message: string): void {
+    if (!this.navigationMatches(target)) { return; }
+    this.navigationFailed = true; this.webReady = false;
+    this.channel.check('error'); this.showConnectionRecovery(this.errorText === 'HTTPS 证书校验失败' ? this.errorText : message);
+  }
+  private navigationFinished(target: string): void {
+    if (!this.navigationMatches(target) || this.navigationFailed) { return; }
+    this.cancelConnectionDeadline(); this.webReady = true; this.navigationTarget = target;
+    this.animate(() => { this.errorText = ''; this.recoveryOpen = false; });
+    webview.WebCookieManager.saveCookieAsync().catch(() => {});
+    this.offline.publish(); this.channel.enroll();
+  }
+  private reloadCurrentPage(target: string): void {
+    const base = this.activeOrigin;
+    if (!this.inWeb || !this.appForeground || !this.controllerAttached || !GatewayUrl.sameOrigin(target, base)) { return; }
+    const script = WebScriptLoader.load(getContext(this) as common.UIAbilityContext, this.token,
+      this.prefs.read('language') || 'zh', base, true, this.cloudConnection?.name || this.store.name(base), !!this.channels.record(base));
+    this.scripts = [{ script, scriptRules: ['*'] }];
+    this.channel.reset(base); this.peers = []; this.guard.navigate(base);
+    this.navigationStarted(target); this.controller.loadUrl(target);
+  }
+  private refreshPage(): void {
+    this.closeMenu();
+    if (!this.inWeb || !this.appForeground || !this.controllerAttached) { return; }
+    if (this.webReady && !this.network.available) { this.offline.publish(); return; }
+    const current = this.controller.getUrl();
+    const requested = GatewayUrl.sameOrigin(current, this.guard.base) ? current : this.navigationTarget;
+    if (!GatewayUrl.sameOrigin(requested, this.guard.base)) { return; }
+    this.reloadCurrentPage(this.activeOrigin + requested.slice(this.guard.base.length));
+  }
+  private async retryConnection(): Promise<void> {
+    if (this.webReady && !this.network.available) { this.offline.publish(); this.animate(() => { this.recoveryOpen = false; }); return; }
+    const cloud = this.cloudConnection;
+    if (cloud) { await this.openCloud(cloud.profile, cloud.binding, cloud.name, '', 'local', '', true); }
+    else { this.refreshPage(); }
+  }
+  private passwordLogin(): void {
+    if (this.cloudConnection || !this.inWeb || !this.appForeground) { return; }
+    const catalog = this.channels.record(this.activeOrigin);
+    if (catalog && !this.channels.enabled(catalog).includes(this.activeOrigin)) { this.manageRecovery(); return; }
+    const current = this.controller.getUrl();
+    const requested = GatewayUrl.sameOrigin(current, this.guard.base) ? current : this.navigationTarget;
+    try { this.reloadCurrentPage(GatewayUrl.passwordLogin(this.activeOrigin, this.activeOrigin + requested.slice(this.guard.base.length))); }
+    catch { this.toast('聊天链接无效'); }
+  }
+  private async recoveryRecords(): Promise<void> {
+    const generation = this.guard.generation, address = this.cloudConnection?.archiveOrigin || this.activeOrigin;
+    const current = (): boolean => generation === this.guard.generation && this.inWeb && this.appForeground && this.recoveryOpen &&
+      address === (this.cloudConnection?.archiveOrigin || this.activeOrigin);
+    const account = await this.archive.serial(() => this.archive.forAddress(address)) as ArchiveAccount | null;
+    if (!current()) { return; }
+    if (!account) { this.toast('暂无保留的离线记录'); return; }
+    await this.browse(account, current);
+  }
+  private manageRecovery(): void {
+    this.rebuildHome();
+    const cloud = this.cloudConnection;
+    const entry = this.homeEntries.find(row => cloud ? row.device?.binding_id === cloud.binding &&
+      row.device?.profile === cloud.profile : row.address === this.activeOrigin);
+    if (entry?.device) { this.openCloudPage(entry.device.profile); }
+    else if (entry) { this.animate(() => { this.managedComputer = entry; }); }
+    else { this.home(); }
+  }
   private async openDsh(entry: DshEntry): Promise<void> {
     try { const target = await this.dsh.load(entry.id); this.stopHome(); this.animate(() => { this.dshId = entry.id; this.dshTarget = target; this.dshInputOpen = false; this.dshInput = ''; }); }
     catch (error) { this.toast((error as Error).message); }
@@ -377,6 +499,14 @@ struct Index {
   @State opening: boolean = false;
   @State scanning: boolean = false;
   @State errorText: string = '';
+  @State recoveryOpen: boolean = false;
+  private webReady: boolean = false;
+  private webBackPending: boolean = false;
+  private webBackRevision: number = 0;
+  private navigationFailed: boolean = false;
+  private navigationBegun: boolean = false;
+  private navigationTarget: string = '';
+  private connectionDeadline: number = -1;
   @State scripts: ScriptItem[] = [];
   @State settingsOpen: boolean = false;
   @State renaming: string = '';
@@ -398,7 +528,9 @@ struct Index {
   private offline: OfflineBridge = new OfflineBridge(this.archive, this.guard, this.controller, this.token);
   private network: NetworkPolicy = new NetworkPolicy(() => { this.networkChanged(); });
   private channel: ChannelSession = new ChannelSession(this.controller, this.guard, this.channels, this.network,
-    address => { this.channelChanged(address); }, message => { this.errorText = message; });
+    address => { this.channelChanged(address); }, message => {
+      this.animate(() => { this.errorText = message; if (!message && this.webReady) { this.recoveryOpen = false; } });
+    });
   private channelChanged(address: string): void {
     const previous = this.activeOrigin; this.activeOrigin = address;
     const record = this.channels.record(address); this.channelRows = record?.endpoints || [];
@@ -424,6 +556,7 @@ struct Index {
     if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); this.channel.check('foreground'); this.channel.enroll(); }
     else { this.stopHome(); this.channel.stop(); this.downloads.pause(); this.updater.cancel(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
     this.updateForeground();
+    if (foreground && this.inWeb && !this.webReady && !this.recoveryOpen) { this.watchConnection(); }
     if (foreground) { this.channel.check('foreground'); this.channel.enroll(); }
     if (foreground && !this.inWeb) { this.refreshHome(); }
   };
@@ -444,6 +577,7 @@ struct Index {
     const archive = this.database.init(context).then(() => this.archive.init());
     this.offline.enableTransfers(this.transfer, this.network, context);
     this.offline.authorized = (account, base, cookie, gateway) => {
+      if (this.webReady) { this.animate(() => { this.recoveryOpen = false; this.errorText = ''; }); }
       if (!CloudScope.get(base)) { this.notifications.configure(account, base, cookie, gateway); this.channel.enroll(); this.refreshDirectNotifications(); }
       else { this.cloudPushEnroll = () => { this.enrollCloudPush(account, base, cookie, gateway).catch(() => {}); }; this.cloudPushEnroll(); }
       if (this.connectingByUser) {
@@ -468,6 +602,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.cancelConnectionDeadline();
     this.stopHome(); this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.detach(); }
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
@@ -608,12 +743,16 @@ struct Index {
     this.refreshCloudNotifications();
     this.rebuildHome();
   }
-  private async openCloud(profile: string, binding: string, name: string, thread: string = '', host: string = 'local', provider: string = ''): Promise<void> {
+  private async openCloud(profile: string, binding: string, name: string, thread: string = '', host: string = 'local', provider: string = '', retry: boolean = false): Promise<void> {
     if (!this.ready || this.opening) { return; }
     const revision = ++this.cloudRevision;
-    if (this.cloudConnection?.profile === profile && this.cloudConnection?.binding === binding && this.controllerAttached &&
+    const previous = this.cloudConnection;
+    const resume = retry && previous?.profile === profile && previous?.binding === binding && this.controllerAttached &&
+      GatewayUrl.sameOrigin(this.controller.getUrl(), previous.origin) ? this.controller.getUrl() : '';
+    if (!retry && this.cloudConnection?.profile === profile && this.cloudConnection?.binding === binding && this.controllerAttached &&
       GatewayUrl.sameOrigin(this.controller.getUrl(), this.cloudConnection.origin)) {
       this.cloudPage = false; this.inWeb = true; this.updateForeground();
+      if (!this.webReady) { this.refreshPage(); return; }
       const fragment = thread ? GatewayUrl.chat(this.cloudConnection.origin, thread, host).split('#')[1] : '';
       await this.controller.runJavaScript('location.hash=' + JSON.stringify(fragment)); this.chooseClient(provider); if (this.connectingByUser) { await this.rememberEntry(); } return;
     }
@@ -630,7 +769,9 @@ struct Index {
       this.scripts = [{ script, scriptRules: ['*'] }]; this.activeOrigin = next.origin; this.channel.reset(next.origin); this.peers = []; this.cloudName = next.name;
       this.guard.navigate(next.origin); this.offline.detach(); this.notifications.detach(); this.cleanupStagedUploads();
       this.inWeb = true; this.cloudPage = false; this.updateForeground();
-      if (this.controllerAttached) { this.controller.loadUrl(next.target(thread, host, provider)); } else { this.webUrl = next.target(thread, host, provider); }
+      const target = resume ? next.resume(resume) : next.target(thread, host, provider);
+      this.navigationStarted(target);
+      if (this.controllerAttached) { this.controller.loadUrl(target); } else { this.webUrl = target; }
       this.errorText = ''; this.alertsEnabled = this.activeNotifications()?.enabled() ?? false;
     } catch (error) { if (revision === this.cloudRevision) { this.toast((error as Error).message); } }
     finally { if (revision === this.cloudRevision) { this.opening = false; this.notificationTap(); } }
@@ -774,6 +915,7 @@ struct Index {
       const saved = this.channels.record(origin), live = this.channels.record(this.activeOrigin);
       if (!target.includes('#pair=') && saved && live && saved.deviceId === live.deviceId && this.webUrl) {
         this.inWeb = true; this.updateForeground(); this.channel.check('foreground');
+        if (!this.webReady) { this.refreshPage(); return; }
         if (thread) { await this.controller.runJavaScript('location.hash=' + JSON.stringify(target.split('#')[1])); } this.chooseClient(provider); if (this.connectingByUser) { await this.rememberEntry(); } return;
       }
       if (!target.includes('#pair=')) {
@@ -797,6 +939,7 @@ struct Index {
       this.input = ''; this.addressOpen = false;
       if (this.webUrl && origin === this.activeOrigin && !target.includes('#pair=')) {
         this.inWeb = true; this.updateForeground();
+        if (!this.webReady) { this.refreshPage(); return; }
         if (thread) { await this.controller.runJavaScript('location.hash=' + JSON.stringify(target.split('#')[1])); }
         this.chooseClient(provider); if (this.connectingByUser) { await this.rememberEntry(); } return;
       }
@@ -811,6 +954,7 @@ struct Index {
       this.cleanupStagedUploads();
       try {
         if (!target.includes('#pair=')) { await DeviceBinding.restore(origin, () => this.appForeground && this.activeOrigin === origin); }
+        this.navigationStarted(target);
         if (this.controllerAttached) { this.controller.loadUrl(target); }
         else { this.webUrl = target; }
       } catch (error) {
@@ -865,11 +1009,12 @@ struct Index {
     if (this.sourcesOpen) { this.animate(() => { this.sourcesOpen = false; }); return true; }
     if (this.inboxOpen) { this.inboxRevision++; this.animate(() => { this.inboxOpen = false; }); return true; }
     if (this.cloudPage) { (getContext(this) as common.UIAbilityContext).eventHub.emit('bridge-cloud-back'); return true; }
-    if (this.offlineAccount) { this.animate(() => { this.offlineAccount = null; }); this.updateForeground(); return true; }
+    if (this.offlineAccount) { (getContext(this) as common.UIAbilityContext).eventHub.emit('bridge-offline-back'); return true; }
     if (this.recordsOpen) { this.animate(() => { this.recordsOpen = false; }); this.updateForeground(); return true; }
     if (this.settingsOpen) { this.animate(() => { this.settingsOpen = false; }); return true; }
+    if (this.recoveryOpen) { this.animate(() => { this.recoveryOpen = false; }); return true; }
     if (this.opening || this.scanning) { return true; }
-    if (this.inWeb) { this.home(); return true; }
+    if (this.inWeb) { this.backFromWeb(); return true; }
     return false;
   }
 
@@ -878,11 +1023,11 @@ struct Index {
     this.offlineAccounts = await this.archive.serial(() => this.archive.available()) as ArchiveAccount[];
     this.animate(() => { this.recordsOpen = true; }); this.updateForeground();
   }
-  private async browse(account: ArchiveAccount): Promise<void> {
+  private async browse(account: ArchiveAccount, accept: () => boolean = () => true): Promise<void> {
     if (['revoked', 'unknownRejected'].includes(account.status)) { this.toast('登录状态需要验证，请使用原账号重新连接'); return; }
     if (account.status !== 'valid' && !await DeviceAuthentication.verify()) { this.toast('身份验证未完成，请使用设备屏幕锁验证'); return; }
     const current = await this.archive.serial(() => this.archive.current(account, false)) as ArchiveAccount;
-    this.offlineAccount = current; this.updateForeground();
+    if (accept()) { this.offlineAccount = current; this.updateForeground(); }
   }
   private async clearRecords(account: ArchiveAccount): Promise<void> {
     this.cacheInitial = account.id; this.animate(() => { this.cacheOpen = true; });
@@ -989,7 +1134,10 @@ struct Index {
 
       if (this.webUrl) {
         Column() {
-          if (this.errorText) { Text(this.L(this.errorText)).fontColor('#B91C1C').padding(8) }
+          if (this.errorText) {
+            PhoneRow({ label: this.errorText, icon: 'refresh', action: () => { this.showConnectionRecovery(this.errorText); } })
+              .transition(TransitionEffect.OPACITY)
+          }
           Web({ src: this.webUrl, controller: this.controller })
             .width('100%').layoutWeight(1)
             .javaScriptAccess(true).domStorageAccess(true)
@@ -1009,7 +1157,13 @@ struct Index {
               this.controller.setCustomUserAgent(this.controller.getUserAgent() + ' ' + MobileIdentity.userAgent());
             })
             .onTouch((event) => { if (event.type === TouchType.Up) { this.guard.touch(); } })
-            .onPageBegin(() => { this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false; this.activeOrigin = this.guard.base || this.activeOrigin; this.channel.reset(this.activeOrigin); this.peers = []; this.peerHandlers.clear(); this.guard.navigate(this.guard.base || this.activeOrigin); this.cleanupStagedUploads(); })
+            .onPageBegin(event => {
+              if (!event || !GatewayUrl.sameOrigin(event.url, this.guard.base)) { return; }
+              this.offline.detach(); this.notifications.detach(); this.alertsEnabled = false;
+              this.activeOrigin = this.guard.base || this.activeOrigin; this.channel.reset(this.activeOrigin);
+              this.peers = []; this.peerHandlers.clear(); this.guard.navigate(this.guard.base || this.activeOrigin); this.cleanupStagedUploads();
+              this.navigationBeginning(event.url);
+            })
             .onPrompt((event) => {
               if (!event) { return false; }
               try {
@@ -1030,26 +1184,24 @@ struct Index {
             })
             .onLoadIntercept((event) => {
               if (!event) { return true; }
-              const target = event.data.getRequestUrl();
-              if (!event.data.isMainFrame() && target === 'about:blank') { return false; }
-              return !GatewayUrl.sameOrigin(target, this.guard.base);
+              return this.interceptNavigation(event.data.getRequestUrl(), event.data.isMainFrame());
             })
-            .onPageEnd((event) => {
-              if (event && GatewayUrl.sameOrigin(event.url, this.guard.base)) {
-                this.errorText = '';
-                webview.WebCookieManager.saveCookieAsync().catch(() => {});
-                this.offline.publish(); this.channel.enroll();
-              }
-            })
+            .onPageEnd(event => { if (event) { this.navigationFinished(event.url); } })
             .onErrorReceive((event) => {
               if (event && event.request.isMainFrame()) {
-                this.channel.check('error');
-                this.errorText = '连接中断，请检查电脑网关；页面和未发送内容仍保留。';
+                this.navigationError(event.request.getRequestUrl(), '暂时无法连接电脑');
+              }
+            })
+            .onHttpErrorReceive(event => {
+              if (event?.request.isMainFrame() && event.response.getResponseCode() >= 400) {
+                this.navigationError(event.request.getRequestUrl(), '暂时无法连接电脑');
               }
             })
             .onSslErrorEventReceive((event) => {
               if (event) { event.handler.handleCancel(); }
-              this.errorText = 'HTTPS 证书校验失败';
+              // This callback has no frame identity. Only the main-frame error
+              // or its deadline may replace the page with recovery actions.
+              if (!this.webReady) { this.errorText = 'HTTPS 证书校验失败'; }
             })
             .onShowFileSelector((event) => {
               if (!event) { return false; }
@@ -1120,7 +1272,7 @@ struct Index {
               PhoneRow({ label: '外观与显示', icon: 'appearance', action: () => { this.webAction('[data-open-appearance]'); } })
               PhoneRow({ label: '手机设置', icon: 'settings', action: () => { this.openSettings(); } })
               PhoneDivider()
-              PhoneRow({ label: '刷新页面', icon: 'refresh', action: () => { this.closeMenu(); this.controller.refresh(); } })
+              PhoneRow({ label: '刷新页面', icon: 'refresh', action: () => { this.refreshPage(); } })
               if (this.clientIconsAvailable) {
                 PhoneRow({ label: this.clientIconsHidden ? '显示底部 APP 图标' : '隐藏底部 APP 图标', icon: 'apps', action: () => { this.toggleClientIcons(); } })
                   .transition(TransitionEffect.OPACITY)
@@ -1143,6 +1295,25 @@ struct Index {
           .onSslErrorEventReceive(event => { event?.handler.handleCancel(); })
           .onWindowExit(() => { this.peers = this.peers.filter(value => value.id !== peer.id); })
       }, (peer: ChannelPeer) => peer.id)
+      if (this.inWeb && this.recoveryOpen) {
+        Column() {
+          PhoneHeader({ title: '暂时无法连接电脑', close: () => { this.animate(() => { this.recoveryOpen = false; }); } })
+          Scroll() {
+            Column({ space: 12 }) {
+              if (this.errorText && this.errorText !== '暂时无法连接电脑') {
+                Text(this.L(this.errorText)).fontSize(15).fontColor(this.c('danger')).width('100%')
+              }
+              PhoneAction({ label: '重试', primary: true, available: !this.opening, action: () => { this.retryConnection().catch(() => { this.toast('暂时无法连接电脑'); }); } })
+              if (!this.cloudConnection) {
+                PhoneAction({ label: '使用密码登录', available: !this.opening, action: () => { this.passwordLogin(); } })
+              }
+              PhoneAction({ label: '离线聊天', action: () => { this.recoveryRecords().catch(() => { this.toast('无法读取离线缓存'); }); } })
+              PhoneAction({ label: '管理这台电脑', action: () => { this.manageRecovery(); } })
+              PhoneAction({ label: '返回电脑列表', plain: true, action: () => { this.home(); } })
+            }.padding(24).width('100%').constraintSize({ maxWidth: 560 })
+          }.layoutWeight(1).width('100%').align(Alignment.Center)
+        }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)
+      }
       if (this.settingsOpen) {
         Column() {
           PhoneHeader({ title: '设置', close: () => { this.animate(() => { this.settingsOpen = false; }); } })

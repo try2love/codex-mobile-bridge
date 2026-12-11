@@ -59,6 +59,13 @@ export class GatewayUrl {
     return GatewayUrl.origin(base) + '/#' + encodeURIComponent(thread).replace(/~/g, '%7E') + '~' + encodeURIComponent(host).replace(/~/g, '%7E');
   }
 
+  static passwordLogin(base: string, requested: string): string {
+    if (GatewayUrl.origin(base) !== base || base.endsWith('.cloud.codexbridge.invalid') ||
+      !GatewayUrl.sameOrigin(requested, base)) { throw new Error('聊天链接无效'); }
+    const fragment = GatewayUrl.parse(requested).hash;
+    return base + '/?login=password' + (/^#(?:pair=|cmb-cloud=)/.test(fragment) ? '' : fragment);
+  }
+
   static sameOrigin(value: string, base: string): boolean {
     try {
       const parsed = GatewayUrl.parse(value);

@@ -8,6 +8,7 @@ import { DocumentGuard } from '../services/DocumentGuard';
 import { NativeBridge } from '../services/NativeBridge';
 import { NativePreferences } from '../services/NativePreferences';
 import { WebScriptLoader } from '../services/WebScriptLoader';
+import { WebNavigation } from '../services/WebNavigation';
 import { MobileIdentity } from '../services/MobileIdentity';
 import { SystemBars } from '../services/SystemBars';
 import { PhoneStyle, PhoneIconButton } from '../components/PhoneUi';
@@ -31,11 +32,22 @@ export struct OfflinePage {
   private foreground: boolean = true;
   private guard: DocumentGuard = new DocumentGuard();
   private bridge: NativeBridge | null = null;
+  private backing: boolean = false;
+  private systemBack = (): void => { this.back(); };
   private lifecycle = (foreground: boolean): void => { this.foreground = foreground; this.guard.foreground = foreground; };
+  private async back(): Promise<void> {
+    if (!this.foreground || this.backing) { return; }
+    const generation = this.generation, current = (): boolean => this.foreground && generation === this.generation;
+    this.backing = true;
+    try { if (await this.controller.runJavaScript(WebNavigation.back(true)) === 'false' && current()) { this.onClose(); } }
+    catch { if (current()) { this.onClose(); } }
+    finally { this.backing = false; }
+  }
 
   aboutToAppear(): void {
     const context = getContext(this) as common.UIAbilityContext;
     context.eventHub.on('bridge-foreground', this.lifecycle);
+    context.eventHub.on('bridge-offline-back', this.systemBack);
     try {
       this.shell = new OfflineShell(context);
       this.guard.navigate(OfflineShell.ORIGIN);
@@ -51,6 +63,7 @@ export struct OfflinePage {
   aboutToDisappear(): void {
     this.generation++; this.foreground = false; this.guard.foreground = false;
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.lifecycle);
+    (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-offline-back', this.systemBack);
   }
   private async read(value: string, generation: number): Promise<void> {
     const event = JSON.parse(value) as ArchiveObject, id = event['id'] as string;
@@ -95,7 +108,7 @@ export struct OfflinePage {
   build() {
     Column() {
       Row({ space: 8 }) {
-        PhoneIconButton({ action: () => { this.controller.runJavaScript('window.OfflineChatReader?.back()').catch(() => { this.onClose(); }); } })
+        PhoneIconButton({ action: () => { this.back(); } })
         Text(PhoneStyle.text(this.account.status === 'valid' ? '离线' : '离线（只读）', this.language)).layoutWeight(1).fontSize(16).fontColor(PhoneStyle.color('text', this.dark))
         PhoneIconButton({ icon: 'appearance', label: '显示设置', action: () => { this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {}); } })
         PhoneIconButton({ icon: 'refresh', label: '重新连接', action: this.onReconnect })

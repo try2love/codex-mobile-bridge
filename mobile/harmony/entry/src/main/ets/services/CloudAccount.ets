@@ -31,6 +31,14 @@ export class CloudConnection {
     if (['codex', 'claude', 'deepseek', 'zcode', 'antigravity'].includes(provider)) { return this.origin + '/?client=' + provider + '#cmb-cloud=' + this.authority; }
     return this.entry;
   }
+  resume(previous: string): string {
+    const fragment = previous.split('#')[1] || '';
+    const chat = fragment.startsWith('cmb-cloud=') ? fragment.match(/&chat=([^&]+)/)?.[1] : '';
+    if (chat) { return this.entry + '&chat=' + chat; }
+    if (fragment && !/^(?:pair=|cmb-cloud=)/.test(fragment)) { return this.entry + '&chat=' + encodeURIComponent(fragment); }
+    const provider = previous.match(/[?&]client=(codex|claude|deepseek|zcode|antigravity)(?:[&#]|$)/)?.[1] || '';
+    return this.target('', 'local', provider);
+  }
 }
 /** This interface is never exposed to ArkWeb. Account commands are serialized;
  * socket cancellation has a separate native entry and cannot queue behind login. */
