@@ -45,6 +45,8 @@ Environment.envProp('colorMode', ColorMode.LIGHT);
 AppStorage.setOrCreate('phoneDark', false);
 AppStorage.setOrCreate('phoneLanguage', 'zh');
 
+const CLIENT_ICONS_CONTROL = 'const button=document.getElementById("client-switch-toggle");const available=document.getElementById("app")?.hidden===false&&button&&!button.hidden;';
+
 interface StagedUploads {
   chosen: string[];
   copied: string[];
@@ -72,6 +74,9 @@ struct Index {
   @State dshTarget: string = '';
   @State dshId: string = '';
   @State menuOpen: boolean = false;
+  @State clientIconsAvailable: boolean = false;
+  @State clientIconsHidden: boolean = false;
+  private menuRevision: number = 0;
   @State sourcesOpen: boolean = false;
   @State sourceRows: ArchiveObject[] = [];
   @State tasksEnabled: boolean = false;
@@ -293,8 +298,36 @@ struct Index {
     if (result.index !== 1) { return; }
     try { await receiver.clearInbox(snapshot); this.readInbox(this.inboxSource); } catch (error) { this.inboxError = (error as Error).message; }
   }
+  private closeMenu(): void {
+    this.menuRevision++;
+    this.animate(() => { this.menuOpen = false; });
+  }
+  private async toggleMenu(): Promise<void> {
+    if (this.menuOpen) { this.closeMenu(); return; }
+    const revision = ++this.menuRevision;
+    this.clientIconsAvailable = false;
+    this.animate(() => { this.menuOpen = true; });
+    if (!this.controllerAttached) { return; }
+    const url = this.controller.getUrl(), generation = this.guard.generation;
+    if (!this.guard.accepts(url, url, generation)) { return; }
+    try {
+      const hidden = await this.controller.runJavaScript('(()=>{' + CLIENT_ICONS_CONTROL + 'return available?button.getAttribute("aria-expanded")==="false":null;})()');
+      if (revision !== this.menuRevision || !this.menuOpen || !this.inWeb || this.controller.getUrl() !== url ||
+        !this.guard.accepts(url, this.controller.getUrl(), generation)) { return; }
+      this.animate(() => {
+        this.clientIconsHidden = hidden === 'true';
+        this.clientIconsAvailable = hidden === 'true' || hidden === 'false';
+      });
+    } catch { /* The page may have navigated while its menu was opening. */ }
+  }
+  private toggleClientIcons(): void {
+    this.closeMenu();
+    if (this.controllerAttached && this.guard.accepts(this.controller.getUrl(), this.controller.getUrl())) {
+      this.controller.runJavaScript('(()=>{' + CLIENT_ICONS_CONTROL + 'if(available)button.click();})()').catch(() => {});
+    }
+  }
   private webAction(selector: string): void {
-    this.menuOpen = false;
+    this.closeMenu();
     if (this.controllerAttached && this.guard.accepts(this.controller.getUrl(), this.controller.getUrl())) {
       this.controller.runJavaScript('document.querySelector(' + JSON.stringify(selector) + ')?.click()').catch(() => {});
     }
@@ -828,7 +861,7 @@ struct Index {
     if (this.cacheOpen) { this.animate(() => { this.cacheOpen = false; }); return true; }
     if (this.dshTarget) { this.animate(() => { this.dshTarget = ''; this.dshId = ''; }); this.refreshHome(); return true; }
     if (this.dshInputOpen) { this.animate(() => { this.dshInputOpen = false; this.dshInput = ''; }); return true; }
-    if (this.menuOpen) { this.animate(() => { this.menuOpen = false; }); return true; }
+    if (this.menuOpen) { this.closeMenu(); return true; }
     if (this.sourcesOpen) { this.animate(() => { this.sourcesOpen = false; }); return true; }
     if (this.inboxOpen) { this.inboxRevision++; this.animate(() => { this.inboxOpen = false; }); return true; }
     if (this.cloudPage) { (getContext(this) as common.UIAbilityContext).eventHub.emit('bridge-cloud-back'); return true; }
@@ -1070,27 +1103,32 @@ struct Index {
           .visibility(this.inWeb ? Visibility.Visible : Visibility.None)
       }
       if (this.inWeb) {
+        if (this.menuOpen) {
+          // Dismissal consumes the tap; it must not activate the Web page underneath.
+          Column() {}.width('100%').height('100%').backgroundColor(Color.Transparent)
+            .id('phone-menu-dismiss').onClick(() => { this.closeMenu(); })
+        }
         Column() {
-          Row() {
-            Blank()
-            PhoneIconButton({ icon: 'more', label: '更多选项', action: () => { this.animate(() => { this.menuOpen = !this.menuOpen; }); } })
-          }.width('100%').padding({ top: 4, right: 8 })
+          PhoneIconButton({ icon: 'more', label: '更多选项', action: () => { this.toggleMenu(); } })
           if (this.menuOpen) {
             Column() {
-              PhoneRow({ label: '返回电脑列表', icon: 'computer', action: () => { this.menuOpen = false; this.home(); } })
+              PhoneRow({ label: '返回电脑列表', icon: 'computer', action: () => { this.closeMenu(); this.home(); } })
               PhoneDivider()
-              PhoneRow({ label: '账号与接入', icon: 'user', action: () => { this.menuOpen = false; if (this.guard.accepts(this.controller.getUrl(), this.controller.getUrl())) { this.controller.runJavaScript('if(typeof window.BridgeNavigation?.accounts==="function")window.BridgeNavigation.accounts();else document.getElementById("accounts-button")?.click()').catch(() => {}); } } })
+              PhoneRow({ label: '账号与接入', icon: 'user', action: () => { this.closeMenu(); if (this.guard.accepts(this.controller.getUrl(), this.controller.getUrl())) { this.controller.runJavaScript('if(typeof window.BridgeNavigation?.accounts==="function")window.BridgeNavigation.accounts();else document.getElementById("accounts-button")?.click()').catch(() => {}); } } })
               PhoneRow({ label: '通知收件箱', icon: 'bell', action: () => { this.openInbox(); } })
               PhoneDivider()
               PhoneRow({ label: '外观与显示', icon: 'appearance', action: () => { this.webAction('[data-open-appearance]'); } })
               PhoneRow({ label: '手机设置', icon: 'settings', action: () => { this.openSettings(); } })
               PhoneDivider()
-              PhoneRow({ label: '刷新页面', icon: 'refresh', action: () => { this.menuOpen = false; this.controller.refresh(); } })
-              PhoneRow({ label: '切换底部 APP 图标', icon: 'apps', action: () => { this.webAction('#client-switch-toggle'); } })
+              PhoneRow({ label: '刷新页面', icon: 'refresh', action: () => { this.closeMenu(); this.controller.refresh(); } })
+              if (this.clientIconsAvailable) {
+                PhoneRow({ label: this.clientIconsHidden ? '显示底部 APP 图标' : '隐藏底部 APP 图标', icon: 'apps', action: () => { this.toggleClientIcons(); } })
+                  .transition(TransitionEffect.OPACITY)
+              }
             }.width(260).borderRadius(16).clip(true).shadow({ radius: 16, color: '#22000000', offsetY: 4 })
-              .margin({ right: 12 }).transition(TransitionEffect.OPACITY)
+              .margin({ right: 4 }).transition(TransitionEffect.OPACITY)
           }
-        }.width('100%').height('100%').alignItems(HorizontalAlign.End).hitTestBehavior(HitTestMode.Transparent)
+        }.alignItems(HorizontalAlign.End).position({ top: 4, right: 8 })
       }
       ForEach(this.peers, (peer: ChannelPeer) => {
         Web({ src: '', controller: peer.controller }).width(1).height(1).opacity(0.01)
