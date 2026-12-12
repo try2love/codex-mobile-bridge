@@ -83,6 +83,11 @@ public final class AppUpdateNotificationTests extends Instrumentation {
    java.util.ArrayList<View> matches=new java.util.ArrayList<>();
    prompt().getWindow().getDecorView().findViewsWithText(matches,"本次更新改进",View.FIND_VIEWS_WITH_TEXT);
    android.widget.ScrollView scroll=(android.widget.ScrollView)matches.get(0).getParent();
+   if(!args.containsKey("widthDp")){
+    int width=app.getWindow().getDecorView().getWidth();
+    checks.put("notes width "+scroll.getWidth()+" / "+width);
+    check(scroll.getWidth()>=Math.min(width-app.dp(36),app.dp(560))-1&&scroll.getWidth()<=app.dp(560)+1,"wide phone dialog and bounded tablet width");
+   }
    scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
    check(scroll.getScrollY()>0&&!scroll.canScrollVertically(1),"release notes scroll to the end");
    action.getLocationOnScreen(after);

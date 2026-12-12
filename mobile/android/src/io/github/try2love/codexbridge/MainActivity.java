@@ -604,6 +604,11 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    actions.addView(action,new LinearLayout.LayoutParams(-2,-2));
   }
   appUpdatePrompt=prompt;prompt.setOnDismissListener(d->appUpdatePrompt=null);prompt.show();
+  // The system dialog background already insets the surface on most phones.
+  Window window=prompt.getWindow();View frame=window.getDecorView();
+  int inset=frame.getPaddingLeft()+frame.getPaddingRight();
+  int width=root.getWidth()>0?root.getWidth():getResources().getDisplayMetrics().widthPixels;
+  window.setLayout(Math.min(dp(560)+inset,width-Math.max(0,dp(24)-inset)),ViewGroup.LayoutParams.WRAP_CONTENT);
   AppUpdateNotifications.shown(this,release);AppUpdateNotifications.clear(this);
  }
  void toggleAppUpdateNotifications(){
