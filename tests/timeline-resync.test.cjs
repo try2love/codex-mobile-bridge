@@ -287,3 +287,34 @@ test('a slow older range cannot delay either edge of an approval or replace a ne
  assert.deepEqual(states,[['approval'],[]]);
  assert.deepEqual(requests,['recent','range','recent']);
 });
+
+test('process pages paint together without delaying or replaying a request update',async()=>{
+ const {ChatTimelineSync,window}=syncProjection(),frames=[],renders=[];
+ window.requestAnimationFrame=callback=>frames.push(callback);
+ let active=true;
+ const groups=new Map(['one','two','three'].map(key=>[key,{cursor:key,turnId:'turn',rows:[],version:'1'}]));
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},files:new Map(),turns:new Map(),processes:groups,
+  active:()=>active,read:async(_mode,{key})=>({rows:[{key}]}),project:()=>[...groups.values()].flatMap(group=>group.rows),
+  host:{renderSync:page=>renders.push([page.process,page.rows.length])}});
+ await Promise.all(['one','two'].map(key=>sync.readProcess(key,'recent')));
+ assert.equal(frames.length,1);assert.equal(renders.length,0);
+ frames.shift()();assert.deepEqual(renders,[[true,2]]);
+ await sync.readProcess('three','recent');
+ sync.paint({history:false});assert.deepEqual(renders.at(-1),[undefined,3]);
+ frames.shift()();assert.equal(renders.length,2);
+ await sync.readProcess('two','recent');active=false;
+ frames.shift()();assert.equal(renders.length,2);
+});
+
+test('outer reading anchors skip rows clipped by a short scrolled process window',()=>{
+ const context=vm.createContext({window:{},document:{}});
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
+ const viewport={getBoundingClientRect:()=>({top:90,bottom:580})};
+ const group=(top,bottom)=>({__body:{getBoundingClientRect:()=>({top,bottom})}});
+ const row=(key,top,bottom,owner)=>({dataset:{key},__chatProcessGroup:owner,getBoundingClientRect:()=>({top,bottom})});
+ const offscreen=group(-100,30),partial=group(105,260);
+ const rows=[row('hidden-below',90,130,offscreen),row('hidden-above',65,103,partial),row('visible',105,125,partial),row('answer',291,352)];
+ const container={__chatGroups:new Map(),querySelectorAll:()=>rows};
+ const anchor=context.captureChatScrollAnchor(viewport,container);
+ assert.equal(anchor.key,'visible');assert.equal(anchor.offset,15);
+});

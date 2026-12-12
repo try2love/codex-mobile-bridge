@@ -201,7 +201,13 @@ function groupChatProcessNodes(container,nodes,{compact}){
   // A changed first row creates a new group. Restore its children's offsets
   // only after that group is attached; detached layouts clamp them to zero.
   const previous=new Map([...container.querySelectorAll('[data-key]')].map(node=>[node.dataset.key,node]));
-  container.__chatPendingReading=new Map(nodes.filter(node=>previous.has(node.dataset.key)).map(node=>[node,captureChatActivityState(previous.get(node.dataset.key))]));
+  // Retained nodes already own their open and scroll state. Reapplying it
+  // writes thousands of attributes during live updates on long conversations.
+  container.__chatPendingReading=new Map();
+  for(const node of nodes){
+    const old=previous.get(node.dataset.key);
+    if(old&&old!==node)container.__chatPendingReading.set(node,captureChatActivityState(old));
+  }
   let run=[];
   const flush=(prose=false)=>{
     if(!run.length)return;
@@ -238,7 +244,10 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const open=!group.__compact||group.__prose||group.__count<2||group.__open;
       group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
       group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
-      const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
+      const text=BridgeI18n.t('思考与执行')+' '+group.__count;
+      if(group.__toggle.lastElementChild?.textContent!==text){
+        const label=document.createElement('span');label.textContent=text;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
+      }
     };
     group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
     group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);
@@ -251,8 +260,11 @@ function groupChatProcessNodes(container,nodes,{compact}){
     group.__chatTurnControl=control;
     group.__open=group.__preferredOpen();
     for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
-    const top=group.__body.scrollTop,left=group.__body.scrollLeft;
-    syncChatMessageNodes(group.__body,run);group.__body.scrollTop=top;group.__body.scrollLeft=left;
+    const body=group.__body;
+    if(body.childElementCount!==run.length||run.some((node,i)=>body.children[i]!==node)){
+      const top=body.scrollTop,left=body.scrollLeft;
+      syncChatMessageNodes(body,run);body.scrollTop=top;body.scrollLeft=left;
+    }
     group.__paint();if(resized&&compact)group.__body.scrollTop=group.__compactScroll||0;setChatProcessVisibility([group],control?.__chatOpen??!closed);
     next.set(key,group);result.push(group);run=[];
   };

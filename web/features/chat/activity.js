@@ -310,11 +310,17 @@ function chatShouldSlideHistory(count,following){
 }
 function captureChatScrollAnchor(viewport,container,accept=()=>true){
   const top=viewport.getBoundingClientRect().top;
-  let anchor=null;
+  let anchor=null,lastBody,clip;
   for(const node of container.__chatGroups?container.querySelectorAll('.timeline-row[data-key]'):container.children){
     if(node.closest?.('.chat-process-group.chat-process-collapsed,.chat-process-group.is-closed'))continue;
     if(node.hidden||node.dataset.key===undefined||node.classList?.contains('chat-turn-completion')||node.classList?.contains('chat-turn-outcome')||node.classList?.contains('chat-process-collapsed')||!accept(node))continue;
+    // A long process may extend thousands of pixels beyond its own scroll
+    // window. Only use the visible part to anchor the outer conversation.
+    const body=node.__chatProcessGroup?.__body;
+    if(body!==lastBody){lastBody=body;clip=body?.getBoundingClientRect();}
+    if(clip&&clip.bottom<=top)continue;
     const rect=node.getBoundingClientRect();
+    if(clip&&(rect.bottom<=clip.top||rect.top>=clip.bottom))continue;
     anchor={key:node.dataset.key,offset:rect.top-top};
     if(rect.bottom>top)break;
   }

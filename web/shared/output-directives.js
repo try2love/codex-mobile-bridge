@@ -113,6 +113,16 @@
       if(state.level!==0||state.sCount[startLine]>=4)return false;
       const offset=state.bMarks[startLine]+state.tShift[startLine],tail=state.src.slice(offset);
       if(tail.length>maxLength)return false;
+      const completion=state.env.chatAssistant&&/^::browser-complete\{title="([^"\r\n]+)"\}\s*$/.exec(tail);
+      if(completion){
+        if(!silent){
+          state.push('paragraph_open','p',1);
+          state.push('text','',0).content=completion[1];
+          state.push('paragraph_close','p',-1);
+          state.line=endLine;
+        }
+        return true;
+      }
       const memory=state.env.chatAssistant&&/^<oai-mem-citation>\s*<citation_entries>[\s\S]*?<\/citation_entries>\s*<rollout_ids>[\s\S]*?<\/rollout_ids>\s*<\/oai-mem-citation>\s*$/.test(tail);
       let images=false;
       if(tail.startsWith('<image ')&&state.env.chatImagePaths?.length){

@@ -67,7 +67,7 @@ class ChatTimelineSync {
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
-  dispose(){this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){this.processFrame=null;this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;
@@ -291,7 +291,20 @@ class ChatTimelineSync {
     }
     return rows;
   }
+  paintProcess(){
+    // A turn can have dozens of separate process cursors. Project their
+    // results once per frame; a normal page (including requests) wins now.
+    if(!window.requestAnimationFrame)return this.paint({process:true});
+    if(this.processFrame)return;
+    const frame=this.processFrame={};
+    window.requestAnimationFrame(()=>{
+      if(frame!==this.processFrame)return;
+      this.processFrame=null;
+      if(this.active())this.paint({process:true});
+    });
+  }
   paint(options={}){
+    this.processFrame=null;
     this.host.renderSync({rows:this.project(options.cached),files:[...this.files.values()],before:this.before,hasMore:this.hasMore,value:this.value,...options});
   }
   refreshRunning(){
@@ -332,7 +345,7 @@ class ChatTimelineSync {
       if(direction==='recent'||direction==='later')group.next=page.next;
       for(const file of page.files||[])this.files.set(file.id,file);
       group.loadedVersion=version;group.runningWindow||=query.after==='latest';group.error=null;
-      this.paint({process:true});
+      this.paintProcess();
     }catch(error){
       if(this.active()&&group.loading===loading){
         group.error=direction;
@@ -342,7 +355,7 @@ class ChatTimelineSync {
             this.resume();
           }
         }
-        this.paint({process:true});
+        this.paintProcess();
       }
     }finally{
       if(group.loading===loading)group.loading=null;
