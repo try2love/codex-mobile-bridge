@@ -102,7 +102,12 @@ class OverviewWidgets {
     return this.readAccount(data);
   }
 
+  quotaVisible(data, id) {
+    return this.data === data && this.visible() && this.activeQuotaClient().id === id;
+  }
+
   async readClientQuota(data, client) {
+    if (!this.quotaVisible(data, client.id)) return;
     data.clientQuotas ??= {};
     const entry = data.clientQuotas[client.id] ??= {value: null, loading: false, error: false, retryAt: 0};
     if (entry.reading) return;
@@ -114,7 +119,7 @@ class OverviewWidgets {
       const value = await this.api.desktopSessions({
         action: 'accounts', provider: client.provider, ...scope, operation: 'list',
       });
-      if (this.data !== data) return;
+      if (!this.quotaVisible(data, client.id)) return;
       entry.value = value;
       entry.error = false;
       const row = this.activeClientRow(value);
@@ -169,13 +174,13 @@ class OverviewWidgets {
   }
 
   async readAccount(data) {
-    if (data.accountReading) return;
+    if (data.accountReading || !this.quotaVisible(data, 'codex')) return;
     data.accountReading = true;
     data.accountWaiting = false;
     clearTimeout(this.identityRetry);
     try {
       const accounts = await this.api.accounts({entry: 'desktop', action: 'list'});
-      if (this.data !== data) return;
+      if (!this.quotaVisible(data, 'codex')) return;
       const sameRevision = Boolean(accounts.managementRevision
         && accounts.managementRevision === data.accounts?.managementRevision);
       if (accounts.current?.status === 'checking' && data.accounts?.current?.status === 'ready' && sameRevision) {
@@ -201,7 +206,7 @@ class OverviewWidgets {
       }
 
       const cachedAge = Date.now() / 1000 - (cached?.checkedAt || 0);
-      const shouldRequest = Boolean(key && this.visible() && cached?.status !== 'loading'
+      const shouldRequest = Boolean(key && cached?.status !== 'loading'
         && cachedAge >= (cached?.error ? 60 : 300) && Date.now() >= (data.quota?.retryAt || 0));
       data.quotaLoading = shouldRequest;
       this.renderAccount();
@@ -251,11 +256,11 @@ class OverviewWidgets {
 
   scheduleAccountRetry(data) {
     data.accountWaiting = true;
-    if ((data.identityRetries || 0) >= 12 || !this.visible()) return;
+    if ((data.identityRetries || 0) >= 12 || !this.quotaVisible(data, 'codex')) return;
     const retry = (data.identityRetries || 0) + 1;
     data.identityRetries = retry;
     const delay = retry === 1 ? 75 : retry <= 3 ? 1000 : retry <= 7 ? 1500 : 2000;
-    this.identityRetry = setTimeout(() => { if (this.visible()) void this.readAccount(data); }, delay);
+    this.identityRetry = setTimeout(() => this.readAccount(data), delay);
   }
 
   currentLogin(accounts) {
