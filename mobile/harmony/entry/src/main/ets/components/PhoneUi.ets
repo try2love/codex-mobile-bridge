@@ -112,6 +112,7 @@ export struct PhoneRow {
 @Component
 export struct PhoneToggle {
   @Prop label: string = '';
+  @Prop detail: string = '';
   @Prop checked: boolean = false;
   @Prop available: boolean = true;
   change: (value: boolean) => void = () => {};
@@ -119,7 +120,13 @@ export struct PhoneToggle {
   @StorageLink('phoneLanguage') language: string = 'zh';
   build() {
     Row({ space: 12 }) {
-      Text(PhoneStyle.text(this.label, this.language)).fontSize(15).layoutWeight(1).fontColor(PhoneStyle.color('text', this.dark))
+      Column({ space: 3 }) {
+        Text(PhoneStyle.text(this.label, this.language)).fontSize(15).fontColor(PhoneStyle.color('text', this.dark))
+        if (this.detail && this.detail !== this.label) {
+          Text(PhoneStyle.text(this.detail, this.language)).fontSize(12).fontColor(PhoneStyle.color('muted', this.dark))
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Toggle({ type: ToggleType.Switch, isOn: this.checked }).selectedColor(PhoneStyle.color('accent', this.dark))
         .enabled(this.available).accessibilityText(PhoneStyle.text(this.label, this.language)).id('phone-toggle:' + this.label).onChange(this.change)
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 6, bottom: 6 })

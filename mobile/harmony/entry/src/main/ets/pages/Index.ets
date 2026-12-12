@@ -90,13 +90,14 @@ struct Index {
   private inboxSnapshot: ArchiveObject | null = null;
   private inboxRevision: number = 0;
   private directRevision: number = 0;
+  private sourceRevision: number = 0;
   private directNotices: Map<string, TaskNotifications> = new Map();
   private systemPush: SystemPush = new SystemPush();
   @State pushEnabled: boolean = false;
   @State pushStatus: string = '未开启';
   private resolvingPush: boolean = false;
   private cloudPushEnroll: (() => void) | undefined = undefined;
-  private pushReceived = (): void => { if (this.appForeground) { for (const receiver of this.notificationSources().values()) { receiver.recover(); } this.cloudPushEnroll?.(); } };
+  private pushReceived = (): void => { if (this.appForeground) { this.recoverNotifications(); this.cloudPushEnroll?.(); } };
   private dsh: DshMobileStore = new DshMobileStore();
   private homeDirectory: HomeDirectory = new HomeDirectory();
   private homeTimer: number = -1;
@@ -193,20 +194,28 @@ struct Index {
   private openCloudPage(profile: string = '', rename: CloudDevice | null = null): void { this.stopHome(); this.cloudSelection = profile; this.cloudRename = rename; this.animate(() => { this.cloudPage = true; }); }
   private notificationSources(): Map<string, TaskNotifications> {
     const values = new Map(this.directNotices);
-    if (this.activeOrigin && !this.cloudConnection && this.notifications.sourceKey().startsWith('direct:')) { values.set(this.activeOrigin, this.notifications); }
+    const origin = this.notifications.directOrigin();
+    if (origin && !this.cloudConnection) { values.set(origin, this.notifications); }
     for (const key of this.cloudNotices.keys()) { values.set(key, this.cloudNotices.get(key)!); }
     return values;
   }
   private sourceName(key: string): string { return this.cloud.route(key)?.['name'] as string || this.store.name(key); }
+  private recoverNotifications(): void {
+    for (const receiver of this.notificationSources().values()) { receiver.recover(); }
+  }
   private async refreshSources(): Promise<void> {
+    const revision = ++this.sourceRevision;
     this.tasksEnabled = this.notifications.tasksEnabled();
-    notificationManager.isNotificationEnabled().then(value => { this.notificationAllowed = value; }).catch(() => {});
+    notificationManager.isNotificationEnabled().then(value => { if (revision === this.sourceRevision) { this.notificationAllowed = value; } }).catch(() => {});
     const rows: ArchiveObject[] = [];
     for (const base of this.store.list()) {
       const account = await this.archive.serial(() => this.archive.forAddress(base)) as ArchiveAccount | null;
+      if (revision !== this.sourceRevision) { return; }
       if (!account) { continue; }
       const key = 'direct:' + account.gateway + ':' + account.identity;
-      if (!rows.some(row => row['settingKey'] === key)) { rows.push({ 'key': base, 'settingKey': key, 'name': this.sourceName(base), 'enabled': this.notifications.sourceEnabled(key) }); }
+      const existing = rows.find(row => row['settingKey'] === key);
+      if (!existing) { rows.push({ 'key': base, 'settingKey': key, 'name': this.sourceName(base), 'enabled': this.notifications.sourceEnabled(key) }); }
+      else if (this.notificationSources().get(base)?.sourceKey() === key) { existing['key'] = base; existing['name'] = this.sourceName(base); }
     }
     for (const device of this.cloud.directory()['devices'] as CloudDevice[] || []) {
       if (!HomeDirectory.paired(device) || !device.archiveOrigin) { continue; }
@@ -215,31 +224,51 @@ struct Index {
     }
     // Recheck the retained routes; a removed or replaced account cannot reappear
     // through a late settings read. These switches never authorize a connection.
+    const sources = this.notificationSources();
+    for (const row of rows) {
+      const receiver = sources.get(row['key'] as string);
+      row['status'] = receiver && receiver.sourceKey() === row['settingKey'] ? receiver.status : '暂未连接';
+    }
     this.sourceRows = rows.filter(row => this.store.list().includes(row['key'] as string) || !!this.cloud.route(row['key'] as string));
+  }
+  private sourceDetail(row: ArchiveObject): string {
+    const key = row['key'] as string;
+    const location = this.cloud.route(key) ? this.L('云服务') : key === row['name'] ? '' : key;
+    const status = this.L(row['status'] as string);
+    return location ? location + '\n' + status : status;
+  }
+  private detachDirect(base: string): void {
+    this.directNotices.get(base)?.detach(); this.directNotices.delete(base);
   }
   private async refreshDirectNotifications(): Promise<void> {
     if (!this.ready || !this.appForeground) { return; }
     const revision = ++this.directRevision, addresses = this.store.list();
     for (const base of Array.from(this.directNotices.keys())) {
-      if (!addresses.includes(base) || base === this.activeOrigin) { this.directNotices.get(base)?.detach(); this.directNotices.delete(base); }
+      if (!addresses.includes(base) || base === this.activeOrigin) { this.detachDirect(base); }
     }
     let index = 0; const identities: Set<string> = new Set<string>([this.notifications.sourceKey()]);
     const current = (): boolean => revision === this.directRevision && this.appForeground;
     const worker = async (): Promise<void> => {
       while (current() && index < addresses.length) {
         const base = addresses[index++]; if (base === this.activeOrigin) { continue; }
-        const cookie = DeviceBinding.cookies(base); if (!cookie) { continue; }
-        const account = await this.archive.serial(() => this.archive.forAddress(base)) as ArchiveAccount | null;
-        if (!current() || !account || account.status !== 'valid') { continue; }
         try {
+          const cookie = DeviceBinding.cookies(base);
+          if (!cookie) { this.detachDirect(base); continue; }
+          const account = await this.archive.serial(() => this.archive.forAddress(base)) as ArchiveAccount | null;
+          if (!current()) { return; }
+          if (!account || account.status !== 'valid') { this.detachDirect(base); continue; }
           const proof = await new GatewayHttp(4000).json(base, '/api/auth', cookie) as ArchiveObject, sync = proof['sessionSync'] as ArchiveObject;
-          if (!current() || DeviceBinding.cookies(base) !== cookie || proof['authenticated'] !== true || sync?.['gatewayId'] !== account.gateway || sync?.['identity'] !== account.identity) { continue; }
+          if (!current()) { return; }
+          if (DeviceBinding.cookies(base) !== cookie || proof['authenticated'] !== true || sync?.['gatewayId'] !== account.gateway || sync?.['identity'] !== account.identity) {
+            this.detachDirect(base); continue;
+          }
           // Multiple addresses of the same account share one receiver/cursor.
           const identity = 'direct:' + account.gateway + ':' + account.identity;
-          if (identities.has(identity)) { this.directNotices.get(base)?.detach(); this.directNotices.delete(base); continue; }
+          if (identities.has(identity)) { this.detachDirect(base); continue; }
           identities.add(identity);
           const receiver = this.directNotices.get(base) || new TaskNotifications(); await receiver.init(getContext(this) as common.UIAbilityContext);
-          if (!current()) { receiver.detach(); return; }
+          if (!current()) { if (this.directNotices.get(base) !== receiver) { receiver.detach(); } return; }
+          if (DeviceBinding.cookies(base) !== cookie) { this.detachDirect(base); continue; }
           this.connectUpdateReceiver(receiver); receiver.configure(account, base, cookie); this.directNotices.set(base, receiver);
         } catch { /* Keep an existing receiver's own bounded retry on transient failures. */ }
       }
@@ -278,28 +307,58 @@ struct Index {
       this.toast('10 秒后显示本地测试通知，可以先返回桌面。此测试不代表远程推送已经接通。');
     } catch { this.toast('请在系统设置中允许通知'); }
   }
-  private openInbox(): void {
-    this.refreshSources(); this.inboxRows = []; this.inboxError = ''; this.inboxSource = ''; this.inboxSnapshot = null;
-    this.animate(() => { this.menuOpen = false; this.inboxOpen = true; });
-    const sources = this.notificationSources(), active = this.cloudConnection?.archiveOrigin || this.activeOrigin;
-    if (sources.has(active)) { this.readInbox(active); }
-    else if (sources.size === 1) { this.readInbox(Array.from(sources.keys())[0]); }
+  private chooseInboxSource(): void {
+    this.inboxRevision++; this.inboxSource = ''; this.inboxRows = []; this.inboxSnapshot = null; this.inboxIdentity = '';
+    this.inboxLoading = false; this.inboxError = '';
   }
-  private async readInbox(source: string): Promise<void> {
-    const receiver = this.notificationSources().get(source); if (!receiver) { this.inboxSource = source; this.inboxError = '电脑暂未连接，请连接后重试'; return; }
-    const revision = ++this.inboxRevision; this.inboxSource = source; this.inboxLoading = true; this.inboxError = ''; this.inboxRows = []; this.inboxSnapshot = null;
+  private closeInbox(): void {
+    const choosing = !!this.inboxSource && this.sourceRows.length > 1;
+    this.chooseInboxSource();
+    if (!choosing) { this.animate(() => { this.inboxOpen = false; }); this.showPendingUpdate(); }
+  }
+  private openInbox(): void {
+    this.chooseInboxSource();
+    this.animate(() => { this.menuOpen = false; this.inboxOpen = true; });
+    const active = this.cloudConnection?.archiveOrigin || this.activeOrigin;
+    const revision = this.inboxRevision;
+    this.refreshSources().then(() => {
+      if (this.inboxOpen && revision === this.inboxRevision && this.sourceRows.length === 1) {
+        this.readInbox(this.sourceRows[0]['key'] as string);
+      }
+    });
+    if (this.notificationSources().has(active)) { this.readInbox(active); }
+  }
+  private inboxIdentity: string = '';
+  private async readInbox(source: string, retry: boolean = false): Promise<void> {
+    this.chooseInboxSource(); this.inboxSource = source;
+    const revision = this.inboxRevision;
+    this.inboxLoading = true;
     try {
+      const previous = this.sourceRows.find(row => row['key'] === source);
+      if (retry && !this.notificationSources().has(source)) {
+        if (this.cloud.route(source)) { await this.refreshCloudNotifications(); } else { await this.refreshDirectNotifications(); }
+        if (revision !== this.inboxRevision || !this.inboxOpen) { return; }
+      }
+      const receiver = this.notificationSources().get(source);
+      if (!receiver || (previous && previous['settingKey'] !== receiver.sourceKey())) { this.inboxError = '电脑暂未连接，请连接后重试'; return; }
+      this.inboxIdentity = receiver.sourceKey();
       const data = await receiver.inbox();
-      if (revision === this.inboxRevision && this.inboxOpen) { this.inboxSnapshot = data; this.inboxRows = data['rows'] as ArchiveObject[]; }
+      if (revision !== this.inboxRevision || !this.inboxOpen) { return; }
+      if (this.notificationSources().get(source) !== receiver || receiver.sourceKey() !== this.inboxIdentity) { this.inboxError = '电脑暂未连接，请连接后重试'; return; }
+      this.inboxSnapshot = data; this.inboxRows = data['rows'] as ArchiveObject[];
     } catch (error) { if (revision === this.inboxRevision) { this.inboxError = (error as Error).message; } }
     finally { if (revision === this.inboxRevision) { this.inboxLoading = false; } }
   }
   private async clearInbox(): Promise<void> {
-    const receiver = this.notificationSources().get(this.inboxSource), snapshot = this.inboxSnapshot;
-    if (!receiver || !snapshot) { return; }
+    const revision = this.inboxRevision, source = this.inboxSource;
+    const receiver = this.notificationSources().get(source), snapshot = this.inboxSnapshot;
+    if (!receiver || !snapshot || receiver.sourceKey() !== this.inboxIdentity) { return; }
+    const current = (): boolean => revision === this.inboxRevision && this.inboxOpen && this.notificationSources().get(source) === receiver &&
+      receiver.sourceKey() === this.inboxIdentity;
     const result = await this.getUIContext().getPromptAction().showDialog({ title: this.L('清空通知？'), buttons: [{ text: this.L('取消'), color: this.c('muted') }, { text: this.L('清空'), color: this.c('danger') }] });
-    if (result.index !== 1) { return; }
-    try { await receiver.clearInbox(snapshot); this.readInbox(this.inboxSource); } catch (error) { this.inboxError = (error as Error).message; }
+    if (result.index !== 1 || !current()) { return; }
+    try { await receiver.clearInbox(snapshot); if (current()) { this.readInbox(source); } }
+    catch (error) { if (current()) { this.inboxError = (error as Error).message; } }
   }
   private closeMenu(): void {
     this.menuRevision++;
@@ -469,6 +528,7 @@ struct Index {
   @State managedRows: string[] = [];
   @State updateOpen: boolean = false;
   @State releaseNotice: ReleaseNotice | null = null;
+  @State latestVersion: string = '';
   @State updateNoticesEnabled: boolean = true;
   private updateNotices: MobileUpdateNotice = new MobileUpdateNotice(MobileIdentity.version());
   private updatePosting: boolean = false;
@@ -552,8 +612,8 @@ struct Index {
     this.appForeground = foreground;
     this.notifications.visibility(foreground);
     this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.visibility(foreground); }
-    if (foreground) { this.refreshDirectNotifications(); this.refreshSources(); }
-    if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); this.channel.check('foreground'); this.channel.enroll(); }
+    if (foreground) { if (this.inWeb) { this.refreshDirectNotifications(); } this.refreshSources(); }
+    if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); }
     else { this.stopHome(); this.channel.stop(); this.downloads.pause(); this.updater.cancel(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
     this.updateForeground();
     if (foreground && this.inWeb && !this.webReady && !this.recoveryOpen) { this.watchConnection(); }
@@ -596,7 +656,7 @@ struct Index {
     Promise.all([this.dsh.init(context), this.store.init(context), this.channels.init(context), this.prefs.init(context), this.notifications.init(context), this.systemPush.init(context), this.updateNotices.init(context), this.cloud.init(context), archive]).then(() => {
       this.addresses = this.store.list();
       this.readAppearance();
-      this.ready = true; this.applyAppTheme(); this.updateNoticesEnabled = this.updateNotices.enabled(); this.refreshCloudNotifications(); this.notificationTap(); this.showPendingUpdate();
+      this.ready = true; this.applyAppTheme(); this.latestVersion = this.updateNotices.latest()?.version || ''; this.updateNoticesEnabled = this.updateNotices.enabled(); this.refreshCloudNotifications(); this.notificationTap(); this.showPendingUpdate();
       this.refreshHome();
     }).catch(() => { this.errorText = '无法读取本机配置或离线存储'; });
   }
@@ -613,6 +673,7 @@ struct Index {
   }
 
   private connectUpdateReceiver(receiver: TaskNotifications): void {
+    receiver.statusChanged = () => { if (this.sourcesOpen && this.appForeground) { this.refreshSources(); } };
     receiver.registerPush = (source, base, cookie, proof, current) => { this.systemPush.enroll(source, base, cookie, proof, current).catch(() => {}); };
     receiver.summary = (base, data) => { this.homeSnapshots = [...this.homeSnapshots.filter(row => row.base !== base), { base, online: true, name: this.homeSnapshots.find(row => row.base === base)?.name, clients: HomeDirectory.clients(data) }]; };
     receiver.updatesEnabled = () => this.updateNotices.enabled();
@@ -620,15 +681,21 @@ struct Index {
   }
   private async receiveAppUpdate(snapshot: ArchiveObject, receiver: TaskNotifications): Promise<void> {
     await this.updateNotices.receive(snapshot);
+    this.latestVersion = this.updateNotices.latest()?.version || '';
     const row = this.updateNotices.pending();
     if (!row || !this.appForeground || this.updatePosting) { return; }
-    if (!this.inWeb && !this.settingsOpen && !this.cloudPage && !this.updateOpen) { this.showPendingUpdate(); return; }
+    if (this.canPresentUpdate()) { this.showPendingUpdate(); return; }
     this.updatePosting = true;
     try { await receiver.postUpdate(row.version); await this.updateNotices.shown(row); }
-    finally { this.updatePosting = false; }
+    finally { this.updatePosting = false; this.showPendingUpdate(); }
+  }
+  private canPresentUpdate(): boolean {
+    return this.ready && this.appForeground && !this.inWeb && !this.settingsOpen && !this.cloudPage && !this.recordsOpen &&
+      !this.offlineAccount && !this.dshTarget && !this.addressOpen && !this.inboxOpen && !this.managingChannels &&
+      !this.managedComputer && !this.opening && !this.scanning && !this.updateOpen && !this.releaseNotice;
   }
   private showPendingUpdate(): void {
-    if (!this.ready || this.inWeb || this.settingsOpen || this.cloudPage || this.recordsOpen || this.updateOpen || this.releaseNotice) { return; }
+    if (!this.canPresentUpdate() || this.updatePosting) { return; }
     this.showReleaseNotice(this.updateNotices.pending());
   }
   private showReleaseNotice(row: ReleaseNotice | null): void {
@@ -637,6 +704,13 @@ struct Index {
     this.updateNotices.shown(row).catch(() => {});
   }
   private closeReleaseNotice(): void { this.getUIContext().animateTo({ duration: 160 }, () => { this.releaseNotice = null; }); }
+  private closeSettings(): void {
+    this.animate(() => { this.settingsOpen = false; }); this.showPendingUpdate();
+  }
+  private checkUpdate(): void {
+    this.closeReleaseNotice(); this.animate(() => { this.updateOpen = true; });
+    this.updater.check(getContext(this) as common.UIAbilityContext, () => this.appForeground && this.updateOpen);
+  }
   private openReleasePage(): void {
     const row = this.releaseNotice || this.updateNotices.latest();
     if (row) { (getContext(this) as common.UIAbilityContext).openLink(row.page()).catch(() => { this.toast('无法打开版本页面'); }); }
@@ -644,7 +718,8 @@ struct Index {
   private async toggleUpdateNotices(): Promise<void> {
     await this.updateNotices.enable(!this.updateNotices.enabled()); this.updateNoticesEnabled = this.updateNotices.enabled();
     if (!this.updateNoticesEnabled) { this.closeReleaseNotice(); }
-    this.notifications.recover(); for (const receiver of this.cloudNotices.values()) { receiver.recover(); }
+    this.recoverNotifications();
+    if (this.updateNoticesEnabled) { this.refreshDirectNotifications(); this.refreshCloudNotifications(); }
   }
   private activeNotifications(): TaskNotifications | undefined {
     return this.cloudConnection ? this.cloudNotices.get(this.cloudConnection.archiveOrigin) : this.notifications;
@@ -657,9 +732,8 @@ struct Index {
     this.networkTimer = setTimeout(() => {
       if (!this.appForeground || !this.network.available) { return; }
       this.channel.check('network'); this.channel.enroll();
-      this.cloud.networkChanged(); this.notifications.recover();
-      for (const notice of this.cloudNotices.values()) { notice.recover(); }
-      this.refreshCloudNotifications();
+      this.cloud.networkChanged(); this.recoverNotifications();
+      this.refreshDirectNotifications(); this.refreshCloudNotifications();
       if (this.controllerAttached) { this.offline.publish(); }
     }, 200);
   }
@@ -913,13 +987,22 @@ struct Index {
       let origin = GatewayUrl.origin(entry.split('#')[0]);
       let target = thread ? GatewayUrl.chat(origin, thread, host) : provider ? origin + '/?client=' + provider : entry;
       const saved = this.channels.record(origin), live = this.channels.record(this.activeOrigin);
-      if (!target.includes('#pair=') && saved && live && saved.deviceId === live.deviceId && this.webUrl) {
+      if (!target.includes('#pair=') && saved && live && saved.deviceId === live.deviceId && this.channels.enabled(live).includes(this.activeOrigin) && this.webUrl) {
         this.inWeb = true; this.updateForeground(); this.channel.check('foreground');
         if (!this.webReady) { this.refreshPage(); return; }
         if (thread) { await this.controller.runJavaScript('location.hash=' + JSON.stringify(target.split('#')[1])); } this.chooseClient(provider); if (this.connectingByUser) { await this.rememberEntry(); } return;
       }
       if (!target.includes('#pair=')) {
-        const selected = await this.channel.first(origin, () => this.appForeground && this.opening);
+        let selected: string;
+        try { selected = await this.channel.first(origin, () => this.appForeground && this.opening); }
+        catch (error) {
+          if (!this.appForeground) { return; }
+          const record = this.channels.record(origin);
+          if (!record || this.channels.enabled(record).includes(origin)) { throw error as Error; }
+          this.managedRows = [...record.endpoints];
+          this.animate(() => { this.managingChannels = origin; });
+          this.toast((error as Error).message); return;
+        }
         if (!this.appForeground) { return; }
         target = selected + target.slice(origin.length); origin = selected;
       }
@@ -995,11 +1078,24 @@ struct Index {
     finally { this.scanning = false; }
   }
 
+  private closeChannels(): void {
+    this.animate(() => { this.managingChannels = ''; });
+    this.channel.check('network'); this.channel.enroll(); this.showPendingUpdate();
+    if (!this.inWeb && !this.settingsOpen && !this.managedComputer) { this.refreshHome(); }
+  }
+  private channelEnabled(address: string): boolean {
+    const record = this.channels.record(this.managingChannels);
+    return !!record && this.channels.enabled(record).includes(address);
+  }
+  private automaticChannels(): boolean {
+    const record = this.channels.record(this.managingChannels);
+    return !!record && this.channels.mode(record) !== 'manual';
+  }
   onBackPress(): boolean {
     if (this.releaseNotice) { this.closeReleaseNotice(); return true; }
     if (this.renaming) { this.animate(() => { this.renaming = ''; }); return true; }
     if (this.addressOpen) { this.animate(() => { this.addressOpen = false; }); return true; }
-    if (this.managingChannels) { this.animate(() => { this.managingChannels = ''; }); return true; }
+    if (this.managingChannels) { this.closeChannels(); return true; }
     if (this.managedComputer) { this.animate(() => { this.managedComputer = null; }); return true; }
     if (this.updateOpen) { this.animate(() => { this.updateOpen = false; }); this.updater.cancel(); return true; }
     if (this.cacheOpen) { this.animate(() => { this.cacheOpen = false; }); return true; }
@@ -1007,11 +1103,11 @@ struct Index {
     if (this.dshInputOpen) { this.animate(() => { this.dshInputOpen = false; this.dshInput = ''; }); return true; }
     if (this.menuOpen) { this.closeMenu(); return true; }
     if (this.sourcesOpen) { this.animate(() => { this.sourcesOpen = false; }); return true; }
-    if (this.inboxOpen) { this.inboxRevision++; this.animate(() => { this.inboxOpen = false; }); return true; }
+    if (this.inboxOpen) { this.closeInbox(); return true; }
     if (this.cloudPage) { (getContext(this) as common.UIAbilityContext).eventHub.emit('bridge-cloud-back'); return true; }
     if (this.offlineAccount) { (getContext(this) as common.UIAbilityContext).eventHub.emit('bridge-offline-back'); return true; }
     if (this.recordsOpen) { this.animate(() => { this.recordsOpen = false; }); this.updateForeground(); return true; }
-    if (this.settingsOpen) { this.animate(() => { this.settingsOpen = false; }); return true; }
+    if (this.settingsOpen) { this.closeSettings(); return true; }
     if (this.recoveryOpen) { this.animate(() => { this.recoveryOpen = false; }); return true; }
     if (this.opening || this.scanning) { return true; }
     if (this.inWeb) { this.backFromWeb(); return true; }
@@ -1051,15 +1147,21 @@ struct Index {
         Row({ space: 8 }) {
           Text(entry.name).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.c('text')).layoutWeight(1)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          ForEach(this.homeClients(entry), (client: HomeClient) => {
-            Stack({ alignContent: Alignment.Center }) {
-              Image($rawfile('generated/ui/' + client.id + '.png')).width(24).height(24).opacity(client.connected ? 1 : 0.5)
-              if (client.unread > 0) {
-                Text(client.unread > 99 ? '99+' : String(client.unread)).fontSize(10).fontColor(Color.White)
-                  .backgroundColor('#CF3939').borderRadius(8).padding({ left: 4, right: 4 }).align(Alignment.TopEnd)
+          if (this.homeClients(entry).length) {
+            Scroll() {
+              Row({ space: 4 }) {
+                ForEach(this.homeClients(entry), (client: HomeClient) => {
+                  Stack({ alignContent: Alignment.TopEnd }) {
+                    Image($rawfile('generated/ui/' + client.id + '.png')).width(24).height(24).margin(10).opacity(client.connected ? 1 : 0.5)
+                    if (client.unread > 0) {
+                      Text(client.unread > 99 ? '99+' : String(client.unread)).fontSize(10).fontColor(Color.White)
+                        .backgroundColor('#CF3939').borderRadius(8).padding({ left: 4, right: 4 }).constraintSize({ minHeight: 14 })
+                    }
+                  }.width(44).height(44).onClick(() => { this.openHomeEntry(entry, client.id); }).accessibilityText(client.id + ' ' + this.L('未读通知') + ' ' + client.unread)
+                }, (client: HomeClient) => JSON.stringify(client))
               }
-            }.width(44).height(44).onClick(() => { this.openHomeEntry(entry, client.id); }).accessibilityText(client.id + ' ' + this.L('未读通知') + ' ' + client.unread)
-          }, (client: HomeClient) => JSON.stringify(client))
+            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).constraintSize({ maxWidth: '58%' })
+          }
         }.width('100%')
         Row({ space: 8 }) {
           Circle().width(8).height(8).fill(this.homeStatus(entry) === '在线' ? (this.dark ? '#73CDA6' : '#23815B') : Color.Transparent)
@@ -1234,21 +1336,33 @@ struct Index {
             })
           if (['running', 'paused', 'complete', 'failed'].includes(this.download.phase)) {
             Column({ space: 8 }) {
-              Text(this.download.name).maxLines(1)
+              Text(this.download.name).fontColor(this.c('text')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
               if (this.download.phase === 'running') {
-                Text('已下载 ' + (this.download.bytes / 1048576).toFixed(1) + ' MB · ' +
-                  (this.download.speed / 1024).toFixed(0) + ' KB/s').fontSize(13)
+                Text(this.L('已下载') + ' ' + (this.download.bytes / 1048576).toFixed(1) + ' MB  ' +
+                  (this.download.speed / 1024).toFixed(0) + ' KB/s').fontColor(this.c('muted')).fontSize(13)
                 if (this.download.total > 0) { Progress({ value: this.download.bytes, total: this.download.total, type: ProgressType.Linear }) }
-              } else if (this.download.phase === 'complete') {
-                Button('保存文件').onClick(() => {
-                  this.downloads.save(getContext(this) as common.UIAbilityContext).catch(() => { this.toast('无法保存文件，请重试'); });
-                })
-              } else {
-                Text(this.download.error || ('已暂停 · ' + (this.download.bytes / 1048576).toFixed(1) + ' MB')).fontSize(13)
-                Button(this.download.restart ? '重新下载' : '继续下载').onClick(() => { this.downloads.resume(this.download.restart); })
+              } else if (this.download.phase !== 'complete') {
+                Text(this.L(this.download.error || '已暂停') + '  ' + (this.download.bytes / 1048576).toFixed(1) + ' MB').fontSize(13).fontColor(this.c('muted'))
               }
-              if (this.download.phase === 'running') { Button('暂停').onClick(() => { this.downloads.pause(); }) }
-              Button(this.download.phase === 'running' ? '取消下载' : '关闭').onClick(() => { this.downloads.cancel(); })
+              Row({ space: 6 }) {
+                if (this.download.phase === 'complete') {
+                  if (AttachmentDownload.previewType(this.download.name)) {
+                    PhoneAction({ label: '预览', compact: true, action: () => {
+                      this.downloads.preview(getContext(this) as common.UIAbilityContext).catch(() => { this.toast('无法预览，请保存后打开'); });
+                    } }).layoutWeight(1)
+                  }
+                  PhoneAction({ label: '保存文件', compact: true, primary: true, action: () => {
+                    this.downloads.save(getContext(this) as common.UIAbilityContext).catch(() => { this.toast('无法保存文件，请重试'); });
+                  } }).layoutWeight(1)
+                } else if (this.download.phase === 'running') {
+                  PhoneAction({ label: '暂停', compact: true, action: () => { this.downloads.pause(); } }).layoutWeight(1)
+                } else {
+                  PhoneAction({ label: this.download.restart ? '重新下载' : '继续下载', compact: true, primary: true,
+                    action: () => { this.downloads.resume(this.download.restart); } }).layoutWeight(1)
+                }
+                PhoneAction({ label: this.download.phase === 'running' ? '取消下载' : '关闭', compact: true, plain: true,
+                  action: () => { this.downloads.cancel(); } }).layoutWeight(1)
+              }.width('100%')
             }.padding(12).width('100%')
           }
         }.width('100%').height('100%')
@@ -1316,7 +1430,7 @@ struct Index {
       }
       if (this.settingsOpen) {
         Column() {
-          PhoneHeader({ title: '设置', close: () => { this.animate(() => { this.settingsOpen = false; }); } })
+          PhoneHeader({ title: '设置', close: () => { this.closeSettings(); } })
           Scroll() {
             Column({ space: 16 }) {
               Column() {
@@ -1369,9 +1483,10 @@ struct Index {
                   PhoneDivider()
                   PhoneRow({ label: '清除离线缓存', action: () => { this.records().then(() => { this.recordsOpen = false; this.cacheInitial = 0; this.animate(() => { this.cacheOpen = true; }); }).catch(() => { this.toast('无法读取离线缓存'); }); } })
                   PhoneDivider()
-                  PhoneRow({ label: '应用更新', icon: 'refresh', value: MobileIdentity.version(), action: () => { this.animate(() => { this.updateOpen = true; }); } })
-                  PhoneDivider()
-                  PhoneRow({ label: '检查更新', action: () => { this.animate(() => { this.updateOpen = true; }); this.updater.check(getContext(this) as common.UIAbilityContext, () => this.updateOpen); } })
+                  PhoneRow({ label: '应用更新', icon: 'refresh', value: this.latestVersion || MobileIdentity.version(), action: () => {
+                    const row = this.updateNotices.latest();
+                    if (row) { this.showReleaseNotice(row); } else { this.checkUpdate(); }
+                  } })
                 }.borderRadius(12).clip(true)
               }
               if (this.inWeb && !this.cloudConnection && this.channelRows.length) {
@@ -1419,8 +1534,7 @@ struct Index {
             Row({ space: 4 }) {
               PhoneAction({ label: 'GitHub Releases ↗', compact: true, action: () => { this.openReleasePage(); } }).layoutWeight(2)
               PhoneAction({ label: '更新', compact: true, primary: true, action: () => {
-                this.closeReleaseNotice(); this.updateOpen = true;
-                this.updater.check(getContext(this) as common.UIAbilityContext, () => this.appForeground && this.updateOpen);
+                this.checkUpdate();
               } }).layoutWeight(1)
               PhoneAction({ label: '跳过', compact: true, action: () => {
                 if (this.releaseNotice) { this.updateNotices.skip(this.releaseNotice).catch(() => {}); }
@@ -1448,18 +1562,19 @@ struct Index {
       }
       if (this.inboxOpen) {
         Column() {
-          PhoneHeader({ title: '通知', close: () => { this.inboxRevision++; this.animate(() => { this.inboxOpen = false; }); } })
+          PhoneHeader({ title: '通知', close: () => { this.closeInbox(); } })
           Scroll() {
             Column({ space: 12 }) {
               if (!this.inboxSource) {
                 ForEach(this.sourceRows, (source: ArchiveObject) => {
-                  PhoneRow({ label: source['name'] as string, icon: 'computer', action: () => { this.readInbox(source['key'] as string); } })
+                  PhoneRow({ label: source['name'] as string, icon: 'computer', value: this.cloud.route(source['key'] as string) ? this.L('云服务') : '',
+                    action: () => { this.readInbox(source['key'] as string); } })
                 }, (source: ArchiveObject) => source['key'] as string)
                 if (!this.sourceRows.length) { Text(this.L('请先连接并登录电脑')).fontSize(15).fontColor(this.c('muted')).padding(24) }
               } else {
                 Row({ space: 8 }) {
-                  PhoneAction({ label: '选择电脑', compact: true, plain: true, action: () => { this.inboxRevision++; this.inboxSource = ''; this.inboxRows = []; this.inboxError = ''; } }).layoutWeight(1)
-                  PhoneAction({ label: '刷新', compact: true, plain: true, available: !this.inboxLoading, action: () => { this.readInbox(this.inboxSource); } }).layoutWeight(1)
+                  PhoneAction({ label: '选择电脑', compact: true, plain: true, action: () => { this.chooseInboxSource(); } }).layoutWeight(1)
+                  PhoneAction({ label: '刷新', compact: true, plain: true, available: !this.inboxLoading, action: () => { this.readInbox(this.inboxSource, true); } }).layoutWeight(1)
                 }.width('100%')
                 if (this.inboxLoading) { LoadingProgress().width(32).height(32).color(this.c('muted')) }
                 if (this.inboxError) { Text(this.L(this.inboxError)).fontSize(14).fontColor(this.c('danger')).width('100%') }
@@ -1480,7 +1595,7 @@ struct Index {
         }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)
       }
       if (this.cloudPage) {
-        CloudPage({ cloud: this.cloud, selected: this.cloudSelection, initialRename: this.cloudRename, onClose: () => { this.animate(() => { this.cloudPage = false; }); this.refreshHome(); },
+        CloudPage({ cloud: this.cloud, selected: this.cloudSelection, initialRename: this.cloudRename, onClose: () => { this.animate(() => { this.cloudPage = false; }); this.refreshHome(); this.showPendingUpdate(); },
           onOpen: (device: CloudDevice) => { this.connectingByUser = true; this.openCloud(device.profile, device.binding_id, device.name || device.gateway.name); },
           onChanged: (profile: string, operation: string, binding?: string) => { this.cloudChanged(profile, operation, binding || ''); } })
       }
@@ -1516,14 +1631,14 @@ struct Index {
       }
       if (this.managingChannels) {
         Column() {
-          PhoneHeader({ title: '管理连接信道', close: () => { this.animate(() => { this.managingChannels = ''; }); this.channel.check('network'); this.channel.enroll(); } })
+          PhoneHeader({ title: '管理连接信道', close: () => { this.closeChannels(); } })
           Scroll() {
             Column({ space: 12 }) {
-              PhoneToggle({ label: '自动切换信道', checked: this.channels.mode(this.channels.record(this.managingChannels)!) !== 'manual', change: value => {
+              PhoneToggle({ label: '自动切换信道', checked: this.automaticChannels(), change: value => {
                 const d = this.channels.record(this.managingChannels); if (d) { this.channels.setMode(d, value ? 'auto' : 'manual'); }
               } })
               ForEach(this.managedRows, (address: string) => {
-                PhoneToggle({ label: address, checked: this.channels.enabled(this.channels.record(this.managingChannels)!).includes(address), change: value => {
+                PhoneToggle({ label: address, checked: this.channelEnabled(address), change: value => {
                   const d = this.channels.record(this.managingChannels); if (d && value !== this.channels.enabled(d).includes(address)) {
                     this.channel.stop(); this.channels.toggle(d, address); this.managedRows = [...d.endpoints];
                   }
@@ -1544,10 +1659,14 @@ struct Index {
             Column({ space: 1 }) {
               if (!this.sourceRows.length) { Text(this.L('尚未保存电脑连接')).fontColor(this.c('muted')).padding(24) }
               ForEach(this.sourceRows, (row: ArchiveObject) => {
-                PhoneToggle({ label: row['name'] as string, checked: row['enabled'] === true, change: value => {
+                PhoneToggle({ label: row['name'] as string, detail: this.sourceDetail(row),
+                  checked: row['enabled'] === true, change: value => {
                   this.notifications.enableSource(value, row['settingKey'] as string).then(async () => { if (!value) { await this.systemPush.reset(); } this.pushReceived(); this.refreshSources(); }).catch(() => { this.toast('无法保存设置'); });
                 } })
               }, (row: ArchiveObject) => JSON.stringify(row))
+              PhoneAction({ label: '刷新', plain: true, action: () => {
+                this.recoverNotifications(); this.refreshDirectNotifications(); this.refreshCloudNotifications();
+              } })
             }.width('100%').padding(20)
           }.layoutWeight(1).width('100%').align(Alignment.Top)
         }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)

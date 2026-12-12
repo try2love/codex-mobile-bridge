@@ -252,3 +252,99 @@ test('push tap resolves only an existing authenticated event in its saved source
  f.auth({authenticated:true,sessionSync:{gatewayId:'d'.repeat(32),identity:'b'.repeat(64)}});
  await assert.rejects(f.notifications.pushRoute(route,'fixture-stream',12));f.notifications.detach();
 });
+
+function pageFixture() {
+ const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/pages/Index.ets','utf8');
+ function methods(start,end) {
+  const a=source.indexOf('  private '+start), b=source.indexOf('  private '+end,a);
+  assert.ok(a>=0 && b>a);return source.slice(a,b);
+ }
+ const code=methods('notificationSources()', 'openSettings()')+methods('chooseInboxSource()', 'closeMenu()')+
+   methods('async receiveAppUpdate(', 'activeNotifications()')+methods('networkChanged()', 'closeCloud()');
+ const calls=[],identity='direct:gateway:user';
+ class Receiver {
+  constructor(key=identity){this.key=key;}
+  sourceKey(){return this.key;}
+  directOrigin(){return 'live';}
+  recover(){calls.push(this.key);}
+  detach(){this.detached=true;}
+  async init(){}
+  configure(account){this.key='direct:'+account.gateway+':'+account.identity;}
+  tasksEnabled(){return true;}
+  sourceEnabled(){return true;}
+ }
+ const context=vm.createContext({getContext:()=>({}),notificationManager:{isNotificationEnabled:async()=>true},
+  clearTimeout(){},setTimeout(callback){callback();return 1;},TaskNotifications:Receiver,
+  DeviceBinding:{cookies:base=>{if(base==='unavailable')throw Error('ArkWeb not ready');return 'session=fixture';}},
+  GatewayHttp:class{async json(base){return {authenticated:base!=='revoked',sessionSync:{gatewayId:base,identity:'user'}};}}});
+ const Page=vm.runInContext(stripTypeScriptTypes('class Index { '+code+' }')+';Index',context);
+ const page=new Page(),addresses=[];
+ Object.assign(page,{appForeground:true,ready:true,inboxOpen:true,sourceRows:[],inboxRevision:0,sourceRevision:0,directRevision:0,
+  directNotices:new Map(),cloudNotices:new Map(),notifications:new Receiver(),activeOrigin:'live',
+  store:{list:()=>addresses,name:key=>key},archive:{serial:fn=>fn(),forAddress:base=>({gateway:base,identity:'user',status:'valid'})},
+  cloud:{directory:()=>({}),route:()=>null,networkChanged(){}},network:{available:true,epoch:'new'},
+  channel:{check(){},enroll(){}},connectUpdateReceiver(){},notificationTap(){},refreshCloudNotifications(){},
+  animate:fn=>fn(),getUIContext:()=>({animateTo:(_,fn)=>fn()}),updateNotices:{enabled:()=>true,enable:async()=>{},pending:()=>null}});
+ return {page,Receiver,calls,addresses};
+}
+test('Harmony recovers the active, saved direct and cloud receivers on route or update preference changes',async()=>{
+ const {page,Receiver,calls}=pageFixture();
+ page.directNotices.set('second',new Receiver('direct:second:user'));page.cloudNotices.set('paired',new Receiver('cloud'));
+ page.refreshDirectNotifications=()=>{};page.networkChanged();
+ const expected=['direct:second:user','direct:gateway:user','cloud'];
+ assert.deepEqual(calls,expected);calls.length=0;await page.toggleUpdateNotices();assert.deepEqual(calls,expected);
+});
+test('a transient ArkWeb error does not strand the other saved computers or retain a revoked receiver',async()=>{
+ const {page,addresses,Receiver}=pageFixture();
+ addresses.push('unavailable','revoked','second','third','fourth');const old=new Receiver();
+ page.directNotices.set('revoked',old);
+ await page.refreshDirectNotifications();
+ assert.deepEqual([...page.directNotices.keys()].sort(),['fourth','second','third']);assert.equal(old.detached,true);
+});
+test('switching to an offline notification source invalidates late reads, and Refresh reconnects it',async()=>{
+ const {page,Receiver}=pageFixture();let resolve;
+ page.notifications.inbox=()=>new Promise(done=>resolve=done);
+ const read=page.readInbox('live');await page.readInbox('offline');resolve({rows:['wrong device']});await read;
+ assert.equal(page.inboxRows.length,0);assert.equal(page.inboxSnapshot,null);assert.match(page.inboxError,/暂未连接/);
+ const saved=new Receiver('direct:offline:user');saved.inbox=async()=>({rows:['offline recovered']});
+ page.refreshDirectNotifications=async()=>page.directNotices.set('offline',saved);
+ await page.readInbox('offline',true);assert.equal(page.inboxRows[0],'offline recovered');
+ page.sourceRows=[{key:'live'},{key:'offline'}];page.closeInbox();assert.equal(page.inboxSource,'');assert.equal(page.inboxOpen,true);
+ page.closeInbox();assert.equal(page.inboxOpen,false);
+});
+test('a delayed clear confirmation cannot clear another account at the same address',async()=>{
+ const {page}=pageFixture();let cleared=0,confirm;
+ page.notifications.inbox=async()=>({rows:['first account']});page.notifications.clearInbox=async()=>cleared++;
+ page.L=s=>s;page.c=s=>s;page.getUIContext=()=>({getPromptAction:()=>({showDialog:()=>new Promise(done=>confirm=done)})});
+ await page.readInbox('live');const action=page.clearInbox();page.notifications.key='direct:gateway:replacement';
+ confirm({index:1});await action;assert.equal(cleared,0);
+});
+test('pending foreground notice waits for settings to close when system permission is denied',async()=>{
+ const {page}=pageFixture();page.inboxOpen=false;page.settingsOpen=true;let shown=0;
+ const row={version:'2.2.4'};
+ page.updateNotices={receive:async()=>{},pending:()=>shown?null:row,latest:()=>row,shown:async()=>shown++};
+ page.notifications.postUpdate=async()=>{throw Error('denied');};
+ await assert.rejects(page.receiveAppUpdate({},page.notifications),/denied/);
+ assert.equal(shown,0);assert.equal(page.latestVersion,row.version);
+ page.closeSettings();assert.equal(page.releaseNotice,row);assert.equal(shown,1);
+ page.closeReleaseNotice();page.showPendingUpdate();assert.equal(page.releaseNotice,null);
+});
+test('a rejected event snapshot stops a live Harmony stream until an explicit retry',async()=>{
+ for(const code of [401,403]){
+  const f=fixture();f.inboxStatus(code);await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+  assert.equal(f.timers.size,0,'a rejected inbox must not loop through the subscription endpoint');
+  assert.equal(f.notifications.status,'请重新登录');
+  f.inboxStatus(200);f.notifications.recover();await f.flush();
+  assert.equal(f.notifications.status,'已连接');assert.equal(f.posted.length,0);
+  f.inboxStatus(500);await f.change();assert.equal(f.notifications.status,'正在重试');
+  f.inboxStatus(200);await f.tick();assert.equal(f.notifications.status,'已连接');f.notifications.detach();
+ }
+});
+test('a late event read from the previous binding cannot cancel the new Harmony stream',async()=>{
+ const f=fixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ let reject;f.reply(new Promise((_,fail)=>reject=fail));await f.change();
+ f.reply({enabled:true,streamId:'new-stream',cursor:0,events:[]});f.notifications.recover();await f.flush();
+ reject(Error('网关请求失败 403'));await f.flush();
+ assert.equal(f.timers.size,0);assert.equal(f.notifications.status,'已连接');
+ await f.change();f.notifications.detach();
+});

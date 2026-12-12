@@ -154,13 +154,19 @@ export class ChannelSession {
         if (ms >= 0 && !chosen) { chosen = target; resolve(target); }
       }).then(() => { if (!chosen) { resolve(''); } }).catch(() => { resolve(''); });
     });
-    if (!winner && !candidates.includes(address)) { throw new Error('已启用的信道暂不可达'); }
-    if (!winner || winner === address || !current()) { return address; }
+    const fallback = (): string => {
+      if (!this.channels.enabled(d).includes(address)) { throw new Error('已启用的信道暂不可达'); }
+      return address;
+    };
+    if (!winner || winner === address || !current()) { return fallback(); }
     const lease = await this.channels.stage(d, address, winner, current);
-    if (!lease) { return address; } if (!lease.valid()) { lease.rollback(); return address; }
-    try {
-      await DeviceBinding.capture(winner, lease.cookie, lease.cookie.split('=')[0]);
-      if (!lease.valid()) { lease.rollback(); return address; } this.channels.bind(d, winner); return winner;
-    } catch { lease.rollback(); return address; }
+    if (!lease) { return fallback(); }
+    if (lease.valid()) {
+      try {
+        await DeviceBinding.capture(winner, lease.cookie, lease.cookie.split('=')[0]);
+        if (lease.valid()) { this.channels.bind(d, winner); return winner; }
+      } catch { /* Roll back before considering the original route. */ }
+    }
+    lease.rollback(); return fallback();
   }
 }

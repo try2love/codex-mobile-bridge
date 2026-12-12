@@ -71,3 +71,16 @@ test('a newly published candidate cannot relabel a previously saved different co
  const f=fixture();await f.channels.init({});f.prefs.set('route:'+f.other,JSON.stringify({deviceId:'f'.repeat(32),anchor:f.other,endpoints:[f.other]}));
  await f.channels.enroll(f.address,f.current);assert.equal(f.channels.record(f.other).deviceId,'f'.repeat(32));assert.equal(f.channels.record(f.lan),null);
 });
+test('entry never falls back to a disabled origin on failed or revoked transfers',async()=>{
+ const f=fixture();await f.channels.init({});await f.channels.enroll(f.address,f.current);
+ const Guard=load('DocumentGuard',f.c),guard=new Guard();guard.navigate(f.address);
+ const Session=load('ChannelSession',f.c),session=new Session({},guard,f.channels,{localNetwork:true},()=>{},()=>{});
+ const d=f.channels.record(f.address);f.channels.toggle(d,f.address);
+ f.channels.probe=async(_d,_candidates,_current,sample)=>sample(f.lan,10);
+ f.channels.stage=async()=>null;
+ await assert.rejects(session.first(f.address,()=>true),/暂不可达/);
+ let rollbacks=0;
+ f.channels.stage=async()=>({valid:()=>false,rollback:()=>rollbacks++});
+ await assert.rejects(session.first(f.address,()=>true),/暂不可达/);assert.equal(rollbacks,1);
+ f.channels.toggle(d,f.address);assert.equal(await session.first(f.address,()=>true),f.address);assert.equal(rollbacks,2);
+});
