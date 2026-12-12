@@ -17,7 +17,7 @@ fn valid_key(key: &str) -> bool {
     if matches!(key, "bridge-session-activity" | "bridge-desktop-session-activity") { return true; }
     if key.len() > 8192 { return false; }
     if key == "cloud-list-owner-v1" { return true; }
-    for prefix in ["codex-list-v1:", "desktop-list-v1:"] {
+    for prefix in ["codex-list-v1:", "desktop-list-v1:", "project-order-v1:"] {
         if let Some(rest) = key.strip_prefix(prefix) {
             return rest.split_once(':').is_some_and(|(identity, scope)|
                 identity.len() == 64 && identity.bytes().all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase()) && !scope.is_empty());
@@ -104,13 +104,13 @@ mod tests {
             assert!(Store::open(dir,"profile",&peer)?.snapshot()?[state_key].as_str().unwrap().contains("turn:completed"));
             store.apply(json!({"key":state_key,"value":null}).to_string().as_bytes())?;
         }
-        for state_key in ["cloud-list-owner-v1".to_string(), format!("codex-list-v1:{}:[\"\",false,\"all\",\"recent\"]", "a".repeat(64)), format!("desktop-list-v1:{}:gateway:claude", "a".repeat(64))] {
+        for state_key in ["cloud-list-owner-v1".to_string(), format!("project-order-v1:{}:codex", "a".repeat(64)), format!("codex-list-v1:{}:[\"\",false,\"all\",\"recent\"]", "a".repeat(64)), format!("desktop-list-v1:{}:gateway:claude", "a".repeat(64))] {
             store.apply(json!({"key":state_key,"value":"cached list"}).to_string().as_bytes())?;
             assert_eq!(Store::open(dir,"profile",&peer)?.snapshot()?[&state_key], "cached list");
             assert!(Store::open(dir,"other-account",&peer)?.snapshot()?[&state_key].is_null());
             store.apply(json!({"key":state_key,"value":null}).to_string().as_bytes())?;
         }
-        for key in ["codex-list-v1:short:filter", "desktop-list-v1:bad", "cloud-auth-v1"] {
+        for key in ["project-order-v1:missing:codex", "codex-list-v1:short:filter", "desktop-list-v1:bad", "cloud-auth-v1"] {
             assert!(store.apply(json!({"key":key,"value":"rejected"}).to_string().as_bytes()).is_err());
         }
         assert!(store.apply(br#"{"key":"../../secret","value":"bad"}"#).is_err());

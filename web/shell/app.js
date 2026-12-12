@@ -573,6 +573,7 @@ function renderList(){
       if(!groups.has(chat.projectKey)){
         const details=el('details','project-group');
         details.open=localStorage.getItem('group:'+chat.projectKey)!=='closed';
+        details.dataset.project=chat.projectKey;
         details.append(chatProjectSummary(el,chat.projectName,chat));
         details.ontoggle=()=>localStorage.setItem('group:'+chat.projectKey,details.open?'open':'closed');
         groups.set(chat.projectKey,details);$('sessions').append(details);
@@ -589,6 +590,7 @@ function renderList(){
     if(grouped){button.title=[chat.title,sourceLabel(sessionAccess(chat.access)),chat.orphanedSideChat?t('侧边聊天（主聊天不可用）'):'',chat.pinPending?t('置顶设置待同步'):''].filter(Boolean).join(' · ');button.setAttribute('aria-label',button.title);}
     button.onclick=()=>openChat(chat.id,chat.host).catch(e=>toast(e));bindSessionMenu(button,chat);parent.append(button);
   }
+  if(grouped&&groups.size>1)arrangeChatProjects($('sessions'),listIdentity,clientNavigation.activeClient?.()||clientNavigation.provider);
   if(listHasMore){const more=el('button','plain',t('加载更多聊天'));more.id='sessions-more';more.type='button';more.onclick=()=>loadList().catch(error=>toast(error));$('sessions').append(more);}
   if(!listRows.length)$('sessions').append(el('p','muted',t(listComplete?'没有找到聊天。':listReadFinished?'暂不可用':'正在读取…')));renderActivity();$('sessions').scrollTop=scrollTop;
 }

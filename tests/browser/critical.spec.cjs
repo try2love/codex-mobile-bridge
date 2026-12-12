@@ -1623,3 +1623,27 @@ test('official account subscription and quota pools keep compact spacing on web 
   await page.evaluate(()=>{spacingRegression.clear();document.getElementById('account-spacing-regression').remove();});
  }
 });
+
+test('按项目调整位置只改变当前身份和当前 Agent 的项目顺序',async({page})=>{
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.evaluate(()=>{
+    BridgeUpdates.suspend();
+    listIdentity='a'.repeat(64);
+    listRows=['Alpha','Beta','Gamma'].map((title,i)=>({...listRows[0],id:'test-'+i,title,projectKey:title,projectName:title,recency:10-i}));
+    listHasMore=false;currentId=null;$('list-mode').value='project';listRenderStamp='';renderList();
+  });
+  const names=page.locator('#sessions .project-group-name');
+  await expect(names).toHaveText(['Alpha','Beta','Gamma']);
+  const first=page.locator('#sessions details').first();
+  await first.locator('[data-direction="down"]').click();
+  await expect(names).toHaveText(['Beta','Alpha','Gamma']);
+  await page.evaluate(()=>{listRenderStamp='';renderList();});
+  await expect(names).toHaveText(['Beta','Alpha','Gamma']);
+  await page.evaluate(()=>{listIdentity='b'.repeat(64);listRenderStamp='';renderList();});
+  await expect(names).toHaveText(['Alpha','Beta','Gamma']);
+  await page.evaluate(()=>{listIdentity='a'.repeat(64);clientNavigation.provider='codex:'+'1'.repeat(32);listRenderStamp='';renderList();});
+  await expect(names).toHaveText(['Alpha','Beta','Gamma']);
+  await page.evaluate(()=>{$('list-mode').value='recent';renderList();});
+  await expect(page.locator('#sessions .project-move')).toHaveCount(0);
+});
