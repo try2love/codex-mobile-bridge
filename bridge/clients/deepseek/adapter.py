@@ -434,6 +434,7 @@ def messages(records):
             text = json.dumps(data, ensure_ascii=False, indent=2)
             result.append({'id': str(event.get('seq')), 'role': 'activity', 'kind': kind,
                            'title': tool or kind, 'text': text,
+                           **({'status': data['status']} if kind == 'tool/call' and isinstance(data.get('status'), str) else {}),
                            **({'activityType': 'tool-output'} if kind == 'tool/result' and not (isinstance(tool, str) and tool) else {'activityType': 'plan'} if kind == 'todo/write' else {}),
                            **({'activityInputLength': len(text), 'activityOutputOffset': len(text)} if kind == 'tool/call' else
                               {'activityInputLength': 0, 'activityOutputOffset': 0} if kind == 'tool/result' else {}),

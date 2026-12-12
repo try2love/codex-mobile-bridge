@@ -647,6 +647,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                         'text': format_tool_call(tc),
                     }
                     msg.update(activityInputLength=len(msg['text']), activityOutputOffset=len(msg['text']))
+                    if isinstance(tc, dict) and isinstance(tc.get('status'), str):
+                        msg['status'] = tc['status']
                     if isinstance(tc, dict) and isinstance(tc.get('name'), str) and tc['name']:
                         msg['toolName'] = tc['name'][:160]
                     messages.append(msg)

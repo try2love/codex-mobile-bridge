@@ -19,7 +19,9 @@ Codex 已形成可配置的窄宽屏阅读、过程折叠、命令与输出卡�
 - Claude 的输入与结果仍为独立事件，按 `tool_use_id` 关联真实工具名；明确布尔 `is_error` 才提供工具终态。`compact_boundary` 使用中性的“上下文已压缩”，没有 trigger 证据时不声称自动压缩。CLI 与桌面导出保留已有正文和稳定 ID。
 - DSH 的 `tool/call` 与 `tool/result` 保留完整原 JSON；没有关联身份时不猜工具名，也不从正文抽取虚构子 Agent 事件。
 - ZCode V4 和保存历史从现有 input/output/error 字段给出分界，保持原单/双换行连接方式。没有可信轮次结束证据时不自动折叠。
-- Antigravity 保留原工具文本和 Output 标记，只补展示分界与明确工具名。展示专用的 `completionKnown` 与原通知状态分离：明确 DONE 且无继续工具的最终 Planner 响应才证明成功；截断窗口、缺失状态、继续工具均不证明完成，明确原生错误保留失败事实。
+- Antigravity 保留原工具文本和 Output 标记，提供展示分界与明确工具名。展示专用的 `completionKnown` 与原通知状态分离。明确 DONE 且无继续工具的最终 Planner 响应才证明成功。截断窗口、缺失状态、继续工具均不证明完成，明确原生错误保留失败事实。
+
+DSH 的调用事件、ZCode 的工具行和 Antigravity 的单个工具调用有明确字符串 `status` 时，将其交给共享的执行详情展示。整轮的 `turnStatus` 决定使用哪个阶段的折叠偏好，不能证明某个具体工具正在运行。没有步骤状态时不按顺序、输出是否为空或工具名称推断。
 
 `activityInputLength/activityOutputOffset` 沿用 Unicode 字符计数，在 Timeline 正文、详情和 sync 缓存前缀一致传递。复制读取经过版本核验的完整正文再按边界切分，不按空行、命令外观或工具名称猜测。独立结果不显示空输入卡。没有分界的旧记录仍可阅读和复制完整内容。
 

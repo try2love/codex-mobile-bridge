@@ -114,6 +114,8 @@ def project_snapshot(snapshot, workspace, reply_models=None):
             if reply_models:
                 message.update(reply_models.get(row.get('entityId'), {}))
         if row['kind'] == 'toolCall':
+            if isinstance(row.get('status'), str):
+                message['status'] = row['status']
             fields = [value if isinstance(value, str) else json.dumps(value, ensure_ascii=False) if value else ''
                       for value in (row.get('inputText') or row.get('input'), row.get('output'), row.get('error'))]
             message.update(title=row.get('toolName', '执行过程'), text='\n'.join(value for value in fields if value),

@@ -16,6 +16,23 @@ from bridge.features.sessions.timeline import Timeline
 
 
 class SharedActivitySemantics(unittest.TestCase):
+    def test_step_status_survives_process_projection_without_inheriting_turn_state(self):
+        for status in ('running', 'completed', None):
+            step = {'name': 'test', **({'status': status} if status else {})}
+            dsh, = dsh_messages([{'event': {'seq': 1, 'type': 'tool/call', 'data': step}}])
+            ag, _, _ = normalize_steps([{'step_index': 0, 'type': 'PLANNER_RESPONSE', 'tool_calls': [step]}])
+            native = dict(step, rowId=1, kind='toolCall', visibility='visible', inputText='test')
+            zcode, = project_snapshot({'sessionId': 'fixture', 'revision': 1, 'seq': 1, 'logEpoch': 'epoch',
+                'rows': {'totalCount': 1, 'window': [native]}, 'pendingInteractions': []}, '/synthetic')['messages']
+            for message in (dsh, ag[0], zcode):
+                message.update(turnId='current', turnStatus='inProgress')
+                timeline = Timeline()
+                timeline.update({'sequence': 1, 'turns': DesktopSessions._history_turns([message], {})}, conversation=True)
+                key, = timeline.process_groups
+                row, = sync.process(timeline, key=key)['rows']
+                self.assertEqual(row.get('status'), status)
+                self.assertEqual(row['turnStatus'], 'inProgress')
+
     def assert_parts(self, message, expected_input, expected_output):
         """Exercise the production process/body routes, including Unicode offsets."""
         timeline = Timeline()
