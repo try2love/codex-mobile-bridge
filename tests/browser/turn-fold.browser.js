@@ -63,6 +63,17 @@ async function runTurnFoldBrowserChecks(){
     timeline.setVisibility({showProcess:true,showReasoning:true});
     apply(complete,true);await wait();
     check(visible('tool-0')===!timeline.compact,'new projection resets old manual state');
+    if(timeline.compact){
+      // Replace the entire cached screen with fresh rows, retaining choices
+      // by native turn and step identity only.
+      timeline.apply({epoch:'cache',sequence:++sequence,rows:complete,meta:{requests:[]},files:[],hasMore:false},true,false,true);
+      container.querySelector('.chat-turn-completion').click();await wait();
+      container.querySelector('.chat-process-group-toggle').click();await wait();
+      node('tool-0').querySelector('summary').click();await wait();
+      apply(complete.map(row=>row.key==='tool-0'?{...row,version:'live',text:'fresh tool output'}:row));await wait();
+      check(visible('tool-0')&&node('tool-0').open,'fresh screen retains the manual group and step choices from cache');
+      check(node('tool-0').textContent.includes('fresh tool output'),'cache handoff never restores stale output over fresh rows');
+    }
     apply(rows.map(row=>({...row,turnStatus:'failed'})),true);await wait();check(visible('tool-0'),'failed turn retains process evidence');
     apply(complete.map(row=>({...row,turnCompletionKnown:false})),true);await wait();
     check(visible('tool-0')&&!container.querySelector('.chat-turn-completion'),'unverified completion cannot conceal process');

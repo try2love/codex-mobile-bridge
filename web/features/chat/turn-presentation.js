@@ -44,7 +44,9 @@ function renderChatActivityBody(node,text,meta,readFull,presentationRoot=node){
 }
 function chainChatProcessScroll(body){
   const handoff=(event,delta)=>{
-    if(!event.cancelable||!delta||body.scrollHeight<=body.clientHeight)return;
+    if(!delta||body.scrollHeight<=body.clientHeight)return;
+    body.__chatScrolled=true;
+    if(!event.cancelable)return;
     const innerRoom=Math.max(0,delta<0?body.scrollTop:body.scrollHeight-body.clientHeight-body.scrollTop);
     if(Math.abs(delta)<=innerRoom)return;
     for(let parent=body.parentElement;parent;parent=parent.parentElement){
@@ -77,9 +79,13 @@ function chatSetDisclosure(details,open){
   animation.onfinish=()=>{if(details.__disclosureAnimation===animation){details.open=open;details.style.overflow='';details.__disclosureAnimation=null;}};
 }
 function animateChatDisclosure(details){
+  details.addEventListener('toggle',()=>{
+    if(!details.__disclosureAnimation&&details.__chatAutoOpen!==undefined&&details.open!==details.__chatAutoOpen)details.__chatChooseOpen?.(details.open);
+  });
   details.querySelector('summary')?.addEventListener('click',event=>{
     if(event.defaultPrevented||event.target.closest('button,a'))return;
-    event.preventDefault();chatSetDisclosure(details,!(details.__disclosureAnimation?details.__disclosureTarget:details.open));
+    const open=!(details.__disclosureAnimation?details.__disclosureTarget:details.open);
+    event.preventDefault();details.__chatChooseOpen?.(open);chatSetDisclosure(details,open);
   });
 }
 
@@ -167,6 +173,29 @@ function setChatProcessVisibility(nodes,open){
     node.setAttribute('aria-hidden',String(!open));
   }
 }
+function applyChatStepDefaults(group){
+  const control=group.__chatTurnControl;
+  if(!control||group.__prose)return;
+  const choices=control.__chatDetailChoices??=new Map(),mode=control.__chatDefaults.details;
+  const visible=control.__chatOpen&&!group.__region.inert;
+  for(const node of group.__body.children){
+    const details=node.matches('details.activity')?node:node.querySelector('details.activity');
+    if(!details)continue;
+    const key=node.dataset.key;
+    details.__chatChooseOpen=open=>choices.set(key,open);
+    if(details.__disclosureAnimation)continue;
+    const active=/^(?:in_?progress|running|active|executing)$/i.test(node.__chatMessage?.status);
+    const open=choices.get(key)??(mode==='open'||mode==='active'&&active);
+    // Do not eagerly fetch bodies below a closed parent. Manual disclosures
+    // stay mounted, including their individual input/output and scroll state.
+    if(control.__chatRetained)continue;
+    details.__chatAutoOpen=open&&(!node.hidden&&visible||details.open);
+    if(details.open===details.__chatAutoOpen)continue;
+    const selected=document.getSelection();
+    if(!open&&(!selected?.isCollapsed&&details.contains(selected?.anchorNode)||details.matches(':focus-within')||details.querySelector('[data-copied=true]')))continue;
+    details.open=details.__chatAutoOpen;
+  }
+}
 function groupChatProcessNodes(container,nodes,{compact}){
   const groups=container.__chatGroups||new Map(),next=new Map(),result=[];
   // A changed first row creates a new group. Restore its children's offsets
@@ -186,8 +215,21 @@ function groupChatProcessNodes(container,nodes,{compact}){
       const body=document.createElement('div');body.className='chat-process-group-body';region.append(body);inner.append(toggle,region);group.append(inner);
       chainChatProcessScroll(body);
       Object.assign(group,{__body:body,__toggle:toggle,__region:region,__open:true});
-      group.__setOpen=open=>{group.__open=open;group.__paint();};
-      toggle.onclick=()=>group.__setOpen(!group.__open);
+      group.__preferredOpen=()=>{
+        const owner=group.__chatTurnControl;
+        return owner?.__chatGroupChoices?.get(group.__choiceKey)??group.__manual??owner?.__chatDefaults.group??true;
+      };
+      group.__applyDefaults=()=>{
+        const open=group.__preferredOpen();
+        if(open!==group.__open){group.__open=open;group.__paint();}
+        applyChatStepDefaults(group);
+      };
+      toggle.onclick=()=>{
+        const owner=group.__chatTurnControl;
+        if(owner)(owner.__chatGroupChoices??=new Map()).set(group.__choiceKey,!group.__open);
+        else group.__manual=!group.__open;
+        group.__applyDefaults();
+      };
     }
     group.dataset.key=key;group.__prose=prose;
     if(group.__compact&&!compact)group.__compactScroll=group.__body.scrollTop;
@@ -203,13 +245,12 @@ function groupChatProcessNodes(container,nodes,{compact}){
     group.__toggle.hidden=prose||group.__count<2;
     const closed=run.some(node=>node.classList.contains('chat-process-collapsed'));
     const control=run.find(node=>node.__chatTurnControl)?.__chatTurnControl;
-    const status=control?.__chatTurn?.status;
-    // Only initialize at the completion boundary or for a newly loaded group.
-    // Routine history refreshes must retain independent manual group choices.
-    if(status==='completed'&&!control.__chatRetained&&(group.__turnStatus!==status||group.__chatTurnControl!==control))group.__open=control.__chatGroupOpen??(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
-    group.__turnStatus=status;
-    for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
+    // Keep the original anchor when older steps are prepended. Only the
+    // choice, never a cached body or cursor, follows a re-created group.
+    group.__choiceKey??=key;
     group.__chatTurnControl=control;
+    group.__open=group.__preferredOpen();
+    for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
     const top=group.__body.scrollTop,left=group.__body.scrollLeft;
     syncChatMessageNodes(group.__body,run);group.__body.scrollTop=top;group.__body.scrollLeft=left;
     group.__paint();if(resized&&compact)group.__body.scrollTop=group.__compactScroll||0;setChatProcessVisibility([group],control?.__chatOpen??!closed);

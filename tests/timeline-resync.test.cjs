@@ -103,6 +103,17 @@ test('a visible running process drains its older pages without waiting for a dis
  assert.equal(group.open,true);assert.equal(calls.length,2);assert.deepEqual(Array.from(group.rows,row=>row.key),['earlier','recent']);assert.equal(group.previous,null);
 });
 
+test('a folded process stays idle until reopened, including across live updates',async()=>{
+ const {ChatTimelineSync}=syncProjection(),calls=[];
+ const group={cursor:'process',version:'v1',rows:[],turnId:'turn'};
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host:{},rows:[],processes:new Map([['process',group]]),
+  turns:new Map([['turn',{status:'inProgress'}]]),active:()=>true,readProcess:async key=>{calls.push(key);group.loadedVersion=group.version;}});
+ sync.disclosure('turn',false);sync.refreshRunning();
+ group.version='v2';sync.refreshRunning();assert.deepEqual(calls,[]);
+ sync.disclosure('turn',true);await new Promise(setImmediate);
+ assert.deepEqual(calls,['process']);assert.equal(group.loadedVersion,'v2');
+});
+
 for(const choice of ['open','closed','other-turn'])test(`cached process disclosure survives fresh history only for the same process: ${choice}`,async()=>{
  const {ChatTimelineSync}=syncProjection(),calls=[];
  const host={cached:true,renderSync(page){this.cached=page.cached;}};

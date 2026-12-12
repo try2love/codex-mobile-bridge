@@ -48,7 +48,9 @@ test('real authenticated origins share saved UI and toolbar styles while other g
   await slider.focus();await slider.press('Home');for(let i=0;i<12;i++)await slider.press('ArrowRight');
   await expect(slider).toHaveValue('22');
   await editor.getByRole('button',{name:'上移 终端',exact:true}).click();
-  await editor.getByLabel('展开用时时，同时展开思考与执行',{exact:true}).check();
+  await editor.getByLabel('完成后展开思考与执行',{exact:true}).check();
+  await editor.getByLabel('运行中展开执行详情',{exact:true}).selectOption('active');
+  await editor.getByLabel('运行中展开思考与执行',{exact:true}).uncheck();
   expect((await remote(page)).values.appearance.chatLayouts.narrow.fontSize).toBeNull();
   expect((await remote(page)).values.appearance.chatLayouts.narrow.expandProcessGroups).toBe(false);
   await editor.getByRole('button',{name:'保存',exact:true}).click();
@@ -62,6 +64,7 @@ test('real authenticated origins share saved UI and toolbar styles while other g
   expect(await font(cloud)).toBe(22);
   expect(await cloud.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.toolOrder[0])).toBe('terminal');
   expect(await cloud.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
+  expect(await cloud.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow)).toMatchObject({runningDetails:'active',runningGroupsOpen:false});
   expect(await cloud.evaluate(()=>composerToolbar.preferences.value.followUpMode)).toBe('steer');
   await cloud.evaluate(()=>{const value=BridgeAppearance.get();value.chatLayouts.narrow.fontSize=24;value.chatLayouts.narrow.expandProcessGroups=false;BridgeAppearance.commit(value);});
   await expect.poll(()=>font(page)).toBe(24);

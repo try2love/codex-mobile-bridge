@@ -39,13 +39,15 @@ for(const provider of ['claude','deepseek','zcode','antigravity']){
     await page.evaluate(()=>agentFixture.view.renderMessages(agentFixture.messages));await expect(inner).toHaveAttribute('aria-expanded','true');
     await page.evaluate(()=>BridgeChatCustomization.open(agentFixture.view.chat));const dialog=page.locator('.chat-customization');
     await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
-    const setting=dialog.getByLabel('展开用时时，同时展开思考与执行',{exact:true});await setting.check();await setting.uncheck();
-    await expect(inner).toHaveAttribute('aria-expanded','false');
+    const setting=dialog.getByLabel('完成后展开思考与执行',{exact:true});await setting.check();await setting.uncheck();
+    await expect(dialog.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle')).toHaveAttribute('aria-expanded','false');
+    await expect(inner).toHaveAttribute('aria-expanded','true');
     await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toHaveCount(0);
     await expect(inner).toHaveAttribute('aria-expanded','true');
     await page.evaluate(()=>{const settings=BridgeAppearance.get();settings.chatLayouts.narrow.expandProcessGroups=true;BridgeAppearance.commit(settings);});
     await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','true');
     await inner.click();await page.evaluate(()=>agentFixture.view.renderMessages(agentFixture.messages));await expect(inner).toHaveAttribute('aria-expanded','false');
+    await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','false');
     await page.evaluate(()=>{
       const f=agentFixture,common=f.messages[1],at=f.messages.findIndex(row=>row.id==='answer');
       f.messages.splice(at,0,{...common,id:'late-prose',key:'late-prose',role:'assistant',phase:'commentary',text:'补收执行结果。'},
@@ -83,6 +85,74 @@ for(const provider of ['claude','deepseek','zcode','antigravity']){
     expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
   });
 }
+
+async function openFoldingRun(page,provider,preferences){
+  await openAgent(page,provider);
+  await page.evaluate(preferences=>{
+    const f=agentFixture,settings=BridgeAppearance.get();
+    for(const layout of ['narrow','wide'])Object.assign(settings.chatLayouts[layout],preferences);
+    BridgeAppearance.commit(settings);
+    const turn={turnId:'parallel',turnStatus:'inProgress',turnStartedAt:Date.now()-12000};
+    const step=(id,status)=>({...turn,id,key:id,version:'1',status,role:'activity',kind:'commandExecution',
+      text:'pwd\n\n/'+id,activityInputLength:3,activityOutputOffset:5});
+    f.messages=[{...turn,id:'question',key:'question',role:'user',text:'核对目录。'},
+      step('past','completed'),step('first','inProgress'),step('second','inProgress')];
+    f.view.renderMessages(f.messages);
+  },preferences);
+  return page.locator('[data-agent-fixture]');
+}
+
+test('deepseek follows parallel steps while preserving manual overrides across output changes',async({page})=>{
+  const root=await openFoldingRun(page,'deepseek',{runningDetails:'active'});
+  const past=root.locator('[data-key=past]'),first=root.locator('[data-key=first]'),second=root.locator('[data-key=second]');
+  await expect(past).not.toHaveAttribute('open');
+  await expect(first).toHaveAttribute('open');await expect(second).toHaveAttribute('open');
+  await first.locator(':scope > summary').click();await expect(first).not.toHaveAttribute('open');
+  await past.locator(':scope > summary').click();await expect(past).toHaveAttribute('open');
+  await page.evaluate(()=>{
+    const f=agentFixture;
+    f.messages=f.messages.map(row=>row.role==='activity'?{...row,version:'2',text:row.text+'!',status:row.id==='second'?'completed':row.status}:row);
+    f.view.renderMessages(f.messages);
+  });
+  await expect(first).not.toHaveAttribute('open');await expect(second).not.toHaveAttribute('open');
+  await expect(past.locator('[data-part=output] pre')).toHaveText('/past!');
+  await expect(past).toHaveAttribute('open');
+  await expect(root.locator('.ds-composer textarea')).toHaveValue('保留本地草稿');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
+
+test('antigravity running turn disclosure preserves child choices when reopened',async({page})=>{
+  const root=await openFoldingRun(page,'antigravity',{processDefault:'closed',runningGroupsOpen:false});
+  const turn=root.locator('.chat-turn-completion'),group=root.locator('.chat-process-group-toggle');
+  await expect(turn).toHaveAttribute('aria-expanded','false');
+  await turn.click();await expect(turn).toHaveAttribute('aria-expanded','true');
+  if(page.viewportSize().width<=720){
+    await expect(group).toHaveAttribute('aria-expanded','false');
+    await group.click();await expect(group).toHaveAttribute('aria-expanded','true');
+    await turn.click();await turn.click();await expect(group).toHaveAttribute('aria-expanded','true');
+  }else await expect(group).toBeHidden();
+  await expect(root.locator('[data-key=first] > summary')).toBeVisible();
+  await expect(root.locator('[data-key=first]')).not.toHaveAttribute('open');
+});
+
+test('zcode can start folded and open completed steps with independent input and output settings',async({page})=>{
+  const root=await openFoldingRun(page,'zcode',{processDefault:'completed',runningGroupsOpen:false,expandProcessGroups:true,completedDetailsOpen:true,inputOpen:false,outputOpen:true});
+  const turn=root.locator('.chat-turn-completion');
+  await expect(turn).toHaveAttribute('aria-expanded','false');
+  await page.evaluate(()=>{
+    const f=agentFixture;
+    f.messages.push({id:'final',key:'final',turnId:'parallel',role:'assistant',phase:'final_answer',text:'检查完成。'});
+    f.messages=f.messages.map(row=>({...row,turnStatus:'completed',turnCompletedAt:Date.now(),status:'completed'}));
+    f.view.reading={following:true,top:f.view.messages.scrollTop};f.view.renderMessages(f.messages);
+  });
+  await expect(turn).toHaveAttribute('aria-expanded','true');
+  if(page.viewportSize().width<=720)await expect(root.locator('.chat-process-group-toggle')).toHaveAttribute('aria-expanded','true');
+  await expect(root.locator('details.activity[open]')).toHaveCount(3);
+  await expect(root.locator('[data-key=first] [data-part=input]')).not.toHaveAttribute('open');
+  await expect(root.locator('[data-key=first] [data-part=output] pre')).toBeVisible();
+  await expect(root.locator('[data-key=final]')).toContainText('检查完成。');
+  expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
+});
 
 test('shared request cards keep exact native choices, scopes, focus and drafts',async({page},info)=>{
   await openAgent(page,'antigravity');

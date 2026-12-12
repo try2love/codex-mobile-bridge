@@ -1,6 +1,7 @@
 'use strict';
 (() => {
   const t=text=>BridgeI18n.t(text),surfaces=new Set();
+  const foldingKeys=['processDefault','runningGroupsOpen','expandProcessGroups','runningDetails','completedDetailsOpen'];
   const labels={copy:'复制',quote:'引用',edit:'编辑并重新发送',fork:'从这里分支',time:'时间',files:'文件',terminal:'终端',git:'Git',sideChat:'侧边聊天',agents:'子智能体'};
   let settings=BridgeAppearance.get(),editor=null;
   const node=(tag,cls='',text)=>{const n=document.createElement(tag);n.className=cls;if(text!==undefined)n.textContent=t(text);return n;};
@@ -13,6 +14,13 @@
   }
   function applySurface(surface,layout=layoutOf(surface)){
     const p=ChatPreferences.resolve(settings,layout),gap={compact:4,standard:6,relaxed:8}[p.density];
+    // Expanding a real, unloaded turn can fetch its history. Rehearse those
+    // changes only in the local sample until the user saves.
+    const sample=surface===editor?.preview;
+    if(editor&&!sample){
+      const saved=BridgeAppearance.get().chatLayouts[layout];
+      for(const key of foldingKeys)p[key]=saved[key];
+    }
     surface.dataset.chatLayout=layout;surface.dataset.chatDensity=p.density;surface.dataset.actionStyle=p.actionStyle;
     surface.dataset.workspaceMode=p.workspaceMode;
     for(const [key,value] of Object.entries({'--message-size':p.fontSize+'px','--message-meta-size':(p.metaSize??p.fontSize)+'px','--code-size':p.codeSize+'px','--message-gap':gap+'px','--message-leading':{compact:1.6,standard:1.8,relaxed:2}[p.density],'--turn-gap':{compact:6,standard:8,relaxed:10}[p.density]+'pt','--bubble-padding':(p.bubblePadding??gap)+'px','--message-icon-size':p.iconSize+'px','--user-actions-align':p.userAlign,'--assistant-actions-align':p.assistantAlign,'--process-max-height':p.processHeight?p.processHeight+'dvh':'none'}))surface.style.setProperty(key,value);
@@ -22,8 +30,7 @@
     if(previous){
       if(previous.inputOpen!==p.inputOpen||previous.outputOpen!==p.outputOpen)for(const card of surface.querySelectorAll('.chat-activity-card[data-part]')){const key=card.dataset.part==='input'?'inputOpen':'outputOpen';if(previous[key]!==p[key]&&card.tagName==='DETAILS')chatSetDisclosure(card,p[key]);}
       if(previous.codeWrap!==p.codeWrap)for(const card of surface.querySelectorAll('.chat-activity-card'))wrapCard(card,p.codeWrap);
-      if(previous.processDefault!==p.processDefault)for(const control of surface.querySelectorAll('.chat-turn-completion'))control.__chatSetOpen?.(p.processDefault==='open'||p.processDefault==='auto'&&(control.__chatTurn?.status==='inProgress'||layout==='wide'));
-      if(previous.expandProcessGroups!==p.expandProcessGroups&&layout==='narrow')for(const control of surface.querySelectorAll('.chat-turn-completion'))if(control.__chatTurn?.status==='completed')control.__chatSetGroupsOpen?.(p.expandProcessGroups);
+      if(foldingKeys.some(key=>previous[key]!==p[key]))for(const control of surface.querySelectorAll('.chat-turn-completion'))control.__chatRefreshFolding?.(p,sample);
     }
     surface.__workbench?.updateNavigation?.();
   }
@@ -33,7 +40,14 @@
   function close(save=false){
     if(!editor)return;const state=editor;editor=null;
     state.simulation.dispose();state.disposeSplitter();state.confirm?.remove();
-    if(save)BridgeAppearance.commit({...BridgeAppearance.get(),chatLayouts:state.draft.chatLayouts});else{BridgeAppearance.cancelPreview();for(const [,reading] of state.reading){for(const [control,open,groupOpen] of reading.controls){control.__chatGroupOpen=groupOpen;control.__chatSetOpen?.(open);}for(const [group,open] of reading.groups)group.__setOpen(open);for(const [card,open,wrap] of reading.cards){if(card.tagName==='DETAILS')chatSetDisclosure(card,open);wrapCard(card,wrap!=='false');}}}
+    if(save)BridgeAppearance.commit({...BridgeAppearance.get(),chatLayouts:state.draft.chatLayouts});
+    else{
+      BridgeAppearance.cancelPreview();
+      for(const [card,open,wrap] of state.reading){
+        if(card.tagName==='DETAILS')chatSetDisclosure(card,open);
+        wrapCard(card,wrap!=='false');
+      }
+    }
     state.dialog.classList.add('is-closing');
     const finish=()=>{state.dialog.close();state.dialog.remove();state.opener?.focus?.({preventScroll:true});};
     if(matchMedia('(prefers-reduced-motion: reduce)').matches)finish();else setTimeout(finish,160);
@@ -92,10 +106,10 @@
     const scope=node('div','chat-customization-scope');scope.setAttribute('role','group');scope.setAttribute('aria-label',t('布局'));
     const preview=node('div','chat-customization-preview');preview.setAttribute('aria-label',t('示例会话'));
     const previewControls=node('div','chat-preview-controls'),stateSelect=node('select');stateSelect.setAttribute('aria-label',t('示例运行状态'));
-    for(const [value,label] of [['inProgress','运行中'],['completed','已完成'],['interrupted','已停止'],['needsInput','等待回复'],['needsApproval','等待授权']]){const option=node('option','',label);option.value=value;stateSelect.append(option);}stateSelect.value='completed';
+    for(const [value,label] of [['inProgress','运行中'],['completed','已完成'],['failed','运行失败'],['interrupted','已停止'],['needsInput','等待回复'],['needsApproval','等待授权']]){const option=node('option','',label);option.value=value;stateSelect.append(option);}stateSelect.value='completed';
     const previewActions=node('div','chat-preview-actions');previewActions.append(button('恢复分区比例',()=>editor.resetSplit()),button('全屏预览',()=>fullPreview(true)));previewControls.append(stateSelect,previewActions);
     const content=node('div','chat-customization-content'),footer=node('footer','chat-customization-footer');
-    const reading=[...surfaces].map(surface=>[surface,{controls:[...surface.querySelectorAll('.chat-turn-completion')].map(n=>[n,n.__chatOpen,n.__chatGroupOpen]),groups:[...surface.querySelectorAll('.chat-process-group')].map(n=>[n,n.__open]),cards:[...surface.querySelectorAll('.chat-activity-card')].map(n=>[n,n.open,n.dataset.wrap])}]);
+    const reading=[...surfaces].flatMap(surface=>[...surface.querySelectorAll('.chat-activity-card')].map(n=>[n,n.open,n.dataset.wrap]));
     editor={reading,original,draft:structuredClone(original),dialog,title,exit,layout:layoutOf(surface),preview,content,opener:document.activeElement};
     applySurface(preview,editor.layout);
     editor.simulation=new ChatCustomizationPreview({surface:preview,node,button,layout:()=>editor.layout});
@@ -143,12 +157,51 @@
     slider(text,'气泡内边距','bubblePadding',0,24,p.bubblePadding??{compact:4,standard:6,relaxed:8}[resolved.density],'px',true);
     const actions=section('消息操作');select(actions,'按钮样式','actionStyle',[['icons','图标'],['text','文字'],['both','图标与文字']]);slider(actions,'图标大小','iconSize',14,28,p.iconSize);
     const align=[['start','靠左'],['center','居中'],['end','靠右']];select(actions,'用户操作对齐','userAlign',align);select(actions,'回复操作对齐','assistantAlign',align);orderControls(actions,'actionOrder',ChatPreferences.actions,'hiddenActions');
-    const process=section('中间过程');select(process,'默认折叠','processDefault',[['auto','运行中展开，完成后收起'],['open','展开'],['closed','收起']]);
-    if(layout==='narrow')toggle(process,'展开用时时，同时展开思考与执行','expandProcessGroups');
+    const process=section('中间过程');foldingControls(process,p,layout);
     const limit=node('label','chat-customization-row'),check=node('input');check.type='checkbox';check.checked=p.processHeight!==0;check.onchange=()=>{change('processHeight',check.checked?35:0);render();};limit.append(node('span','','限制过程区域高度'),check);process.append(limit);
     if(p.processHeight)slider(process,'最大高度','processHeight',20,60,p.processHeight,'%');
     toggle(process,'默认展开输入','inputOpen');toggle(process,'默认展开输出','outputOpen');toggle(process,'代码自动换行','codeWrap');
     const workspace=section('工作区');select(workspace,'标签栏','workspaceMode',[['auto','按需显示'],['pinned','固定显示']]);orderControls(workspace,'toolOrder',ChatPreferences.tools);
+  }
+  function foldingControls(parent,p,layout){
+    const compact=layout==='narrow',table=node('table','chat-folding');
+    const head=table.createTHead().insertRow(),body=table.createTBody();
+    for(const text of ['默认展开','运行中','完成后'])head.append(node('th','',text));
+    const running=chatProcessDefaults(p,compact,'inProgress'),completed=chatProcessDefaults(p,compact,'completed');
+    function row(label,icon){
+      const tr=body.insertRow(),name=node('th'),title=node('span');
+      name.scope='row';title.append(icon,node('span','',label));name.append(title);tr.append(name);return tr;
+    }
+    function preview(key,value,phase){
+      change(key,value);
+      editor.simulation.previewFolding(phase,key);
+    }
+    function check(tr,label,on,update){
+      const hit=node('label'),input=node('input');input.type='checkbox';input.checked=on;
+      input.setAttribute('aria-label',t(label));input.onchange=()=>update(input.checked);
+      hit.append(input);tr.insertCell().append(hit);
+    }
+    const turn=row('用时',BridgeUIIcons.create('time'));
+    function setTurn(phase){
+      const mode=running.turn?(completed.turn?'open':'running'):(completed.turn?'completed':'closed');
+      preview('processDefault',running.turn&&completed.turn===!compact?'auto':mode,phase);
+    }
+    check(turn,'运行中展开用时',running.turn,on=>{running.turn=on;setTurn('inProgress');});
+    check(turn,'完成后展开用时',completed.turn,on=>{completed.turn=on;setTurn('completed');});
+    if(compact){
+      const group=row('思考与执行',chatProcessIcon('process'));
+      check(group,'运行中展开思考与执行',running.group,on=>preview('runningGroupsOpen',on,'inProgress'));
+      check(group,'完成后展开思考与执行',completed.group,on=>preview('expandProcessGroups',on,'completed'));
+    }
+    const step=row('执行详情',chatProcessIcon('command')),mode=node('select');
+    mode.setAttribute('aria-label',t('运行中展开执行详情'));
+    for(const [value,label] of [['closed','全部收起'],['active','仅执行中'],['open','全部展开']]){
+      const option=node('option','',label);option.value=value;mode.append(option);
+    }
+    mode.value=p.runningDetails;mode.onchange=()=>preview('runningDetails',mode.value,'inProgress');
+    step.insertCell().append(mode);
+    check(step,'完成后展开执行详情',p.completedDetailsOpen,on=>preview('completedDetailsOpen',on,'completed'));
+    parent.append(table);
   }
   function orderControls(parent,key,allowed,hiddenKey){
     const list=node('div','chat-customization-order'),values=editor.draft.chatLayouts[editor.layout][key];

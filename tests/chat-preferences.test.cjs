@@ -19,3 +19,16 @@ test('completed process group expansion is opt in and survives shared appearance
   assert.equal(value.chatLayouts.narrow.expandProcessGroups,true);assert.equal(value.chatLayouts.wide.expandProcessGroups,false);
   assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(value))),value);
 });
+test('legacy process choices and new per-phase preferences round trip without mixing layouts',()=>{
+  for(const processDefault of ['auto','open','closed','running','completed']){
+    const value=preferences.layouts({narrow:{processDefault,expandProcessGroups:true}});
+    assert.equal(value.narrow.processDefault,processDefault);
+    assert.equal(value.narrow.runningGroupsOpen,true);assert.equal(value.narrow.expandProcessGroups,true);
+    assert.equal(value.narrow.runningDetails,'closed');assert.equal(value.narrow.completedDetailsOpen,false);
+    assert.deepEqual(value.wide,preferences.defaults('wide'));
+  }
+  const layouts=preferences.layouts({wide:{runningDetails:'active',completedDetailsOpen:true,outputOpen:false},
+    narrow:{runningGroupsOpen:false,runningDetails:'open',inputOpen:false}});
+  assert.deepEqual(appearance.normalize({chatLayouts:JSON.parse(JSON.stringify(layouts))}).chatLayouts,layouts);
+  assert.deepEqual(preferences.normalize({runningGroupsOpen:0,processDefault:null,runningDetails:true,completedDetailsOpen:'true'},'narrow'),preferences.defaults('narrow'));
+});

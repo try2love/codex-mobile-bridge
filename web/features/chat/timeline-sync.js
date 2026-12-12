@@ -287,6 +287,8 @@ class ChatTimelineSync {
   refreshRunning(){
     for(const [key,group] of this.processes){
       const turn=this.turns.get(group.turnId),status=turn?.completionKnown===false&&turn.status==='completed'?undefined:turn?.status;
+      // A disclosure from the rendered turn wins over the live-page default.
+      if(group.open===false&&(status==='inProgress'||status==='completed'||chatTurnStopped(status)))continue;
       if(status==='inProgress')group.open=true;
       if((status==='inProgress'||chatTurnStopped(status)&&group.runningWindow)&&group.loadedVersion!==group.version){
         this.readProcess(key,'recent',this.target.offline?'manual':'live');

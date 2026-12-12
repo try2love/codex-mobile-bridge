@@ -38,11 +38,11 @@ test('completed turn expansion and nested process expansion are separate prefere
   await expect(outer).toHaveAttribute('aria-expanded','false');await outer.click();
   await expect(inner).toBeVisible();await expect(inner).toHaveAttribute('aria-expanded','false');
   await inner.click();await expect(inner).toHaveAttribute('aria-expanded','true');
-  await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','false');
-  const preference=dialog.getByLabel('展开用时时，同时展开思考与执行',{exact:true});await preference.check();
+  await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+  const preference=dialog.getByLabel('完成后展开思考与执行',{exact:true});await preference.check();
   await expect(inner).toHaveAttribute('aria-expanded','true');
   await inner.click();await expect(inner).toHaveAttribute('aria-expanded','false');
-  await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','true');
+  await outer.click();await outer.click();await expect(inner).toHaveAttribute('aria-expanded','false');
   await dialog.getByRole('button',{name:'保存',exact:true}).click();await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
   await page.evaluate(()=>BridgeChatCustomization.open());await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
@@ -55,6 +55,44 @@ test('completed turn expansion and nested process expansion are separate prefere
   expect(await page.evaluate(()=>BridgeAppearance.get().chatLayouts.narrow.expandProcessGroups)).toBe(true);
 });
 
+test('folding matrix previews each phase, keeps child choices and isolates layout defaults',async({page},info)=>{
+  await page.evaluate(()=>BridgeChatCustomization.open());
+  const dialog=page.locator('.chat-customization'),sample=dialog.locator('.chat-customization-preview');
+  const matrix=dialog.locator('.chat-folding'),turn=sample.locator('.chat-turn-completion');
+  const group=sample.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle');
+  const step=sample.locator('[data-key=preview-command]'),thought=sample.locator('[data-key=preview-reasoning]');
+  const state=dialog.getByLabel('示例运行状态'),details=matrix.getByLabel('运行中展开执行详情');
+  const running=matrix.getByLabel('运行中展开用时'),completed=matrix.getByLabel('完成后展开用时');
+  await dialog.getByRole('button',{name:'窄屏',exact:true}).click();
+  await expect(running).toBeChecked();await expect(completed).not.toBeChecked();
+  await details.selectOption('active');await expect(state).toHaveValue('inProgress');
+  await expect(step).toHaveAttribute('open');await expect(thought).not.toHaveAttribute('open');
+  await expect(turn).not.toHaveClass(/is-stuck/);
+  await matrix.evaluate(n=>n.scrollIntoView({block:'start'}));
+  await page.screenshot({animations:'disabled',path:info.outputPath('folding.png')});
+  await details.selectOption('open');await expect(thought).toHaveAttribute('open');
+  await matrix.getByLabel('运行中展开思考与执行').uncheck();
+  await expect(group).toHaveAttribute('aria-expanded','false');
+  await running.uncheck();await expect(turn).toHaveAttribute('aria-expanded','false');
+  await expect(details).toHaveValue('open');await expect(details).toBeEnabled();
+  await completed.check();await expect(state).toHaveValue('completed');
+  await expect(turn).toHaveAttribute('aria-expanded','true');await expect(group).toHaveAttribute('aria-expanded','false');
+  await matrix.getByLabel('完成后展开思考与执行').check();await expect(step).not.toHaveAttribute('open');
+  await matrix.getByLabel('完成后展开执行详情').check();await expect(step).toHaveAttribute('open');
+  await expect(step.locator('[data-part=output] pre')).toBeVisible();
+  await state.selectOption('failed');await expect(sample.locator('.chat-turn-outcome')).toContainText('测试超时');
+  await sample.locator('.chat-preview-timeline').evaluate(n=>n.scrollTop=0);await turn.click();
+  await expect(turn).toHaveAttribute('aria-expanded','false');await expect(sample.locator('.chat-turn-outcome')).toBeVisible();
+  await dialog.getByRole('button',{name:'宽屏',exact:true}).click();
+  await expect(matrix.getByText('思考与执行')).toHaveCount(0);await expect(running).toBeChecked();await expect(completed).toBeChecked();
+  await expect(details).toHaveValue('closed');await completed.uncheck();
+  await expect(turn).toHaveAttribute('aria-expanded','false');
+  await dialog.getByRole('button',{name:'保存',exact:true}).click();
+  const saved=await page.evaluate(()=>BridgeAppearance.get().chatLayouts);
+  expect(saved.narrow).toMatchObject({processDefault:'completed',runningGroupsOpen:false,expandProcessGroups:true,runningDetails:'open',completedDetailsOpen:true});
+  expect(saved.wide).toMatchObject({processDefault:'running',runningDetails:'closed',completedDetailsOpen:false});
+});
+
 test('preview splitter preserves edits and sample reading, clamps and remembers each viewport',async({page},info)=>{
   const narrow=page.viewportSize().width<=720;
   await page.evaluate(()=>BridgeChatCustomization.open());const dialog=page.locator('.chat-customization'),handle=dialog.getByRole('separator',{name:'调整预览与设置区域'});
@@ -62,6 +100,7 @@ test('preview splitter preserves edits and sample reading, clamps and remembers 
   await expect(handle).toHaveAttribute('aria-orientation',narrow?'horizontal':'vertical');
   await dialog.getByLabel('示例运行状态').selectOption('needsInput');
   const preview=dialog.locator('.chat-customization-preview'),output=preview.locator('[data-part=output]');
+  await preview.locator('[data-key=preview-command]>summary').click();
   await output.locator('summary').click();await expect(output).not.toHaveAttribute('open');
   await preview.getByLabel('示例消息').fill('示例草稿');
   await dialog.getByLabel('按钮样式',{exact:true}).selectOption('both');
@@ -278,9 +317,16 @@ test('large text and English controls remain usable in dark mode',async({page},i
   expect(await dialog.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
   const save=dialog.getByRole('button',{name:'Save',exact:true});await expect(save).toBeVisible();
   const bounds=await save.boundingBox();expect(bounds.y+bounds.height).toBeLessThanOrEqual(page.viewportSize().height);
+  if(info.project.name.endsWith('narrow'))await page.setViewportSize({width:320,height:700});
+  const matrix=dialog.locator('.chat-folding');
+  await matrix.getByRole('combobox').selectOption('active');
+  await matrix.evaluate(n=>n.scrollIntoView({block:'start'}));
+  expect(await matrix.evaluate(n=>[n.parentElement,...n.querySelectorAll('th,td')].every(cell=>cell.scrollWidth<=cell.clientWidth+1))).toBe(true);
+  await page.screenshot({animations:'disabled',path:info.outputPath('folding-dark-en.png')});
   await dialog.locator('.chat-customization-content').evaluate(n=>n.scrollTop=n.scrollHeight);
   await expect(dialog.getByLabel('Tab bar',{exact:true})).toBeVisible();
   await page.screenshot({animations:'disabled',path:info.outputPath('customize-dark-en.png')});
+  await matrix.getByRole('combobox').selectOption('closed');
   await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await expect(dialog).toHaveCount(0);
 });
 
@@ -320,11 +366,14 @@ test('sample chat supports full preview, tools, local sends and safe exit',async
   await dialog.getByRole('button',{name:'全屏预览',exact:true}).click();
   await expect(dialog).toHaveClass(/is-full-preview/);
   await expect(dialog.getByRole('button',{name:'退出预览',exact:true})).toBeVisible();
-  const clock=preview.locator('.chat-turn-locator');await expect(clock).toBeVisible();await clock.click();await expect(clock).toHaveClass(/is-locating/);
-  await expect(clock).not.toHaveClass(/is-locating/,{timeout:4000});
+  const clock=preview.locator('.chat-turn-locator');await expect(clock).toBeVisible();
+  await preview.locator('.chat-preview-timeline').evaluate(n=>n.scrollTop=0);await expect(clock).not.toHaveClass(/is-stuck/);
+  await clock.click();await expect(clock).toHaveAttribute('aria-expanded','false');
+  await clock.click();await expect(clock).toHaveAttribute('aria-expanded','true');
   const command=preview.locator('[data-key=preview-command]');
   if(!await command.isVisible())await preview.locator('.chat-process-group-toggle').first().click();
   await expect(command).toBeVisible();
+  await command.locator(':scope > summary').click();
   await expect(command.locator('[data-part=output]')).toHaveAttribute('open');
   await command.locator('[data-part=output]>summary').click();await expect(command.locator('[data-part=output]')).not.toHaveAttribute('open');
   await preview.locator('.chat-agent-link').click();await expect(preview.getByRole('region',{name:'子智能体'})).toBeVisible();

@@ -100,6 +100,46 @@ test('late native archive readiness shows saved content while the selected chat 
  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
 });
 
+test('Codex folds follow running steps and retain manual reading across reconnect and completion',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(()=>{
+    const settings=BridgeAppearance.get();
+    for(const layout of ['narrow','wide'])Object.assign(settings.chatLayouts[layout],{processDefault:'running',runningDetails:'active'});
+    BridgeAppearance.commit(settings);
+    const f=readingFixture;
+    const rows=[{key:'ask',role:'user',text:'检查构建。'},{key:'unknown',role:'activity',kind:'step',text:'检查环境'},
+      {key:'live',role:'activity',kind:'commandExecution',status:'inProgress',text:'pwd'},
+      {key:'past',role:'activity',kind:'commandExecution',status:'completed',text:'ls'}];
+    f.show=(cached,finished=false)=>{
+      const items=finished?[...rows,{key:'answer',role:'assistant',phase:'final_answer',text:'构建完成。'}]:rows;
+      const data=items.map((row,order)=>({...row,turnId:'build',id:row.key,version:'v1',order}));
+      f.timeline.sync.accept({index:data,rows:data,turns:[{id:'build',status:finished?'completed':'inProgress'}],files:[],meta:{requests:[]}},{cached});
+    };
+    f.show(false);
+  });
+  const root=page.locator('#messages'),turn=root.locator('.chat-turn-completion');
+  const live=root.locator('[data-key=live]'),past=root.locator('[data-key=past]');
+  await expect(live).toHaveAttribute('open');await expect(root.locator('[data-key=unknown]')).not.toHaveAttribute('open');
+  await past.locator('summary').first().click();await expect(past).toHaveAttribute('open');
+  await turn.click();await expect(turn).toHaveAttribute('aria-expanded','false');
+  await page.evaluate(()=>{readingFixture.show(true);readingFixture.show(false);});
+  await expect(turn).toHaveAttribute('aria-expanded','false');
+  await turn.click();await expect(past).toHaveAttribute('open');
+  await page.evaluate(()=>{
+    const f=readingFixture;f.timeline.following=true;
+    const range=document.createRange();range.selectNodeContents(document.querySelector('[data-key=live] .activity-body'));
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);f.show(false,true);
+  });
+  await expect(turn).toHaveAttribute('aria-expanded','true');
+  await expect(root.locator('[data-key=answer]')).toContainText('构建完成');
+  expect(await turn.evaluate(n=>n.__chatRetained)).toBe(true);
+  await expect(live).toHaveAttribute('open');
+  await page.evaluate(()=>{getSelection().removeAllRanges();readingFixture.timeline.collapseRetained();});
+  await expect(turn).toHaveAttribute('aria-expanded','true');
+  await expect(live).not.toHaveAttribute('open');await expect(past).toHaveAttribute('open');
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
 test('cached running input stays above the timer as process pages and live history arrive',async({page})=>{
  await mount(page,{cached:false});
  await page.evaluate(()=>{
