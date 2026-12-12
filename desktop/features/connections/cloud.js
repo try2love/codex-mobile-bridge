@@ -931,6 +931,7 @@
   function webProfiles(){
     return (profiles||[]).filter(item=>item.configured&&item.enabled&&item.web_access?.allowed===true&&!item.web_access.error);
   }
+  const writeWebAddress=origin=>navigator.clipboard.writeText(origin);
   function renderOverviewAddresses(entries){
     if(!overviewAddresses)return;
     if(statusError)entries=[];
@@ -942,7 +943,7 @@
       if(cached?.entry!==entry||cached.origin!==entry.origin||cached.language!==language){
         const title=t('Web cloud address')+(server?' '+new URL(server).host:'');
         const row=createOverviewAddressRow({
-          url:entry.origin,kind:'cloud',title,copyAddress:()=>api.copy(entry.origin),
+          url:entry.origin,kind:'cloud',title,copyAddress:()=>writeWebAddress(entry.origin),
           openAddress:()=>server?openProfileWebAddress(server,entry):openWebAddress(),
           reportError:()=>feedback(t('Could not copy the web cloud address.'),true),
         });
@@ -1037,7 +1038,7 @@
   };
   const copyWebAddress=async()=>{
     const origin=currentWebAddress();if(!origin||busy)return;
-    try{await navigator.clipboard.writeText(origin);feedback(t('Copied'));}
+    try{await writeWebAddress(origin);feedback(t('Copied'));}
     catch{feedback(t('Could not copy the web cloud address.'),true);}
   };
   $('copy-web').onclick=copyWebAddress;

@@ -86,6 +86,9 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
     ]));
     window.cloudCalls = [];
     window.cloudCopied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: {writeText: async origin => window.cloudCopied.push(origin)},
+    });
     window.cloudGeneration = 1;
     window.cloudOpened = [];
     window.cloudDelay = null;
@@ -107,7 +110,8 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
     window.bridgeDesktop = {
       cloudStatus: async () => window.cloudAggregate(),
       open: async target => { window.cloudOpened.push(target); },
-      copy: async target => { window.cloudCopied.push(target); },
+      // The desktop IPC accepts gateway snapshot URLs only, not cloud service origins.
+      copy: async target => { throw Error('unavailable address'); },
       cloud: async payload => {
         window.cloudCalls.push(copy(payload));
         const matches = filter => filter && Object.entries(filter).every(([key, value]) => payload[key] === value);
@@ -483,9 +487,6 @@ test('network access keeps web actions in account settings and overview keeps el
   const account = page.locator('#cloud-profile-settings');
   await expect(account.locator('[data-cloud-web-address]')).toHaveText(webOrigins[officialOrigin]);
   await page.evaluate(() => {
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true, value: {writeText: async origin => window.cloudCopied.push(origin)},
-    });
     window.feedback = () => {};
   });
   await account.locator('[data-cloud-copy-web]').click();
