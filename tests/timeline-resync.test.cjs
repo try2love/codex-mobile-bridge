@@ -318,3 +318,17 @@ test('outer reading anchors skip rows clipped by a short scrolled process window
  const anchor=context.captureChatScrollAnchor(viewport,container);
  assert.equal(anchor.key,'visible');assert.equal(anchor.offset,15);
 });
+
+test('a step under the pinned clock cannot drag the visible reply away during backfill',()=>{
+ const context=vm.createContext({window:{},document:{}});
+ vm.runInContext(fs.readFileSync('web/features/chat/activity.js','utf8'),context);
+ const viewport={scrollTop:620,getBoundingClientRect:()=>({top:90,bottom:580})};
+ const clock={getBoundingClientRect:()=>({top:98,bottom:132})};
+ const row=(key,top,bottom)=>({dataset:{key},getBoundingClientRect:()=>({top,bottom})});
+ const steps=[row('prior-process',86,108),row('reading',145,192)];
+ const container={__chatGroups:new Map(),querySelector:()=>clock,querySelectorAll:()=>steps};
+ const anchor=context.captureChatScrollAnchor(viewport,container);
+ const next={...steps[1],getBoundingClientRect:()=>({top:565,bottom:612})};
+ context.restoreChatScrollAnchor(viewport,anchor.key==='reading'?next:steps[0],anchor);
+ assert.equal(viewport.scrollTop,1040);
+});
