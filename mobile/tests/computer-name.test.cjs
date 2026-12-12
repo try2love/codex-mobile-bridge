@@ -24,6 +24,15 @@ test('native header defaults to saved connection name and toggles real device na
 test('per-origin preference survives reload and renamed connection is read afresh',()=>{
  const f=fixture('Renamed', 'device');assert.equal(f.name.textContent,'Real Mac');f.clicks.click();assert.equal(f.name.textContent,'Renamed');
 });
+test('a late verified catalog replaces the alias, including an initially empty name',()=>{
+ for(const alias of ['office',null]){
+  const f=fixture(alias);
+  f.context.window.BridgeChannelLink={address:'https://fixed.example'};
+  f.context.window.BridgeMobileChannels.bound();f.events['bridge-computer']();
+  f.clicks.click?.();assert.equal(f.name.textContent,'https://fixed.example');
+  assert.ok(f.computer.title.includes('https://fixed.example'));assert.deepEqual(f.store,{});
+ }
+});
 test('an empty connection name keeps the gateway device label',()=>{
  const f=fixture(null);assert.equal(f.computer.role,undefined);assert.equal(f.clicks.click,undefined);
 });

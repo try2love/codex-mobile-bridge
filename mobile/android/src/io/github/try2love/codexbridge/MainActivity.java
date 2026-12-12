@@ -188,11 +188,18 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   list.setTag(urls);list.removeAllViews();
   for(String url:urls){
    boolean online=record!=null&&times(record).getOrDefault(url,-1L)>=0;
-   LinearLayout line=new LinearLayout(ui.context);TextView dot=text(online?"●":"○",14);
+   LinearLayout line=new LinearLayout(ui.context);line.setGravity(Gravity.CENTER_VERTICAL);line.setBaselineAligned(false);
+   TextView dot=text(online?"●":"○",14);
    dot.setTextColor(online?(ui.dark?0xff73cda6:0xff23815b):mutedColor());line.addView(dot);
-   TextView value=text(url,13);value.setPadding(dp(7),0,0,0);value.setTextColor(mutedColor());line.addView(value);list.addView(line);
+   TextView value=text(url,13);value.setPadding(dp(7),0,0,0);value.setTextColor(mutedColor());value.setSingleLine(false);value.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+   line.addView(value,new LinearLayout.LayoutParams(0,-2,1));list.addView(line);
    if(record==null)homeStates.put(address,dot);
   }
+ }
+ void clearWebCache(){
+  if(web!=null){web.clearCache(true);return;}
+  WebView temporary=new WebView(ui.context);
+  try{temporary.clearCache(true);}finally{temporary.destroy();}
  }
  private int inspectionGeneration=-1;
  private JSONObject channelMenu(){
@@ -259,7 +266,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  private String channelCommand(String cmd){
   JSONObject d=GatewayChannels.record(prefs,origin);if(d==null||cmd==null)return null;
   String key=preferenceKey("channel-mode",origin);
-  if(cmd.equals("mode:auto")||cmd.equals("mode:manual")){channelTicket++;prefs.edit().putString(key,cmd.substring(5)).apply();return channelMenu().toString();}
+  if(cmd.equals("mode:auto")||cmd.equals("mode:manual")){endPeerWindow();rollbackPeer();channelTicket++;prefs.edit().putString(key,cmd.substring(5)).apply();return channelMenu().toString();}
   if(cmd.startsWith("verify:")&&cmd.substring(7).matches("[0-9]{1,12}")){
    String address=origin,id=cmd.substring(7);WebView page=web;
    java.util.function.BooleanSupplier valid=()->resumed&&web==page&&address.equals(origin);
@@ -280,7 +287,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    return "ok";
   }
   if(pendingPeer!=null&&cmd.equals("ready:"+pendingPeer.nonce)){
-   Peer next=pendingPeer;endPeerWindow();pendingPeer=null;return next.commit.getAsBoolean()?"accepted":"expired";
+   Peer next=pendingPeer;endPeerWindow();pendingPeer=null;
+   if(next.commit.getAsBoolean())return "accepted";
+   channelUnavailable();return "expired";
   }
   if(pendingPeer!=null&&cmd.equals("failed:"+pendingPeer.nonce)){
    endPeerWindow();rollbackPeer();Toast.makeText(this,L("信道暂不可达"),Toast.LENGTH_SHORT).show();return "ok";
@@ -307,7 +316,13 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    web.evaluateJavascript("window.dispatchEvent(new Event('bridge-channel-sample'))",null);
    if(inspect||!select)return;
    if(url.equals(address)&&pageReady)web.evaluateJavascript("window.BridgeChannelLink?.check()",null);
-   if(!url.equals(address))moveChannel(address,d,url,requested,false,current,failure);
+   if(!url.equals(address)){
+    boolean started=moveChannel(address,d,url,requested,false,current,failure,accepted->{
+     if(!accepted&&forced!=null&&current.getAsBoolean())channelUnavailable();
+    });
+    if(!started&&forced!=null&&current.getAsBoolean())
+     Toast.makeText(this,L("未能验证此信道的登录，已保留当前连接"),Toast.LENGTH_LONG).show();
+   }
   },()->{if(notifyFailure)channelUnavailable();else if(forced!=null)android.widget.Toast.makeText(this,L("信道暂不可达"),android.widget.Toast.LENGTH_SHORT).show();},()->{
    if(inspect&&inspectionGeneration==screen){inspectionGeneration=-1;if(web!=null)web.evaluateJavascript("window.dispatchEvent(new Event('bridge-channel-sample'))",null);}
   });
@@ -323,12 +338,18 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   JSONObject d=GatewayChannels.record(prefs,address);if(d==null){connect(address+suffix);return;}
   clear();header(true);origin=address;status.setVisibility(View.VISIBLE);final int screen=generation;
   bar.removeAllViews();bar.setVisibility(View.VISIBLE);bar.addView(icon("ic_menu_monitor",L("返回电脑列表"),this::home),new LinearLayout.LayoutParams(dp(48),dp(48)));bar.addView(text(L("连接电脑"),18),new LinearLayout.LayoutParams(0,-2,1));ImageButton menu=icon("ic_more",L("电脑与聊天选项"),()->{});menu.setOnClickListener(v->gatewayMenu(v));bar.addView(menu,new LinearLayout.LayoutParams(dp(48),dp(48)));
-  List<String> targets=addresses(address);Map<String,Long> progress=new HashMap<>();Set<String> loginRequired=new HashSet<>(),incomplete=new HashSet<>();
+  List<String> targets=addresses(address);
+  if("manual".equals(prefs.getString(preferenceKey("channel-mode",address),"auto"))){
+   targets.retainAll(Collections.singleton(address));
+   if(targets.isEmpty()){home();manageComputer(address);return;}
+  }
+  Map<String,Long> progress=new HashMap<>();Set<String> loginRequired=new HashSet<>(),incomplete=new HashSet<>();
   status.setVisibility(View.GONE);LinearLayout panel=ui.column();panel.setGravity(Gravity.CENTER_VERTICAL);panel.setPadding(dp(24),0,dp(24),0);
   entryProgress=panel;root.addView(panel,new LinearLayout.LayoutParams(-1,0,1));TextView title=text(computerName(address),20);panel.addView(title);
   LinearLayout rows=ui.column();rows.setPadding(0,dp(12),0,0);panel.addView(rows);
   Runnable render=()->{rows.removeAllViews();for(String url:targets){
-   LinearLayout line=new LinearLayout(ui.context);TextView host=text(url,14);line.addView(host,new LinearLayout.LayoutParams(0,-2,1));
+   LinearLayout line=new LinearLayout(ui.context);line.setGravity(Gravity.CENTER_VERTICAL);line.setBaselineAligned(false);
+   TextView host=text(url,14);line.addView(host,new LinearLayout.LayoutParams(0,-2,1));
    Long ms=progress.get(url);TextView sample=text(loginRequired.contains(url)?L("需验证登录"):incomplete.contains(url)?L("连接未完成"):ms==null?L("连接中…"):ms<0?"○":ms+" ms",14);sample.setPadding(dp(10),0,0,0);line.addView(sample);line.setPadding(0,dp(5),0,dp(5));rows.addView(line);
   }};
   render.run();
@@ -447,8 +468,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      Peer peer=new Peer(next,id,commit,rollback);rollbackPeer();pendingPeer=peer;
      if(!next.equals(pageOrigin)){
       web.getSettings().setSupportMultipleWindows(true);web.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
-      homeHandler.postDelayed(()->{if(pendingPeer==peer){endPeerWindow();pendingPeer=null;peer.rollback.run();}},12000);
      }
+     homeHandler.postDelayed(()->{if(pendingPeer==peer){endPeerWindow();pendingPeer=null;peer.rollback.run();settled.accept(false);}},12000);
      web.evaluateJavascript("window.BridgeChannelLink?.prepare("+JSONObject.quote(next)+","+JSONObject.quote(peer.nonce)+","+JSONObject.quote(peer.device)+")",null);
     }
    });
@@ -657,7 +678,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    return;
   }
   final String address=origin;final int ticket=generation;final String snapshot=CookieManager.getInstance().getCookie(address+"/");
-  worker.execute(()->{try{JSONObject auth=EventClient.request(address,"/api/auth",null,null);String name=auth.optString("cookieName","codex_mobile_session");String binding=BindingSelection.cookie(CookieManager.getInstance().getCookie(address+"/"),name);JSONObject data=ConnectionDiscovery.descriptor(auth,binding);
+  worker.execute(()->{try{JSONObject auth=EventClient.request(address,"/api/auth",null,null);String name=auth.optString("cookieName","codex_mobile_session");String binding=BindingSelection.cookie(CookieManager.getInstance().getCookie(address+"/"),name);JSONObject data=ConnectionDiscovery.optionalDescriptor(auth,binding);
    GatewayChannels.Enrollment enrollment=auth.optBoolean("authenticated")&&auth.optBoolean("trustedDevice")?GatewayChannels.enroll(this,prefs,address,auth.optJSONObject("mobileRoutes"),name,EventClient.tokenValue(binding)):null;
    runOnUiThread(()->{String current=BindingSelection.match(snapshot,CookieManager.getInstance().getCookie(address+"/"),name);
     if(ticket!=generation||!saved().contains(address)||current.isEmpty()||!binding.equals(current))return;
@@ -693,6 +714,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
        entries.removeIf(other->!other.equals(address)&&id.equals(GatewayChannels.identity(this,prefs,other)));
        edit.putString("channels:"+address,channels.toString()).putString("channel-anchor:"+id,channels.getString("anchor")).putStringSet("origins",entries).putLong("last-opened:"+id,legacyRecent).putLong("recent-connected:"+id,connectedRecent).apply();
        if(replaced){manifestReads.remove(id);MonitorService.bindingsChanged();}
+       JSONArray unbound=channels.optJSONArray("unbound");
+       if(unbound!=null&&unbound.length()>0)refreshRoutes(address,channels,address,enrollment.root);
       }
      }
     }catch(Exception ignored){}}
@@ -701,7 +724,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     uu.scope=auth.optBoolean("authenticated")&&("Windows".equals(platform)||"Darwin".equals(platform))?UURemote.device(name):"";
     uuAvailability=!uu.scope.isEmpty()?"ready":auth.optBoolean("authenticated")&&!platform.isEmpty()?"unsupported":"unavailable";
     if(web!=null)web.evaluateJavascript("window.BridgeUURemote?.refresh()",null);
-    if(enrollment!=null&&web!=null)web.evaluateJavascript("window.BridgeMobileChannels?.bound()",null);
+    if(web!=null&&origin.equals(address)&&GatewayChannels.record(prefs,address)!=null)
+     web.evaluateJavascript("window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event('bridge-channel-sample'))",null);
     if(data!=null)prefs.edit().putString("connection:"+address,data.toString()).apply();else prefs.edit().remove("connection:"+address).apply();});
   }catch(Exception ignored){runOnUiThread(()->{if(ticket==generation&&address.equals(origin)){uuAvailability="unavailable";if(web!=null)web.evaluateJavascript("window.BridgeUURemote?.refresh()",null);}});}});
  }
@@ -1155,7 +1179,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      String response=channelCommand(value);if(response!=null){result.confirm(response);return true;}
      if("settled".equals(value)){Runnable retry=deferredRoute;deferredRoute=null;if(retry!=null)retry.run();}
      else if("probe".equals(value))raceActive(view.getUrl(),false,null,true);
-     else if(value!=null&&value.startsWith("pick:"))raceActive(view.getUrl(),false,value.substring(5),false);
+     else if(value!=null&&value.startsWith("pick:")){
+      if(!raceActive(view.getUrl(),false,value.substring(5),false))channelUnavailable();
+     }
      result.confirm(channelMenu().toString());return true;
     }
     if(prompt.equals("codexbridge-channel-failure:"+clipboardToken)){

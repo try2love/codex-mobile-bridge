@@ -43,6 +43,9 @@ final class MobileStrings {
   values.put("离线聊天","Offline chats");
   values.put("离线会话","Offline session");
   values.put("保留的离线记录","Retained offline history");
+  values.put("未能验证此信道的登录，已保留当前连接","Could not verify sign-in for this channel. Your current connection is unchanged.");
+  values.put("清理网页缓存","Clear web cache");values.put("清理","Clear");values.put("无法清理网页缓存","Could not clear web cache");
+  values.put("下次打开网页时可能需要重新下载资源。保留登录、草稿和离线记录。","Pages may need to download resources again. Sign-ins, drafts and offline records are kept.");
   values.put("存储空间","Storage");values.put("正在统计…","Calculating…");
   values.put("本机数据","Local data");values.put("缓存","Cache");values.put("合计","Total");
   values.put("离线数据库","Offline database");values.put("数据库日志","Database journals");

@@ -84,3 +84,16 @@ test('entry never falls back to a disabled origin on failed or revoked transfers
  await assert.rejects(session.first(f.address,()=>true),/暂不可达/);assert.equal(rollbacks,1);
  f.channels.toggle(d,f.address);assert.equal(await session.first(f.address,()=>true),f.address);assert.equal(rollbacks,2);
 });
+
+test('a password login during first page discovery is replayed and a mode change cannot wedge enrollment',async()=>{
+ const f=fixture();await f.channels.init({});
+ const guard=new (load('DocumentGuard',f.c))();guard.navigate(f.address);
+ const Session=load('ChannelSession',f.c),controller={getUrl:()=>f.address,runJavaScript:async s=>f.scripts.push(s)};
+ const session=new Session(controller,guard,f.channels,{localNetwork:true},()=>{},()=>{});session.reset(f.address);
+ const original=f.channels.enroll.bind(f.channels);let finish,calls=0;
+ f.channels.enroll=(...args)=>++calls===1?new Promise(resolve=>{finish=resolve;}):original(...args);
+ const initial=session.enroll();session.command('authenticated');finish(null);await initial;
+ await new Promise(setImmediate);assert.equal(f.channels.record(f.address)?.endpoints.length,3);
+ const pending=session.enroll();session.command('mode:manual');await pending;
+ const before=calls;await session.enroll();assert.ok(calls>before);session.stop();
+});

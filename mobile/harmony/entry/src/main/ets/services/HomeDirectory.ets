@@ -5,7 +5,7 @@ import { GatewayHttp } from './GatewayHttp';
 
 export interface HomeClient { id: string; unread: number; connected: boolean; }
 export interface HomeSnapshot { base: string; online: boolean; clients: HomeClient[]; name?: string; }
-export interface HomeEntry { id: string; address: string; name: string; device: CloudDevice | null; recent: number; }
+export interface HomeEntry { id: string; address: string; name: string; device: CloudDevice | null; recent: number; alternatives?: string[]; }
 
 /** Native home summaries are read-only and bound to the current cookie/grant.
  * They never restore credentials, open a workspace, or replay notifications. */

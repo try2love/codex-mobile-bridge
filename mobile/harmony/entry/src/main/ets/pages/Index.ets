@@ -1,4 +1,5 @@
 import { CachePage } from './CachePage';
+import { StoragePage } from './StoragePage';
 import { notificationManager } from '@kit.NotificationKit';
 import { GatewayHttp } from '../services/GatewayHttp';
 import { DshMobileStore, DshEntry } from '../services/DshMobile';
@@ -85,6 +86,7 @@ struct Index {
   @State inboxLoading: boolean = false;
   @State inboxError: string = '';
   @State inboxSource: string = '';
+  @State storageOpen: boolean = false;
   @State cacheOpen: boolean = false;
   @State cacheInitial: number = 0;
   private inboxSnapshot: ArchiveObject | null = null;
@@ -143,10 +145,14 @@ struct Index {
     this.webBackRevision++; this.webBackPending = false;
     this.animate(() => { this.inWeb = false; this.settingsOpen = false; }); this.updateForeground(); this.syncTheme(); this.refreshHome();
   }
+  private alternatives(address: string): string[] {
+    const record = this.channels.record(address);
+    return record ? this.channels.enabled(record).filter(item => item !== address) : [];
+  }
   private rebuildHome(): void {
     const rows: HomeEntry[] = this.store.list().map(address => ({ id: address, address,
       name: this.store.name(address) === address ? this.homeSnapshots.find(row => row.base === address)?.name || address.replace(/^https?:\/\//, '') : this.store.name(address),
-      device: null, recent: this.store.recent(this.channels.record(address)?.deviceId || address) } as HomeEntry));
+      device: null, alternatives: this.alternatives(address), recent: this.store.recent(this.channels.record(address)?.deviceId || address) } as HomeEntry));
     for (const device of this.cloud.directory()['devices'] as CloudDevice[] || []) {
       if (this.cloud.hideUnpaired() && !HomeDirectory.paired(device)) { continue; }
       const id = 'cloud:' + device.profile + ':' + device.gateway.id;
@@ -1105,6 +1111,7 @@ struct Index {
     if (this.managingChannels) { this.closeChannels(); return true; }
     if (this.managedComputer) { this.animate(() => { this.managedComputer = null; }); return true; }
     if (this.updateOpen) { this.animate(() => { this.updateOpen = false; }); this.updater.cancel(); return true; }
+    if (this.storageOpen) { this.animate(() => { this.storageOpen = false; }); return true; }
     if (this.cacheOpen) { this.animate(() => { this.cacheOpen = false; }); return true; }
     if (this.dshTarget) { this.animate(() => { this.dshTarget = ''; this.dshId = ''; }); this.refreshHome(); return true; }
     if (this.dshInputOpen) { this.animate(() => { this.dshInputOpen = false; this.dshInput = ''; }); return true; }
@@ -1175,9 +1182,15 @@ struct Index {
             .stroke(this.homeStatus(entry) === '在线' ? (this.dark ? '#73CDA6' : '#23815B') : this.c('muted')).strokeWidth(1.5)
           Text(this.L(this.homeStatus(entry))).fontSize(13).fontColor(this.c('muted'))
           if (entry.device) { Text(this.L(HomeDirectory.paired(entry.device) ? '已配对' : '未配对')).fontSize(13).fontColor(this.c('muted')) }
-        }.width('100%')
-        Text(entry.device ? entry.device.source : entry.address).fontSize(13).fontColor(this.c('muted')).width('100%')
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(entry.device ? entry.device.source : entry.address).layoutWeight(1).fontSize(13)
+            .wordBreak(WordBreak.BREAK_ALL).fontColor(this.c('muted'))
+        }.width('100%').alignItems(VerticalAlign.Center)
+        ForEach(entry.alternatives || [], (address: string) => {
+          Row({ space: 8 }) {
+            Circle().width(8).height(8).fill(Color.Transparent).stroke(this.c('muted')).strokeWidth(1.5)
+            Text(address).layoutWeight(1).fontSize(13).wordBreak(WordBreak.BREAK_ALL).fontColor(this.c('muted'))
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }, (address: string) => address)
       }.width('100%').constraintSize({ minHeight: 72 }).onClick(() => { this.openHomeEntry(entry); })
         .accessibilityText(this.L('连接 ') + entry.name).enabled(!this.opening && !this.scanning)
       Row({ space: 8 }) {
@@ -1488,6 +1501,8 @@ struct Index {
                   PhoneDivider()
                   PhoneRow({ label: '保留的离线记录', icon: 'history', action: () => { this.records().catch(() => { this.toast('无法读取离线缓存'); }); } })
                   PhoneDivider()
+                  PhoneRow({ label: '存储空间', action: () => { this.animate(() => { this.storageOpen = true; }); } })
+                  PhoneDivider()
                   PhoneRow({ label: '清除离线缓存', action: () => { this.records().then(() => { this.recordsOpen = false; this.cacheInitial = 0; this.animate(() => { this.cacheOpen = true; }); }).catch(() => { this.toast('无法读取离线缓存'); }); } })
                   PhoneDivider()
                   PhoneRow({ label: '应用更新', icon: 'refresh', value: this.latestVersion || MobileIdentity.version(), action: () => {
@@ -1608,7 +1623,10 @@ struct Index {
       }
       if (this.offlineAccount) {
         OfflinePage({ archive: this.archive, account: this.offlineAccount, historyOnly: this.recordsOpen, transfers: this.transfer, prefs: this.prefs,
-          onClose: () => { this.offlineAccount = null; this.updateForeground(); },
+          onClose: () => {
+            this.offlineAccount = null;
+            if (this.recordsOpen) { this.recordsOpen = false; this.home(); } else { this.updateForeground(); }
+          },
           onReconnect: () => { this.reconnectOffline().catch(() => { this.toast('无法重新连接电脑'); }); }
         })
       }
@@ -1654,6 +1672,9 @@ struct Index {
             }.padding(20).width('100%').constraintSize({ maxWidth: 680 })
           }.layoutWeight(1).width('100%').align(Alignment.Top)
         }.width('100%').height('100%').backgroundColor(this.c('page')).transition(TransitionEffect.OPACITY)
+      }
+      if (this.storageOpen) {
+        StoragePage({ onClose: () => { this.animate(() => { this.storageOpen = false; }); } })
       }
       if (this.cacheOpen) {
         CachePage({ archive: this.archive, accounts: this.offlineAccounts, initial: this.cacheInitial,

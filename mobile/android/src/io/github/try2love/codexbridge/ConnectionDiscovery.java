@@ -20,6 +20,10 @@ final class ConnectionDiscovery {
  static String hex(byte[] bytes){StringBuilder s=new StringBuilder();for(byte b:bytes)s.append(String.format("%02x",b&255));return s.toString();}
  static String hash(String value)throws Exception{return hex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
  static String secret(String cookie){return cookie==null||!cookie.contains("=")?"":cookie.substring(cookie.indexOf('=')+1);}
+ // Optional relay discovery must not block the gateway's own signed route catalog.
+ static JSONObject optionalDescriptor(JSONObject auth,String cookie){
+  try{return descriptor(auth,cookie);}catch(Exception invalid){return null;}
+ }
  static JSONObject descriptor(JSONObject auth,String cookie)throws Exception {
   JSONObject d=auth.optJSONObject("connection");String secret=secret(cookie);
   if(!auth.optBoolean("authenticated")||d==null||secret.isEmpty())return null;

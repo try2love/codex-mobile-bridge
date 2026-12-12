@@ -15,7 +15,7 @@ export class ChannelPeer {
   opened: boolean = false;
   constructor(target: string, script: string) { this.target = target; this.script = script; }
 }
-interface PendingRoute { peer: ChannelPeer; lease: RouteLease; commit: () => boolean; }
+interface PendingRoute { peer: ChannelPeer; lease: RouteLease; commit: () => boolean; manual: boolean; }
 interface ChannelSample { url: string; ms: number; }
 
 /** The main WebView never navigates during a handoff. Shared channel-link owns reads and pending writes. */
@@ -29,6 +29,8 @@ export class ChannelSession {
   private times: Map<string, number> = new Map();
   private probing: boolean = false;
   private enrolling: boolean = false;
+  private enrollmentEpoch: number = 0;
+  private loginPending: boolean = false;
   private changed: (address: string) => void;
   private status: (message: string) => void;
   private controller: webview.WebviewController;
@@ -45,6 +47,7 @@ export class ChannelSession {
   }
   reset(address: string): void { this.stop(); this.active = address; this.document = address; }
   stop(): void {
+    this.enrollmentEpoch++; this.loginPending = false;
     this.ticket++; this.channels.cancel(); clearTimeout(this.timer); clearTimeout(this.deadline);
     this.pending?.lease.rollback(); this.pending = null; this.probing = false; this.enrolling = false;
   }
@@ -59,6 +62,7 @@ export class ChannelSession {
   }
   async enroll(): Promise<void> {
     if (this.enrolling || !this.guard.foreground || !this.active || CloudScope.get(this.active)) { return; }
+    const epoch = this.enrollmentEpoch;
     this.enrolling = true;
     const address = this.active, ticket = this.ticket, generation = this.guard.generation, revision = this.channels.revision;
     const current = (): boolean => this.live(ticket, generation, revision, address);
@@ -66,8 +70,15 @@ export class ChannelSession {
       const d = await this.channels.enroll(address, current);
       if (d && current()) { this.changed(address); this.evaluate('window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event("bridge-channel-sample"))'); this.check('network'); }
     } catch {} finally {
-      if (ticket === this.ticket) { this.enrolling = false; }
-      if (ticket === this.ticket && this.guard.foreground) { clearTimeout(this.timer); this.timer = setTimeout(() => { this.check('tick'); this.enroll(); }, 30000); }
+      if (epoch === this.enrollmentEpoch) {
+        this.enrolling = false;
+        clearTimeout(this.timer);
+        const replay = this.loginPending; this.loginPending = false;
+        if (this.guard.foreground) {
+          if (replay) { this.enroll(); }
+          else { this.timer = setTimeout(() => { this.check('tick'); this.enroll(); }, 30000); }
+        }
+      }
     }
   }
   menu(): string {
@@ -76,12 +87,23 @@ export class ChannelSession {
     return JSON.stringify({ rows, current: this.active, mode: this.channels.mode(d), localNetwork: this.network.localNetwork, probing: this.probing });
   }
   command(value: string): string | null {
+    if (value === 'authenticated' && this.guard.foreground && this.active && !CloudScope.get(this.active)) {
+      if (this.enrolling) { this.loginPending = true; } else { this.enroll(); }
+      return 'queued';
+    }
     const d = this.channels.record(this.active); if (!d || value.length > 32768 || CloudScope.get(this.active)) { return null; }
     if (value === 'failure') { this.check('error'); return 'ok'; }
     if (value === 'read' || value === 'settled') { return this.menu(); }
-    if (value.startsWith('mode:')) { this.pending?.lease.rollback(); this.pending = null; this.ticket++; this.channels.setMode(d, value.slice(5)); return this.menu(); }
+    if (value.startsWith('mode:')) { this.pending?.lease.rollback(); this.pending = null; this.ticket++; this.probing = false; this.channels.setMode(d, value.slice(5)); return this.menu(); }
     if (value === 'probe') { this.race(d, this.channels.enabled(d), true); return this.menu(); }
-    if (value.startsWith('pick:')) { this.race(d, [value.slice(5)], false); return this.menu(); }
+    if (value.startsWith('pick:')) {
+      const target = value.slice(5);
+      if (target !== this.active && this.channels.enabled(d).includes(target)) {
+        this.pending?.lease.rollback(); this.pending = null; clearTimeout(this.deadline);
+        this.race(d, [target], false, true);
+      }
+      return this.menu();
+    }
     if (/^verify:[0-9]{1,12}$/.test(value)) {
       const id = value.slice(7), address = this.active, ticket = this.ticket, generation = this.guard.generation, revision = this.channels.revision;
       const current = (): boolean => this.live(ticket, generation, revision, address);
@@ -108,11 +130,11 @@ export class ChannelSession {
       this.pending = null; clearTimeout(this.deadline); return pending.commit() ? 'accepted' : 'expired';
     }
     if (pending && value === 'failed:' + pending.peer.id) {
-      this.pending = null; clearTimeout(this.deadline); pending.lease.rollback(); return 'ok';
+      this.pending = null; clearTimeout(this.deadline); pending.lease.rollback(); if (pending.manual) { this.unavailable(); } return 'ok';
     }
     return null;
   }
-  private async race(d: RouteCatalog, targets: string[], inspect: boolean): Promise<void> {
+  private async race(d: RouteCatalog, targets: string[], inspect: boolean, manual: boolean = false): Promise<void> {
     if (this.pending || !targets.length || (inspect && this.probing)) { return; }
     const ticket = inspect ? this.ticket : ++this.ticket, address = this.active, generation = this.guard.generation, revision = this.channels.revision;
     const current = (): boolean => this.live(ticket, generation, revision, address);
@@ -120,12 +142,15 @@ export class ChannelSession {
     try {
       await this.channels.probe(d, targets, current, (target, ms) => {
         this.times.set(target, ms); this.evaluate('window.dispatchEvent(new Event("bridge-channel-sample"))');
-        if (!inspect && !chosen && ms >= 0 && target !== address) { chosen = true; this.move(d, target, current).catch(() => {}); }
+        if (!inspect && !chosen && ms >= 0 && target !== address) { chosen = true; this.move(d, target, current, manual).catch(() => { if (manual && current()) { this.unavailable(); } }); }
       });
-    } finally { if (current()) { this.probing = false; this.evaluate('window.dispatchEvent(new Event("bridge-channel-sample"))'); } }
+    } catch {} finally { if (current()) {
+      if (manual && !chosen) { this.unavailable(); }
+      this.probing = false; this.evaluate('window.dispatchEvent(new Event("bridge-channel-sample"))'); } }
   }
-  private async move(d: RouteCatalog, target: string, current: () => boolean): Promise<void> {
-    const lease = await this.channels.stage(d, this.active, target, current); if (!lease) { return; }
+  private unavailable(): void { this.status('当前信道不可达，可手动切换连接信道'); }
+  private async move(d: RouteCatalog, target: string, current: () => boolean, manual: boolean): Promise<void> {
+    const lease = await this.channels.stage(d, this.active, target, current); if (!lease) { if (manual && current()) { this.unavailable(); } return; }
     if (!lease.valid()) { lease.rollback(); return; }
     const peer = new ChannelPeer(target, '');
     peer.script = this.source + ';window.BridgeChannelLink.worker(' + JSON.stringify(this.document) + ',' + JSON.stringify(peer.id) + ',' + JSON.stringify(d.deviceId) + ')';
@@ -135,8 +160,8 @@ export class ChannelSession {
       const name = lease.cookie.slice(0, lease.cookie.indexOf('=')); DeviceBinding.capture(target, lease.cookie, name).catch(() => {});
       webview.WebCookieManager.saveCookieAsync().catch(() => {}); this.status(''); return true;
     };
-    this.pending = { peer, lease, commit };
-    this.deadline = setTimeout(() => { if (this.pending?.peer === peer) { lease.rollback(); this.pending = null; } }, 12000);
+    this.pending = { peer, lease, commit, manual };
+    this.deadline = setTimeout(() => { if (this.pending?.peer === peer) { lease.rollback(); this.pending = null; if (manual && current()) { this.unavailable(); } } }, 12000);
     this.evaluate('window.BridgeChannelLink?.prepare(' + JSON.stringify(target) + ',' + JSON.stringify(peer.id) + ',' + JSON.stringify(d.deviceId) + ')');
   }
   takePeer(target: string): ChannelPeer | null {

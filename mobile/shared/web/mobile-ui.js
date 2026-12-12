@@ -13,6 +13,8 @@
     '.bridge-mobile .phone-header { min-height: 56px; padding: 4px 64px 4px 16px; }',
     '.bridge-mobile.bridge-authenticated .phone-header { display: none !important; }',
     '.bridge-mobile aside { padding-top: 0; }',
+    '.bridge-mobile:not([data-theme=dark]) :is(aside,.ds-list,.client-swipe-preview,.client-swipe-page){background-color:var(--page)}',
+    '.bridge-mobile .channel-option span:nth-child(2){min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:start}',
     '.bridge-mobile .list-heading { min-height: 56px; padding-right: 48px; }',
     '.bridge-mobile .list-heading button { height: 48px; display: inline-flex; align-items: center; justify-content: center; margin: 0; }',
     '.bridge-mobile .chat-head { min-height: 56px; padding: 4px 64px 4px 8px; gap: 6px; }',
@@ -314,22 +316,30 @@
   const name = document.getElementById('computer-name');
   if (computer && name) {
     const connectionName = '__BRIDGE_CONNECTION_NAME__';
-    if (bound) {
-      const renderAddress = () => {const address=window.BridgeChannelLink?.address||location.origin;name.textContent=address;computer.title=connectionName+' · '+address;};
-      document.addEventListener('bridge-computer',renderAddress);window.addEventListener('bridge-channel-changed',renderAddress);renderAddress();
-    } else if (connectionName) {
+    const renderAddress = () => {
+      if(!bound)return;
+      const address=window.BridgeChannelLink?.address||location.origin;
+      name.textContent=address;computer.title=connectionName?connectionName+' — '+address:address;
+      computer.removeAttribute?.('role');computer.removeAttribute?.('tabindex');computer.removeAttribute?.('aria-label');
+    };
+    document.addEventListener('bridge-computer',renderAddress);
+    window.addEventListener('bridge-channel-changed',renderAddress);
+    renderAddress();
+    if (!bound && connectionName) {
       let device = false;
       try { device = localStorage.getItem('bridge-computer-name-mode') === 'device'; } catch {}
       computer.setAttribute('role', 'button'); computer.tabIndex = 0;
       const render = () => {
+        if(bound){renderAddress();return;}
         const actual = computer.dataset.deviceName || location.host;
-        name.textContent = bound ? (window.BridgeChannelLink?.address||location.origin) : device ? actual : connectionName;
+        name.textContent = device ? actual : connectionName;
         const text = device ? '点击显示连接名称' : '点击显示电脑真实名称';
         const hint = typeof BridgeI18n !== 'undefined' ? BridgeI18n.t(text) : text;
         computer.title = hint + ' · ' + (device ? connectionName : actual);
         computer.setAttribute('aria-label', name.textContent + ' · ' + hint);
       };
       const toggle = () => {
+        if(bound)return;
         device = !device;
         try { localStorage.setItem('bridge-computer-name-mode', device ? 'device' : 'connection'); } catch {}
         render();
@@ -338,7 +348,7 @@
       computer.addEventListener('keydown', event => {
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); }
       });
-      window.addEventListener('bridge-channel-changed',render);document.addEventListener('bridge-computer', render);
+      document.addEventListener('bridge-computer', render);
       document.addEventListener('bridge-language', render);
       render();
     }

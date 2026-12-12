@@ -23,6 +23,10 @@ final class AppStorage {
   LinearLayout content=ui.column();
   content.addView(ui.text("正在统计…",14,ui.muted));
   Dialog page=owner.panel(owner.L("存储空间"),content);
+  measure(owner,ui,page,content);
+ }
+ private static void measure(MainActivity owner,SettingsUi ui,Dialog page,LinearLayout content){
+  if(!page.isShowing()||owner.isDestroyed()||owner.isFinishing())return;
   File root=owner.getDataDir();
   Thread worker=new Thread(()->{
    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
@@ -33,13 +37,24 @@ final class AppStorage {
     if(!page.isShowing()||owner.isDestroyed()||owner.isFinishing())return;
     content.removeAllViews();
     usage.section(ui,content,"本机数据",Part.ARCHIVE,Part.JOURNAL,Part.WEB,Part.SETTINGS,Part.UPDATE,Part.OTHER);
-    usage.section(ui,content,"缓存",Part.WEB_CACHE,Part.DOWNLOAD,Part.CODE,Part.OTHER_CACHE);
+    LinearLayout cache=usage.section(ui,content,"缓存",Part.WEB_CACHE,Part.DOWNLOAD,Part.CODE,Part.OTHER_CACHE);
+    if(usage.bytes[Part.WEB_CACHE.ordinal()]>0){
+     ui.action(cache,"清理网页缓存","",()->new android.app.AlertDialog.Builder(ui.context)
+       .setTitle(owner.L("清理网页缓存")).setMessage(owner.L("下次打开网页时可能需要重新下载资源。保留登录、草稿和离线记录。"))
+       .setNegativeButton(android.R.string.cancel,null).setPositiveButton(owner.L("清理"),(dialog,which)->{
+        if(!page.isShowing())return;
+        try{owner.clearWebCache();}
+        catch(RuntimeException error){android.widget.Toast.makeText(owner,owner.L("无法清理网页缓存"),android.widget.Toast.LENGTH_SHORT).show();return;}
+        content.removeAllViews();content.addView(ui.text("正在统计…",14,ui.muted));
+        content.postDelayed(()->measure(owner,ui,page,content),500);
+       }).show());
+    }
    });
   },"bridge-storage");
   page.setOnDismissListener(dialog->worker.interrupt());
   worker.start();
  }
- private void section(SettingsUi ui,LinearLayout content,String title,Part... parts){
+ private LinearLayout section(SettingsUi ui,LinearLayout content,String title,Part... parts){
   LinearLayout list=ui.section(content,title);
   long total=0;
   for(Part part:parts){
@@ -48,6 +63,7 @@ final class AppStorage {
    total+=size;
   }
   row(ui,list,"合计",total);
+  return list;
  }
  private void row(SettingsUi ui,LinearLayout list,String name,long size){
   LinearLayout row=ui.row(name,"");
