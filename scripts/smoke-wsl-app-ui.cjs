@@ -38,6 +38,15 @@ async function main(){
    }
    if(pathname==='/api/auth')return json({authenticated:true,...(navigationFixture?{draftIdentity:'navigation-fixture-gateway',listCacheIdentity:'a'.repeat(64)}:{}),csrf:'fixture',uiLanguage:'zh',computer:{name:'Synthetic Windows fixture',platform:'win32'}});
    if(pathname==='/api/clients'){if(body?.action==='scan-wsl')scanned=true;else if(body){assert.ok([wsl,'codex'].includes(body.provider));assert.equal(body.quitDesktop||false,false);if(body.provider===wsl)enabled=body.enabled;else nativeEnabled=body.enabled;}return json(clients());}
+   if(pathname==='/api/network-adaptation'&&req.method==='GET')return json({enabled:false,canEdit:true});
+   if(pathname==='/api/updates'&&['GET','POST'].includes(req.method)){
+    // This isolated UI fixture has no live updates stream.
+    res.writeHead(404,{'Content-Type':'application/json'});return res.end('{}');
+   }
+   if(pathname==='/api/wsl-accounts'){
+    assert.equal(req.method,'GET');assert.equal(url.searchParams.get('provider'),'codex');assert.equal(url.searchParams.get('entry'),wsl);
+    return json({provider:'codex',entry:wsl,accounts:[],capabilities:{},available:true,connected:true});
+   }
    if(pathname==='/api/accounts')return json({accounts:[],current:{status:'ready',kind:'external',name:url.searchParams.has('entry')?'WSL Magpie':'Native fixture'},scope:url.searchParams.has('entry')?'wsl':'desktop',scopeLabel:'WSL fixture',management:{external:true},canSwitch:false,canManageDesktop:false,blockers:[]});
    if(pathname==='/api/cli-access')return json({codex:{accounts:[],activeId:null}});
    if(pathname==='/api/account')return json({visible:false});

@@ -23,7 +23,7 @@ window.checkCodexEntries = async function checkCodexEntries() {
   await until(()=>!listLoading&&listSource==='wsl'&&rows().length===1);
   assert(clientNavigation.provider==='codex','WSL uses the single Codex application');
   assert(rows()[0].dataset.host===wsl&&rows()[0].querySelector('.session-source').textContent==='WSL','WSL retains its environment and source badge');
-  assert([...document.getElementById('source-filter').options].map(option=>option.textContent).join('|')==='全部会话|CLI|APP|WSL','all four filter choices are available');
+  assert([...document.getElementById('source-filter').options].map(option=>option.textContent).join('|')==='全部会话|CLI|VS Code|APP|WSL','all five filter choices are available');
   await filter('all');assert(rows().length===3,'all sessions combines APP, CLI and WSL');
   assert(rows().map(row=>row.dataset.host+'|'+row.dataset.id).length===new Set(rows().map(row=>row.dataset.host+'|'+row.dataset.id)).size,'same thread UUID in different environments stays distinct');
   assert(rows().map(row=>row.querySelector('.session-source').textContent).join('|')==='WSL|APP|CLI','mixed sessions share recency ordering');
@@ -71,9 +71,9 @@ window.checkCodexEntries = async function checkCodexEntries() {
   assert([...document.getElementById('effort-select').options].some(option=>option.value==='high'),'native reasoning efforts remain selectable');
   assert(document.documentElement.scrollWidth<=innerWidth,'narrow viewport fits');
   document.getElementById('model-dialog').close();
-  openCurrentAccounts();await until(()=>accountsPanel.value?.scope==='wsl');
+  openCurrentAccounts();await until(()=>codexWslAccounts?.value?.entry===wsl);
   assert(accountEntrySelect.value===wsl&&codexCliDetails.hidden,'WSL account view never exposes the native CLI editor');
-  assert(accountUrl('/api/accounts').includes('entry='),'account reads stay scoped to WSL');document.getElementById('accounts-dialog').close();
+  assert(codexWslAccounts.entry===wsl&&document.getElementById('accounts-content').hidden,'account reads stay scoped to WSL');document.getElementById('accounts-dialog').close();
   document.getElementById('message').value='WSL draft fixture';await openChat(sid,'local');
   assert(!document.getElementById('skills-button').hidden&&!document.getElementById('work-mode').hidden,'APP capabilities are restored after WSL');
   assert(document.getElementById('message').value!=='WSL draft fixture','APP does not inherit the WSL draft with the same UUID');
