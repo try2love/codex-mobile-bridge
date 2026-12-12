@@ -3680,12 +3680,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
               presenter.presentedViewController == nil else { return }
         let page = UIViewController(); page.title = MobileStrings.text("发现新版本") + " " + release.version
         page.view.backgroundColor = .systemBackground
-        let content = scrollContent(in: page.view), navigation = UINavigationController(rootViewController: page)
+        let notes = UIView(), navigation = UINavigationController(rootViewController: page)
         navigation.modalPresentationStyle = .pageSheet
         navigation.sheetPresentationController?.detents = [.medium(), .large()]
         navigation.sheetPresentationController?.prefersGrabberVisible = true
         page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak navigation] _ in navigation?.dismiss(animated: true) })
-        content.addArrangedSubview(label(release.notes, size: 15))
+        scrollContent(in: notes).addArrangedSubview(label(release.notes, size: 15))
         let actions = UIStackView(); actions.axis = .horizontal; actions.spacing = 4; actions.distribution = .fillProportionally
         let links = homeTextButton("GitHub Releases ↗") { UIApplication.shared.open(release.page) }
         let update = homeTextButton(MobileStrings.text("更新")) { [weak navigation] in
@@ -3704,7 +3704,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             button.titleLabel?.numberOfLines = 0; actions.addArrangedSubview(button)
         }
-        content.addArrangedSubview(actions)
+        // Keep the update controls reachable even when the release notes span many screens.
+        let safe = page.view.safeAreaLayoutGuide
+        for section in [notes, actions] { section.translatesAutoresizingMaskIntoConstraints = false; page.view.addSubview(section) }
+        NSLayoutConstraint.activate([
+            notes.topAnchor.constraint(equalTo: safe.topAnchor),
+            notes.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            notes.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            notes.bottomAnchor.constraint(equalTo: actions.topAnchor, constant: -8),
+            actions.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 20),
+            actions.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -20),
+            actions.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8)
+        ])
         presenter.present(navigation, animated: true) { self.appUpdates.shown(release) }
     }
     private var pushSupported: Bool { Bundle.main.object(forInfoDictionaryKey: "BridgePushEnabled") as? Bool == true }
