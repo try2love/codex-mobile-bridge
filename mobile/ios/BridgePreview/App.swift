@@ -937,9 +937,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                       scope["gatewayId"] as? String == sourceGateway, scope["identity"] as? String == identity else { respond(nil); return }
                 self.binding(address) { after in
                     guard current(), let after, cookie == nil || after.value == cookie?.value else { respond(nil); return }
+                    let activeAddress = self.origin
                     OfflineArchive.queue.async {
                         do {
-                            let account = try self.offlineArchive.bind(address: address, name: name, gateway: gateway, identity: identity)
+                            let account = try self.offlineArchive.bind(address: address, name: name, gateway: gateway, identity: identity, activeAddress: activeAddress)
                             DispatchQueue.main.async {
                                 guard current() else { return }
                                 let legacyLogin = auth["listCacheIdentity"] as? String ?? ""
@@ -1825,7 +1826,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             let ticket = self.generation, address = self.origin
             web.evaluateJavaScript("(()=>{const button=document.getElementById('client-switch-toggle');return document.getElementById('app')?.hidden===false&&button&&!button.hidden?button.getAttribute('aria-expanded')==='false':null;})()") { [weak self, weak web] value, _ in
                 guard let self, let web, self.web === web, self.generation == ticket, let url = web.url, GatewayURL.same(url, documentAddress), let collapsed = value as? Bool else { completion([]); return }
-                let action = UIAction(title: MobileStrings.text(collapsed ? "显示底部 APP 图标" : "隐藏底部 APP 图标"), image: UIImage(systemName: "square.grid.3x1.below.line.grid.1x2")) { [weak self, weak web] _ in
+                let action = UIAction(title: MobileStrings.text(collapsed ? "显示底部 APP 图标" : "隐藏底部 APP 图标"), image: UIImage(systemName: collapsed ? "eye" : "eye.slash")) { [weak self, weak web] _ in
                     guard let self, let web, self.web === web, self.generation == ticket, let url = web.url, GatewayURL.same(url, documentAddress) else { return }
                     web.evaluateJavaScript("document.getElementById('client-switch-toggle')?.click()")
                 }
@@ -2300,7 +2301,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         configuration.userContentController.addUserScript(WKUserScript(source: "window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true, fileDownload: true });", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         clipboardToken = UUID().uuidString
         let connectionName = String(decoding: (try? JSONEncoder().encode(computerName(address))) ?? Data("null".utf8), as: UTF8.self)
-        let nativeLanguage = (defaults.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en") ? "en" : "zh"
+        let nativeLanguage = MobileStrings.language
         routeScript=scripts.route
         let appearanceScript = (scripts.route+"\n"+scripts.appearance).replacingOccurrences(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken).replacingOccurrences(of:"__BRIDGE_ROUTE_BOUND__",with:channelRecord(address)==nil ? "no":"yes").replacingOccurrences(of: "'__BRIDGE_CONNECTION_NAME__'", with: connectionName) + "\ndocument.addEventListener('bridge-authenticated', () => window.prompt('codexbridge-session:" + clipboardToken + "', ''));document.addEventListener('bridge-logged-out', () => window.prompt('codexbridge-logout:" + clipboardToken + "', ''));document.addEventListener('bridge-auth-lost', () => window.prompt('codexbridge-auth-lost:" + clipboardToken + "', ''));"
         configuration.userContentController.addUserScript(WKUserScript(source: appearanceScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -2582,8 +2583,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         if prompt == "codexbridge-language:" + clipboardToken {
             guard webView === web, frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
-                  let current = webView.url, GatewayURL.same(current, documentAddress), let language = defaultText, ["zh", "en"].contains(language) else { completionHandler(nil); return }
-            defaults.set(language, forKey: "bridge-language");updateGatewayMenu();completionHandler("saved");return
+                  let current = webView.url, GatewayURL.same(current, documentAddress), let language = defaultText else { completionHandler(nil); return }
+            if language.isEmpty { completionHandler(MobileStrings.language); return }
+            guard ["zh", "en"].contains(language) else { completionHandler(nil); return }
+            defaults.set(language, forKey: "bridge-language")
+            updateGatewayMenu(); completionHandler("saved"); return
         }
         guard prompt == "codexbridge-copy:" + clipboardToken, webView === web,
               UIApplication.shared.applicationState == .active, frame.isMainFrame,
@@ -2891,54 +2895,120 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     @objc private func inbox() {
-        let choices = notificationOrigins
-        if knownConnection(origin) { showInbox(origin); return }
-        guard !choices.isEmpty else { info(MobileStrings.text("请先连接并登录电脑")); return }
-        if choices.count == 1 { showInbox(choices[0]); return }
-        let (picker, content) = sheet(MobileStrings.text("通知收件箱"))
-        for address in choices { content.addArrangedSubview(button(computerName(address), symbol: "desktopcomputer") { [weak self, weak picker] in picker?.dismiss(animated: true) { self?.showInbox(address) } }) }
+        let (sheet, content) = sheet(MobileStrings.text("通知"))
+        sheet.topViewController?.navigationItem.backButtonTitle = MobileStrings.text("选择电脑")
+        let refresh = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self, weak sheet, weak content] _ in
+            guard let self, let sheet, let content else { return }
+            self.retryCloudNotificationSources()
+            self.showInboxComputers(sheet, content: content)
+        })
+        refresh.accessibilityLabel = MobileStrings.text("刷新状态")
+        sheet.topViewController?.navigationItem.leftBarButtonItem = refresh
+        showInboxComputers(sheet, content: content, initial: true)
     }
-    private func showInbox(_ address: String) { fetch(address: address) { result in
-        switch result {
-        case .failure(let error): self.info(error.localizedDescription)
-        case .success(let data):
-            guard data["enabled"] as? Bool == true else { self.info(MobileStrings.text("请在电脑 Preview 的手机通知中开启“手机 App 通知收件箱”并保存。")); return }
-            let stream = data["streamId"] as? String ?? ""
-            let clearKey = "cleared:" + address + ":" + stream
-            let events = (data["events"] as? [[String: Any]] ?? []).filter { ($0["sequence"] as? Int ?? 0) > self.defaults.integer(forKey: clearKey) }
-            let (sheet, content) = self.sheet(MobileStrings.text("通知"))
-            if !events.isEmpty {
-                content.addArrangedSubview(self.button(MobileStrings.text("清空通知"), symbol: "trash") { [weak self, weak sheet] in
-                    guard let self else { return }
-                    self.clearInbox(data, address: address) {
-                        let cursor = data["cursor"] as? Int ?? 0
-                        self.defaults.set(cursor, forKey: clearKey)
-                        UNUserNotificationCenter.current().getDeliveredNotifications { notices in
-                            let ids = notices.filter { ($0.request.content.userInfo["origin"] as? String) == address && (Int(String(describing: $0.request.content.userInfo["sequence"] ?? 0)) ?? 0) <= cursor }.map { $0.request.identifier }
-                            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
-                        }
-                        sheet?.dismiss(animated: true) { self.showInbox(address) }
-                    }
-                })
+    private func notificationChannel(_ address: String) -> String {
+        guard CloudConnection.isArchiveOrigin(address) else { return address }
+        let profile = cloudArchives[address]?["profile"]
+        return cloudProfiles.first { $0["id"] as? String == profile }.map(profileTitle) ?? MobileStrings.text("云服务")
+    }
+    private func showInboxComputers(_ sheet: UINavigationController, content: UIStackView, initial: Bool = false) {
+        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let paired = homeCloudDevices.filter(cloudDevicePaired).compactMap { $0["archiveOrigin"] as? String }
+        let choices = ComputerNotificationSummary.sources(notificationOrigins + paired, recent: recentComputers)
+        if choices.isEmpty {
+            content.addArrangedSubview(label(MobileStrings.text("请先连接并登录电脑"), secondary: true))
+            return
+        }
+        for address in choices {
+            let symbol = CloudConnection.isArchiveOrigin(address) ? "icloud" : "desktopcomputer"
+            let row = button(computerName(address), symbol: symbol) { [weak self, weak sheet] in
+                guard let self, let sheet else { return }
+                self.showInbox(address, in: sheet)
             }
-            content.addArrangedSubview(self.label(MobileStrings.text("最近任务提醒"), size: 24, weight: .semibold))
-            if events.isEmpty {
-                content.addArrangedSubview(self.card([self.label(MobileStrings.text("暂无通知"), size: 18, weight: .medium), self.label(MobileStrings.text("在聊天中开启“提醒”，任务完成或需要你处理时，会记录在这里。"), secondary: true)]))
+            row.contentHorizontalAlignment = .leading
+            row.configuration?.subtitle = notificationChannel(address)
+            row.configuration?.subtitleLineBreakMode = .byWordWrapping
+            row.configuration?.titlePadding = 4
+            content.addArrangedSubview(row)
+        }
+        if initial && choices.count == 1 { showInbox(choices[0], in: sheet, animated: false) }
+    }
+    private func showInbox(_ address: String, in sheet: UINavigationController, animated: Bool = true) {
+        let page = UIViewController()
+        page.title = computerName(address)
+        page.view.backgroundColor = .systemGroupedBackground
+        let content = scrollContent(in: page.view)
+        let refresh = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self, weak sheet, weak content] _ in
+            guard let self, let sheet, let content else { return }
+            self.loadInbox(address, in: sheet, content: content)
+        })
+        refresh.accessibilityLabel = MobileStrings.text("刷新状态")
+        page.navigationItem.rightBarButtonItem = refresh
+        sheet.pushViewController(page, animated: animated)
+        loadInbox(address, in: sheet, content: content)
+    }
+    private func loadInbox(_ address: String, in sheet: UINavigationController, content: UIStackView) {
+        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        content.addArrangedSubview(label(notificationChannel(address), size: 14, secondary: true))
+        let status = label(MobileStrings.text("正在读取通知…"), secondary: true)
+        content.addArrangedSubview(status)
+        guard knownConnection(address), channelEnabled(address) else {
+            status.text = MobileStrings.text(channelEnabled(address) ? "电脑暂未连接，请连接后重试" : "连接已关闭")
+            if CloudConnection.isArchiveOrigin(address) { retryCloudNotificationSources() }
+            return
+        }
+        let revision = bindingRevision, cloudBinding = notificationCloud(address)?.binding
+        fetch(address: address) { [weak self, weak sheet, weak content, weak status] result in
+            guard let self, let sheet, let content, let status, status.superview === content else { return }
+            guard self.knownConnection(address), self.bindingRevision == revision, self.notificationCloud(address)?.binding == cloudBinding else {
+                status.text = MobileStrings.text("电脑暂未连接，请连接后重试"); return
             }
-            let date = DateFormatter(); date.dateStyle = .short; date.timeStyle = .short
-            for event in events.reversed() {
-                var items: [UIView] = [self.label(event["title"] as? String ?? MobileStrings.text("任务提醒"), size: 17, weight: .semibold)]
-                if let body = event["body"] as? String, !body.isEmpty { items.append(self.label(body, secondary: true)) }
-                if let timestamp = event["createdAt"] as? Double { items.append(self.label(date.string(from: Date(timeIntervalSince1970: timestamp)), size: 12, secondary: true)) }
-                items.append(self.button(MobileStrings.text("查看聊天"), symbol: "arrow.up.right") { [weak self, weak sheet] in
-                    sheet?.dismiss(animated: true) {
-                        if let thread = event["threadId"] as? String, let host = event["host"] as? String { self?.openNotification(address, thread: thread, host: host) }
-                    }
-                })
-                content.addArrangedSubview(self.card(items))
+            switch result {
+            case .failure(let error): status.text = error.localizedDescription
+            case .success(let data):
+                guard data["enabled"] as? Bool == true else { status.text = MobileStrings.text("请在电脑 Preview 的手机通知中开启“手机 App 通知收件箱”并保存。"); return }
+                status.removeFromSuperview()
+                self.renderInbox(data, address: address, in: sheet, content: content)
             }
         }
-    } }
+    }
+    private func renderInbox(_ data: [String: Any], address: String, in sheet: UINavigationController, content: UIStackView) {
+        let stream = data["streamId"] as? String ?? ""
+        let clearKey = "cleared:" + address + ":" + stream
+        let events = (data["events"] as? [[String: Any]] ?? []).filter { ($0["sequence"] as? Int ?? 0) > self.defaults.integer(forKey: clearKey) }
+        if !events.isEmpty {
+            let clear = self.homeTextButton(MobileStrings.text("清空通知"), symbol: "trash") { [weak self, weak sheet, weak content] in
+                guard let self, self.knownConnection(address) else { return }
+                self.clearInbox(data, address: address) { [weak self, weak sheet, weak content] in
+                    guard let self else { return }
+                    let cursor = data["cursor"] as? Int ?? 0
+                    self.defaults.set(cursor, forKey: clearKey)
+                    UNUserNotificationCenter.current().getDeliveredNotifications { notices in
+                        let ids = notices.filter { ($0.request.content.userInfo["origin"] as? String) == address && (Int(String(describing: $0.request.content.userInfo["sequence"] ?? 0)) ?? 0) <= cursor }.map { $0.request.identifier }
+                        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+                    }
+                    if let sheet, let content { self.loadInbox(address, in: sheet, content: content) }
+                }
+            }
+            clear.configuration?.baseForegroundColor = .systemRed
+            content.addArrangedSubview(clear)
+        }
+        if events.isEmpty {
+            content.addArrangedSubview(self.card([self.label(MobileStrings.text("暂无通知"), size: 18, weight: .medium), self.label(MobileStrings.text("在聊天中开启“提醒”，任务完成或需要你处理时，会记录在这里。"), secondary: true)]))
+        }
+        let date = DateFormatter(); date.dateStyle = .short; date.timeStyle = .short
+        for event in events.reversed() {
+            var items: [UIView] = [self.label(event["title"] as? String ?? MobileStrings.text("任务提醒"), size: 17, weight: .semibold)]
+            if let body = event["body"] as? String, !body.isEmpty { items.append(self.label(body, secondary: true)) }
+            if let timestamp = event["createdAt"] as? Double { items.append(self.label(date.string(from: Date(timeIntervalSince1970: timestamp)), size: 12, secondary: true)) }
+            if let thread = event["threadId"] as? String, let host = event["host"] as? String {
+                items.append(self.button(MobileStrings.text("查看聊天"), symbol: "arrow.up.right") { [weak self, weak sheet] in
+                    sheet?.dismiss(animated: true) { self?.openNotification(address, thread: thread, host: host) }
+                })
+            }
+            content.addArrangedSubview(self.card(items))
+        }
+    }
     @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); showPendingAppUpdate() }
     @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); cloudNotificationConnections.removeAll(); cloudNotificationGeneration = -1; MobileCloud.run(["op": "notificationSources", "active": false]) { _ in }; downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func cancelSync() {
@@ -3165,7 +3235,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         content.addArrangedSubview(label(MobileStrings.text("仅控制这台手机的任务提醒，不影响聊天和通知收件箱。"), secondary: true))
         if notificationOrigins.isEmpty { content.addArrangedSubview(label(MobileStrings.text("尚未保存电脑连接"), secondary: true)) }
         for address in notificationOrigins {
-            let detail = cloudArchives[address].map { route in cloudProfiles.first { $0["id"] as? String == route["profile"] }.map(profileTitle) ?? MobileStrings.text("云服务") } ?? address
+            let detail = notificationChannel(address)
             let text = column(spacing: 4)
             text.addArrangedSubview(label(computerName(address), size: 17, weight: .semibold))
             text.addArrangedSubview(label(detail, size: 13, secondary: true))
@@ -3268,8 +3338,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private func offlineRetained() {
+        let saved = self.saved
         loadOffline({ archive in
-            try archive.available(retained: false).filter { try archive.hasContent($0) }.map { ($0, try archive.summary($0)) }
+            try archive.available(retained: false).filter { try archive.hasContent($0) }.map { ($0, try archive.summary($0, saved: saved)) }
         }) { accounts in
             let (page, content) = self.sheet(MobileStrings.text("保留的离线记录"))
             if accounts.isEmpty { content.addArrangedSubview(self.label(MobileStrings.text("暂无保留的离线记录"), secondary: true)) }
@@ -3278,16 +3349,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     page?.dismiss(animated: true) { self?.offlineBrowse(account) }
                 }
                 row.contentHorizontalAlignment = .leading
-                var channels: [String] = []
-                for address in summary.routes {
-                    let label: String
-                    if CloudConnection.isArchiveOrigin(address) { label = MobileStrings.text("云服务") }
-                    else if let url = URLComponents(string: address), let host = url.host { label = host + (url.port.map { ":" + String($0) } ?? "") }
-                    else { continue }
-                    if !channels.contains(label) { channels.append(label) }
-                }
-                if channels.isEmpty { channels.append(MobileStrings.text("已移除连接")) }
-                row.configuration?.subtitle = channels.joined(separator: " / ") + "\n" +
+                let channel = account.gateway.hasPrefix("cloud:") ? MobileStrings.text("云服务") : summary.channel
+                let removed = MobileStrings.text("已移除连接")
+                let detail = account.status == "unlinked" ? channel.map { removed + "  " + $0 } : channel
+                row.configuration?.subtitle = (detail ?? removed) + "\n" +
                     MobileStrings.archiveAmount(chats: summary.chats, turns: summary.turns, bytes: summary.bytes)
                 row.configuration?.titlePadding = 5
                 row.configuration?.subtitleLineBreakMode = .byWordWrapping
@@ -3414,7 +3479,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                                 action: String, input: [String: Any]) throws -> [String: Any]? {
         archive.scheduleMigration(account, session: input["sessionId"] as? String)
         if action == "list" {
-            let language = (defaults.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en") ? "en" : "zh"
+            let language = MobileStrings.language
             let sessions = try archive.sessions(account).map {
                 ["id": $0.id, "title": $0.title, "syncedAt": $0.syncedAt] as [String: Any]
             }
@@ -3704,6 +3769,28 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     @objc private func settings() {
         let (sheet, content) = sheet(MobileStrings.text("设置"))
+        populateSettings(sheet, content: content)
+    }
+    private func populateSettings(_ sheet: UINavigationController, content: UIStackView) {
+        let languages = UISegmentedControl(items: ["简体中文", "English"])
+        languages.selectedSegmentIndex = MobileStrings.language == "en" ? 1 : 0
+        languages.accessibilityLabel = "语言 / Language"
+        languages.addAction(UIAction { [weak self, weak languages, weak sheet, weak content] _ in
+            guard let self, let languages, let sheet, let content else { return }
+            let language = languages.selectedSegmentIndex == 1 ? "en" : "zh"
+            self.defaults.set(language, forKey: "bridge-language")
+            self.updateGatewayMenu()
+            if let web = self.web, let url = web.url, GatewayURL.same(url, self.documentAddress) {
+                web.evaluateJavaScript("window.BridgeNativeLanguage?.apply('\(language)')")
+            } else if self.web == nil, self.offlineReader == nil, self.pendingEntry == nil,
+                      !self.cloudOpening, self.cloudHomeRows != nil, self.cloudRows === self.cloudHomeRows {
+                self.home()
+            }
+            sheet.topViewController?.title = MobileStrings.text("设置")
+            content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            self.populateSettings(sheet, content: content)
+        }, for: .valueChanged)
+        content.addArrangedSubview(card([label("语言 / Language", size: 17, weight: .semibold), languages]))
         content.addArrangedSubview(card([button(MobileStrings.text("云服务"), symbol: "icloud") { [weak self, weak sheet] in
             sheet?.dismiss(animated: true) { self?.cloudDirectory() }
         }]))
@@ -3764,7 +3851,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             ]))
         }
         if CloudDiagnostics.enabled {
-            content.addArrangedSubview(button("复制云连接诊断", symbol: "doc.on.doc") { [weak self] in
+            content.addArrangedSubview(button(MobileStrings.text("复制云连接诊断"), symbol: "doc.on.doc") { [weak self] in
                 UIPasteboard.general.string = CloudDiagnostics.text(); self?.info("云连接诊断已复制")
             })
         }
@@ -4114,6 +4201,10 @@ final class Scanner: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
 // Product strings only. Chat content and server-provided names are not translated.
 // Only notification metadata is shown here; this does not assert live task state.
 enum ComputerNotificationSummary {
+    static func sources(_ addresses: [String], recent: [String]) -> [String] {
+        var remaining = Set(addresses)
+        return (recent + addresses).filter { remaining.remove($0) != nil }
+    }
     static func clients(_ data: [String: Any]) -> [[String: Any]] {
         let rows = data["clients"] as? [[String: Any]] ?? []
         return ["codex", "claude", "deepseek", "zcode", "antigravity"].compactMap { provider in rows.first { $0["id"] as? String == provider && $0["enabled"] as? Bool == true } }
@@ -4123,6 +4214,16 @@ enum ComputerNotificationSummary {
 enum MobileStrings {
     static let values: [String: String] = [
         "云服务": "Cloud service",
+        "云电脑": "Cloud computer",
+        "复制云连接诊断": "Copy cloud connection diagnostics",
+        "云连接诊断已复制": "Cloud connection diagnostics copied",
+        "尚未连接": "Not connected",
+        "正在读取…": "Loading…",
+        "信道暂不可达": "Channel currently unavailable",
+        "已切换连接信道": "Switched connection channel",
+        "此地址的登录绑定已变化，请重新验证": "Sign-in details for this address have changed. Verify again.",
+        "刷新": "Refresh",
+        "确定": "OK",
         "国内直连最佳": "Best for direct access in China",
         "更多选项": "More options",
         "官方云服务": "Official cloud service",
@@ -4377,7 +4478,8 @@ enum MobileStrings {
         "正在读取通知…": "Loading notifications…",
         "请在电脑 Preview 的手机通知中开启“手机 App 通知收件箱”并保存。": "Enable and save “Mobile app notification inbox” in the desktop Preview’s notification settings.",
         "通知": "Notifications",
-        "最近任务提醒": "Recent task notifications",
+        "选择电脑": "Computers",
+        "电脑暂未连接，请连接后重试": "Computer unavailable. Connect and try again.",
         "清空通知": "Clear notifications",
         "暂无通知": "No notifications yet",
         "在聊天中开启“提醒”，任务完成或需要你处理时，会记录在这里。": "Enable chat notifications to see completed tasks and requests that need your attention here.",
@@ -4447,9 +4549,10 @@ enum MobileStrings {
         "检查中…": "Checking…", "在线": "Online", "暂不可达": "Unreachable",
         "取消扫码": "Cancel scan"
     ]
-    private static var english: Bool {
-        (UserDefaults.standard.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en")
+    static var language: String {
+        (UserDefaults.standard.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en") ? "en" : "zh"
     }
+    private static var english: Bool { language == "en" }
     static func archiveAmount(chats: Int64, turns: Int64, bytes: Int64) -> String {
         let units = ["B", "KB", "MB", "GB", "TB"]
         var size = Double(bytes), unit = 0

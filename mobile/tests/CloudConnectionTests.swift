@@ -85,8 +85,8 @@ struct CloudConnectionTests {
         check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: first.identity)?.id == first.id, "Valid same-account cache is readable before auth")
         check(try archive.previewAccount(address: scope, gateway: second.gateway, identity: first.identity) == nil, "Preview rejects another cloud account")
         check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: "other") == nil, "Preview rejects a different identity")
-        check(try archive.summary(first).routes == [scope], "Archive summary uses its own cloud route")
-        check(try archive.summary(direct).routes == ["https://direct.invalid"], "Direct history shows the channel")
+        check(try archive.summary(first).channel == nil && first.gateway.hasPrefix("cloud:"), "Cloud display never includes the synthetic origin")
+        check(try archive.summary(direct).channel == "direct.invalid", "Direct history shows the channel")
         let turn: [String: Any] = ["id": "retained", "questionTime": Int64(1200), "messages": [
             ["key": "answer", "version": "v1", "role": "assistant", "text": "Saved", "order": 1,
              "row": ["role": "assistant", "order": 1]]]]
@@ -105,7 +105,7 @@ struct CloudConnectionTests {
         let counts = try archive.summary(detached)
         check(counts.bytes == stored, "Unlink without erasure retains the storage total")
         check(counts.chats == 1 && counts.turns == 1, "Retained counts exclude the draft on the same thread")
-        check(try archive.summary(detached).routes.isEmpty && archive.sessions(detached).count == 1, "Retained account is readable without a route")
+        check(try archive.summary(detached).channel == nil && archive.sessions(detached).count == 1, "Retained account is readable without a route")
         check(try archive.account(address: scope) == nil, "Opening retained rows cannot recreate a route")
         controller.retireCloud()
         check(controller.cloudConnection == nil && controller.origin.isEmpty, "Closing a cloud view clears the native connection")

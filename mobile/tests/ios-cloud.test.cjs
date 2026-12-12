@@ -58,3 +58,25 @@ test('a verified cloud loopback view keeps direct gateway settings and uses a pr
   assert.match(open, /self\.connect\(target, address: connection\.archiveOrigin, cloud: connection\)/);
   assert.doesNotMatch(open, /UIApplication\.shared\.open|SFSafariViewController/);
 });
+
+test('iOS uses the native language for direct and cloud workspaces without replacing the active WebView', () => {
+  const settings = method('private func populateSettings(', 'private func refreshCachedUpdate(');
+  assert.match(settings, /UISegmentedControl\(items: \["简体中文", "English"\]\)/);
+  assert.match(settings, /defaults\.set\(language, forKey: "bridge-language"\)/);
+  assert.match(settings, /GatewayURL\.same\(url, self\.documentAddress\)[\s\S]*?BridgeNativeLanguage\?\.apply/);
+  const prompt = method('if prompt == "codexbridge-language:"', 'guard prompt == "codexbridge-copy:"');
+  assert.match(prompt, /webView === web, frame\.isMainFrame,[\s\S]+GatewayURL\.same\(source, documentAddress\)[\s\S]+GatewayURL\.same\(current, documentAddress\)/);
+  assert.ok(prompt.indexOf('completionHandler(MobileStrings.language)') > prompt.indexOf('GatewayURL.same(current, documentAddress)'));
+  assert.match(prompt, /guard \["zh", "en"\]\.contains\(language\)/);
+  assert.match(method('private func appIconsMenu()', 'private func uuContext()'), /collapsed \? "eye" : "eye\.slash"/);
+});
+
+test('iOS lets people return to the notification computer picker and rejects stale contents', () => {
+  const inbox = method('@objc private func inbox()', '@objc private func active()');
+  assert.doesNotMatch(inbox, /knownConnection\(origin\)/);
+  assert.match(inbox, /notificationOrigins \+ paired/);
+  assert.match(inbox, /sheet\.pushViewController\(page/);
+  assert.match(inbox, /status\.superview === content/);
+  assert.match(inbox, /self\.bindingRevision == revision/);
+  assert.match(inbox, /self\.notificationCloud\(address\)\?\.binding == cloudBinding/);
+});

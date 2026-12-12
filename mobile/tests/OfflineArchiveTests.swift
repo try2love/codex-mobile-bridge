@@ -21,6 +21,10 @@ struct OfflineArchiveTests {
             }
             check(sqlite3_step(query)==SQLITE_DONE,"write migration fixture")
         }
+        sql("DELETE FROM archive_channels WHERE account=?", [String(account.id)])
+        sql("INSERT INTO routes VALUES('https://old.example',?)", [String(account.id)])
+        check(try archive.summary(account, saved: ["https://migration.example"]).channel == "migration.example",
+              "legacy routes prefer the saved channel over inactive aliases")
         sql("INSERT INTO sessions VALUES(?,'legacy','Legacy',100,1,?)",[String(account.id),String(account.epoch)])
         let text=String(repeating:"Large body 🚀",count:350_000)
         let raw=String(data:try JSONSerialization.data(withJSONObject:["messages":[
@@ -91,6 +95,13 @@ struct OfflineArchiveTests {
         check(try archive.account(address: alternate)?.id == account.id, "proven alternate route should share the archive")
         let other = try archive.bind(address: "https://other.example", name: "Other", gateway: "other", identity: "login")
         check(other.id != account.id, "different gateways must not share data")
+        check(try archive.summary(account).channel == "two.example", "only the most recent successful channel is shown")
+        try archive.linkRoute(from: route, to: "https://other.example")
+        check(try archive.summary(account).channel == "two.example", "handoff to another account cannot change a display label")
+        _ = try archive.bind(address: route, name: "One", gateway: "gateway", identity: "login", activeAddress: alternate)
+        check(try archive.summary(account).channel == "two.example", "reauthenticating the original page keeps the active channel")
+        _ = try archive.bind(address: route, name: "One", gateway: "gateway", identity: "login")
+        check(try archive.summary(account).channel == "one.example", "a later successful direct visit updates the display label")
 
         func merge(_ session: String = "session", id: String = "a", time: Int64 = 100, manual: Bool = true,
                    version: String = "v", part: [String: Any]? = nil, turns: Bool = true, deleted: [String] = []) throws {
@@ -144,6 +155,12 @@ struct OfflineArchiveTests {
         check(try archive.readerPage(account, session: "session", before: cursor) == nil, "cursor belongs to its session")
         check(try archive.readerPage(other, session: "paged", before: nil) == nil, "reader pages must isolate accounts")
 
+        let oldEpoch = account.epoch
+        try archive.status(account, "expired")
+        check(try archive.previewAccount(address: route, gateway: "gateway", identity: "login") == nil, "expiry still requires authentication")
+        account = try archive.bind(address: route, name: "One", gateway: "gateway", identity: "login")
+        check(try account.epoch > oldEpoch && archive.readerPage(account, session: "paged", before: nil) != nil,
+              "renewing the same expired account preserves its authorized local history")
         try archive.status(account, "revoked")
         let revoked = try archive.account(id: account.id)!
         check(try revoked.locked && archive.sessions(revoked).isEmpty, "confirmed revocation must block every session")
@@ -155,11 +172,20 @@ struct OfflineArchiveTests {
         check(try seed(account).isEmpty, "reauthentication must not unlock a session before a fresh permitted read")
         try merge(turns: false)
         check(try seed(account).count == 1 && seed(account, "another").isEmpty, "an authorized read unlocks only its own session")
+        try archive.status(account, "expired")
+        account = try archive.bind(address: alternate, name: "One", gateway: "gateway", identity: "login")
+        check(try archive.readerPage(account, session: "paged", before: nil) == nil,
+              "expiry cannot restore sessions isolated by an earlier revocation")
+        check(try seed(account).count == 1, "authorized session still survives a normal renewal")
         let differentLogin = try archive.bind(address: route, name: "One", gateway: "gateway", identity: "new login")
         check(try differentLogin.id != account.id && seed(differentLogin).isEmpty, "reauthentication as another user cannot disclose old data")
 
+        try archive.status(account, "expired")
+        check(try archive.account(id: account.id)?.status == "loggedOut", "late expiry cannot weaken a logout")
         check(try archive.unlink(address: alternate, erase: false), "unlink should retain cache by default")
         let retained = try archive.account(id: account.id)!
+        check(try archive.summary(retained).channel == "two.example" && archive.account(address: alternate) == nil,
+              "retained last channel label does not restore a deleted connection")
         check(try retained.status == "unlinked" && archive.seed(retained, event: ["sessionId": "session"]).isEmpty, "retained content cannot be read from WebView")
         check((try archive.available(retained: true)).contains { $0.id == retained.id }, "retained archive should remain available for device verification")
         try testComposer(archive, url: testURL)

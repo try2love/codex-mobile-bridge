@@ -65,6 +65,7 @@ final class OfflineArchive {
         PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY, gateway TEXT NOT NULL, identity TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, retained INTEGER NOT NULL DEFAULT 0, epoch INTEGER NOT NULL DEFAULT 0, clear_revision INTEGER NOT NULL DEFAULT 0, UNIQUE(gateway,identity));
         CREATE TABLE IF NOT EXISTS routes(address TEXT PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS archive_channels(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, label TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, id TEXT NOT NULL, title TEXT NOT NULL, synced INTEGER NOT NULL, complete INTEGER NOT NULL, epoch INTEGER NOT NULL, PRIMARY KEY(account,id));
         CREATE TABLE IF NOT EXISTS legacy_scopes(account INTEGER NOT NULL,session TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(account,session,scope),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS transfer_clears(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, revision INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(account,revision));
@@ -154,26 +155,54 @@ final class OfflineArchive {
     func account(id: Int64) throws -> Account? {
         try rows("SELECT * FROM accounts WHERE id=?", [id], readAccount).first
     }
-    func bind(address: String, name: String, gateway: String, identity: String) throws -> Account {
+    // A display label survives unlinking, but can never supply a route or an identity.
+    private func channelHost(_ address: String) -> String? {
+        guard let url = URLComponents(string: address), let host = url.host, !host.isEmpty else { return nil }
+        return host + (url.port.map { ":" + String($0) } ?? "")
+    }
+    private func rememberChannel(_ address: String, for account: Account) throws {
+        guard !account.gateway.hasPrefix("cloud:"), let label = channelHost(address) else { return }
+        try run("INSERT OR REPLACE INTO archive_channels(account,label) VALUES(?,?)", [account.id, label])
+    }
+    private func channelLabel(_ account: Account) throws -> String? {
+        try rows("SELECT label FROM archive_channels WHERE account=?", [account.id]) { self.text($0, 0) }.first
+    }
+    func bind(address: String, name: String, gateway: String, identity: String, activeAddress: String? = nil) throws -> Account {
         try transaction {
             if let previous = try account(address: address), !previous.matches(gateway, identity) {
                 try run("UPDATE accounts SET retained=1, status=CASE WHEN status='valid' THEN 'loggedOut' ELSE status END WHERE id=?", [previous.id])
             }
             try run("INSERT OR IGNORE INTO accounts(gateway,identity,name,status) VALUES(?,?,?,'valid')", [gateway, identity, name])
+            // A routine renewal invalidates old requests, but keeps exactly the previously readable sessions.
+            try run("""
+                UPDATE sessions SET epoch=epoch+1 WHERE (account,epoch) IN
+                (SELECT id,epoch FROM accounts WHERE gateway=? AND identity=? AND status='expired')
+                """, [gateway, identity])
             try run("UPDATE accounts SET name=?,epoch=epoch+CASE WHEN status IN ('loggedOut','expired','unlinked') THEN 1 ELSE 0 END,status='valid',retained=0 WHERE gateway=? AND identity=?", [name, gateway, identity])
             try run("INSERT OR REPLACE INTO routes(address,account) SELECT ?,id FROM accounts WHERE gateway=? AND identity=?", [address, gateway, identity])
             guard let account = try account(address: address) else { throw Failure.database }
+            if let activeAddress, activeAddress != address, try self.account(address: activeAddress)?.id == account.id {
+                try rememberChannel(activeAddress, for: account)
+            } else {
+                try rememberChannel(address, for: account)
+            }
             return account
         }
     }
     func linkRoute(from: String, to: String) throws {
-        try run("INSERT OR IGNORE INTO routes(address,account) SELECT ?,account FROM routes WHERE address=?", [to, from])
+        try transaction {
+            guard let source = try account(address: from) else { return }
+            try run("INSERT OR IGNORE INTO routes(address,account) VALUES(?,?)", [to, source.id])
+            if try account(address: to)?.id == source.id { try rememberChannel(to, for: source) }
+        }
     }
     func status(_ account: Account?, _ value: String) throws {
         guard let account else { return }
         let lock = value == "revoked" || value == "unknownRejected"
-        try run("UPDATE accounts SET status=?, epoch=epoch+? WHERE id=? AND status NOT IN ('revoked','unknownRejected')",
-                [value, Int64(lock ? 1 : 0), account.id])
+        try run("""
+            UPDATE accounts SET status=?, epoch=epoch+? WHERE id=? AND status NOT IN ('revoked','unknownRejected')
+            AND (?<>'expired' OR status='valid')
+            """, [value, Int64(lock ? 1 : 0), account.id, value])
     }
     func unlink(address: String, erase: Bool) throws -> Bool {
         guard let account = try account(address: address) else { return false }
@@ -182,6 +211,9 @@ final class OfflineArchive {
                 try clearAccountTurns(account.id, from: .min, before: .max)
                 try run("DELETE FROM transfer_tasks WHERE account=?", [account.id])
                 try run("DELETE FROM composer WHERE account=?", [account.id])
+                try run("DELETE FROM archive_channels WHERE account=?", [account.id])
+            } else if try channelLabel(account) == nil {
+                try rememberChannel(address, for: account)
             }
             try status(account, "unlinked")
             try run("UPDATE accounts SET retained=1 WHERE id=?", [account.id])
@@ -507,8 +539,13 @@ final class OfflineArchive {
     private func encode(_ content: [String: Any]) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
     }
-    func summary(_ account: Account) throws -> (routes: [String], chats: Int64, turns: Int64, bytes: Int64) {
-        let routes = try rows("SELECT address FROM routes WHERE account=? ORDER BY address", [account.id]) { self.text($0, 0) }
+    func summary(_ account: Account, saved: [String] = []) throws -> (channel: String?, chats: Int64, turns: Int64, bytes: Int64) {
+        var channel = try channelLabel(account)
+        if channel == nil && !account.gateway.hasPrefix("cloud:") {
+            // Before this field existed, a handoff could leave several aliases in routes.
+            let aliases = try rows("SELECT address FROM routes WHERE account=? ORDER BY rowid DESC", [account.id]) { self.text($0, 0) }
+            channel = (aliases.first(where: saved.contains) ?? aliases.first).flatMap(channelHost)
+        }
         let totals = try rows("""
             SELECT COUNT(DISTINCT t.session),COUNT(*) FROM turns t
             JOIN sessions s ON s.account=t.account AND s.id=t.session
@@ -522,7 +559,7 @@ final class OfflineArchive {
                    (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+
                    (SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)
             """, [account.id, account.id, account.id, account.id]) { sqlite3_column_int64($0, 0) }
-        return (routes, chats, turns, bytes.first ?? 0)
+        return (channel, chats, turns, bytes.first ?? 0)
     }
 
     func sessions(_ account: Account) throws -> [Session] {
