@@ -1684,12 +1684,14 @@ test('旧版云页面使用原生项目排序，重新渲染后不重复添加�
 });
 
 test('light session lists match the conversation and app management keeps controls in bounds',async({page},info)=>{
+  await page.route('**/api/network-adaptation',route=>route.fulfill({json:{enabled:true,canEdit:true}}));
   await ready(page,'session-menu');
   await page.evaluate(()=>{document.documentElement.dataset.theme='light';clientNavigation.openManager();});
   const manager=page.locator('dialog.client-manager');
   const rows=manager.locator('.client-management-row');
   await expect(rows.first()).toBeVisible();
   await expect(manager.getByRole('button',{name:'查看聊天'})).toHaveCount(0);
+  await expect(manager.locator('.gateway-network-settings input')).toBeChecked();
   await expect(page.locator('aside').first()).toHaveCSS('background-color','rgb(255, 255, 255)');
   for(const theme of ['light','dark']){
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
@@ -1699,6 +1701,19 @@ test('light session lists match the conversation and app management keeps contro
     }))).toBe(true);
     await page.screenshot({path:info.outputPath('apps-'+theme+'.png')});
   }
+  await page.evaluate(()=>{
+    document.documentElement.dataset.theme='light';
+    const nav=clientNavigation;
+    nav.clients=nav.clients.map(client=>{
+      if(client.id==='codex')return {...client,canInitializeDesktop:true,installed:true,connected:false,pipeReady:false,setupState:'needs-initialization'};
+      if(client.id==='claude')return {...client,connected:false,canReconnect:true,reconnectSupported:true,setupState:'needs-retry'};
+      return client;
+    });
+    nav.renderManager();
+  });
+  await expect(manager.getByRole('button',{name:/初始化连接/}).first()).toBeVisible();
+  await expect(manager.getByRole('button',{name:'重新连接',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('apps-recovery.png')});
   await manager.locator('summary').first().click();
   await expect(manager.locator('.client-management-help p')).toBeVisible();
 });

@@ -41,7 +41,7 @@ final class AppStorage {
     if(usage.bytes[Part.WEB_CACHE.ordinal()]>0){
      ui.action(cache,"清理网页缓存","",()->new android.app.AlertDialog.Builder(ui.context)
        .setTitle(owner.L("清理网页缓存")).setMessage(owner.L("下次打开网页时可能需要重新下载资源。保留登录、草稿和离线记录。"))
-       .setNegativeButton(android.R.string.cancel,null).setPositiveButton(owner.L("清理"),(dialog,which)->{
+       .setNegativeButton(owner.L("取消"),null).setPositiveButton(owner.L("清理"),(dialog,which)->{
         if(!page.isShowing())return;
         try{owner.clearWebCache();}
         catch(RuntimeException error){android.widget.Toast.makeText(owner,owner.L("无法清理网页缓存"),android.widget.Toast.LENGTH_SHORT).show();return;}
