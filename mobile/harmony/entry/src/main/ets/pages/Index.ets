@@ -1417,17 +1417,17 @@ struct Index {
             }.width('100%')
             Scroll() { Text(this.releaseNotice.notes).fontColor(this.c('text')).fontSize(15).width('100%') }.constraintSize({ maxHeight: '45%' })
             Row({ space: 4 }) {
-              PhoneAction({ label: 'GitHub Releases ↗', action: () => { this.openReleasePage(); } }).layoutWeight(2)
-              PhoneAction({ label: '更新', primary: true, action: () => {
+              PhoneAction({ label: 'GitHub Releases ↗', compact: true, action: () => { this.openReleasePage(); } }).layoutWeight(2)
+              PhoneAction({ label: '更新', compact: true, primary: true, action: () => {
                 this.closeReleaseNotice(); this.updateOpen = true;
                 this.updater.check(getContext(this) as common.UIAbilityContext, () => this.appForeground && this.updateOpen);
               } }).layoutWeight(1)
-              PhoneAction({ label: '跳过', action: () => {
+              PhoneAction({ label: '跳过', compact: true, action: () => {
                 if (this.releaseNotice) { this.updateNotices.skip(this.releaseNotice).catch(() => {}); }
                 this.closeReleaseNotice();
               } }).layoutWeight(1)
             }.width('100%')
-          }.padding(20).width('92%').constraintSize({ maxWidth: 560 }).borderRadius(20).backgroundColor(this.c('surface'))
+          }.padding(16).width('92%').constraintSize({ maxWidth: 560 }).borderRadius(20).backgroundColor(this.c('surface'))
         }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor('#66000000').transition(TransitionEffect.OPACITY)
       }
       if (this.recordsOpen) {
