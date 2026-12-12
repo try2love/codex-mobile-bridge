@@ -265,3 +265,25 @@ test('a late preview respects native visibility independently of connectivity',a
  f.document.hidden=true;assert.equal(sync.previewActive(),false);
  f.document.hidden=false;sync.abort.abort();assert.equal(sync.previewActive(),false);
 });
+
+test('a slow older range cannot delay either edge of an approval or replace a newer page',async()=>{
+ const {ChatTimelineSync}=syncProjection(),requests=[],states=[];
+ let release;
+ const older=new Promise(resolve=>{release=resolve;});
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+   host:{},enabled:true,watching:()=>true,recoverConnection:async()=>true,
+   ranges:new Map([['a',{start:'a',end:'b'}]]),
+   async read(mode){requests.push(mode);return mode==='range'?older:{requests:states.length?[]:['approval']};},
+   mergeRecent(page){states.push(page.requests);this.recent=[];},
+   accept(){states.push('stale');}
+ });
+ const first=sync.readChange();
+ await new Promise(setImmediate);
+ const second=sync.readChange();
+ await new Promise(setImmediate);
+ release({rows:[]});
+ await Promise.all([first,second]);
+ await new Promise(setImmediate);
+ assert.deepEqual(states,[['approval'],[]]);
+ assert.deepEqual(requests,['recent','range','recent']);
+});

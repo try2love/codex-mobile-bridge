@@ -170,8 +170,11 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     const control=existing.get(key)||document.createElement('button');
     controls.set(key,control);
     const finished=control.__chatTurn?.status==='inProgress'&&turn.status==='completed';
-    control.type='button';control.className='chat-turn-completion';control.dataset.key=key;control.__chatTurn=turn;
+    // Keep the pinned surface across live patches. Geometry is measured next
+    // frame, so resetting className here exposes a transparent frame in WebKit.
+    control.type='button';control.classList.add('chat-turn-completion');control.dataset.key=key;control.__chatTurn=turn;
     control.classList.toggle('chat-turn-locator',locate);
+    if(!locate)control.classList.remove('is-stuck','is-locating');
     if(responsive){
       control.__chatLayoutOpen||={};
       if(control.__chatAnswer&&turn.answerKey&&control.__chatAnswer!==turn.answerKey){

@@ -24,3 +24,16 @@ test('permission scope and allowed decisions survive the visual redesign',async(
   await page.screenshot({animations:'disabled',path:info.outputPath('permission-card.png')});
   await card.getByRole('button',{name:'拒绝',exact:true}).click();expect(await page.evaluate(()=>sent)).toEqual([{requestId:'permission',response:{decision:'decline'}}]);
 });
+
+test('submission immediately reads current requests without repeating the decision',async({page})=>{
+  await page.evaluate(()=>{
+    window.refreshes=0;
+    chatTimeline={sync:{readChange(){refreshes++;}}};
+    renderApprovals([{id:'ask',method:'item/commandExecution/requestApproval',supported:true,
+      params:{command:'npm test',cwd:'/fixture',availableDecisions:['accept','decline']}}]);
+  });
+  const reject=page.locator('[data-request=ask]').getByRole('button',{name:'拒绝',exact:true});
+  await reject.click();
+  await expect(reject).toBeDisabled();
+  expect(await page.evaluate(()=>[sent.length,refreshes])).toEqual([1,1]);
+});

@@ -812,14 +812,27 @@ class SessionStore:
             if turn_limit is None:
                 stream.seek(0)
                 return stream.read(position), True, 0
-            parts, pending, starts = [], b'', 0
+            parts, pending, starts = [], [], 0
             while position:
                 size = min(position, 65536)
                 position -= size
                 stream.seek(position)
-                chunk = stream.read(size) + pending
+                # Keep split image/tool records in chunks. Re-splitting the
+                # entire unfinished line on every backwards read is quadratic.
+                chunk = stream.read(size)
+                if position and b'\n' not in chunk:
+                    pending.append(chunk)
+                    continue
                 lines = chunk.splitlines(keepends=True)
-                pending = lines.pop(0) if position else b''
+                if pending:
+                    suffix = b''.join(reversed(pending))
+                    pending.clear()
+                    if chunk.endswith(b'\n'):
+                        lines.append(suffix)
+                    else:
+                        lines[-1] += suffix
+                if position:
+                    pending.append(lines.pop(0))
                 for line in reversed(lines):
                     parts.append(line)
                     if b'"task_started"' not in line:

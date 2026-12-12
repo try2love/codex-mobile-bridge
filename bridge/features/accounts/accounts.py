@@ -301,7 +301,7 @@ class Accounts:
                     'externalChange': bool(self.index.get('activeId')) and not verified,
                     'sharedWithLocalCli': True, 'scope': 'profile' if self.independent else 'desktop',
                     'scopeLabel': getattr(self.bridge, 'host_label', '此电脑'), 'codexHome': str(self.home),
-                    'canManageDesktop': not self.independent, 'switch': dict(self.state),
+                    'canManageDesktop': not self.independent, 'switch': self.desktop_operation_status(),
                     'desktopRuntime': self.desktop_runtime_status(),
                     'loginAccount': copy.deepcopy(self.info.current_login()),
                     'resetDynamicEnabled':self.reset_dynamic_enabled,
@@ -344,13 +344,48 @@ class Accounts:
                           enrollment=self.enrollment, discovery=self.discovery, codexHome=str(self.home))
         return result
 
+    def desktop_operation_status(self):
+        operation = dict(self.state)
+        if operation.get('operation') == 'desktopRuntime' and operation.get('phase') == 'failed':
+            return self._visible_task_status(operation, 'error')
+        return operation
+
+    def _visible_task_status(self, record, field):
+        # A past audit remains on disk for recovery. Only suppress its display
+        # when the affected SSH source is no longer in this owner's audit set.
+        if not record.get('taskStateUnavailable'):
+            return record
+        hosts = getattr(self.bridge, 'hosts', None)
+        if not hosts:
+            return record
+        host_id = record.pop('auditHostId', None)
+        # Older switch.json records retained only the displayed host name.
+        legacy = re.fullmatch(r'读取 SSH 主机“(.+)”的会话索引(?:失败|超时)，请检查该主机的 SSH 连接后重试',
+                              record.get(field) or '')
+        if not host_id and not legacy:
+            return record
+        state = hosts.state()
+        registered = state.get('codex-managed-remote-connections')
+        if not isinstance(registered, list):
+            return record
+        enabled = hosts._enabled_hosts(state)
+        if host_id:
+            obsolete = host_id not in enabled
+        else:
+            matches = [row.get('hostId') for row in registered if isinstance(row, dict)
+                       and (row.get('displayName') or row.get('alias')) == legacy[1]]
+            obsolete = len(matches) == 1 and matches[0] not in enabled
+        if obsolete:
+            return {'phase': 'idle'} if field == 'error' else {'state': 'idle'}
+        return record
+
     def desktop_runtime_status(self):
         supported = sys.platform in ('darwin', 'win32', 'linux') and getattr(self.bridge, 'host', 'local') == 'local'
         if supported and sys.platform == 'linux':
             from bridge.platforms.linux.codex_launch import supported as supported_layout
             application = self.index.get('desktopExecutable') or DesktopApp.discover(self.runtime)
             supported = bool(application and supported_layout(application))
-        result = {'supported': supported, 'configured': False, 'preparation': dict(self.desktop_preparation)}
+        result = {'supported': supported, 'configured': False, 'preparation': self._visible_task_status(dict(self.desktop_preparation), 'reason')}
         if supported:
             from bridge.clients.codex.desktop_runtime import settings, takeover_disabled
             try:
@@ -1278,11 +1313,14 @@ class Accounts:
                         desktop_executable=app.executable,
                         **({'timeout': 3} if automatic else {}))
                 except (TaskStateUnavailable, TaskAuditIncomplete) as exc:
+                    audit = {'taskStateUnavailable': True}
+                    if getattr(exc, 'ssh_host', None):
+                        audit['auditHostId'] = exc.ssh_host
                     if automatic:
-                        self.desktop_preparation = {'state': 'waiting', 'reason': str(exc), 'taskStateUnavailable': True}
+                        self.desktop_preparation = {'state': 'waiting', 'reason': str(exc), **audit}
                         return True
                     if not acknowledged:
-                        self.phase('failed', error=str(exc), taskStateUnavailable=True)
+                        self.phase('failed', error=str(exc), **audit)
                         return
                     # Consent covers unknown tasks, never a new queued/unknown
                     # write or a known busy owner found by the fresh audit.

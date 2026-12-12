@@ -1504,13 +1504,13 @@ class Bridge:
             raise ValueError(f'无法读取 SSH 主机“{label}”的连接设置，请检查该主机后重试') from exc
         check_submissions()
 
-        def metadata_message(host, error):
+        def metadata_failure(host, error):
             reason = '超时' if isinstance(error, TimeoutError) else '失败'
             if host == self.host:
-                return f'读取 Codex 本机会话索引{reason}，请检查本机历史目录后重试'
+                return TaskStateUnavailable(f'读取 Codex 本机会话索引{reason}，请检查本机历史目录后重试')
             info = hosts.get(host, {})
             label = info.get('displayName') or info.get('alias') or host
-            return f'读取 SSH 主机“{label}”的会话索引{reason}，请检查该主机的 SSH 连接后重试'
+            return TaskStateUnavailable(f'读取 SSH 主机“{label}”的会话索引{reason}，请检查该主机的 SSH 连接后重试', ssh_host=host)
 
         # SSH metadata already has its own finite transport timeout. Waiting on
         # these read-only jobs is also bounded by this operation's deadline.
@@ -1551,7 +1551,7 @@ class Bridge:
                 read.cancel()
             executor.shutdown(wait=False)
         if metadata_error and not threads:
-            raise TaskStateUnavailable(metadata_message(metadata_source, metadata_error)) from metadata_error
+            raise metadata_failure(metadata_source, metadata_error) from metadata_error
 
         condition = threading.Condition()
         followed = {}
@@ -1749,7 +1749,7 @@ class Bridge:
             if unavailable:
                 raise TaskStateUnavailable(unknown)
             if metadata_error:
-                raise TaskStateUnavailable(metadata_message(metadata_source, metadata_error)) from metadata_error
+                raise metadata_failure(metadata_source, metadata_error) from metadata_error
         except TaskAuditIncomplete:
             # A stalled historical lookup must not conceal a busy snapshot
             # already delivered by another owner during this same audit.
@@ -4876,11 +4876,39 @@ class Bridge:
         if not isinstance(after, int) or not 0 <= after <= 10**12: raise ValueError('无效输出游标')
         return job.read(after)
 
+    @staticmethod
+    def _visible_image_state(session):
+        # A paginated owner can omit earlier turns still shown by history sync.
+        # Reuse its current merge boundaries, never union in superseded turns
+        # or use a client-provided path as evidence.
+        if not session.connected or not session.history_state:
+            return {}
+        view = session.timeline_view(True, sync_history=True)
+        items = []
+        for turn in view['turns']:
+            for message in turn['messages']:
+                kind = message.get('kind')
+                if kind in ('ImageView', 'imageView'):
+                    paths = [item.get('path') for item in message.get('_detailSource', ())
+                             if item.get('type') in ('ImageView', 'imageView')]
+                    paths.extend(a.get('path') for a in message.get('attachments', ()) if a.get('type') == 'localImage')
+                    items.extend({'type': 'ImageView', 'path': path} for path in paths if path)
+                elif kind in ('agentMessage', 'assistantMessage', 'userMessage', 'steeringUserMessage'):
+                    items.append({'type': 'userMessage' if kind == 'steeringUserMessage' else kind,
+                                  'text': message.get('text') or '', 'content': message.get('attachments', [])})
+        return {'cwd': view.get('cwd'), 'turns': [{'items': items}]}
+
     def artifact(self, thread_id, artifact_id):
         session = self.session(thread_id, attach=False)
         with session.condition:
             source = session.state if session.connected else session.history_state or session.state
             files = artifact_paths(source or {}, self.store.home) if self.local else {}
+            if self.local and artifact_id not in files:
+                visible = self._visible_image_state(session)
+                if visible:
+                    image = artifact_paths(visible, self.store.home).get(artifact_id)
+                    if image and image['image']:
+                        return image
         if artifact_id not in files:
             raise KeyError("文件不属于此聊天的工作目录")
         return files[artifact_id]
@@ -4947,9 +4975,7 @@ class Bridge:
             if raw is not None and session.tool_image(image_id) == attachment:
                 return {'previewBytes': raw, 'previewMime': attachment['mime'],
                         'previewSha256': image_id, 'name': attachment['name']}, 'tool'
-        paths = []
-        with session.condition:
-            source = (session.state if session.connected else session.history_state or session.state) or {}
+        def image_paths(source):
             for turn in ordered_turns(source):
                 for item in items_array(turn.get('items', [])):
                     if item.get('type') not in ('userMessage', 'steeringUserMessage'):
@@ -4962,9 +4988,20 @@ class Bridge:
                             continue
                         path = attachment.get('path')
                         if isinstance(path, str) and path:
-                            paths.append(Path(path))
-            paths.extend(referenced_model_images(source, image_views_only=True))
-        for path in paths:
+                            yield Path(path)
+            yield from referenced_model_images(source, image_views_only=True)
+
+        def candidates():
+            with session.condition:
+                source = (session.state if session.connected else session.history_state or session.state) or {}
+                paths = list(image_paths(source))
+            yield from paths
+            if self.local:
+                with session.condition:
+                    visible = self._visible_image_state(session)
+                yield from image_paths(visible)
+
+        for path in candidates():
             try:
                 resolved = path.resolve()
                 if hashlib.sha256(str(resolved).encode('utf-8')).hexdigest() != image_id or not resolved.is_file():
@@ -5077,10 +5114,11 @@ class Bridge:
                     raise
             with session.condition:
                 refresh = refresh and (session.history_state is None or session.sync_history_revision != revision)
-                if mode != 'watch' and session.connected and session.sync_history_revision != revision:
-                    live = session.timeline_view(True)
-                    refresh = not live.get('historyComplete') or any(
-                        turn.get('itemsComplete') is False for turn in live.get('turns', ()))
+                # A live owner already supplies the mutable tail. Consult saved
+                # history only for a missing prefix, not for every new token.
+                if mode == 'recent' and session.connected and session.sync_history_revision != revision:
+                    live = session.timeline_view(True, sync_history=True)
+                    refresh = not live.get('turns') and not live.get('historyComplete')
         if mode == 'watch':
             return revision
         expanding = False
@@ -5113,15 +5151,45 @@ class Bridge:
                     break
                 if not history_sync.needs_older(session.sync_timeline, mode, options):
                     break
-                if refresh and not partial_head and session.saved_view and session.saved_view['historyComplete']:
+                if refresh and session.saved_view and session.saved_view['historyComplete']:
                     break
-                # A single turn can contain tens of thousands of process rows
-                # between its input and answer. Grow until the requested interval
-                # is covered, keeping the resulting projection for later pages.
-                saved_limit += max(20, saved_limit)
-                item_limit += max(100, item_limit)
+                # Indexed reads count items. Rollout reads count entire turns.
+                # Increasing both together can turn a single long tool loop into
+                # a full transcript scan if the index lags just one append.
+                source = session.history_state or {}
+                if partial_head and session.connected and mode in ('recent', 'process') and any(
+                        turn.get('turnId') == view['turns'][0]['id'] and turn.get('_itemsComplete', True)
+                        for turn in ordered_turns(source)):
+                    # The desktop and saved tool IDs may differ. Once this
+                    # turn is complete on disk, older turns cannot join it.
+                    if mode == 'process' or view.get('historyComplete'):
+                        break
+                if source.get('historyReadSource') in ('native-index', 'native-index-retained'):
+                    item_limit += max(100, item_limit)
+                elif source:
+                    saved_limit += max(2, saved_limit)
                 expanding = refresh = True
         return revision
+
+    def _sync_source(self, session, mode, options):
+        if mode == 'watch':
+            return self._sync_history_source(session, mode, options)
+        if mode == 'recent':
+            with session.condition:
+                # Requests and their removal are authoritative in the connected
+                # owner. Neither should wait behind an older page or media read.
+                live = session.connected and bool(session.state)
+                if live and (session.pending_requests() or session.sync_timeline.meta.get('requests')):
+                    return session.sync_history_revision
+            if live:
+                if not session.sync_history_lock.acquire(blocking=False):
+                    return session.sync_history_revision
+                try:
+                    return self._sync_history_source(session, mode, options)
+                finally:
+                    session.sync_history_lock.release()
+        with session.sync_history_lock:
+            return self._sync_history_source(session, mode, options)
 
     def timeline_read(self, thread_id, mode='page', **options):
         sync_mode = options.pop('sync_mode', None)
@@ -5129,8 +5197,7 @@ class Bridge:
                    else self.session(thread_id, background=True))
         conversation = options.get('projection') == 'conversation' or mode == 'process' or bool(sync_mode)
         if sync_mode:
-            with session.sync_history_lock if sync_mode != 'watch' else nullcontext():
-                sync_revision = self._sync_history_source(session, sync_mode, options)
+            sync_revision = self._sync_source(session, sync_mode, options)
             if sync_mode == 'watch':
                 self._refresh_async(session)
         if mode == 'detail':

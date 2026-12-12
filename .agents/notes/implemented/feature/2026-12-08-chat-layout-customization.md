@@ -68,3 +68,5 @@ Status: implemented
 三级折叠的合成用例覆盖 Codex、Claude、DeepSeek、ZCode、Antigravity 的共享渲染，包括并行步骤、手动开合后刷新、补收新过程组、缓存切换、阅读保护与预览取消。跨接入测试通过隔离的认证 API 夹具核验未保存设置不上传，保存后同网关另一入口读取一致。没有原生步骤状态的记录在“仅执行中”下需要手动展开。全部展开会增加可见过程的正文读取量。
 
 编辑器分区验证覆盖 Chromium/WebKit 的宽窄屏、320×568 和 820×520 窗口、深色英文、指针和键盘调整、比例恢复与分别记忆。Chromium 触摸事件覆盖按住拖动、手势取消和设置区普通滑动；工作区分屏回归保留原有标签和草稿。拖动前后复用示例节点并检查阅读锚点，不把宽度变化导致的合理文字重排误判为滚动丢失；几何检查等待入场动画结束。证据位于 `.tmp/chat-customization-controls-20261210/`。本轮只做本地源码集成，没有构建、替换或重启网关及原生客户端。
+
+A live patch must preserve the pinned timer’s measured state until the next layout pass. Replacing its entire class list clears the background for one frame in WebKit. The timer releases the pinned state when it stops acting as a locator.

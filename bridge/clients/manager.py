@@ -3677,7 +3677,8 @@ class DesktopSessions:
                     runtime_status = getattr(accounts, 'desktop_runtime_status', lambda: {})()
                     runtime_status = runtime_status if isinstance(runtime_status, dict) else {}
                     preparation = runtime_status.get('preparation') or {}
-                    operation = getattr(accounts, 'state', {})
+                    operation_status = getattr(accounts, 'desktop_operation_status', None)
+                    operation = operation_status() if callable(operation_status) else getattr(accounts, 'state', {})
                     operation = operation if isinstance(operation, dict) else {}
                     preparing = (operation.get('operation') == 'desktopRuntime' and
                                  operation.get('phase') in ('preparing', 'stopping', 'applying', 'starting', 'verifying'))

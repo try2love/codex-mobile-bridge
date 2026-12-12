@@ -291,6 +291,15 @@ test('a running turn without a final answer keeps its shaded locator through rec
   await timer.evaluate(n=>Promise.all(n.getAnimations({subtree:true}).map(a=>a.finished)));
   await page.screenshot({path:info.outputPath('running-without-final.png')});
   const start=await timer.evaluate(n=>n.__chatTurn.start);
+  // A deferred geometry pass must not expose an unshaded frame on each live update.
+  expect(await timer.evaluate(n=>{
+    const timeline=readingFixture.timeline;
+    for(let i=0;i<3;i++){
+      timeline.sync.paint({cached:false});
+      if(!n.isConnected||!n.classList.contains('is-stuck'))return false;
+    }
+    return true;
+  })).toBe(true);
   await page.evaluate(async()=>{
     const f=readingFixture,t=f.timeline;f.clockText=t.container.querySelector('.chat-turn-locator').textContent;
     t.readFeedback.begin('manual');

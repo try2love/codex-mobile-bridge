@@ -365,6 +365,10 @@ def needs_older(timeline, mode, options):
     before = options.get('before')
     stop = timeline.conversation_positions.get(before, 0) if before else len(source)
     limit = 20 if mode == 'recent' else options.get('limit', 20)
+    if mode == 'recent' and options.get('turnLimit'):
+        turns = list(dict.fromkeys(row['turnId'] for row in source))
+        return len(turns) < options['turnLimit'] or (
+            len(turns) == options['turnLimit'] and bool(timeline.meta.get('syncPartialHead')))
     anchors = [row for row in source[:stop] if primary(row)]
     if len(anchors) < limit:
         return True

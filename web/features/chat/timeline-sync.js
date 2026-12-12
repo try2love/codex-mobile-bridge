@@ -177,12 +177,22 @@ class ChatTimelineSync {
     this.accept(page,{history:true});this.keepRange(page.range);
   }
   async reconcile(){
-    for(const [key,range] of this.ranges){
-      const page=await this.read('range',{start:range.start,end:range.end,limit:100},'live');
-      if(!page||!this.active())return;
-      this.accept(page,{history:true,range:true});
-      if(page.reset)this.ranges.delete(key);
-    }
+    // A previously opened history range must not hold the update listener
+    // while an approval arrives. Keep just one reader and discard stale pages.
+    if(this.reconciling||!this.ranges.size)return;
+    this.reconciling=true;
+    try{
+      for(const [key,range] of this.ranges){
+        const recent=this.recent;
+        const page=await this.read('range',{start:range.start,end:range.end,limit:100},'live');
+        if(!page||!this.watching())return;
+        if(this.ranges.get(key)!==range||this.recent!==recent)continue;
+        this.accept(page,{history:true,range:true});
+        if(page.reset)this.ranges.delete(key);
+      }
+    }catch(error){
+      if(this.watching()&&!window.BridgePageLifecycle?.cancelled(error))this.host.syncNotice?.();
+    }finally{this.reconciling=false;}
   }
   accept(page,{cached=false,history=false,range=false,joined=false,openProcesses}={}){
     const pending=!cached&&!history&&page.index?.length===0&&(page.session||page.meta)?.loadingHistory;
@@ -412,7 +422,6 @@ class ChatTimelineSync {
         try{
           if(this.starting)await this.starting;
           if(!this.watching())return;
-          this.refreshRunning();
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start('live');
           }else{
@@ -423,8 +432,8 @@ class ChatTimelineSync {
             if(page&&this.watching())await this.mergeRecent(page,'live');
           }
           if(this.watching()){
-            await this.reconcile();
             if(await this.recoverConnection()===false)return false;
+            void this.reconcile();
           }
         }catch(error){
           if(!this.watching())return;

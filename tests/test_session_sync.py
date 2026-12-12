@@ -560,6 +560,63 @@ class CodexProviderSyncTests(unittest.TestCase):
             record(41)
             self.assertEqual(read('recent')['meta']['contextUsage'], {'usedTokens': 12, 'contextWindow': 100, 'cached': False})
 
+    def test_prefetch_stops_after_two_complete_turns(self):
+        turns = raw_example()[-2:]
+        saved = {'id': test_bridge.THREAD, 'turns': turns, 'turnsPagination': {'hasLoadedOldest': False}}
+        with patch.object(self.bridge.store, 'history', return_value=saved) as history:
+            result = self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode='recent', turnLimit=2)
+        self.assertEqual(len(result['turns']), 2)
+        self.assertTrue(result['hasMore'])
+        self.assertEqual(history.call_count, 1)
+
+    def test_growing_item_index_never_multiplies_rollout_turn_budget(self):
+        calls = []
+        def history(thread, *, turn_limit, item_limit):
+            calls.append((turn_limit, item_limit))
+            if len(calls) > 2:
+                return {'id': thread, 'turns': raw_example()}
+            return {'id': thread, 'turns': raw_example()[-len(calls):], 'historyReadSource': 'native-index',
+                    'turnsPagination': {'hasLoadedOldest': False}}
+        with patch.object(self.bridge.store, 'history', side_effect=history):
+            result = self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode='recent')
+        self.assertEqual(sum(sync.primary(row) for row in result['rows']), 20)
+        self.assertEqual([n for n, _ in calls], [2, 2, 2])
+        self.assertGreater(calls[2][1], calls[1][1])
+
+    def test_complete_saved_turn_with_unmatched_native_tool_does_not_scan_unrelated_turns(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        session.connected = True
+        session.state = {'id': session.id, 'turns': [{'turnId': 'active', 'status': 'inProgress',
+                         'itemsPagination': {'hasLoadedOldest': False}, 'items': [
+                             {'id': 'desktop', 'type': 'commandExecution', 'command': 'active'}]}]}
+        saved = {'id': session.id, 'turnsPagination': {'hasLoadedOldest': False},
+                 'turns': [{'turnId': 'active', 'items': [
+                     {'id': 'other', 'type': 'commandExecution', 'command': 'old'}]}]}
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(
+                self.bridge.store, 'history', return_value=saved) as history:
+            self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')
+        self.assertEqual(history.call_count, 1)
+
+    def test_live_approval_and_removal_do_not_wait_for_a_blocked_history_reader(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        session.connected = True
+        session.state = {'id': session.id, 'turns': raw_example()[-1:], 'turnsPagination': {'hasLoadedOldest': False},
+                         'requests': [{'id': 'ask', 'method': 'item/commandExecution/requestApproval',
+                                       'params': {'command': 'echo ok', 'cwd': '/workspace'}}]}
+        def read():
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')['meta']['requests']
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(self.bridge.store, 'history',
+                side_effect=AssertionError('owner requests cannot depend on history')):
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(1) as executor, session.sync_history_lock:
+                self.assertEqual(executor.submit(read).result(1)[0]['id'], 'ask')
+                with session.condition:
+                    session.state['requests'] = []
+                    session.changed()
+                self.assertEqual(executor.submit(read).result(1), [])
+
     def test_saved_codex_sync_has_large_pages_and_existing_owner_is_passive(self):
         read = lambda mode, **options: self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, **options)
         with patch.object(self.bridge, '_attach') as attach, patch.object(self.bridge.store, 'history',

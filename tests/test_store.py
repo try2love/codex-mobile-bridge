@@ -275,6 +275,14 @@ class StoreTests(unittest.TestCase):
 
 
 class RecentHistoryTests(unittest.TestCase):
+    def test_backward_reader_preserves_multiblock_image_and_exact_boundary(self):
+        start = b'{"type":"event_msg","payload":{"type":"task_started"}}\n'
+        for length in (3 * 65536 - 1, 3 * 65536, 3 * 65536 + 1):
+            turn = start + b'x' * length + b'\n'
+            self.path.write_bytes(start + turn + start)
+            raw, complete, starts = self.store._recent_lines(self.path, 1, len(start + turn))
+            self.assertEqual((raw, complete, starts), (turn, False, 1))
+
     def setUp(self):
         import json
         self.temp = tempfile.TemporaryDirectory(dir=ROOT/'.tmp')

@@ -43,7 +43,7 @@ export struct StoragePage {
     }
     if (revision === this.revision) { this.sizes = result; }
   }
-  private size(value: number): string {
+  private formatBytes(value: number): string {
     if (value < 0) { return '—'; }
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     let unit = 0;
@@ -70,7 +70,7 @@ export struct StoragePage {
   row(title: string, index: number) {
     Row({ space: 12 }) {
       Text(this.L(title)).layoutWeight(1).fontSize(15).fontColor(this.c('text'))
-      Text(this.size(this.sizes[index])).fontSize(14).fontColor(this.c('muted'))
+      Text(this.formatBytes(this.sizes[index])).fontSize(14).fontColor(this.c('muted'))
     }.padding(16).width('100%').backgroundColor(this.c('surface'))
   }
   build() {

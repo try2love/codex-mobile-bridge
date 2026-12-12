@@ -18,6 +18,28 @@ from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
 class DesktopRuntimeAccountsTests(unittest.TestCase):
     tearDown = test_accounts.AccountsTests.tearDown
 
+    def test_disabled_ssh_audit_is_not_a_current_connection_error(self):
+        from bridge.clients.codex.remote import AppHosts
+        hosts = self.bridge.hosts = AppHosts(self.manager.home)
+        switches = {'a': False, 'b': True}
+        hosts.state = lambda: {'codex-managed-remote-connections': [
+            {'hostId': 'a', 'alias': 'old'}, {'hostId': 'b', 'alias': 'live'}],
+            'remote-connection-auto-connect-by-host-id': switches}
+        reason = '读取 SSH 主机“old”的会话索引失败，请检查该主机的 SSH 连接后重试'
+        self.manager.state = {'operation': 'desktopRuntime', 'phase': 'failed',
+                              'error': reason, 'taskStateUnavailable': True}
+        self.manager.desktop_preparation = {'state': 'waiting', 'reason': 'new format',
+                                            'taskStateUnavailable': True, 'auditHostId': 'a'}
+        self.assertEqual(self.manager.desktop_operation_status(), {'phase': 'idle'})
+        self.assertEqual(self.manager.desktop_runtime_status()['preparation'], {'state': 'idle'})
+        self.assertEqual(self.manager.state['error'], reason)
+        switches['a'] = True
+        self.assertEqual(self.manager.desktop_operation_status()['error'], reason)
+        self.assertTrue(self.manager.desktop_runtime_status()['preparation']['taskStateUnavailable'])
+        switches['a'] = False
+        self.manager.state['error'] = '部分任务状态无法核验'
+        self.assertTrue(self.manager.desktop_operation_status()['taskStateUnavailable'])
+
     def setUp(self):
         test_accounts.AccountsTests.setUp(self)
         self.bridge.host = 'local'
