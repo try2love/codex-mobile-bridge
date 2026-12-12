@@ -71,8 +71,10 @@ enum MobileCloud {
     static var calls: [[String: Any]] = []
     static func run(_ input: [String: Any], _ done: @escaping (Result<[String: Any], Error>) -> Void) { calls.append(input); done(.success([:])) }
 }
-''' + cloud + redirect + '''
+''' + section('enum MobileClientIdentity {', 'private enum DeviceBinding {') + cloud + redirect + '''
 final class Controller {
+    struct UpdatePreferences { var enabled = true }
+    var appUpdates = UpdatePreferences()
     var cloudConnection: CloudConnection?
     var cloudNotificationConnections: [String: CloudConnection] = [:]
     var cloudOpening = false
@@ -106,6 +108,8 @@ try:
     assert requests and all(item['cookie'] is None and item['grant'] == AUTHORITY and
                             item['origin'] == f'http://127.0.0.1:{server.server_port}' for item in requests)
     assert not any(item['path'] == '/capture' for item in requests)
+    assert [item['path'] for item in requests if item['path'].startswith('/api/mobile/events')] == [
+        '/api/mobile/events?after=42&appUpdates=1', '/api/mobile/events?after=43']
     downloads = [item for item in requests if item['path'].startswith('/api/sessions/')]
     assert len(downloads) == 3, downloads
     print('PASS cloud native requests and three streamed chunks use only the current loopback grant; redirects carry no authority')

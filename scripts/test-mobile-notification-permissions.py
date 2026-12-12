@@ -90,7 +90,10 @@ final class UNUserNotificationCenter {
 }
 final class BridgeController {
  let defaults=MemoryDefaults();var foregroundBaselines=Set<String>();var synced=0;var messages:[String]=[]
- func sync(){synced+=1};func info(_ value:String){messages.append(value)}
+ var subscribed=false
+ func cancelSync(){subscribed=false}
+ func sync(){if !subscribed {subscribed=true;synced+=1}}
+ func info(_ value:String){messages.append(value)}
  METHODS
 }
 func check(_ value:Bool,_ message:String){precondition(value,message)}
@@ -102,6 +105,9 @@ fresh.toggleForegroundAlerts();fresh.requestStartupNotifications();check(!fresh.
 let denied=BridgeController();denied.requestStartupNotifications();center.complete(false);let before=center.requests;denied.requestStartupNotifications();check(center.requests==before && denied.messages.isEmpty && !denied.defaults.bool(forKey:"foregroundAlerts"),"refusal stays quiet and does not repeat")
 for enabled in [false,true] {let saved=BridgeController();saved.defaults.set(enabled,forKey:"foregroundAlerts");saved.requestStartupNotifications();check(center.requests==before && saved.defaults.bool(forKey:"foregroundAlerts")==enabled,"preserve existing user choice")}
 denied.toggleForegroundAlerts();check(center.requests==before+1,"manual retry still works");center.complete(false);check(denied.messages.count==1,"manual denial gives settings guidance")
+fresh.foregroundBaselines.insert("silent-inbox")
+fresh.toggleForegroundAlerts();center.complete(true)
+check(fresh.synced==2 && fresh.foregroundBaselines.isEmpty,"re-enabling alerts must re-subscribe immediately before the next task event")
 print("PASS iOS startup options, grant/refusal, no repeated prompt, stored choices and manual retry")
 '''.replace('METHODS', methods)
 (WORK/'main.swift').write_text(swift, encoding="utf-8")

@@ -243,6 +243,8 @@ methods = '''
     func full(_ done: @escaping (Result<[String: Any], Error>) -> Void) { fetch(done) }
     func remember() { rememberConnection() }
     func rejected(_ address: String) -> Bool { inboxRejected.contains(address) }
+    func state(_ address: String) -> InboxState? { inboxStates[address] }
+    func retryNotifications() { refreshNotificationSources() }
     func markOfflineStatus(_ address: String, _ status: String) {}
     func rejectedOfflineStatus(_ auth: [String: Any]) -> String { "unknownRejected" }
     func routeNotice(_ message: String) {}

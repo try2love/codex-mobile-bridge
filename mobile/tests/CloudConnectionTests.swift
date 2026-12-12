@@ -38,6 +38,13 @@ struct CloudConnectionTests {
             controller.fetchCloud(cloud, route: "/api/auth") { continuation.resume(returning: $0) }
         }
         check(try response.get()["fixture"] as? Bool == true, "Production native cloud auth uses loopback HTTP")
+        for cursor in [42, 43] {
+            controller.appUpdates.enabled = cursor == 42
+            let events = await withCheckedContinuation { continuation in
+                controller.fetchCloud(cloud, after: cursor, route: "/api/mobile/events") { continuation.resume(returning: $0) }
+            }
+            check(try events.get()["fixture"] as? Bool == true, "Cloud inbox polling survives disabling update reminders")
+        }
         let redirected = await withCheckedContinuation { continuation in
             controller.fetchCloud(cloud, route: "/api/redirect") { continuation.resume(returning: $0) }
         }

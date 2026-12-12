@@ -283,6 +283,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var cloudDirectoryUnavailable = false
     private var cloudRevision = 0
     private var cloudPendingFragment: String?
+    private var cloudEntrySelection: (thread: String?, host: String, provider: String?)?
     private let lastCloudKey = "last-cloud-view"
     private var hideUnpairedCloudDevices: Bool { defaults.object(forKey: "cloud-hide-unpaired-devices") as? Bool ?? true }
     private var cloudView: Bool { cloudConnection != nil }
@@ -596,7 +597,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         })
         choice.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel)); present(choice, animated: true)
     }
-    private func openCloud(_ profile: String, _ binding: String, _ name: String, thread: String? = nil, host: String = "local", provider: String? = nil, userInitiated: Bool = true) {
+    private func openCloud(_ profile: String, _ binding: String, _ name: String, thread: String? = nil, host: String = "local", provider: String? = nil, userInitiated: Bool = true, offlineFragment: String? = nil) {
         guard !cloudOpening else { return }
         if let connection = cloudConnection, connection.profile == profile, connection.binding == binding,
            let web, connectionError == nil, web.url.map({ GatewayURL.same($0, connection.origin) && GatewayURL.apiPath($0, connection.origin) == "/" }) == true {
@@ -631,11 +632,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             archives[connection.archiveOrigin] = ["profile": profile, "binding": binding, "name": connection.name]
             self.defaults.set(archives, forKey: "cloud-archives-v1")
             do {
-                let target = try connection.target(thread: thread, host: host, provider: provider)
-                self.connect(target, address: connection.archiveOrigin, cloud: connection)
+                try self.enterCloud(connection, thread: thread, host: host, provider: provider)
+                self.cloudPendingFragment = offlineFragment
                 if userInitiated { self.pendingRecentConnection = connection.archiveOrigin }
             } catch { self.home(); self.info(error.localizedDescription) }
         }
+    }
+    private func enterCloud(_ connection: CloudConnection, thread: String?, host: String, provider: String?) throws {
+        let target = try connection.target(thread: thread, host: host, provider: provider)
+        self.connect(target, address: connection.archiveOrigin, cloud: connection)
+        cloudEntrySelection = (thread, host, provider)
+    }
+    private func retryCloudEntry(_ cloud: CloudConnection) {
+        // Recreate the loopback grant. Retain the destination, never the failed listener URL.
+        openCloud(cloud.profile, cloud.binding, cloud.name, thread: cloudEntrySelection?.thread,
+                  host: cloudEntrySelection?.host ?? "local", provider: cloudEntrySelection?.provider,
+                  offlineFragment: cloudPendingFragment)
     }
     private var web: WKWebView?
     private var nativeMainNavigation: (web: WKWebView, generation: Int, url: String, navigationType: WKNavigationType)?
@@ -1544,6 +1556,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private let defaults = UserDefaults.standard
     private lazy var appUpdates = MobileUpdateNotice(defaults: defaults, current: Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "2.0.0")
     private var updateNotificationPending = false
+    private weak var cachedUpdateButton: UIButton?
+    private weak var notificationPermissionButton: UIButton?
     private func cookieName(_ address: String) -> String { defaults.string(forKey: "cookieName:" + address) ?? "codex_mobile_session" }
     private func cookieMatches(_ cookie: HTTPCookie, address: String, discover: Bool = false) -> Bool {
         guard let target = URL(string: address), cookie.path == GatewayURL.cookiePath(address),
@@ -1626,6 +1640,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if let active = defaults.string(forKey: "active"), saved.contains(active) { openSaved(active, userInitiated: false) } else { home() }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(active), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshNotificationPermission), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(offlineBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(inactive), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -2237,7 +2252,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if cloud == nil, CloudConnection.isArchiveOrigin(address) || cloudArchives[address] != nil { openSaved(address, userInitiated: userInitiated); return }
         if cloud == nil,saved.contains(address),!channelEnabled(address){openComputer(address,url,userInitiated:userInitiated);return}
         let pendingRecent = userInitiated ? recentComputerIdentity(address) : pendingRecentConnection
-        routeAttempted = false; requestedRoute = url
+        routeAttempted = false; requestedRoute = url; cloudEntrySelection = nil
         let scripts: WebScripts
         do { scripts = try WebScripts() }
         catch { info(error.localizedDescription); return }
@@ -2348,6 +2363,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             return
         }
         if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }; guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }; hideEntryProgress();pageReady=true;subtitle.isHidden = true; registerNativePush(); rememberConnection(); rememberRecentConnection()
+        cloudEntrySelection = nil
         if let fragment = cloudPendingFragment, let target = URL(string: documentAddress + "/#" + fragment) {
             cloudPendingFragment = nil; loadNative(webView, URLRequest(url: target)); return
         }
@@ -2383,7 +2399,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         content.addArrangedSubview(hero)
         content.addArrangedSubview(card([button(MobileStrings.text("重试"), symbol: "arrow.clockwise", primary: true) { [weak self] in
             guard let self, ticket == self.generation else { return }
-            if let cloud = self.cloudConnection { self.openCloud(cloud.profile, cloud.binding, cloud.name) }
+            if let cloud = self.cloudConnection { self.retryCloudEntry(cloud) }
             else if self.saved.contains(address) { self.openComputer(address,route) }
         }, button(MobileStrings.text("离线聊天"), symbol: "tray.full") { [weak self] in self?.offlineList(address)
         }, button(MobileStrings.text("管理这台电脑"),symbol:"slider.horizontal.3"){[weak self] in
@@ -2897,6 +2913,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func cancelSync() {
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
         inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()
+        inboxStates.removeAll()
+        for update in inboxStateUpdates.values { update(.waiting) }
     }
     private func pollCurrent(_ ticket: Int) -> Bool {
         ticket == pollGeneration && UIApplication.shared.applicationState == .active
@@ -2910,7 +2928,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         for address in Array(inboxStreams.keys) where !enabled.contains(address) {
             inboxStreams.removeValue(forKey: address)?.cancel()
         }
-        for address in enabled where inboxStreams[address] == nil {
+        for address in enabled where inboxStreams[address] == nil && !inboxRejected.contains(address) {
             inboxStreams[address] = Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.watchInbox(address, ticket: ticket)
@@ -2928,7 +2946,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
             }
             let matching = cookies.filter { cookieMatches($0, address: address) }
-            if matching.isEmpty || Task.isCancelled || !pollCurrent(ticket) { return }
+            guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address) else { return }
+            if matching.isEmpty { setInboxState(.signIn, address); return }
             if legacy {
                 refreshInbox(address, ticket: ticket)
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -2949,6 +2968,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     guard !Task.isCancelled, pollCurrent(ticket), saved.contains(address), channelEnabled(address),
                           matching.contains(where: { sent in current.contains(where: { $0.name == sent.name && $0.value == sent.value && $0.domain == sent.domain && $0.path == sent.path }) }) else { return }
                     inboxRejected.insert(address)
+                    setInboxState(.signIn, address)
                     computerSnapshots.removeValue(forKey: address)
                     computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() }
                     updateComputerNotifications(nil, address: address)
@@ -2969,6 +2989,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     }
                 }
             } catch { if Task.isCancelled { return } }
+            guard pollCurrent(ticket), !Task.isCancelled, saved.contains(address), !inboxRejected.contains(address) else { return }
+            setInboxState(.retrying, address)
             try? await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000)
             backoff = min(30, backoff * 2)
         }
@@ -2986,7 +3008,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
                 let (bytes, value) = try await inboxSession.bytes(for: request)
                 guard current(), let response = value as? HTTPURLResponse, response.url == target else { return }
-                if [401, 403].contains(response.statusCode) { inboxRejected.insert(cloud.archiveOrigin); computerSnapshots.removeValue(forKey: cloud.archiveOrigin); return }
+                if [401, 403].contains(response.statusCode) {
+                    inboxRejected.insert(cloud.archiveOrigin); setInboxState(.signIn, cloud.archiveOrigin)
+                    computerSnapshots.removeValue(forKey: cloud.archiveOrigin); return
+                }
                 if [404, 405, 501].contains(response.statusCode) { legacy = true; continue }
                 guard response.statusCode == 200, response.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
                 var line = [UInt8]()
@@ -2999,15 +3024,32 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     } else { guard line.count < 128 else { throw URLError(.cannotParseResponse) }; line.append(byte) }
                 }
             } catch { if Task.isCancelled { return } }
+            guard current() else { return }
+            setInboxState(.retrying, cloud.archiveOrigin)
             try? await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000); backoff = min(30, backoff * 2)
         }
     }
     private var inboxDirty: Set<String> = []
     private var inboxRejected: Set<String> = []
+    enum InboxState: String {
+        case waiting = "等待同步", receiving = "已连接", retrying = "正在重试", signIn = "请重新登录", disabled = "连接已关闭"
+    }
+    private var inboxStates: [String: InboxState] = [:]
+    private var inboxStateUpdates: [String: (InboxState) -> Void] = [:]
+    private func setInboxState(_ state: InboxState, _ address: String) {
+        guard inboxStates[address] != state else { return }
+        inboxStates[address] = state
+        inboxStateUpdates[address]?(state)
+    }
+    private func refreshNotificationSources() {
+        foregroundBaselines.subtract(inboxRejected)
+        cancelSync(); sync()
+    }
     private func resumeInbox(_ address: String, bindingChanged: Bool) {
         let rejected = inboxRejected.remove(address) != nil
         if bindingChanged || rejected {
             foregroundBaselines.remove(address)
+            setInboxState(.waiting, address)
             inboxStreams.removeValue(forKey: address)?.cancel()
             pollTasks[address]?.cancel()
         }
@@ -3028,10 +3070,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if case .failure(let error) = result, (error as NSError).domain == NSURLErrorDomain,
                    (error as NSError).code == URLError.cancelled.rawValue { return }
                 if case .success(let data) = result, self.knownConnection(address) {
+                    self.setInboxState(.receiving, address)
                     self.updateComputerNotifications(data, address: address)
                     if let snapshot = data["appUpdate"] as? [String: Any] { self.receiveAppUpdate(snapshot) }
                 }
-                else { if case .failure(let error) = result, [401, 403].contains((error as NSError).code) { self.inboxRejected.insert(address); self.computerSnapshots.removeValue(forKey: address); self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() } }; self.updateComputerNotifications(nil, address: address) }
+                else {
+                    if case .failure(let error) = result, [401, 403].contains((error as NSError).code) {
+                        self.inboxRejected.insert(address); self.computerSnapshots.removeValue(forKey: address)
+                        self.computerNotifications[address]?.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                        self.setInboxState(.signIn, address)
+                    } else if self.knownConnection(address) { self.setInboxState(.retrying, address) }
+                    self.updateComputerNotifications(nil, address: address)
+                }
                 if self.knownConnection(address), case .success(let data) = result, data["enabled"] as? Bool == true, let stream = data["streamId"] as? String {
                     let key = "cursor:" + address, previous = self.defaults.integer(forKey: key)
                     let ready = self.foregroundBaselines.contains(address) && self.defaults.string(forKey: "stream:" + address) == stream
@@ -3066,14 +3116,21 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         cancelSync(); foregroundBaselines.remove(address); sync()
     }
     private func sourceSwitch(_ text:UIView,name:String,on:Bool,changed:@escaping (Bool)->Void)->UIView {
+        card([switchRow(text, name: name, on: on) { changed($0.isOn) }])
+    }
+    private func switchRow(_ text:UIView,name:String,on:Bool,changed:@escaping (UISwitch)->Void)->UIView {
         let toggle=UISwitch();toggle.isOn=on;toggle.accessibilityLabel=name
-        toggle.addAction(UIAction { [weak toggle] _ in if let toggle {changed(toggle.isOn)} },for:.valueChanged)
+        toggle.addAction(UIAction { [weak toggle] _ in if let toggle {changed(toggle)} },for:.valueChanged)
         toggle.setContentCompressionResistancePriority(.required,for:.horizontal)
         let row=UIStackView(arrangedSubviews:[text,toggle]);row.axis = .horizontal;row.spacing=12;row.alignment = .center
-        return card([row])
+        return row
     }
     private func notificationSources() {
-        let (_, content) = sheet(MobileStrings.text("通知来源"))
+        let (navigation, content) = sheet(MobileStrings.text("通知来源"))
+        let refresh = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self] _ in self?.refreshNotificationSources() })
+        refresh.accessibilityLabel = MobileStrings.text("刷新状态")
+        navigation.topViewController?.navigationItem.leftBarButtonItem = refresh
+        inboxStateUpdates.removeAll()
         content.addArrangedSubview(label(MobileStrings.text("仅控制这台手机的任务提醒，不影响聊天和通知收件箱。"), secondary: true))
         if notificationOrigins.isEmpty { content.addArrangedSubview(label(MobileStrings.text("尚未保存电脑连接"), secondary: true)) }
         for address in notificationOrigins {
@@ -3081,6 +3138,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             let text = column(spacing: 4)
             text.addArrangedSubview(label(computerName(address), size: 17, weight: .semibold))
             text.addArrangedSubview(label(detail, size: 13, secondary: true))
+            let status = label("", size: 13)
+            text.addArrangedSubview(status)
+            inboxStateUpdates[address] = { [weak status, weak self] value in
+                let state = self?.channelEnabled(address) == false ? InboxState.disabled : value
+                status?.text = MobileStrings.text(state.rawValue)
+                status?.textColor = state == .signIn ? .systemRed : .secondaryLabel
+            }
+            inboxStateUpdates[address]?(inboxStates[address] ?? .waiting)
             content.addArrangedSubview(sourceSwitch(text,name:computerName(address)+", "+detail,on:notificationSourceEnabled(address)){[weak self] on in
                 self?.setNotificationSource(address,enabled:on)
             })
@@ -3092,14 +3157,20 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         defaults.set(false, forKey: "foregroundAlerts")
         requestForegroundAlerts(showDeniedMessage: false)
     }
-    private func requestForegroundAlerts(showDeniedMessage: Bool) {
+    private func requestForegroundAlerts(showDeniedMessage: Bool, completion: ((Bool) -> Void)? = nil) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { allowed, _ in
-            DispatchQueue.main.async { self.defaults.set(allowed, forKey: "foregroundAlerts"); self.foregroundBaselines.removeAll(); if allowed { self.sync() } else if showDeniedMessage { self.info(MobileStrings.text("请在系统设置中允许通知。")) } }
+            DispatchQueue.main.async {
+                self.defaults.set(allowed, forKey: "foregroundAlerts"); self.foregroundBaselines.removeAll()
+                // Muted inbox streams stay open. Re-baseline now so the next new task isn't swallowed.
+                if allowed { self.cancelSync(); self.sync() }
+                else if showDeniedMessage { self.info(MobileStrings.text("请在系统设置中允许通知。")) }
+                completion?(allowed)
+            }
         }
     }
-    private func toggleForegroundAlerts() {
-        if defaults.bool(forKey: "foregroundAlerts") { defaults.set(false, forKey: "foregroundAlerts"); return }
-        requestForegroundAlerts(showDeniedMessage: true)
+    private func toggleForegroundAlerts(completion: ((Bool) -> Void)? = nil) {
+        if defaults.bool(forKey: "foregroundAlerts") { defaults.set(false, forKey: "foregroundAlerts"); completion?(false); return }
+        requestForegroundAlerts(showDeniedMessage: completion == nil, completion: completion)
     }
     private func currentTask(_ completion: @escaping ([String: String]?) -> Void) {
         guard let web, let url = web.url, GatewayURL.same(url, documentAddress) else { completion(nil); return }
@@ -3540,6 +3611,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         })
         navigation?.present(alert, animated: true)
     }
+    @objc private func refreshNotificationPermission() {
+        guard let button = notificationPermissionButton else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { [weak button] settings in
+            DispatchQueue.main.async {
+                let allowed = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
+                button?.configuration?.subtitle = MobileStrings.text(allowed ? "已允许" : "前往授权")
+                button?.configuration?.baseForegroundColor = allowed ? .label : .systemRed
+            }
+        }
+    }
+    private func openNotificationSettings() {
+        let destination: String
+        if #available(iOS 16.0, *) { destination = UIApplication.openNotificationSettingsURLString }
+        else { destination = UIApplication.openSettingsURLString }
+        if let url = URL(string: destination) { UIApplication.shared.open(url) }
+    }
     @objc private func settings() {
         let (sheet, content) = sheet(MobileStrings.text("设置"))
         content.addArrangedSubview(card([button(MobileStrings.text("云服务"), symbol: "icloud") { [weak self, weak sheet] in
@@ -3564,10 +3651,25 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }, for: .valueChanged)
         content.addArrangedSubview(card([label(MobileStrings.text("主题"), size: 17, weight: .semibold), choice]))
         content.addArrangedSubview(label(MobileStrings.text("通知"), size: 19, weight: .semibold))
+        let tasks = MobileStrings.text("前台任务提醒"), updates = MobileStrings.text("更新提醒")
+        let permission = button(MobileStrings.text("通知权限"), symbol: "bell.badge") { [weak self] in self?.openNotificationSettings() }
+        notificationPermissionButton = permission
+        refreshNotificationPermission()
         content.addArrangedSubview(card([
-            label(MobileStrings.text("前台任务提醒"), size: 17, weight: .semibold),
-            button(defaults.bool(forKey: "foregroundAlerts") ? MobileStrings.text("关闭任务通知") : MobileStrings.text("开启任务通知"), symbol: "bell") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.toggleForegroundAlerts() } },
+            switchRow(label(tasks, size: 17), name: tasks, on: defaults.bool(forKey: "foregroundAlerts")) { [weak self] toggle in
+                toggle.isEnabled = false
+                self?.toggleForegroundAlerts { [weak self, weak toggle] allowed in
+                    toggle?.setOn(allowed, animated: true); toggle?.isEnabled = true
+                    self?.refreshNotificationPermission()
+                }
+            },
             label(MobileStrings.text("App 打开时提醒已连接电脑的新任务消息。离开 App 或锁屏后不保证通知；可在电脑端配置 Bark 或 ntfy。"), secondary: true),
+            switchRow(label(updates, size: 17), name: updates, on: appUpdates.enabled) { [weak self] toggle in
+                self?.appUpdates.enabled = toggle.isOn
+                if !toggle.isOn { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["bridge-app-update"]) }
+                self?.cancelSync(); self?.sync()
+            },
+            permission,
             button(MobileStrings.text("通知来源"), symbol: "bell") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.notificationSources() } },
             button(MobileStrings.text("测试本机通知"), symbol: "bell.badge") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.testNotification() } },
             label(MobileStrings.text("10 秒后显示，用于检查手机的通知权限。"), size: 13, secondary: true)
@@ -3605,23 +3707,33 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         let current = Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "2.0.0"
         let updateStatus = label("", size: 13, secondary: true)
+        updateStatus.isHidden = true
+        let cached = button("", symbol: "doc.text") { [weak self, weak sheet] in
+            guard let self, let sheet, let release = self.appUpdates.latest() else { return }
+            self.showAppUpdate(release, from: sheet)
+        }
+        cachedUpdateButton = cached
+        refreshCachedUpdate()
         let check = button(MobileStrings.text("检查更新"), symbol: "arrow.down.circle") {}
         check.addAction(UIAction { [weak self, weak sheet, weak check, weak updateStatus] _ in
             guard let self, let sheet, let check, let updateStatus else { return }
             self.checkUpdate(current: current, sheet: sheet, check: check, status: updateStatus)
         }, for: .touchUpInside)
-        content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge " + current, size: 14), sourceSwitch(label(MobileStrings.text("更新提醒")), name: MobileStrings.text("更新提醒"), on: appUpdates.enabled) { [weak self] enabled in
-            self?.appUpdates.enabled = enabled
-            if !enabled { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["bridge-app-update"]) }
-            self?.cancelSync(); self?.sync()
-        }, check, updateStatus, label(MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), size: 13, secondary: true)]))
+        content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge " + current, size: 14),
+            cached, check, updateStatus, label(MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), size: 13, secondary: true)]))
+    }
+    private func refreshCachedUpdate() {
+        guard let button = cachedUpdateButton else { return }
+        let release = appUpdates.latest()
+        button.configuration?.title = release.map { MobileStrings.text("查看更新") + " " + $0.version }
+        button.isHidden = release == nil
     }
     private func checkUpdate(current: String, sheet: UIViewController, check: UIButton, status: UILabel) {
-        check.isEnabled = false; status.text = MobileStrings.text("正在检查更新…")
+        check.isEnabled = false; status.isHidden = false; status.text = MobileStrings.text("正在检查更新…")
         var request = URLRequest(url: MobileRelease.api); request.timeoutInterval = 20
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Codex-Mobile-Bridge/" + current, forHTTPHeaderField: "User-Agent")
-        let session = URLSession(configuration: .ephemeral)
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
         session.dataTask(with: request) { [weak self, weak sheet, weak check, weak status] data, response, error in
             defer { session.finishTasksAndInvalidate() }
             var candidate: MobileRelease?; var failed = false
@@ -3632,10 +3744,16 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             DispatchQueue.main.async {
                 guard let self, let sheet, sheet.presentingViewController != nil, let check, let status else { return }
                 check.isEnabled = true
-                let url = candidate?.page ?? URL(string: MobileRelease.repository + "/releases")!
-                if !failed && candidate == nil { status.text = MobileStrings.text("当前已是此通道最新版本。"); return }
-                status.text = MobileStrings.text(failed ? "检查失败，请检查网络后重试。也可以打开版本页面。" : "发现新版本") + (candidate.map { " " + $0.version } ?? "")
-                if let candidate { self.showAppUpdate(candidate, from: sheet); return }
+                if !failed {
+                    guard let candidate else { status.text = MobileStrings.text("当前已是此通道最新版本。"); return }
+                    self.appUpdates.remember(candidate); self.refreshCachedUpdate()
+                    status.isHidden = true
+                    self.showAppUpdate(self.appUpdates.latest() ?? candidate, from: sheet)
+                    return
+                }
+                let url = URL(string: MobileRelease.repository + "/releases")!
+                status.text = MobileStrings.text("检查失败，请检查网络后重试。也可以打开版本页面。")
+                guard sheet.presentedViewController == nil else { return }
                 let alert = UIAlertController(title: status.text, message: nil, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
                 alert.addAction(UIAlertAction(title: "GitHub Releases ↗", style: .default) { _ in UIApplication.shared.open(url) })
@@ -3645,6 +3763,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func receiveAppUpdate(_ snapshot: [String: Any]) {
         appUpdates.receive(snapshot)
+        refreshCachedUpdate()
         guard let release = appUpdates.pending(), UIApplication.shared.applicationState == .active else { return }
         if web == nil, presentedViewController == nil { showPendingAppUpdate(); return }
         guard !updateNotificationPending else { return }
@@ -4204,8 +4323,15 @@ enum MobileStrings {
         "聊天链接无效": "Invalid chat link",
         "设置": "Settings",
         "启用系统后台推送": "Enable system push",
-        "关闭任务通知": "Turn off task notifications",
-        "开启任务通知": "Turn on task notifications",
+        "通知权限": "Notification permission",
+        "等待同步": "Waiting to sync",
+        "已连接": "Connected",
+        "正在重试": "Retrying",
+        "请重新登录": "Sign in again",
+        "连接已关闭": "Connection disabled",
+        "已允许": "Allowed",
+        "前往授权": "Allow in Settings",
+        "查看更新": "View update",
         "App 打开时提醒已连接电脑的新任务消息。离开 App 或锁屏后不保证通知；可在电脑端配置 Bark 或 ntfy。": "Receive new task alerts from saved computers while this app is open. Delivery after leaving the app or locking the screen is not guaranteed. Configure Bark or ntfy on your computer for external alerts.",
         "测试本机通知": "Test local notification",
         "10 秒后显示，用于检查手机的通知权限。": "Appears in 10 seconds to check notification permissions.",

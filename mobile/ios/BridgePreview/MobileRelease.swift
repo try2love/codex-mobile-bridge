@@ -63,7 +63,13 @@ final class MobileUpdateNotice {
     }
     func receive(_ snapshot: [String: Any]) {
         guard enabled, let candidate = MobileRelease.announcement(snapshot, current: current) else { return }
-        if let old = latest(), MobileRelease.newer(old.version, than: candidate.version) { return }
+        remember(candidate)
+    }
+    // Both authenticated announcements and explicit GitHub checks reach here
+    // after platform and channel validation. A slow check must not roll back a newer notice.
+    func remember(_ candidate: MobileRelease) {
+        if let old = latest(), MobileRelease.newer(old.version, than: candidate.version)
+            || (old.version == candidate.version && (candidate.notes.isEmpty || candidate.notes == old.notes)) { return }
         defaults.set(["version": candidate.version, "notes": candidate.notes], forKey: "app-update-latest:" + channel)
     }
     func latest() -> MobileRelease? {

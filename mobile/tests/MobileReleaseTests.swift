@@ -37,7 +37,18 @@ import Foundation
   notices.receive(wrong); check(notices.latest()?.version == "2.0.0-preview.3")
   check(MobileRelease.announcement(snapshot("2.1.0-preview.1"), current: "2.0.0") == nil)
   notices.enabled = false; notices.receive(snapshot("2.0.0-preview.4")); check(notices.pending() == nil)
+  check(notices.latest()?.version == "2.0.0-preview.3")
+  var manual = row("2.0.0-preview.4"); manual["body"] = "Saved release notes"
+  let checked = try MobileRelease.select(JSONSerialization.data(withJSONObject: [manual]), current: "2.0.0-preview.1")!
+  notices.remember(checked)
+  check(notices.pending() == nil)
+  let reopened = MobileUpdateNotice(defaults: defaults, current: "2.0.0-preview.1")
+  check(!reopened.enabled && reopened.latest()?.notes == "Saved release notes")
+  reopened.remember(MobileRelease(version: checked.version, notes: ""))
+  reopened.remember(MobileRelease(version: "2.0.0-preview.2", notes: "Stale response"))
+  check(reopened.latest()?.notes == "Saved release notes")
   notices.enabled = true; notices.receive(snapshot("2.0.0-preview.4")); check(notices.pending()?.version == "2.0.0-preview.4")
+  notices.skip(checked); check(reopened.pending() == nil && reopened.latest()?.version == checked.version)
   check(MobileUpdateNotice(defaults: defaults, current: "2.0.0-preview.4").latest() == nil)
   print("Swift: mobile release channel, version and asset checks passed")
  }

@@ -42,6 +42,7 @@ controller.computerNotifications[first] = UILabel()
 controller.defaults.set([first], forKey: "origins")
 controller.defaults.set(true, forKey: "foregroundAlerts")
 controller.foreground(); spin { controller.defaults.integer(forKey: key) == 200 }
+precondition(controller.state(first) == .receiving, "A source is connected only after receiving its authenticated inbox")
 precondition(notices.delivered.isEmpty, "Initial foreground must suppress history")
 for _ in 0..<4 { controller.follow() }
 idle(0.45)
@@ -67,6 +68,7 @@ change("cursor=2"); precondition(notices.delivered.count == 3, "Lower reset star
 change("stream=reset-higher&cursor=300"); precondition(controller.defaults.integer(forKey: key) == 300 && notices.delivered.count == 3)
 change("cursor=301"); precondition(notices.delivered.count == 4)
 change("status=401&cursor=302"); precondition(controller.defaults.integer(forKey: key) == 301, "Expired login advanced cursor")
+precondition(controller.state(first) == .signIn, "A rejected inbox must show that the source needs a new login")
 controller.background(); _ = control(first, "status=200"); resume(cursor: 302)
 precondition(notices.delivered.count == 4, "Re-login baseline replayed prior notifications")
 change("cursor=303"); precondition(notices.delivered.count == 5)
@@ -173,13 +175,16 @@ for status in [401, 403] {
     _ = control(first, "streamStatus=\(status)")
     controller.foreground(); idle(0.15)
     precondition(control(first).count == reads, "Rejected subscription fell back to a data read")
+    precondition(controller.state(first) == .signIn, "A rejected event stream must report a login problem")
     controller.background()
 }
 let streamsBeforeRetry = control(first, streams: true).count
 _ = control(first, "streamStatus=500&stream=transient&cursor=220")
 controller.foreground(); spin { control(first, streams: true).count > streamsBeforeRetry }
+spin { controller.state(first) == .retrying }
 _ = control(first, "streamStatus=200")
 spin { controller.defaults.integer(forKey: key) == 220 && !controller.loading }
+precondition(controller.state(first) == .receiving, "Successful retry must remove the stale failure state")
 precondition(control(first, streams: true).count >= streamsBeforeRetry + 2, "Temporary server failure disabled subscriptions")
 controller.background()
 // An old response after a same-foreground Cookie replacement is a retired
@@ -230,6 +235,10 @@ let cloudBefore = notices.delivered.count
 controller.foreground()
 spin { controller.defaults.integer(forKey: "cursor:" + cloudA) == 200 && controller.defaults.integer(forKey: "cursor:" + cloudB) == 200 && !controller.loading }
 precondition(controller.cloudConnection == nil && notices.delivered.count == cloudBefore, "Cloud-only home baselines without opening or replaying a workbench")
+precondition(controller.state(cloudA) == .receiving && controller.state(cloudB) == .receiving)
+controller.retryNotifications()
+spin { controller.state(cloudA) == .receiving && controller.state(cloudB) == .receiving && !controller.loading }
+precondition(notices.delivered.count == cloudBefore, "Manual refresh must not replay prior notifications")
 precondition(controller.computerNotifications[cloudA]?.text == "200", "Cloud source supplies the home summary")
 _ = control(first, "cursor=201")
 spin { controller.defaults.integer(forKey: "cursor:" + cloudA) == 201 && !controller.loading }
