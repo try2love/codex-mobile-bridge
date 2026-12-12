@@ -507,6 +507,17 @@ final class OfflineArchive {
     private func encode(_ content: [String: Any]) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
     }
+    func summary(_ account: Account) throws -> (routes: [String], chats: Int64, turns: Int64) {
+        let routes = try rows("SELECT address FROM routes WHERE account=? ORDER BY address", [account.id]) { self.text($0, 0) }
+        let totals = try rows("""
+            SELECT COUNT(DISTINCT t.session),COUNT(*) FROM turns t
+            JOIN sessions s ON s.account=t.account AND s.id=t.session
+            WHERE t.account=? AND t.suppressed=0 AND s.epoch=?
+            """, [account.id, account.epoch]) { (sqlite3_column_int64($0, 0), sqlite3_column_int64($0, 1)) }
+        let (chats, turns) = totals.first ?? (0, 0)
+        return (routes, chats, turns)
+    }
+
     func sessions(_ account: Account) throws -> [Session] {
         guard !account.locked else { return [] }
         return try rows("""

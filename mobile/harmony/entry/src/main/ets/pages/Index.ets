@@ -1006,7 +1006,7 @@ struct Index {
         if (!this.appForeground) { return; }
         target = selected + target.slice(origin.length); origin = selected;
       }
-      if (this.webUrl && (origin !== this.activeOrigin || target.includes('#pair='))) {
+      if (this.webUrl && (this.inWeb && origin !== this.activeOrigin || target.includes('#pair='))) {
         const confirmed = await this.getUIContext().getPromptAction().showDialog({
           title: '打开另一地址或重新配对',
           message: '这会重新加载工作台，当前页面的未发送内容可能丢失。是否继续？',
@@ -1552,7 +1552,7 @@ struct Index {
               if (!this.offlineAccounts.length) { Text(this.L('暂无保留的离线记录')).fontSize(16).fontColor(this.c('muted')).padding(32) }
               ForEach(this.offlineAccounts, (account: ArchiveAccount) => {
                 Column({ space: 8 }) {
-                  PhoneRow({ label: account.name, icon: 'history', action: () => { this.browse(account).catch(() => { this.toast('无法读取离线缓存'); }); } })
+                  PhoneRow({ label: account.name, detail: account.summary(this.language), icon: 'history', action: () => { this.browse(account).catch(() => { this.toast('无法读取离线缓存'); }); } })
                   PhoneAction({ label: '清除离线缓存', compact: true, danger: true, action: () => { this.clearRecords(account).catch(() => { this.toast('无法清除离线缓存'); }); } })
                 }.padding(12).backgroundColor(this.c('surface')).borderRadius(16).width('100%')
               }, (account: ArchiveAccount) => String(account.id))
@@ -1600,7 +1600,7 @@ struct Index {
           onChanged: (profile: string, operation: string, binding?: string) => { this.cloudChanged(profile, operation, binding || ''); } })
       }
       if (this.offlineAccount) {
-        OfflinePage({ archive: this.archive, account: this.offlineAccount, transfers: this.transfer, prefs: this.prefs,
+        OfflinePage({ archive: this.archive, account: this.offlineAccount, historyOnly: this.recordsOpen, transfers: this.transfer, prefs: this.prefs,
           onClose: () => { this.offlineAccount = null; this.updateForeground(); },
           onReconnect: () => { this.reconnectOffline().catch(() => { this.toast('无法重新连接电脑'); }); }
         })

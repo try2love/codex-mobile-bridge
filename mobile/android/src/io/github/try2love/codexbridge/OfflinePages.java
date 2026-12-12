@@ -81,12 +81,21 @@ final class OfflinePages {
   bridge.run(archive->{
    List<OfflineArchive.Account> accounts=archive.available(false);
    accounts.removeIf(account->!archive.hasContent(account));
+   List<String> descriptions=new ArrayList<>();
+   for(OfflineArchive.Account account:accounts)descriptions.add(archive.summary(account,"en".equals(owner.offlineLanguage())));
    owner.runOnUiThread(()->{
     if(!active())return;
     AlertDialog.Builder page=new AlertDialog.Builder(owner).setTitle(l("保留的离线记录"))
       .setNegativeButton(l("关闭"),null).setNeutralButton(l("清除缓存"),(d,w)->clearSelection());
     if(accounts.isEmpty())page.setMessage(l("暂无保留的离线记录"));
-    else page.setItems(names(accounts),(d,w)->browse(accounts.get(w),null,()->true));
+    else page.setAdapter(new android.widget.ArrayAdapter<String>(owner,android.R.layout.simple_list_item_2,android.R.id.text1,names(accounts)){
+     @Override public View getView(int index,View reused,android.view.ViewGroup parent){
+      View row=super.getView(index,reused,parent);
+      android.widget.TextView detail=row.findViewById(android.R.id.text2);
+      detail.setSingleLine(false);detail.setText(descriptions.get(index));
+      return row;
+     }
+    },(d,w)->browse(accounts.get(w),null,()->true));
     page.show();
    });
   });
@@ -223,6 +232,7 @@ final class OfflinePages {
    }
    boolean listing="list".equals(action), attachment="attachment".equals(action), open="attachmentOpen".equals(action);
    boolean composer=OfflineArchive.composerAction(action);
+   if(composer&&item.address==null){error(item,id,"只读");return;}
    if(!composer&&!listing&&!attachment&&!open&&!"session".equals(action))return;
    if(listing){item.sessionId="";item.anchor=null;}
    String session=input.optString("sessionId"),before=input.isNull("before")?"":input.optString("before");
@@ -254,8 +264,8 @@ final class OfflinePages {
        sessions.put(new JSONObject().put("id",row.id).put("title",row.title).put("syncedAt",row.syncedAt));
       JSONObject appearance=null;
       try{appearance=owner.offlineAppearance(item.address);}catch(Exception ignored){}
-      if(appearance==null)appearance=archive.appearance(account);
-      value=new JSONObject().put("name",account.name).put("lang",lang).put("sessions",sessions).put("composerWritable","valid".equals(account.status))
+      if(appearance==null)try{appearance=archive.appearance(account);}catch(org.json.JSONException ignored){}
+      value=new JSONObject().put("name",account.name).put("lang",lang).put("sessions",sessions).put("historyOnly",item.address==null).put("composerWritable",item.address!=null&&"valid".equals(account.status))
         .put("appearance",appearance).put("nativeTheme",owner.offlineNativeTheme());
      }else if(attachment){
       JSONObject part=archive.transferAttachment(account,input);
@@ -321,7 +331,7 @@ final class OfflinePages {
  }
  void networkChanged(){
   Reader item=reader;
-  if(item!=null&&current(item)&&item.ready&&!item.reconnecting)
+  if(item!=null&&item.address!=null&&current(item)&&item.ready&&!item.reconnecting)
    item.view.evaluateJavascript("window.OfflineChatReader.reconnect()",null);
  }
  private void reconnect(Reader item,String id,String session) {

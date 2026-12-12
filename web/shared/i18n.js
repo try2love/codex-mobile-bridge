@@ -2099,6 +2099,7 @@ const en={
 "搜索 Skill":"Search skills",
 "插件":"Plugins",
 "只读":"Read only",
+"退出离线记录浏览":"Exit offline history",
 "上移项目":"Move project up",
 "下移项目":"Move project down",
 "Harness 未确认接收消息，请在桌面核对":"Harness did not confirm receipt. Check the desktop conversation.",

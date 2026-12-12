@@ -85,11 +85,24 @@ struct CloudConnectionTests {
         check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: first.identity)?.id == first.id, "Valid same-account cache is readable before auth")
         check(try archive.previewAccount(address: scope, gateway: second.gateway, identity: first.identity) == nil, "Preview rejects another cloud account")
         check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: "other") == nil, "Preview rejects a different identity")
+        check(try archive.summary(first).routes == [scope], "Archive summary uses its own cloud route")
+        check(try archive.summary(direct).routes == ["https://direct.invalid"], "Direct history shows the channel")
+        let turn: [String: Any] = ["id": "retained", "questionTime": Int64(1200), "messages": [
+            ["key": "answer", "version": "v1", "role": "assistant", "text": "Saved", "order": 1,
+             "row": ["role": "assistant", "order": 1]]]]
+        try archive.merge(first, event: ["sessionId": session, "title": "History", "turns": [turn],
+                                        "clearRevision": first.clearRevision, "syncedAt": Int64(1234)], manual: false)
         try archive.status(first, "loggedOut")
         check(try archive.previewAccount(address: scope, gateway: first.gateway, identity: first.identity) == nil, "Logged-out cache does not authorize preview")
         check(try archive.account(id: direct.id)?.status == "valid" && archive.account(id: second.id)?.status == "valid", "Cloud logout does not revoke direct or other-account archives")
         let savedDraft = try archive.composer(try archive.account(id: first.id)!, action: "composerRead", input: ["sessionId": session])
         check(((savedDraft["value"] as? [String: Any])?["draft"] as? [String: Any])?["text"] as? String == "Cloud A draft", "Cloud logout preserves this account's isolated draft")
+        check(try archive.unlink(address: scope, erase: false), "Unlink retains chosen local history")
+        let detached = try archive.account(id: first.id)!
+        let counts = try archive.summary(detached)
+        check(counts.chats == 1 && counts.turns == 1, "Retained counts exclude the draft on the same thread")
+        check(try archive.summary(detached).routes.isEmpty && archive.sessions(detached).count == 1, "Retained account is readable without a route")
+        check(try archive.account(address: scope) == nil, "Opening retained rows cannot recreate a route")
         controller.retireCloud()
         check(controller.cloudConnection == nil && controller.origin.isEmpty, "Closing a cloud view clears the native connection")
         check(MobileCloud.calls.last?["op"] as? String == "close", "Closing a view tears down Rust Noise/P2P and loopback resources")

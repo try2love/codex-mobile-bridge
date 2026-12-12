@@ -19,6 +19,20 @@ async function fixture(){
 }
 const message=(key,text,order,extra={})=>({key,version:'v1',role:extra.role||'assistant',text,order,row:{role:'assistant',order,...extra}});
 
+test('retained history reports channel and quantities and stays readable without a linked route',async()=>{
+ const f=await fixture();
+ try{
+  await f.merge({turns:[{id:'old',questionTime:10,messages:[message('a','One',0)]},{id:'new',questionTime:30,messages:[message('b','Two',0)]}]});
+  const [before]=await f.archive.available();
+  assert.equal(before.summary('zh'),'gateway.example\n1 个会话，2 轮交互');
+  await f.archive.unlinkRoute('https://gateway.example');
+  const [retained]=await f.archive.available();
+  assert.equal(retained.summary('zh'),'已移除连接\n1 个会话，2 轮交互');
+  assert.equal((await f.archive.list(retained)).composerWritable,false);
+  assert.equal((await f.archive.page(retained,f.session,{})).rows.length,2);
+ }finally{f.close();}
+});
+
 test('selective cache cleanup preserves bindings, composer drafts and queued messages',async()=>{
  const f=await fixture();
  try{

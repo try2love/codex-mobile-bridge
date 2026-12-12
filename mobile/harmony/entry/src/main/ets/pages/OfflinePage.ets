@@ -21,6 +21,7 @@ export struct OfflinePage {
   transfers: HistoryTransfer | null = null;
   prefs: NativePreferences = new NativePreferences();
   account: ArchiveAccount = new ArchiveAccount();
+  historyOnly: boolean = false;
   onClose: () => void = () => {};
   onReconnect: () => void = () => {};
   @State error: string = '';
@@ -73,6 +74,7 @@ export struct OfflinePage {
       let result: Object | null;
       const action = event['action'] as string;
       if (action === 'close') { this.onClose(); return; }
+      if (this.historyOnly && (action === 'reconnect' || OfflineArchive.composerAction(action))) { throw new Error('只读'); }
       if (action === 'reconnect') { this.onReconnect(); return; }
       if (action === 'attachmentOpen' && this.transfers) {
         if (!this.guard.consumeTouch()) { throw new Error('请点击附件后重试'); }
@@ -87,7 +89,11 @@ export struct OfflinePage {
             const listing = await archive.list(account);
             const saved = await archive.db.rows('SELECT content FROM appearance WHERE account=?', [account.id]);
             const raw = this.prefs.read('appearance') || (saved.length ? saved[0][0] as string : '');
-            if (raw) { listing['appearance'] = JSON.parse(raw) as Object; }
+            if (raw) {
+              try { listing['appearance'] = JSON.parse(raw) as Object; } catch (_) { /* Optional appearance. */ }
+            }
+            listing['historyOnly'] = this.historyOnly;
+            if (this.historyOnly) { listing['composerWritable'] = false; }
             listing['lang'] = this.prefs.read('language') || 'zh';
             listing['nativeTheme'] = { 'theme': this.prefs.read('theme') || 'system' } as ArchiveObject; return listing;
           }
@@ -105,13 +111,23 @@ export struct OfflinePage {
       }
     }
   }
+  private appearance(): void {
+    this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {});
+  }
   build() {
     Column() {
       Row({ space: 8 }) {
         PhoneIconButton({ action: () => { this.back(); } })
-        Text(PhoneStyle.text(this.account.status === 'valid' ? '离线' : '离线（只读）', this.language)).layoutWeight(1).fontSize(16).fontColor(PhoneStyle.color('text', this.dark))
-        PhoneIconButton({ icon: 'appearance', label: '显示设置', action: () => { this.controller.runJavaScript('document.querySelector("[data-open-appearance]")?.click()').catch(() => {}); } })
-        PhoneIconButton({ icon: 'refresh', label: '重新连接', action: this.onReconnect })
+        Text(PhoneStyle.text(!this.historyOnly && this.account.status === 'valid' ? '离线' : '离线（只读）', this.language)).layoutWeight(1).fontSize(16).fontColor(PhoneStyle.color('text', this.dark))
+        if (this.historyOnly) {
+          Button('•••').fontSize(16).fontColor(PhoneStyle.color('text', this.dark)).backgroundColor(Color.Transparent)
+            .height(48).width(48).accessibilityText(this.language === 'en' ? 'More' : '更多')
+            .bindMenu([{ value: PhoneStyle.text('显示设置', this.language), action: () => { this.appearance(); } },
+              { value: this.language === 'en' ? 'Exit offline history' : '退出离线记录浏览', action: this.onClose }])
+        } else {
+          PhoneIconButton({ icon: 'appearance', label: '显示设置', action: () => { this.appearance(); } })
+          PhoneIconButton({ icon: 'refresh', label: '重新连接', action: this.onReconnect })
+        }
       }.padding(8).width('100%').backgroundColor(PhoneStyle.color('surface', this.dark))
       if (this.error) { Text(PhoneStyle.text(this.error, this.language)).padding(16).fontColor(PhoneStyle.color('danger', this.dark)) }
       if (this.shell) {

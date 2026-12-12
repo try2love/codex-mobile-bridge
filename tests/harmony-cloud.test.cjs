@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {stripTypeScriptTypes}=require('node:module');
 function fixture(){
  const saved=new Map(),calls=[];let resets=0,run=async()=>({});
- const context=vm.createContext({URL,Promise,Error,Uint8Array,Map,url:{URL:{parseURL:value=>new URL(value)}},
+ const context=vm.createContext({MobileIdentity:{model:()=>"Harmony test phone"},URL,Promise,Error,Uint8Array,Map,url:{URL:{parseURL:value=>new URL(value)}},
  util:{TextEncoder:class{encodeInto(value){return new TextEncoder().encode(value);}}},
  Digest:{sha256:async value=>crypto.createHash('sha256').update(value).digest('hex')},
  CloudDiagnostics:{initialize:()=>false,record:()=>{},text:value=>value},fileIo:{mkdirSync:()=>{}},

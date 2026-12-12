@@ -496,6 +496,28 @@ final class OfflineArchive extends SQLiteOpenHelper {
    db.setTransactionSuccessful();
   } finally { db.endTransaction(); }
  }
+ String summary(Account account,boolean english) {
+  SQLiteDatabase db=getReadableDatabase();
+  java.util.Set<String> channels=new java.util.LinkedHashSet<>();
+  try(Cursor rows=db.rawQuery("SELECT address FROM routes WHERE account=? ORDER BY address",new String[]{""+account.id})){
+   while(rows.moveToNext()){
+    String address=rows.getString(0);
+    if(GatewayURL.cloudArchive(address)){channels.add(english?"Cloud":"云服务");continue;}
+    android.net.Uri uri=android.net.Uri.parse(address);
+    if(uri.getHost()!=null)channels.add(uri.getHost()+(uri.getPort()>0?":"+uri.getPort():""));
+   }
+  }
+  if(channels.isEmpty())channels.add(english?"Removed connection":"已移除连接");
+  // Count current, readable turns without materializing every cached title.
+  long count=0,turns=0;
+  if(!locked(account))try(Cursor totals=db.rawQuery("SELECT COUNT(DISTINCT t.session),COUNT(*) FROM turns t "+
+     "JOIN sessions s ON s.account=t.account AND s.id=t.session WHERE t.account=? AND t.suppressed=0 AND s.epoch=?",
+     new String[]{""+account.id,""+account.epoch})){
+   if(totals.moveToFirst()){count=totals.getLong(0);turns=totals.getLong(1);}
+  }
+  String amount=english?count+(count==1?" chat, ":" chats, ")+turns+(turns==1?" turn":" turns"):count+" 个会话，"+turns+" 轮交互";
+  return android.text.TextUtils.join(" / ",channels)+"\n"+amount;
+ }
  List<Session> sessions(Account account) {
   List<Session> values=new ArrayList<>();
   if(account==null||locked(account))return values;

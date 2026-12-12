@@ -84,6 +84,7 @@ export struct PhoneAction {
 
 @Component
 export struct PhoneRow {
+  @Prop detail: string = '';
   @Prop label: string = '';
   @Prop value: string = '';
   @Prop icon: string = '';
@@ -96,8 +97,11 @@ export struct PhoneRow {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         if (this.icon) { PhoneIcon({ name: this.icon, iconSize: 22 }) }
-        Text(PhoneStyle.text(this.label, this.language)).fontSize(15).layoutWeight(1)
-          .fontColor(PhoneStyle.color(this.danger ? 'danger' : 'text', this.dark))
+        Column({ space: 4 }) {
+          Text(PhoneStyle.text(this.label, this.language)).fontSize(15)
+            .fontColor(PhoneStyle.color(this.danger ? 'danger' : 'text', this.dark))
+          if (this.detail) { Text(this.detail).fontSize(13).fontColor(PhoneStyle.color('muted', this.dark)) }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.value) {
           Text(PhoneStyle.text(this.value, this.language)).fontSize(13).constraintSize({ maxWidth: '42%' })
             .fontColor(PhoneStyle.color('muted', this.dark))

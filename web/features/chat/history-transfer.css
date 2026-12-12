@@ -22,3 +22,7 @@
 .local-transfer-progress .download-head .download-summary{background:linear-gradient(to right,var(--accent-soft,#4664ed24) 0 var(--transfer-progress,0%),transparent var(--transfer-progress,0%) 100%)}
 
 .local-transfer-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:16px}
+
+[data-history-only] .sidebar-foot>:not(#exit-offline-records),
+[data-history-only] :is(#reconnect,.recovery-actions,.composer,.ds-reconnect){display:none!important}
+[data-history-only] #exit-offline-records{grid-column:1/-1;flex:1;width:100%;min-height:44px}

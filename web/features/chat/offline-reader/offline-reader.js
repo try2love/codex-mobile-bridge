@@ -2,7 +2,7 @@
 (() => {
   const providers={codex:'Codex',claude:'Claude',deepseek:'DeepSeek',zcode:'ZCode',antigravity:'Antigravity'};
   const pending=new Map(),catalog=new Map();
-  let serial=0,selected=null,listing,hot=null,composerWritable;
+  let historyOnly=false,serial=0,selected=null,listing,hot=null,composerWritable;
   const reads=new Map();
   const cold=globalThis.document?.documentElement?.hasAttribute?.('data-bridge-offline')===true;
   function host(action,fields={}){
@@ -29,7 +29,9 @@
   function list(refresh=false){
     if(refresh)listing=null;
     return listing||=(host('list').then(result=>{
-      composerWritable=result.composerWritable;
+      historyOnly=cold&&result.historyOnly===true;
+      composerWritable=historyOnly?false:result.composerWritable;
+      if(historyOnly)document.documentElement.setAttribute('data-history-only','');
       if(cold){
         if(result.nativeTheme)window.BridgeNativeTheme=result.nativeTheme;
         if(result.appearance){
@@ -210,13 +212,18 @@
     if(typeof cursor!=='string')return;
     return records.get(cursor)||records.get(cursor.slice(cursor.indexOf('.')+1));
   }
+  async function openArchive(){
+    const result=await list();
+    return {authenticated:true,csrf:'offline',uiLanguage:result.lang,computer:{name:result.name},
+      enabledClients:[...new Set([...catalog.values()].map(row=>row.provider))]};
+  }
   async function request(path,write){
     const url=new URL(path,'https://offline.invalid');
     if(write!==undefined)throw Error('Offline · Read only');
     const result=await list(),p=url.pathname,q=url.searchParams;
     const clients=[...new Map([...catalog.values()].map(row=>[row.provider,row.family]))]
       .map(([id,family])=>({id,name:providers[family],enabled:true,installed:true,available:true,selectable:true,connected:true}));
-    if(p==='/api/auth')return {authenticated:true,csrf:'offline',uiLanguage:result.lang,computer:{name:result.name},enabledClients:clients.map(row=>row.id)};
+    if(p==='/api/auth')return openArchive();
     if(p==='/api/clients')return {clients};
     const codex=/^\/api\/sessions\/([^/]+)\/sync$/.exec(p),desktop=/^\/api\/desktop-sessions\/([^/]+)\/(list|sync)$/.exec(p);
     if(codex||desktop?.[2]==='sync'){
@@ -283,6 +290,7 @@
     void host('close').catch(()=>{});return true;
   }
   function reconnect(){
+    if(historyOnly)return Promise.resolve();
     const anchor=window.OfflineChatReader.capture?.();
     return host('reconnect',selected?{sessionId:selected,...(anchor?{anchor}:{})}:{}).catch(error=>{
       document.dispatchEvent(new CustomEvent('bridge-offline-error',{detail:error.message}));
@@ -298,8 +306,13 @@
     selected=null;reads.clear();
     void list(true).catch(()=>{});
   }
-  window.OfflineChatReader={receive,request,projectPage,back,reconnect,raster,leaveSession,openAttachment,
+  window.OfflineChatReader={receive,request,openArchive,get historyOnly(){return historyOnly;},projectPage,back,reconnect,raster,leaveSession,openAttachment,
     composer(action,fields){
+      if(historyOnly){
+        if(action==='composerRead')return Promise.resolve({revision:0,value:null});
+        if(action==='composerPending')return Promise.resolve({sessions:[]});
+        return Promise.reject(Error('Offline · Read only'));
+      }
       if(!['composerRead','composerWrite','composerPending'].includes(action))return Promise.reject(Error('Unsupported composer action'));
       return host(action,fields);
     },

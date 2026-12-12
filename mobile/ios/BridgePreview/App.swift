@@ -3268,13 +3268,30 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private func offlineRetained() {
-        loadOffline({ archive in try archive.available(retained: false).filter { try archive.hasContent($0) } }) { accounts in
+        loadOffline({ archive in
+            try archive.available(retained: false).filter { try archive.hasContent($0) }.map { ($0, try archive.summary($0)) }
+        }) { accounts in
             let (page, content) = self.sheet(MobileStrings.text("保留的离线记录"))
             if accounts.isEmpty { content.addArrangedSubview(self.label(MobileStrings.text("暂无保留的离线记录"), secondary: true)) }
-            for account in accounts {
-                content.addArrangedSubview(self.button(account.name, symbol: "desktopcomputer") { [weak self, weak page] in
+            for (account, summary) in accounts {
+                let row = self.button(account.name, symbol: "desktopcomputer") { [weak self, weak page] in
                     page?.dismiss(animated: true) { self?.offlineBrowse(account) }
-                })
+                }
+                row.contentHorizontalAlignment = .leading
+                var channels: [String] = []
+                for address in summary.routes {
+                    let label: String
+                    if CloudConnection.isArchiveOrigin(address) { label = MobileStrings.text("云服务") }
+                    else if let url = URLComponents(string: address), let host = url.host { label = host + (url.port.map { ":" + String($0) } ?? "") }
+                    else { continue }
+                    if !channels.contains(label) { channels.append(label) }
+                }
+                if channels.isEmpty { channels.append(MobileStrings.text("已移除连接")) }
+                row.configuration?.subtitle = channels.joined(separator: " / ") + "\n" +
+                    MobileStrings.archiveAmount(chats: summary.chats, turns: summary.turns)
+                row.configuration?.titlePadding = 5
+                row.configuration?.subtitleLineBreakMode = .byWordWrapping
+                content.addArrangedSubview(row)
             }
             content.addArrangedSubview(self.button(MobileStrings.text("清除离线缓存"), symbol: "trash") { [weak self, weak page] in
                 page?.dismiss(animated: true) { self?.offlineClearSelection() }
@@ -3361,8 +3378,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         readerSawUnavailable = channelMonitor?.currentPath.status == .unsatisfied
         offlineReader = reader
         page.addArrangedSubview(reader)
-        watchChannels()
+        if address != nil { watchChannels() }
+        else {
+            navigationController?.setNavigationBarHidden(false, animated: false)
+            title = account.name
+            let exit = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(exitOfflineHistory))
+            exit.accessibilityLabel = MobileStrings.text("退出离线记录浏览")
+            navigationItem.leftBarButtonItem = exit
+            navigationItem.rightBarButtonItems = []
+        }
         reader.load(URLRequest(url: OfflineReaderResources.document))
+    }
+
+    @objc private func exitOfflineHistory() {
+        guard offlineReader != nil, readerAddress == nil else { return }
+        home()
+        offlineRetained()
     }
 
     private func dropOfflineReader() {
@@ -3399,7 +3430,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
               OfflineReaderResources.isDocument(message.frameInfo.request.url), OfflineReaderResources.isDocument(reader.url),
               offlineForeground, let visit = readerAccount, let input = message.body as? [String: Any],
               let id = input["id"] as? String, !id.isEmpty, id.utf8.count <= 64, let action = input["action"] as? String else { return }
-        if action == "close" { home(); return }
+        if action == "close" {
+            if readerAddress == nil { exitOfflineHistory() } else { home() }
+            return
+        }
+        if readerAddress == nil && (action == "reconnect" || OfflineArchive.composerActions.contains(action)) { return }
         guard OfflineArchive.composerActions.contains(action) || ["list", "session", "reconnect", "attachment", "attachmentOpen"].contains(action) else { return }
         let address = readerAddress, authenticated = readerAuthenticated
         let displayIdentity = address.flatMap { gatewayIdentity($0) }
@@ -3436,7 +3471,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                                             command: ["op": "read", "key": "appearance"])) as? [String: Any]
                                     }
                                 }
-                                result["appearance"] = try bound ?? offlineArchive.appearance(account)
+                                result["historyOnly"] = address == nil
+                                if address == nil { result["composerWritable"] = false }
+                                result["appearance"] = bound ?? (try? offlineArchive.appearance(account))
                                 result["nativeTheme"] = nativeTheme
                             }
                         }
@@ -4363,6 +4400,8 @@ enum MobileStrings {
         "10 秒后显示，用于检查手机的通知权限。": "Appears in 10 seconds to check notification permissions.",
         "正在请求配对": "Requesting pairing",
         "配对请求未完成": "Pairing request incomplete",
+        "已移除连接": "Connection removed",
+        "退出离线记录浏览": "Exit offline history",
         "尚未选择电脑": "No computer selected",
         "返回首页扫码或输入网关地址。": "Return home to scan or enter a gateway address.",
         "移除这台电脑": "Remove",
@@ -4408,8 +4447,14 @@ enum MobileStrings {
         "检查中…": "Checking…", "在线": "Online", "暂不可达": "Unreachable",
         "取消扫码": "Cancel scan"
     ]
+    private static var english: Bool {
+        (UserDefaults.standard.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en")
+    }
+    static func archiveAmount(chats: Int64, turns: Int64) -> String {
+        if !english { return "\(chats) 个会话，\(turns) 轮交互" }
+        return "\(chats) " + (chats == 1 ? "chat, " : "chats, ") + "\(turns) " + (turns == 1 ? "turn" : "turns")
+    }
     static func text(_ value: String) -> String {
-        let language = UserDefaults.standard.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh"
-        return language.hasPrefix("en") ? values[value] ?? value : value
+        return english ? values[value] ?? value : value
     }
 }

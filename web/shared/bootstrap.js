@@ -138,6 +138,7 @@
     return;
   }
   startWhenParsed.started = true;
+  var archive = document.documentElement.hasAttribute?.('data-bridge-offline');
   var root = document.getElementById('bootstrap-status');
   var title = document.getElementById('bootstrap-title');
   var message = document.getElementById('bootstrap-message');
@@ -250,6 +251,19 @@
       : phase === 'auth'
         ? text('等待网关响应时间较长。请检查网络和电脑网关，再重新加载。', 'The gateway is taking longer to respond. Check your connection and computer gateway, then reload.')
         : text('页面资源加载时间较长。请检查网络后重新加载。', 'Page resources are taking longer to load. Check your connection, then reload.');
+    if (archive) {
+      phase = 'archive';
+      title.textContent = text('无法读取本机离线记录', 'Cannot read offline history');
+      message.textContent = text('请重试或退出离线记录浏览。', 'Retry or exit offline history.');
+      var exit = document.createElement('button');
+      exit.textContent = text('退出离线记录浏览', 'Exit offline history');
+      exit.onclick = function () {
+        var command = {id:'0', action:'close'};
+        if (window.OfflineChatHost) window.OfflineChatHost.postMessage(JSON.stringify(command));
+        else window.webkit.messageHandlers.offlineChat.postMessage(command);
+      };
+      retry.after(exit);
+    }
     diagnosticText.textContent = diagnostics();
     details.hidden = false;
     return true;
@@ -258,6 +272,7 @@
     if (complete || stopped) return;
     root.setAttribute('data-state', 'recovering');
     root.setAttribute('aria-busy', 'true');
+    if (archive) return;
     title.textContent = text('正在恢复连接…', 'Restoring your connection…');
     message.textContent = text('连接暂时较慢，正在等待恢复，请稍候。', 'The connection is taking a moment. Waiting for it to recover.');
   }
@@ -494,7 +509,7 @@
     window.removeEventListener('unhandledrejection', onRejection);
   }
   title.textContent = text('聊天', 'Chats');
-  message.textContent = text('正在连接…', 'Connecting…');
+  message.textContent = archive ? text('正在读取本机记录…', 'Reading offline history…') : text('正在连接…', 'Connecting…');
   document.getElementById('bootstrap-details-label').textContent = text('查看详情', 'View details');
   details.hidden = true;
   retry.textContent = text('重新加载', 'Reload');

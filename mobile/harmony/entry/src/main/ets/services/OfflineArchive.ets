@@ -10,6 +10,17 @@ export class ArchiveAccount {
   status: string = '';
   epoch: number = 0;
   revision: string = '0';
+  channels: string[] = [];
+  chats: number = 0;
+  turns: number = 0;
+
+  summary(language: string): string {
+    const en = language === 'en';
+    const route = this.channels.map(address => address.endsWith('.cloud.codexbridge.invalid') ? (en ? 'Cloud' : '云服务') : address).join(' / ');
+    const amount = en ? this.chats + (this.chats === 1 ? ' chat, ' : ' chats, ') + this.turns + (this.turns === 1 ? ' turn' : ' turns') :
+      this.chats + ' 个会话，' + this.turns + ' 轮交互';
+    return (route || (en ? 'Removed connection' : '已移除连接')) + '\n' + amount;
+  }
 }
 
 /** Indexed records and body parts, rather than one JSON document per chat. */
@@ -244,7 +255,20 @@ export class OfflineArchive {
   }
   async available(): Promise<ArchiveAccount[]> {
     const rows = await this.db.rows('SELECT a.* FROM accounts a WHERE EXISTS(SELECT 1 FROM records r WHERE r.account=a.id) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) ORDER BY a.name,a.id');
-    return rows.map(row => this.accountRow(row));
+    const accounts: ArchiveAccount[] = [];
+    for (const row of rows) {
+      const account = this.accountRow(row);
+      const routes = await this.db.rows('SELECT address FROM routes WHERE account=? ORDER BY address', [account.id]);
+      for (const route of routes) {
+        const address = (route[0] as string).split(/[?#]/)[0].replace(/^https?:\/\//, '').split('/')[0];
+        if (address && !address.includes('@')) { account.channels.push(address); }
+      }
+      const counts = await this.db.rows('SELECT COUNT(DISTINCT session), COUNT(*) FROM turns WHERE account=? AND suppressed=0', [account.id]);
+      account.chats = counts[0][0] as number;
+      account.turns = counts[0][1] as number;
+      accounts.push(account);
+    }
+    return accounts;
   }
   async page(account: ArchiveAccount, session: string, event: ArchiveObject): Promise<ArchiveObject | null> {
     const current = await this.current(account, false), mode = event['mode'] as string || 'recent';

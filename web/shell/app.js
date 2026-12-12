@@ -102,7 +102,7 @@ function clearListSnapshot(){
 }
 function authLost(reason){void window.BridgeChatSyncCache?.suspend(['revoked','expired','loggedOut'].includes(reason)?reason:'unknownRejected');hideWebhookUrl();clearListSnapshot();if(!$('app').hidden)document.dispatchEvent(new Event('bridge-auth-lost'));showLogin();}
 async function api(path,body,signal,authCurrent,onlineOnly=false){
-  if(!onlineOnly&&globalThis.window?.OfflineChatReader?.enabled)return globalThis.window.OfflineChatReader.request(path,body);
+  if(globalThis.window?.OfflineChatReader?.cold||!onlineOnly&&globalThis.window?.OfflineChatReader?.enabled)return globalThis.window.OfflineChatReader.request(path,body);
   const navigation=body===undefined||path==='/api/activity'?globalThis.window?.BridgePageLifecycle?.read(signal):null;
   if(navigation)signal=navigation.signal;
   try{
@@ -341,6 +341,12 @@ function clearCodexProvisionalDrafts(){codexProvisionalDrafts.clear();for(let i=
 function clearQuoteComposer(){if(typeof codexQuotes!=='undefined')codexQuotes?.reset();}
 function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.suspend();sessionPins.suspend();renderCodexContext(null);clearQuoteComposer();if(typeof ChatTimeline!=='undefined')ChatTimeline.clearCache?.();else window.BridgeChatHistoryCache?.forget();draftGateway='';codexDraftScope=null;clearCodexProvisionalDrafts();codexActiveAccountId=undefined;window.BridgeDownloads?.clear();$('mobile-binding-status').hidden=true;if(typeof codexCliAccessPanel!=='undefined')codexCliAccessPanel?.clear();claudeCliAccessPanel?.clear();if(window.BridgeCloudWeb){location.replace('/');return;}if(window.BridgeSharedRelay){location.replace((window.BridgeRelayBase||'')+'/relay/');return;}desktopSessions.clear();clientNavigation.clear?.();modelCatalogGeneration++;modelCatalogs.clear();catalogData.models=null;catalogResults.models=null;catalogTasks.models=null;workbench.reset();if(typeof accountsPanel!=='undefined')accountsPanel?.clear();chatTimeline?.dispose();chatTimeline=null;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('app').hidden=true;$('login').hidden=false;$('credentials').hidden=passwordless;$('noauth').hidden=!passwordless;$('username').required=!passwordless;$('password').value='';$('remember-login').parentElement.hidden=passwordless||BridgeHost.isNativeApp();$('login-attempts').hidden=passwordless;renderLoginStatus(status);if(window.BridgeBootstrap)window.BridgeBootstrap.ready();else $('bootstrap-status').hidden=true;}
 async function start(pairingToken=null){
+  if(window.OfflineChatReader?.cold){
+    const archive=await window.OfflineChatReader.openArchive();
+    if(['en','zh'].includes(archive.uiLanguage)){$('phone-language').value=archive.uiLanguage;$('phone-language').onchange();}
+    csrf=archive.csrf;
+    return enter(archive,{preview:true});
+  }
   window.BridgeBootstrap?.waitingForAuth();
   const address=new URL(location.href),passwordLogin=pairingToken===null&&address.searchParams.get('login')==='password';
   if(passwordLogin){address.searchParams.delete('login');history.replaceState(null,'',address.pathname+address.search+address.hash);}
@@ -410,7 +416,11 @@ async function enter(authInfo,{preview=false}={}){
   const identity=listIdentity,session=csrf;
   const refresh=()=>{
     if($('app').hidden||listIdentity!==identity||csrf!==session)return Promise.resolve();
-    refreshComputer();const clientsReady=clientNavigation.refresh();accountsPanel?.refresh();
+    if(window.OfflineChatReader?.cold){
+      const name=verified.computer?.name||t('离线');
+      $('connected-computer').dataset.deviceName=name;$('connected-computer').title=name;$('computer-name').textContent=name;
+    }else{refreshComputer();accountsPanel?.refresh();}
+    const clientsReady=clientNavigation.refresh();
     if(isCodexClient(clientNavigation.provider))loadList(true).catch(async e=>{await clientsReady.catch(()=>{});if(isCodexClient(clientNavigation.provider))toast(e);});
     return clientsReady;
   };
@@ -432,6 +442,11 @@ if(window.OfflineChatReader){
   let offlineListStamp=0;
   const offlineAccessLabel=()=>t(offlineReader.composerWritable===true||!offlineReader.cold&&!window.CodexBridgeNativeOffline?'可编辑草稿':'只读');
   const labelOfflineLists=()=>{
+    if(offlineReader.historyOnly&&!$('exit-offline-records')){
+      const exit=el('button','plain',t('退出离线记录浏览'));
+      exit.type='button';exit.id='exit-offline-records';exit.dataset.i18n='退出离线记录浏览';
+      exit.onclick=()=>offlineReader.back();clientNavigation.footer.append(exit);
+    }
     for(const list of [$('sessions'),desktopSessions.rowsRoot]){
       if(!list?.parentElement)continue;
       let note=list.previousElementSibling;
@@ -462,7 +477,7 @@ if(window.OfflineChatReader){
     label.textContent=t(window.BridgeHotOffline?.cloudPreview?'正在连接…':'离线');
     if(info&&notice){
       info.textContent=parts.join(' · ');notice.hidden=false;
-      if(!codex){const reconnect=el('button','plain',t('重新连接'));reconnect.type='button';reconnect.onclick=()=>offlineReader.reconnect();notice.append(reconnect);}
+      if(!codex&&!offlineReader.historyOnly){const reconnect=el('button','plain',t('重新连接'));reconnect.type='button';reconnect.onclick=()=>offlineReader.reconnect();notice.append(reconnect);}
     }
   };
   $('reconnect').addEventListener('click',event=>{if(offlineReader.enabled){event.preventDefault();event.stopImmediatePropagation();void offlineReader.reconnect();}},true);
