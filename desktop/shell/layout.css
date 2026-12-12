@@ -33,9 +33,9 @@ button{font-size:12px;padding:8px 12px;color:#444;border-color:#dedede;border-ra
 }
 #client-overview th { font-size:12px; font-weight:500; background:transparent; color:var(--ui-ink-summary); padding-block:6px 10px }
 #client-overview td { border-top:1px solid var(--ui-hairline); color:var(--ui-ink-primary) }
-#client-overview :is(th,td):first-child { width:25%; padding-left:0 }
-#client-overview :is(th,td):nth-child(2) { width:14%; text-align:center }
-#client-overview :is(th,td):nth-child(3) { width:20% }
+#client-overview :is(th,td):first-child { width:23%; padding-left:0 }
+#client-overview :is(th,td):nth-child(2) { width:13%; text-align:center }
+#client-overview :is(th,td):nth-child(3) { width:21% }
 #client-overview :is(th,td):last-child { width:16%; padding-inline:2px 0; text-align:right }
 #client-overview small { display:block; font-size:12px; color:var(--ui-ink-summary); margin-top:3px; line-height:1.4 }
 .connection-name { display:flex; align-items:center; gap:10px }
@@ -64,10 +64,15 @@ button{font-size:12px;padding:8px 12px;color:#444;border-color:#dedede;border-ra
 #client-overview .state-pending::before { background:var(--ui-amber-9) }
 #client-overview .client-quota-window { display:grid; grid-template-columns:minmax(0,1fr) 32%; gap:4px; align-items:center; color:var(--ui-ink-secondary); font-variant-numeric:tabular-nums }
 #client-overview progress { width:100%; max-width:64px; height:6px; accent-color:var(--ui-primary) }
+#client-overview [data-client-account] { font-variant-numeric:tabular-nums }
+#client-overview [data-client-account] > span { display:block }
+#client-overview [data-client-account] > .quota-link { display:block }
+#client-overview [role="status"] + small { text-wrap:pretty }
+#client-overview [data-client-account] > .quota-link + span { margin-top:6px }
 #client-overview .quota-link { color:var(--ui-on-primary-soft); font-size:12px; padding:4px 0; text-align:left; white-space:normal }
 #client-overview .quota-link:hover { text-decoration:underline }
 .connection-actions { display:flex; flex-direction:column; align-items:flex-end; gap:5px }
-#clients-page .connection-actions button { max-width:100%; white-space:normal; overflow-wrap:anywhere; background:var(--ui-surface-inset); color:var(--ui-ink-primary) }
+#clients-page .connection-actions button { min-width:min(76px,100%); max-width:100%; padding:7px 10px; white-space:normal; overflow-wrap:anywhere; background:var(--ui-surface-inset); color:var(--ui-ink-primary) }
 #clients-page .connection-actions button:hover { background:var(--ui-surface-hover) }
 #clients-page .connection-actions button.primary { background:var(--ui-primary-soft); color:var(--ui-on-primary-soft) }
 #clients-page .connection-actions button.primary:hover { background:var(--ui-primary-soft-hover) }

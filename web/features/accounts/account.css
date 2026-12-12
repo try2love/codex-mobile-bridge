@@ -182,3 +182,32 @@
 @media(prefers-reduced-motion:reduce){#quota-continue-enabled,#quota-continue-enabled::before{transition:none}}
 
 .accounts-native-runtime{padding-bottom:18px;margin-bottom:20px;border-bottom:1px solid var(--border,#dfe3ea)}.accounts-native-runtime>h3{margin-top:0}
+
+#accounts-dialog.picker{width:min(620px,calc(100vw - 24px));max-height:88dvh;padding:18px;box-sizing:border-box;border-radius:20px}
+#accounts-dialog .picker-head{align-items:center;margin-bottom:12px}
+#accounts-dialog .accounts-dialog-heading h2{font-size:18px;margin:0;letter-spacing:0}
+#accounts-dialog .accounts-refresh{color:var(--accent);border:0;padding-inline:6px}
+#accounts-dialog .accounts-native-runtime:not([hidden]){
+  display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;
+  padding:14px;margin:0 0 12px;border:0;border-radius:14px;background:var(--surface)
+}
+#accounts-dialog .accounts-native-runtime>:is(h3,p){flex:1 0 100%;min-width:0;margin:0;overflow-wrap:anywhere;text-wrap:pretty}
+#accounts-dialog .accounts-native-runtime>h3{font-size:15px}
+#accounts-dialog .accounts-native-runtime>button{
+  flex:1 1 auto;min-height:40px;padding:7px 10px;border-radius:10px;
+  background:var(--page);white-space:normal;overflow-wrap:anywhere
+}
+#accounts-dialog .accounts-native-runtime>button:first-of-type{color:var(--accent)}
+#accounts-dialog .accounts-native-runtime>.error:not(:empty){
+  box-sizing:border-box;padding:9px 11px;line-height:1.55;color:var(--error);
+  background:color-mix(in srgb,var(--error) 7%,var(--page));border-radius:9px
+}
+#accounts-dialog .quota-continue-setting{padding:14px;border:0;border-radius:14px;background:var(--surface);margin:0 0 14px}
+#accounts-dialog .accounts-current{overflow-wrap:anywhere;text-wrap:pretty;font-size:14px;line-height:1.5;margin:14px 0 4px}
+#accounts-dialog .accounts-current+.account-muted{margin-top:4px}
+#accounts-dialog .account-bucket{border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+#accounts-dialog .accounts-usage{font-variant-numeric:tabular-nums}
+@media(max-width:370px){
+  #accounts-dialog.picker{padding:12px}
+  #accounts-dialog :is(.accounts-native-runtime:not([hidden]),.quota-continue-setting,.account-bucket){padding:10px}
+}

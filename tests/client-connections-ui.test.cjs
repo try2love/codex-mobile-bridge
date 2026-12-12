@@ -382,6 +382,13 @@ test('desktop uncertain quit remains blocked after a failed read, then permits a
  ui.setChoice(null);await ui.all().find(node=>node.textContent==='重试退出').onclick();assert.equal(ui.choices.length,2);assert.equal(ui.calls.filter(call=>call.action==='toggle-client').length,1);
 });
 
+test('a connected row omits redundant readiness copy and retains actionable notices',()=>{
+ const ui=fixture(),client={id:'codex',name:'Codex',enabled:true,installed:true,configured:true,connected:true,reason:'接入配置已就绪'};
+ ui.panel.clients=[client];ui.panel.renderClients();
+ assert.match(ui.text(),/已连接/);assert.doesNotMatch(ui.text(),/接入配置已就绪/);
+ client.reason='接入需要恢复';ui.panel.renderClients();assert.match(ui.text(),/接入需要恢复/);
+});
+
 test('desktop lock status provides an explicit initialization retry while keeping existing connections usable',()=>{
  const ui=fixture();ui.panel.windowsSession={state:'locked',interactive:false};ui.panel.clients=[{id:'claude',name:'Claude',enabled:true,installed:true,configured:true,connected:false,initializationMode:'background',setupStatus:'needs-unlock',connectionState:'needs-initialization'}];ui.panel.renderClients();ui.panel.renderScan();assert.match(ui.text(),/电脑已锁定/);assert.match(ui.nodes['client-scan-status'].textContent,/后台服务继续运行/);assert.ok(ui.all().some(node=>node.textContent==='重试初始化'));
  ui.panel.clients[0].connected=true;ui.panel.renderClients();assert.equal(ui.all().find(node=>node.attributes.role==='status').textContent,'已连接');ui.panel.windowsSession={state:'unlocked',interactive:true};ui.panel.renderClients();assert.equal(ui.calls.length,0);

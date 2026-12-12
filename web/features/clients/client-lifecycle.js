@@ -24,7 +24,7 @@ const ClientLifecycle=(()=>{
     const background=client.backgroundRunning&&client.mainRunning===false,ready=client.connected===true||setup==='session-access'||client.pipeReady===true;
     let label,reason=client.reason||'',pending=false,action=false;
     if(setup==='recovery-required'||(background&&!waiting&&!client.pendingEnable))label=background?'后台运行，桌面未打开':'需要恢复连接';
-    else if(ready)label='已连接';
+    else if(ready){label='已连接';if(reason==='接入配置已就绪')reason='';}
     else if(client.pendingEnable){const wsl=['wsl-cli','wsl-claude-cli'].includes(client.kind);label=wsl?'正在连接，请稍候…':'正在启动应用…';reason=wsl?'正在启动 WSL 并读取接入状态。':'正在等待客户端连接，完成后会自动显示聊天。';pending=true;}
     else if(waiting){label=({'needs-screen-saver':'等待退出屏保','needs-unlock':'等待解锁','needs-desktop':'等待桌面恢复'})[setup]||
       (stage==='starting'?'正在启动应用…':'正在连接，请稍候…');pending=true;}
