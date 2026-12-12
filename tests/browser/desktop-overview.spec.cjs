@@ -914,3 +914,36 @@ test('overview renders live clients and addresses, copies in place and reuses th
   await expect(page.locator('[data-tab="network"]')).toHaveAttribute('aria-current', 'page');
   await verifyConsole();
 });
+
+test('client directory keeps identity, access, quota and management visible together', async ({page, browserName}, info) => {
+  const finish = await openOverview(page, browserName, {populated: true});
+  await page.evaluate(() => {
+    for (const client of overviewFixture.clients) {
+      for (const entry of client.entries || [client]) entry.configured = true;
+    }
+    Object.assign(overviewFixture.clients[1], {connected: false, setupStatus: 'needs-permission'});
+  });
+  await page.locator('[data-tab="accounts"]').click();
+  const list = page.locator('#clients-page');
+  await expect(list.locator('tbody tr')).toHaveCount(4);
+  await expect(list.locator('#client-scan-status')).toBeHidden();
+  await expect(list.locator('.client-quota-window')).toHaveText(['5 小时额度 82%', '每周额度 64%']);
+  await expect(list).not.toContainText('undefined');
+  for (const [width, language, colorScheme] of [[1140,'zh','light'], [820,'en','dark']]) {
+    await page.setViewportSize({width, height: 740});
+    await page.emulateMedia({colorScheme, reducedMotion: 'reduce'});
+    await page.locator('[data-set-theme="' + colorScheme + '"]').click();
+    await page.locator('[data-set-language="' + language + '"]').click();
+    await expectNoOverflow(list);
+    await expectNoOverflow(list.locator('table'));
+    const positions = await list.locator('.client-toggle').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
+    expect(Math.max(...positions) - Math.min(...positions)).toBeLessThan(1);
+    expect(await list.locator('button').evaluateAll(nodes => nodes.every(n => n.scrollWidth <= n.clientWidth + 1))).toBe(true);
+    await page.screenshot({path: info.outputPath('clients-' + language + '.png')});
+  }
+  await list.locator('tr[data-client-id="codex"] .connection-actions button').last().click();
+  await expect(page.locator('#quota-continue-setting')).toBeVisible();
+  await page.locator('.client-config-back').click();
+  await expect(list).toBeVisible();
+  await finish();
+});
