@@ -3665,12 +3665,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             } }
         } }
     }
+    // A notification tap may precede activation. Its release is already marked
+    // shown, so the automatic reminder check alone cannot recover the tap.
+    private var pendingAppUpdateTap = false
     private func showPendingAppUpdate() {
+        if pendingAppUpdateTap { openAppUpdateNotification(); return }
         guard web == nil, presentedViewController == nil, let release = appUpdates.pending() else { return }
         showAppUpdate(release, from: self)
     }
     func openAppUpdateNotification() {
-        guard let release = appUpdates.latest() else { return }
+        pendingAppUpdateTap = UIApplication.shared.applicationState != .active || viewIfLoaded?.window == nil
+        guard !pendingAppUpdateTap, let release = appUpdates.latest() else { return }
         var presenter: UIViewController = self
         while let next = presenter.presentedViewController { presenter = next }
         showAppUpdate(release, from: presenter)
