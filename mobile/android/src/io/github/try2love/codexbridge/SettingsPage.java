@@ -21,6 +21,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private final LinearLayout notificationHost;
  private final LinearLayout body,systemHost;
  private final SettingsUi.ToggleRow taskToggle,backgroundToggle,updateToggle;
+ private final LinearLayout updateRow;
  private final TextView updateValue;
  private final View backgroundDivider;
  private final FrameLayout screen;
@@ -55,12 +56,8 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   if(owner.getPackageName().endsWith(".reviewtest"))ui.action(app,"复制云连接诊断","",()->CloudDiagnostics.copy(owner));
   ui.action(app,"保留的离线记录","",owner::retainedOffline);
   ui.action(app,"清除离线缓存","",owner::clearOffline);
-  LinearLayout available=ui.action(app,"应用更新","",()->{});updateValue=ui.value(available,"");refreshUpdate();
-  android.view.ViewGroup.LayoutParams availableLayout=updateValue.getLayoutParams();available.removeView(updateValue);available.addView(updateValue,available.getChildCount()-1,availableLayout);
-  available.setOnClickListener(v->{if(AppUpdateNotifications.available(owner)!=null)owner.showAppUpdate(this);else owner.checkUpdate(this,available,updateValue);});
-  LinearLayout update=ui.action(app,"检查更新","",()->{});TextView value=ui.value(update,owner.appVersion());
-  android.view.ViewGroup.LayoutParams valueLayout=value.getLayoutParams();update.removeView(value);update.addView(value,update.getChildCount()-1,valueLayout);
-  update.setOnClickListener(v->owner.checkUpdate(this,update,value));
+  updateRow=ui.action(app,"应用更新","",this::openUpdate);updateValue=ui.value(updateRow,"");refreshUpdate();
+  android.view.ViewGroup.LayoutParams layout=updateValue.getLayoutParams();updateRow.removeView(updateValue);updateRow.addView(updateValue,updateRow.getChildCount()-1,layout);
   screen=new FrameLayout(getContext());screen.addView(content,new FrameLayout.LayoutParams(-1,-1));setContentView(screen);
   getWindow().setBackgroundDrawableResource(android.R.color.transparent);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);getWindow().setWindowAnimations(0);getWindow().getDecorView().setPadding(0,0,0,0);
   new SystemBars(getWindow(),screen,()->{}).update(ui.surface,ui.page);
@@ -95,6 +92,11 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   if(AppUpdateNotifications.AVAILABLE.equals(key))refreshUpdate();
   if("alerts".equals(key)||"backgroundNotifications".equals(key)||AppUpdateNotifications.ENABLED.equals(key))refresh(true);
  }
+ private void openUpdate(){
+  MobileRelease cached=AppUpdateNotifications.available(owner);
+  if(cached==null)checkUpdate();else owner.showAppUpdateRelease(cached,this);
+ }
+ void checkUpdate(){if(isShowing()&&updateRow.isEnabled())owner.checkUpdate(this,updateRow,updateValue);}
  private void refreshUpdate(){MobileRelease release=AppUpdateNotifications.available(owner);updateValue.setText(release==null?owner.appVersion():ui.L("发现新版本")+" "+release.version);}
  void refresh(){refresh(false);}
  private void refresh(boolean animate){

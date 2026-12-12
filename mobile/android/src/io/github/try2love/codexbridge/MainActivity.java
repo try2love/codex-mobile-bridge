@@ -552,12 +552,12 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(!resumed||isFinishing()||isDestroyed()||!hasWindowFocus()||appUpdatePrompt!=null||!AppUpdateNotifications.pending(this))return;
   // Never place an update dialog over a chat, its draft, or a permission card.
   if(web!=null||settingsPage!=null&&settingsPage.isShowing()){AppUpdateNotifications.notifyPending(this);return;}
-  showAppUpdate(null);
+  showAppUpdate();
  }
- void showAppUpdate(Dialog parent){
-  MobileRelease release=AppUpdateNotifications.available(this);if(release!=null)showAppUpdateRelease(release,parent);
+ void showAppUpdate(){
+  MobileRelease release=AppUpdateNotifications.available(this);if(release!=null)showAppUpdateRelease(release,null);
  }
- void showAppUpdateRelease(MobileRelease release,Dialog parent){
+ void showAppUpdateRelease(MobileRelease release,SettingsPage parent){
   if(appUpdatePrompt!=null||isFinishing()||isDestroyed())return;
   LinearLayout content=column();
   ScrollView notes=new ScrollView(ui.context);TextView body=text(release.notes,16);
@@ -580,7 +580,21 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   };
   actionStrip.setFillViewport(true);actionStrip.addView(actions,new FrameLayout.LayoutParams(-1,-2));
   content.addView(actionStrip,new LinearLayout.LayoutParams(-1,-2));
-  AlertDialog prompt=new AlertDialog.Builder(ui.context).setTitle(L("发现新版本")+" "+release.version).setView(content).create();
+  String title=L("发现新版本")+" "+release.version;
+  AlertDialog.Builder builder=new AlertDialog.Builder(ui.context).setView(content);
+  LinearLayout header=null;
+  if(parent==null)builder.setTitle(title);
+  else{
+   header=new LinearLayout(ui.context);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(22),dp(12),dp(8),0);
+   header.addView(text(title,20),new LinearLayout.LayoutParams(0,-2,1));
+   builder.setCustomTitle(header);
+  }
+  AlertDialog prompt=builder.create();
+  if(parent!=null){
+   ImageButton refresh=icon("ic_menu_refresh_cw",L("检查更新"),()->{prompt.dismiss();parent.checkUpdate();});
+   refresh.setTooltipText(L("检查更新"));
+   header.addView(refresh,new LinearLayout.LayoutParams(dp(48),dp(48)));
+  }
   String[] labels={"GitHub Releases ↗",L("更新"),L("跳过")};int[] ids={android.R.id.button2,android.R.id.button1,android.R.id.button3};
   Runnable[] next={()->openUpdateUrl(release.page()),()->chooseUpdateDownload(release,parent),()->AppUpdateNotifications.skip(this,release)};
   for(int i=0;i<labels.length;i++){
@@ -1236,7 +1250,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
    final boolean saved=ok;runOnUiThread(()->{savingDownload=false;if(isFinishing()||isDestroyed())return;if(task==downloadTask){if(saved)cancelDownload();else renderDownload();Toast.makeText(this,L(saved?"文件已保存":"保存失败，请重试"),Toast.LENGTH_LONG).show();}else renderDownload();});
   });
  }
- boolean openIntent(Intent intent){if(AppUpdateNotifications.ACTION.equals(intent.getAction())){root.post(()->showAppUpdate(null));return web!=null;}final int request=++navigationRequest;try{String base=intent.getStringExtra("origin"),thread=intent.getStringExtra("thread"),host=intent.getStringExtra("host");Uri link=intent.getData();if(link!=null){if(!"codexbridge".equals(link.getScheme())||!"open".equals(link.getHost()))return false;base=link.getQueryParameter("origin");thread=link.getQueryParameter("thread");host=link.getQueryParameter("host");}if(base==null)return false;if(openCloudNotification(base,thread,host==null?"local":host))return true;base=activeChannel(base);if(!saved().contains(base)){message(L("请先扫码保存通知对应的电脑，再打开聊天。"));return false;}String target=thread==null||thread.isEmpty()?base+"/":GatewayURL.chat(base,thread,host==null?"local":host);requestConnection(true);if(thread==null||thread.isEmpty()||!reuseChat(target,base,request))connect(target);return true;}catch(Exception e){message(L("通知链接无效"));return false;}}
+ boolean openIntent(Intent intent){if(AppUpdateNotifications.ACTION.equals(intent.getAction())){root.post(()->showAppUpdate());return web!=null;}final int request=++navigationRequest;try{String base=intent.getStringExtra("origin"),thread=intent.getStringExtra("thread"),host=intent.getStringExtra("host");Uri link=intent.getData();if(link!=null){if(!"codexbridge".equals(link.getScheme())||!"open".equals(link.getHost()))return false;base=link.getQueryParameter("origin");thread=link.getQueryParameter("thread");host=link.getQueryParameter("host");}if(base==null)return false;if(openCloudNotification(base,thread,host==null?"local":host))return true;base=activeChannel(base);if(!saved().contains(base)){message(L("请先扫码保存通知对应的电脑，再打开聊天。"));return false;}String target=thread==null||thread.isEmpty()?base+"/":GatewayURL.chat(base,thread,host==null?"local":host);requestConnection(true);if(thread==null||thread.isEmpty()||!reuseChat(target,base,request))connect(target);return true;}catch(Exception e){message(L("通知链接无效"));return false;}}
  boolean reuseChat(String target,String base,int request){
   if(web==null||!base.equals(origin)||!GatewayURL.isChatPage(web.getUrl(),pageOrigin))return false;
   final WebView current=web;final int ticket=generation;
@@ -1311,7 +1325,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  String mobileUserAgent(){return MobileIdentity.userAgent(this);}
  String appVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "2.0.0";}}
  void openUpdateUrl(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(ActivityNotFoundException e){message(L("没有可用的浏览器，请在电脑上打开 GitHub Release。"));}}
- void checkUpdate(Dialog dialog,View check,TextView updateStatus){
+ void checkUpdate(SettingsPage dialog,View check,TextView updateStatus){
   check.setEnabled(false);updateStatus.setText(L("正在检查更新…"));final String current=appVersion(),gateway=selectedUpdateGateway();final int ticket=generation;
   worker.execute(()->{
    MobileRelease candidate=null;String problem=null;

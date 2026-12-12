@@ -37,6 +37,8 @@ def run(*args, capture=False):
 source = ROOT / 'mobile/android'
 manifest = (source / 'AndroidManifest.xml').read_text().replace(
     'io.github.try2love.codexbridge.preview', PACKAGE).replace('Codex Bridge', 'Update reminder checks')
+if f'package="{PACKAGE}"' not in manifest:
+    parser.error('Expected the isolated update-test package')
 # Fixed older fixture identity keeps update-selection tests independent of the release under development.
 manifest = re.sub(r'android:versionName="[^"]+"', 'android:versionName="2.2.3-preview.3"', manifest)
 manifest = re.sub(r'android:versionCode="[^"]+"', 'android:versionCode="122"', manifest)
@@ -80,7 +82,7 @@ if options.device:
         parser.error('Fixture already installed; inspect its ownership before removing or rerunning')
     device('install', work / 'test.apk')
     device('shell', 'pm', 'grant', PACKAGE, 'android.permission.POST_NOTIFICATIONS')
-    cases = [(phase, []) for phase in ('normal', 'restart', 'denied', 'channel', 'long')]
+    cases = [(phase, []) for phase in ('normal', 'restart', 'denied', 'channel', 'settings', 'long')]
     for language in ('zh', 'en'):
         cases.append(('long', ['-e', 'widthDp', '300', '-e', 'fontScale', '1.3', '-e', 'language', language]))
     for phase, extra in cases:

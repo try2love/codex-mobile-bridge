@@ -92,6 +92,52 @@ public final class AppUpdateNotificationTests extends Instrumentation {
   click(AlertDialog.BUTTON_POSITIVE);until(()->visible(app.L("手机下载"))&&visible(app.L("电脑下载")),"long notes keep download choices reachable");shot(evidence+"-download-methods");back();
   runOnMainSync(()->app.finish());
  }
+ private void settingsEntry()throws Exception{
+  // Use an isolated process and intercept the release endpoint before opening settings.
+  java.util.concurrent.atomic.AtomicInteger requests=new java.util.concurrent.atomic.AtomicInteger();
+  java.net.URL.setURLStreamHandlerFactory(protocol->!"https".equals(protocol)?null:new java.net.URLStreamHandler(){
+   @Override protected java.net.URLConnection openConnection(java.net.URL url)throws IOException{
+    if(!MobileRelease.API.equals(url.toString()))throw new IOException("Unexpected test request");
+    requests.incrementAndGet();
+    return new java.net.HttpURLConnection(url){
+     public void connect(){} public void disconnect(){} public boolean usingProxy(){return false;}
+     public int getResponseCode(){return 200;}
+     public InputStream getInputStream(){return new ByteArrayInputStream("[]".getBytes());}
+    };
+   }
+  });
+  prefs.edit().clear().putString("language","en").putBoolean("notificationPrompted",true).putBoolean("alerts",false)
+    .putString("skip-mobile-update:preview","2.2.3-preview.5").commit();
+  AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.5"));
+  app=(MainActivity)startActivitySync(new Intent().setClassName(PACKAGE,MainActivity.class.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  until(()->app.hasWindowFocus(),"skipped update does not interrupt home");
+  runOnMainSync(app::settings);
+  SettingsPage settings=(SettingsPage)field("settingsPage").get(app);
+  View root=settings.getWindow().getDecorView();
+  until(root::hasWindowFocus,"settings has focus");Thread.sleep(350);
+  java.util.ArrayList<View> rows=new java.util.ArrayList<>();
+  runOnMainSync(()->{
+   root.findViewsWithText(rows,"Check for updates",View.FIND_VIEWS_WITH_TEXT);
+   check(rows.isEmpty(),"no duplicate update row");
+   root.findViewsWithText(rows,"App updates",View.FIND_VIEWS_WITH_TEXT);
+   check(rows.size()==1,"one update row");
+   View row=rows.get(0);while(!row.isClickable())row=(View)row.getParent();
+   rows.set(0,row);row.requestRectangleOnScreen(new android.graphics.Rect(0,0,row.getWidth(),row.getHeight()),true);
+  });
+  View entry=rows.get(0);shot("settings-entry");runOnMainSync(entry::performClick);
+  until(()->prompt()!=null,"settings opens skipped cached release");buttons();shot("settings-cached");
+  check(visible("2.2.3-preview.5")&&requests.get()==0,"cached release requires no network");
+  runOnMainSync(()->{
+   java.util.ArrayList<View> refresh=new java.util.ArrayList<>();
+   prompt().getWindow().getDecorView().findViewsWithText(refresh,"Check for updates",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+   check(refresh.size()==1,"manual refresh available inside details");refresh.get(0).performClick();
+  });
+  until(()->prompt()==null&&requests.get()==1&&entry.isEnabled(),"manual refresh rechecks once");
+  runOnMainSync(()->prefs.edit().remove(AppUpdateNotifications.AVAILABLE).commit());
+  runOnMainSync(entry::performClick);
+  until(()->requests.get()==2&&entry.isEnabled(),"missing cache performs a manual check");
+  runOnMainSync(()->{settings.dismiss();app.finish();});
+ }
  private void normal()throws Exception{
   // This package is dedicated to this test. Never clear the user's Test preferences.
   prefs.edit().clear().putString("language","en").putBoolean("notificationPrompted",true).putBoolean("alerts",false).putBoolean("backgroundNotifications",false)
@@ -102,13 +148,13 @@ public final class AppUpdateNotificationTests extends Instrumentation {
   AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.4"));
   until(()->prompt()!=null&&prompt().isShowing(),"first available update appears on home");buttons();shot("foreground-update");
   click(AlertDialog.BUTTON_POSITIVE);until(()->visible("Download on phone")&&visible("Download on computer"),"Update opens existing phone/computer download chooser");shot("download-methods");back();until(()->app.hasWindowFocus(),"download chooser closes without downloading");
-  prefs.edit().putString("language","zh").commit();runOnMainSync(()->app.showAppUpdate(null));buttons();shot("foreground-update-zh");back();prefs.edit().putString("language","en").commit();until(()->prompt()==null,"back dismisses reminder");
+  prefs.edit().putString("language","zh").commit();runOnMainSync(()->app.showAppUpdate());buttons();shot("foreground-update-zh");back();prefs.edit().putString("language","en").commit();until(()->prompt()==null,"back dismisses reminder");
   AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.4"));waitForIdleSync();
   check(prompt()==null&&!AppUpdateNotifications.pending(context),"same version across gateways does not repeat");
   AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.5"));until(()->prompt()!=null,"newer version can notify");
   click(AlertDialog.BUTTON_NEUTRAL);until(()->prompt()==null,"skip closes prompt");
   check(prefs.getString("skip-mobile-update:preview","").equals("2.2.3-preview.5"),"skip persists per channel");
-  runOnMainSync(()->app.showAppUpdate(null));until(()->prompt()!=null,"manual view can reopen skipped version");back();
+  runOnMainSync(()->app.showAppUpdate());until(()->prompt()!=null,"manual view can reopen skipped version");back();
   until(()->app.hasWindowFocus(),"home restored");
   // A real local WebView represents an active chat; no gateway or Agent is contacted.
   WebView[] chat={null};runOnMainSync(()->{try{chat[0]=new WebView(app);chat[0].loadData("<textarea>保留草稿</textarea>","text/html","UTF-8");field("web").set(app,chat[0]);}catch(Exception error){throw new RuntimeException(error);}});
@@ -127,7 +173,11 @@ public final class AppUpdateNotificationTests extends Instrumentation {
   runOnMainSync(()->{try{((SettingsPage)field("settingsPage").get(app)).dismiss();app.finish();}catch(Exception error){throw new RuntimeException(error);}});
   until(()->!MonitorService.visible,"activity moves to background");
   AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.7"));
-  check(manager.getActiveNotifications().length==1&&!AppUpdateNotifications.pending(context),"background receipt posts once");
+  until(()->{
+   android.service.notification.StatusBarNotification[] active=manager.getActiveNotifications();
+   return active.length==1&&active[0].getNotification().extras.getString(Notification.EXTRA_TITLE,"").contains("2.2.3-preview.7");
+  },"background receipt posts the expected version once");
+  check(!AppUpdateNotifications.pending(context),"posted version is acknowledged");
   AppUpdateNotifications.clear(context);until(()->manager.getActiveNotifications().length==0,"notification cancellation completes");AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.7"));
   check(manager.getActiveNotifications().length==0,"dismissed notification stays dismissed");
   AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.4"));
@@ -144,11 +194,26 @@ public final class AppUpdateNotificationTests extends Instrumentation {
   context=getTargetContext();check(PACKAGE.equals(context.getPackageName()),"isolated package boundary");prefs=context.getSharedPreferences("bridge",0);manager=(NotificationManager)context.getSystemService(Context.NOTIFICATION_SERVICE);
   String phase=args.getString("phase","normal");
   if("normal".equals(phase))normal();
+  else if("settings".equals(phase))settingsEntry();
   else if("long".equals(phase))longNotes();
   else if("restart".equals(phase)){AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.8"));check(!AppUpdateNotifications.pending(context)&&manager.getActiveNotifications().length==0,"process restart does not repeat shown version");}
-  else if("denied".equals(phase)){check(!manager.areNotificationsEnabled(),"system permission denied");AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.9"));check(AppUpdateNotifications.pending(context)&&manager.getActiveNotifications().length==0,"denied notification stays pending for foreground catch-up");
-   app=(MainActivity)startActivitySync(new Intent().setClassName(PACKAGE,MainActivity.class.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));until(()->prompt()!=null,"foreground catches up despite denied system permission");back();runOnMainSync(()->app.finish());}
-  else if("channel".equals(phase)){manager.createNotificationChannel(new NotificationChannel("app-updates","App updates",NotificationManager.IMPORTANCE_NONE));check(manager.getNotificationChannel("app-updates").getImportance()==NotificationManager.IMPORTANCE_NONE,"update channel disabled");AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.10"));check(manager.getActiveNotifications().length==0&&AppUpdateNotifications.pending(context),"disabled channel retains foreground catch-up");}
+  else if("denied".equals(phase)||"channel".equals(phase)){
+   boolean channel="channel".equals(phase);
+   if(channel){
+    check(manager.areNotificationsEnabled(),"system permission restored");
+    manager.createNotificationChannel(new NotificationChannel("app-updates","App updates",NotificationManager.IMPORTANCE_NONE));
+    check(manager.getNotificationChannel("app-updates").getImportance()==NotificationManager.IMPORTANCE_NONE,"update channel disabled");
+   }else check(!manager.areNotificationsEnabled(),"system permission denied");
+   String version=channel?"2.2.3-preview.10":"2.2.3-preview.9";
+   AppUpdateNotifications.receive(context,snapshot(version));
+   check(AppUpdateNotifications.pending(context)&&manager.getActiveNotifications().length==0,"missed update stays pending");
+   app=(MainActivity)startActivitySync(new Intent().setClassName(PACKAGE,MainActivity.class.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+   until(()->prompt()!=null&&visible(version),"foreground catches up with the missed version");
+   buttons();shot("catchup-"+phase);back();
+   AppUpdateNotifications.receive(context,snapshot(version));waitForIdleSync();
+   check(!AppUpdateNotifications.pending(context)&&prompt()==null,"foreground catch-up is displayed once");
+   runOnMainSync(()->app.finish());
+  }
   else throw new AssertionError("unknown phase");
   passed=true;result.putString("result","PASS "+phase);
  }catch(Throwable error){result.putString("failure",android.util.Log.getStackTraceString(error));try{shot("failure");}catch(Throwable ignored){}}
