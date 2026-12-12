@@ -18,12 +18,7 @@ public final class DownloadProvider extends ContentProvider {
  static Uri prepare(Context context,ArtifactDownload.Result result)throws IOException {
   File root=new File(context.getCacheDir(),"opened-downloads");
   if(!root.isDirectory()&&!root.mkdirs())throw new IOException();
-  File[] folders=root.listFiles();
-  if(folders!=null)for(File folder:folders){
-   if(folder.lastModified()<System.currentTimeMillis()-RETENTION){
-    File[] files=folder.listFiles();if(files!=null)for(File file:files)file.delete();folder.delete();
-   }
-  }
+  expireCopies(root);
   String key=UUID.nameUUIDFromBytes(result.file.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
   File folder=new File(root,key);if(!folder.isDirectory()&&!folder.mkdir())throw new IOException();
   File copy=new File(folder,result.name);
@@ -38,17 +33,38 @@ public final class DownloadProvider extends ContentProvider {
   }finally{if(staging!=null)staging.delete();}
   return new Uri.Builder().scheme("content").authority(context.getPackageName()+".downloads").appendPath(folder.getName()).appendPath(copy.getName()).build();
  }
+ private static void expireCopies(File root){
+  File[] folders=root.listFiles();
+  if(folders!=null)for(File folder:folders){
+   if(folder.lastModified()<System.currentTimeMillis()-RETENTION){
+    File[] files=folder.listFiles();if(files!=null)for(File file:files)file.delete();folder.delete();
+   }
+  }
+ }
  interface OfflineWriter { void write(OutputStream output)throws Exception; }
- static Uri prepareOffline(Context context,long account,long asked,String name,OfflineWriter writer)throws Exception {
-  File root=new File(context.getCacheDir(),"opened-downloads"),folder=new File(root,UUID.randomUUID().toString());
-  Files.createDirectories(folder.toPath());
+ static Uri prepareOffline(Context context,OfflineArchive.Account account,long asked,String version,String name,long bytes,OfflineWriter writer)throws Exception {
+  // version is the verified content digest. The same bytes in a different login or clear scope must not share a grant.
+  String key="offline:"+account.id+":"+account.epoch+":"+account.clearRevision+":"+asked+":"+version+":"+name;
+  File root=new File(context.getCacheDir(),"opened-downloads");
+  File folder=new File(root,UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
   File copy=new File(folder,name),date=new File(folder,".offline-date");
-  try{
-   Files.write(date.toPath(),(account+":"+asked).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-   try(OutputStream output=new BufferedOutputStream(new FileOutputStream(copy))){writer.write(output);}
-   return new Uri.Builder().scheme("content").authority(context.getPackageName()+".downloads")
-      .appendPath(folder.getName()).appendPath(copy.getName()).build();
-  }catch(Exception error){Files.deleteIfExists(copy.toPath());Files.deleteIfExists(date.toPath());Files.deleteIfExists(folder.toPath());throw error;}
+  if(!date.isFile()||!copy.isFile()||copy.length()!=bytes){
+   expireCopies(root);
+   Files.createDirectories(folder.toPath());
+   File staging=File.createTempFile("bridge-open-",".part",folder);
+   try{
+    Files.write(date.toPath(),(account.id+":"+asked).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    try(OutputStream output=new BufferedOutputStream(new FileOutputStream(staging))){writer.write(output);}
+    if(staging.length()!=bytes)throw new IOException("Incomplete offline attachment");
+    Files.move(staging.toPath(),copy.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+   }catch(Exception error){
+    Files.deleteIfExists(staging.toPath());Files.deleteIfExists(copy.toPath());
+    Files.deleteIfExists(date.toPath());Files.deleteIfExists(folder.toPath());throw error;
+   }
+  }
+  folder.setLastModified(System.currentTimeMillis());
+  return new Uri.Builder().scheme("content").authority(context.getPackageName()+".downloads")
+     .appendPath(folder.getName()).appendPath(copy.getName()).build();
  }
  static long clearOffline(Context context,java.util.List<Long> accounts,long start,long end)throws IOException {
   File root=new File(context.getCacheDir(),"opened-downloads");

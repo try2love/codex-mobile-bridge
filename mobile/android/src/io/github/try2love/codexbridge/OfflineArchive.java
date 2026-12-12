@@ -1045,7 +1045,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
   if(freeBytes()<bytes)return null;
   String version=meta.getString("version"),name=ArtifactDownload.safeName(event.optString("name"));
   if(name.getBytes(StandardCharsets.UTF_8).length>240||".offline-date".equals(name))name="attachment";
-  return DownloadProvider.prepareOffline(context,account.id,asked,name,output->{
+  return DownloadProvider.prepareOffline(context,account,asked,version,name,bytes,output->{
    int count=(int)((bytes-1)/TRANSFER_CHUNK_BYTES+1);
    for(int index=0;index<count;index++){
     byte[] data=transferChunk(account,version,index);
