@@ -559,17 +559,35 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  }
  void showAppUpdateRelease(MobileRelease release,Dialog parent){
   if(appUpdatePrompt!=null||isFinishing()||isDestroyed())return;
-  LinearLayout actions=new LinearLayout(ui.context);actions.setOrientation(LinearLayout.HORIZONTAL);actions.setGravity(Gravity.CENTER_VERTICAL);actions.setPadding(dp(16),dp(4),dp(16),dp(8));
-  HorizontalScrollView actionStrip=new HorizontalScrollView(ui.context);actionStrip.setFillViewport(true);actionStrip.addView(actions,new FrameLayout.LayoutParams(-1,-2));
-  AlertDialog prompt=new AlertDialog.Builder(ui.context).setTitle(L("发现新版本")+" "+release.version).setMessage(release.notes).setView(actionStrip).create();
+  LinearLayout content=column();
+  ScrollView notes=new ScrollView(ui.context);TextView body=text(release.notes,16);
+  body.setPadding(dp(22),dp(12),dp(22),dp(12));notes.addView(body);
+  content.addView(notes,new LinearLayout.LayoutParams(-1,-2,1));
+  LinearLayout actions=new LinearLayout(ui.context);actions.setOrientation(LinearLayout.HORIZONTAL);actions.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);actions.setPadding(dp(8),dp(4),dp(8),dp(8));
+  HorizontalScrollView actionStrip=new HorizontalScrollView(ui.context){
+   private int fittedWidth;
+   @Override protected void onMeasure(int widthSpec,int heightSpec){
+    super.onMeasure(widthSpec,heightSpec);
+    if(getMeasuredWidth()==fittedWidth)return;
+    fittedWidth=getMeasuredWidth();
+    // Fit ordinary narrow dialogs first. At accessibility sizes keep the row scrollable.
+    for(int size=14;size>=12;size--){
+     for(int i=0;i<actions.getChildCount();i++)((Button)actions.getChildAt(i)).setTextSize(size);
+     super.onMeasure(widthSpec,heightSpec);
+     if(actions.getMeasuredWidth()<=fittedWidth)break;
+    }
+   }
+  };
+  actionStrip.setFillViewport(true);actionStrip.addView(actions,new FrameLayout.LayoutParams(-1,-2));
+  content.addView(actionStrip,new LinearLayout.LayoutParams(-1,-2));
+  AlertDialog prompt=new AlertDialog.Builder(ui.context).setTitle(L("发现新版本")+" "+release.version).setView(content).create();
   String[] labels={"GitHub Releases ↗",L("更新"),L("跳过")};int[] ids={android.R.id.button2,android.R.id.button1,android.R.id.button3};
   Runnable[] next={()->openUpdateUrl(release.page()),()->chooseUpdateDownload(release,parent),()->AppUpdateNotifications.skip(this,release)};
   for(int i=0;i<labels.length;i++){
    Button action=new Button(ui.context);action.setId(ids[i]);action.setText(labels[i]);action.setAllCaps(false);action.setTextSize(14);action.setTextColor(i==2?ui.muted:ui.accent);action.setSingleLine(true);
-   action.setMinimumWidth(dp(48));action.setMinWidth(dp(48));action.setMinHeight(dp(48));action.setPadding(dp(6),0,dp(6),0);
+   action.setMinimumWidth(dp(48));action.setMinWidth(dp(48));action.setMinHeight(dp(48));action.setPadding(dp(4),0,dp(4),0);
    final Runnable click=next[i];ui.clickable(action,()->{prompt.dismiss();click.run();});
-   if(i==0)action.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-   actions.addView(action,new LinearLayout.LayoutParams(i==0?0:-2,dp(48),i==0?1:0));
+   actions.addView(action,new LinearLayout.LayoutParams(-2,-2));
   }
   appUpdatePrompt=prompt;prompt.setOnDismissListener(d->appUpdatePrompt=null);prompt.show();
   AppUpdateNotifications.shown(this,release);AppUpdateNotifications.clear(this);

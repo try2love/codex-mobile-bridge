@@ -28,13 +28,20 @@ public final class AppUpdateNotificationTests extends Instrumentation {
  private void back()throws Exception{AlertDialog current=prompt();if(current!=null)until(()->current.getWindow().getDecorView().hasWindowFocus(),"prompt owns back gesture");waitForIdleSync();Thread.sleep(200);sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);if(current!=null)until(()->!current.isShowing(),"prompt closed by back gesture");}
  private boolean visible(String text){android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();return root!=null&&!root.findAccessibilityNodeInfosByText(text).isEmpty();}
  private void buttons()throws Exception{
-  until(()->prompt()!=null&&prompt().getWindow().getDecorView().hasWindowFocus()&&prompt().findViewById(android.R.id.button1).getWidth()>0,"horizontal actions laid out");Thread.sleep(200);
-  runOnMainSync(()->{int y=-1,end=-1;for(int id:new int[]{android.R.id.button2,android.R.id.button1,android.R.id.button3}){
+  until(()->prompt()!=null&&prompt().getWindow().getDecorView().hasWindowFocus()&&prompt().findViewById(android.R.id.button1).getWidth()>0,"dialog actions laid out");Thread.sleep(200);
+  Throwable[] failure={null};runOnMainSync(()->{try{int y=-1,end=-1,index=0;String[] expected={"GitHub Releases ↗",app.L("更新"),app.L("跳过")};for(int id:new int[]{android.R.id.button2,android.R.id.button1,android.R.id.button3}){
    android.widget.Button button=prompt().findViewById(id);int[] point=new int[2];button.getLocationOnScreen(point);
+   android.graphics.Rect visible=new android.graphics.Rect();
+   boolean shown=button.getGlobalVisibleRect(visible);checks.put("action bounds "+id+": "+visible+" / "+button.getWidth()+"x"+button.getHeight());
+   // Window transforms can round an otherwise visible edge by one physical pixel.
+   check(shown&&visible.height()>=button.getHeight()-1&&visible.width()>=button.getWidth()-1,"action is fully visible with release notes");
+   check(expected[index++].contentEquals(button.getText()),"action keeps its label");
    check(y<0||point[1]==y,"action centers share one row");check(end<0||point[0]>=end,"actions do not overlap");
-   check(button.getPaint().measureText(button.getText().toString())<=button.getWidth()-button.getPaddingLeft()-button.getPaddingRight(),"button label is not clipped");
-   check(button.getHeight()>=48*context.getResources().getDisplayMetrics().density,"action has 48dp touch target");y=point[1];end=point[0]+button.getWidth();}
-  });
+   y=point[1];end=point[0]+button.getWidth();
+   android.text.Layout layout=button.getLayout();check(layout!=null&&layout.getLineCount()==1,"button label has layout");
+   for(int line=0;line<layout.getLineCount();line++)check(layout.getEllipsisCount(line)==0&&layout.getLineWidth(line)<=button.getWidth()-button.getCompoundPaddingLeft()-button.getCompoundPaddingRight()+1,"button label is not clipped");
+   check(button.getWidth()>=app.dp(48)&&button.getHeight()>=app.dp(48),"action has 48dp touch target");}
+  }catch(Throwable error){failure[0]=error;}});if(failure[0]!=null)throw new AssertionError("dialog action layout",failure[0]);
  }
  private void click(int which)throws Exception{AlertDialog dialog=prompt();until(()->dialog.getWindow().getDecorView().hasWindowFocus()&&dialog.findViewById(which==AlertDialog.BUTTON_POSITIVE?android.R.id.button1:which==AlertDialog.BUTTON_NEGATIVE?android.R.id.button2:android.R.id.button3).getWidth()>0&&dialog.findViewById(which==AlertDialog.BUTTON_POSITIVE?android.R.id.button1:which==AlertDialog.BUTTON_NEGATIVE?android.R.id.button2:android.R.id.button3).getHeight()>0,"dialog action laid out");Thread.sleep(200);int[] point=new int[2];runOnMainSync(()->{View button=dialog.findViewById(which==AlertDialog.BUTTON_POSITIVE?android.R.id.button1:which==AlertDialog.BUTTON_NEGATIVE?android.R.id.button2:android.R.id.button3);button.getLocationOnScreen(point);point[0]+=button.getWidth()/2;point[1]+=button.getHeight()/2;});long down=SystemClock.uptimeMillis();MotionEvent event=MotionEvent.obtain(down,down,MotionEvent.ACTION_DOWN,point[0],point[1],0);sendPointerSync(event);event.recycle();event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,point[0],point[1],0);sendPointerSync(event);event.recycle();waitForIdleSync();}
  private void selection()throws Exception{
@@ -49,6 +56,41 @@ public final class AppUpdateNotificationTests extends Instrumentation {
   JSONObject url=release("2.2.4").put("download","https://attacker.invalid/update.apk");
   check(AppUpdateNotice.decode(url).download.startsWith(MobileRelease.REPO+"/releases/"),"download URL derived from official repository");
   check(MobileIdentity.userAgent(context).contains("BridgeMobile/2.2.3-preview.3-Android")&&MobileIdentity.userAgent(context).contains("BridgeBuild/122"),"native identity reports actual package version and build");
+ }
+ private void longNotes()throws Exception{
+  prefs.edit().clear().putString("language",args.getString("language","zh")).putBoolean("notificationPrompted",true).putBoolean("alerts",false).putBoolean("backgroundNotifications",false).commit();
+  app=(MainActivity)startActivitySync(new Intent().setClassName(PACKAGE,MainActivity.class.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  until(()->app.hasWindowFocus(),"home has focus before long release notes");
+  StringBuilder notes=new StringBuilder();for(int i=0;i<120;i++)notes.append("本次更新改进会话连接、消息展示和应用更新体验。保留电脑连接、账号和草稿。\n");
+  MobileRelease release=new MobileRelease("2.2.4",notes.toString(),123,new String(new char[64]).replace('\0','a'));
+  runOnMainSync(()->{
+   android.content.res.Configuration configuration=new android.content.res.Configuration();
+   configuration.fontScale=Float.parseFloat(args.getString("fontScale","1"));
+   ContextThemeWrapper themed=new ContextThemeWrapper(app,0);themed.applyOverrideConfiguration(configuration);
+   themed.setTheme(app.getResources().getIdentifier("SettingsTheme","style",PACKAGE));
+   try{field("ui").set(app,new SettingsUi(themed));}catch(Exception error){throw new RuntimeException(error);}
+   app.showAppUpdateRelease(release,null);
+   int width=Integer.parseInt(args.getString("widthDp","0"));if(width>0)prompt().getWindow().setLayout(app.dp(width),-2);
+  });
+  String evidence="long-"+args.getString("language","zh")+"-"+args.getString("widthDp","default");
+  until(()->prompt().getWindow().getDecorView().hasWindowFocus(),"release notes visible");Thread.sleep(250);
+  shot(evidence);buttons();
+  View action=prompt().findViewById(android.R.id.button1);
+  check(action.getResources().getConfiguration().fontScale==Float.parseFloat(args.getString("fontScale","1")),"requested text scale is applied");
+  int[] before=new int[2],after=new int[2];
+  runOnMainSync(()->{
+   action.getLocationOnScreen(before);
+   java.util.ArrayList<View> matches=new java.util.ArrayList<>();
+   prompt().getWindow().getDecorView().findViewsWithText(matches,"本次更新改进",View.FIND_VIEWS_WITH_TEXT);
+   android.widget.ScrollView scroll=(android.widget.ScrollView)matches.get(0).getParent();
+   scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
+   check(scroll.getScrollY()>0&&!scroll.canScrollVertically(1),"release notes scroll to the end");
+   action.getLocationOnScreen(after);
+  });
+  check(java.util.Arrays.equals(before,after),"actions stay fixed while release notes scroll");
+  buttons();
+  click(AlertDialog.BUTTON_POSITIVE);until(()->visible(app.L("手机下载"))&&visible(app.L("电脑下载")),"long notes keep download choices reachable");shot(evidence+"-download-methods");back();
+  runOnMainSync(()->app.finish());
  }
  private void normal()throws Exception{
   // This package is dedicated to this test. Never clear the user's Test preferences.
@@ -102,6 +144,7 @@ public final class AppUpdateNotificationTests extends Instrumentation {
   context=getTargetContext();check(PACKAGE.equals(context.getPackageName()),"isolated package boundary");prefs=context.getSharedPreferences("bridge",0);manager=(NotificationManager)context.getSystemService(Context.NOTIFICATION_SERVICE);
   String phase=args.getString("phase","normal");
   if("normal".equals(phase))normal();
+  else if("long".equals(phase))longNotes();
   else if("restart".equals(phase)){AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.8"));check(!AppUpdateNotifications.pending(context)&&manager.getActiveNotifications().length==0,"process restart does not repeat shown version");}
   else if("denied".equals(phase)){check(!manager.areNotificationsEnabled(),"system permission denied");AppUpdateNotifications.receive(context,snapshot("2.2.3-preview.9"));check(AppUpdateNotifications.pending(context)&&manager.getActiveNotifications().length==0,"denied notification stays pending for foreground catch-up");
    app=(MainActivity)startActivitySync(new Intent().setClassName(PACKAGE,MainActivity.class.getName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));until(()->prompt()!=null,"foreground catches up despite denied system permission");back();runOnMainSync(()->app.finish());}
@@ -109,7 +152,7 @@ public final class AppUpdateNotificationTests extends Instrumentation {
   else throw new AssertionError("unknown phase");
   passed=true;result.putString("result","PASS "+phase);
  }catch(Throwable error){result.putString("failure",android.util.Log.getStackTraceString(error));try{shot("failure");}catch(Throwable ignored){}}
- finally{try{File out=new File(context.getExternalFilesDir(null),"update-tests");out.mkdirs();try(FileOutputStream stream=new FileOutputStream(new File(out,args.getString("phase","normal")+".json"))){stream.write(new JSONObject().put("passed",passed).put("checks",checks).put("failure",result.getString("failure","")).toString(2).getBytes("UTF-8"));}}catch(Throwable ignored){}}
+ finally{try{File out=new File(context.getExternalFilesDir(null),"update-tests");out.mkdirs();try(FileOutputStream stream=new FileOutputStream(new File(out,args.getString("evidence",args.getString("phase","normal"))+".json"))){stream.write(new JSONObject().put("passed",passed).put("checks",checks).put("failure",result.getString("failure","")).toString(2).getBytes("UTF-8"));}}catch(Throwable ignored){}}
  result.putInt("checks",checks.length());finish(passed?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);
  }
 }
