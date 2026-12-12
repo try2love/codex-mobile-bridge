@@ -516,7 +516,21 @@ final class OfflineArchive extends SQLiteOpenHelper {
    if(totals.moveToFirst()){count=totals.getLong(0);turns=totals.getLong(1);}
   }
   String amount=english?count+(count==1?" chat, ":" chats, ")+turns+(turns==1?" turn":" turns"):count+" 个会话，"+turns+" 轮交互";
-  return android.text.TextUtils.join(" / ",channels)+"\n"+amount;
+  // Stored payloads only. Multiple attachment references share the same chunks.
+  String id=Long.toString(account.id);
+  long bytes=DatabaseUtils.longForQuery(db,"SELECT "+
+    "(SELECT COALESCE(SUM(bytes),0) FROM archive_records WHERE account=?)+"+
+    "(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_parts WHERE account=?)+"+
+    "(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+"+
+    "(SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)",new String[]{id,id,id,id});
+  return android.text.TextUtils.join(" / ",channels)+"\n"+amount+(english?", ~":"，约 ")+storageSize(bytes);
+ }
+ private static String storageSize(long bytes) {
+  String[] units={"B","KB","MB","GB","TB"};
+  double size=bytes;
+  int unit=0;
+  while(size>=1024&&unit<units.length-1){size/=1024;unit++;}
+  return unit==0?bytes+" B":String.format(java.util.Locale.ROOT,"%.1f %s",size,units[unit]);
  }
  List<Session> sessions(Account account) {
   List<Session> values=new ArrayList<>();

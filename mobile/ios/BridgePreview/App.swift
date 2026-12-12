@@ -3288,7 +3288,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 }
                 if channels.isEmpty { channels.append(MobileStrings.text("已移除连接")) }
                 row.configuration?.subtitle = channels.joined(separator: " / ") + "\n" +
-                    MobileStrings.archiveAmount(chats: summary.chats, turns: summary.turns)
+                    MobileStrings.archiveAmount(chats: summary.chats, turns: summary.turns, bytes: summary.bytes)
                 row.configuration?.titlePadding = 5
                 row.configuration?.subtitleLineBreakMode = .byWordWrapping
                 content.addArrangedSubview(row)
@@ -4450,9 +4450,13 @@ enum MobileStrings {
     private static var english: Bool {
         (UserDefaults.standard.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en")
     }
-    static func archiveAmount(chats: Int64, turns: Int64) -> String {
-        if !english { return "\(chats) 个会话，\(turns) 轮交互" }
-        return "\(chats) " + (chats == 1 ? "chat, " : "chats, ") + "\(turns) " + (turns == 1 ? "turn" : "turns")
+    static func archiveAmount(chats: Int64, turns: Int64, bytes: Int64) -> String {
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var size = Double(bytes), unit = 0
+        while size >= 1024 && unit < units.count - 1 { size /= 1024; unit += 1 }
+        let storage = unit == 0 ? "\(bytes) B" : String(format: "%.1f", size) + " " + units[unit]
+        if !english { return "\(chats) 个会话，\(turns) 轮交互，约 \(storage)" }
+        return "\(chats) " + (chats == 1 ? "chat, " : "chats, ") + "\(turns) " + (turns == 1 ? "turn, ~" : "turns, ~") + storage
     }
     static func text(_ value: String) -> String {
         return english ? values[value] ?? value : value

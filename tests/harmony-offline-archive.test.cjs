@@ -24,10 +24,18 @@ test('retained history reports channel and quantities and stays readable without
  try{
   await f.merge({turns:[{id:'old',questionTime:10,messages:[message('a','One',0)]},{id:'new',questionTime:30,messages:[message('b','Two',0)]}]});
   const [before]=await f.archive.available();
-  assert.equal(before.summary('zh'),'gateway.example\n1 个会话，2 轮交互');
+  const body=f.sql.prepare('SELECT content FROM records').all().reduce((n,row)=>n+Buffer.byteLength(row.content),0);
+  assert.equal(before.bytes,body);
+  assert.equal(before.summary('zh'),'gateway.example\n1 个会话，2 轮交互，约 '+body+' B');
+  const part='附件📄';
+  f.sql.prepare('INSERT INTO parts(account,session,key,offset,version,content) VALUES(?,?,?,?,?,?)').run(f.account.id,f.session,'a',0,'v1',part);
+  f.sql.prepare('INSERT INTO chunks VALUES(?,?,?,?)').run(f.account.id,'blob',0,Buffer.alloc(1024));
   await f.archive.unlinkRoute('https://gateway.example');
   const [retained]=await f.archive.available();
-  assert.equal(retained.summary('zh'),'已移除连接\n1 个会话，2 轮交互');
+  assert.equal(retained.bytes,body+Buffer.byteLength(part)+1024);
+  const size=(retained.bytes/1024).toFixed(1)+' KB';
+  assert.equal(retained.summary('zh'),'已移除连接\n1 个会话，2 轮交互，约 '+size);
+  assert.equal(retained.summary('en'),'Removed connection\n1 chat, 2 turns, ~'+size);
   assert.equal((await f.archive.list(retained)).composerWritable,false);
   assert.equal((await f.archive.page(retained,f.session,{})).rows.length,2);
  }finally{f.close();}

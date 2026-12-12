@@ -8,6 +8,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MessageArchiveQueries(unittest.TestCase):
+    def test_retained_storage_measures_payload_per_account(self):
+        swift = (ROOT / 'mobile/ios/BridgePreview/OfflineArchive.swift').read_text()
+        java = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/OfflineArchive.java').read_text()
+        schema = [s for s in swift.splitlines() if s.strip().startswith('CREATE ') and 'IF NOT EXISTS' in s]
+        ios = swift.split('func summary(', 1)[1].split('let bytes = try rows("""', 1)[1].split('"""', 1)[0]
+        android = ''.join(re.findall(r'"([^"]+)"', java.split('long bytes=DatabaseUtils.longForQuery(db,', 1)[1].split(',new String[]', 1)[0]))
+        with sqlite3.connect(':memory:') as db:
+            db.executescript('\n'.join(schema))
+            db.execute("INSERT INTO turns VALUES(1,'s','t',1,'旧',0)")
+            db.execute("INSERT INTO archive_records VALUES(1,'s','a','t',1,0,1,'v',1,'abc',3)")
+            db.execute("INSERT INTO archive_parts VALUES(1,'s','a',0,'v','图📁')")
+            db.executemany("INSERT INTO transfer_chunks VALUES(1,'v',?,?)", [(0, b'abc'), (1, b'd')])
+            db.execute("INSERT INTO transfer_chunks VALUES(2,'v',0,zeroblob(1048576))")
+            for query in (ios, android):
+                self.assertEqual(db.execute(query, (1,) * 4).fetchone(), (17,))
+                self.assertEqual(db.execute(query, (2,) * 4).fetchone(), (1048576,))
+                self.assertEqual(db.execute(query, (3,) * 4).fetchone(), (0,))
+
     def test_native_schema_and_bounded_recent_lookup(self):
         swift = (ROOT / 'mobile/ios/BridgePreview/OfflineArchive.swift').read_text()
         java = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/OfflineArchive.java').read_text()

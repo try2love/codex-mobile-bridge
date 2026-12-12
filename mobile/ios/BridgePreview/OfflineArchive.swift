@@ -507,7 +507,7 @@ final class OfflineArchive {
     private func encode(_ content: [String: Any]) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
     }
-    func summary(_ account: Account) throws -> (routes: [String], chats: Int64, turns: Int64) {
+    func summary(_ account: Account) throws -> (routes: [String], chats: Int64, turns: Int64, bytes: Int64) {
         let routes = try rows("SELECT address FROM routes WHERE account=? ORDER BY address", [account.id]) { self.text($0, 0) }
         let totals = try rows("""
             SELECT COUNT(DISTINCT t.session),COUNT(*) FROM turns t
@@ -515,7 +515,14 @@ final class OfflineArchive {
             WHERE t.account=? AND t.suppressed=0 AND s.epoch=?
             """, [account.id, account.epoch]) { (sqlite3_column_int64($0, 0), sqlite3_column_int64($0, 1)) }
         let (chats, turns) = totals.first ?? (0, 0)
-        return (routes, chats, turns)
+        // Count cached chunks once, even when several messages link to the same attachment.
+        let bytes = try rows("""
+            SELECT (SELECT COALESCE(SUM(bytes),0) FROM archive_records WHERE account=?)+
+                   (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_parts WHERE account=?)+
+                   (SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+
+                   (SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)
+            """, [account.id, account.id, account.id, account.id]) { sqlite3_column_int64($0, 0) }
+        return (routes, chats, turns, bytes.first ?? 0)
     }
 
     func sessions(_ account: Account) throws -> [Session] {

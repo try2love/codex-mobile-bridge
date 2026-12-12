@@ -13,13 +13,18 @@ export class ArchiveAccount {
   channels: string[] = [];
   chats: number = 0;
   turns: number = 0;
+  bytes: number = 0;
 
   summary(language: string): string {
     const en = language === 'en';
     const route = this.channels.map(address => address.endsWith('.cloud.codexbridge.invalid') ? (en ? 'Cloud' : '云服务') : address).join(' / ');
     const amount = en ? this.chats + (this.chats === 1 ? ' chat, ' : ' chats, ') + this.turns + (this.turns === 1 ? ' turn' : ' turns') :
       this.chats + ' 个会话，' + this.turns + ' 轮交互';
-    return (route || (en ? 'Removed connection' : '已移除连接')) + '\n' + amount;
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let size = this.bytes, unit = 0;
+    while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+    const storage = size.toFixed(unit === 0 ? 0 : 1) + ' ' + units[unit];
+    return (route || (en ? 'Removed connection' : '已移除连接')) + '\n' + amount + (en ? ', ~' : '，约 ') + storage;
   }
 }
 
@@ -266,6 +271,12 @@ export class OfflineArchive {
       const counts = await this.db.rows('SELECT COUNT(DISTINCT session), COUNT(*) FROM turns WHERE account=? AND suppressed=0', [account.id]);
       account.chats = counts[0][0] as number;
       account.turns = counts[0][1] as number;
+      // records.bytes is an upper bound for paging. Measure stored UTF-8 and shared chunks separately.
+      const storage = await this.db.rows('SELECT ' +
+        '(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM records WHERE account=?)+' +
+        '(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM parts WHERE account=?)+' +
+        '(SELECT COALESCE(SUM(length(data)),0) FROM chunks WHERE account=?)', [account.id, account.id, account.id]);
+      account.bytes = storage[0][0] as number;
       accounts.push(account);
     }
     return accounts;
