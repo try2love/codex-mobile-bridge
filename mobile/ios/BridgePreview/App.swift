@@ -576,9 +576,29 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func pairCloud(_ profile: String, gateway: String, binding: String, name: String) {
         var request: [String: Any] = ["op": "requestPairing", "profile": profile, "gateway": gateway]
         if !binding.isEmpty { request["replacesBinding"] = binding }
-        cloudAction(request) { [weak self] value in
-            guard let self, let pending = value["binding"] as? String, !pending.isEmpty else { return }
-            self.pairCloudCode(profile, binding: pending, name: name)
+        guard presentedViewController == nil else { return }
+        let progress = UIAlertController(title: MobileStrings.text("正在请求配对"), message: name, preferredStyle: .alert)
+        progress.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+        present(progress, animated: true) { [weak self, weak progress] in
+            guard let self, let progress, self.presentedViewController === progress else { return }
+            func finish(_ pending: String?, _ reason: String) {
+                guard self.presentedViewController === progress, !progress.isBeingDismissed else { return }
+                progress.dismiss(animated: true) {
+                    if let pending, !pending.isEmpty {
+                        self.pairCloudCode(profile, binding: pending, name: name)
+                    } else {
+                        let error = UIAlertController(title: name, message: reason, preferredStyle: .alert)
+                        error.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+                        error.addAction(UIAlertAction(title: MobileStrings.text("重试"), style: .default) { [weak self] _ in
+                            self?.pairCloud(profile, gateway: gateway, binding: binding, name: name)
+                        })
+                        self.present(error, animated: true)
+                    }
+                }
+            }
+            self.cloudAction(request, failed: { finish(nil, $0) }) { value in
+                finish(value["binding"] as? String, MobileStrings.text("配对请求未完成"))
+            }
         }
     }
     private func pairCloudCode(_ profile: String, binding: String, name: String) {
@@ -3190,19 +3210,26 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         (() => {
           if (document.getElementById('app')?.hidden || typeof currentId === 'undefined' || !currentId || typeof state === 'undefined' || !state) return null;
           const phase = !state.connected ? 'offline' : state.requests?.length ? 'waiting' : state.status === 'active' ? 'running' : 'ready';
-          return {thread: currentId, host: currentHost, phase};
+          const active = phase === 'running' && Array.from(document.querySelectorAll('#chat .chat-turn-completion')).reverse()
+            .find(control => control.__chatTurn?.status === 'inProgress')?.__chatTurn;
+          const start = active && typeof chatMessageDate === 'function' && chatMessageDate(active.start);
+          return {thread: currentId, host: currentHost, phase, start: start && start.getTime() <= Date.now() ? String(start.getTime()) : ''};
         })()
         """) { value, _ in
             guard ticket == self.generation, let task = value as? [String: String], let thread = task["thread"], UUID(uuidString: thread) != nil else { completion(nil); return }
             completion(task)
         }
     }
+    private func taskStart(_ task: [String: String]) -> Date? {
+        guard let value = task["start"], let ms = Double(value), ms.isFinite, ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: ms / 1000)
+    }
     private func startLiveActivity() {
         guard #available(iOS 16.2, *) else { info(MobileStrings.text("实时活动需要 iOS 16.2 或更新版本。")); return }
         currentTask { [weak self] task in
             guard let self else { return }
             guard let task else { self.info(MobileStrings.text("请先打开要跟踪的聊天，再选择灵动岛显示。")); return }
-            Task { do { try await LiveActivityController.shared.start(origin: self.origin, thread: task["thread"]!, host: task["host"] ?? "local", phase: task["phase"] ?? "offline") }
+            Task { do { try await LiveActivityController.shared.start(origin: self.origin, thread: task["thread"]!, host: task["host"] ?? "local", phase: task["phase"] ?? "offline", startedAt: self.taskStart(task)) }
                 catch { self.info(error.localizedDescription) } }
         }
     }
@@ -3211,7 +3238,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         currentTask { [weak self] task in
             guard let self else { return }
             Task {
-                if let task { await LiveActivityController.shared.update(origin: self.origin, thread: task["thread"]!, host: task["host"] ?? "local", phase: task["phase"] ?? "offline") }
+                if let task { await LiveActivityController.shared.update(origin: self.origin, thread: task["thread"]!, host: task["host"] ?? "local", phase: task["phase"] ?? "offline", startedAt: self.taskStart(task)) }
                 else { await LiveActivityController.shared.pause() }
             }
         }
@@ -3703,18 +3730,6 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             content.addArrangedSubview(button("复制云连接诊断", symbol: "doc.on.doc") { [weak self] in
                 UIPasteboard.general.string = CloudDiagnostics.text(); self?.info("云连接诊断已复制")
             })
-        }
-        content.addArrangedSubview(label(MobileStrings.text("当前电脑"), size: 19, weight: .semibold))
-        if origin.isEmpty {
-            content.addArrangedSubview(card([label(MobileStrings.text("尚未选择电脑"), size: 17), label(MobileStrings.text("返回首页扫码或输入网关地址。"), secondary: true)]))
-        } else if cloudView {
-            content.addArrangedSubview(card([label(computerName(origin), size: 17, weight: .semibold),
-                button(MobileStrings.text("管理云服务"), symbol: "icloud") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.cloudDirectory() } }]))
-        } else {
-            content.addArrangedSubview(card([
-                label(computerName(origin), size: 17, weight: .semibold), label(origin, size: 13, secondary: true),
-                button(MobileStrings.text("移除这台电脑"), symbol: "trash") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.confirmRemove() } }
-            ]))
         }
         let current = Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "2.0.0"
         let updateStatus = label("", size: 13, secondary: true)
@@ -4346,7 +4361,8 @@ enum MobileStrings {
         "App 打开时提醒已连接电脑的新任务消息。离开 App 或锁屏后不保证通知；可在电脑端配置 Bark 或 ntfy。": "Receive new task alerts from saved computers while this app is open. Delivery after leaving the app or locking the screen is not guaranteed. Configure Bark or ntfy on your computer for external alerts.",
         "测试本机通知": "Test local notification",
         "10 秒后显示，用于检查手机的通知权限。": "Appears in 10 seconds to check notification permissions.",
-        "当前电脑": "Current computer",
+        "正在请求配对": "Requesting pairing",
+        "配对请求未完成": "Pairing request incomplete",
         "尚未选择电脑": "No computer selected",
         "返回首页扫码或输入网关地址。": "Return home to scan or enter a gateway address.",
         "移除这台电脑": "Remove",

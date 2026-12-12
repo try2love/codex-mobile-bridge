@@ -7,6 +7,7 @@ struct TaskActivity: ActivityAttributes {
         var phase: String
         var updatedAt: Date
         var language: String? = nil
+        var startedAt: Date? = nil
         func text(_ zh: String, _ en: String) -> String { (language ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en") ? en : zh }
         var label: String {
             switch phase {
@@ -20,9 +21,9 @@ struct TaskActivity: ActivityAttributes {
         }
         var symbol: String {
             switch phase {
-            case "running": return "ellipsis"
+            case "running": return "waveform"
             case "waiting": return "hand.raised.fill"
-            case "ended": return "checkmark"
+            case "ended": return "checkmark.circle.fill"
             case "paused", "offline": return "arrow.clockwise"
             default: return "desktopcomputer"
             }

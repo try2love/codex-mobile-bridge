@@ -13,13 +13,13 @@ final class LiveActivityController {
     private var revision = 0
     private var current: Activity<TaskActivity>? { Activity<TaskActivity>.activities.first }
     var enabled: Bool { current != nil }
-    func start(origin: String, thread: String, host: String, phase: String, demo: Bool = false) async throws {
+    func start(origin: String, thread: String, host: String, phase: String, startedAt: Date? = nil, demo: Bool = false) async throws {
         revision += 1; let ticket = revision
         for item in Activity<TaskActivity>.activities { await item.end(nil, dismissalPolicy: .immediate) }
         guard ticket == revision else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw Failure.disabled }
         wasRunning = phase == "running"
-        let activity = try Activity.request(attributes: TaskActivity(origin: origin, thread: thread, host: host, demo: demo), content: ActivityContent(state: .init(phase: phase, updatedAt: Date(), language: UserDefaults.standard.string(forKey: "bridge-language")), staleDate: Date().addingTimeInterval(45)), pushType: pushAvailable && !demo ? .token : nil)
+        let activity = try Activity.request(attributes: TaskActivity(origin: origin, thread: thread, host: host, demo: demo), content: ActivityContent(state: .init(phase: phase, updatedAt: Date(), language: UserDefaults.standard.string(forKey: "bridge-language"), startedAt: phase == "running" ? startedAt : nil), staleDate: Date().addingTimeInterval(45)), pushType: pushAvailable && !demo ? .token : nil)
         observeTokens(activity)
     }
     private func observeTokens(_ activity: Activity<TaskActivity>) {
@@ -30,12 +30,12 @@ final class LiveActivityController {
         tokenTask = Task { for await token in activity.pushTokenUpdates { self.onPushToken?(activity.attributes, token.map { String(format: "%02x", $0) }.joined()) } }
     }
     func recoverPushTokens() { if let activity = current { observeTokens(activity) } }
-    func update(origin: String, thread: String, host: String, phase: String) async {
+    func update(origin: String, thread: String, host: String, phase: String, startedAt: Date? = nil) async {
         guard let item = current, !item.attributes.demo, item.attributes.origin == origin, item.attributes.thread == thread, item.attributes.host == host else { return }
         var phase = phase
         if phase == "running" { wasRunning = true }
         if phase == "ready" && (wasRunning || item.content.state.phase == "ended") { phase = "ended" }
-        await item.update(ActivityContent(state: .init(phase: phase, updatedAt: Date(), language: UserDefaults.standard.string(forKey: "bridge-language")), staleDate: Date().addingTimeInterval(45)))
+        await item.update(ActivityContent(state: .init(phase: phase, updatedAt: Date(), language: UserDefaults.standard.string(forKey: "bridge-language"), startedAt: phase == "running" ? startedAt : nil), staleDate: Date().addingTimeInterval(45)))
     }
     func pause() async {
         guard let item = current else { return }
