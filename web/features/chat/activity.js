@@ -309,7 +309,11 @@ function chatShouldSlideHistory(count,following){
   return following&&count>240&&document.getSelection?.()?.isCollapsed!==false;
 }
 function captureChatScrollAnchor(viewport,container,accept=()=>true){
-  const top=viewport.getBoundingClientRect().top;
+  const {top,bottom}=viewport.getBoundingClientRect();
+  // A clipped step behind the sticky clock may be in the preceding page.
+  // Keep the first readable row steady while that page fills above it.
+  const clock=container.querySelector?.('.chat-turn-locator.is-stuck')?.getBoundingClientRect();
+  const edge=clock&&clock.bottom>top&&clock.bottom<bottom?clock.bottom:top;
   let anchor=null,lastBody,clip;
   for(const node of container.__chatGroups?container.querySelectorAll('.timeline-row[data-key]'):container.children){
     if(node.closest?.('.chat-process-group.chat-process-collapsed,.chat-process-group.is-closed'))continue;
@@ -318,11 +322,11 @@ function captureChatScrollAnchor(viewport,container,accept=()=>true){
     // window. Only use the visible part to anchor the outer conversation.
     const body=node.__chatProcessGroup?.__body;
     if(body!==lastBody){lastBody=body;clip=body?.getBoundingClientRect();}
-    if(clip&&clip.bottom<=top)continue;
+    if(clip&&clip.bottom<=edge)continue;
     const rect=node.getBoundingClientRect();
     if(clip&&(rect.bottom<=clip.top||rect.top>=clip.bottom))continue;
     anchor={key:node.dataset.key,offset:rect.top-top};
-    if(rect.bottom>top)break;
+    if(rect.bottom>edge)break;
   }
   return anchor;
 }
