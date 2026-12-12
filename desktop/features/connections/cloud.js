@@ -32,6 +32,7 @@
   deviceDialog.id='cloud-device-settings';deviceDialog.className='network-dialog cloud-settings-dialog';
   deviceDialog.setAttribute('aria-labelledby','cloud-device-title');
   deviceDialog.innerHTML=`<div class="section-head"><h2 id="cloud-device-title" data-cloud-device-title></h2><button type="button" data-cloud-close-device data-close="cloud-device-settings" data-i18n="Close">Close</button></div>
+    <p class="hint" data-cloud-device-account hidden></p>
     <div class="cloud-device-identity">
       <div data-cloud-device-info hidden><strong data-cloud-device-model></strong><span class="hint" data-cloud-device-suffix></span></div>
       <span class="hint" data-cloud-device-state role="status"></span>
@@ -209,7 +210,7 @@
   let webAddress={scope:'',origin:'',status:'loading'},webAddressRequest=0,openingWeb=false,webQRSelection;
   let profiles=null,selectedProfile='',profileDirectory='',profilesGeneration=-1;
   let statusScope,statusPanel,statusRead,statusError='';
-  async function refreshStatus(gateway){
+  async function refreshStatus(gateway,pairing=false){
     const {dataDir,runtime}=gateway;
     const scope=JSON.stringify([dataDir,runtime.running,runtime.instanceId]);
     if(scope!==statusScope){
@@ -222,10 +223,10 @@
       root.inert=true;
     }
     const visible=document.hidden?null:!root.closest('[hidden]')?root:overviewPanel?.hidden===false?overviewPanel:null;
-    if(visible===statusPanel)return;
+    if(visible===statusPanel&&!pairing)return;
     statusPanel=visible;
-    if(!visible)return;
-    if(statusRead){statusRead.again=true;return;}
+    if(!visible&&!pairing)return;
+    if(statusRead){statusRead.again=true;statusRead.pairing||=pairing;return;}
     const read=statusRead={again:false};
     try{
       const value=await api.cloudStatus(dataDir);
@@ -244,14 +245,16 @@
       if(statusRead===read){
         statusRead=null;
         root.inert=false;
-        if(read.again&&statusPanel){
+        if(read.again&&(statusPanel||read.pairing)){
           statusPanel=null;
-          void refreshStatus(gateway);
+          void refreshStatus(gateway,read.pairing);
         }
       }
     }
   }
   const profileRows=new Map(),profilePending=new Set(),profileErrors=new Map(),profileWebEntries=new Map(),overviewAddressRows=new Map();
+  const pairingSince=window.performance?.timeOrigin||Date.now(),shownPairings=new Map();
+  let pairingRead=false,pairingAgain=false,pairingExpiry;
   function cloudRequest(payload){
     return api.cloud({...payload,...(profileDirectory?{dataDir:profileDirectory}:{})});
   }
@@ -367,6 +370,7 @@
     refreshWebAddress();
     refreshProfileAddresses();
     if(directoryDirty||connected)void directoryChanged();
+    void presentPairing();
   }
   function profileRuntime(value){
     if(value.credentials_migration_required)return t('Cloud sign-in migration needed');
@@ -436,7 +440,7 @@
       update(result);
     }catch(error){
       if(profiles?.some(item=>item.profile_id===id&&accountScope(item)===expected))profileErrors.set(id,errorText(error.message));
-    }finally{profilePending.delete(id);renderProfiles();}
+    }finally{profilePending.delete(id);renderProfiles();void presentPairing();}
   }
   // Language changes only repaint cached state; they never replay cloud operations.
   function render(){
@@ -534,6 +538,67 @@
   function pairingStatus(item){
     return !item.scan_verified?t('Scan to allow this phone to connect.'):item.pairing_in_progress?t('Phone verified. Connecting…'):t('Connection could not be confirmed. Refresh the status or pair again.');
   }
+  function deviceRequestKey(profile,request){
+    return [accountScope(profile),profile.profile_id,request.binding_id,request.requested_at_ms].join('\0');
+  }
+  function canPresentPairing(){
+    return !document.hidden&&!busy&&!profilePending.size&&!Array.from(document.querySelectorAll('dialog')).some(node=>node.open);
+  }
+  function pendingPairings(){
+    const now=Date.now(),pending=[];
+    for(const [key,until] of shownPairings)if(until<=now)shownPairings.delete(key);
+    for(const profile of profiles||[]){
+      if(!profile.configured||!profile.enabled||profile.credentials_migration_required||profile.runtime?.state!=='connected')continue;
+      for(const request of profile.pairing_requests||[]){
+        const key=deviceRequestKey(profile,request);
+        if(request.requested_at_ms>=pairingSince&&request.expires_at_ms>now&&!shownPairings.has(key))pending.push({profile,request,key});
+      }
+    }
+    return pending.sort((a,b)=>a.request.requested_at_ms-b.request.requested_at_ms);
+  }
+  async function presentPairing(){
+    if(!profiles||!canPresentPairing())return;
+    if(pairingRead){pairingAgain=true;return;}
+    pairingRead=true;
+    try{
+      const directories=new Map();
+      for(const {profile,request,key} of pendingPairings()){
+        if(!canPresentPairing())return;
+        // A local event is only a hint. Recheck the exact live directory and
+        // proof before exposing the code, including after another dialog closes.
+        if(!directories.has(profile)){
+          const result=await cloudRequest(scopedPayload('devices',{},profile)).catch(()=>null);
+          directories.set(profile,result);
+        }
+        const result=directories.get(profile);
+        if(!result||result.profile_id&&result.profile_id!==profile.profile_id)continue;
+        if(!canPresentPairing())return;
+        const current=pendingPairings().find(row=>row.key===key)?.profile;
+        if(!current||accountScope(current)!==accountScope({...result,configured:true}))continue;
+        const item=result.devices?.find(row=>row.binding_id===request.binding_id);
+        if(item?.remote_status!=='pending'||item.proof_verified!==true||item.device_revoked||item.scan_verified||!item.pairing_image||!item.pairing_code)continue;
+        selectedProfile=current.profile_id;
+        update(current);
+        devices=result.devices;directoryDirty=false;directoryError='';
+        renderDirectory();openDevice(item,request);
+        return;
+      }
+    }finally{
+      pairingRead=false;
+      if(pairingAgain){pairingAgain=false;void presentPairing();}
+    }
+  }
+  function openDevice(item,request){
+    const binding=item.binding_id,pairing=item.remote_status==='pending';
+    const arrival=request||state.pairing_requests?.find(row=>row.binding_id===binding);
+    if(arrival)shownPairings.set(deviceRequestKey(state,arrival),arrival.expires_at_ms);
+    selectedDevice={scope:accountScope(),binding,pairing,incoming:!!request,trigger:document.activeElement};
+    $('device-result').textContent='';$('device-alias').value=item.device_alias||'';
+    renderDeviceDetails(item);deviceDialog.showModal();$('close-device').focus();
+    if(arrival)pairingExpiry=setTimeout(()=>{
+      if(currentDevice()?.remote_status==='pending')deviceDialog.close();
+    },Math.max(0,arrival.expires_at_ms-Date.now()));
+  }
   function deviceSummary(item){
     if(item.remote_status==='pending')return !item.scan_verified?t('Phone pairing pending'):pairingStatus(item);
     const presence=item.online?t('Online'):t('Offline');
@@ -552,9 +617,7 @@
     const current=()=>!busy&&scope===accountScope()&&entry===deviceRows.get(binding);
     gear.onclick=()=>{
       if(!current()||deviceDialog.open)return;
-      selectedDevice={scope,binding,pairing:entry.item.remote_status==='pending'};$('device-result').textContent='';
-      $('device-alias').value=entry.item.device_alias||'';
-      renderDeviceDetails(entry.item);deviceDialog.showModal();$('close-device').focus();
+      openDevice(entry.item);
     };
     toggle.onchange=()=>{
       const allowed=toggle.checked,item=entry.item;
@@ -595,6 +658,8 @@
     if(deviceDialog.open&&selectedDevice?.scope===accountScope())return visible.find(item=>item.binding_id===selectedDevice.binding);
   }
   function clearDeviceDetails(){
+    clearTimeout(pairingExpiry);
+    $('device-account').textContent='';$('device-account').hidden=true;
     $('device-title').textContent='';$('device-state').textContent='';$('device-replaces').textContent='';
     $('device-model').textContent='';$('device-suffix').textContent='';
     $('device-alias').value='';$('device-alias').placeholder='';$('device-editor').hidden=true;
@@ -608,8 +673,12 @@
     const management=!pending&&!selectedDevice.pairing,success=selectedDevice.pairing&&allowed&&item.sync_state!=='unconfirmed';
     const status=pending?pairingStatus(item):t(item.sync_state==='unconfirmed'?'Connection blocked locally; cloud permission unconfirmed':allowed?'Connection allowed':item.trusted?'Connection disabled; verified keys are kept':'Waiting for desktop permission');
     deviceDialog.classList.toggle('is-paired',success);
-    $('device-title').textContent=success?t('Pairing successful'):management?item.device_alias||item.device_name||t('Phone'):name;
-    $('device-info').hidden=!management&&!success;
+    const incoming=pending&&selectedDevice.incoming;
+    $('device-title').textContent=success?t('Pairing successful'):incoming?format('{name} wants to pair with this computer',{name:item.device_name||t('Phone')}):management?item.device_alias||item.device_name||t('Phone'):name;
+    $('device-account').hidden=!incoming;
+    $('device-account').textContent=incoming?[state.login||state.account_id,state.origin].join(' / '):'';
+    $('close-device').textContent=incoming?t('Later'):t('Close');
+    $('device-info').hidden=!management&&!success&&!incoming;
     $('device-model').textContent=success||item.device_alias?item.device_name||t('Phone'):'';
     $('device-suffix').textContent=format('Device identifier {id}',{id:deviceSuffix(item)});
     $('device-state').textContent=status;
@@ -619,7 +688,7 @@
     $('device-alias').placeholder=item.device_name||t('Phone');
     $('device-reset').disabled=busy||!$('device-alias').value;
     $('device-pairing').hidden=!pending;$('device-controls').hidden=pending;
-    const image=pending&&!item.scan_verified?item.pairing_image:'';
+    const image=pending&&!item.scan_verified&&!directoryError?item.pairing_image:'';
     const qr=$('pairing-image');qr.alt=t('Cloud pairing QR');qr.hidden=!image;
     if(image){if(qr.getAttribute('src')!==image)qr.setAttribute('src',image);}else qr.removeAttribute('src');
     $('copy-pairing').hidden=!image||!item.pairing_code;
@@ -632,15 +701,23 @@
     remove.hidden=!management;
     remove.setAttribute('data-cloud-delete',management?item.binding_id:'');
     remove.setAttribute('aria-label',format('Unpair {name}',{name}));remove.disabled=busy||!management||!!directoryError||!!state.credentials_migration_required;
+    if(success&&deviceDialog.open)focusAvailable($('device-done'));
   }
   async function refreshDirectory(){
-    if(!directoryDirty||busy||directoryReading||!state.configured||state.enabled===false||state.credentials_migration_required||document.hidden||root.closest('[hidden]')||profiles&&!accountDialog.open)return;
+    if(!directoryDirty||busy||directoryReading||!state.configured||state.enabled===false||state.credentials_migration_required||document.hidden)return;
+    if(!selectedDevice?.incoming&&(root.closest('[hidden]')||profiles&&!accountDialog.open))return;
     const expected=accountScope(),revision=directoryRevision;directoryReading=true;directoryDirty=false;
     try{
       const result=await cloudRequest(scopedPayload('devices'));
       if(expected!==accountScope()||revision!==directoryRevision||expected!==accountScope({...result,configured:true}))return;
       devices=result.devices||[];directoryError='';renderDirectory();
-    }catch(error){if(expected===accountScope()&&revision===directoryRevision){directoryError=error.message;renderDirectory();}}finally{directoryReading=false;if(directoryDirty)void refreshDirectory();}
+    }catch(error){
+      if(expected===accountScope()&&revision===directoryRevision){
+        directoryError=error.message;
+        if(selectedDevice?.incoming&&currentDevice()?.remote_status==='pending')deviceDialog.close();
+        renderDirectory();
+      }
+    }finally{directoryReading=false;if(directoryDirty)void refreshDirectory();}
   }
   function directoryChanged(){directoryDirty=true;return refreshDirectory();}
   async function call(action,extra={}){
@@ -795,6 +872,7 @@
       if(signedIn&&dialog.open)dialog.close();
       else if(dialog.open&&['register','signup-code','signup-verify'].includes(action))$(authView==='password'?'password':authView==='register'?'email-code':'login').focus();
       else if(action==='logout'&&!state.configured)$('open-login').focus();
+      void presentPairing();
     }
   }
   function changeServer(){
@@ -1021,7 +1099,8 @@
   renewalDialog.addEventListener('close',()=>{if(!renewalDialog.open)focusCloudAction();});
   deviceDialog.addEventListener('close',()=>{
     if(deviceDialog.open)return;
-    const gear=selectedDevice?.scope===accountScope()?deviceRows.get(selectedDevice.binding)?.gear:null;
+    const gear=selectedDevice?.incoming?selectedDevice.trigger:selectedDevice?.scope===accountScope()?deviceRows.get(selectedDevice.binding)?.gear:null;
+    if(selectedDevice?.incoming)resetDirectory();
     selectedDevice=null;clearDeviceDetails();
     if(gear)focusAvailable(gear);else focusCloudAction();
     if(resultTarget==='device-result'){resultTarget='';renderResult();}
@@ -1071,8 +1150,9 @@
   }
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)statusPanel=null;
-    else void directoryChanged();
+    else {void directoryChanged();void presentPairing();}
   });
+  document.addEventListener('close',()=>Promise.resolve().then(presentPairing),true);
   document.addEventListener('bridge-language',render);
   render();
   window.CloudPanel={update,directoryChanged,refreshDirectory,refreshStatus};

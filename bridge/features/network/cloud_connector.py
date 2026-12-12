@@ -121,6 +121,7 @@ class Connector:
         self.blocked_web_scopes = set()
         self.access_generations = {}
         self.pairing_confirmations = {}
+        self.pairing_requests = {}
         self.thread = self.http_thread = None
         self.loop = self.ws = None
         self.config = self.secret = None
@@ -276,10 +277,19 @@ class Connector:
                         self.loop.call_soon_threadsafe(self.web.wake.set)
                         asyncio.run_coroutine_threadsafe(self.disconnect(), self.loop)
                 return result
-        if action == 'status' and self.account_identity(self.accounts.config()) in self.blocked_web_scopes:
+        if action == 'status':
             result = self.accounts.status()
-            result['web_access']['allowed'] = False
-            result['web_access']['error'] = 'web_access_storage_error'
+            if self.account_identity(result) in self.blocked_web_scopes:
+                result['web_access']['allowed'] = False
+                result['web_access']['error'] = 'web_access_storage_error'
+            # Only the connector that accepted the encrypted proof may announce
+            # it. Never expose scan tokens, keys or names in a status snapshot.
+            if (self.config and result.get('enabled') and self.account_identity(result) == self.account_identity(self.config)
+                    and result.get('connection_generation', 0) == self.config.get('connection_generation', 0)):
+                now = int(time.time() * 1000)
+                pending = [request for request in self.pairing_requests.values() if request['expires_at_ms'] > now]
+                if pending:
+                    result['pairing_requests'] = pending
             return result
         if action == 'devices':
             result = self.accounts.device_directory()
@@ -437,6 +447,14 @@ class Connector:
                     candidate['auto_confirm_started'] = True
             saved[binding] = candidate
             self.save_proofs(saved)
+            # A repeated proof reuses the same challenge. Do not announce it
+            # again, including after a restart that loaded it from disk.
+            requests = {key: request for key, request in self.pairing_requests.items()
+                        if key in saved and not saved[key].get('scan_verified')}
+            if not old:
+                requests[binding] = {'binding_id': binding, 'requested_at_ms': int(now * 1000),
+                                     'expires_at_ms': int(candidate['expires_at'] * 1000)}
+            self.pairing_requests = requests
             return {**candidate, **({'_confirmation': (context, confirmation)} if confirmation else {})}
 
     async def forward_http(self, channel, value, body):

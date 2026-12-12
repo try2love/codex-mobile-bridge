@@ -4814,6 +4814,7 @@ const en={
 ,"恢复原名":"Restore name"
 ,"无法保存本机设备备注。":"Could not save the local device name."
 ,"配对成功":"Pairing successful"
+,"{name} 想要配对此电脑":"{name} wants to pair with this computer"
 ,"解除配对…":"Unpair…"
 ,"解除与 {name} 的配对":"Unpair {name}"
 ,"解除与 {name} 的配对？此设备将断开连接，再次连接需要重新配对。":"Unpair {name}? This device will be disconnected and must pair again to reconnect."

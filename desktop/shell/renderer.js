@@ -202,7 +202,13 @@ function showError(error){
 }
 
 function moduleName(name){return ({account:'accounts','desktop-sessions':'accounts',harness:'accounts',updates:'advanced',logs:'advanced'})[name]||name;}
-let cloudPanelScript;
+let cloudPanelScript,cloudPairingPending=false;
+function refreshCloudStatus(){
+  if(!window.CloudPanel||!snapshot)return;
+  const pairing=cloudPairingPending&&!document.hidden;
+  if(pairing)cloudPairingPending=false;
+  void window.CloudPanel.refreshStatus(snapshot,pairing);
+}
 function openCloudPanel(){
   if(window.CloudPanel||cloudPanelScript||!api.cloudStatus||document.hidden)return;
   const script=document.createElement('script');
@@ -216,7 +222,7 @@ function openCloudPanel(){
   script.onerror=failed;
   script.onload=()=>{
     if(!window.CloudPanel){failed();return;}
-    if(snapshot)void window.CloudPanel.refreshStatus(snapshot);
+    refreshCloudStatus();
   };
   document.head.append(script);
 }
@@ -334,8 +340,8 @@ function renderNotificationStatus(value){
 }
 function refreshSnapshotDetails(){
   if(!snapshot)return;
-  if(activeTab==='network'||activeTab==='overview')openCloudPanel();
-  void window.CloudPanel?.refreshStatus(snapshot);
+  if(cloudPairingPending||activeTab==='network'||activeTab==='overview')openCloudPanel();
+  refreshCloudStatus();
   if(activeTab==='notifications')void watchPanel.refresh(snapshot);
 }
 function render(value){
@@ -571,6 +577,10 @@ $('refresh-logs').onclick=loadLogs;
 for(const id of ['password','ntfy-token','bark-key','pushplus-token'])secretControl($(id));
 const offEvents=api.onEvents?.(event=>{
   if(event.directory)window.CloudPanel?.directoryChanged();
+  if(event.pairing){
+    cloudPairingPending=true;
+    if(!document.hidden){openCloudPanel();refreshCloudStatus();}
+  }
   if(document.hidden)return;
   if(event.snapshot){snapshotEvent++;if(saving)refreshAfterSave=true;else if(!networkApplying)applySnapshot(event.snapshot);}
   if(event.clients){
@@ -586,6 +596,7 @@ api.language().then(applyLanguage).catch(error=>feedback(error.message,true)).th
 function refreshVisibleGateway(){
   desktopOverview.widgets.syncVisibility();
   if(document.hidden)return;
+  if(cloudPairingPending){openCloudPanel();refreshCloudStatus();}
   void refresh();
   desktopOverview.refreshClients();
 }

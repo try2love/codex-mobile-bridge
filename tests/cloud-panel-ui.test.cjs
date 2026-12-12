@@ -705,6 +705,84 @@ function multipleAccounts(){
   };
 }
 
+test('only a fresh live pairing notice opens the verified account once, without writing permissions',async()=>{
+  const {ui,a,b,c,aggregate}=multipleAccounts();
+  const start=ui.context.Date.now(),request={binding_id:'request-one',requested_at_ms:start,expires_at_ms:start+600000};
+  const phone={binding_id:request.binding_id,device_name:'Test phone',proof_verified:true,remote_status:'pending',
+    pairing_image:'data:image/png;base64,AAAA',pairing_code:'synthetic'};
+  ui.setRequest(()=>({devices:[phone]}));
+  a.pairing_requests=[{...request,requested_at_ms:start-100}];
+  b.pairing_requests=[request];b.enabled=false;
+  c.pairing_requests=[request];
+  ui.update(aggregate());await ui.flush();
+  assert.equal(ui.device().open,true);
+  assert.match(ui.node('device-title').textContent,/Test phone wants to pair/);
+  assert.equal(ui.node('device-account').textContent,c.login+' / '+c.origin);
+  assert.equal(ui.node('close-device').textContent,'Later');
+  assert.equal(ui.node('pairing-image').hidden,false);
+  assert.equal(ui.node('delete').hidden,true);
+  assert.deepEqual(ui.calls,[{action:'devices',profile_id:c.profile_id}]);
+  ui.node('close-device').onclick();
+  ui.update(aggregate());await ui.flush();
+  assert.equal(ui.device().open,false);
+  assert.equal(ui.node('pairing-image').getAttribute('src'),null);
+  assert.equal(ui.calls.length,1);
+  b.enabled=true;
+  ui.update(aggregate());await ui.flush();
+  assert.equal(ui.device().open,true);
+  assert.equal(ui.calls.at(-1).profile_id,b.profile_id);
+  Object.assign(phone,{remote_status:'active',trusted:true,allowed:true});
+  await ui.directoryChanged();
+  assert.equal(ui.node('device-title').textContent,'Pairing successful');
+  assert.equal(ui.node('delete').hidden,true);
+  assert.equal(ui.node('device-editor').hidden,true);
+  assert.equal(ui.context.document.activeElement,ui.node('device-done'));
+  ui.node('device-done').onclick();
+  assert.equal(ui.device().open,false);
+  assert.ok(ui.calls.every(op=>op.action==='devices'));
+});
+
+test('an open QR is withdrawn on expiry, failed verification, or a changed connection',async()=>{
+  for(const reason of ['expiry','failure','connection']){
+    const {ui,a,aggregate}=multipleAccounts();
+    const now=ui.context.Date.now();
+    a.pairing_requests=[{binding_id:'phone',requested_at_ms:now,expires_at_ms:now+600000}];
+    ui.setRequest(()=>({devices:[{binding_id:'phone',device_name:'phone',proof_verified:true,remote_status:'pending',
+      pairing_image:'data:image/png;base64,AAAA',pairing_code:'synthetic'}]}));
+    ui.update(aggregate());await ui.flush();
+    assert.equal(ui.device().open,true);
+    if(reason==='expiry')await ui.tick(600001);
+    if(reason==='failure'){
+      ui.setRequest(()=>{throw Error('offline');});
+      await ui.directoryChanged();
+    }
+    if(reason==='connection'){delete a.pairing_requests;a.connection_generation++;ui.update(aggregate());}
+    assert.equal(ui.device().open,false,reason);
+    assert.equal(ui.node('pairing-image').getAttribute('src'),null);
+    assert.ok(ui.calls.every(op=>op.action==='devices'));
+  }
+});
+
+test('stale pairing replies and unverified or revoked directory rows never reveal a QR code',async()=>{
+  for(const condition of ['proof','scanned','revoked','generation','account','expired']){
+    const {ui,c,aggregate}=multipleAccounts();
+    const now=ui.context.Date.now();
+    c.pairing_requests=[{binding_id:'phone',requested_at_ms:now,expires_at_ms:now+600000}];
+    const device={binding_id:'phone',device_name:'phone',proof_verified:condition!=='proof',remote_status:'pending',
+      scan_verified:condition==='scanned',device_revoked:condition==='revoked',pairing_image:'data:image/png;base64,AAAA',pairing_code:'synthetic'};
+    let finish;
+    ui.setRequest(()=>new Promise(resolve=>{finish=resolve;}));
+    ui.update(aggregate());await ui.flush();
+    if(condition==='generation'){c.connection_generation++;delete c.pairing_requests;ui.update(aggregate());}
+    if(condition==='expired')await ui.tick(600001);
+    finish({devices:[device],...(condition==='account'?{account_id:'wrong-account'}:{})});
+    await ui.flush();
+    assert.equal(ui.device().open,false,condition);
+    assert.equal(ui.node('pairing-image').getAttribute('src'),null);
+    assert.ok(ui.calls.every(op=>op.action==='devices'));
+  }
+});
+
 test('multiple saved accounts keep the add entry and toggle only the selected connection',async()=>{
   const {ui,a,b,c,selector,toggle}=multipleAccounts();
   assert.equal(ui.node('open-login').hidden,false);

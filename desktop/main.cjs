@@ -117,7 +117,7 @@ function sendDesktopEvent(value){
 }
 function publishDesktopEvents(topics){
   if(quitting||updateQuitting)return;
-  if(topics.includes('directory'))sendDesktopEvent({directory:true});
+  if(topics.includes('directory'))sendDesktopEvent({directory:true,...(topics.includes('pairing')?{pairing:true}:{})});
   if(topics.includes('clients'))sendDesktopEvent({clients:true});
   if(topics.includes('accounts'))sendDesktopEvent({accounts:true});
   if(topics.includes('update'))sendDesktopEvent({update:updater?.status()});

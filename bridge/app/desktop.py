@@ -316,6 +316,13 @@ class Desktop:
                             and isinstance(web, dict) and type(web.get('allowed')) is bool
                             and type(web.get('revision')) is int and 0 <= web['revision'] <= 2**53 - 1):
                         profile['web_access'] = web
+                        requests = observed.get('pairing_requests')
+                        if isinstance(requests, list) and len(requests) <= 200:
+                            profile['pairing_requests'] = [
+                                {key: row[key] for key in ('binding_id', 'requested_at_ms', 'expires_at_ms')}
+                                for row in requests if isinstance(row, dict)
+                                and isinstance(row.get('binding_id'), str) and len(row['binding_id']) == 36
+                                and type(row.get('requested_at_ms')) is int and type(row.get('expires_at_ms')) is int]
         if len(profiles) == 1:
             value.update(profiles[0])
         return value

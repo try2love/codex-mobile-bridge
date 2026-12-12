@@ -97,6 +97,7 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
       profiles_generation: window.cloudGeneration,
     });
     window.cloudTick = () => window.CloudPanel.directoryChanged();
+    window.cloudPairingImage = qrImages[officialOrigin];
     window.settingsSubmissions = 0;
     document.addEventListener('submit', event => {
       if (event.target.id !== 'settings') return;
@@ -104,6 +105,7 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
     });
     window.confirm = () => false;
     window.bridgeDesktop = {
+      cloudStatus: async () => window.cloudAggregate(),
       open: async target => { window.cloudOpened.push(target); },
       copy: async target => { window.cloudCopied.push(target); },
       cloud: async payload => {
@@ -218,6 +220,63 @@ async function closeProfile(page) {
 async function calls(page, action) {
   return page.evaluate(action => window.cloudCalls.filter(item => item.action === action), action);
 }
+
+test('a new verified phone waits for the current dialog and pairs from overview without a permission write', async ({page}, info) => {
+  await showPanel(page, 'overview');
+  await page.evaluate(async () => {
+    const gateway = {dataDir: '/synthetic', runtime: {running: true, instanceId: 'gateway'}};
+    await window.CloudPanel.refreshStatus(gateway);
+    BridgeI18n.setLanguage('zh');
+    const dialog = document.createElement('dialog');
+    dialog.id = 'unrelated-dialog';
+    document.body.append(dialog);
+    dialog.showModal();
+    const current = window.cloudProfiles[2];
+    const now = Date.now();
+    current.pairing_requests = [{binding_id: 'new-phone', requested_at_ms: now, expires_at_ms: now + 600000}];
+    window.cloudDevices[current.profile_id].push({
+      binding_id: 'new-phone', device_name: 'iPhone', remote_status: 'pending',
+      proof_verified: true, pairing_image: window.cloudPairingImage, pairing_code: 'synthetic-only',
+      safety_code: 'ABCD 12345678',
+    });
+    await window.CloudPanel.refreshStatus(gateway, true);
+  });
+  const dialog = page.locator('#cloud-device-settings');
+  await expect(dialog).not.toBeVisible();
+  expect(await calls(page, 'devices')).toEqual([]);
+  await page.evaluate(() => document.querySelector('#unrelated-dialog').close());
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('iPhone 想要配对此电脑');
+  await expect(dialog).toContainText('selfhost-one');
+  await expect(dialog).toContainText(customOrigin);
+  await expect(dialog.locator('[data-cloud-close-device]')).toHaveText('稍后');
+  await expect(dialog.locator('[data-cloud-pairing-image]')).toBeVisible();
+  await expect(dialog.locator('[data-cloud-copy-pairing]')).toBeVisible();
+  await expect(dialog.locator('[data-cloud-delete]')).toBeHidden();
+  expect((await calls(page, 'devices')).map(item => item.profile_id)).toEqual([profileIds.c]);
+  await dialog.screenshot({path: info.outputPath('new-phone.png')});
+  await page.evaluate(async () => {
+    const current = window.cloudProfiles[2];
+    const phone = window.cloudDevices[current.profile_id].at(-1);
+    Object.assign(phone, {scan_verified: true, pairing_in_progress: true});
+    await window.cloudTick();
+  });
+  await expect(dialog.locator('[data-cloud-pairing-image]')).toBeHidden();
+  await page.evaluate(async () => {
+    const current = window.cloudProfiles[2];
+    Object.assign(window.cloudDevices[current.profile_id].at(-1), {remote_status: 'active', allowed: true, trusted: true});
+    await window.cloudTick();
+  });
+  await expect(dialog.locator('[data-cloud-device-done]')).toBeFocused();
+  await expect(dialog.locator('[data-cloud-delete]')).toBeHidden();
+  await dialog.screenshot({path: info.outputPath('paired-phone.png')});
+  await dialog.locator('[data-cloud-device-done]').click();
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => window.CloudPanel.update(window.cloudAggregate(), '/synthetic'));
+  await expect(dialog).toBeHidden();
+  expect(await calls(page, 'access')).toEqual([]);
+  expect(await calls(page, 'delete-device')).toEqual([]);
+});
 
 test('saved profiles keep same-origin accounts and repeated selfhost UUIDs independent', async ({page}) => {
   await expect(row(page, profileIds.a)).toContainText('official-alpha@example.test');

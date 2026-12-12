@@ -57,6 +57,16 @@ test('production file events coalesce and publish a read newer than an existing 
  assert.equal(ui.sent.filter(event=>event.clients).length,1);ui.close();
 });
 
+test('only proof changes request a fresh local pairing snapshot, without exposing a code',async()=>{
+ const ui=fixture();
+ try{
+  await ui.time.advance(75);ui.sent.length=0;
+  ui.change('cloud-directory-event.json');await ui.time.advance(75);
+  ui.change('cloud-device-proofs.json');ui.change('cloud-device-proofs.json');await ui.time.advance(75);
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.sent)),[{directory:true},{directory:true,pairing:true}]);
+ }finally{ui.close();}
+});
+
 test('client discovery completion invalidates only the client list',async()=>{
  const ui=fixture();
  try{
