@@ -1682,3 +1682,23 @@ test('旧版云页面使用原生项目排序，重新渲染后不重复添加�
   await expect(buttons).toHaveCount(4);
   expect(await page.evaluate(()=>Object.keys(localStorage).some(key=>key.startsWith('project-order-v1:')))).toBe(false);
 });
+
+test('light session lists match the conversation and app management keeps controls in bounds',async({page},info)=>{
+  await ready(page,'session-menu');
+  await page.evaluate(()=>{document.documentElement.dataset.theme='light';clientNavigation.openManager();});
+  const manager=page.locator('dialog.client-manager');
+  const rows=manager.locator('.client-management-row');
+  await expect(rows.first()).toBeVisible();
+  await expect(manager.getByRole('button',{name:'查看聊天'})).toHaveCount(0);
+  await expect(page.locator('aside').first()).toHaveCSS('background-color','rgb(255, 255, 255)');
+  for(const theme of ['light','dark']){
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    await expect.poll(()=>rows.evaluateAll(items=>items.every(row=>{
+      const box=row.getBoundingClientRect(),toggle=row.querySelector('[role=switch]').getBoundingClientRect();
+      return row.scrollWidth<=row.clientWidth+1&&toggle.right<=box.right&&toggle.left>=box.left&&toggle.width>=40;
+    }))).toBe(true);
+    await page.screenshot({path:info.outputPath('apps-'+theme+'.png')});
+  }
+  await manager.locator('summary').first().click();
+  await expect(manager.locator('.client-management-help p')).toBeVisible();
+});

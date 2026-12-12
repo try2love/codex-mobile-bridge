@@ -17,6 +17,7 @@ input[type=checkbox],input[type=range]{accent-color:var(--accent)}
 .login label,.login-foot,.icon-button,.activity,.account-muted{color:var(--muted)}
 .large{color:var(--muted)}
 aside{background:var(--surface)}
+:root:not([data-theme=dark]) :is(aside,.ds-list,.client-swipe-preview,.client-swipe-page){background-color:var(--page)}
 .search{background:var(--raised)!important;border-color:var(--line)!important}
 .session:hover,.skill-option{background:var(--user)}
 .session.selected{background:var(--soft)}

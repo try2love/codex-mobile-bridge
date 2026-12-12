@@ -17,7 +17,9 @@ window.checkCodexEntries = async function checkCodexEntries() {
   await row.querySelector('[role=switch]').onclick();
   row=clientNavigation.manager.list.querySelector('[data-client-id="'+wsl+'"]');
   assert(row.querySelector('[role=switch]').getAttribute('aria-checked')==='true','WSL has its own enable switch');
-  [...row.querySelectorAll('button')].find(button=>button.textContent==='查看聊天').click();
+  assert(!row.textContent.includes('查看聊天'),'management contains only lifecycle actions');
+  clientNavigation.manager.dialog.close();
+  await filter('wsl');
   await until(()=>!listLoading&&listSource==='wsl'&&rows().length===1);
   assert(clientNavigation.provider==='codex','WSL uses the single Codex application');
   assert(rows()[0].dataset.host===wsl&&rows()[0].querySelector('.session-source').textContent==='WSL','WSL retains its environment and source badge');
