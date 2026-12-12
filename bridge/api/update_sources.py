@@ -124,6 +124,9 @@ def source_for(server, spec, owner):
         def enabled():
             if manager:
                 manager.require_enabled(host if host.startswith(('wsl:', 'codex:')) else 'codex')
+            if host != 'local' and not host.startswith(('wsl:', 'codex:')):
+                # Long-lived subscriptions retain the target across App settings changes.
+                server.bridge.for_host(host, cached=True)
     else:
         def enabled():
             manager.require_enabled(provider)

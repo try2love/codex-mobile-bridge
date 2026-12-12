@@ -463,6 +463,16 @@ class DesktopIdle(unittest.TestCase):
                 self.assertIn(('follow', 'local', 'desktop-only', 'owner'), self.calls)
                 self.bridge.activate.assert_not_called()
 
+    def test_disabled_host_keeps_known_owner_audit_without_opening_ssh(self):
+        remote = SimpleNamespace(lock=threading.RLock(), live={'known': SimpleNamespace(origin='desktop')},
+                                 store=SimpleNamespace(lifecycle_threads=Mock()))
+        self.bridge.remote_bridges['remote:disabled'] = remote
+        self.states[('remote:disabled', 'known')] = {'id': 'known', 'threadRuntimeStatus': {'type': 'active'}}
+        with self.assertRaisesRegex(ValueError, '任务运行'):
+            self.bridge.assert_desktop_idle()
+        self.assertIn(('follow', 'remote:disabled', 'known', 'owner'), self.calls)
+        remote.store.lifecycle_threads.assert_not_called()
+
     def test_remote_and_live_only_threads_are_checked_with_their_original_host(self):
         remote = SimpleNamespace(host='remote:test', lock=threading.RLock(), live={'remote-live': object()},
                                  store=SimpleNamespace(lifecycle_threads=Mock(return_value=[{'id': 'remote-history'}])),

@@ -1397,7 +1397,10 @@ class Bridge:
                 self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.path,
                                                   observation_enabled=lambda: self.observation_enabled())
                 self.remote_bridges[host].accounts = self.accounts
-            return self.remote_bridges[host]
+            target = self.remote_bridges[host]
+            if isinstance(getattr(target, 'store', None), RemoteStore) and target.store.alias != available[host]['alias']:
+                raise ValueError('SSH 主机配置已变化，请重启网关后重试')
+            return target
 
     def ssh_status(self):
         return [{'host': host, 'label': info.get('displayName') or info['alias'],
@@ -1474,12 +1477,18 @@ class Bridge:
             if metadata.exists() and not isinstance(json.loads(metadata.read_text(encoding='utf-8')), dict):
                 raise ValueError('Invalid desktop metadata')
             hosts = self.hosts.lifecycle_hosts() if identifiers is None else {}
-            sources = {self.host: self, **{key: value for key, value in self.remote_bridges.items() if key in hosts}}
-            if desktop_only:
+            sources = {self.host: self}
+            if identifiers is None:
                 for host, source in self.remote_bridges.items():
+                    if host in hosts:
+                        sources[host] = source
+                        continue
+                    if not getattr(source, 'live', None):
+                        continue
+                    # A disabled host must not reconnect over SSH. Keep known
+                    # owners in the fresh local Desktop IPC audit nonetheless.
                     with source.lock:
-                        if any(getattr(live, 'runtime', None) == 'cli' and getattr(live, 'connected', False)
-                               for live in source.live.values()):
+                        if source.live:
                             sources[host] = source
             for host in hosts:
                 remaining()
@@ -1506,7 +1515,8 @@ class Bridge:
         # SSH metadata already has its own finite transport timeout. Waiting on
         # these read-only jobs is also bounded by this operation's deadline.
         executor = ThreadPoolExecutor(max_workers=min(4, len(sources)))
-        reads = {host: executor.submit(source.store.lifecycle_threads) for host, source in sources.items()} if identifiers is None else {}
+        reads = {host: executor.submit(source.store.lifecycle_threads) for host, source in sources.items()
+                 if host == self.host or host in hosts} if identifiers is None else {}
         threads = []
         metadata_error = None
         metadata_deadline = time.monotonic() + remaining() / 2
@@ -1514,7 +1524,12 @@ class Bridge:
             for host, source in sources.items():
                 source_identifiers = set()
                 try:
-                    rows = reads[host].result(timeout=max(0, metadata_deadline - time.monotonic())) if identifiers is None else [{'id': sid} for sid in identifiers]
+                    if identifiers is not None:
+                        rows = [{'id': sid} for sid in identifiers]
+                    elif host in reads:
+                        rows = reads[host].result(timeout=max(0, metadata_deadline - time.monotonic()))
+                    else:
+                        rows = []
                     source_identifiers = {row['id'] for row in rows}
                     if any(not isinstance(sid, str) or not sid for sid in source_identifiers):
                         source_identifiers = set()
@@ -3165,10 +3180,12 @@ class Bridge:
                 self.host_errors = [{'host': entry, 'label': host_label or 'WSL', 'error': str(exc)}]
                 return ([], []) if include_sources else []
         entry_errors = []
+        ssh_hosts = {}
         sources = [(self, host_label or self.host_label)]
         if self.host == 'local' and not local_only:
             entries = self.entries.hosts() if self.entries is not None and entry != 'desktop' else {}
-            for host, info in codex_list_hosts(self.hosts.hosts(), entries).items():
+            ssh_hosts = self.hosts.hosts()
+            for host, info in codex_list_hosts(ssh_hosts, entries).items():
                 label = info.get('displayName') or info.get('label') or info.get('alias') or host
                 try:
                     sources.append((self.for_host(host), label))
@@ -3221,6 +3238,14 @@ class Bridge:
                 return [], {'host': bridge.host, 'label': label, 'error': str(exc)}, []
         with ThreadPoolExecutor(max_workers=min(4, len(sources))) as pool:
             results = list(pool.map(read, sources))
+        # Drop late rows and failures if an App switch changed during a read.
+        if ssh_hosts:
+            current = self.hosts.hosts()
+            removed = {host for host, info in ssh_hosts.items() if current.get(host, {}).get('alias') != info['alias']}
+            results = [result for (bridge, _), result in zip(sources, results) if bridge.host not in removed]
+            entry_errors = [error for error in entry_errors if error['host'] not in removed]
+        elif isinstance(self.store, RemoteStore) and not self._ssh_enabled():
+            results = []
         self.host_errors = entry_errors + [error for _, error, _ in results if error]
         rows = [row for group, _, _ in results for row in group]
         available_sources = {source for _, _, available in results for source in available}
@@ -3278,7 +3303,11 @@ class Bridge:
     def notification_candidates(self):
         sources = [self] if self.observation_enabled() else []
         if self.host == 'local' and sources:
-            sources.extend(self.for_host(host, cached=True) for host in self.hosts.hosts(cached=True))
+            for host in self.hosts.hosts(cached=True):
+                try:
+                    sources.append(self.for_host(host, cached=True))
+                except (KeyError, ValueError):
+                    continue  # A changed registration must not suppress local notifications.
         rows = []
         for source in sources:
             if not source.observation_enabled():
@@ -3316,7 +3345,7 @@ class Bridge:
         sources = [self] + list(self.remote_bridges.values()) if self.host == 'local' else [self]
         rows = []
         for source in sources:
-            if not source.observation_enabled():
+            if not source.observation_enabled() or (isinstance(source.store, RemoteStore) and not source._ssh_enabled()):
                 continue
             with source.lock:
                 identifiers = source.notification_dirty
@@ -4462,6 +4491,10 @@ class Bridge:
                         pass
                 self.live.pop(session.id, None)
 
+    def _ssh_enabled(self):
+        current = self.hosts.hosts(cached=True).get(self.host)
+        return current is not None and current['alias'] == self.store.alias
+
     def _maintain(self):
         delay = 3
         while not self.closed.wait(delay):
@@ -4469,9 +4502,11 @@ class Bridge:
                 if not self.observation_enabled():
                     continue
                 if isinstance(self.store, RemoteStore):
-                    current = self.hosts.hosts(cached=True).get(self.host)
-                    if current and current['alias'] == self.store.alias:
-                        retry_ssh(self.store.alias, manual=False)
+                    if not self._ssh_enabled():
+                        with self.store.poll_lock:
+                            self.store.poll_results.clear()
+                        continue
+                    retry_ssh(self.store.alias, manual=False)
                 if self.accounts is not None:
                     try:
                         self.accounts.check_ready()

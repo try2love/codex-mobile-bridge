@@ -349,6 +349,32 @@ class SqliteProjectGroupingTests(unittest.TestCase):
         self.put('codex-managed-remote-connections', [])
         self.assertEqual(self.hosts.hosts(cached=True), {})
 
+    def test_host_cache_follows_current_account_switches_without_changing_registration(self):
+        prefix = 'electron-account-remote-preference:remote-connection-auto-connect-by-host-id:'
+        self.put('codex-managed-remote-connections', [
+            {'hostId': 'first', 'alias': 'one'}, {'hostId': 'second', 'alias': 'two'}])
+        self.put('remote-projects', [{'hostId': key, 'id': key, 'remotePath': '/work/' + key}
+                                     for key in ('first', 'second')])
+        self.put('electron-renderer-content-owner', 'account-A')
+        self.put(prefix + 'account-A', {'first': False, 'second': True})
+        self.put(prefix + 'account-B', {'first': True, 'second': False})
+        self.put(prefix + 'signed-out', {'first': True, 'second': True})
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'second'})
+        self.assertEqual({row['host'] for row in self.hosts.projects()}, {'local', 'second'})
+        self.assertEqual(set(self.hosts.lifecycle_hosts()), {'second'})
+        self.put(prefix + 'account-A', {'first': True, 'second': True})
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'first', 'second'})
+        self.put('electron-renderer-content-owner', 'account-B')
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'first'})
+        self.put('electron-renderer-content-owner', 'account-C')
+        self.assertEqual(self.hosts.hosts(cached=True), {})
+        self.put(prefix + 'account-C', {'first': 'false'})
+        self.assertEqual(self.hosts.hosts(), {})
+        self.put('electron-renderer-content-owner', None)
+        self.assertEqual(self.hosts.hosts(cached=True), {})
+        self.put('electron-renderer-content-owner', 'signed-out')
+        self.assertEqual(set(self.hosts.hosts(cached=True)), {'first', 'second'})
+
 
 if __name__ == '__main__':
     unittest.main()

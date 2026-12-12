@@ -549,9 +549,26 @@ class AppHosts:
     def hosts(self, *, cached=False):
         if cached:
             return self._observed_hosts()
-        state = self.state()
+        return self._enabled_hosts(self.state())
+
+    @staticmethod
+    def _enabled_hosts(state):
+        # Registration is shared, but the App's switch is per content owner.
+        # Never borrow a different account's (or signed-out) preferences.
+        setting = 'remote-connection-auto-connect-by-host-id'
+        prefix = 'electron-account-remote-preference:' + setting + ':'
+        scoped = any(key.startswith(prefix) for key in state)
+        if scoped:
+            owner = state.get('electron-renderer-content-owner')
+            switches = state.get(prefix + owner) if isinstance(owner, str) and owner else None
+        else:
+            # Legacy installations have only the managed host list.
+            switches = state.get(setting)
+        if (scoped or setting in state) and not isinstance(switches, dict):
+            return {}
         return {h['hostId']: h for h in state.get('codex-managed-remote-connections', [])
                 if isinstance(h, dict) and isinstance(h.get('hostId'), str) and h['hostId']
+                and (switches is None or switches.get(h['hostId']) is True)
                 and isinstance(h.get('alias'), str) and h['alias']
                 and not h['alias'].startswith('-') and not any(c.isspace() for c in h['alias'])}
 
@@ -588,7 +605,7 @@ class AppHosts:
         state = self.state()
         relevant = {p.get('hostId') for p in state.get('remote-projects', []) if isinstance(p, dict)}
         relevant.update(state.get('thread-project-membership-host-ids', {}).values())
-        return {host_id: host for host_id, host in self.hosts().items() if host_id in relevant}
+        return {host_id: host for host_id, host in self._enabled_hosts(state).items() if host_id in relevant}
 
     def project_import(self, project):
         """Prepare the native App import, never edit its live global state.
@@ -658,7 +675,7 @@ class AppHosts:
             if roots:
                 rows.append({'key': 'local|' + project['id'], 'host': 'local', 'hostLabel': '此电脑',
                              'name': project['name'], 'cwd': roots[0]})
-        hosts = self.hosts()
+        hosts = self._enabled_hosts(state)
         for project in state.get('remote-projects', []):
             host = project['hostId']
             if host in hosts and project.get('remotePath'):
