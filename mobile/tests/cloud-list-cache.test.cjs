@@ -58,7 +58,7 @@ function previewPage({delayedNative=false,platform='Android'}={}){
  }};
  ui.BridgeLocalStateStorage.setItem('cloud-list-owner-v1',JSON.stringify({owner,name:'Cached computer'}));
  for(const file of ['offline-reader.js','hot-offline.js'])vm.runInContext(fs.readFileSync(path.join(root,'web/features/chat/offline-reader',file),'utf8'),ui);
- return {ui,events,owner,nativeResult,live:(scope=owner)=>resolveAuth({authenticated:true,csrf:'fresh',sessionSync:scope}),reject:()=>rejectAuth(Error('network')),
+ return {ui,events,owner,nativeResult,live:(scope=owner)=>resolveAuth({authenticated:true,csrf:'fresh',sessionSync:scope}),reject:status=>rejectAuth(Object.assign(Error('network'),{status})),
   attach(){ui.BridgeChatForeground=true;emit({type:'codexbridge-native-offline-state'});},completeNative:()=>resolveNative(nativeResult)};
 }
 const tick=()=>new Promise(setImmediate);
@@ -99,4 +99,39 @@ for(const platform of ['iOS','HarmonyOS'])test(platform+' uses the same cache-fi
  assert.deepEqual(f.events,['preview']);assert.equal(f.ui.csrf,'');
  await assert.rejects(f.ui.OfflineChatReader.request('/api/sessions/saved/send',{text:'blocked'}),/Read only/);
  f.live();assert.equal(await pending,true);assert.deepEqual(f.events,['preview','live']);
+});
+
+for(const platform of ['iOS','HarmonyOS'])test(platform+' admits a scoped snapshot without enumerating native history',async()=>{
+ const f=previewPage({platform}),commands=[];
+ const key='codex-list-v1:'+f.owner.identity+':'+JSON.stringify(['',false,'all','recent']);
+ f.ui.BridgeLocalStateStorage.setItem(key,JSON.stringify({rows:[{id:'fast',title:'Snapshot'}]}));
+ f.ui.CodexBridgeNativeOffline.request=async command=>{commands.push(command);return {sessions:[],composerWritable:false};};
+ const pending=f.ui.BridgeHotOffline.startCloud();await tick();
+ assert.equal(commands.length,1);assert.equal(commands[0].type,'preview');
+ assert.equal(commands[0].snapshotOnly,true);assert.equal(commands[0].identity,f.owner.identity);
+ assert.equal(commands[0].gatewayId,f.owner.gatewayId);
+ assert.deepEqual(f.events,['preview']);assert.equal(f.ui.csrf,'');
+ assert.equal((await f.ui.OfflineChatReader.request('/api/sessions')).sessions[0].title,'Snapshot');
+ f.live();await pending;assert.deepEqual(f.events,['preview','live']);
+});
+
+test('an archive reply after backgrounding cannot reveal the cached list',async()=>{
+ const f=previewPage({delayedNative:true,platform:'iOS'}),pending=f.ui.BridgeHotOffline.startCloud();
+ f.attach();await tick();f.ui.BridgeChatForeground=false;f.completeNative();await tick();
+ assert.deepEqual(f.events,[]);assert.equal(f.ui.OfflineChatReader.enabled,false);
+ f.ui.BridgeChatForeground=true;f.live();await pending;assert.deepEqual(f.events,['live']);
+});
+
+test('a rejected owner check never displays a stored list even if it has cached rows',async()=>{
+ const f=previewPage({platform:'HarmonyOS'});
+ f.ui.BridgeLocalStateStorage.setItem('codex-list-v1:'+f.owner.identity+':[]',JSON.stringify({rows:[{id:'cached'}]}));
+ f.ui.CodexBridgeNativeOffline.request=async()=>{throw Error('Owner changed');};
+ const pending=f.ui.BridgeHotOffline.startCloud();await tick();
+ assert.deepEqual(f.events,[]);f.live();await pending;assert.deepEqual(f.events,['live']);
+});
+
+test('cloud HTTP denial cancels a pending archive read without waiting or reviving the preview',async()=>{
+ const f=previewPage({platform:'HarmonyOS',delayedNative:true}),pending=f.ui.BridgeHotOffline.startCloud();
+ f.attach();await tick();f.reject(403);await assert.rejects(pending,{status:403});
+ f.completeNative();await tick();assert.deepEqual(f.events,[]);assert.equal(f.ui.OfflineChatReader.enabled,false);
 });

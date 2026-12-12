@@ -33,6 +33,7 @@ async function fixture({missing='',auth='anonymous',hash='',language='zh',pairPe
       requests.push(url);if(options.method==='POST')writes.push({url,body:options.body});
       if(url==='/api/auth'){
         if(auth==='pending')return new Promise(()=>{});
+        if(auth==='forbidden'){window.BridgeCloudWorkbench=true;return {ok:false,status:403,json:async()=>({error:'private-token'})};}
         if(auth==='reject')throw Error('private-token-in-network-message');
         return response({authenticated:auth==='signed-in',csrf:'fixture',listCacheIdentity:cacheIdentity});
       }
@@ -75,6 +76,14 @@ test('auth hard deadline reports failure without submitting writes',async()=>{
   assert.deepEqual(ui.requests,['/api/auth']);assert.equal(ui.writes.length,0);assert.equal(ui.nodes.get('login').hidden,true);
   assert.match(ui.nodes.get('bootstrap-message').textContent,/等待网关/);
   ui.nodes.get('bootstrap-retry').onclick();assert.equal(ui.reloads,1);assert.equal(ui.location.href,'https://gateway.test/?view=phone');
+});
+
+test('cloud validation denial shows the status without leaking details or claiming a slow connection',async()=>{
+  const ui=await fixture({auth:'forbidden'});
+  assert.match(ui.nodes.get('bootstrap-message').textContent,/云连接验证未通过/);
+  const details=ui.nodes.get('bootstrap-diagnostics').textContent;
+  assert.match(details,/HTTP 403/);
+  assert.doesNotMatch(details,/private-token/);
 });
 
 test('auth rejection reports generic localized text without exposing the exception',async()=>{

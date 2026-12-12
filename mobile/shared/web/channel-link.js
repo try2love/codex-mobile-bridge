@@ -148,7 +148,8 @@
     get alternate(){return !!current;},
     get down(){return down;},
     start(){
-      if(window.fetch===routed)return;
+      // ArkWeb injects this script before the cloud host establishes its authenticated fetch.
+      if(window.BridgeCloudWorkbench||window.fetch===routed)return;
       window.fetch=routed;
       document.addEventListener('error', event=>{
         const img=event.target;
@@ -163,7 +164,7 @@
       },true);
     },
     check(reason){
-      if(document.hidden || preview)return;
+      if(window.BridgeCloudWorkbench || document.hidden || preview)return;
       if(reason==='network'){
         nextLanCheck=0;confirmAt=0;backoff=3000;lastRace=0;
         autoRoute('network');
@@ -188,6 +189,7 @@
       timer=setTimeout(()=>this.check(),backoff);
     },
     prepare(next,nonce,device){
+      if(window.BridgeCloudWorkbench)return;
       if(preview){preview.cancel();preview=null;}
       const peer={pending:0,next,nonce};preview=peer;peers.add(peer);
       const matches=a=>typeof csrf!=='undefined'&&csrf&&a.csrf===csrf;

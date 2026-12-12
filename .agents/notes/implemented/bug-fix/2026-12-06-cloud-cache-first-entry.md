@@ -16,6 +16,10 @@ Android 云入口在真实鉴权并行进行时尝试本地只读预览。原生
 
 iOS 的 previewAccount 保留平台原有 cloud gateway 摘要，鸿蒙 CloudScope 以稳定 archiveOrigin 和真实 gatewayId 计算隔离键。两端仅对当前主框架、有效页面 grant、同一账号的 valid 档案开放 list/session/transferAttachment 预览；页面认证成功前不建立在线 local.account。共享 startCloud 识别三端原生 UA，连接成功后仍使用最新导航位置。
 
+ArkWeb 在文档解析前注入直连脚本，回环页面稍后才安装带视图凭据的请求函数。直连路由在启动、探测和准备切换时重新判断云视图，避免覆盖云请求或发起直连探测。原生回环仍严格校验当前视图，授权失败只在启动诊断里展示 HTTP 状态码，保留真正超时的单独提示。
+
+iOS 与鸿蒙在离线桥就绪后主动请求原生前台状态，页面加载完成时仍会补发。已有该身份的列表快照且没有指定会话时，原生先验证档案归属和状态，直接返回只读许可，省去首屏等待整个历史库枚举的时间。没有快照或指定了会话时仍读原生目录。晚到的后台结果、被拒绝的认证和已结束的预览都不得启用列表。
+
 ## Alternatives considered
 
 只改列表存储和缓存键，改动较小，但仍要等云鉴权才看见缓存，不能解决整页“连接中”。直接把缓存认证结果当作在线权限可复用入口，却会混淆历史内容与当前授权，因此不保存或重放认证。切到独立离线 WebView 可复用原生入口，但会产生第二套页面和导航交接，且只能显示已存档的会话子集；当前方案复用同一共享工作台并合并其已保存列表。
@@ -37,6 +41,8 @@ Android Java 夹具执行生产 previewAccount 和 action 限制，覆盖当前�
 0601 的浏览器夹具未覆盖 Android WebView 的线程约束。0602 在保留的 API 35 模拟器上使用独立 cachefixture 包、真实 MainActivity/OfflineBridge/WebView 与合成回环 HTTP 服务复现：previewAccount 在后台执行页面 guard，触发 WebView.checkThread → getUrl 异常；authorizeCloud 也存在同一调用。修复后同一夹具通过 worker 校验、原生 preview 消息返回及在线档案绑定检查。新增脚本在安装前核对 APK 包名，仅操作独立夹具数据。生产脚本与真实 MessageChannel 的握手测试也通过；共五项浏览器缓存入口测试通过。
 
 iOS Swift 夹具与鸿蒙真实 SQLite 夹具覆盖新预览准入、错误账号及只读限制，共享 Node 测试覆盖 iOS/Harmony 缓存先显示和在线切换。两端原生 Test 编译通过；实体设备首屏耗时与锁屏行为未验证。
+
+2026-12-12 使用独立包名在 HarmonyOS 模拟器验证。测试保留 ArkWeb、云宿主、视图校验和原生档案，隔离替换远端业务响应。旧脚本在鉴权时得到 403 Cloud view required。修复后首次成功读取列表，再次进入同一测试电脑时，延迟 16 秒的鉴权尚未返回，已能看到只读列表。鉴权成功后恢复新建操作。Chromium 和 WebKit 另测文档开始与结束两种注入次序、缓存拒绝和实时刷新。未使用真实云账号或测量 iPhone 的公网耗时。
 
 ## Consequences
 

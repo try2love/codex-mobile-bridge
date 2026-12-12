@@ -242,21 +242,24 @@
     const ready=new Promise(resolve=>{
       let timer;
       const done=()=>{clearTimeout(timer);window.removeEventListener('codexbridge-native-offline-state',available);resolve();};
-      const available=()=>{if(window.BridgeChatForeground&&window.CodexBridgeNativeOffline)done();};
+      const available=()=>{if(!document.hidden&&window.BridgeChatForeground&&window.CodexBridgeNativeOffline)done();};
       wake=done;timer=setTimeout(done,8000);
       window.addEventListener('codexbridge-native-offline-state',available);available();
     });
     const preview=ready.then(async()=>{
-      if(stopped||!window.BridgeChatForeground||!window.CodexBridgeNativeOffline)return;
-      const archive=await window.CodexBridgeNativeOffline.request({type:'preview',action:'list',gatewayId:saved.owner.gatewayId,identity:saved.owner.identity});
-      if(stopped)return;
-      const catalog=cloudCatalog(saved,archive);
+      if(stopped||document.hidden||!window.BridgeChatForeground||!window.CodexBridgeNativeOffline)return;
+      const snapshot=cloudCatalog(saved,{});
+      // A thread link needs the native catalog. A cached list only needs native owner validation.
+      const snapshotOnly=!route()&&snapshot.sessions.length>0;
+      const archive=await window.CodexBridgeNativeOffline.request({type:'preview',action:'list',snapshotOnly,gatewayId:saved.owner.gatewayId,identity:saved.owner.identity});
+      if(stopped||!foreground()||!Array.isArray(archive?.sessions))return;
+      const catalog=archive.sessions.length?cloudCatalog(saved,archive):snapshot;
       if(!catalog.sessions.length)return;
       const v=visit={owner:saved.owner,native:true,preview:true,catalog};
       reader.enableHot((action,fields)=>transport(v,action,fields));
       document.dispatchEvent(new CustomEvent('bridge-hot-offline',{detail:{active:true}}));
       const display=await reader.request('/api/auth');
-      if(stopped){if(visit===v)finished();return;}
+      if(stopped||!foreground()||visit!==v){if(visit===v)finished();return;}
       rendering=enter({...display,sessionSync:saved.owner},{preview:true});
       await rendering;
     }).catch(()=>{});
@@ -270,6 +273,11 @@
       if(!auth.authenticated){authLost(auth.authStatus);return true;}
       csrf=auth.csrf;await enter(auth);return true;
     }catch(error){
+      if(error.status===401||error.status===403){
+        stopped=true;wake();await rendering?.catch(()=>{});
+        if(visit?.preview){finished();showLogin();}
+        throw error;
+      }
       await preview;
       if(visit?.preview){schedule();return true;}
       throw error;

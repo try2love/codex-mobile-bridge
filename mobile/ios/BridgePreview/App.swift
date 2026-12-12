@@ -844,6 +844,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 } catch { DispatchQueue.main.async { respond(nil) } }
             }
         }
+        if type == "ready", current(), cloudConnection?.origin == sourceAddress {
+            pushOfflineState()
+            respond([:])
+            return
+        }
         if type == "preview" {
             let action = event["action"] as? String ?? ""
             guard current(), ["list", "session", "transferAttachment"].contains(action),
@@ -856,7 +861,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         DispatchQueue.main.async { respond(nil) }; return
                     }
                     var payload: [String: Any]?
-                    if action == "transferAttachment" {
+                    if action == "list", event["snapshotOnly"] as? Bool == true {
+                        // The scoped list is already in the cloud host. Do not enumerate history for its first paint.
+                        payload = ["sessions": [] as [Any], "composerWritable": false]
+                    } else if action == "transferAttachment" {
                         payload = try Self.historyTransferResult(self.offlineArchive, account, action, event,
                             allowedNetwork: false, networkAvailable: false, networkEpoch: "")
                     } else {

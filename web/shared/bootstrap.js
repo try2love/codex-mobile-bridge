@@ -227,11 +227,13 @@
     if (typeof navigator !== 'undefined') lines.push(String(navigator.userAgent || '').slice(0, 256));
     return lines.join('\n');
   }
-  function fail(kind) {
+  function fail(kind, status) {
     if (complete) return false;
     if (stopped) return true;
     stopped = true;
     failureKind = kind;
+    var http = Number.isInteger(status) && status >= 400 && status < 600;
+    if (http) lastFailure = {kind: 'HTTP ' + status};
     cancelPending();
     root.hidden = false;
     root.setAttribute('data-state', 'failed');
@@ -241,6 +243,10 @@
       ? text('配对请求结果尚未确认。可重新加载查看连接状态；若仍未登录，请重新扫描新的配对码。', 'The pairing result is not confirmed. Reload to check the connection; if you are still signed out, scan a new pairing code.')
       : kind === 'script'
       ? text('部分页面组件未能启动。请重新加载；若仍失败，请检查网络或更新浏览器。', 'Some page components could not start. Reload the page; if it still fails, check your connection or update your browser.')
+      : phase === 'auth' && kind === 'connection'
+        ? window.BridgeCloudWorkbench && (status === 401 || status === 403)
+          ? text('云连接验证未通过。请返回电脑列表，重新打开这台电脑。', 'Cloud verification failed. Go back to your computers and reopen this computer.')
+          : text('无法连接网关，请检查网络后重新加载。', 'Could not reach the gateway. Check your connection and reload.')
       : phase === 'auth'
         ? text('等待网关响应时间较长。请检查网络和电脑网关，再重新加载。', 'The gateway is taking longer to respond. Check your connection and computer gateway, then reload.')
         : text('页面资源加载时间较长。请检查网络后重新加载。', 'Page resources are taking longer to load. Check your connection, then reload.');
@@ -504,7 +510,7 @@
   window.addEventListener('pagehide', function (event) { if (!event.persisted) { stopped = true; cancelPending(); } });
   beginPhase();
   window.BridgeBootstrap = {waitingForAuth: waitingForAuth, pairingSubmitted: pairingSubmitted,
-    failed: function () { return fail('connection'); }, ready: ready, readAuth: readAuth};
+    failed: function (status, timedOut) { return fail(timedOut ? 'timeout' : 'connection', status); }, ready: ready, readAuth: readAuth};
   if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', loadResources, {once: true});
   else loadResources();
 })();
