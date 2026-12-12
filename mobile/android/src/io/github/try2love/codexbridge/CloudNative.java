@@ -80,6 +80,7 @@ final class CloudNative {
             state=c.doFinal(sealed,12,sealed.length-12);
         }
         cmd.put("stateRoot",stateRoot.getAbsolutePath());
+        cmd.put("deviceModel",MobileIdentity.model());
         byte[] input=cmd.toString().getBytes(StandardCharsets.UTF_8);
         try{
             byte[] result=dispatch(input,state);

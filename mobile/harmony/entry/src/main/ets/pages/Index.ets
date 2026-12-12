@@ -167,7 +167,7 @@ struct Index {
     });
     try {
       if ((this.cloud.directory()['profiles'] as Object[] || []).length) {
-        await this.cloud.run({ 'op': 'devices', 'name': 'HarmonyOS Codex Bridge' });
+        await this.cloud.run({ 'op': 'devices' });
         if (current()) { this.rebuildHome(); }
       }
       await direct;
@@ -832,7 +832,7 @@ struct Index {
     }
     this.opening = true;
     try {
-      const value = await this.cloud.run({ 'op': 'open', 'profile': profile, 'binding': binding, 'name': 'HarmonyOS Codex Bridge' });
+      const value = await this.cloud.run({ 'op': 'open', 'profile': profile, 'binding': binding });
       if (revision !== this.cloudRevision) { return; }
       if (!this.appForeground) { this.closeCloud(); return; }
       const next = new CloudConnection(value, profile, binding, name);

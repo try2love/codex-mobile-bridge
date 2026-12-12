@@ -341,6 +341,7 @@ class MacCloudCredentialsTests(unittest.TestCase):
         secret['refresh_request_id'] = str(uuid.uuid4())
         controller.save_secret(config, secret)
         metadata = {'cloud-bindings.json': {'synthetic-binding': {'gateway_id': config['gateway_id']}},
+                    'cloud-device-aliases.json': {'synthetic-binding': 'Work phone'},
                     'cloud-access.json': {'synthetic-binding': {'allowed': True, 'revision': 7}},
                     'cloud-web-access.json': {'synthetic-scope': {'allowed': True, 'revision': 3}},
                     'cloud-profiles/' + scope(config['origin'], config['account_id']) + '/cloud-redemption.json': {

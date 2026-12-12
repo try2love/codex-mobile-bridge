@@ -295,7 +295,7 @@ class Connector:
             if pairing_context is not None and not self.authority_matches(pairing_context):
                 raise CloudError('credential_scope_mismatch')
             if action == 'delete-device':
-                config, binding = self.accounts.binding_delete_target(value)
+                config, binding = self.accounts.binding_target(value)
             else:
                 binding = str(uuid.UUID(value['binding_id']))
                 config = self.accounts.config()

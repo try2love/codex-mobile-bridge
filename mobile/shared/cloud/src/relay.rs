@@ -217,6 +217,7 @@ pub(crate) async fn login(
     mut password: String,
     saved: Vec<String>,
     reserved_accounts: &[&str],
+    device_model: &str,
 ) -> Result<CloudLogin> {
     capabilities(&origin).await?;
     let response = api(
@@ -267,7 +268,7 @@ pub(crate) async fn login(
     secret.refresh_token = v["refresh_token"].as_str().ok_or_else(invalid)?.into();
     secret.refresh_request_id.clear();
     secret.access_deadline = now() + v["expires_in"].as_i64().ok_or_else(invalid)?;
-    enroll_installation(&mut secret).await?;
+    enroll_installation(&mut secret, device_model).await?;
     Ok(CloudLogin {
         account_id: secret.account_id.clone(),
         login: secret.login.clone(),
@@ -275,15 +276,14 @@ pub(crate) async fn login(
     })
 }
 
-async fn enroll_installation(account: &mut AccountSecrets) -> Result<()> {
+async fn enroll_installation(account: &mut AccountSecrets, device_model: &str) -> Result<()> {
     let private = checked(cloud_crypto::key(&account.control_private))?;
     let public = checked(cloud_crypto::public_key(&private))?;
     let device = api(
         &account.origin,
         "/v1/installations/enroll",
         Method::POST,
-        Some(json!({"id":account.installation_id,"control_public_key":b64(&public),"name":
-            if cfg!(target_os = "android") { "Android phone" } else if cfg!(target_os = "ios") { "iPhone" } else { "Phone" }})),
+        Some(json!({"id":account.installation_id,"control_public_key":b64(&public),"name":device_model})),
         &account.access_token,
     )
     .await?;

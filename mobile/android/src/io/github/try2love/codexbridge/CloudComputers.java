@@ -114,7 +114,7 @@ final class CloudComputers {
   if(lastDirectory!=null)render(lastDirectory);
   else if(rows!=null){TextView loading=app.text(app.L("正在读取云电脑…"),14);loading.setTextColor(app.homeMutedColor());cards.add(loading);app.addHomeComputer(loading,"");}
   if(page!=null&&page.isShowing())page.refreshDirectory();
-  call(command("devices","name","Android Bridge"),v->{directoryPending=false;directoryUnavailable=false;render(v);if(page!=null&&page.isShowing())page.refreshDirectory();},
+  call(command("devices"),v->{directoryPending=false;directoryUnavailable=false;render(v);if(page!=null&&page.isShowing())page.refreshDirectory();},
    error->{directoryPending=false;directoryUnavailable=true;directoryError=error;if(lastDirectory!=null)render(lastDirectory);else clearCards();if(rows!=null){TextView failure=app.text(error,14);cards.add(failure);app.addHomeComputer(failure,"");}if(page!=null&&page.isShowing())page.refreshDirectory();});
  }
  private void clearCards(){for(android.view.View card:cards)app.removeHomeComputer(card);cards.clear();}
@@ -196,7 +196,7 @@ final class CloudComputers {
   String title=app.L(previous.isEmpty()?"配对云电脑":"重新配对");
   new AlertDialog.Builder(app).setTitle(title).setMessage(name+"\n"+app.L("在这台电脑显示云服务配对二维码，然后扫描完成配对。"))
    .setNegativeButton(app.L("取消"),null).setPositiveButton(app.L("继续"),(d,w)->{
-    JSONObject cmd=command("requestPairing","profile",profile,"gateway",gateway,"name","Android Bridge");
+    JSONObject cmd=command("requestPairing","profile",profile,"gateway",gateway);
     try{if(!previous.isEmpty())cmd.put("replacesBinding",previous);}catch(JSONException error){throw new AssertionError(error);}
     call(cmd,v->{
      lastDirectory=null;refresh();if(page!=null&&page.isShowing())page.refreshDirectory();String binding=v.optString("binding");if(binding.isEmpty())binding=v.optString("binding_id");
@@ -217,7 +217,7 @@ final class CloudComputers {
    }).show();
  }
  private void pair(String profile,String binding,String name,String code){
-  call(command("pair","profile",profile,"binding",binding,"name","Android Bridge","code",code),v->{
+  call(command("pair","profile",profile,"binding",binding,"code",code),v->{
    lastDirectory=null;refresh();if(page!=null&&page.isShowing())page.refreshDirectory();
    app.message(app.L("扫码配对已提交，请刷新电脑状态。")+(v.optString("safety").isEmpty()?"":"\n"+v.optString("safety")));
   });
@@ -249,7 +249,7 @@ final class CloudComputers {
   if(opening)return;
   boolean reuse=app.sameCloudView(profile,binding);
   leave();opening=true;if(!reuse)app.cloudProgress(name);app.requestConnection(userRequested);
-  call(command("open","profile",profile,"binding",binding,"name","Android Bridge"),v->{
+  call(command("open","profile",profile,"binding",binding),v->{
    opening=false;
    if(v.has("entry")){
     String resolved=v.isNull("name")?name:v.optString("name");JSONObject route=new JSONObject();

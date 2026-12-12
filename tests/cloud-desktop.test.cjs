@@ -69,6 +69,14 @@ test('deleting a cloud device requires one binding and its exact account and gat
   }
 });
 
+test('local cloud device names require the exact account, gateway and binding and can be cleared',()=>{
+  const value={action:'rename-device',origin:'https://relay.example.test',account_id:'11111111-1111-4111-8111-111111111111',gateway_id:'22222222-2222-4222-8222-222222222222',binding_id:'33333333-3333-4333-8333-333333333333',profile_id:'f'.repeat(64),device_alias:'Pixel 10'};
+  for(const device_alias of ['','工作手机','iPhone'])assert.deepEqual(validateCloud({...value,device_alias}),{...value,device_alias});
+  for(const change of [{gateway_id:undefined},{binding_id:'any'},{profile_id:'a'},{account_id:undefined},{device_alias:undefined},{device_alias:'x'.repeat(81)},{device_alias:'A\nB'},{device_alias:'\u202eName'},{allowed:true}]){
+    assert.throws(()=>validateCloud({...value,...change}));
+  }
+});
+
 test('email codes require an explicit server and email scope and never accept tokens or passwords',()=>{
   const value={action:'signup-verify',origin:'https://relay.example.test',login:'email@example.test',verification_code:'012345'};
   assert.deepEqual(validateCloud(value),value);

@@ -69,7 +69,25 @@
 #cloud-renewal [data-cloud-redeem]:not([hidden]) + [data-cloud-sponsor] {margin-top:10px}
 .cloud-device-pairing img {width:176px}
 .cloud-device-pairing [data-cloud-copy-pairing] {display:block;margin:10px auto 0}
-.cloud-settings-dialog [data-cloud-delete] {color:var(--error,#ae3027)}
+.cloud-settings-dialog [data-cloud-delete] {margin-inline-end:auto;color:var(--error,#ae3027);border-color:transparent;background:transparent}
+#cloud-device-settings :is(h2,.hint,.cloud-device-name) {overflow-wrap:anywhere}
+#cloud-device-settings button:focus-visible {outline:2px solid color-mix(in srgb,var(--text,#202631) 50%,transparent);outline-offset:2px}
+#cloud-device-settings .cloud-device-identity {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#cloud-device-settings [data-cloud-device-info] {display:grid;min-width:0;overflow-wrap:anywhere}
+#cloud-device-settings [data-cloud-device-suffix] {color:var(--muted);font-variant-numeric:tabular-nums}
+#cloud-device-settings.is-paired .section-head {justify-content:center}
+#cloud-device-settings.is-paired h2::before {
+  content:"✓";display:grid;place-items:center;margin:0 auto 12px;width:48px;height:48px;border-radius:50%;
+  background:color-mix(in srgb,var(--success,#15794d) 10%,transparent);color:var(--success,#15794d);font:600 24px/1 system-ui;
+}
+#cloud-device-settings.is-paired .cloud-device-identity {padding:12px 14px;border-radius:10px;background:var(--soft,#f4f6fa)}
+#cloud-device-settings.is-paired [data-cloud-device-state] {color:var(--success,#15794d);font-size:13px}
+#cloud-device-settings [data-cloud-device-editor] {margin-top:16px}
+#cloud-device-settings .cloud-device-name {display:flex;align-items:center;gap:8px;margin-top:6px}
+#cloud-device-settings .cloud-device-name input {min-width:0;flex:1;margin:0}
+#cloud-device-settings .cloud-device-name input:focus {outline:2px solid color-mix(in srgb,var(--text,#202631) 34%,transparent);outline-offset:1px}
+#cloud-device-settings .cloud-device-name button {flex:none}
+#cloud-device-settings [data-cloud-device-done] {min-width:80px}
 .cloud-web-qr-dialog {--dialog-width:380px}
 .cloud-web-qr-dialog .section-head {align-items:flex-start}
 .cloud-web-qr-dialog h2 {margin:0;overflow-wrap:anywhere}

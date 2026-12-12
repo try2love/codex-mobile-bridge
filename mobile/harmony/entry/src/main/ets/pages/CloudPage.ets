@@ -66,7 +66,7 @@ export struct CloudPage {
   private async refresh(): Promise<void> {
     if (this.busy) { return; } const revision = this.revision; this.busy = true; this.error = '';
     try {
-      const value = await this.cloud.run({ 'op': 'devices', 'name': 'HarmonyOS Codex Bridge' });
+      const value = await this.cloud.run({ 'op': 'devices' });
       if (revision !== this.revision) { return; }
       this.profiles = value['profiles'] as CloudProfile[] || []; this.devices = value['devices'] as CloudDevice[] || [];
       this.error = (value['errors'] as string[] || []).join('\n');
@@ -99,7 +99,7 @@ export struct CloudPage {
   }
   private async pair(device: CloudDevice): Promise<void> {
     if (device.status === 'pending' && device.binding_id) { this.pairProfile = device.profile; this.pairBinding = device.binding_id; this.safety = device.safety || ''; return; }
-    const command: ArchiveObject = { 'op': 'requestPairing', 'profile': device.profile, 'gateway': device.gateway.id, 'name': 'HarmonyOS Codex Bridge' };
+    const command: ArchiveObject = { 'op': 'requestPairing', 'profile': device.profile, 'gateway': device.gateway.id };
     if (!['unpaired', 'pending'].includes(device.status)) {
       const confirmed = await this.getUIContext().getPromptAction().showDialog({ title: this.L('重新配对这台电脑？'), message: this.L('确认后重新核对电脑上的配对码。'),
         buttons: [{ text: this.L('取消'), color: this.c('muted') }, { text: this.L('继续'), color: this.c('text') }] }).then(value => value.index === 1);

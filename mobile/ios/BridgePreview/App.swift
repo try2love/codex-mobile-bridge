@@ -10,13 +10,16 @@ import Security
 import Darwin
 
 enum MobileClientIdentity {
-    static let userAgent: String = {
+    static let model: String = {
         var hardware = utsname()
         let identified = uname(&hardware) == 0
         let size = MemoryLayout.size(ofValue: hardware.machine)
         let model = identified ? withUnsafePointer(to: &hardware.machine) {
             $0.withMemoryRebound(to: CChar.self, capacity: size) { String(cString: $0) }
         } : "iPhone"
+        return model
+    }()
+    static let userAgent: String = {
         let version = Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ??
             Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
@@ -444,7 +447,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if cloudProfiles.isEmpty { renderCloud(["profiles": []]); return }
         cloudRefreshing = true
         if let directory = cloudLastDirectory { renderCloud(directory) }
-        cloudAction(["op": "devices", "name": "iOS Codex Bridge"], failed: { [weak self] reason in
+        cloudAction(["op": "devices"], failed: { [weak self] reason in
             guard let self else { return }; self.cloudRefreshing = false; self.cloudDirectoryUnavailable = true
             if let directory = self.cloudLastDirectory { self.renderCloud(directory) }
             self.cloudRows?.addArrangedSubview(self.label(reason, size: 14, secondary: true))
@@ -571,7 +574,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         present(alert, animated: true)
     }
     private func pairCloud(_ profile: String, gateway: String, binding: String, name: String) {
-        var request: [String: Any] = ["op": "requestPairing", "profile": profile, "gateway": gateway, "name": "iOS Codex Bridge"]
+        var request: [String: Any] = ["op": "requestPairing", "profile": profile, "gateway": gateway]
         if !binding.isEmpty { request["replacesBinding"] = binding }
         cloudAction(request) { [weak self] value in
             guard let self, let pending = value["binding"] as? String, !pending.isEmpty else { return }
@@ -581,7 +584,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func pairCloudCode(_ profile: String, binding: String, name: String) {
         let choice = UIAlertController(title: MobileStrings.text("扫码配对"), message: MobileStrings.text("在电脑云服务页面生成配对二维码。"), preferredStyle: .alert)
         func pair(_ code: String) {
-            self.cloudAction(["op": "pair", "profile": profile, "binding": binding, "code": code, "name": "iOS Codex Bridge"]) { value in
+            self.cloudAction(["op": "pair", "profile": profile, "binding": binding, "code": code]) { value in
                 self.cloudLastDirectory = nil
                 if value["status"] as? String == "pending" { self.cloudNotice = "配对已提交，请刷新云电脑状态。" }
                 self.cloudDirectory()
@@ -619,7 +622,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         NSLayoutConstraint.activate([panel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             panel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24), panel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -24)])
         panel.addArrangedSubview(button(MobileStrings.text("取消")) { [weak self] in self?.home() })
-        cloudAction(["op": "open", "profile": profile, "binding": binding, "name": "iOS Codex Bridge"], failed: { [weak self] reason in
+        cloudAction(["op": "open", "profile": profile, "binding": binding], failed: { [weak self] reason in
             self?.home(); self?.info(reason)
         }) { [weak self] value in
             guard let self else { return }

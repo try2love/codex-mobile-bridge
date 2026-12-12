@@ -75,6 +75,7 @@ enum MobileCloud {
                 var excluded = root, values = URLResourceValues(); values.isExcludedFromBackup = true
                 try excluded.setResourceValues(values)
                 var command = input; command["stateRoot"] = root.path
+                command["deviceModel"] = MobileClientIdentity.model
                 let raw = try JSONSerialization.data(withJSONObject: command)
                 let result = String(decoding: raw, as: UTF8.self).withCString { command in saved.withCString { state in
                     cloudCall(command, state, { text, _ in

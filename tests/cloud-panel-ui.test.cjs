@@ -509,6 +509,12 @@ test('pairing explains scan consent and shows gateway progress without another a
   await ui.directoryChanged();
   assert.deepEqual(ui.calls.filter(call=>call.action==='access'),[]);
   assert.equal(ui.node('device-controls').hidden,false);
+  assert.equal(ui.node('device-title').textContent,'配对成功');
+  assert.equal(ui.node('delete').hidden,true);
+  assert.equal(ui.node('device-editor').hidden,true);
+  await ui.node('device-done').onclick();
+  assert.equal(ui.device().open,false);
+  assert.equal(ui.calls.some(call=>['rename-device','delete-device'].includes(call.action)),false);
   assert.equal(row().querySelector('[data-cloud-allow]').checked,true);
   assert.ok(ui.node('devices').querySelector('[data-cloud-device="old-phone"]'));
   assert.ok(ui.node('devices').querySelector('[data-cloud-device="other-phone"]'));
@@ -531,6 +537,32 @@ test('pairing shows the required replacement before scan and never retries an un
   assert.equal(ui.calls.some(call=>call.action==='access'),false);
 });
 
+test('a local name survives refresh while editing and can be cleared without touching access',async()=>{
+  const ui=fixture();await signedIn(ui);ui.language('en');
+  const phone={binding_id:'device-one',device_name:'Pixel 10',trusted:true,allowed:true,remote_status:'active'};
+  ui.responses.devices={devices:[phone,{...phone,binding_id:'device-two'}]};
+  ui.setRequest(payload=>{
+    if(payload.action!=='rename-device')return ui.respond(payload);
+    phone.device_alias=payload.device_alias;
+    return {binding_id:phone.binding_id,device_alias:phone.device_alias};
+  });
+  await ui.directoryChanged();ui.openDevice(phone.binding_id);
+  const input=ui.node('device-alias');
+  assert.equal(input.placeholder,'Pixel 10');
+  input.value='  Work phone  ';input.oninput();await ui.directoryChanged();ui.language('zh');
+  assert.equal(input.value,'  Work phone  ');
+  await ui.node('device-done').onclick();
+  assert.equal(ui.device().open,false);
+  assert.match(ui.node('devices').querySelector('[data-cloud-device="device-one"]').textContent,/Work phone.*Pixel 10/);
+  assert.doesNotMatch(ui.node('devices').querySelector('[data-cloud-device="device-two"]').textContent,/Work phone/);
+  ui.openDevice(phone.binding_id);
+  ui.node('device-reset').onclick();await ui.node('device-done').onclick();
+  assert.doesNotMatch(ui.node('devices').textContent,/Work phone/);
+  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),['Work phone',''].map(device_alias=>({
+    action:'rename-device',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,binding_id:phone.binding_id,device_alias
+  })));
+});
+
 test('deleting a paired phone confirms its identity and never removes another row or accepts a late directory',async()=>{
   const ui=fixture();await signedIn(ui);
   const target={binding_id:'target-phone',device_name:'iPhone',trusted:true,allowed:false,online:false,remote_status:'disabled',safety_code:'12345678 9ABCDEF0'};
@@ -539,10 +571,10 @@ test('deleting a paired phone confirms its identity and never removes another ro
   ui.openDevice(target.binding_id);
   const button=()=>ui.node('delete');
   let prompt;
-  ui.language('zh');assert.equal(button().textContent,'删除');
+  ui.language('zh');assert.equal(button().textContent,'解除配对…');
   ui.context.window.confirm=message=>{prompt=message;return false;};
   await button().onclick();
-  assert.match(prompt,/从本电脑删除 iPhone · 9ABCDEF0.*重新配对/);
+  assert.match(prompt,/解除与 iPhone · 9ABCDEF0 的配对.*重新配对/);
   assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
 
   let read,complete;
@@ -554,14 +586,14 @@ test('deleting a paired phone confirms its identity and never removes another ro
   const polling=ui.directoryChanged();
   ui.context.window.confirm=()=>true;
   const deleting=button().onclick();
-  ui.language('en');assert.equal(button().textContent,'Delete');assert.equal(button().disabled,true);
+  ui.language('en');assert.equal(button().textContent,'Unpair…');assert.equal(button().disabled,true);
   assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[{action:'delete-device',origin:account.origin,account_id:account.account_id,gateway_id:account.gateway_id,binding_id:target.binding_id}]);
   complete({deleted_binding_id:target.binding_id});await deleting;
   read({devices:[target,other]});await polling;
   assert.equal(ui.device().open,false);
   assert.equal(ui.node('devices').querySelector('[data-cloud-device="target-phone"]'),null);
   assert.ok(ui.root().querySelector('[data-cloud-allow="other-phone"]').checked);
-  assert.equal(ui.node('result').textContent,'Cloud device deleted.');
+  assert.equal(ui.node('result').textContent,'Device unpaired.');
 });
 
 test('an unconfirmed deletion keeps the row and does not retry on refresh or language change',async()=>{

@@ -78,6 +78,18 @@ fn field<'a>(input: &'a Value, name: &str) -> Result<&'a str> {
         .and_then(Value::as_str)
         .context("请求字段无效")
 }
+// Installation enrollment and the encrypted pairing proof must describe the
+// same device. Never take the computer alias or the user's personal device name.
+fn installation_label(input: &Value) -> &str {
+    let label = input["deviceModel"].as_str().unwrap_or_default().trim();
+    if label.is_empty() || label.chars().any(char::is_control) || label.eq_ignore_ascii_case("unknown") {
+        return if cfg!(target_os = "android") { "Android" }
+            else if cfg!(target_os = "ios") { "iOS" }
+            else if cfg!(target_env = "ohos") { "HarmonyOS" }
+            else { "Bridge Mobile" };
+    }
+    &label[..label.floor_char_boundary(100)]
+}
 fn login_origin(input: &Value) -> Result<&str> {
     match field(input, "serverType")? {
         "official" => {
@@ -216,7 +228,7 @@ async fn action(
             .map(|(_, p)| p.account.as_str()).collect::<Vec<_>>();
         let login = relay::login(
             origin.into(), field(&input,"login")?.into(), field(&input,"password")?.into(),
-            existing, &reserved,
+            existing, &reserved, installation_label(&input),
         ).await?;
         let id = profile_id(origin, &login.account_id);
         let old = replace.filter(|old| *old != id).and_then(|old| store.profiles.remove(old));
@@ -239,7 +251,7 @@ async fn action(
     if op == "devices" {
         use futures_util::{StreamExt, stream};
         use std::sync::Mutex;
-        let name = input["name"].as_str().unwrap_or("Bridge Mobile");
+        let name = installation_label(&input);
         let selected: Vec<_> = store
             .profiles
             .iter()
@@ -375,7 +387,7 @@ async fn action(
             item = relay::request_pairing(&vault.credentials, item.gateway, &vault.account, replace.map(str::to_owned)).await?;
         }
         let binding = item.binding_id.clone();
-        let (_, state) = verified_device(&mut vault, item, field(&input, "name")?, &mut checkpoint).await?;
+        let (_, state) = verified_device(&mut vault, item, installation_label(&input), &mut checkpoint).await?;
         return Ok(json!({"binding":binding,"status":state.status,"safety":state.safety_code}));
     }
     let binding = field(&input, "binding")?;
@@ -396,7 +408,7 @@ async fn action(
     }
     let devices = relay::devices(&vault.credentials, &vault.origin, &vault.account).await?;
     let item = devices.into_iter().find(|d| d.binding_id == binding).context("同账号设备列表中找不到此电脑")?;
-    let (client, state) = verified_device(&mut vault, item, field(&input, "name")?, &mut checkpoint).await?;
+    let (client, state) = verified_device(&mut vault, item, installation_label(&input), &mut checkpoint).await?;
     if op == "verify" || state.status != "active" {
         return Ok(json!({"status":state.status,"safety":state.safety_code}));
     }
@@ -613,6 +625,15 @@ pub(crate) fn fixture_root() -> std::path::PathBuf {
 mod tests {
     use super::*;
     #[test]
+    fn enrollment_and_pairing_use_only_a_bounded_device_model() {
+        assert_eq!(installation_label(&json!({"deviceModel":"  Pixel 9 ", "name":"My computer"})), "Pixel 9");
+        let fallback = installation_label(&json!({})).to_owned();
+        for invalid in ["", " unknown ", "a\nb"] {
+            assert_eq!(installation_label(&json!({"deviceModel":invalid,"name":"private name"})), fallback);
+        }
+        assert_eq!(installation_label(&json!({"deviceModel":"机".repeat(50)})), "机".repeat(33));
+    }
+    #[test]
     fn server_type_owns_destination() {
         assert_eq!(
             login_origin(&json!({"serverType":"official"})).unwrap(),
@@ -823,7 +844,7 @@ mod profile_edit_tests {
             }
             paths
         });
-        let result = relay::login(origin, "fixture".into(), "fixture".into(), Vec::new(), &[&account]).await;
+        let result = relay::login(origin, "fixture".into(), "fixture".into(), Vec::new(), &[&account], "Test model").await;
         assert!(result.unwrap_err().to_string().contains("已有独立配置"));
         assert_eq!(server.join().unwrap(),["/v1/capabilities","/v1/auth/login","/v1/auth/logout"]);
     }

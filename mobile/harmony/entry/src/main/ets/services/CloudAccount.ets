@@ -1,3 +1,4 @@
+import { MobileIdentity } from './MobileIdentity';
 import { CloudDiagnostics } from './CloudDiagnostics';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -71,6 +72,7 @@ export class CloudAccount {
     const command: ArchiveObject = {};
     for (const key of Object.keys(input)) { command[key] = input[key]; }
     command['stateRoot'] = this.root;
+    command['deviceModel'] = MobileIdentity.model();
     const stage = ['devices', 'open', 'close', 'notificationSources'].includes(input['op'] as string) ? 'native.' + input['op'] : 'native.account';
     const started = Date.now(); CloudDiagnostics.record(stage, 'queued');
     const execute = async (): Promise<ArchiveObject> => {

@@ -32,10 +32,21 @@
   deviceDialog.id='cloud-device-settings';deviceDialog.className='network-dialog cloud-settings-dialog';
   deviceDialog.setAttribute('aria-labelledby','cloud-device-title');
   deviceDialog.innerHTML=`<div class="section-head"><h2 id="cloud-device-title" data-cloud-device-title></h2><button type="button" data-cloud-close-device data-close="cloud-device-settings" data-i18n="Close">Close</button></div>
-    <p class="hint" data-cloud-device-state role="status"></p>
+    <div class="cloud-device-identity">
+      <div data-cloud-device-info hidden><strong data-cloud-device-model></strong><span class="hint" data-cloud-device-suffix></span></div>
+      <span class="hint" data-cloud-device-state role="status"></span>
+    </div>
     <div class="cloud-device-pairing" data-cloud-device-pairing hidden><p class="hint" data-cloud-device-replaces hidden></p><div class="qr-body"><img data-cloud-pairing-image width="176" height="176" hidden></div>
     <button type="button" data-cloud-copy-pairing data-i18n="Copy pairing code" hidden>Copy pairing code</button></div>
-    <div class="actions" data-cloud-device-controls hidden><button type="button" data-cloud-delete data-i18n="Delete">Delete</button></div>
+    <div data-cloud-device-editor hidden>
+      <label for="cloud-device-alias" data-i18n="Local device name">Local device name</label>
+      <div class="cloud-device-name"><input id="cloud-device-alias" type="text" data-cloud-device-alias autocomplete="off" maxlength="80">
+        <button type="button" data-cloud-device-reset data-i18n="Restore name">Restore name</button></div>
+    </div>
+    <div class="actions" data-cloud-device-controls hidden>
+      <button type="button" data-cloud-delete data-i18n="Unpair…">Unpair…</button>
+      <button type="button" class="primary" data-cloud-device-done data-i18n="Done">Done</button>
+    </div>
     <p class="hint cloud-result" data-cloud-device-result role="status"></p>`;
   dialog.id='cloud-login-dialog';dialog.className='cloud-login-dialog';
   dialog.setAttribute('aria-labelledby','cloud-login-title');dialog.setAttribute('aria-describedby','cloud-login-help');
@@ -103,6 +114,8 @@
     redirect_forbidden:'The cloud server redirected the request. Use its exact HTTPS origin.',
     network_or_certificate_error:'Cannot connect to the cloud server. Check the network and HTTPS certificate.',
     device_identity_mismatch:'The registered gateway identity does not match this desktop.',
+    invalid_device_alias:'Enter a device name with up to 80 printable characters.',
+    device_alias_unavailable:'Could not save the local device name.',
     gateway_not_connected:'The cloud gateway is not connected. Keep the gateway running and wait for automatic connection.',
     device_proof_unavailable:'The encrypted device proof is unavailable or its identity changed. Refresh the device list and verify the safety code.',
     device_proof_capacity_reached:'The local device verification limit has been reached. This device cannot be added.',
@@ -512,8 +525,9 @@
     renderDevices(visible);
     if(deviceDialog.open)renderDeviceDetails(currentDevice(visible));
   }
+  function deviceSuffix(item){return item.safety_code?.split(' ').at(-1)||item.binding_id.slice(-8);}
   function deviceLabel(item){
-    const name=item.device_name||t('Phone'), suffix=item.safety_code?.split(' ').at(-1)||item.binding_id.slice(-8);
+    const name=item.device_alias||item.device_name||t('Phone'), suffix=deviceSuffix(item);
     return `${name} · ${suffix}`;
   }
   function connectionAllowed(item){return item.allowed===true&&item.remote_status==='active'&&item.trusted&&!item.device_revoked;}
@@ -538,7 +552,8 @@
     const current=()=>!busy&&scope===accountScope()&&entry===deviceRows.get(binding);
     gear.onclick=()=>{
       if(!current()||deviceDialog.open)return;
-      selectedDevice={scope,binding};$('device-result').textContent='';
+      selectedDevice={scope,binding,pairing:entry.item.remote_status==='pending'};$('device-result').textContent='';
+      $('device-alias').value=entry.item.device_alias||'';
       renderDeviceDetails(entry.item);deviceDialog.showModal();$('close-device').focus();
     };
     toggle.onchange=()=>{
@@ -553,7 +568,7 @@
     const scope=accountScope(),bindings=new Set(visible.map(item=>item.binding_id));
     for(const binding of deviceRows.keys())if(!bindings.has(binding))deviceRows.delete(binding);
     const rows=visible.map(item=>{
-      const binding=item.binding_id,name=deviceLabel(item),status=deviceSummary(item);
+      const binding=item.binding_id,name=deviceLabel(item),status=(item.device_alias&&item.device_name?item.device_name+'  ':'')+deviceSummary(item);
       const entry=deviceRows.get(binding)||createDeviceRow(binding,scope);
       entry.item=item;deviceRows.set(binding,entry);
       const {row,heading,summary,gear,toggle}=entry;
@@ -581,6 +596,8 @@
   }
   function clearDeviceDetails(){
     $('device-title').textContent='';$('device-state').textContent='';$('device-replaces').textContent='';
+    $('device-model').textContent='';$('device-suffix').textContent='';
+    $('device-alias').value='';$('device-alias').placeholder='';$('device-editor').hidden=true;
     $('pairing-image').removeAttribute('src');$('pairing-image').hidden=true;
     $('device-pairing').hidden=$('device-controls').hidden=true;
     $('delete').setAttribute('data-cloud-delete','');
@@ -588,8 +605,19 @@
   function renderDeviceDetails(item){
     if(!item){deviceDialog.close();return;}
     const pending=item.remote_status==='pending',name=deviceLabel(item),allowed=connectionAllowed(item);
-    $('device-title').textContent=name;
-    $('device-state').textContent=pending?pairingStatus(item):t(item.sync_state==='unconfirmed'?'Connection blocked locally; cloud permission unconfirmed':allowed?'Connection allowed':item.trusted?'Connection disabled; verified keys are kept':'Waiting for desktop permission');
+    const management=!pending&&!selectedDevice.pairing,success=selectedDevice.pairing&&allowed&&item.sync_state!=='unconfirmed';
+    const status=pending?pairingStatus(item):t(item.sync_state==='unconfirmed'?'Connection blocked locally; cloud permission unconfirmed':allowed?'Connection allowed':item.trusted?'Connection disabled; verified keys are kept':'Waiting for desktop permission');
+    deviceDialog.classList.toggle('is-paired',success);
+    $('device-title').textContent=success?t('Pairing successful'):management?item.device_alias||item.device_name||t('Phone'):name;
+    $('device-info').hidden=!management&&!success;
+    $('device-model').textContent=success||item.device_alias?item.device_name||t('Phone'):'';
+    $('device-suffix').textContent=format('Device identifier {id}',{id:deviceSuffix(item)});
+    $('device-state').textContent=status;
+    $('close-device').hidden=success;
+    $('device-editor').hidden=!management||!item.trusted;
+    $('device-alias').disabled=busy||$('device-editor').hidden;
+    $('device-alias').placeholder=item.device_name||t('Phone');
+    $('device-reset').disabled=busy||!$('device-alias').value;
     $('device-pairing').hidden=!pending;$('device-controls').hidden=pending;
     const image=pending&&!item.scan_verified?item.pairing_image:'';
     const qr=$('pairing-image');qr.alt=t('Cloud pairing QR');qr.hidden=!image;
@@ -601,8 +629,9 @@
       $('device-replaces').textContent=format('Replaces {name}',{name:old?deviceLabel(old):item.replaces_binding_id.slice(-8)});
     }
     const remove=$('delete');
-    remove.setAttribute('data-cloud-delete',pending?'':item.binding_id);
-    remove.setAttribute('aria-label',format('Delete {name}',{name}));remove.disabled=busy||pending||!!directoryError||!!state.credentials_migration_required;
+    remove.hidden=!management;
+    remove.setAttribute('data-cloud-delete',management?item.binding_id:'');
+    remove.setAttribute('aria-label',format('Unpair {name}',{name}));remove.disabled=busy||!management||!!directoryError||!!state.credentials_migration_required;
   }
   async function refreshDirectory(){
     if(!directoryDirty||busy||directoryReading||!state.configured||state.enabled===false||state.credentials_migration_required||document.hidden||root.closest('[hidden]')||profiles&&!accountDialog.open)return;
@@ -615,7 +644,7 @@
   }
   function directoryChanged(){directoryDirty=true;return refreshDirectory();}
   async function call(action,extra={}){
-    if(busy||state.credentials_migration_required&&['entitlement','redeem','access','delete-device'].includes(action))return;
+    if(busy||state.credentials_migration_required&&['entitlement','redeem','access','delete-device','rename-device'].includes(action))return;
     if(action==='signup-code'&&(authView!=='register'||!$('login').reportValidity()||($('server').value==='custom'&&!$('origin').reportValidity())))return;
     if(action==='signup-verify'&&(authView!=='register'||!$('login-form').reportValidity()))return;
     if(action==='register'){
@@ -635,7 +664,7 @@
       }
       return !state.configured||expectedAccount===accountScope();
     };
-    if(action==='access'||deleting)directoryRevision++;
+    if(action==='access'||deleting||action==='rename-device')directoryRevision++;
     const expectedDirectory=directoryRevision;
     if(action==='access'){
       devices=devices.map(item=>item.binding_id===extra.binding_id?{...item,allowed:false,sync_state:'unconfirmed'}:item);
@@ -673,11 +702,19 @@
         if(accountScope(result)!==expectedAccount||result.credentials_migration_required!==false)throw Error('Cloud sign-in migration could not be confirmed. Refresh status before trying again.');
         update(result);directoryError='';migrated=true;setResult(serviceMessages[action]);return;
       }
+      if(action==='rename-device'){
+        if(expectedDirectory!==directoryRevision)return;
+        if(result?.binding_id!==extra.binding_id||result.device_alias!==extra.device_alias)throw Error(errors.device_alias_unavailable);
+        devices=devices.map(item=>item.binding_id===extra.binding_id?{...item,device_alias:result.device_alias}:item);
+        setResult('');
+        if(currentDevice()?.binding_id===extra.binding_id)deviceDialog.close();
+        return;
+      }
       if(deleting){
         if(expectedDirectory!==directoryRevision)return;
         if(result?.deleted_binding_id!==extra.binding_id)throw Error(errors.device_delete_unconfirmed);
         devices=devices.filter(item=>item.binding_id!==extra.binding_id);
-        setResult('Cloud device deleted.');return;
+        setResult('Device unpaired.');return;
       }
       if(action==='web-access'){
         if(accountScope(result)!==expectedAccount||result.web_access?.allowed!==extra.allowed||result.web_access?.revision!==extra.expected_revision+1)throw Error('Web access status could not be confirmed. Refresh before trying again.');
@@ -727,7 +764,7 @@
         if(loginScopeIsCurrent())setResult(confirmedLogin?serviceMessages.loginUnconfirmed:error.message,true);
         return;
       }
-      if(deleting&&expectedDirectory!==directoryRevision)return;
+      if((deleting||action==='rename-device')&&expectedDirectory!==directoryRevision)return;
       if(action==='register'){clearRegistration();authView='login';}
       if(action==='logout'){
         if(!logoutScopeIsCurrent())return;
@@ -965,6 +1002,21 @@
   };
   $('close-renewal').onclick=()=>renewalDialog.close();
   $('close-device').onclick=()=>deviceDialog.close();
+  $('device-alias').oninput=()=>{$('device-reset').disabled=busy||!$('device-alias').value;};
+  $('device-reset').onclick=()=>{
+    $('device-alias').value='';$('device-reset').disabled=true;$('device-alias').focus();
+  };
+  $('device-alias').onkeydown=event=>{
+    if(event.key==='Enter'&&!event.isComposing){event.preventDefault();$('device-done').onclick();}
+  };
+  $('device-done').onclick=()=>{
+    const item=currentDevice();if(busy||!item||$('device-controls').hidden)return;
+    const alias=$('device-alias').value.trim();
+    if($('device-editor').hidden||alias===(item.device_alias||'')){deviceDialog.close();return;}
+    if(Array.from(alias).length>80||/[\p{C}\p{Zl}\p{Zp}]/u.test(alias)){setResult(errors.invalid_device_alias,true);$('device-alias').focus();return;}
+    const {origin,account_id,gateway_id}=state;
+    return call('rename-device',{origin,account_id,gateway_id,binding_id:item.binding_id,device_alias:alias});
+  };
   for(const modal of [renewalDialog,deviceDialog])modal.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   renewalDialog.addEventListener('close',()=>{if(!renewalDialog.open)focusCloudAction();});
   deviceDialog.addEventListener('close',()=>{
@@ -977,7 +1029,7 @@
   $('delete').onclick=()=>{
     const item=currentDevice();if(busy||!item||$('delete').disabled)return;
     const {origin,account_id,gateway_id}=state;
-    if(!window.confirm(format('Delete {name} from this computer? The device will be disconnected and must pair again to reconnect.',{name:deviceLabel(item)})))return;
+    if(!window.confirm(format('Unpair {name}? This device will be disconnected and must pair again to reconnect.',{name:deviceLabel(item)})))return;
     return call('delete-device',{origin,account_id,gateway_id,binding_id:item.binding_id});
   };
   $('copy-pairing').onclick=async()=>{
