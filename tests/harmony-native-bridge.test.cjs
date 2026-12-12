@@ -115,3 +115,11 @@ test('Harmony cloud requests use only current native capabilities at their exact
  await assert.rejects(f.http.json(origin,'/api/auth','cloud:'+grant));
  assert.equal(f.requests.length,1);
 });
+
+test('the current native language can be read only on the bound foreground page',()=>{
+ const {bridge,guard,saved,base}=fixture();
+ const prompt=value=>bridge.prompt(base+'/', 'codexbridge-language:fixture-secret',value);
+ assert.equal(prompt(''),'zh');assert.equal(saved.size,0);
+ assert.equal(prompt('en'),'saved');assert.equal(prompt(''),'en');
+ guard.foreground=false;assert.equal(prompt(''),null);
+});

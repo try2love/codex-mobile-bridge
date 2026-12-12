@@ -111,3 +111,17 @@ test('cloud retry renews its capability without reusing the previous secret or l
  }
  assert.equal(connection.resume('http://127.0.0.1:5678/?client=claude#cmb-cloud='+old),'http://127.0.0.1:1234/?client=claude#cmb-cloud='+next);
 });
+
+test('Harmony returns to computers only for a foreground main-frame home tap on this gateway',()=>{
+ const {page,closed,url:setUrl}=fixture(),url='codexbridge://home';
+ assert.equal(page.interceptNavigation(url,true),true);
+ page.guard.touch();page.interceptNavigation(url,false);
+ page.interceptNavigation(url+'?from=other',true);
+ page.guard.foreground=false;page.interceptNavigation(url,true);
+ assert.deepEqual(closed,[]);
+ page.guard.foreground=true;setUrl('https://different.example');page.guard.touch();page.interceptNavigation(url,true);
+ assert.deepEqual(closed,[]);
+ setUrl('https://gateway.example');page.guard.touch();page.interceptNavigation(url+'/',true);
+ assert.equal(closed.length,1);assert.equal(page.inWeb,false);
+ page.inWeb=true;page.interceptNavigation(url,true);assert.equal(closed.length,1);
+});

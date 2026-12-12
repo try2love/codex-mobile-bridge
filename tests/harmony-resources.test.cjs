@@ -13,7 +13,7 @@ test('Harmony prepares the shared phone scripts and serves the complete offline 
   for(const [mode,folder] of [['light','values'],['dark','values-night']]){
    const palette=JSON.parse(fs.readFileSync(path.join(temporary,'ui',mode+'.json'))),source=fs.readFileSync('mobile/android/res/'+folder+'/colors.xml','utf8');
    for(const key of ['page','surface','text','muted','accent'])assert.equal(palette[key],source.match(new RegExp('<color name="settings_'+key+'">([^<]+)</color>'))[1]);
-   for(const [name,android] of [['computer','ic_computer'],['cloud','ic_cloud'],['settings','ic_settings'],['bell','ic_bell']]){
+   for(const [name,android] of [['computer','ic_computer'],['cloud','ic_cloud'],['settings','ic_settings'],['bell','ic_bell'],['eye','ic_menu_eye'],['eye-off','ic_menu_eye_off']]){
     const vector=fs.readFileSync('mobile/android/res/drawable/'+android+'.xml','utf8'),svg=fs.readFileSync(path.join(temporary,'ui',mode,name+'.svg'),'utf8');
     for(const row of vector.matchAll(/android:pathData="([^"]+)"/g))assert(svg.includes(row[1]));
    }

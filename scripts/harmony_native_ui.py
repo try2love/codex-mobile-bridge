@@ -14,7 +14,7 @@ def prepare(root: Path, destination: Path):
     icons = {'computer': 'ic_computer', 'bell': 'ic_bell', 'settings': 'ic_settings',
              'cloud': 'ic_cloud', 'more': 'ic_more', 'chevron': 'ic_chevron_right',
              'refresh': 'ic_menu_refresh_cw', 'appearance': 'ic_menu_palette',
-             'user': 'ic_menu_user_round', 'apps': 'ic_menu_monitor'}
+             'user': 'ic_menu_user_round', 'eye': 'ic_menu_eye', 'eye-off': 'ic_menu_eye_off'}
     for mode, folder in [('light', 'values'), ('dark', 'values-night')]:
         palette = {row.attrib['name'].removeprefix('settings_'): row.text
                    for row in ET.parse(android / 'res' / folder / 'colors.xml').getroot()}

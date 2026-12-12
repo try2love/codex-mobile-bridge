@@ -7,7 +7,7 @@ export class WebScriptLoader {
     connectionName: string = '', routeBound: boolean = false): string {
     const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
     let script = '';
-    const names = ['channel-link.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js'];
+    const names = ['channel-link.js', 'offline-shell/native-list.js', 'mobile-ui.js', 'mobile-clipboard.js', 'mobile-system-bars.js'];
     if (includeOffline) { names.push('mobile-offline.js'); }
     for (const name of names) {
       const source = decoder.decodeToString(context.resourceManager.getRawFileContentSync('generated/' + name));

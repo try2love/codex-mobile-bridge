@@ -434,6 +434,13 @@ struct Index {
     this.watchConnection();
   }
   private interceptNavigation(target: string, mainFrame: boolean): boolean {
+    if (target === 'codexbridge://home' || target === 'codexbridge://home/') {
+      if (mainFrame && this.inWeb && this.controllerAttached &&
+        this.guard.accepts(this.controller.getUrl(), this.controller.getUrl()) && this.guard.consumeTouch()) {
+        this.home();
+      }
+      return true;
+    }
     if (!mainFrame && target === 'about:blank') { return false; }
     if (!GatewayUrl.sameOrigin(target, this.guard.base)) { return true; }
     // ArkWeb can report the HTTP response before onPageBegin. Register the
@@ -1388,7 +1395,7 @@ struct Index {
               PhoneDivider()
               PhoneRow({ label: '刷新页面', icon: 'refresh', action: () => { this.refreshPage(); } })
               if (this.clientIconsAvailable) {
-                PhoneRow({ label: this.clientIconsHidden ? '显示底部 APP 图标' : '隐藏底部 APP 图标', icon: 'apps', action: () => { this.toggleClientIcons(); } })
+                PhoneRow({ label: this.clientIconsHidden ? '显示底部 APP 图标' : '隐藏底部 APP 图标', icon: this.clientIconsHidden ? 'eye' : 'eye-off', action: () => { this.toggleClientIcons(); } })
                   .transition(TransitionEffect.OPACITY)
               }
             }.width(260).borderRadius(16).clip(true).shadow({ radius: 16, color: '#22000000', offsetY: 4 })

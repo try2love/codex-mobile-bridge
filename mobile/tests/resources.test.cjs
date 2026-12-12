@@ -75,6 +75,10 @@ test('packaged offline routes load the gateway shell and its public chat compone
   assert.equal(manifest['/index.html'], manifest['/']);
   assert.match(asset('/'), /<html data-bridge-offline /);
   for (const id of ['app','sidebar','sessions','chat','timeline','messages']) assert.ok(asset('/').includes('id="'+id+'"'),id);
+  const controls = fs.readFileSync(path.join(output, 'native-list.js'), 'utf8');
+  assert.ok(controls.includes(read('web/features/clients/project-order.js')));
+  assert.ok(controls.includes('.project-move'));
+  assert.ok(!Object.values(manifest).includes('native-list.js'));
   assert.match(asset('/timeline.js'), /class ChatTimeline/);
   assert.match(asset('/app.js'), /class |function renderList/);
   for (const name of ['client-navigation.css','desktop-sessions.css','style.css','vendor/markdown-it.min.js']) {
@@ -100,7 +104,8 @@ test('ordinary APK and push Gradle package the same scripts without overlapping 
     assert.equal(new Set(names).size, names.length);
   }
   const loader = read('mobile/android/src/io/github/try2love/codexbridge/MobileWebScripts.java');
-  assert.deepEqual([...loader.match(/for\(String asset:new String\[\]\{([^}]+)\}/)[1].matchAll(/"([^"]+\.js)"/g)].map(([, name]) => name), android);
+  assert.deepEqual([...loader.match(/for\(String asset:new String\[\]\{([^}]+)\}/)[1].matchAll(/"([^"]+\.js)"/g)].map(([, name]) => name),
+    [android[0], 'offline-shell/native-list.js', ...android.slice(1)]);
   assert.match(loader, /throw new IllegalStateException\("Missing mobile layout",e\)/);
 });
 

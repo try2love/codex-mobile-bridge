@@ -1640,10 +1640,45 @@ test('按项目调整位置只改变当前身份和当前 Agent 的项目顺序'
   await expect(names).toHaveText(['Beta','Alpha','Gamma']);
   await page.evaluate(()=>{listRenderStamp='';renderList();});
   await expect(names).toHaveText(['Beta','Alpha','Gamma']);
-  await page.evaluate(()=>{listIdentity='b'.repeat(64);listRenderStamp='';renderList();});
+  await page.evaluate(()=>{listIdentity='b'.repeat(64);renderList();});
   await expect(names).toHaveText(['Alpha','Beta','Gamma']);
-  await page.evaluate(()=>{listIdentity='a'.repeat(64);clientNavigation.provider='codex:'+'1'.repeat(32);listRenderStamp='';renderList();});
+  await page.evaluate(()=>{listIdentity='a'.repeat(64);clientNavigation.provider='codex:'+'1'.repeat(32);renderList();});
   await expect(names).toHaveText(['Alpha','Beta','Gamma']);
   await page.evaluate(()=>{$('list-mode').value='recent';renderList();});
   await expect(page.locator('#sessions .project-move')).toHaveCount(0);
+});
+
+test('旧版云页面使用原生项目排序，重新渲染后不重复添加按钮',async({page})=>{
+  await ready(page,'session-menu');
+  await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
+  await page.evaluate(()=>{
+    BridgeUpdates.suspend();
+    const data=new Map();
+    window.BridgeCloudWorkbench=true;
+    window.BridgeLocalStateStorage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+    listIdentity='c'.repeat(64);
+    listRows=['Alpha','Beta'].map((title,i)=>({...listRows[0],id:'legacy-'+i,title,projectKey:title,projectName:title,recency:5-i}));
+    listHasMore=false;currentId=null;$('list-mode').value='project';
+    // Older pages supplied groups and session IDs, but no order function or group keys.
+    window.paintLegacy=()=>{
+      window.arrangeChatProjects=()=>{};
+      listRenderStamp='';renderList();
+      for(const group of $('sessions').querySelectorAll('.project-group'))delete group.dataset.project;
+      window.arrangeChatProjects=undefined;
+    };
+    window.paintLegacy();
+  });
+  const read=name=>readFileSync(path.resolve(__dirname,'../..',name),'utf8');
+  await page.evaluate('(()=>{'+read('web/features/clients/project-order.js')+
+    '\nwindow.BridgeListControls={arrangeChatProjects,desktopProjectKey,rules:'+
+    JSON.stringify(read('web/features/clients/project-order.css').trim().split(/\r?\n/))+'};})();\n'+
+    read('mobile/shared/web/mobile-ui.js').replaceAll('__BRIDGE_CLIPBOARD_TOKEN__','fixture'));
+  const buttons=page.locator('#sessions .project-move'),names=page.locator('#sessions .project-group-name');
+  await expect(buttons).toHaveCount(4);
+  await buttons.nth(1).click();
+  await expect(names).toHaveText(['Beta','Alpha']);
+  await page.evaluate(()=>{window.paintLegacy();document.dispatchEvent(new Event('bridge-authenticated'));});
+  await expect(names).toHaveText(['Beta','Alpha']);
+  await expect(buttons).toHaveCount(4);
+  expect(await page.evaluate(()=>Object.keys(localStorage).some(key=>key.startsWith('project-order-v1:')))).toBe(false);
 });

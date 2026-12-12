@@ -4923,6 +4923,7 @@ const en={
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}
+if(typeof window!=='undefined'&&['en','zh'].includes(window.BridgeNativeLanguage?.value))lang=window.BridgeNativeLanguage.value;
 const zh=Object.fromEntries(Object.entries(en).filter(([,value])=>value!=='').map(([key,value])=>[value,key]));
 function translateEnglish(source){
   if(typeof source==='string')source=source.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');

@@ -77,6 +77,7 @@
   "/client-lifecycle.css": "features/clients/client-lifecycle.css",
   "/client-navigation.css": [
     "features/clients/client-navigation.css",
+    "features/clients/project-order.css",
     "hosts/mobile-navigation.css",
     "layouts/medium/client-navigation.css",
     "layouts/compact/client-navigation.css",
@@ -86,7 +87,7 @@
     "features/clients/client-management.css"
   ],
   "/client-lifecycle.js": "features/clients/client-lifecycle.js",
-  "/client-navigation.js": "features/clients/client-navigation.js",
+  "/client-navigation.js": ["features/clients/project-order.js", "features/clients/client-navigation.js"],
   "/desktop-sessions.css": [
     "features/clients/desktop-sessions.css",
     "layouts/wide/desktop-sessions.css",

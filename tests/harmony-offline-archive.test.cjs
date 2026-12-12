@@ -34,8 +34,8 @@ test('retained history reports channel and quantities and stays readable without
   const [retained]=await f.archive.available();
   assert.equal(retained.bytes,body+Buffer.byteLength(part)+1024);
   const size=(retained.bytes/1024).toFixed(1)+' KB';
-  assert.equal(retained.summary('zh'),'已移除连接\n1 个会话，2 轮交互，约 '+size);
-  assert.equal(retained.summary('en'),'Removed connection\n1 chat, 2 turns, ~'+size);
+  assert.equal(retained.summary('zh'),'gateway.example（已移除）\n1 个会话，2 轮交互，约 '+size);
+  assert.equal(retained.summary('en'),'gateway.example (removed)\n1 chat, 2 turns, ~'+size);
   assert.equal((await f.archive.list(retained)).composerWritable,false);
   assert.equal((await f.archive.page(retained,f.session,{})).rows.length,2);
  }finally{f.close();}
@@ -221,5 +221,25 @@ test('self-hosted handoff links the existing archive only after fresh native ide
   await b.bridge.move('https://gateway.example');const linked=await f.archive.forAddress(target);assert.equal(linked.id,old.id);
   target='https://other.example';b.bridge.http.json=async()=>({...b.proof,sessionSync:{...b.proof.sessionSync,identity:'c'.repeat(64)}});
   await assert.rejects(b.bridge.move('https://gateway.example'));assert.equal(await f.archive.forAddress(target),null);
+ }finally{f.close();}
+});
+
+test('a retained record has one last verified channel across migration, switching and removal',async()=>{
+ const f=await fixture();
+ try{
+  await f.merge({turns:[{id:'t',questionTime:1,messages:[message('a','A',0)]}]});
+  const bind=url=>f.archive.bind(url,'Computer',f.account.gateway,f.account.identity);
+  const local='http://192.168.1.9:8787',domain='https://custom.example',tunnel='https://temporary.example/d/'+'d'.repeat(32);
+  await bind(local);await bind(domain);await bind(tunnel);await bind(local);
+  f.sql.exec('DROP TABLE archive_channels');
+  await f.archive.init();
+  const current=async()=>(await f.archive.available())[0].summary('zh').split('\n')[0];
+  assert.equal(await current(),'192.168.1.9:8787');
+  await bind(tunnel);assert.equal(await current(),'temporary.example');
+  for(const url of [local,domain,tunnel,'https://gateway.example'])await f.archive.unlinkRoute(url);
+  assert.equal(await current(),'temporary.example（已移除）');
+  assert.equal(await f.archive.forAddress(tunnel),null);
+  const [saved]=await f.archive.available();
+  assert.equal((await f.archive.page(saved,f.session,{})).rows.length,1);
  }finally{f.close();}
 });

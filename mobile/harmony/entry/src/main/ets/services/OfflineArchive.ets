@@ -10,14 +10,16 @@ export class ArchiveAccount {
   status: string = '';
   epoch: number = 0;
   revision: string = '0';
-  channels: string[] = [];
+  channel: string = '';
+  removed: boolean = false;
   chats: number = 0;
   turns: number = 0;
   bytes: number = 0;
 
   summary(language: string): string {
     const en = language === 'en';
-    const route = this.channels.map(address => address.endsWith('.cloud.codexbridge.invalid') ? (en ? 'Cloud' : '云服务') : address).join(' / ');
+    const label = this.gateway.startsWith('cloud:') ? (en ? 'Cloud' : '云服务') : this.channel;
+    const route = this.removed && label ? label + (en ? ' (removed)' : '（已移除）') : label;
     const amount = en ? this.chats + (this.chats === 1 ? ' chat, ' : ' chats, ') + this.turns + (this.turns === 1 ? ' turn' : ' turns') :
       this.chats + ' 个会话，' + this.turns + ' 轮交互';
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -39,6 +41,7 @@ export class OfflineArchive {
       'PRAGMA foreign_keys=ON', 'PRAGMA secure_delete=ON',
       'CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY,gateway TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,epoch INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,UNIQUE(gateway,identity))',
       'CREATE TABLE IF NOT EXISTS routes(address TEXT PRIMARY KEY,account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE)',
+      'CREATE TABLE IF NOT EXISTS archive_channels(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,label TEXT NOT NULL)',
       'CREATE TABLE IF NOT EXISTS sessions(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,id TEXT NOT NULL,title TEXT NOT NULL,synced INTEGER NOT NULL,complete INTEGER NOT NULL,epoch INTEGER NOT NULL,PRIMARY KEY(account,id))',
       'CREATE TABLE IF NOT EXISTS turns(account INTEGER NOT NULL,session TEXT NOT NULL,id TEXT NOT NULL,asked INTEGER NOT NULL,suppressed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(account,session,id),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE)',
       'CREATE TABLE IF NOT EXISTS records(account INTEGER NOT NULL,session TEXT NOT NULL,key TEXT NOT NULL,turn TEXT NOT NULL,asked INTEGER NOT NULL,position REAL NOT NULL,visible INTEGER NOT NULL,version TEXT NOT NULL,synced INTEGER NOT NULL,content TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(account,session,key),FOREIGN KEY(account,session,turn) REFERENCES turns(account,session,id) ON DELETE CASCADE)',
@@ -55,6 +58,9 @@ export class OfflineArchive {
       'CREATE TABLE IF NOT EXISTS composer(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,session TEXT NOT NULL,revision INTEGER NOT NULL,content TEXT NOT NULL,pending INTEGER NOT NULL,active INTEGER NOT NULL,title TEXT NOT NULL,changed INTEGER NOT NULL,PRIMARY KEY(account,session))',
       'CREATE TABLE IF NOT EXISTS appearance(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,content TEXT NOT NULL)'
     ]) { await this.db.run(sql); }
+    // A successful bind replaces its route. The latest remaining row is the best legacy label.
+    const legacy = await this.db.rows('SELECT r.address FROM routes r JOIN accounts a ON a.id=r.account WHERE a.gateway NOT LIKE \'cloud:%\' AND NOT EXISTS(SELECT 1 FROM archive_channels c WHERE c.account=r.account) AND r.rowid=(SELECT MAX(rowid) FROM routes WHERE account=r.account)');
+    for (const row of legacy) { await this.rememberChannel(row[0] as string); }
     const recordColumns = await this.db.rows('PRAGMA table_info(records)');
     if (!recordColumns.some(row => row[1] === 'needs_parts')) { await this.db.run('ALTER TABLE records ADD COLUMN needs_parts INTEGER NOT NULL DEFAULT 0'); }
     const partColumns = await this.db.rows('PRAGMA table_info(parts)');
@@ -82,6 +88,12 @@ export class OfflineArchive {
     const rows = await this.db.rows('SELECT a.* FROM accounts a JOIN routes r ON r.account=a.id WHERE r.address=?', [address]);
     return rows.length ? this.accountRow(rows[0]) : null;
   }
+  private async rememberChannel(address: string): Promise<void> {
+    // Display only. Never persist a pairing fragment, relay path or loopback capability here.
+    const host = address.replace(/^https?:\/\//, '').split(/[/?#]/)[0];
+    if (!host || host.includes('@') || host.endsWith('.cloud.codexbridge.invalid')) { return; }
+    await this.db.run('INSERT OR REPLACE INTO archive_channels(account,label) SELECT account,? FROM routes WHERE address=?', [host, address]);
+  }
   async bind(address: string, name: string, gateway: string, identity: string): Promise<ArchiveAccount> {
     if (!/^(?:[a-f0-9]{32}|cloud:[a-f0-9]{64})$/.test(gateway) || !/^[a-f0-9]{64}$/.test(identity)) { throw new Error('无效离线身份'); }
     await this.transaction(async () => {
@@ -90,6 +102,7 @@ export class OfflineArchive {
       await this.db.run("INSERT OR IGNORE INTO accounts(gateway,identity,name,status) VALUES(?,?,?,'valid')", [gateway, identity, name]);
       await this.db.run("UPDATE accounts SET name=?,epoch=epoch+CASE WHEN status='valid' THEN 0 ELSE 1 END,status='valid' WHERE gateway=? AND identity=?", [name, gateway, identity]);
       await this.db.run('INSERT OR REPLACE INTO routes(address,account) SELECT ?,id FROM accounts WHERE gateway=? AND identity=?', [address, gateway, identity]);
+      if (!gateway.startsWith('cloud:')) { await this.rememberChannel(address); }
     });
     const account = await this.forAddress(address); if (!account) { throw new Error('无法绑定离线身份'); } return account;
   }
@@ -263,11 +276,9 @@ export class OfflineArchive {
     const accounts: ArchiveAccount[] = [];
     for (const row of rows) {
       const account = this.accountRow(row);
-      const routes = await this.db.rows('SELECT address FROM routes WHERE account=? ORDER BY address', [account.id]);
-      for (const route of routes) {
-        const address = (route[0] as string).split(/[?#]/)[0].replace(/^https?:\/\//, '').split('/')[0];
-        if (address && !address.includes('@')) { account.channels.push(address); }
-      }
+      const channel = await this.db.rows("SELECT COALESCE((SELECT label FROM archive_channels WHERE account=?),''),NOT EXISTS(SELECT 1 FROM routes WHERE account=?)", [account.id, account.id]);
+      account.channel = channel[0][0] as string;
+      account.removed = channel[0][1] === 1;
       const counts = await this.db.rows('SELECT COUNT(DISTINCT session), COUNT(*) FROM turns WHERE account=? AND suppressed=0', [account.id]);
       account.chats = counts[0][0] as number;
       account.turns = counts[0][1] as number;

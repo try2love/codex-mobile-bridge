@@ -28,6 +28,11 @@
     '.bridge-mobile .composer { padding-bottom: 8px; }',
     '.bridge-mobile input:not([type=checkbox]):not([type=radio]), .bridge-mobile textarea { font-size: max(16px, 1em); }'
   ];
+  // The ArkWeb arrow inset varies with stylesheet timing. Size to the selected
+  // text and reserve explicit space for one arrow, even on older gateways.
+  if (globalThis.navigator?.userAgent?.includes('ArkWeb/')) {
+    layoutRules.push(`@supports (field-sizing:content){html.bridge-mobile .chat-list-toolbar select,html.bridge-mobile .ds-list .chat-list-toolbar .ds-surface{field-sizing:content;width:auto!important;appearance:none;padding:6px 20px 6px 7px;background:var(--raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23868d99' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.25 6 7.75 9.5 4.25'/%3E%3C/svg%3E") no-repeat right 5px center}}`);
+  }
   let waitingForSheet = false;
   function installRules() {
     const sheet = Array.from(document.styleSheets).find(s => s.href && new URL(s.href).origin === location.origin);
@@ -48,6 +53,45 @@
   if (window === window.top) document.addEventListener('bridge-theme-change', event => {
     if (['system', 'light', 'dark'].includes(event.detail?.theme)) window.prompt('codexbridge-theme:__BRIDGE_CLIPBOARD_TOKEN__', event.detail.theme);
   });
+  // 2.2.3 already groups rows, but predates project keys on the DOM and move buttons.
+  // Only adapt authenticated legacy lists. Current gateways own their own rendering.
+  const controls = window.BridgeListControls;
+  function legacyLists() {
+    if (!controls || app.hidden || window.OfflineChatReader?.cold || typeof window.arrangeChatProjects === 'function') return;
+    if (typeof listIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(listIdentity)) return;
+    document.removeEventListener('bridge-authenticated', legacyLists);
+    const sheet = Array.from(document.styleSheets).find(s => s.href && new URL(s.href).origin === location.origin);
+    if (sheet) for (const rule of controls.rules) sheet.insertRule(rule, sheet.cssRules.length);
+    function decorate(root, desktop) {
+      if (app.hidden || !listIdentity || root.querySelector('.project-order')) return;
+      const groups = [...root.children].filter(item => item.classList.contains('project-group'));
+      if (groups.length < 2) return;
+      const rows = new Map((desktop ? desktopSessions.rows : listRows).map(row =>
+        [desktop ? row.id : JSON.stringify([row.host || 'local', row.id]), row]));
+      for (const group of groups) {
+        const first = group.querySelector('.session');
+        if (!first) return;
+        const row = rows.get(desktop ? first.dataset.id : JSON.stringify([first.dataset.host || 'local', first.dataset.id]));
+        if (!row) return;
+        const key = desktop ? controls.desktopProjectKey(row, row.cwd || BridgeI18n.t('电脑上的聊天')) : row.projectKey;
+        if (!key) return;
+        group.dataset.project = key;
+      }
+      const provider = desktop ? desktopSessions.provider : clientNavigation.activeClient?.() || clientNavigation.provider;
+      controls.arrangeChatProjects(root, listIdentity, provider);
+    }
+    const watch = (root, desktop) => {
+      if (!root) return;
+      new MutationObserver(() => decorate(root, desktop)).observe(root, {childList:true});
+      decorate(root, desktop);
+    };
+    watch(document.getElementById('sessions'), false);
+    if (typeof desktopSessions !== 'undefined') watch(desktopSessions.rowsRoot, true);
+  }
+  if (controls) {
+    document.addEventListener('bridge-authenticated', legacyLists);
+    if (!app.hidden) legacyLists();
+  }
   // Cloud download authorization belongs to the current native view.
   if (window === window.top) document.addEventListener('click', event => {
     if (!window.BridgeCloudWorkbench || !window.BridgeMobileCapabilities?.fileDownload

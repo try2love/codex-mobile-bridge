@@ -343,7 +343,8 @@ function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.susp
 async function start(pairingToken=null){
   if(window.OfflineChatReader?.cold){
     const archive=await window.OfflineChatReader.openArchive();
-    if(['en','zh'].includes(archive.uiLanguage)){$('phone-language').value=archive.uiLanguage;$('phone-language').onchange();}
+    const language=window.BridgeNativeLanguage?.value||archive.uiLanguage;
+    if(['en','zh'].includes(language)){$('phone-language').value=language;$('phone-language').onchange();}
     csrf=archive.csrf;
     return enter(archive,{preview:true});
   }
@@ -352,7 +353,8 @@ async function start(pairingToken=null){
   if(passwordLogin){address.searchParams.delete('login');history.replaceState(null,'',address.pathname+address.search+address.hash);}
   if(!passwordLogin&&pairingToken===null&&await window.BridgeHotOffline?.startCloud())return;
   const auth=window.BridgeBootstrap?.readAuth?await window.BridgeBootstrap.readAuth(signal=>api('/api/auth',undefined,signal)):await api('/api/auth');
-  if(['en','zh'].includes(auth.uiLanguage)){$('phone-language').value=auth.uiLanguage;$('phone-language').onchange();}
+  const language=window.BridgeNativeLanguage?.value||auth.uiLanguage;
+  if(['en','zh'].includes(language)){$('phone-language').value=language;$('phone-language').onchange();}
   if(passwordLogin){csrf=auth.csrf;showLogin(auth.passwordless,auth.loginStatus);return;}
   if(pairingToken!==null){
     try{window.BridgeBootstrap?.pairingSubmitted();const result=await api('/api/pair',{token:pairingToken});csrf=result.csrf;await enter();return;}
@@ -419,8 +421,9 @@ async function enter(authInfo,{preview=false}={}){
     if(window.OfflineChatReader?.cold){
       const name=verified.computer?.name||t('离线');
       $('connected-computer').dataset.deviceName=name;$('connected-computer').title=name;$('computer-name').textContent=name;
-    }else{refreshComputer();accountsPanel?.refresh();}
+    }else refreshComputer();
     const clientsReady=clientNavigation.refresh();
+    if(!window.OfflineChatReader?.cold)accountsPanel?.refresh();
     if(isCodexClient(clientNavigation.provider))loadList(true).catch(async e=>{await clientsReady.catch(()=>{});if(isCodexClient(clientNavigation.provider))toast(e);});
     return clientsReady;
   };
@@ -571,7 +574,8 @@ function renderChatTitle(view=state){
 function renderList(){
   if(currentId&&isCodexClient(clientNavigation.provider))renderChatTitle();
   const displayedRows=listRows.map(row=>pinRow(row));
-  const stamp=JSON.stringify([$('list-mode').value,currentId,currentHost,listHasMore,BridgeI18n.locale(),availableSources,listRows.length?null:[listComplete,listReadFinished],displayedRows.map(row=>[row.id,row.host,row.title,row.projectKey,row.projectName,row.hostLabel,row.recency,row.lastUserInputAt,row.bridgePinned,row.pinPending,row.archived,row.access,row.orphanedSideChat])]);
+  const listProvider=clientNavigation.activeClient?.()||clientNavigation.provider;
+  const stamp=JSON.stringify([$('list-mode').value,listIdentity,listProvider,currentId,currentHost,listHasMore,BridgeI18n.locale(),availableSources,listRows.length?null:[listComplete,listReadFinished],displayedRows.map(row=>[row.id,row.host,row.title,row.projectKey,row.projectName,row.hostLabel,row.recency,row.lastUserInputAt,row.bridgePinned,row.pinPending,row.archived,row.access,row.orphanedSideChat])]);
   if(stamp===listRenderStamp&&$('sessions').children.length){renderActivity();return;}
   listRenderStamp=stamp;
   const scrollTop=$('sessions').scrollTop;
@@ -605,7 +609,7 @@ function renderList(){
     if(grouped){button.title=[chat.title,sourceLabel(sessionAccess(chat.access)),chat.orphanedSideChat?t('侧边聊天（主聊天不可用）'):'',chat.pinPending?t('置顶设置待同步'):''].filter(Boolean).join(' · ');button.setAttribute('aria-label',button.title);}
     button.onclick=()=>openChat(chat.id,chat.host).catch(e=>toast(e));bindSessionMenu(button,chat);parent.append(button);
   }
-  if(grouped&&groups.size>1)arrangeChatProjects($('sessions'),listIdentity,clientNavigation.activeClient?.()||clientNavigation.provider);
+  if(grouped&&groups.size>1)arrangeChatProjects($('sessions'),listIdentity,listProvider);
   if(listHasMore){const more=el('button','plain',t('加载更多聊天'));more.id='sessions-more';more.type='button';more.onclick=()=>loadList().catch(error=>toast(error));$('sessions').append(more);}
   if(!listRows.length)$('sessions').append(el('p','muted',t(listComplete?'没有找到聊天。':listReadFinished?'暂不可用':'正在读取…')));renderActivity();$('sessions').scrollTop=scrollTop;
 }

@@ -21,6 +21,15 @@ def build(destination):
             if route.fullmatch(name):
                 paths.add(name)
     destination.mkdir(parents=True, exist_ok=True)
+    # Private native injection only. Older gateways have project groups but no move
+    # controls. Use the same renderer and stylesheet as current gateways.
+    clients = web / 'features/clients'
+    controls = (clients / 'project-order.js').read_text(encoding='utf-8')
+    rules = (clients / 'project-order.css').read_text(encoding='utf-8').splitlines()
+    (destination / 'native-list.js').write_text(
+        "(()=>{if(window!==window.top||window.BridgeListControls)return;\n" + controls +
+        "\nwindow.BridgeListControls={arrangeChatProjects,desktopProjectKey,rules:" +
+        json.dumps(rules) + "};})();\n", encoding='utf-8')
     manifest = {}
     for path in sorted(paths - {'/', '/index.html'}):
         target = destination / path[1:]
