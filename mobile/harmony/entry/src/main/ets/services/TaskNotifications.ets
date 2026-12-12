@@ -173,8 +173,11 @@ export class TaskNotifications {
   visibility(foreground: boolean): void { this.foreground = foreground; this.restart(); }
   private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel(); }
   private current(generation: number): boolean {
-    return generation === this.generation && this.foreground && !!this.base && !!this.cookie &&
-      (this.enabled() || this.updatesEnabled?.() === true) && DeviceBinding.cookies(this.base) === this.cookie;
+    if (generation !== this.generation || !this.foreground || !this.base || !this.cookie ||
+      !(this.enabled() || this.updatesEnabled?.() === true)) { return false; }
+    // ArkWeb may still be starting when the foreground or network callback arrives.
+    try { return DeviceBinding.cookies(this.base) === this.cookie; }
+    catch { return false; }
   }
   private restart(): void {
     this.stop(); const generation = this.generation;

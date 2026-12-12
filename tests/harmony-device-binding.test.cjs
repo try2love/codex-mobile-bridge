@@ -21,7 +21,7 @@ function fixture(){
   const text=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/'+name+'.ets','utf8').replace(/^import .*;\r?\n/gm,'').replaceAll('export class','class');
   vm.runInContext(stripTypeScriptTypes(text)+'\nglobalThis.'+name+'='+name+';',context);
  }
- return {Binding:context.DeviceBinding,assets,installed,cookieReads,proof:value=>proof=value,cookie:value=>cookie=value,requests:()=>requests};
+ return {Binding:context.DeviceBinding,cloud:context.CloudScope,assets,installed,cookieReads,proof:value=>proof=value,cookie:value=>cookie=value,requests:()=>requests};
 }
 const base='https://gateway.example/d/'+'a'.repeat(32),token='x'.repeat(43),cookie='codex_mobile_session='+token;
 test('Harmony reads no Cookie for an empty address and handles native missing-cookie errors',()=>{
@@ -36,6 +36,17 @@ test('Harmony reads no Cookie for an empty address and handles native missing-co
  const failure=Object.assign(new Error('Unexpected ArkWeb failure'),{code:401});
  f.cookie(failure);
  assert.throws(()=>f.Binding.cookies(base),error=>error===failure);
+ const source={origin:'http://127.0.0.1:32123',authority:'a'.repeat(32)};
+ f.cloud.add(source);assert.equal(f.Binding.cookies(source.origin),'cloud:'+source.authority);
+ assert.equal(f.cookieReads.length,2,'Cloud capabilities never use WebView cookies');
+});
+test('Harmony missing WebView cookies can restore a saved binding without deleting it on a read error',async()=>{
+ const f=fixture();await f.Binding.capture(base,cookie,'codex_mobile_session');
+ f.cookie(Object.assign(Error('No valid cookie'),{code:17100002}));
+ assert.equal(await f.Binding.restore(base,()=>true),true);assert.equal(f.assets.size,1);assert.equal(f.installed.length,1);
+ f.cookie(Object.assign(Error('Web engine unavailable'),{code:17100001}));
+ await assert.rejects(f.Binding.restore(base,()=>true),{code:17100001});
+ assert.equal(f.assets.size,1);assert.equal(f.requests(),1);
 });
 test('Harmony binding tokens stay in unlocked-device assets and restore only after same-gateway verification',async()=>{
  const f=fixture();await f.Binding.capture(base,cookie,'codex_mobile_session');assert.equal(f.assets.size,1);
