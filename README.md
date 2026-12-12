@@ -413,6 +413,8 @@ npm run desktop
 
 构建步骤（在当前项目的 Python 虚拟环境中执行）：
 
+macOS 构建目标为 13.0。请使用支持该系统版本的 CPython 3.13 创建虚拟环境，例如 Python.org 通用构建或 Python Build Standalone；不要使用 Xcode 附带的 Python。Mac 构建还需要 Go 1.27.3，从已锁定的 Cloudflare 源码生成兼容旧系统的隧道程序。构建会检查 Python，成品验收会逐一检查原生助手和依赖的最低系统版本；仅设置环境变量不能降低已有二进制的系统要求。
+
 ```bash
 python -m pip install -r requirements-desktop.txt
 python scripts/build-desktop.py

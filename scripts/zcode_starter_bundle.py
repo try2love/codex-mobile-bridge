@@ -5,8 +5,12 @@ import json
 import plistlib
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.macos_compat import minimum_version, verify_binary
 
 NAME = 'CMBZCodePipeStarter'
 IDENTIFIER = 'io.github.try2love.codexmobilebridge.zcode-pipe-starter'
@@ -52,15 +56,17 @@ def prepare(app):
     flags = [option for arch in arches for option in ('-arch', arch)]
     info = {'CFBundleIdentifier': IDENTIFIER, 'CFBundleExecutable': NAME, 'CFBundleName': NAME,
             'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0',
-            'LSUIElement': True, HASH_KEY: hashes}
+            'LSUIElement': True, 'LSMinimumSystemVersion': minimum_version(), HASH_KEY: hashes}
     helper.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=helper.parent) as temporary:
         staged = Path(temporary)/helper.name
         executable = staged/'Contents/MacOS'/NAME
         executable.parent.mkdir(parents=True)
-        subprocess.run(['/usr/bin/clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Os', *flags,
+        subprocess.run(['/usr/bin/clang', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Os',
+                        '-mmacosx-version-min='+minimum_version(), *flags,
                         '-framework', 'AppKit', '-framework', 'Security', str(SOURCE), '-o', str(executable)],
                        check=True)
+        verify_binary(executable)
         (staged/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
         staged.rename(helper)
 
