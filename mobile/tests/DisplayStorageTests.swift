@@ -7,6 +7,7 @@ import Foundation
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let manager = FileManager.default
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        try verifyStorage(root.appendingPathComponent("sandbox", isDirectory: true))
         let a = String(repeating: "a", count: 32), b = String(repeating: "b", count: 32)
         let direct = a + "\0token1", cloud = "https://cloud-one.invalid\0cloud", other = "https://cloud-two.invalid\0cloud"
         func read(_ binding: String, _ gateway: String? = nil, _ key: String = "appearance") throws -> Any {
@@ -54,5 +55,37 @@ import Foundation
         check(DisplayStorage.gateway(["authenticated": true, "displayPreferences": ["version": 2, "gatewayId": a]]) == nil)
         check(DisplayStorage.gateway(["authenticated": true, "displayPreferences": ["version": 1, "gatewayId": "cloud-account"]]) == nil)
         print("PASS production Swift display storage: \(checks) assertions; isolated directory, no iPhone runtime")
+    }
+
+    static func verifyStorage(_ home: URL) throws {
+        let manager = FileManager.default
+        let files: [(String, AppStorage.Part)] = [
+            ("Library/Application Support/OfflineArchive/history.sqlite", .archive),
+            ("Library/Application Support/OfflineArchive/history.sqlite-wal", .journal),
+            ("Library/Application Support/OfflineArchive/history.sqlite-shm", .journal),
+            ("Library/Application Support/display-cache/appearance", .settings),
+            ("Library/Application Support/cloud-state-v1/config", .settings),
+            ("Library/WebKit/WebsiteData/session", .web),
+            ("Library/Cookies/Cookies.binarycookies", .web),
+            ("Library/Caches/app/WebKit/NetworkCache/record", .webCache),
+            ("Library/Caches/OfflineAttachmentView/preview", .attachments),
+            ("Library/Caches/unrelated", .otherCache),
+            ("tmp/bridge-download-example/file", .downloads),
+            ("Documents/example", .other)
+        ]
+        var expected: [AppStorage.Part: Int64] = [:]
+        for (path, part) in files {
+            let file = home.appendingPathComponent(path)
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 42, count: 16384).write(to: file)
+            let values = try file.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
+            expected[part, default: 0] += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+        }
+        try manager.createSymbolicLink(at: home.appendingPathComponent("Documents/link"), withDestinationURL: home.appendingPathComponent("Library"))
+        let usage = try AppStorage.measure(home: home)
+        for part in AppStorage.data + AppStorage.cache {
+            check(usage[part] > 0 && usage[part] == expected[part])
+        }
+        check(manager.fileExists(atPath: home.appendingPathComponent("Library/Cookies/Cookies.binarycookies").path))
     }
 }

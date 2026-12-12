@@ -1194,6 +1194,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             defaults.set(d,forKey:"channels:"+address)
             defaults.set(saved.filter{$0==address || gatewayIdentity($0) != id},forKey:"origins")
             if replaced{manifestReads.removeValue(forKey:id);cancelSync()}
+            if let missing = d["unbound"] as? [String], !missing.isEmpty {
+                refreshRoutes(address, d, via: address, root: root)
+            }
             web?.evaluateJavaScript("window.BridgeMobileChannels?.bound()",completionHandler:nil)
         }
     }
@@ -1274,6 +1277,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let updated=try? await GatewayChannels.refresh(d,reached:via,name:root.name,root:root.token) else{return}
             let active=activeChannel(address)
             guard saved.contains(active),channelRecord(active)?["deviceId"] as? String==id,
+                  channelRecord(active)?["anchor"] as? String == d["anchor"] as? String,
                   DeviceBinding.load(GatewayChannels.vault(id))?.token==root.token else{return}
             guard !(NSDictionary(dictionary:updated).isEqual(to:channelRecord(active) ?? [:])) else{return}
             defaults.set(updated,forKey:"channels:"+active);paintAddresses(active)
@@ -1370,7 +1374,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         clear();navigation(home:false);origin=address;documentAddress=address;requestedRoute=url;subtitle.isHidden=false
         if userInitiated { pendingRecentConnection = recentComputerIdentity(address) }
         pendingEntry=(address,url,UIApplication.shared.applicationState != .active)
-        let screen=generation,targets=addresses(address)
+        let screen = generation, enabled = addresses(address)
+        let manual = defaults.string(forKey: preferenceKey("channel-mode", address)) == "manual"
+        let targets = manual && enabled.contains(address) ? [address] : enabled
         var progress=[String:String]()
         subtitle.isHidden=true
         let container=UIView(),panel=column(),title=label(MobileStrings.text("正在连接 · ")+computerName(address),size:20,weight:.semibold)
@@ -2403,7 +2409,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         syncWebTheme(); pushOfflineState()
         if let snapshot = pendingStorage, let encoded = try? JSONEncoder().encode(snapshot) { pendingStorage = nil; webView.evaluateJavaScript("(()=>{const data=JSON.parse(" + String(decoding:encoded,as:UTF8.self) + ");if(data.version===2){window.BridgeMobileHandoff?.restore(data);return;}for(const [k,v] of Object.entries(data))if(typeof v==='string')localStorage.setItem(k,v);location.reload();})()", completionHandler: nil) }
     }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }; guard webView === web, connectionError == nil else { return }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if webView === offlineReader { offlineLoadFailed(); return }
+        if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }
+        guard webView === web, connectionError == nil else { return }
         let failure = error as NSError
         guard failure.domain != NSURLErrorDomain || failure.code != NSURLErrorCancelled else { return }
         if !pageReady {
@@ -2442,7 +2451,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === offlineReader, let id = readerAccount?.id { closeOfflineReader(id) }
     }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }; guard webView === web else { return }; recoverConnection() }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if webView === offlineReader { offlineLoadFailed(); return }
+        if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }
+        guard webView === web else { return }
+        recoverConnection()
+    }
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) { guard frame.isMainFrame else { completionHandler(); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .default) { _ in completionHandler() }); present(a, animated: true) }
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { guard frame.isMainFrame else { completionHandler(false); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel) { _ in completionHandler(false) }); a.addAction(UIAlertAction(title: MobileStrings.text("确认"), style: .default) { _ in completionHandler(true) }); present(a, animated: true) }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
@@ -3444,18 +3458,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         offlineReader = reader
         page.addArrangedSubview(reader)
         if address != nil { watchChannels() }
-        else {
-            navigationController?.setNavigationBarHidden(false, animated: false)
-            title = account.name
-            let exit = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(exitOfflineHistory))
-            exit.accessibilityLabel = MobileStrings.text("退出离线记录浏览")
-            navigationItem.leftBarButtonItem = exit
-            navigationItem.rightBarButtonItems = []
-        }
         reader.load(URLRequest(url: OfflineReaderResources.document))
     }
 
-    @objc private func exitOfflineHistory() {
+    private func offlineLoadFailed() {
+        guard let id = readerAccount?.id else { return }
+        closeOfflineReader(id)
+        if offlineForeground { info(MobileStrings.text("无法读取离线缓存")) }
+    }
+    private func exitOfflineHistory() {
         guard offlineReader != nil, readerAddress == nil else { return }
         home()
         offlineRetained()
@@ -3566,6 +3577,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 }
                 guard current() else { return }
                 guard authorized else { self.home(); return }
+                if action == "list", address == nil, result["historyOnly"] as? Bool != true {
+                    self.offlineLoadFailed()
+                    return
+                }
                 if action == "reconnect" {
                     self.reconnectOffline(reader, requestId: id, visit: visit, address: address, sessionId: sessionId,
                                           anchor: input["anchor"] as? [String: Any])
@@ -3757,7 +3772,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             DispatchQueue.main.async {
                 let allowed = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
                 button?.configuration?.subtitle = MobileStrings.text(allowed ? "已允许" : "前往授权")
-                button?.configuration?.baseForegroundColor = allowed ? .label : .systemRed
+                button?.configuration?.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                    var result = attributes
+                    result.foregroundColor = allowed ? .secondaryLabel : .systemRed
+                    return result
+                }
             }
         }
     }
@@ -3771,7 +3790,76 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let (sheet, content) = sheet(MobileStrings.text("设置"))
         populateSettings(sheet, content: content)
     }
+    private func settingsButton(_ title: String, symbol: String, action: @escaping () -> Void) -> UIButton {
+        let row = homeTextButton(title, symbol: symbol, action: action)
+        row.contentHorizontalAlignment = .leading
+        row.configuration?.titleAlignment = .leading
+        let symbolWidth = row.configuration?.image?.size.width ?? 0
+        row.configuration?.imagePadding = max(4, 36 - symbolWidth)
+        row.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
+        row.configuration?.titleLineBreakMode = .byWordWrapping
+        row.configuration?.subtitleLineBreakMode = .byWordWrapping
+        row.configuration?.titlePadding = 3
+        return row
+    }
+    private func settingsSection(_ title: String, items: [UIView]) -> UIStackView {
+        let rows = card(items)
+        rows.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
+        rows.spacing = 4
+        let section = column(spacing: 8)
+        let heading = label(MobileStrings.text(title), size: 17, weight: .semibold)
+        heading.accessibilityTraits.insert(.header)
+        section.addArrangedSubview(heading)
+        section.addArrangedSubview(rows)
+        return section
+    }
     private func populateSettings(_ sheet: UINavigationController, content: UIStackView) {
+        let tasks = MobileStrings.text("前台任务提醒"), updates = MobileStrings.text("更新提醒")
+        let permission = settingsButton(MobileStrings.text("通知权限"), symbol: "bell.badge") { [weak self] in self?.openNotificationSettings() }
+        notificationPermissionButton = permission
+        let sources = settingsButton(MobileStrings.text("通知来源"), symbol: "desktopcomputer") { [weak self, weak sheet] in
+            sheet?.dismiss(animated: true) { self?.notificationSources() }
+        }
+        let test = settingsButton(MobileStrings.text("发送测试通知"), symbol: "paperplane") { [weak self, weak sheet] in
+            sheet?.dismiss(animated: true) { self?.testNotification() }
+        }
+        test.configuration?.subtitle = MobileStrings.text("10 秒后提醒")
+        let permissions = settingsSection("系统权限", items: [permission, sources, test])
+        let help = UIButton(type: .infoLight)
+        help.accessibilityLabel = MobileStrings.text("前台任务提醒说明")
+        help.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        help.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        help.addAction(UIAction { [weak sheet] _ in
+            let alert = UIAlertController(title: tasks, message: MobileStrings.text("App 打开时提醒已连接电脑的新任务消息。离开 App 或锁屏后不保证通知；可在电脑端配置 Bark 或 ntfy。"), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .default))
+            sheet?.present(alert, animated: true)
+        }, for: .touchUpInside)
+        let refreshPermissions = { [weak self, weak permissions] (denied: Bool) in
+            guard let self, let permissions else { return }
+            permissions.isHidden = !denied && !self.defaults.bool(forKey: "foregroundAlerts") && !self.appUpdates.enabled
+            if !permissions.isHidden { self.refreshNotificationPermission() }
+        }
+        let details = UIStackView(arrangedSubviews: [label(tasks, size: 17), help])
+        details.alignment = .center
+        let taskSwitch = switchRow(details, name: tasks, on: defaults.bool(forKey: "foregroundAlerts")) { [weak self] toggle in
+            let enabling = toggle.isOn
+            toggle.isEnabled = false
+            self?.toggleForegroundAlerts { [weak toggle] allowed in
+                toggle?.setOn(allowed, animated: true); toggle?.isEnabled = true
+                refreshPermissions(enabling && !allowed)
+            }
+        }
+        let updateSwitch = switchRow(label(updates, size: 17), name: updates, on: appUpdates.enabled) { [weak self] toggle in
+            self?.appUpdates.enabled = toggle.isOn
+            if !toggle.isOn { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["bridge-app-update"]) }
+            self?.cancelSync(); self?.sync()
+            refreshPermissions(false)
+        }
+        for row in [taskSwitch, updateSwitch] { row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
+        content.addArrangedSubview(settingsSection("通知", items: [taskSwitch, updateSwitch]))
+        content.addArrangedSubview(permissions)
+        refreshPermissions(false)
+
         let languages = UISegmentedControl(items: ["简体中文", "English"])
         languages.selectedSegmentIndex = MobileStrings.language == "en" ? 1 : 0
         languages.accessibilityLabel = "语言 / Language"
@@ -3790,19 +3878,6 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             content.arrangedSubviews.forEach { $0.removeFromSuperview() }
             self.populateSettings(sheet, content: content)
         }, for: .valueChanged)
-        content.addArrangedSubview(card([label("语言 / Language", size: 17, weight: .semibold), languages]))
-        content.addArrangedSubview(card([button(MobileStrings.text("云服务"), symbol: "icloud") { [weak self, weak sheet] in
-            sheet?.dismiss(animated: true) { self?.cloudDirectory() }
-        }]))
-        content.addArrangedSubview(card([
-            button(MobileStrings.text("保留的离线记录"), symbol: "tray.full") { [weak self, weak sheet] in
-                sheet?.dismiss(animated: true) { self?.offlineRetained() }
-            },
-            button(MobileStrings.text("清除离线缓存"), symbol: "trash") { [weak self, weak sheet] in
-                sheet?.dismiss(animated: true) { self?.offlineClearSelection() }
-            }
-        ]))
-        content.addArrangedSubview(label(MobileStrings.text("外观与显示"), size: 19, weight: .semibold))
         let themes = ["system", "light", "dark"]
         let choice = UISegmentedControl(items: ["跟随系统", "浅色", "深色"].map(MobileStrings.text))
         choice.accessibilityLabel = MobileStrings.text("主题")
@@ -3811,66 +3886,132 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard let self, let index = choice?.selectedSegmentIndex, themes.indices.contains(index) else { return }
             self.defaults.set(themes[index], forKey: "settingsTheme"); self.applyTheme()
         }, for: .valueChanged)
-        content.addArrangedSubview(card([label(MobileStrings.text("主题"), size: 17, weight: .semibold), choice]))
-        content.addArrangedSubview(label(MobileStrings.text("通知"), size: 19, weight: .semibold))
-        let tasks = MobileStrings.text("前台任务提醒"), updates = MobileStrings.text("更新提醒")
-        let permission = button(MobileStrings.text("通知权限"), symbol: "bell.badge") { [weak self] in self?.openNotificationSettings() }
-        notificationPermissionButton = permission
-        refreshNotificationPermission()
-        content.addArrangedSubview(card([
-            switchRow(label(tasks, size: 17), name: tasks, on: defaults.bool(forKey: "foregroundAlerts")) { [weak self] toggle in
-                toggle.isEnabled = false
-                self?.toggleForegroundAlerts { [weak self, weak toggle] allowed in
-                    toggle?.setOn(allowed, animated: true); toggle?.isEnabled = true
-                    self?.refreshNotificationPermission()
-                }
-            },
-            label(MobileStrings.text("App 打开时提醒已连接电脑的新任务消息。离开 App 或锁屏后不保证通知；可在电脑端配置 Bark 或 ntfy。"), secondary: true),
-            switchRow(label(updates, size: 17), name: updates, on: appUpdates.enabled) { [weak self] toggle in
-                self?.appUpdates.enabled = toggle.isOn
-                if !toggle.isOn { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["bridge-app-update"]) }
-                self?.cancelSync(); self?.sync()
-            },
-            permission,
-            button(MobileStrings.text("通知来源"), symbol: "bell") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.notificationSources() } },
-            button(MobileStrings.text("测试本机通知"), symbol: "bell.badge") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.testNotification() } },
-            label(MobileStrings.text("10 秒后显示，用于检查手机的通知权限。"), size: 13, secondary: true)
-        ]))
-        if #available(iOS 16.2, *) {
-            content.addArrangedSubview(label(MobileStrings.text("灵动岛与锁屏"), size: 19, weight: .semibold))
-            content.addArrangedSubview(card([
-                label(MobileStrings.text("跟踪当前聊天"), size: 17, weight: .semibold),
-                label(MobileStrings.text("从电脑菜单选择聊天跟踪。后台显示可能不是最新状态，打开 App 可继续同步。"), secondary: true),
-                button(MobileStrings.text("预览灵动岛"), symbol: "capsule") { [weak self, weak sheet] in
-                    sheet?.dismiss(animated: true) {
-                        Task { do { try await LiveActivityController.shared.start(origin: "", thread: "", host: "local", phase: "running", demo: true) }
-                            catch { self?.info(error.localizedDescription) } }
-                    }
-                },
-                button(MobileStrings.text("结束灵动岛显示"), symbol: "xmark.circle") { Task { await LiveActivityController.shared.stop() } }
-            ]))
-        }
-        if CloudDiagnostics.enabled {
-            content.addArrangedSubview(button(MobileStrings.text("复制云连接诊断"), symbol: "doc.on.doc") { [weak self] in
-                UIPasteboard.general.string = CloudDiagnostics.text(); self?.info("云连接诊断已复制")
-            })
-        }
         let current = Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "2.0.0"
         let updateStatus = label("", size: 13, secondary: true)
         updateStatus.isHidden = true
-        let cached = button("", symbol: "doc.text") { [weak self, weak sheet] in
+        let cached = settingsButton("", symbol: "doc.text") { [weak self, weak sheet] in
             guard let self, let sheet, let release = self.appUpdates.latest() else { return }
             self.showAppUpdate(release, from: sheet)
         }
         cachedUpdateButton = cached
         refreshCachedUpdate()
-        let check = button(MobileStrings.text("检查更新"), symbol: "arrow.down.circle") {}
+        let check = settingsButton(MobileStrings.text("应用更新"), symbol: "arrow.down.circle") {}
+        check.configuration?.subtitle = current
         check.addAction(UIAction { [weak self, weak sheet, weak check, weak updateStatus] _ in
             guard let self, let sheet, let check, let updateStatus else { return }
             self.checkUpdate(current: current, sheet: sheet, check: check, status: updateStatus)
         }, for: .touchUpInside)
-        content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge " + current, size: 14),
-            cached, check, updateStatus, label(MobileStrings.text("iOS App 需要使用自己的 Apple 账号重新签名安装，暂不支持 App 内直接覆盖更新。"), size: 13, secondary: true)]))
+        let appearance = column(spacing: 8)
+        appearance.addArrangedSubview(label(MobileStrings.text("主题"), size: 16))
+        appearance.addArrangedSubview(choice)
+        appearance.addArrangedSubview(label("语言 / Language", size: 16))
+        appearance.addArrangedSubview(languages)
+        var app: [UIView] = [appearance, settingsButton(MobileStrings.text("云服务"), symbol: "icloud") { [weak self, weak sheet] in
+            sheet?.dismiss(animated: true) { self?.cloudDirectory() }
+        }]
+        if CloudDiagnostics.enabled {
+            app.append(settingsButton(MobileStrings.text("复制云连接诊断"), symbol: "doc.on.doc") { [weak sheet] in
+                UIPasteboard.general.string = CloudDiagnostics.text()
+                let alert = UIAlertController(title: MobileStrings.text("云连接诊断已复制"), message: nil, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .default))
+                sheet?.present(alert, animated: true)
+            })
+        }
+        app += [
+            settingsButton(MobileStrings.text("保留的离线记录"), symbol: "tray.full") { [weak self, weak sheet] in
+                sheet?.dismiss(animated: true) { self?.offlineRetained() }
+            },
+            settingsButton(MobileStrings.text("存储空间"), symbol: "internaldrive") { [weak self, weak sheet] in
+                if let sheet { self?.showStorage(sheet) }
+            },
+            settingsButton(MobileStrings.text("清除离线缓存"), symbol: "trash") { [weak self, weak sheet] in
+                sheet?.dismiss(animated: true) { self?.offlineClearSelection() }
+            },
+            cached, check, updateStatus
+        ]
+        content.addArrangedSubview(settingsSection("应用", items: app))
+        if #available(iOS 16.2, *) {
+            content.addArrangedSubview(settingsSection("灵动岛与锁屏", items: [
+                label(MobileStrings.text("跟踪当前聊天"), size: 17, weight: .semibold),
+                label(MobileStrings.text("从电脑菜单选择聊天跟踪。后台显示可能不是最新状态，打开 App 可继续同步。"), secondary: true),
+                settingsButton(MobileStrings.text("预览灵动岛"), symbol: "capsule") { [weak self, weak sheet] in
+                    sheet?.dismiss(animated: true) {
+                        Task { do { try await LiveActivityController.shared.start(origin: "", thread: "", host: "local", phase: "running", demo: true) }
+                            catch { self?.info(error.localizedDescription) } }
+                    }
+                },
+                settingsButton(MobileStrings.text("结束灵动岛显示"), symbol: "xmark.circle") { Task { await LiveActivityController.shared.stop() } }
+            ]))
+        }
+    }
+    private final class StoragePage: UIViewController {
+        var snapshot: Task<AppStorage, Error>?
+        deinit { snapshot?.cancel() }
+    }
+    private func showStorage(_ navigation: UINavigationController) {
+        let page = StoragePage()
+        page.title = MobileStrings.text("存储空间")
+        page.view.backgroundColor = .systemGroupedBackground
+        let content = scrollContent(in: page.view)
+        navigation.pushViewController(page, animated: true)
+        refreshStorage(page, content: content)
+    }
+    private func refreshStorage(_ page: StoragePage, content: UIStackView, cleared: Bool = false) {
+        content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let status = label(MobileStrings.text("正在统计…"), secondary: true)
+        content.addArrangedSubview(status)
+        page.snapshot?.cancel()
+        let scan = Task.detached(priority: .utility) { try AppStorage.measure() }
+        page.snapshot = scan
+        Task { @MainActor [weak self, weak page, weak content, weak status] in
+            let result = await scan.result
+            guard let self, let page, let content, let status, status.superview === content, !scan.isCancelled else { return }
+            guard case .success(let usage) = result else {
+                status.text = MobileStrings.text("暂时无法读取存储空间")
+                return
+            }
+            status.removeFromSuperview()
+            @MainActor func row(_ name: String, bytes: Int64) -> UIView {
+                let total = name == "合计"
+                let title = self.label(MobileStrings.text(name), size: 16, weight: total ? .semibold : .regular)
+                let size = self.label(MobileStrings.storageSize(bytes), size: 16, weight: total ? .semibold : .regular, secondary: !total)
+                size.textAlignment = .right
+                size.font = UIFontMetrics.default.scaledFont(for: .monospacedDigitSystemFont(ofSize: 16, weight: total ? .semibold : .regular))
+                size.setContentCompressionResistancePriority(.required, for: .horizontal)
+                let pair = UIStackView(arrangedSubviews: [title, size])
+                pair.spacing = 10
+                pair.alignment = .firstBaseline
+                pair.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+                return pair
+            }
+            for (heading, parts) in [("本机数据", AppStorage.data), ("缓存", AppStorage.cache)] {
+                var items = parts.filter { usage[$0] > 0 }.map { row($0.rawValue, bytes: usage[$0]) }
+                items.append(row("合计", bytes: parts.reduce(0) { $0 + usage[$1] }))
+                content.addArrangedSubview(self.settingsSection(heading, items: items))
+            }
+            let clear = self.button(MobileStrings.text("清除网页缓存"), symbol: "trash") { [weak self, weak page, weak content] in
+                guard let page, let content else { return }
+                self?.confirmWebCacheClear(page, content: content)
+            }
+            if cleared { clear.configuration?.subtitle = MobileStrings.text("网页缓存已清除") }
+            content.addArrangedSubview(clear)
+        }
+    }
+    private func confirmWebCacheClear(_ page: StoragePage, content: UIStackView) {
+        let alert = UIAlertController(title: MobileStrings.text("清除网页缓存？"),
+            message: MobileStrings.text("仅清除网页加载缓存。保留登录、配对、草稿和离线记录。"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: MobileStrings.text("清除"), style: .destructive) { [weak self, weak page, weak content] _ in
+            guard let page, let content, page.navigationController?.topViewController === page else { return }
+            content.isUserInteractionEnabled = false
+            WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+                                                    modifiedSince: .distantPast) { [weak self, weak page, weak content] in
+                guard let page, let content else { return }
+                content.isUserInteractionEnabled = true
+                self?.refreshStorage(page, content: content, cleared: true)
+            }
+        })
+        page.present(alert, animated: true)
     }
     private func refreshCachedUpdate() {
         guard let button = cachedUpdateButton else { return }
@@ -4498,8 +4639,17 @@ enum MobileStrings {
         "前往授权": "Allow in Settings",
         "查看更新": "View update",
         "App 打开时提醒已连接电脑的新任务消息。离开 App 或锁屏后不保证通知；可在电脑端配置 Bark 或 ntfy。": "Receive new task alerts from saved computers while this app is open. Delivery after leaving the app or locking the screen is not guaranteed. Configure Bark or ntfy on your computer for external alerts.",
-        "测试本机通知": "Test local notification",
-        "10 秒后显示，用于检查手机的通知权限。": "Appears in 10 seconds to check notification permissions.",
+        "系统权限": "System permissions", "应用": "App",
+        "发送测试通知": "Send test notification", "10 秒后提醒": "After 10 seconds",
+        "存储空间": "Storage", "正在统计…": "Calculating…",
+        "暂时无法读取存储空间": "Could not read storage usage",
+        "本机数据": "Local data", "缓存": "Cache", "合计": "Total",
+        "离线数据库": "Offline database", "数据库日志": "Database journals",
+        "网页数据": "Website data", "云服务与显示设置": "Cloud and display settings", "其他数据": "Other data",
+        "网页缓存": "Web cache", "附件预览": "Attachment previews", "临时下载": "Temporary downloads", "其他缓存": "Other cache",
+        "清除网页缓存": "Clear web cache", "清除网页缓存？": "Clear web cache?",
+        "仅清除网页加载缓存。保留登录、配对、草稿和离线记录。": "Only cached web resources will be cleared. Sign-ins, pairings, drafts and offline history will be kept.",
+        "网页缓存已清除": "Web cache cleared",
         "正在请求配对": "Requesting pairing",
         "配对请求未完成": "Pairing request incomplete",
         "已移除连接": "Connection removed",
@@ -4536,7 +4686,7 @@ enum MobileStrings {
         "请在系统设置中允许通知。": "Allow notifications in system settings.",
         "实时活动需要 iOS 16.2 或更新版本。": "Live Activities require iOS 16.2 or later.",
         "请先打开要跟踪的聊天，再选择灵动岛显示。": "Open a chat first, then choose to show it in Dynamic Island.",
-        "前台任务提醒": "Foreground task notifications",
+        "前台任务提醒": "Foreground task notifications", "前台任务提醒说明": "About foreground task notifications",
         "灵动岛与锁屏": "Dynamic Island and Lock Screen",
         "跟踪当前聊天": "Track current chat",
         "从电脑菜单选择聊天跟踪。后台显示可能不是最新状态，打开 App 可继续同步。": "Choose a chat to track from the computer menu. Background status may be out of date; open the app to sync.",
@@ -4553,11 +4703,14 @@ enum MobileStrings {
         (UserDefaults.standard.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en") ? "en" : "zh"
     }
     private static var english: Bool { language == "en" }
-    static func archiveAmount(chats: Int64, turns: Int64, bytes: Int64) -> String {
+    static func storageSize(_ bytes: Int64) -> String {
         let units = ["B", "KB", "MB", "GB", "TB"]
         var size = Double(bytes), unit = 0
         while size >= 1024 && unit < units.count - 1 { size /= 1024; unit += 1 }
-        let storage = unit == 0 ? "\(bytes) B" : String(format: "%.1f", size) + " " + units[unit]
+        return unit == 0 ? "\(bytes) B" : String(format: "%.1f", size) + " " + units[unit]
+    }
+    static func archiveAmount(chats: Int64, turns: Int64, bytes: Int64) -> String {
+        let storage = storageSize(bytes)
         if !english { return "\(chats) 个会话，\(turns) 轮交互，约 \(storage)" }
         return "\(chats) " + (chats == 1 ? "chat, " : "chats, ") + "\(turns) " + (turns == 1 ? "turn, ~" : "turns, ~") + storage
     }
