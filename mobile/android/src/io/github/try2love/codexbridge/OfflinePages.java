@@ -3,6 +3,8 @@ package io.github.try2love.codexbridge;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.Dialog;
+import android.widget.LinearLayout;
 import android.app.KeyguardManager;
 import android.content.Intent;
 import android.view.View;
@@ -85,18 +87,17 @@ final class OfflinePages {
    for(OfflineArchive.Account account:accounts)descriptions.add(archive.summary(account,"en".equals(owner.offlineLanguage())));
    owner.runOnUiThread(()->{
     if(!active())return;
-    AlertDialog.Builder page=new AlertDialog.Builder(owner).setTitle(l("保留的离线记录"))
-      .setNegativeButton(l("关闭"),null).setNeutralButton(l("清除缓存"),(d,w)->clearSelection());
-    if(accounts.isEmpty())page.setMessage(l("暂无保留的离线记录"));
-    else page.setAdapter(new android.widget.ArrayAdapter<String>(owner,android.R.layout.simple_list_item_2,android.R.id.text1,names(accounts)){
-     @Override public View getView(int index,View reused,android.view.ViewGroup parent){
-      View row=super.getView(index,reused,parent);
-      android.widget.TextView detail=row.findViewById(android.R.id.text2);
-      detail.setSingleLine(false);detail.setText(descriptions.get(index));
-      return row;
-     }
-    },(d,w)->browse(accounts.get(w),null,()->true));
-    page.show();
+    LinearLayout content=owner.column();
+    Dialog page=owner.panel(l("保留的离线记录"),content);
+    if(accounts.isEmpty()){owner.add(owner.text(l("暂无保留的离线记录"),16),content,0);return;}
+    for(int i=0;i<accounts.size();i++){
+     OfflineArchive.Account account=accounts.get(i);
+     owner.computerChoice(content,account.name,descriptions.get(i),()->{
+      page.dismiss();
+      browse(account,null,()->true);
+     });
+    }
+    owner.add(owner.button(l("清除缓存"),()->{page.dismiss();clearSelection();}),content,0);
    });
   });
  }
@@ -130,12 +131,20 @@ final class OfflinePages {
   int request=++opening;
   bridge.run(archive->{
    OfflineArchive.Account account=address==null?archive.account(id):archive.forAddress(address);
-   if(!canRead(account,authenticated)||account.id!=id||!archive.hasContent(account))return;
+   boolean available=canRead(account,authenticated)&&account.id==id&&archive.hasContent(account);
+   boolean readable=available&&archive.hasReadableContent(account);
+   final Map<String,String> assets;
+   try{assets=readable?shellAssets():null;}
+   catch(Exception badPackage){
+    owner.runOnUiThread(()->{
+     if(active()&&owner.offlineForeground()&&request==opening&&current.getAsBoolean())owner.message(l("无法读取离线缓存"));
+    });
+    return;
+   }
    owner.runOnUiThread(()->{
     if(!active()||!owner.offlineForeground()||request!=opening||!current.getAsBoolean())return;
-    final Map<String,String> assets;
-    try{assets=shellAssets();}
-    catch(Exception badPackage){owner.message(l("无法读取离线缓存"));return;}
+    if(!available){owner.message(l("此电脑暂无离线缓存"));return;}
+    if(!readable){owner.message(l("登录状态需要验证。请使用原账号重新连接并打开要恢复的会话。"));return;}
     destroyReader();
     Reader opened=new Reader(account,address,authenticated,current);
     reader=opened;

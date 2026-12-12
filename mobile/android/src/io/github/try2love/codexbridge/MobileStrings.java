@@ -291,6 +291,10 @@ values.put("请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，�
   values.put("暂不可达","Unreachable");
   values.put("再按一次返回退出 App","Press back again to exit");
   values.put("通知收件箱","Notification inbox");
+  values.put("选择电脑","Choose computer");
+  values.put("刷新","Refresh");
+  values.put("清空通知？","Clear notifications?");
+  values.put("电脑暂未连接，请连接后重试","Computer unavailable. Reconnect and try again.");
   values.put("手机设置","Mobile settings");
   values.put("返回电脑列表","Back to computers");
   values.put("账号与接入","Accounts and connections");

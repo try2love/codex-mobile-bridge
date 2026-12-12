@@ -46,7 +46,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
 
 
  OfflineArchive(Context context) {
-  super(context, new File(context.getNoBackupFilesDir(), "offline-archive.db").getPath(), null, 5);
+  super(context, new File(context.getNoBackupFilesDir(), "offline-archive.db").getPath(), null, 6);
   this.context=context;
  }
  @Override public void onConfigure(SQLiteDatabase db) {
@@ -59,6 +59,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
   db.execSQL("CREATE TABLE sessions(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, id TEXT NOT NULL, title TEXT NOT NULL, synced INTEGER NOT NULL, complete INTEGER NOT NULL, epoch INTEGER NOT NULL, PRIMARY KEY(account,id))");
   db.execSQL("CREATE TABLE legacy_scopes(account INTEGER NOT NULL,session TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(account,session,scope),FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE)");
   db.execSQL("CREATE TABLE turns(account INTEGER NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, asked INTEGER NOT NULL, content TEXT, suppressed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,session,id), FOREIGN KEY(account,session) REFERENCES sessions(account,id) ON DELETE CASCADE)");
+  createChannels(db);
   createOfflinePreferences(db);
   createTransfers(db);
   createTransferAliases(db);
@@ -66,11 +67,32 @@ final class OfflineArchive extends SQLiteOpenHelper {
   createComposer(db);
  }
  @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-  if(newVersion!=5||oldVersion<1||oldVersion>4)throw new IllegalStateException("Unsupported offline archive version");
+  if(newVersion!=6||oldVersion<1||oldVersion>5)throw new IllegalStateException("Unsupported offline archive version");
   if(oldVersion==1){createOfflinePreferences(db);createTransfers(db);}
   if(oldVersion<3)createTransferAliases(db);
   if(oldVersion<4)createRecords(db);
-  createComposer(db);
+  if(oldVersion<5)createComposer(db);
+  createChannels(db);
+  // Each verified bind used INSERT OR REPLACE. Prior versions did not keep a separate label.
+  try(Cursor rows=db.rawQuery("SELECT account,address FROM routes WHERE rowid IN (SELECT MAX(rowid) FROM routes GROUP BY account)",null)){
+   while(rows.moveToNext())rememberChannel(db,rows.getLong(0),rows.getString(1));
+  }
+ }
+ private static void createChannels(SQLiteDatabase db) {
+  db.execSQL("CREATE TABLE archive_channels(account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, label TEXT NOT NULL)");
+ }
+ static String channelLabel(String address) {
+  if(GatewayURL.cloudArchive(address))return "";
+  android.net.Uri uri=android.net.Uri.parse(address);
+  String host=uri.getHost();
+  if(host==null||uri.getUserInfo()!=null)return "";
+  return host+(uri.getPort()>0?":"+uri.getPort():"");
+ }
+ private static void rememberChannel(SQLiteDatabase db,long id,String address){
+  String label=channelLabel(address);
+  if(label.isEmpty()&&!GatewayURL.cloudArchive(address))return;
+  // Empty label is the cloud channel. Never persist a loopback grant or a cloud archive identifier here.
+  db.execSQL("INSERT OR REPLACE INTO archive_channels(account,label) VALUES(?,?)",new Object[]{id,label});
  }
  private static void createComposer(SQLiteDatabase db) {
   db.execSQL("CREATE TABLE composer(account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, session TEXT NOT NULL, revision INTEGER NOT NULL, content TEXT NOT NULL, pending INTEGER NOT NULL, active INTEGER NOT NULL, title TEXT NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY(account,session))");
@@ -359,29 +381,50 @@ final class OfflineArchive extends SQLiteOpenHelper {
   return new Account(row.getLong(0),row.getString(1),row.getString(2),row.getString(3),row.getString(4),row.getInt(5)!=0,row.getLong(6),row.getLong(7));
  }
  Account bind(String address,String name,String gateway,String identity) {
+  return bind(address,name,gateway,identity,address);
+ }
+ Account bind(String address,String name,String gateway,String identity,String activeAddress) {
   SQLiteDatabase db=getWritableDatabase();
   db.beginTransaction();
   try {
    Account previous=forAddress(address);
    if(previous!=null&&(!previous.gateway.equals(gateway)||!previous.identity.equals(identity))) {
-    db.execSQL("UPDATE accounts SET retained=1, status=CASE WHEN status='valid' THEN 'loggedOut' ELSE status END WHERE id=?", new Object[]{previous.id});
+    db.execSQL("UPDATE accounts SET retained=1, status=CASE WHEN status IN ('valid','expired') THEN 'loggedOut' ELSE status END WHERE id=?", new Object[]{previous.id});
    }
    db.execSQL("INSERT OR IGNORE INTO accounts(gateway,identity,name,status) VALUES(?,?,?,'valid')",new Object[]{gateway,identity,name});
    Account account=forIdentity(gateway,identity);
    db.execSQL("UPDATE accounts SET name=?,epoch=epoch+CASE WHEN status IN ('loggedOut','expired','unlinked') THEN 1 ELSE 0 END,status='valid',retained=0 WHERE id=?",new Object[]{name,account.id});
+   // A verified renewal of the same expired identity keeps exactly its readable sessions.
+   // Revocation, unknown rejection, logout and unlink must still require fresh per-session proof.
+   if("expired".equals(account.status))db.execSQL("UPDATE sessions SET epoch=epoch+1 WHERE account=? AND epoch=?",new Object[]{account.id,account.epoch});
    db.execSQL("INSERT OR REPLACE INTO routes(address,account) VALUES(?,?)",new Object[]{address,account.id});
+   Account active=address.equals(activeAddress)?account:forAddress(activeAddress);
+   rememberChannel(db,account.id,active!=null&&active.id==account.id?activeAddress:address);
    db.setTransactionSuccessful();
    return forAddress(address);
   } finally { db.endTransaction(); }
  }
- void linkRoute(String from,String to) {
-  getWritableDatabase().execSQL("INSERT OR IGNORE INTO routes(address,account) SELECT ?,account FROM routes WHERE address=?",new Object[]{to,from});
+ boolean linkRoute(String from,String to) {
+  SQLiteDatabase db=getWritableDatabase();
+  db.beginTransaction();
+  try {
+   Account owner=forAddress(from);
+   if(owner==null)return false;
+   db.execSQL("INSERT OR IGNORE INTO routes(address,account) VALUES(?,?)",new Object[]{to,owner.id});
+   Account destination=forAddress(to);
+   if(destination==null||owner.id!=destination.id)return false;
+   rememberChannel(db,owner.id,to);
+   db.setTransactionSuccessful();
+   return true;
+  } finally { db.endTransaction(); }
  }
  void status(Account account,String status) {
   if(account==null) return;
   SQLiteDatabase db=getWritableDatabase();
   if("revoked".equals(status)||"unknownRejected".equals(status)) {
    db.execSQL("UPDATE accounts SET status=?,epoch=epoch+1 WHERE id=? AND status NOT IN ('revoked','unknownRejected')",new Object[]{status,account.id});
+  } else if("expired".equals(status)){
+   db.execSQL("UPDATE accounts SET status='expired' WHERE id=? AND status='valid'",new Object[]{account.id});
   } else {
    db.execSQL("UPDATE accounts SET status=? WHERE id=? AND status NOT IN ('revoked','unknownRejected')",new Object[]{status,account.id});
   }
@@ -396,6 +439,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
     clearAccountTurns(db,current.id,Long.MIN_VALUE,Long.MAX_VALUE);
     db.execSQL("DELETE FROM transfer_tasks WHERE account=?",new Object[]{current.id});
     db.execSQL("DELETE FROM composer WHERE account=?",new Object[]{current.id});
+    db.delete("archive_channels","account=?",new String[]{Long.toString(current.id)});
    }
    status(current,"unlinked");
    db.execSQL("UPDATE accounts SET retained=1 WHERE id=?",new Object[]{current.id});
@@ -498,16 +542,14 @@ final class OfflineArchive extends SQLiteOpenHelper {
  }
  String summary(Account account,boolean english) {
   SQLiteDatabase db=getReadableDatabase();
-  java.util.Set<String> channels=new java.util.LinkedHashSet<>();
-  try(Cursor rows=db.rawQuery("SELECT address FROM routes WHERE account=? ORDER BY address",new String[]{""+account.id})){
-   while(rows.moveToNext()){
-    String address=rows.getString(0);
-    if(GatewayURL.cloudArchive(address)){channels.add(english?"Cloud":"云服务");continue;}
-    android.net.Uri uri=android.net.Uri.parse(address);
-    if(uri.getHost()!=null)channels.add(uri.getHost()+(uri.getPort()>0?":"+uri.getPort():""));
+  String channel="";
+  try(Cursor row=db.rawQuery("SELECT label FROM archive_channels WHERE account=?",new String[]{""+account.id})){
+   if(row.moveToFirst()){
+    channel=row.getString(0);
+    if(channel.isEmpty())channel=english?"Cloud":"云服务";
    }
   }
-  if(channels.isEmpty())channels.add(english?"Removed connection":"已移除连接");
+  if(account.retained)channel=(english?"Removed connection":"已移除连接")+(channel.isEmpty()?"":"  "+channel);
   // Count current, readable turns without materializing every cached title.
   long count=0,turns=0;
   if(!locked(account))try(Cursor totals=db.rawQuery("SELECT COUNT(DISTINCT t.session),COUNT(*) FROM turns t "+
@@ -516,6 +558,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
    if(totals.moveToFirst()){count=totals.getLong(0);turns=totals.getLong(1);}
   }
   String amount=english?count+(count==1?" chat, ":" chats, ")+turns+(turns==1?" turn":" turns"):count+" 个会话，"+turns+" 轮交互";
+  if(count==0&&!hasReadableContent(account))amount=english?"Verification required":"需要重新验证";
   // Stored payloads only. Multiple attachment references share the same chunks.
   String id=Long.toString(account.id);
   long bytes=DatabaseUtils.longForQuery(db,"SELECT "+
@@ -523,7 +566,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
     "(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM archive_parts WHERE account=?)+"+
     "(SELECT COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM turns WHERE account=? AND content IS NOT NULL)+"+
     "(SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)",new String[]{id,id,id,id});
-  return android.text.TextUtils.join(" / ",channels)+"\n"+amount+(english?", ~":"，约 ")+storageSize(bytes);
+  return (channel.isEmpty()?"":channel+"\n")+amount+(english?", ~":"，约 ")+storageSize(bytes);
  }
  private static String storageSize(long bytes) {
   String[] units={"B","KB","MB","GB","TB"};
@@ -643,6 +686,12 @@ final class OfflineArchive extends SQLiteOpenHelper {
  }
  boolean hasGaps(Account account,String session) {
   try(Cursor row=getReadableDatabase().rawQuery("SELECT 1 FROM turns WHERE account=? AND session=? AND suppressed=1 LIMIT 1",new String[]{Long.toString(account.id),session})){return row.moveToFirst();}
+ }
+ boolean hasReadableContent(Account account) {
+  if(account==null||locked(account))return false;
+  try(Cursor row=getReadableDatabase().rawQuery("SELECT 1 FROM sessions s JOIN turns t ON t.account=s.account AND t.session=s.id "+
+      "WHERE s.account=? AND s.epoch=? AND t.suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 LIMIT 1",
+      new String[]{""+account.id,""+account.epoch,""+account.id})){return row.moveToFirst();}
  }
  boolean hasContent(Account account) {
   if(account==null)return false;

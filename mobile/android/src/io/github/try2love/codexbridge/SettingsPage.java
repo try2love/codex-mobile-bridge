@@ -34,7 +34,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  private ValueAnimator pageAnimator,themeAnimator;
  private final Runnable refreshStatus=new Runnable(){public void run(){if(isShowing()){refresh();handler.postDelayed(this,3000);}}};
  private String signature="";
- private SettingsMotion.Sheet themePicker;
+ private SettingsMotion.Sheet optionPicker;
  SettingsPage(MainActivity owner,int position){this(owner,position,true,null);}
  SettingsPage(MainActivity owner,int position,boolean entering){this(owner,position,entering,null);}
  private SettingsPage(MainActivity owner,int position,boolean entering,Bitmap previousFrame){
@@ -52,6 +52,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   ui.hint(backgroundToggle.row,"后台通知功能说明",()->new AlertDialog.Builder(getContext()).setTitle(ui.L("后台通知功能说明")).setMessage(ui.L("后台通知仍在完善中，开启后可能增加耗电或发热。\n遇到问题或有改进建议，欢迎提交 Issue 或 PR。感谢支持！")).setPositiveButton(ui.L("关闭"),null).show());
   systemHost=ui.column();systemHost.setPadding(0,ui.dp(16),0,0);notificationHost.addView(systemHost);buildNotifications();
   LinearLayout app=ui.section(body,"应用");themeRow(app);
+  ui.action(app,"语言 / Language","en".equals(owner.offlineLanguage())?"English":"简体中文",this::chooseLanguage);
   if(owner.cloudAvailable())ui.action(app,"云服务","",owner::cloudAccount);
   if(owner.getPackageName().endsWith(".reviewtest"))ui.action(app,"复制云连接诊断","",()->CloudDiagnostics.copy(owner));
   ui.action(app,"保留的离线记录","",owner::retainedOffline);
@@ -86,9 +87,9 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  @Override public void cancel(){close();}
  @Override public boolean dispatchTouchEvent(MotionEvent event){return closing||super.dispatchTouchEvent(event);}
  @Override protected void onStart(){super.onStart();prefs.registerOnSharedPreferenceChangeListener(this);handler.post(refreshStatus);}
- @Override protected void onStop(){prefs.unregisterOnSharedPreferenceChangeListener(this);handler.removeCallbacksAndMessages(null);if(pageAnimator!=null){pageAnimator.cancel();pageAnimator=null;}releaseFrame();TransitionManager.endTransitions(body);if(themePicker!=null)themePicker.dismiss();super.onStop();}
+ @Override protected void onStop(){prefs.unregisterOnSharedPreferenceChangeListener(this);handler.removeCallbacksAndMessages(null);if(pageAnimator!=null){pageAnimator.cancel();pageAnimator=null;}releaseFrame();TransitionManager.endTransitions(body);if(optionPicker!=null)optionPicker.dismiss();super.onStop();}
  @Override public void onSharedPreferenceChanged(SharedPreferences preferences,String key){
-  if("settingsTheme".equals(key)){owner.reopenSettings(this);return;}
+  if("settingsTheme".equals(key)||"language".equals(key)){owner.reopenSettings(this);return;}
   if(AppUpdateNotifications.AVAILABLE.equals(key))refreshUpdate();
   if("alerts".equals(key)||"backgroundNotifications".equals(key)||AppUpdateNotifications.ENABLED.equals(key))refresh(true);
  }
@@ -182,19 +183,24 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
  }
  private String themeName(){String value=SettingsUi.theme(owner);return "light".equals(value)?"浅色":"dark".equals(value)?"深色":"跟随系统";}
  private void chooseTheme(){
-  if(themePicker!=null&&themePicker.isShowing())return;
+  chooseOption("主题","settingsTheme",SettingsUi.theme(owner),new String[]{"system","light","dark"},new String[]{"跟随系统","浅色","深色"});
+ }
+ private void chooseLanguage(){
+  chooseOption("语言 / Language","language",owner.offlineLanguage(),new String[]{"zh","en"},new String[]{"简体中文","English"});
+ }
+ private void chooseOption(String heading,String preference,String current,String[] values,String[] labels){
+  if(optionPicker!=null&&optionPicker.isShowing())return;
   LinearLayout sheet=ui.column();sheet.setPadding(ui.dp(16),ui.dp(20),ui.dp(16),ui.dp(28));
   android.graphics.drawable.GradientDrawable face=ui.face(ui.surface,20);float radius=ui.dp(20);face.setCornerRadii(new float[]{radius,radius,radius,radius,0,0,0,0});sheet.setBackground(face);
-  TextView title=ui.text("主题",20,ui.text);title.setPadding(ui.dp(16),0,ui.dp(16),ui.dp(12));sheet.addView(title);
-  String[] values={"system","light","dark"},labels={"跟随系统","浅色","深色"};
+  TextView title=ui.text(heading,20,ui.text);title.setPadding(ui.dp(16),0,ui.dp(16),ui.dp(12));sheet.addView(title);
   RadioGroup options=new RadioGroup(getContext());sheet.addView(options,new LinearLayout.LayoutParams(-1,-2));
   for(int i=0;i<values.length;i++){
-   final String value=values[i];RadioButton option=new RadioButton(getContext());option.setText(ui.L(labels[i]));option.setTextSize(15);option.setTextColor(ui.text);option.setChecked(value.equals(SettingsUi.theme(owner)));option.setPadding(ui.dp(16),0,ui.dp(16),0);option.setMinimumHeight(ui.dp(52));
+   final String value=values[i];RadioButton option=new RadioButton(getContext());option.setText(ui.L(labels[i]));option.setTextSize(15);option.setTextColor(ui.text);option.setChecked(value.equals(current));option.setPadding(ui.dp(16),0,ui.dp(16),0);option.setMinimumHeight(ui.dp(52));
    option.setButtonTintList(android.content.res.ColorStateList.valueOf(option.isChecked()?ui.accent:ui.track));
    option.setBackground(ui.face(option.isChecked()?ui.pressed:ui.surface,8));
-   option.setOnClickListener(v->themePicker.close(()->prefs.edit().putString("settingsTheme",value).apply()));options.addView(option,new RadioGroup.LayoutParams(-1,-2));
+   option.setOnClickListener(v->optionPicker.close(()->prefs.edit().putString(preference,value).apply()));options.addView(option,new RadioGroup.LayoutParams(-1,-2));
   }
-  TextView cancel=ui.text("取消",15,ui.muted);cancel.setGravity(Gravity.CENTER);cancel.setMinimumHeight(ui.dp(48));ui.clickable(cancel,()->themePicker.close(null));sheet.addView(cancel,new LinearLayout.LayoutParams(-1,-2));
-  themePicker=new SettingsMotion.Sheet(getContext(),sheet,ui.dp(24));themePicker.show();
+  TextView cancel=ui.text("取消",15,ui.muted);cancel.setGravity(Gravity.CENTER);cancel.setMinimumHeight(ui.dp(48));ui.clickable(cancel,()->optionPicker.close(null));sheet.addView(cancel,new LinearLayout.LayoutParams(-1,-2));
+  optionPicker=new SettingsMotion.Sheet(getContext(),sheet,ui.dp(24));optionPicker.show();
  }
 }

@@ -545,7 +545,17 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   ui=new SettingsUi(SettingsUi.themed(this));root.setBackgroundColor(pageColor());status.setTextColor(mutedColor());
   if(web==null){if(!offlinePages.showing())home();}else{web.setBackgroundColor(pageColor());if(chatMenu!=null)chatMenu.setColorFilter(textColor());syncWebTheme();}
  }
- @Override public void onSharedPreferenceChanged(SharedPreferences preferences,String key){if("settingsTheme".equals(key))applyTheme();if(AppUpdateNotifications.AVAILABLE.equals(key))maybeAppUpdate();}
+ @Override public void onSharedPreferenceChanged(SharedPreferences preferences,String key){
+  if("settingsTheme".equals(key))applyTheme();
+  if("language".equals(key)){
+   if(web!=null&&GatewayURL.sameOrigin(web.getUrl(),pageOrigin)){
+    web.evaluateJavascript("window.BridgeNativeLanguage?.apply("+JSONObject.quote(offlineLanguage())+")",null);
+    if(chatMenu!=null)chatMenu.setContentDescription(L("电脑与聊天选项"));
+   }else if(web==null&&!offlinePages.showing()&&entryProgress==null)home();
+   renderDownload();
+  }
+  if(AppUpdateNotifications.AVAILABLE.equals(key))maybeAppUpdate();
+ }
  private AlertDialog appUpdatePrompt;
  @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused&&prefs!=null)maybeAppUpdate();}
  void maybeAppUpdate(){
@@ -1163,7 +1173,11 @@ public final class MainActivity extends Activity implements SharedPreferences.On
      if(view==web&&view.hasWindowFocus()&&GatewayURL.sameOrigin(url,pageOrigin)&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)&&("system".equals(value)||"light".equals(value)||"dark".equals(value))){prefs.edit().putString("settingsTheme",value).apply();result.confirm("saved");}else result.cancel();return true;
     }
     if(prompt.equals("codexbridge-language:"+clipboardToken)){
-     if(view==web&&GatewayURL.sameOrigin(url,pageOrigin)&&GatewayURL.sameOrigin(view.getUrl(),pageOrigin)&&("en".equals(value)||"zh".equals(value))){prefs.edit().putString("language",value).apply();menu.setContentDescription(L("电脑与聊天选项"));renderDownload();result.confirm("saved");}else result.cancel();return true;
+     if(view!=web||!GatewayURL.sameOrigin(url,pageOrigin)||!GatewayURL.sameOrigin(view.getUrl(),pageOrigin))result.cancel();
+     else if("".equals(value))result.confirm(offlineLanguage());
+     else if("en".equals(value)||"zh".equals(value)){prefs.edit().putString("language",value).apply();result.confirm("saved");}
+     else result.cancel();
+     return true;
     }
     if(!prompt.startsWith("codexbridge-copy:"))return false;
     if(view!=web||!view.hasWindowFocus()||!GatewayURL.sameOrigin(url,pageOrigin)||!GatewayURL.sameOrigin(view.getUrl(),pageOrigin)||!prompt.equals("codexbridge-copy:"+clipboardToken)||value==null||value.length()>262144){result.cancel();return true;}
@@ -1269,6 +1283,13 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   return true;
  }
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);String result=uu.callback(intent.getData());if(result==null)openIntent(intent);else uuNotice(result);}
+ void computerChoice(LinearLayout content,String name,String detail,Runnable select){
+  LinearLayout card=column();card.setBackground(ui.face(ui.surface,16));card.setClipToOutline(true);
+  LinearLayout row=ui.row(name,detail);
+  ((TextView)((LinearLayout)row.getChildAt(0)).getChildAt(0)).setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+  row.addView(ui.icon("chevron",ui.muted),new LinearLayout.LayoutParams(dp(24),dp(24)));
+  ui.clickable(row,select);card.addView(row);add(card,content,12);
+ }
  Dialog panel(String title,LinearLayout content){
   resetExitGesture();
   Dialog dialog=new Dialog(ui.context);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -1286,27 +1307,69 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   }catch(Exception error){runOnUiThread(()->{if(ticket==generation)message(error.getMessage());});}});
  }
  void inbox(){
-  Set<String> addresses=notificationAddresses();String current=cloudView?cloudArchiveOrigin:origin;
-  if(addresses.contains(current)){inbox(current);return;}
-  if(addresses.isEmpty()){message(L("请先连接并登录电脑"));return;}
-  if(addresses.size()==1){inbox(addresses.iterator().next());return;}
-  String[] values=addresses.toArray(new String[0]),names=new String[values.length];for(int i=0;i<values.length;i++)names[i]=computerName(values[i]);
-  new AlertDialog.Builder(ui.context).setTitle(L("通知收件箱")).setItems(names,(dialog,index)->inbox(values[index])).setNegativeButton(L("取消"),null).show();
+  LinearLayout content=column();
+  Dialog dialog=panel(L("通知"),content);
+  Set<String> sources=notificationAddresses();
+  if(sources.size()==1)readInbox(dialog,content,sources.iterator().next());
+  else chooseInbox(dialog,content);
  }
- void inbox(String base){
-  final CloudNotificationSources.Source source=CloudNotificationSources.get(base);final String network=source==null?base:source.origin;final String binding=source==null?EventClient.sessionCookie(CookieManager.getInstance().getCookie(base+"/"),base):source.identity();final int ticket=generation;status.setVisibility(View.VISIBLE);status.setText(L("正在读取通知…"));
+ private String inboxChannel(String base){
+  return GatewayURL.cloudArchive(base)?L("云服务"):OfflineArchive.channelLabel(base);
+ }
+ private void chooseInbox(Dialog dialog,LinearLayout content){
+  content.removeAllViews();
+  List<String> addresses=new ArrayList<>(notificationAddresses());
+  addresses.sort((a,b)->Long.compare(lastConnected(b),lastConnected(a)));
+  if(addresses.isEmpty()){add(text(L("请先连接并登录电脑"),16),content,0);return;}
+  for(String base:addresses)computerChoice(content,computerName(base),inboxChannel(base),()->readInbox(dialog,content,base));
+ }
+ private void readInbox(Dialog dialog,LinearLayout content,String base){
+  if(!notificationAddresses().contains(base)){chooseInbox(dialog,content);return;}
+  content.removeAllViews();
+  LinearLayout actions=new LinearLayout(ui.context);
+  Button choose=button(L("选择电脑"),()->chooseInbox(dialog,content));
+  Button refresh=button(L("刷新"),()->readInbox(dialog,content,base));
+  for(Button button:new Button[]{choose,refresh}){
+   button.setTextSize(14);button.setMinHeight(dp(48));button.setPadding(dp(6),dp(6),dp(6),dp(6));
+   LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-1,1);
+   if(button==choose)size.setMarginEnd(dp(8));
+   actions.addView(button,size);
+  }
+  add(actions,content,12);
+  add(computerTitle(computerName(base)),content,0);
+  TextView channel=text(inboxChannel(base),13);channel.setTextColor(mutedColor());add(channel,content,12);
+  TextView loading=text(L("正在读取通知…"),16);add(loading,content,12);
+  final CloudNotificationSources.Source source=CloudNotificationSources.get(base);
+  if(source==null&&GatewayURL.cloudArchive(base)){loading.setText(L("电脑暂未连接，请连接后重试"));return;}
+  final String network=source==null?base:source.origin;
+  final String binding=source==null?EventClient.sessionCookie(CookieManager.getInstance().getCookie(base+"/"),base):source.identity();
+  final int ticket=generation;
+  java.util.function.BooleanSupplier current=()->dialog.isShowing()&&actions.getParent()==content&&ticket==generation;
+  refresh.setEnabled(false);
   worker.execute(()->{try{JSONObject data=EventClient.read(network,null,null,null,null,source);runOnUiThread(()->{
-   if(ticket!=generation||!notificationCurrent(base,source,binding))return;status.setVisibility(View.GONE);if(!data.optBoolean("enabled")){message(L("请在电脑 Preview 的手机通知中开启“手机 App 通知收件箱”并保存。"));return;}
-   LinearLayout content=column();Dialog dialog=panel(L("通知"),content);TextView heading=text(L("最近任务提醒"),22);heading.setTypeface(null,android.graphics.Typeface.BOLD);add(heading,content,16);
+   if(!current.getAsBoolean())return;
+   refresh.setEnabled(true);
+   if(!notificationCurrent(base,source,binding)){loading.setText(L("电脑暂未连接，请连接后重试"));return;}
+   if(!data.optBoolean("enabled")){loading.setText(L("请在电脑 Preview 的手机通知中开启“手机 App 通知收件箱”并保存。"));return;}
+   content.removeView(loading);
    String clearKey="cleared:"+base+":"+data.optString("streamId");long cleared=prefs.getLong(clearKey,0);JSONArray events=new JSONArray();JSONArray all=data.optJSONArray("events");if(all!=null)for(int n=0;n<all.length();n++){JSONObject e=all.optJSONObject(n);if(e!=null&&e.optLong("sequence")>cleared)events.put(e);}
-   if(events.length()>0)add(button(L("清空通知"),()->clearInbox(base,data,()->{prefs.edit().putLong(clearKey,data.optLong("cursor")).apply();renderComputerNotifications();android.app.NotificationManager nm=(android.app.NotificationManager)getSystemService(NOTIFICATION_SERVICE);Set<String> tags=new HashSet<>();if(all!=null)for(int n=0;n<all.length();n++){JSONObject e=all.optJSONObject(n);if(e!=null&&e.optLong("sequence")<=data.optLong("cursor"))tags.add(e.optString("id"));}for(android.service.notification.StatusBarNotification note:nm.getActiveNotifications()){Bundle extra=note.getNotification().extras;String prefix="bridge|"+base+"|";boolean remote=false;if(note.getTag()!=null&&note.getTag().startsWith(prefix)){try{remote=Long.parseLong(note.getTag().substring(prefix.length()))<=data.optLong("cursor");}catch(NumberFormatException ignored){}}if(remote||tags.contains(note.getTag())||(base.equals(extra.getString("bridgeOrigin"))&&extra.getLong("bridgeSequence",0)<=data.optLong("cursor")))nm.cancel(note.getTag(),note.getId());}dialog.dismiss();inbox(base);})),content,12);
+   if(events.length()>0)add(button(L("清空通知"),()->new AlertDialog.Builder(ui.context)
+    .setTitle(L("清空通知？")).setMessage(computerName(base)).setNegativeButton(L("取消"),null)
+    .setPositiveButton(L("清空通知"),(d,w)->{
+     if(!current.getAsBoolean()||!notificationCurrent(base,source,binding))return;
+     clearInbox(base,data,()->{prefs.edit().putLong(clearKey,data.optLong("cursor")).apply();renderComputerNotifications();android.app.NotificationManager nm=(android.app.NotificationManager)getSystemService(NOTIFICATION_SERVICE);Set<String> tags=new HashSet<>();if(all!=null)for(int n=0;n<all.length();n++){JSONObject e=all.optJSONObject(n);if(e!=null&&e.optLong("sequence")<=data.optLong("cursor"))tags.add(e.optString("id"));}for(android.service.notification.StatusBarNotification note:nm.getActiveNotifications()){Bundle extra=note.getNotification().extras;String prefix="bridge|"+base+"|";boolean remote=false;if(note.getTag()!=null&&note.getTag().startsWith(prefix)){try{remote=Long.parseLong(note.getTag().substring(prefix.length()))<=data.optLong("cursor");}catch(NumberFormatException ignored){}}if(remote||tags.contains(note.getTag())||(base.equals(extra.getString("bridgeOrigin"))&&extra.getLong("bridgeSequence",0)<=data.optLong("cursor")))nm.cancel(note.getTag(),note.getId());}if(current.getAsBoolean())readInbox(dialog,content,base);
+     });
+    }).show()),content,12);
    if(events.length()==0){LinearLayout empty=card();add(text(L("暂无通知"),18),empty,8);add(text(L("在聊天中开启“提醒”，任务完成或需要你处理时，会记录在这里。"),14),empty,0);add(empty,content,12);return;}
    for(int i=events.length()-1;i>=0;i--){JSONObject event=events.optJSONObject(i);if(event==null)continue;LinearLayout item=card();TextView title=text(event.optString("title",L("任务提醒")),17);title.setTypeface(null,android.graphics.Typeface.BOLD);add(title,item,8);
     if(!event.optString("body").isEmpty())add(text(event.optString("body"),14),item,8);
     if(event.has("createdAt")){TextView time=text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT).format(new Date((long)(event.optDouble("createdAt")*1000))),12);time.setTextColor(mutedColor());add(time,item,8);}
-    add(button(L("查看聊天  ↗"),()->{try{String target=GatewayURL.chat(base,event.getString("threadId"),event.getString("host"));dialog.dismiss();if(!openCloudNotification(base,event.getString("threadId"),event.getString("host"))){requestConnection(true);connect(target);}}catch(Exception e){message(L("聊天链接无效"));}}),item,0);add(item,content,12);
+    add(button(L("查看聊天  ↗"),()->{if(!current.getAsBoolean()||!notificationCurrent(base,source,binding))return;try{String target=GatewayURL.chat(base,event.getString("threadId"),event.getString("host"));dialog.dismiss();if(!openCloudNotification(base,event.getString("threadId"),event.getString("host"))){requestConnection(true);connect(target);}}catch(Exception e){message(L("聊天链接无效"));}}),item,0);add(item,content,12);
    }
-  });}catch(Exception e){runOnUiThread(()->{if(ticket==generation){status.setVisibility(View.GONE);message(e.getMessage());}});}});
+  });}catch(Exception e){runOnUiThread(()->{
+   if(!current.getAsBoolean())return;
+   refresh.setEnabled(true);loading.setText(L("电脑暂未连接，请连接后重试"));
+  });}});
  }
  boolean cloudAvailable(){return cloud!=null;}
  void cloudAccount(){if(cloud!=null)cloud.account();}

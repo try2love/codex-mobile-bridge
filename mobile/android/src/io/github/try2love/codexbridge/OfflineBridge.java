@@ -59,10 +59,10 @@ final class OfflineBridge {
   final CloudDownloadGrant grant;
   final BooleanSupplier current;
   boolean ready;
-  String verifiedCookie="",legacyLogin="";
+  String verifiedCookie="",legacyLogin="",activeAddress;
   OfflineArchive.Account account;
   Link(WebMessagePort port,String address,String name,String archiveAddress,CloudDownloadGrant grant,BooleanSupplier current){
-   this.port=port;this.address=address;this.name=name;this.archiveAddress=archiveAddress;this.grant=grant;this.current=current;
+   this.port=port;this.address=address;this.name=name;this.archiveAddress=archiveAddress;this.activeAddress=archiveAddress;this.grant=grant;this.current=current;
   }
  }
  OfflineBridge(MainActivity owner){this.owner=owner;archive=new OfflineArchive(owner.getApplicationContext());}
@@ -360,7 +360,7 @@ final class OfflineBridge {
    throw new IllegalStateException("Login rejected");
   }
   if(scope==null||scope.optInt("version")!=1||!gateway.equals(scope.optString("gatewayId"))||!identity.equals(scope.optString("identity")))throw new IllegalStateException("Wrong login scope");
-  local.account=archive.bind(local.address,local.name,gateway,identity);
+  local.account=archive.bind(local.address,local.name,gateway,identity,local.activeAddress);
   local.verifiedCookie=after;
   local.legacyLogin=auth.optString("listCacheIdentity");
   return local.account;
@@ -427,7 +427,12 @@ final class OfflineBridge {
   archive.status(account,status);
   if(account!=null&&!"valid".equals(status))owner.runOnUiThread(()->owner.closeOfflineReader(account.id));
  }
- void linkRoute(String from,String to){work.execute(()->archive.linkRoute(from,to));}
+ void linkRoute(String from,String to){
+  Link page=link;
+  work.execute(()->{
+   if(archive.linkRoute(from,to)&&page!=null&&page==link&&from.equals(page.activeAddress))page.activeAddress=to;
+  });
+ }
  void unlink(String address,boolean erase,Runnable done) {
   work.execute(()->{
    final boolean retained;
