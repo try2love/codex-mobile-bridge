@@ -56,6 +56,7 @@ final class SettingsPage extends Dialog implements SharedPreferences.OnSharedPre
   if(owner.cloudAvailable())ui.action(app,"云服务","",owner::cloudAccount);
   if(owner.getPackageName().endsWith(".reviewtest"))ui.action(app,"复制云连接诊断","",()->CloudDiagnostics.copy(owner));
   ui.action(app,"保留的离线记录","",owner::retainedOffline);
+  ui.action(app,"存储空间","",()->AppStorage.show(owner,ui));
   ui.action(app,"清除离线缓存","",owner::clearOffline);
   updateRow=ui.action(app,"应用更新","",this::openUpdate);updateValue=ui.value(updateRow,"");refreshUpdate();
   android.view.ViewGroup.LayoutParams layout=updateValue.getLayoutParams();updateRow.removeView(updateValue);updateRow.addView(updateValue,updateRow.getChildCount()-1,layout);

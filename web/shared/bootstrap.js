@@ -258,6 +258,10 @@
       var exit = document.createElement('button');
       exit.textContent = text('退出离线记录浏览', 'Exit offline history');
       exit.onclick = function () {
+        if (location.origin === 'https://offline-reader.invalid' && /BridgeMobile\/\S+-Android\b/.test(navigator.userAgent)) {
+          location.replace('/close-history');
+          return;
+        }
         var command = {id:'0', action:'close'};
         if (window.OfflineChatHost) window.OfflineChatHost.postMessage(JSON.stringify(command));
         else window.webkit.messageHandlers.offlineChat.postMessage(command);

@@ -22,6 +22,7 @@ import java.util.Calendar;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -163,7 +164,12 @@ final class OfflinePages {
      @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
       return resource(assets,request.getUrl(),request.isForMainFrame(),request.getMethod());
      }
-     @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){return true;}
+     @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
+      // An archive error must remain dismissible even if the JavaScript bridge failed.
+      if(request.isForMainFrame()&&request.hasGesture()&&(HOST+"close-history").equals(request.getUrl().toString()))
+       view.post(()->{if(current(opened))exit(opened);});
+      return true;
+     }
      @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap favicon){
       if(!readerDocument(url)&&reader==opened)destroyReader();
      }
@@ -191,8 +197,10 @@ final class OfflinePages {
   if(!files.containsKey("/offline-reader.html"))throw new IOException("Missing offline entry");
   return files;
  }
+ private static final Pattern ASSET_PATH=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*");
+ private static final Pattern DOT_SEGMENT=Pattern.compile("(?:^|.*/)\\.{1,2}(?:/.*|$)");
  private static boolean safePath(String value){
-  return value.matches("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")&&!value.matches("(?:^|.*/)\\.{1,2}(?:/.*|$)");
+  return ASSET_PATH.matcher(value).matches()&&!DOT_SEGMENT.matcher(value).matches();
  }
  private WebResourceResponse resource(Map<String,String> assets,android.net.Uri url,boolean mainFrame,String method){
   if("GET".equals(method)&&"https".equals(url.getScheme())&&"offline-reader.invalid".equals(url.getEncodedAuthority())){
@@ -226,13 +234,14 @@ final class OfflinePages {
  private boolean current(Reader item){
   return reader==item&&active()&&owner.offlineForeground()&&item.current.getAsBoolean()&&readerDocument(item.view.getUrl());
  }
+ private void exit(Reader item){close();if(item.address!=null)owner.offlineHome();}
  private void request(Reader item,String message) {
   if(!current(item))return;
   try{
    JSONObject input=new JSONObject(message);
    String id=input.getString("id"),action=input.getString("action");
    if(!id.matches("[0-9]{1,16}"))return;
-   if("close".equals(action)){close();if(item.address!=null)owner.offlineHome();return;}
+   if("close".equals(action)){exit(item);return;}
    if("reconnect".equals(action)){
     String selected=input.optString("sessionId");
     item.anchor=selected.equals(item.sessionId)?anchor(input.optJSONObject("anchor")):null;
@@ -314,7 +323,7 @@ final class OfflinePages {
   Reader item=reader;
   if(item==null)return false;
   if(current(item)&&item.ready)item.view.evaluateJavascript("window.OfflineChatReader.back()",null);
-  else{close();if(item.address!=null)owner.offlineHome();}
+  else exit(item);
   return true;
  }
  boolean showing(){return reader!=null;}

@@ -568,7 +568,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
     "(SELECT COALESCE(SUM(length(data)),0) FROM transfer_chunks WHERE account=?)",new String[]{id,id,id,id});
   return (channel.isEmpty()?"":channel+"\n")+amount+(english?", ~":"，约 ")+storageSize(bytes);
  }
- private static String storageSize(long bytes) {
+ static String storageSize(long bytes) {
   String[] units={"B","KB","MB","GB","TB"};
   double size=bytes;
   int unit=0;
