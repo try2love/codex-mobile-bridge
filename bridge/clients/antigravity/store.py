@@ -26,7 +26,8 @@ SURFACE_DIRS = (
 
 _FRACTION_RE = re.compile(r'\.(\d+)')
 _MAX_FULL_FIELD_CHARS = 65536
-_MAX_COMPACT_CACHE = 8
+_MAX_COMPACT_CACHE = 4
+_MAX_COMPACT_CACHE_BYTES = 16 * 1024 * 1024
 _MAX_FULL_INDEX_CACHE = 8
 _MAX_ANNOTATION_BYTES = 65536
 _MAX_ANNOTATION_CACHE = 512
@@ -473,6 +474,10 @@ class AntigravityStore:
         active = bool(row.get('not_fully_idle')) or str(row.get('status') or '').endswith('_RUNNING')
         backend = self._backend_for(dir_key, str(row.get('source') or ''))
         project_name = Path(cwd).name if cwd else SURFACE_LABELS.get(dir_key, 'Antigravity')
+        try:
+            step_count = int(row.get('step_count') or 0)
+        except (TypeError, ValueError):
+            step_count = 0
         summary = {
             'id': sid,
             'nativeId': cid,
@@ -490,7 +495,7 @@ class AntigravityStore:
             'planExecute': bool(annotation.get('planExecute')),
             'status': 'active' if active else 'idle',
             'notFullyIdle': bool(row.get('not_fully_idle')),
-            'stepCount': int(row.get('step_count') or 0),
+            'stepCount': step_count,
             'runtimeKnown': True,
         }
         if last_user_input_at is not None:
@@ -510,7 +515,10 @@ class AntigravityStore:
         if candidate_dir.is_symlink() or not candidate_dir.is_dir():
             return None
         transcript = candidate_dir / '.system_generated/logs/transcript.jsonl'
-        mtime = transcript.stat().st_mtime if transcript.is_file() else 0.0
+        try:
+            mtime = transcript.stat().st_mtime if transcript.is_file() else 0.0
+        except OSError:
+            mtime = 0.0
         annotation = read_annotation_pbtxt(surface['root'], cid)
         return {
             'id': sid,
@@ -715,13 +723,16 @@ class AntigravityStore:
         """Read at most the last max_bytes of a non-symlink file; return (bytes, truncated)."""
         if path is None or path.is_symlink() or not path.is_file():
             return b'', False
-        with path.open('rb') as stream:
-            size = os.fstat(stream.fileno()).st_size
-            truncated = size > max_bytes
-            if truncated:
-                stream.seek(size - max_bytes)
-            data = stream.read(max_bytes)
-        return data, truncated
+        try:
+            with path.open('rb') as stream:
+                size = os.fstat(stream.fileno()).st_size
+                truncated = size > max_bytes
+                if truncated:
+                    stream.seek(size - max_bytes)
+                data = stream.read(max_bytes)
+            return data, truncated
+        except OSError:
+            return b'', False
 
     @classmethod
     def _read_safe_json(cls, path, max_bytes=_MAX_TASK_DETAIL_BYTES):
@@ -1371,6 +1382,7 @@ class AntigravityStore:
             return tuple(result)
         stamp = signature()
         with self._cache_lock:
+            self._sweep_expired_caches_locked(started)
             for old_key in list(self._transcript_cache):
                 if old_key[0] == key[0] and self._transcript_cache[old_key][0] != stamp:
                     del self._transcript_cache[old_key]
@@ -1389,6 +1401,14 @@ class AntigravityStore:
                     self._transcript_cache.popitem(last=False)
         return result
 
+    def _sweep_expired_caches_locked(self, now):
+        for old_key in [k for k, v in self._transcript_cache.items() if (now - v[2]) >= _TRANSCRIPT_CACHE_TTL]:
+            self._transcript_cache.pop(old_key, None)
+        for old_key in [k for k, v in self._compact_cache.items() if (now - v['cached_at']) >= _TRANSCRIPT_CACHE_TTL]:
+            self._compact_cache.pop(old_key, None)
+        for old_key in [k for k, v in self._full_index_cache.items() if (now - v['cached_at']) >= _TRANSCRIPT_CACHE_TTL]:
+            self._full_index_cache.pop(old_key, None)
+
     def _load_cached_compact(self, compact_path, *, session_active=False):
         """Cache reconciled compact steps & turn fork points by strict file stat stamp."""
         stamp = _stat_sig(compact_path)
@@ -1398,6 +1418,7 @@ class AntigravityStore:
         active_flag = bool(session_active)
         started = time.monotonic()
         with self._cache_lock:
+            self._sweep_expired_caches_locked(started)
             entry = self._compact_cache.get(key)
             if entry is not None and entry['stamp'] == stamp and (started - entry['cached_at']) < _TRANSCRIPT_CACHE_TTL:
                 self._compact_cache.move_to_end(key)
@@ -1417,9 +1438,12 @@ class AntigravityStore:
                     cur['forks'][active_flag] = forks
             return entry_steps, forks
 
-        all_steps = self._load_reconciled_steps(compact_path)
+        try:
+            all_steps = self._load_reconciled_steps(compact_path)
+        except OSError:
+            return [], {}
         forks = compute_turn_fork_points(all_steps, session_active=active_flag)
-        if _stat_sig(compact_path) == stamp:
+        if stamp[2] <= _MAX_COMPACT_CACHE_BYTES and _stat_sig(compact_path) == stamp:
             with self._cache_lock:
                 self._compact_cache[key] = {
                     'stamp': stamp,
@@ -1443,6 +1467,7 @@ class AntigravityStore:
         started = time.monotonic()
         cached_offsets = None
         with self._cache_lock:
+            self._sweep_expired_caches_locked(started)
             entry = self._full_index_cache.get(key)
             if entry is not None and entry['stamp'] == stamp and (started - entry['cached_at']) < _TRANSCRIPT_CACHE_TTL:
                 self._full_index_cache.move_to_end(key)
@@ -1482,44 +1507,47 @@ class AntigravityStore:
                     self._full_index_cache.pop(key, None)
 
         reconciled = []
-        with full_path.open('rb') as stream:
-            if full_path.is_symlink():
-                return {}
-            start_sig = _fstat_sig(stream.fileno())
-            idx = 0
-            offset = 0
-            while True:
-                raw = stream.readline()
-                if not raw:
-                    break
-                line_offset = offset
-                line_len = len(raw)
-                offset += line_len
-                line_idx = idx
-                idx += 1
-                line = raw.decode('utf-8', errors='replace').strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                step_idx = obj.get('step_index')
-                if not isinstance(step_idx, int):
-                    step_idx = line_idx
-                # Branch reconciliation matching _load_reconciled_steps:
-                # prune abandoned-branch steps so stale content never hydrates a rewound step.
-                while reconciled and reconciled[-1][0] >= step_idx:
-                    reconciled.pop()
-                reconciled.append((
-                    step_idx,
-                    line_offset,
-                    line_len,
-                    _cap_large_fields(obj) if step_idx in truncated_indices else None,
-                ))
-            end_sig = _fstat_sig(stream.fileno())
+        try:
+            with full_path.open('rb') as stream:
+                if full_path.is_symlink():
+                    return {}
+                start_sig = _fstat_sig(stream.fileno())
+                idx = 0
+                offset = 0
+                while True:
+                    raw = stream.readline()
+                    if not raw:
+                        break
+                    line_offset = offset
+                    line_len = len(raw)
+                    offset += line_len
+                    line_idx = idx
+                    idx += 1
+                    line = raw.decode('utf-8', errors='replace').strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    step_idx = obj.get('step_index')
+                    if not isinstance(step_idx, int):
+                        step_idx = line_idx
+                    # Branch reconciliation matching _load_reconciled_steps:
+                    # prune abandoned-branch steps so stale content never hydrates a rewound step.
+                    while reconciled and reconciled[-1][0] >= step_idx:
+                        reconciled.pop()
+                    reconciled.append((
+                        step_idx,
+                        line_offset,
+                        line_len,
+                        _cap_large_fields(obj) if step_idx in truncated_indices else None,
+                    ))
+                end_sig = _fstat_sig(stream.fileno())
+        except OSError:
+            return {}
         hydrated = {step_idx: entry for step_idx, _, _, entry in reconciled if entry is not None}
         if start_sig == stamp and end_sig == stamp and not full_path.is_symlink():
             offsets = {step_idx: (line_offset, line_len) for step_idx, line_offset, line_len, _ in reconciled}
@@ -1547,7 +1575,13 @@ class AntigravityStore:
         if reuse_compact:
             all_steps, turn_fork_points = self._load_cached_compact(compact_path, session_active=session_active)
         else:
-            all_steps = self._load_reconciled_steps(compact_path) if compact_path.is_file() else []
+            if compact_path.is_file():
+                try:
+                    all_steps = self._load_reconciled_steps(compact_path)
+                except OSError:
+                    all_steps = []
+            else:
+                all_steps = []
             turn_fork_points = compute_turn_fork_points(all_steps, session_active=session_active)
         last_step_index = all_steps[-1]['step_index'] if all_steps else None
         steps = [s for s in all_steps if before_index is None or s['step_index'] < before_index]
@@ -1667,12 +1701,22 @@ class AntigravityStore:
         logs_dir = raw_session_dir / '.system_generated' / 'logs'
         compact_path = logs_dir / 'transcript.jsonl'
         full_path = logs_dir / 'transcript_full.jsonl'
-        if not compact_path.is_file() and not full_path.is_file():
+        compact_ok = compact_path.is_file() and not compact_path.is_symlink()
+        full_ok = full_path.is_file() and not full_path.is_symlink()
+        if not compact_ok and not full_ok:
             raise ValueError('找不到原始会话记录')
 
-        uri = self._extract_image_uri(compact_path, target_step, target_media) if compact_path.is_file() else None
-        if not uri and full_path.is_file():
-            uri = self._extract_image_uri(full_path, target_step, target_media)
+        uri = None
+        if compact_ok:
+            try:
+                uri = self._extract_image_uri(compact_path, target_step, target_media)
+            except OSError:
+                uri = None
+        if not uri and full_ok:
+            try:
+                uri = self._extract_image_uri(full_path, target_step, target_media)
+            except OSError:
+                uri = None
 
         if not uri:
             raise ValueError('图片不在该会话历史记录中')
@@ -1714,10 +1758,13 @@ class AntigravityStore:
             raise ValueError('不允许预览符号链接图片')
         if not image_path.is_file():
             raise ValueError('原始图片文件已移除或不可读')
-        size = image_path.stat().st_size
-        if not 0 < size <= MAX_FILE:
-            raise ValueError('图片大小超出预览限制')
-        raw = image_path.read_bytes()
+        try:
+            size = image_path.stat().st_size
+            if not 0 < size <= MAX_FILE:
+                raise ValueError('图片大小超出预览限制')
+            raw = image_path.read_bytes()
+        except OSError:
+            raise ValueError('原始图片文件已移除或不可读') from None
         mime = image_type(raw)
         if not mime:
             raise ValueError('不支持的图片格式')
@@ -1756,7 +1803,11 @@ class AntigravityStore:
             if not cwd or (surface, cwd) in seen:
                 continue
             path = Path(cwd)
-            if not path.is_dir():
+            try:
+                is_dir = path.is_dir()
+            except OSError:
+                continue
+            if not is_dir:
                 continue
             seen.add((surface, cwd))
             projects.append({

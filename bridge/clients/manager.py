@@ -2206,6 +2206,7 @@ class DesktopSessions:
             return self._catalog_models(provider, sid, body)
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
+            surface_scope = result.pop('_surfaceAccountScope', None) if action == 'detail' and isinstance(result, dict) else None
             if action == 'list':
                 result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row)
                                       for row in result.get('sessions', [])]
@@ -2230,7 +2231,6 @@ class DesktopSessions:
                 result['projects'] = result.get('projects', []) + registered
                 result['environments'] = [self._public_project(row) for row in environments]
             if action == 'detail' and result.get('session'):
-                surface_scope = result.pop('_surfaceAccountScope', None)
                 if (body.get('background') is True or
                         bool(body.get('historyBefore')) or
                         result.get('readOnly') is True or result['session'].get('readOnly') is True or

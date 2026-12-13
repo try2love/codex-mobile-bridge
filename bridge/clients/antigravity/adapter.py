@@ -506,7 +506,8 @@ class Antigravity:
 
     def _update_session_settings(self, key, *, model=_UNSET, effort=_UNSET, work_mode=_UNSET):
         with self._lock:
-            entry = dict(self._settings.get(key) or {})
+            next_settings = dict(self._settings)
+            entry = dict(next_settings.get(key) or {})
             if model is not _UNSET:
                 entry['model'] = model
             if effort is not _UNSET:
@@ -520,14 +521,22 @@ class Antigravity:
                 else:
                     entry.pop('workMode', None)
             if entry:
-                self._settings[key] = entry
+                next_settings[key] = entry
             else:
-                self._settings.pop(key, None)
+                next_settings.pop(key, None)
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             temp = self.settings_file.with_suffix('.tmp')
-            temp.write_text(json.dumps(self._settings), encoding='utf-8')
-            temp.chmod(0o600)
-            temp.replace(self.settings_file)
+            try:
+                temp.write_text(json.dumps(next_settings), encoding='utf-8')
+                temp.chmod(0o600)
+                temp.replace(self.settings_file)
+            except OSError:
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
+                raise
+            self._settings = next_settings
 
     def _commands_by_name(self, *, surface, cid=None, model=None, effort=None, cwd=None):
         rows = self.cli.slash_commands(

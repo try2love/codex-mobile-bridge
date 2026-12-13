@@ -1,5 +1,6 @@
 """Local Unix-socket / loopback IPC server for Antigravity lifecycle hooks."""
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -11,9 +12,13 @@ import uuid
 
 from .model import format_tool_call
 
+LOG = logging.getLogger(__name__)
 HEARTBEAT_TTL = 300.0
 APPROVAL_TIMEOUT = 285.0
 MAX_FRAME_BYTES = 4 * 1024 * 1024
+_FRAME_READ_TIMEOUT = 10.0
+_MAX_CLIENT_CONCURRENCY = 64
+_MAX_TRACKED_SESSIONS = 512
 
 
 def _read_frame(conn):
@@ -97,6 +102,7 @@ class HookIPCServer:
         self._server_sock = None
         self._closed = False
         self._thread = None
+        self._client_slots = threading.BoundedSemaphore(_MAX_CLIENT_CONCURRENCY)
         self._start_server()
 
     @staticmethod
@@ -117,6 +123,10 @@ class HookIPCServer:
             os.chmod(tmp, 0o600)
             tmp.replace(path)
         except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
             raise
 
     def _start_server(self):
@@ -174,31 +184,56 @@ class HookIPCServer:
                 conn, _ = self._server_sock.accept()
             except OSError:
                 break
-            threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
+            if not self._client_slots.acquire(blocking=False):
+                LOG.warning('Antigravity hook IPC rejected connection: concurrency limit reached')
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            try:
+                threading.Thread(
+                    target=self._handle_client, args=(conn,), kwargs={'release_slot': True}, daemon=True,
+                ).start()
+            except Exception:
+                self._client_slots.release()
+                try:
+                    conn.close()
+                except OSError:
+                    pass
 
-    def _handle_client(self, conn):
-        with conn:
-            conn.settimeout(APPROVAL_TIMEOUT + 10.0)
-            if not _verify_peer_uid(conn):
-                return
-            try:
-                req = _read_frame(conn)
-            except (OSError, ValueError):
-                return
-            if not isinstance(req, dict) or req.get('token') != self.token:
-                return
-            event = str(req.get('event') or '')
-            payload = req.get('payload')
-            if not isinstance(payload, dict):
-                payload = {}
-            cid = self._resolve_cid(payload)
-            resp = self._dispatch_resolved(cid, event, payload)
-            try:
-                _write_frame(conn, resp)
-            except OSError:
-                # A partial reply may already have reached the Hook. Other Hooks
-                # or user edits can also consume the queue; never restore a snapshot.
-                return
+    def _handle_client(self, conn, *, release_slot=False):
+        try:
+            with conn:
+                conn.settimeout(_FRAME_READ_TIMEOUT)
+                if not _verify_peer_uid(conn):
+                    return
+                try:
+                    req = _read_frame(conn)
+                except (OSError, ValueError):
+                    return
+                if not isinstance(req, dict) or req.get('token') != self.token:
+                    return
+                event = str(req.get('event') or '')
+                payload = req.get('payload')
+                if not isinstance(payload, dict):
+                    payload = {}
+                conn.settimeout(APPROVAL_TIMEOUT + 10.0)
+                try:
+                    cid = self._resolve_cid(payload)
+                    resp = self._dispatch_resolved(cid, event, payload)
+                except Exception as exc:
+                    LOG.warning('Antigravity hook dispatch failed: %s', type(exc).__name__)
+                    return
+                try:
+                    _write_frame(conn, resp)
+                except OSError:
+                    # A partial reply may already have reached the Hook. Other Hooks
+                    # or user edits can also consume the queue; never restore a snapshot.
+                    return
+        finally:
+            if release_slot:
+                self._client_slots.release()
 
     def _resolve_cid(self, payload):
         return (
@@ -222,6 +257,36 @@ class HookIPCServer:
             return None
         return values[0]
 
+    def _prune_session_maps_locked(self):
+        if (len(self._heartbeats) <= _MAX_TRACKED_SESSIONS
+                and len(self._surface_hints) <= _MAX_TRACKED_SESSIONS
+                and len(self._last_initial_steps) <= _MAX_TRACKED_SESSIONS):
+            return
+        now = time.monotonic()
+        protected = (
+            set(self._stop_requests)
+            | {sid for sid, items in self._queues.items() if items}
+            | {p.conversation_id for p in self._pending.values()}
+        )
+        expired_hb = [
+            sid for sid, ts in self._heartbeats.items()
+            if sid not in protected and (now - ts) > (HEARTBEAT_TTL * 2.0)
+        ]
+        for sid in expired_hb:
+            self._heartbeats.pop(sid, None)
+            self._surface_hints.pop(sid, None)
+            self._last_initial_steps.pop(sid, None)
+        for mapping in (self._heartbeats, self._surface_hints, self._last_initial_steps):
+            if len(mapping) <= _MAX_TRACKED_SESSIONS:
+                continue
+            evictable = sorted(
+                (k for k in mapping if k not in protected),
+                key=lambda k: self._heartbeats.get(k, 0.0),
+            )
+            excess = len(mapping) - _MAX_TRACKED_SESSIONS
+            for k in evictable[:excess]:
+                mapping.pop(k, None)
+
     def _dispatch_resolved(self, cid, event, payload):
         if not cid:
             return {'decision': 'ask'} if event == 'pre_tool_use' else {}
@@ -230,6 +295,7 @@ class HookIPCServer:
             if transcript_path:
                 with self._lock:
                     self._surface_hints[cid] = transcript_path
+                    self._prune_session_maps_locked()
             return self._handle_pre_invocation(cid, payload)
         initial_steps = self._extract_nonneg_int(payload, 'initialNumSteps', 'initial_num_steps')
         with self._lock:
@@ -239,6 +305,7 @@ class HookIPCServer:
                     self._last_initial_steps[cid] = max(initial_steps, self._last_initial_steps.get(cid, initial_steps))
             if transcript_path:
                 self._surface_hints[cid] = transcript_path
+            self._prune_session_maps_locked()
 
         if event == 'pre_tool_use':
             return self._handle_pre_tool_use(cid, payload)
@@ -258,6 +325,7 @@ class HookIPCServer:
                 self._heartbeats[cid] = time.monotonic()
                 if initial_steps is not None:
                     self._last_initial_steps[cid] = max(initial_steps, self._last_initial_steps.get(cid, initial_steps))
+                self._prune_session_maps_locked()
                 return {}
             meta = self._stop_meta.setdefault(cid, {'stopped_at_steps': None})
             # A terminal acknowledgement does not identify a new user turn.
@@ -275,6 +343,7 @@ class HookIPCServer:
                 self._heartbeats[cid] = time.monotonic()
                 if initial_steps is not None:
                     self._last_initial_steps[cid] = max(initial_steps, self._last_initial_steps.get(cid, initial_steps))
+                self._prune_session_maps_locked()
                 return {}
             if initial_steps is not None and meta.get('stopped_at_steps') is None:
                 meta['stopped_at_steps'] = initial_steps

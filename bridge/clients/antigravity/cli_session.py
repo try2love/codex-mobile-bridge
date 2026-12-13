@@ -2,6 +2,7 @@
 import contextlib
 import copy
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -731,7 +732,7 @@ class AntigravityCli:
                     raise BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作') from None
                 finally:
                     exc.close()
-            except (OSError, ValueError, urllib.error.URLError) as exc:
+            except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
                 invalidate_endpoint_cache(surface)
                 logging.getLogger(__name__).warning('Antigravity RPC %s failed: %s', method, type(exc).__name__)
                 # Do not expose native error bodies, tokens or retry a write.

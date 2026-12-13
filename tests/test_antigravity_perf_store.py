@@ -426,6 +426,98 @@ class AntigravityPerfStoreTests(unittest.TestCase):
             symlnk = adapter.call('detail', sid, {'historyLimit': 40})
         self.assertNotIn('SYMLINK LEAK', json.dumps(symlnk))
 
+    def test_store_cache_sweeps_idle_entries_bounds_compact_bytes_and_degrades_on_os_error(self):
+        logs_dir = _write_transcript(self.root, CID, [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'hello'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'short', 'truncated_fields': ['content']},
+        ])
+        full_path = logs_dir / 'transcript_full.jsonl'
+        full_path.write_text(json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'full text'}) + '\n')
+        store = AntigravityStore(self.bridge_dir / 'scratch', home=self.home)
+
+        with mock.patch('bridge.clients.antigravity.store.time.monotonic', return_value=10.0) as clock:
+            p1 = store.read_transcript_page(self.root, CID, reuse_compact=True)
+            self.assertEqual(p1['messages'][-1]['text'], 'full text')
+            self.assertEqual(len(store._compact_cache), 1)
+            self.assertEqual(len(store._full_index_cache), 1)
+            self.assertEqual(len(store._transcript_cache), 1)
+
+            # Advancing past _TRANSCRIPT_CACHE_TTL sweeps stale entries on next read even for another chat.
+            other_cid = str(uuid.uuid4())
+            _write_transcript(self.root, other_cid, [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'other'}])
+            clock.return_value = 12.0
+            with mock.patch.object(agy_store, '_MAX_COMPACT_CACHE_BYTES', 8):
+                store.read_transcript_page(self.root, other_cid, reuse_compact=True)
+            self.assertNotIn(str(logs_dir / 'transcript.jsonl'), store._compact_cache)
+            self.assertNotIn(str(full_path), store._full_index_cache)
+            self.assertEqual(len(store._compact_cache), 0)
+
+        # Mid-read OSError on compact/full degrades safely without crashing detail read.
+        with mock.patch.object(store, '_load_reconciled_steps', side_effect=OSError('stale mount')):
+            degraded = store.read_transcript_page(self.root, CID, reuse_compact=True)
+            self.assertEqual(degraded['messages'], [])
+            degraded_direct = store.read_transcript_page(self.root, CID, reuse_compact=False)
+            self.assertEqual(degraded_direct['messages'], [])
+        with store._cache_lock:
+            store._transcript_cache.clear()
+            store._full_index_cache.clear()
+        orig_open = Path.open
+        def fail_full_open(p_self, *args, **kwargs):
+            if p_self == full_path:
+                raise OSError('unreadable full')
+            return orig_open(p_self, *args, **kwargs)
+        with mock.patch.object(Path, 'open', autospec=True, side_effect=fail_full_open):
+            fallback = store.read_transcript_page(self.root, CID)
+            self.assertEqual(fallback['messages'][-1]['text'], 'short')
+
+        # discover_projects skips paths raising OSError on is_dir; _row_to_summary handles malformed step_count.
+        bad_proj = Path(self.tmp.name) / 'stale-proj'
+        bad_proj.mkdir()
+        _create_surface_db(self.root, [
+            self._row(cid=CID, cwd=self.project),
+            self._row(cid=str(uuid.uuid4()), cwd=bad_proj),
+        ])
+        orig_is_dir = Path.is_dir
+        def flaky_is_dir(p_self):
+            if p_self == bad_proj:
+                raise OSError('stale FUSE mount')
+            return orig_is_dir(p_self)
+        with mock.patch.object(Path, 'is_dir', autospec=True, side_effect=flaky_is_dir):
+            projs = store.discover_projects()
+            self.assertEqual([p['cwd'] for p in projs], [str(self.project.resolve())])
+
+        malformed = store._row_to_summary('app', self.root, {
+            'conversation_id': CID, 'step_count': 'bad-int', 'workspace_uris': '[]',
+        })
+        self.assertEqual(malformed['stepCount'], 0)
+
+        # read_image rejects symlinked transcript.jsonl and converts OSError on read_bytes to ValueError.
+        img_file = Path(self.root) / 'brain' / CID / 'pic.png'
+        img_file.write_bytes(b'\x89PNG\r\n\x1a\n')
+        (logs_dir / 'transcript.jsonl').write_text(json.dumps({
+            'step_index': 0, 'type': 'USER_INPUT', 'media': [{'uri': img_file.as_uri()}],
+        }) + '\n')
+        with mock.patch.object(Path, 'read_bytes', side_effect=OSError('vanished')):
+            with self.assertRaisesRegex(ValueError, '不可读'):
+                store.read_image(self.root, CID, {'stepIndex': 0, 'mediaIndex': 0})
+        outside_tr = Path(self.tmp.name) / 'outside_tr.jsonl'
+        outside_tr.write_text((logs_dir / 'transcript.jsonl').read_text())
+        (logs_dir / 'transcript.jsonl').unlink()
+        (logs_dir / 'transcript.jsonl').symlink_to(outside_tr)
+        with self.assertRaises(ValueError):
+            store.read_image(self.root, CID, {'stepIndex': 0, 'mediaIndex': 0})
+
+        # _update_session_settings keeps in-memory state intact and removes .tmp if replace fails.
+        adapter = Antigravity(self.bridge_dir, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        adapter._update_session_settings(sid, model='gemini-4-neon')
+        with mock.patch.object(Path, 'replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                adapter._update_session_settings(sid, model='broken-model')
+        self.assertEqual(adapter._settings[sid]['model'], 'gemini-4-neon')
+        self.assertFalse(adapter.settings_file.with_suffix('.tmp').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1177,7 +1177,11 @@ def _candidates():
         for path, image in _process_rows(preserve_deleted_marker=True):
             pid = int(path.name)
             if _trusted_image(image, pid=pid):
-                yield pid, (path/'cmdline').read_bytes().decode('utf-8', 'replace').rstrip('\0').split('\0')
+                try:
+                    raw_cmd = (path/'cmdline').read_bytes()
+                except OSError:
+                    continue
+                yield pid, raw_cmd.decode('utf-8', 'replace').rstrip('\0').split('\0')
 
 
 def _flag(args, name):
@@ -1202,17 +1206,22 @@ def _listener(pid, port, image):
     needle = f':{hex_port} '
     listeners = []
     for name in ('tcp', 'tcp6'):
-        with (Path('/proc/net')/name).open('r', encoding='utf-8', errors='replace') as stream:
-            next(stream, None)
-            for line in stream:
-                if needle not in line:
-                    continue
-                fields = line.split()
-                if len(fields) < 10:
-                    continue
-                address, number = fields[1].split(':')
-                if number == hex_port and fields[3] == '0A':
-                    listeners.append((address, fields[9]))
+        try:
+            with (Path('/proc/net')/name).open('r', encoding='utf-8', errors='replace') as stream:
+                next(stream, None)
+                for line in stream:
+                    if needle not in line:
+                        continue
+                    fields = line.split()
+                    if len(fields) < 10 or ':' not in fields[1]:
+                        continue
+                    address, number = fields[1].split(':', 1)
+                    if number == hex_port and fields[3] == '0A':
+                        listeners.append((address, fields[9]))
+        except FileNotFoundError:
+            if name == 'tcp6':
+                continue
+            raise
     if len(listeners) != 1 or listeners[0][0] != '0100007F':
         return False
     expected_socket = f'socket:[{listeners[0][1]}]'

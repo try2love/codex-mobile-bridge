@@ -1,4 +1,5 @@
 """Tests for Antigravity platform process filtering, endpoint caching, and LS RPC lock separation."""
+import http.client
 import json
 import os
 from pathlib import Path
@@ -557,6 +558,63 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 (fd_dir / '12').unlink()
                 self.assertFalse(native._listener(777, 12345, 'ls'))
                 self.assertNotIn((777, 12345), native._LISTENER_FD_HINT)
+
+    def test_call_ls_rpc_handles_http_client_exceptions_and_redacts_body(self):
+        cli = AntigravityCli(self.home)
+        target = {'address': 'http://127.0.0.1:12345', 'token': 'secret-tok', 'identity': {'pid': 1}, 'surface': 'app'}
+        for exc in (http.client.IncompleteRead(b'private-partial', 5), http.client.BadStatusLine('private-status')):
+            with self.subTest(exc=type(exc).__name__), \
+                    mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
+                    mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                    mock.patch('bridge.clients.antigravity.cli_session.invalidate_endpoint_cache') as inv, \
+                    mock.patch.object(cli._opener, 'open', side_effect=exc), \
+                    self.assertLogs('bridge.clients.antigravity.cli_session', level='WARNING') as logs:
+                with self.assertRaises(BridgeUnavailable):
+                    cli.call_ls_rpc('GetUserStatus')
+                inv.assert_called_once_with('app')
+                self.assertIn(type(exc).__name__, logs.output[0])
+                self.assertNotIn('private-', logs.output[0])
+
+    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc race hardening')
+    def test_linux_candidates_skips_vanishing_process_and_listener_handles_missing_tcp6(self):
+        from bridge.platforms.linux import desktop as linux_desktop
+
+        proc = Path(self.temp.name) / 'resilient-proc'
+        (proc / 'net').mkdir(parents=True)
+        (proc / 'net/tcp').write_text(
+            '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+            '   0: 0100007F:3039 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 88888\n'
+        )
+        (proc / '800/fd').mkdir(parents=True)
+        (proc / '800/fd/5').symlink_to('socket:[88888]')
+        ls_exe = str(self.home / 'antigravity/resources/bin/language_server')
+        Path(ls_exe).parent.mkdir(parents=True, exist_ok=True)
+        Path(ls_exe).write_bytes(b'ls')
+
+        (proc / '801').mkdir(parents=True)  # No cmdline -> vanishes mid-scan
+        (proc / '800/cmdline').write_bytes(b'--app_data_dir\x00antigravity\x00')
+
+        def map_proc(value):
+            text = str(value)
+            if text == '/proc':
+                return proc
+            if text.startswith('/proc/'):
+                return proc / text[len('/proc/'):]
+            return Path(text)
+
+        with mock.patch.object(native, 'Path', side_effect=map_proc), \
+                mock.patch.object(linux_desktop, '_process_rows', return_value=[
+                    (proc / '801', ls_exe),
+                    (proc / '800', ls_exe),
+                ]):
+            cands = list(native._candidates())
+            self.assertEqual(len(cands), 1)
+            self.assertEqual(cands[0][0], 800)
+            # Missing /proc/net/tcp6 degrades cleanly while /proc/net/tcp present returns True.
+            self.assertTrue(native._listener(800, 12345, ls_exe))
+            (proc / 'net/tcp').unlink()
+            with self.assertRaises(FileNotFoundError):
+                native._listener(800, 12345, ls_exe)
 
 
 if __name__ == '__main__':
