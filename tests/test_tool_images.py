@@ -326,6 +326,7 @@ class ToolImageCacheTests(unittest.TestCase):
         self.item = {'type': 'mcpToolCall', 'id': 'shot', 'result': result()}
         self.session.state = {'turns': [{'turnId': 'turn', 'items': [self.item]}]}
         self.bridge = Bridge.__new__(Bridge)
+        self.bridge.host = 'local'
         self.sessions = {'images': self.session, 'other': LiveSession('other', image_cache=self.cache)}
         self.bridge.session = lambda thread, **kwargs: self.sessions[thread]
         self.raw = base64.b64decode(PNG)
