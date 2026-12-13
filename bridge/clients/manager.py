@@ -1950,19 +1950,19 @@ class DesktopSessions:
                         checkpoint = len(batches) * 2
         finally:
             _HISTORY_SYNC_LOCAL.skip_files = prev_skip_files
-            if timeline is None:
-                if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
-                    return {'pending': True, 'scanReset': True}
-                token = secrets.token_hex(16)
-                with self.read_lock:
-                    if self.binding_epochs[provider] != binding:
-                        raise BridgeUnavailable('客户端状态已变化，请重试')
-                    self.history_scans[token] = {'scope': scope, 'expires': time.monotonic() + 75,
-                                                'tail': tail, 'revision': revision,
-                                                'state': (native_cursor, batches, seen, signatures, checkpoint, revision_bound)}
-                    while len(self.history_scans) > 8:
-                        self.history_scans.popitem(last=False)
-                return {'pending': True, 'scan': token}
+        if timeline is None:
+            if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
+                return {'pending': True, 'scanReset': True}
+            token = secrets.token_hex(16)
+            with self.read_lock:
+                if self.binding_epochs[provider] != binding:
+                    raise BridgeUnavailable('客户端状态已变化，请重试')
+                self.history_scans[token] = {'scope': scope, 'expires': time.monotonic() + 75,
+                                            'tail': tail, 'revision': revision,
+                                            'state': (native_cursor, batches, seen, signatures, checkpoint, revision_bound)}
+                while len(self.history_scans) > 8:
+                    self.history_scans.popitem(last=False)
+            return {'pending': True, 'scan': token}
 
         if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
             return {'pending': True, 'scanReset': True}

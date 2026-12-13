@@ -425,6 +425,45 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
             self.assertIn('files', synced)
             self.assertEqual(refs_spy.call_count, 1)
 
+    def test_history_sync_scan_reset_and_error_restore_skip_files_without_unbound_timeline(self):
+        sid = gateway_id('app', CID)
+        tail_state = {'version': 1, 'fail_mid_scan': False}
+
+        def fake_call(provider, action, req_sid=None, body=None):
+            before = (body or {}).get('historyBefore')
+            if before is None:
+                return {
+                    'session': {'id': req_sid, 'status': 'idle'},
+                    'messages': [{'id': 'newest', 'turnId': 't-last', 'role': 'user', 'text': f'tail-{tail_state["version"]}'}],
+                    'history': {'hasMore': True, 'before': 'cursor-1', 'complete': False},
+                }
+            if tail_state['fail_mid_scan']:
+                raise BridgeUnavailable('mid-scan failure')
+            step_num = int(before.split('-')[1])
+            return {
+                'session': {'id': req_sid, 'status': 'idle'},
+                'messages': [{'id': f'msg-{step_num}', 'turnId': f't-{step_num}', 'role': 'user', 'text': f'older-{step_num}'}],
+                'history': {'hasMore': True, 'before': f'cursor-{step_num + 1}', 'complete': False},
+            }
+
+        with mock.patch.object(self.manager, 'call', side_effect=fake_call):
+            initial = self.manager.history_sync('antigravity', sid, 'body', {'key': 'missing-key'})
+            self.assertTrue(initial.get('pending'))
+            self.assertTrue(initial.get('scan'))
+            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'skip_files', False))
+
+            # Tail drift on resumed scan returns before `timeline = None` inside try; must not hit UnboundLocalError.
+            tail_state['version'] = 2
+            drifted = self.manager.history_sync('antigravity', sid, 'body', {'key': 'missing-key', 'scan': initial['scan']})
+            self.assertEqual(drifted, {'pending': True, 'scanReset': True})
+            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'skip_files', False))
+
+            # Mid-loop error after `timeline = None` must propagate rather than being overridden in finally.
+            tail_state['fail_mid_scan'] = True
+            with self.assertRaises(BridgeUnavailable):
+                self.manager.history_sync('antigravity', sid, 'body', {'key': 'missing-key'})
+            self.assertFalse(getattr(manager_module._HISTORY_SYNC_LOCAL, 'skip_files', False))
+
 
 class ActivityAndNotificationLightweightTests(unittest.TestCase):
     def setUp(self):
