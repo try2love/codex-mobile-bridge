@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import Network
 import UIKit
 
 @_silgen_name("cmb_cloud_call")
@@ -97,6 +98,25 @@ enum MobileCloud {
                 DispatchQueue.main.async { done(.success(value)) }
             } catch { DispatchQueue.main.async { done(.failure(error)) } }
         }
+    }
+}
+
+struct CloudNetworkPath: Equatable {
+    let available: Bool
+    let interfaces: [String]
+    let gateways: [String]
+    let ipv4: Bool
+    let ipv6: Bool
+    let dns: Bool
+
+    init(_ path: NWPath) {
+        available = path.status == .satisfied
+        interfaces = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }
+            .map { "\($0.index):\($0.name):\($0.type)" }.sorted()
+        gateways = path.gateways.map { String(describing: $0) }.sorted()
+        ipv4 = path.supportsIPv4
+        ipv6 = path.supportsIPv6
+        dns = path.supportsDNS
     }
 }
 
