@@ -326,6 +326,106 @@ class AntigravityPerfStoreTests(unittest.TestCase):
             self.assertIn('step-0-user', seen_ids)
             self.assertEqual(len(seen_ids), sum(2 if s['type'] == 'PLANNER_RESPONSE' else 1 for s in steps))
 
+    def test_reused_compact_and_full_offset_caches_across_history_before_and_safety_invariants(self):
+        _create_surface_db(self.root, [self._row()])
+        # 280 steps across 10 turns (> 1 page) + full_path with an abandoned branch rewound at step 1.
+        compact = []
+        full = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'turn 0'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'ABANDONED FULL STEP 1'},
+            {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'ABANDONED FULL STEP 2'},
+        ]
+        idx = 0
+        for turn in range(10):
+            u = {'step_index': idx, 'type': 'USER_INPUT', 'content': f'user turn {turn}'}
+            compact.append(u)
+            full.append(u)
+            idx += 1
+            for sub in range(27):
+                full_text = f'FULL HYDRATED REPLY {turn}-{sub}'
+                c_step = {
+                    'step_index': idx,
+                    'type': 'PLANNER_RESPONSE',
+                    'content': f'short {turn}-{sub}',
+                    'truncated_fields': ['content'],
+                }
+                f_step = {
+                    'step_index': idx,
+                    'type': 'PLANNER_RESPONSE',
+                    'content': full_text,
+                }
+                compact.append(c_step)
+                full.append(f_step)
+                idx += 1
+        logs_dir = _write_transcript(self.root, CID, compact)
+        full_path = logs_dir / 'transcript_full.jsonl'
+        full_path.write_text('\n'.join(json.dumps(s) for s in full) + '\n', encoding='utf-8')
+
+        adapter = Antigravity(self.bridge_dir, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        seen_texts = []
+
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.cli, 'context_window_metadata', return_value=None), \
+                mock.patch.object(adapter.cli, 'current_model_quota', return_value={}), \
+                mock.patch.object(adapter, 'account_scope', return_value='acct-1') as scope_spy, \
+                mock.patch.object(adapter.store, '_load_reconciled_steps', wraps=adapter.store._load_reconciled_steps) as compact_read, \
+                mock.patch.object(adapter.store, '_hydrate_truncated_steps', wraps=adapter.store._hydrate_truncated_steps) as hydrate_spy:
+            first = adapter.call('detail', sid, {'historyLimit': 40})
+            self.assertEqual(first['draftAccountIdentity'], 'acct-1')
+            self.assertEqual(scope_spy.call_count, 1)
+            self.assertEqual(compact_read.call_count, 1)
+            seen_texts.extend(m['text'] for m in first['messages'] if m['role'] == 'assistant')
+
+            cursor = first['history']['before']
+            page_count = 1
+            while cursor:
+                older = adapter.call('detail', sid, {'historyLimit': 40, 'historyBefore': cursor})
+                page_count += 1
+                self.assertEqual(older['draftAccountIdentity'], '')
+                seen_texts.extend(m['text'] for m in older['messages'] if m['role'] == 'assistant')
+                cursor = older['history']['before'] if older['history']['hasMore'] else None
+
+            self.assertGreater(page_count, 1)
+            self.assertEqual(scope_spy.call_count, 1)
+            self.assertEqual(compact_read.call_count, 1)
+            self.assertEqual(hydrate_spy.call_count, page_count)
+
+            all_text = '\n'.join(seen_texts)
+            self.assertIn('FULL HYDRATED REPLY 0-0', all_text)
+            self.assertIn('FULL HYDRATED REPLY 9-26', all_text)
+            self.assertNotIn('ABANDONED FULL STEP', all_text)
+
+            # Seek-only reuse on warm _full_index_cache even when outer _transcript_cache is cleared.
+            with adapter.store._cache_lock:
+                adapter.store._transcript_cache.clear()
+            reused = adapter.call('detail', sid, {'historyLimit': 40})
+            self.assertIn('FULL HYDRATED REPLY 9-26', '\n'.join(m['text'] for m in reused['messages']))
+            self.assertEqual(compact_read.call_count, 1)
+
+            # revert_anchor() bypasses _compact_cache and always reads disk directly.
+            self.assertTrue(adapter.store.revert_anchor(self.root, CID, 0))
+            self.assertEqual(compact_read.call_count, 2)
+
+        # Updating transcript_full.jsonl invalidates _full_index_cache immediately; symlink swap refuses safely.
+        st_full = full_path.stat()
+        full[-1] = {'step_index': full[-1]['step_index'], 'type': 'PLANNER_RESPONSE', 'content': 'EDITED FULL LAST'}
+        full_path.write_text('\n'.join(json.dumps(s) for s in full) + '\n', encoding='utf-8')
+        os.utime(full_path, ns=(st_full.st_atime_ns, st_full.st_mtime_ns + 1_000_000))
+        with mock.patch.object(adapter.cli, 'available', return_value=False):
+            edited = adapter.call('detail', sid, {'historyLimit': 40})
+        self.assertIn('EDITED FULL LAST', edited['messages'][-1]['text'])
+
+        outside = Path(self.tmp.name) / 'outside_full.jsonl'
+        outside.write_text(json.dumps({'step_index': full[-1]['step_index'], 'type': 'PLANNER_RESPONSE', 'content': 'SYMLINK LEAK'}) + '\n')
+        full_path.unlink()
+        full_path.symlink_to(outside)
+        with mock.patch.object(adapter.cli, 'available', return_value=False):
+            symlnk = adapter.call('detail', sid, {'historyLimit': 40})
+        self.assertNotIn('SYMLINK LEAK', json.dumps(symlnk))
+
 
 if __name__ == '__main__':
     unittest.main()

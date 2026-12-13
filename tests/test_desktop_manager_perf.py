@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
+import io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -317,6 +318,112 @@ class ManagerReadAndIdentityPerfTests(unittest.TestCase):
             self.assertEqual(degraded['models'][0]['id'], 'new-model')
             self.assertEqual(degraded['cache']['state'], 'stale')
             self.assertTrue(degraded.get('modelError'))
+
+    def test_detail_deduplicates_antigravity_get_user_status_and_strips_internal_scope(self):
+        adapter = self.manager.adapters['antigravity']
+        sid = gateway_id('app', CID)
+        logs_dir = self.surface_root / 'brain' / CID / '.system_generated' / 'logs'
+        logs_dir.mkdir(parents=True)
+        (logs_dir / 'transcript.jsonl').write_text(
+            json.dumps({'step_index': 0, 'type': 'USER_INPUT', 'content': 'hello'}) + '\n'
+            + json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'content': 'world'}) + '\n',
+            encoding='utf-8',
+        )
+        target = {'address': 'http://127.0.0.1:1', 'token': 'tok', 'identity': {'pid': 9, 'birth': 1}, 'surface': 'app'}
+        methods = []
+
+        def fake_open(request, timeout=8):
+            method = request.full_url.rsplit('/', 1)[-1]
+            methods.append(method)
+            if method == 'GetUserStatus':
+                body = json.dumps({'userStatus': {'email': 'ks@example.com'}}).encode()
+            elif method == 'GetAllCascadeTrajectories':
+                body = json.dumps({'trajectorySummaries': {CID: {'status': 'CASCADE_RUN_STATUS_IDLE'}}}).encode()
+            elif method == 'GetCascadeTrajectoryGeneratorMetadata':
+                body = json.dumps({'generatorMetadata': []}).encode()
+            elif method == 'RetrieveUserQuotaSummary':
+                body = json.dumps({'response': {'groups': []}}).encode()
+            else:
+                body = b'{}'
+            resp = mock.MagicMock()
+            resp.__enter__.return_value.read.return_value = body
+            return resp
+
+        with mock.patch('bridge.clients.antigravity.cli_session.endpoint', return_value=target), \
+                mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                mock.patch.object(adapter.cli, 'available', side_effect=lambda s='app': s == 'app'), \
+                mock.patch.object(adapter.cli._opener, 'open', side_effect=fake_open):
+            # Cold detail: 1 GetUserStatus from account_scope() + 1 from cold quota verification (never 3).
+            detail = self.manager.call('antigravity', 'detail', sid, {})
+            self.assertNotIn('_surfaceAccountScope', detail)
+            self.assertTrue(detail['draftAccountIdentity'])
+            self.assertTrue(detail['modelCatalogIdentity'])
+            self.assertEqual(methods.count('GetUserStatus'), 2)
+
+            # Warm detail: GetUserStatus called only once (manager._model_identity reuses _surfaceAccountScope).
+            methods.clear()
+            warm_detail = self.manager.call('antigravity', 'detail', sid, {})
+            self.assertNotIn('_surfaceAccountScope', warm_detail)
+            self.assertEqual(warm_detail['modelCatalogIdentity'], detail['modelCatalogIdentity'])
+            self.assertEqual(methods.count('GetUserStatus'), 1)
+            self.assertEqual(methods.count('RetrieveUserQuotaSummary'), 0)
+
+            # Direct adapter.account_scope() still satisfies 0f8a54ad uncached refresh invariant.
+            methods.clear()
+            adapter.account_scope()
+            adapter.account_scope()
+            self.assertEqual(methods.count('GetUserStatus'), 2)
+
+    def test_history_before_skips_model_identity_and_history_sync_skips_discarded_workspace_references(self):
+        adapter = self.manager.adapters['antigravity']
+        sid = gateway_id('app', CID)
+        logs_dir = self.surface_root / 'brain' / CID / '.system_generated' / 'logs'
+        logs_dir.mkdir(parents=True)
+        steps = []
+        idx = 0
+        for turn in range(10):
+            steps.append({'step_index': idx, 'type': 'USER_INPUT', 'content': f'user turn {turn}'})
+            idx += 1
+            for sub in range(28):
+                steps.append({'step_index': idx, 'type': 'PLANNER_RESPONSE', 'content': f'reply {turn}-{sub}'})
+                idx += 1
+        (logs_dir / 'transcript.jsonl').write_text(
+            '\n'.join(json.dumps(s) for s in steps) + '\n',
+            encoding='utf-8',
+        )
+
+        import bridge.features.workspace.files as workspace_files
+
+        with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.cli, 'context_window_metadata', return_value=None), \
+                mock.patch.object(adapter.cli, 'current_model_quota', return_value={}), \
+                mock.patch.object(adapter, 'account_scope', return_value='acct-1'), \
+                mock.patch.object(self.manager, '_model_identity', wraps=self.manager._model_identity) as ident_spy, \
+                mock.patch.object(workspace_files, 'workspace_references', wraps=workspace_files.workspace_references) as refs_spy:
+            first = self.manager.call('antigravity', 'detail', sid, {'historyLimit': 40})
+            cursor = first['history']['before']
+            self.assertTrue(cursor)
+            self.assertEqual(ident_spy.call_count, 1)
+            self.assertEqual(refs_spy.call_count, 1)
+
+            older = self.manager.call('antigravity', 'detail', sid, {'historyLimit': 40, 'historyBefore': cursor})
+            self.assertEqual(older['modelCatalogIdentity'], '')
+            self.assertEqual(older['draftAccountIdentity'], '')
+            self.assertIn('files', older)
+            self.assertEqual(ident_spy.call_count, 1)
+            self.assertEqual(refs_spy.call_count, 2)
+
+            # history_sync computes final files once instead of once per fetched native page.
+            with self.manager.read_lock:
+                self.manager.reads.clear()
+                self.manager.history_views.clear()
+            refs_spy.reset_mock()
+            synced = self.manager.history_sync('antigravity', sid, 'recent', {})
+            while synced.get('scan'):
+                synced = self.manager.history_sync('antigravity', sid, 'recent', {'scan': synced['scan']})
+            self.assertIn('files', synced)
+            self.assertEqual(refs_spy.call_count, 1)
 
 
 class ActivityAndNotificationLightweightTests(unittest.TestCase):

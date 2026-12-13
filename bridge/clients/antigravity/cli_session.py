@@ -636,6 +636,7 @@ class AntigravityCli:
         self._trajectories_cache = {}
         self._annotations_cache = {}
         self._step_counts_cache = {}
+        self._known_trajectories_cache = {}
         self._tail_errors_cache = {}
         self._context_window_cache = {}
         self._waiting_cache = {}
@@ -676,7 +677,7 @@ class AntigravityCli:
         with rpc_lock:
             try:
                 target = endpoint(surface, self.home)
-                if expected_identity is not None and target['identity'] != expected_identity:
+                if expected_identity is not None and target.get('identity') != expected_identity:
                     invalidate_endpoint_cache(surface)
                     raise ValueError('原生服务进程已变化')
                 verify_endpoint(target)
@@ -703,13 +704,15 @@ class AntigravityCli:
                 if not isinstance(result, dict):
                     raise ValueError('Antigravity 原生回复无效')
                 verify_endpoint(target)
-                return (result, target['identity']) if return_identity else result
+                return (result, target.get('identity')) if return_identity else result
             except urllib.error.HTTPError as exc:
                 try:
-                    if method == 'GetCascadeTrajectoryGeneratorMetadata' and exc.code == 404:
+                    if (method == 'GetCascadeTrajectoryGeneratorMetadata' and exc.code == 404) or (
+                            method == 'GetCascadeTrajectorySteps' and exc.code in (404, 501)):
                         logging.getLogger(__name__).debug('Antigravity RPC %s failed: HTTP %s', method, exc.code)
                         err = BridgeUnavailable('Antigravity 原生操作未确认，请检查电脑原会话后再操作')
-                        err._sticky_for_step = True
+                        if exc.code == 404:
+                            err._sticky_for_step = True
                         raise err from None
                     invalidate_endpoint_cache(surface)
                     logging.getLogger(__name__).warning('Antigravity RPC %s failed: HTTP %s', method, exc.code)
@@ -753,6 +756,7 @@ class AntigravityCli:
                 self._trajectories_cache.clear()
                 self._annotations_cache.clear()
                 self._step_counts_cache.clear()
+                self._known_trajectories_cache.clear()
                 self._tail_errors_cache.clear()
                 self._context_window_cache.clear()
                 self._waiting_cache.clear()
@@ -765,6 +769,7 @@ class AntigravityCli:
                 self._trajectories_cache.pop(surface, None)
                 self._annotations_cache.pop(surface, None)
                 self._step_counts_cache.pop(surface, None)
+                self._known_trajectories_cache.pop(surface, None)
                 for key in [k for k in self._tail_errors_cache if k[0] == surface]:
                     self._tail_errors_cache.pop(key, None)
                 self._variant_cache.pop(surface, None)
@@ -885,10 +890,13 @@ class AntigravityCli:
             active_cids = set()
             annotations_by_cid = {}
             step_counts_by_cid = {}
+            known_cids = set()
             fresh_cache = {}
             for traj_cid, summary in summaries.items():
                 if not isinstance(summary, dict):
                     continue
+                if isinstance(traj_cid, str) and traj_cid:
+                    known_cids.add(traj_cid)
                 sc = summary.get('stepCount')
                 if isinstance(sc, int) and sc >= 0:
                     step_counts_by_cid[traj_cid] = sc
@@ -962,6 +970,7 @@ class AntigravityCli:
                     self._trajectories_cache[surface] = (time.monotonic(), {k: [dict(r) for r in v] for k, v in waiting_by_cid.items()}, set(active_cids))
                     self._annotations_cache[surface] = {k: dict(v) for k, v in annotations_by_cid.items()}
                     self._step_counts_cache[surface] = step_counts_by_cid
+                    self._known_trajectories_cache[surface] = known_cids
                     self._waiting_cache = {key: value for key, value in self._waiting_cache.items() if value.get('surface') != surface}
                     self._waiting_cache.update(fresh_cache)
                     if len(self._waiting_cache) > 256:
@@ -987,6 +996,16 @@ class AntigravityCli:
         with self._cache_lock:
             val = (self._step_counts_cache.get(surface) or {}).get(conversation_id)
         return val if isinstance(val, int) and val >= 0 else None
+
+    def trajectory_known(self, conversation_id, *, surface='app'):
+        """Return True/False if a live LS trajectory snapshot exists for surface, else None."""
+        if not conversation_id:
+            return None
+        with self._cache_lock:
+            known = self._known_trajectories_cache.get(surface)
+        if known is None:
+            return None
+        return conversation_id in known
 
     @staticmethod
     def _normalize_ls_tail_step(raw_step, fallback_index):
@@ -1182,22 +1201,28 @@ class AntigravityCli:
             return True
 
     def _read_user_status(self, surface='app', *, refresh=False, copy_result=True):
+        native_rpc = ('call_ls_rpc' not in self.__dict__ and type(self).call_ls_rpc is AntigravityCli.call_ls_rpc)
         identity = None
-        try:
-            identity = self.source_identity(surface)
-        except (OSError, ValueError, BridgeUnavailable):
-            identity = None
+        if not refresh or not native_rpc:
+            try:
+                identity = self.source_identity(surface)
+            except (OSError, ValueError, BridgeUnavailable):
+                identity = None
         if not refresh and identity is not None:
             now = time.monotonic()
             with self._cache_lock:
                 cached = self._user_status_cache.get(surface)
                 if cached and cached[0] == identity and (now - cached[1]) < _USER_STATUS_CACHE_TTL:
                     return copy.deepcopy(cached[2]) if copy_result else cached[2]
-        status = self.call_ls_rpc(
-            'GetUserStatus',
-            surface=surface,
-            **({'expected_identity': identity} if identity is not None else {}),
-        ).get('userStatus') or {}
+        if refresh and native_rpc:
+            res, identity = self.call_ls_rpc('GetUserStatus', surface=surface, return_identity=True)
+        else:
+            res = self.call_ls_rpc(
+                'GetUserStatus',
+                surface=surface,
+                **({'expected_identity': identity} if identity is not None else {}),
+            )
+        status = (res.get('userStatus') or {}) if isinstance(res, dict) else {}
         if identity is not None and isinstance(status, dict):
             cached_value = copy.deepcopy(status) if copy_result else status
             with self._cache_lock:
@@ -1208,10 +1233,10 @@ class AntigravityCli:
     def user_status(self, surface='app', *, refresh=False):
         return self._read_user_status(surface, refresh=refresh, copy_result=True)
 
-    def _internal_user_status(self, surface='app'):
+    def _internal_user_status(self, surface='app', *, refresh=False):
         if 'user_status' in self.__dict__ or type(self).user_status is not AntigravityCli.user_status:
-            return self.user_status(surface)
-        return self._read_user_status(surface, copy_result=False)
+            return self.user_status(surface, refresh=refresh) if refresh else self.user_status(surface)
+        return self._read_user_status(surface, refresh=refresh, copy_result=False)
 
     def _read_quota_snapshot(self, surface='app', *, refresh=False, copy_result=True):
         """Bounded, account/process-scoped display reads; never used to authorize writes."""

@@ -470,6 +470,94 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
             self.assertEqual(len(cli.quota_snapshot('app')['groups']), 1)
             self.assertGreater(len(cli_session_deepcopy_calls), 0)
 
+    def test_unpacked_installation_manifest_cache_isolation_and_tamper_invalidation(self):
+        app_dir = Path(self.temp.name) / 'unpacked_agy'
+        (app_dir / 'resources').mkdir(parents=True)
+        exe = app_dir / 'Antigravity'
+        exe.write_bytes(b'bin')
+        meta = json.dumps({'name': 'antigravity', 'productName': 'Antigravity', 'version': '2.39.0'}).encode()
+        idx = json.dumps({'files': {'package.json': {'size': len(meta), 'offset': '0'}}}).encode()
+        asar = app_dir / 'resources/app.asar'
+        asar.write_bytes(struct.pack('<4I', 4, 8 + len(idx), 4 + len(idx), len(idx)) + idx + meta)
+
+        with mock.patch.object(native, 'package_manifest', wraps=native.package_manifest) as pkg_spy:
+            first = native._unpacked_installation(exe)
+            second = native._unpacked_installation(exe)
+            self.assertEqual(first['surface'], 'app')
+            self.assertEqual(first['version'], '2.39.0')
+            self.assertEqual(second, first)
+            self.assertEqual(pkg_spy.call_count, 1)
+
+        # Patching package_manifest invalidates cached ASAR reader immediately.
+        with mock.patch.object(native, 'package_manifest', return_value={
+            'name': 'antigravity-ide', 'productName': 'Antigravity IDE', 'version': '2.99.0',
+        }) as patched:
+            alt = native._unpacked_installation(exe)
+            self.assertEqual(alt['surface'], 'ide')
+            self.assertEqual(patched.call_count, 1)
+
+        # Updating app.asar identity invalidates old cache entry cleanly.
+        tampered_meta = json.dumps({'name': 'unrelated', 'productName': 'Other', 'version': '0.0.0'}).encode()
+        tampered_idx = json.dumps({'files': {'package.json': {'size': len(tampered_meta), 'offset': '0'}}}).encode()
+        asar.write_bytes(struct.pack('<4I', 4, 8 + len(tampered_idx), 4 + len(tampered_idx), len(tampered_idx)) + tampered_idx + tampered_meta)
+        self.assertIsNone(native._unpacked_installation(exe))
+
+        # product.json path caches and invalidates on modification too.
+        prod_file = app_dir / 'resources/app/product.json'
+        prod_file.parent.mkdir(parents=True)
+        prod_file.write_text(json.dumps({'applicationName': 'antigravity', 'ideVersion': '2.39.0'}), encoding='utf-8')
+        with mock.patch.object(native.json, 'loads', wraps=native.json.loads) as json_spy:
+            p1 = native._unpacked_installation(exe)
+            p2 = native._unpacked_installation(exe)
+            self.assertEqual(p1['surface'], 'app')
+            self.assertEqual(p2, p1)
+            self.assertEqual(json_spy.call_count, 1)
+        prod_file.write_text(json.dumps({'applicationName': 'unrelated', 'ideVersion': '0'}), encoding='utf-8')
+        os.utime(prod_file, ns=(prod_file.stat().st_atime_ns, prod_file.stat().st_mtime_ns + 1_000_000))
+        self.assertIsNone(native._unpacked_installation(exe))
+
+    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc listener FD hint')
+    def test_linux_listener_fd_hint_cache_fallback_and_socket_removal(self):
+        proc = Path(self.temp.name) / 'listener-proc'
+        (proc / 'net').mkdir(parents=True)
+        (proc / 'net/tcp').write_text(
+            '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+            '   0: 0100007F:3039 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 99999\n'
+        )
+        (proc / 'net/tcp6').write_text('  sl  local_address\n')
+        fd_dir = proc / '777/fd'
+        fd_dir.mkdir(parents=True)
+        (fd_dir / '10').symlink_to('pipe:[1]')
+        (fd_dir / '11').symlink_to('socket:[99999]')
+
+        def map_proc(value):
+            text = str(value)
+            if text == '/proc':
+                return proc
+            if text.startswith('/proc/'):
+                return proc / text[len('/proc/'):]
+            return Path(text)
+
+        with mock.patch.object(native, 'Path', side_effect=map_proc):
+            with mock.patch.object(native.os, 'scandir', wraps=native.os.scandir) as scan_spy:
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 1)
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 1)
+
+                # Socket moves to a different fd -> falls back to scandir and updates hint.
+                (fd_dir / '11').unlink()
+                (fd_dir / '12').symlink_to('socket:[99999]')
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 2)
+                self.assertTrue(native._listener(777, 12345, 'ls'))
+                self.assertEqual(scan_spy.call_count, 2)
+
+                # Socket gone -> rejects and evicts stale hint.
+                (fd_dir / '12').unlink()
+                self.assertFalse(native._listener(777, 12345, 'ls'))
+                self.assertNotIn((777, 12345), native._LISTENER_FD_HINT)
+
 
 if __name__ == '__main__':
     unittest.main()

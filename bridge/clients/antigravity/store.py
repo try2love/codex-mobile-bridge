@@ -1,7 +1,6 @@
 """Read-only SQLite summary index and JSONL transcript reader for Antigravity."""
 import base64
 from collections import OrderedDict
-from copy import deepcopy
 from datetime import datetime, timezone
 import json
 import os
@@ -27,6 +26,8 @@ SURFACE_DIRS = (
 
 _FRACTION_RE = re.compile(r'\.(\d+)')
 _MAX_FULL_FIELD_CHARS = 65536
+_MAX_COMPACT_CACHE = 8
+_MAX_FULL_INDEX_CACHE = 8
 _MAX_ANNOTATION_BYTES = 65536
 _MAX_ANNOTATION_CACHE = 512
 _MAX_TASK_DETAIL_BYTES = 65536
@@ -288,6 +289,31 @@ def parse_workspace_uris(raw):
     return ''
 
 
+def _copy_json_container(value):
+    if isinstance(value, dict):
+        return {key: _copy_json_container(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_json_container(item) for item in value]
+    return value
+
+
+def _stat_sig(path):
+    try:
+        if path.is_symlink():
+            return None
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _fstat_sig(fd):
+    st = os.fstat(fd)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def _cap_large_fields(step):
     """Bound oversized fields from transcript_full.jsonl so mobile browsers stay responsive."""
     if not isinstance(step, dict):
@@ -314,6 +340,8 @@ class AntigravityStore:
         self.scratch_dir = Path(scratch_dir)
         self.home = Path(home).expanduser().resolve() if home else Path.home().resolve()
         self._transcript_cache = OrderedDict()
+        self._compact_cache = OrderedDict()
+        self._full_index_cache = OrderedDict()
         self._projects_cache = None
         self._cache_lock = threading.Lock()
         self._sid_index = OrderedDict()
@@ -1319,7 +1347,7 @@ class AntigravityStore:
         raise ValueError('目标不是当前原会话的用户消息')
 
     def read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
-                             session_active=False, extra_tail_steps=None):
+                             session_active=False, extra_tail_steps=None, reuse_compact=False):
         """Read a reverse-paginated slice of transcript.jsonl with targeted full-line hydration."""
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', str(conversation_id or '')) or (Path(surface_root) / 'brain' / conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
@@ -1327,7 +1355,7 @@ class AntigravityStore:
             return self._read_transcript_page(
                 surface_root, conversation_id, limit=limit,
                 before=before, session_active=session_active,
-                extra_tail_steps=extra_tail_steps,
+                extra_tail_steps=extra_tail_steps, reuse_compact=reuse_compact,
             )
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
         key = (str(logs_dir), int(limit or 40), '' if before is None else str(before), bool(session_active))
@@ -1349,19 +1377,161 @@ class AntigravityStore:
             cached = self._transcript_cache.get(key)
             if cached and started - cached[2] < _TRANSCRIPT_CACHE_TTL and not (Path(surface_root) / 'brain' / conversation_id).is_symlink():
                 self._transcript_cache.move_to_end(key)
-                return deepcopy(cached[1])
+                return _copy_json_container(cached[1])
         result = self._read_transcript_page(surface_root, conversation_id, limit=limit,
-                                            before=before, session_active=session_active)
+                                            before=before, session_active=session_active,
+                                            reuse_compact=reuse_compact)
         if stamp[0] is not None and stamp == signature():
             with self._cache_lock:
-                self._transcript_cache[key] = (stamp, deepcopy(result), started)
+                self._transcript_cache[key] = (stamp, _copy_json_container(result), started)
                 self._transcript_cache.move_to_end(key)
                 while len(self._transcript_cache) > 16:
                     self._transcript_cache.popitem(last=False)
         return result
 
+    def _load_cached_compact(self, compact_path, *, session_active=False):
+        """Cache reconciled compact steps & turn fork points by strict file stat stamp."""
+        stamp = _stat_sig(compact_path)
+        if stamp is None:
+            return [], {}
+        key = str(compact_path)
+        active_flag = bool(session_active)
+        started = time.monotonic()
+        with self._cache_lock:
+            entry = self._compact_cache.get(key)
+            if entry is not None and entry['stamp'] == stamp and (started - entry['cached_at']) < _TRANSCRIPT_CACHE_TTL:
+                self._compact_cache.move_to_end(key)
+                forks = entry['forks'].get(active_flag)
+                if forks is not None:
+                    return entry['steps'], forks
+                entry_steps = entry['steps']
+            else:
+                if entry is not None:
+                    self._compact_cache.pop(key, None)
+                entry_steps = None
+        if entry_steps is not None:
+            forks = compute_turn_fork_points(entry_steps, session_active=active_flag)
+            with self._cache_lock:
+                cur = self._compact_cache.get(key)
+                if cur is not None and cur['stamp'] == stamp:
+                    cur['forks'][active_flag] = forks
+            return entry_steps, forks
+
+        all_steps = self._load_reconciled_steps(compact_path)
+        forks = compute_turn_fork_points(all_steps, session_active=active_flag)
+        if _stat_sig(compact_path) == stamp:
+            with self._cache_lock:
+                self._compact_cache[key] = {
+                    'stamp': stamp,
+                    'cached_at': started,
+                    'steps': all_steps,
+                    'forks': {active_flag: forks},
+                }
+                self._compact_cache.move_to_end(key)
+                while len(self._compact_cache) > _MAX_COMPACT_CACHE:
+                    self._compact_cache.popitem(last=False)
+        return all_steps, forks
+
+    def _hydrate_truncated_steps(self, full_path, truncated_indices):
+        """Hydrate truncated step dicts using a stat-validated step->(offset, length) index."""
+        if not truncated_indices:
+            return {}
+        stamp = _stat_sig(full_path)
+        if stamp is None:
+            return {}
+        key = str(full_path)
+        started = time.monotonic()
+        cached_offsets = None
+        with self._cache_lock:
+            entry = self._full_index_cache.get(key)
+            if entry is not None and entry['stamp'] == stamp and (started - entry['cached_at']) < _TRANSCRIPT_CACHE_TTL:
+                self._full_index_cache.move_to_end(key)
+                cached_offsets = entry['offsets']
+            elif entry is not None:
+                self._full_index_cache.pop(key, None)
+        if cached_offsets is not None:
+            targets = [
+                (cached_offsets[idx][0], cached_offsets[idx][1], idx)
+                for idx in truncated_indices
+                if idx in cached_offsets
+            ]
+            if not targets:
+                if _stat_sig(full_path) == stamp:
+                    return {}
+            else:
+                targets.sort(key=lambda item: item[0])
+                try:
+                    with full_path.open('rb') as stream:
+                        if not full_path.is_symlink() and _fstat_sig(stream.fileno()) == stamp:
+                            hydrated = {}
+                            for off, length, step_idx in targets:
+                                stream.seek(off)
+                                raw = stream.read(length)
+                                if len(raw) != length:
+                                    raise ValueError('short read')
+                                obj = json.loads(raw.decode('utf-8', errors='replace'))
+                                if isinstance(obj, dict):
+                                    hydrated[step_idx] = _cap_large_fields(obj)
+                            if _fstat_sig(stream.fileno()) == stamp:
+                                return hydrated
+                except (OSError, ValueError):
+                    pass
+            with self._cache_lock:
+                entry = self._full_index_cache.get(key)
+                if entry is not None and entry['stamp'] == stamp:
+                    self._full_index_cache.pop(key, None)
+
+        reconciled = []
+        with full_path.open('rb') as stream:
+            if full_path.is_symlink():
+                return {}
+            start_sig = _fstat_sig(stream.fileno())
+            idx = 0
+            offset = 0
+            while True:
+                raw = stream.readline()
+                if not raw:
+                    break
+                line_offset = offset
+                line_len = len(raw)
+                offset += line_len
+                line_idx = idx
+                idx += 1
+                line = raw.decode('utf-8', errors='replace').strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                step_idx = obj.get('step_index')
+                if not isinstance(step_idx, int):
+                    step_idx = line_idx
+                # Branch reconciliation matching _load_reconciled_steps:
+                # prune abandoned-branch steps so stale content never hydrates a rewound step.
+                while reconciled and reconciled[-1][0] >= step_idx:
+                    reconciled.pop()
+                reconciled.append((
+                    step_idx,
+                    line_offset,
+                    line_len,
+                    _cap_large_fields(obj) if step_idx in truncated_indices else None,
+                ))
+            end_sig = _fstat_sig(stream.fileno())
+        hydrated = {step_idx: entry for step_idx, _, _, entry in reconciled if entry is not None}
+        if start_sig == stamp and end_sig == stamp and not full_path.is_symlink():
+            offsets = {step_idx: (line_offset, line_len) for step_idx, line_offset, line_len, _ in reconciled}
+            with self._cache_lock:
+                self._full_index_cache[key] = {'stamp': stamp, 'cached_at': started, 'offsets': offsets}
+                self._full_index_cache.move_to_end(key)
+                while len(self._full_index_cache) > _MAX_FULL_INDEX_CACHE:
+                    self._full_index_cache.popitem(last=False)
+        return hydrated
+
     def _read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
-                              session_active=False, extra_tail_steps=None):
+                              session_active=False, extra_tail_steps=None, reuse_compact=False):
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', conversation_id) or (Path(surface_root)/'brain'/conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
@@ -1374,9 +1544,12 @@ class AntigravityStore:
             except ValueError as exc:
                 raise ValueError('历史游标格式无效') from exc
 
-        all_steps = self._load_reconciled_steps(compact_path) if compact_path.is_file() else []
+        if reuse_compact:
+            all_steps, turn_fork_points = self._load_cached_compact(compact_path, session_active=session_active)
+        else:
+            all_steps = self._load_reconciled_steps(compact_path) if compact_path.is_file() else []
+            turn_fork_points = compute_turn_fork_points(all_steps, session_active=session_active)
         last_step_index = all_steps[-1]['step_index'] if all_steps else None
-        turn_fork_points = compute_turn_fork_points(all_steps, session_active=session_active)
         steps = [s for s in all_steps if before_index is None or s['step_index'] < before_index]
 
         # Prefer six complete turns within the page budget. A single long turn
@@ -1419,30 +1592,9 @@ class AntigravityStore:
             for step in page
             if isinstance(step.get('truncated_fields'), list) and step['truncated_fields']
         }
-        if truncated_indices and full_path.is_file() and not full_path.is_symlink():
-            reconciled_full = []
-            with full_path.open('r', encoding='utf-8', errors='replace') as stream:
-                for idx, line in enumerate(stream):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    step_idx = obj.get('step_index')
-                    if not isinstance(step_idx, int):
-                        step_idx = idx
-                    # Branch reconciliation matching _load_reconciled_steps:
-                    # prune abandoned-branch steps so stale content never hydrates a rewound step.
-                    while reconciled_full and reconciled_full[-1][0] >= step_idx:
-                        reconciled_full.pop()
-                    reconciled_full.append((step_idx, _cap_large_fields(obj) if step_idx in truncated_indices else None))
-            hydrated = {step_idx: entry for step_idx, entry in reconciled_full if entry is not None}
-            if hydrated:
-                page = [hydrated.get(step['step_index'], step) for step in page]
+        hydrated = self._hydrate_truncated_steps(full_path, truncated_indices)
+        if hydrated:
+            page = [hydrated.get(step['step_index'], step) for step in page]
 
         if before_index is None and extra_tail_steps:
             tail = [
