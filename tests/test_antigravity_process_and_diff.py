@@ -71,125 +71,126 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
 
     def test_completed_turn_file_changes_and_live_progress_round_trip_through_manager_sync(self):
         (ROOT / '.tmp').mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=ROOT / '.tmp') as tmp:
-            root = Path(tmp)
-            home = root / 'home'
-            surf = home / '.gemini/antigravity'
-            row = (CID, 'Diff Chat', '[]', 7, '2026-12-10T00:00:00Z', '[]',
-                   'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0, '')
-            _create_surface_db(surf, [row])
-            settings = root / 'desktop-sessions/settings.json'
-            settings.parent.mkdir(parents=True)
-            settings.write_text(json.dumps({'antigravityHome': str(home), 'enabled': {'antigravity': True}}))
-            steps = [
-                {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Update app.py and create note.md'},
-                {
-                    'step_index': 1,
-                    'type': 'PLANNER_RESPONSE',
-                    'tool_calls': [
-                        {
-                            'name': 'edit_file',
-                            'args': {
-                                'Path': '"/repo/app.py"',
-                                'Edits': json.dumps([
-                                    {'Target': 'old_a()\nold_b()', 'Replacement': 'new_a()'},
-                                ]),
-                            },
+        tmp_dir = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
+        self.addCleanup(tmp_dir.cleanup)
+        root = Path(tmp_dir.name).resolve()
+        home = root / 'home'
+        surf = home / '.gemini/antigravity'
+        row = (CID, 'Diff Chat', '[]', 7, '2026-12-10T00:00:00Z', '[]',
+               'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0, '')
+        _create_surface_db(surf, [row])
+        settings = root / 'desktop-sessions/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(home), 'enabled': {'antigravity': True}}))
+        steps = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Update app.py and create note.md'},
+            {
+                'step_index': 1,
+                'type': 'PLANNER_RESPONSE',
+                'tool_calls': [
+                    {
+                        'name': 'edit_file',
+                        'args': {
+                            'Path': '"/repo/app.py"',
+                            'Edits': json.dumps([
+                                {'Target': 'old_a()\nold_b()', 'Replacement': 'new_a()'},
+                            ]),
                         },
-                        {
-                            'name': 'multi_replace_file_content',
-                            'args': {
-                                'TargetFile': '"/repo/app.py"',
-                                'ReplacementChunks': json.dumps([
-                                    {'StartLine': 30, 'TargetContent': 'x = 1', 'ReplacementContent': 'x = 2\ny = 3'},
-                                ]),
-                            },
+                    },
+                    {
+                        'name': 'multi_replace_file_content',
+                        'args': {
+                            'TargetFile': '"/repo/app.py"',
+                            'ReplacementChunks': json.dumps([
+                                {'StartLine': 30, 'TargetContent': 'x = 1', 'ReplacementContent': 'x = 2\ny = 3'},
+                            ]),
                         },
-                        {
-                            'name': 'write_file',
-                            'args': {'Path': '"/repo/note.md"', 'Content': '"line 1\nline 2"'},
-                        },
-                    ],
-                },
-                {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'Updated both files.'},
-            ]
-            _write_transcript(surf, CID, steps)
-            manager = DesktopSessions(root)
-            self.addCleanup(manager.close)
-            sid = gateway_id('app', CID)
+                    },
+                    {
+                        'name': 'write_file',
+                        'args': {'Path': '"/repo/note.md"', 'Content': '"line 1\nline 2"'},
+                    },
+                ],
+            },
+            {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'Updated both files.'},
+        ]
+        _write_transcript(surf, CID, steps)
+        manager = DesktopSessions(root)
+        self.addCleanup(manager.close)
+        sid = gateway_id('app', CID)
 
-            # Direct detail never leaks internal _turnFileChanges markers.
-            with mock.patch.object(manager.adapters['antigravity'].cli, 'available', return_value=False):
-                raw_detail = manager.call('antigravity', 'detail', sid, {})
-                for msg in raw_detail['messages']:
-                    self.assertNotIn('_turnFileChanges', msg)
-                    self.assertNotIn('_turnFileChangesBasis', msg)
+        # Direct detail never leaks internal _turnFileChanges markers.
+        with mock.patch.object(manager.adapters['antigravity'].cli, 'available', return_value=False):
+            raw_detail = manager.call('antigravity', 'detail', sid, {})
+            for msg in raw_detail['messages']:
+                self.assertNotIn('_turnFileChanges', msg)
+                self.assertNotIn('_turnFileChangesBasis', msg)
 
-                synced = manager.history_sync('antigravity', sid, 'recent', {})
-                file_row = next((r for r in synced['rows'] if r.get('fileSummary')), None)
-                self.assertIsNotNone(file_row)
-                summary = file_row['fileSummary']
-                self.assertEqual(summary['count'], 2)
-                self.assertEqual(summary['added'], 5)
-                self.assertEqual(summary['removed'], 3)
-                self.assertEqual([f['path'] for f in summary['files']], ['/repo/app.py', '/repo/note.md'])
+            synced = manager.history_sync('antigravity', sid, 'recent', {})
+            file_row = next((r for r in synced['rows'] if r.get('fileSummary')), None)
+            self.assertIsNotNone(file_row)
+            summary = file_row['fileSummary']
+            self.assertEqual(summary['count'], 2)
+            self.assertEqual(summary['added'], 5)
+            self.assertEqual(summary['removed'], 3)
+            self.assertEqual([f['path'] for f in summary['files']], ['/repo/app.py', '/repo/note.md'])
 
-                patch_app = manager.history_sync('antigravity', sid, 'body', {
-                    'key': file_row['detailCursor'],
-                    'version': file_row['version'],
-                    'fileIndex': 0,
-                })
-                self.assertIn('- old_a()', patch_app['text'])
-                self.assertIn('+ new_a()', patch_app['text'])
-                self.assertIn('@@ -30,1 +30,2 @@', patch_app['text'])
-                patch_note = manager.history_sync('antigravity', sid, 'body', {
-                    'key': file_row['detailCursor'],
-                    'version': file_row['version'],
-                    'fileIndex': 1,
-                })
-                self.assertIn('+ line 1', patch_note['text'])
+            patch_app = manager.history_sync('antigravity', sid, 'body', {
+                'key': file_row['detailCursor'],
+                'version': file_row['version'],
+                'fileIndex': 0,
+            })
+            self.assertIn('- old_a()', patch_app['text'])
+            self.assertIn('+ new_a()', patch_app['text'])
+            self.assertIn('@@ -30,1 +30,2 @@', patch_app['text'])
+            patch_note = manager.history_sync('antigravity', sid, 'body', {
+                'key': file_row['detailCursor'],
+                'version': file_row['version'],
+                'fileIndex': 1,
+            })
+            self.assertIn('+ line 1', patch_note['text'])
 
-            # Active turn exposes liveProgress (focus + latest steps), omitted once idle.
-            active_steps = [
-                {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Work on task'},
-                {
-                    'step_index': 1,
-                    'type': 'PLANNER_RESPONSE',
-                    'tool_calls': [
-                        {'name': 'update_focus', 'args': {'focus': '"Phase 1"'}},
-                        {'name': 'update_steps', 'args': {'steps': json.dumps([
-                            {'title': 'Read code', 'status': 'done'},
-                            {'title': 'Patch bug', 'status': 'in_progress'},
-                        ])}},
-                        {'name': 'update_focus', 'args': {'focus': '"Phase 2: running tests"'}},
-                    ],
-                },
-            ]
-            _write_transcript(surf, CID, active_steps)
-            with mock.patch.object(manager.adapters['antigravity'].cli, 'available', return_value=False):
-                # Force store row status='active' via DB update
-                import sqlite3
-                conn = sqlite3.connect(str(surf / 'conversation_summaries.db'))
-                conn.execute('UPDATE conversation_summaries SET status = ? WHERE conversation_id = ?',
-                             ('CASCADE_RUN_STATUS_RUNNING', CID))
-                conn.commit()
-                conn.close()
-                active_detail = manager.call('antigravity', 'detail', sid, {})
-                lp = active_detail['session'].get('liveProgress')
-                self.assertEqual(lp, {
-                    'focus': 'Phase 2: running tests',
-                    'steps': [
+        # Active turn exposes liveProgress (focus + latest steps), omitted once idle.
+        active_steps = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Work on task'},
+            {
+                'step_index': 1,
+                'type': 'PLANNER_RESPONSE',
+                'tool_calls': [
+                    {'name': 'update_focus', 'args': {'focus': '"Phase 1"'}},
+                    {'name': 'update_steps', 'args': {'steps': json.dumps([
                         {'title': 'Read code', 'status': 'done'},
                         {'title': 'Patch bug', 'status': 'in_progress'},
-                    ],
-                })
-                conn = sqlite3.connect(str(surf / 'conversation_summaries.db'))
-                conn.execute('UPDATE conversation_summaries SET status = ? WHERE conversation_id = ?',
-                             ('CASCADE_RUN_STATUS_IDLE', CID))
-                conn.commit()
-                conn.close()
-                idle_detail = manager.call('antigravity', 'detail', sid, {})
-                self.assertNotIn('liveProgress', idle_detail['session'])
+                    ])}},
+                    {'name': 'update_focus', 'args': {'focus': '"Phase 2: running tests"'}},
+                ],
+            },
+        ]
+        _write_transcript(surf, CID, active_steps)
+        with mock.patch.object(manager.adapters['antigravity'].cli, 'available', return_value=False):
+            # Force store row status='active' via DB update
+            import sqlite3
+            conn = sqlite3.connect(str(surf / 'conversation_summaries.db'))
+            conn.execute('UPDATE conversation_summaries SET status = ? WHERE conversation_id = ?',
+                         ('CASCADE_RUN_STATUS_RUNNING', CID))
+            conn.commit()
+            conn.close()
+            active_detail = manager.call('antigravity', 'detail', sid, {})
+            lp = active_detail['session'].get('liveProgress')
+            self.assertEqual(lp, {
+                'focus': 'Phase 2: running tests',
+                'steps': [
+                    {'title': 'Read code', 'status': 'done'},
+                    {'title': 'Patch bug', 'status': 'in_progress'},
+                ],
+            })
+            conn = sqlite3.connect(str(surf / 'conversation_summaries.db'))
+            conn.execute('UPDATE conversation_summaries SET status = ? WHERE conversation_id = ?',
+                         ('CASCADE_RUN_STATUS_IDLE', CID))
+            conn.commit()
+            conn.close()
+            idle_detail = manager.call('antigravity', 'detail', sid, {})
+            self.assertNotIn('liveProgress', idle_detail['session'])
 
 
 if __name__ == '__main__':
