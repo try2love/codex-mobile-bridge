@@ -69,7 +69,9 @@ iOS 的 `CloudNetworkPath` 只以可用状态、实际使用的接口标识、�
 
 ## Testing
 
-`scripts/test-ios-cloud-network.py` 执行从生产代码提取的网络路径适配与回调，控制重复元数据回调、费用变化、Wi-Fi／蜂窝快速切换、不可用恢复、同接口网关和 IP 能力变化、后台及旧 monitor／epoch 的迟到任务。真实 Network 适配另用 Apple SDK 类型检查，合成路径不代表真实 iPhone 网络事件。Windows 本地二十七项入口／云缓存 Node 回归和六项 iOS 打包边界测试通过；Swift 与安装包验证由 macOS 构建执行，真机持续连接结果尚未取得。
+`scripts/test-ios-cloud-network.py` 执行从生产代码提取的网络路径适配与回调，控制重复元数据回调、费用变化、Wi-Fi／蜂窝快速切换、不可用恢复、同接口网关和 IP 能力变化、后台及旧 monitor／epoch 的迟到任务。真实 Network 适配另用 Apple SDK 类型检查，合成路径不代表真实 iPhone 网络事件。Windows 本地一百三十二项移动 Node 回归、十三项发布流程回归及六项 iOS 打包边界测试通过。
+
+修复源码提交 `6b245a2e78d2a153f8fea89c1470f405d8da7a47` 的 [GitHub Actions 49048193514](https://github.com/mc373906408/codex-mobile-bridge/actions/runs/49048193514) 中，macOS 原生网络回调测试、移动更新测试、完整 iPhone 编译和产物隐私检查通过。iOS 主 App、任务及通知扩展均为 2.2.3/build 145。未签名 IPA SHA-256 为 `cfb2b1e229624c55e8cb284aa48cc305eb63c4b82c8c5a925514d98eb42619dc`，对应源码 ZIP 为 `46d43786b2a44007b2c7e951cc2619cf0c83c89bc5a5e51afa49ccdafe636ca5`；下载后核验 ZIP 完整性、三个 Bundle 的版本及源码与提交一致。完整 CI 的 Android 构建失败，与前一提交中的构建工具 HTTP 429 下载限流分别记录，不将 iOS 成功等同于全套 CI 成功。未签名包须沿用原签名身份覆盖安装，真实 iPhone 持续连接与切网结果尚未取得。
 
 27 项 Rust host 回归通过，包含同绑定只握手一次、两个方向的网络重建保持同一入口、通知不新建业务通道、在途写入不重放、跨配置和凭据轮换隔离，以及本地页面可读但实时授权拒绝返回 403。
 
