@@ -13,7 +13,7 @@ def notification_revision(manager):
         return info.st_ino, info.st_mtime_ns, info.st_size
 
     return (manager.mobile.version(), *(stamp(name) for name in
-            ('notifications.json', 'notification-watches.json', 'notification-policies.json', 'settings.json', 'settings.user.json')))
+            ('notifications.json', 'notification-policies.json', 'settings.json', 'settings.user.json')))
 
 
 

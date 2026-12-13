@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-DESKTOP_ACTIONS = ['management-stream', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'snapshot-stream', 'snapshot', 'cloud-status', 'network-settings', 'save', 'start', 'stop', 'logs', 'test-notification', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'cloud', 'harness', 'desktop-sessions', 'auth-settings', 'notification-watches', 'transfer-settings', 'network-adaptation', 'serve', 'update-preflight', 'update-prepare', 'update-backup', 'update-apply']
+DESKTOP_ACTIONS = ['management-stream', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'snapshot-stream', 'snapshot', 'cloud-status', 'network-settings', 'save', 'start', 'stop', 'logs', 'test-notification', 'notification-settings', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'cloud', 'harness', 'desktop-sessions', 'auth-settings', 'transfer-settings', 'network-adaptation', 'serve', 'update-preflight', 'update-prepare', 'update-backup', 'update-apply']
 PRIVATE_ACTIONS = ['codex-desktop-launch', 'codex-desktop-runtime', '--terminal-child',
                    'zcode-pipe-host', 'local-service-host', 'antigravity-hook']
 if sys.argv[1:2] == ['codex-desktop-launch']:
@@ -132,7 +132,7 @@ def main():
             result = apply(args.plan)
         elif args.action == 'test-notification':
             result = desktop.test_notification(json.loads(sys.stdin.read(100000) or '{}'))
-        elif args.action in ('start', 'network-settings', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'save', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'harness', 'desktop-sessions', 'auth-settings', 'notification-watches', 'transfer-settings', 'network-adaptation', 'cloud'):
+        elif args.action in ('start', 'network-settings', 'tailscale-setup', 'read-credentials', 'server-setup', 'connection-credentials', 'save', 'notification-settings', 'webhook-endpoint', 'deployment', 'export-deployment', 'check-entry', 'devices', 'pairing', 'account', 'accounts', 'cli-access', 'harness', 'desktop-sessions', 'auth-settings', 'transfer-settings', 'network-adaptation', 'cloud'):
             result = getattr(desktop, args.action.replace('-', '_'))(json.loads(sys.stdin.read(100000) or '{}'))
         else:
             method = getattr(desktop, args.action.replace('-', '_'))

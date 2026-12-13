@@ -2,7 +2,7 @@
 const fs=require('node:fs');
 
 const snapshotFiles=new Set(['config.json','desktop.json','gateway-control.json','network-status.json','network-adaptation.json',
-  'cloudflare-status.json','首次登录.txt','外网地址.txt','notifications.json','notification-watches.json','notification-status.json',
+  'cloudflare-status.json','首次登录.txt','外网地址.txt','notifications.json','notification-status.json',
   'security-notifications.json','address-notifications.json','desktop-update-result.json',
   'cloud-account.json','cloud-profiles.json','cloud-entitlement.json','cloud-status.json','cloud-status-event.json',
   'cloud-access.json','cloud-bindings.json','cloud-web-access.json']);

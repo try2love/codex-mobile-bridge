@@ -47,7 +47,9 @@ function webhookRow(){return webhookRows().find(row=>row.webhookId===webhookSele
 function webhookFields(){return {webhookName:webhookSelectedId==='legacy'?'默认 Webhook':$('webhook-name').value.trim(),webhookEnabled:$('webhook-enabled').checked,webhookProvider:$('webhook-provider').value,webhookSignEnabled:$('webhook-sign-enabled').checked,webhookBodyTemplate:$('webhook-body-template').value,clearWebhookUrl:$('clear-webhook-url').checked,clearWebhookHeaders:$('clear-webhook-headers').checked,clearWebhookSignSecret:$('clear-webhook-sign-secret').checked};}
 function webhookDirty(){return webhookCreating||!webhookSavedFields||JSON.stringify(webhookFields())!==JSON.stringify(webhookSavedFields)||!!(webhookUrlDraft()||$('webhook-headers').value||$('webhook-sign-secret').value);}
 function webhookDisplayName(row){return row.webhookId==='legacy'&&(!row.webhookName||row.webhookName==='默认 Webhook')?t('默认 Webhook'):row.webhookName||'';}
-function renderWebhookList(){const list=$('webhook-endpoint-list');list.replaceChildren();const rows=[...webhookRows()];if(!rows.some(row=>row.webhookId==='legacy'))rows.unshift({webhookId:'legacy',webhookName:'默认 Webhook'});for(const row of rows){const button=document.createElement('button');button.type='button';button.dataset.webhookId=row.webhookId;button.setAttribute('aria-current',String(!webhookCreating&&webhookSelectedId===row.webhookId));button.textContent=[webhookDisplayName(row),row.webhookUrlDisplay||'',t(row.webhookEnabled?'已启用':'未启用')].filter(Boolean).join(' · ');button.onclick=()=>selectWebhook(row.webhookId);list.append(button);}$('webhook-delete').hidden=webhookCreating||!webhookRows().some(row=>row.webhookId===webhookSelectedId);}
+function syncWebhookDelete(){
+  $('webhook-delete').hidden=webhookCreating||!webhookRows().some(row=>row.webhookId===webhookSelectedId);
+}
 function renderWebhookCopy(row){
   if(webhookSelectedId==='legacy'&&!webhookCreating)$('webhook-name').value=webhookDisplayName({...row,webhookId:'legacy'});
   $('webhook-url-saved').textContent=row.hasWebhookUrl?t('地址已保存：')+(row.webhookUrlDisplay||''):t('尚未保存地址');
@@ -66,10 +68,10 @@ function renderWebhookEditor(row){
   for(const id of ['clear-webhook-url','clear-webhook-headers','clear-webhook-sign-secret'])$(id).checked=false;
   renderWebhookCopy(row);webhookSavedFields=webhookFields();webhookRenderedRowSignature=JSON.stringify(row);
 }
-function selectWebhook(id){if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookSelectedId=id;webhookCreating=false;renderWebhookEditor(webhookRow());renderWebhookList();}
+function selectWebhook(id){if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookSelectedId=id;webhookCreating=false;renderWebhookEditor(webhookRow());syncWebhookDelete();}
 function webhookUrlDraft(){return $('webhook-url').value===revealedWebhookUrl?'':$('webhook-url').value.trim();}
 function selectedWebhookTemplate(config=webhookRow()){const provider=$('webhook-provider').value;return webhookTemplates[provider==='auto'?config.webhookResolvedProvider||'generic':provider]||webhookTemplates.generic||defaultWebhookBodyTemplate;}
-function switchWebhookTemplate(){const current=$('webhook-body-template').value;if(!current.trim()||(current===defaultWebhookBodyTemplate||Object.values(webhookTemplates).includes(current)))input('webhook-body-template',selectedWebhookTemplate());updateDirty();}
+function switchWebhookTemplate(){const current=$('webhook-body-template').value;if(!current.trim()||(current===defaultWebhookBodyTemplate||Object.values(webhookTemplates).includes(current)))input('webhook-body-template',selectedWebhookTemplate());}
 function hideWebhookUrl(){webhookRevealRequest++;if(revealedWebhookUrl&&$('webhook-url').value===revealedWebhookUrl)$('webhook-url').value='';revealedWebhookUrl='';$('webhook-url').type='password';$('webhook-url-eye').textContent=t('显示地址');$('webhook-url-eye').setAttribute('aria-label',t('显示地址'));}
 async function toggleWebhookUrl(){
   if($('webhook-url').type==='text'){hideWebhookUrl();updateDirty();return;}
@@ -90,7 +92,7 @@ function webhookHeaders(){
 const busyActions=new Set();
 let saving=false,startPending=false,stopPending=false,cloudflaredBusy=false,cloudflaredResult=null,cloudflaredProgress=null;
 const titles={'desktop-sessions':'桌面会话',harness:'Harness 官方 Web',overview:t('概览'),network:t('网络访问'),devices:t('登录与设备'),notifications:t('消息通知'),advanced:t('应用与维护'),accounts:t('客户端与接入'),account:t('账户与额度'),updates:t('应用更新'),logs:t('运行日志')};
-const watchPanel=new WatchPanel({root:$('watches'),read:dataDir=>api.notificationWatches({action:'list',dataDir}),change:value=>api.notificationWatches(value)});
+const noticePage=createNotificationPage();
 const harnessPanel=typeof HarnessPanel==='undefined'?null:new HarnessPanel({root:$('harness-panel'),api,t,feedback});
 const accountSummaryScope=value=>JSON.stringify([value?.dataDir,value?.runtime?.instanceId,value?.runtime?.running]);
 const desktopConnections=typeof DesktopConnectionsPanel==='undefined'?null:new DesktopConnectionsPanel({root:$('desktop-connections'),api,feedback,
@@ -104,11 +106,7 @@ $('codex-home').placeholder=codexPathExample;
 // Only these scalar controls submit through collect(). Client editors and instant-save
 // panels may mount inside the same form but own their values and validation.
 const gatewayFieldIds=new Set([
-  'login-startup','auto-start','codex-home','ipc-path','codex-bin',
-  'mobile-enabled','mobile-app-links',
-  'security-enabled','address-enabled','address-name','pushplus-enabled','pushplus-token','clear-pushplus-token',
-  'ntfy-enabled','ntfy-server','ntfy-topic','ntfy-token','clear-token','bark-enabled','bark-server','bark-key',
-  'clear-bark-key','click-base','include-title','include-answer'
+  'login-startup','auto-start','codex-home','ipc-path','codex-bin'
 ]);
 function fields(){return [...$('settings').querySelectorAll('input,textarea,select')].filter(node=>gatewayFieldIds.has(node.id));}
 function fieldValue(node){return node.type==='checkbox'?node.checked:node.value;}
@@ -194,14 +192,14 @@ function focusField(node,message){
   node.addEventListener('input',()=>node.removeAttribute('aria-invalid'),{once:true});
 }
 function unwrapValidation(value){if(value?.validationError)throw Object.assign(Error(value.validationError.message),{validation:value.validationError});return value;}
-function showError(error){
+function showError(error,report){
   const location=error.validation;
   if(location?.connectionId&&editedConnection?.id!==location.connectionId&&!$('connection-'+location.connectionId+'-'+location.field)){
     const row=snapshot?.preferences.connections.find(item=>item.id===location.connectionId);
     if(row)openConnectionEditor(row);
   }
   if(location)focusField($(location.connectionId?'connection-'+location.connectionId+'-'+location.field:location.field),error.message);
-  feedback(error.message,true);
+  if(!report?.(error.message,true))feedback(error.message,true);
 }
 
 function moduleName(name){return ({account:'accounts','desktop-sessions':'accounts',harness:'accounts',updates:'advanced',logs:'advanced'})[name]||name;}
@@ -228,7 +226,7 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
   activeTab=name;
   document.body.dataset.activeTab=name;
   if(name==='advanced')activeMaintenanceTab=['updates','logs'].includes(requested)?requested:'general';
-  if(name!=='notifications')hideWebhookUrl();
+  if(previous==='notifications')noticePage.leave();
   if(name!=='accounts'&&typeof claudeCliAccessPanel!=='undefined')claudeCliAccessPanel?.clear();
   document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=moduleName(node.dataset.panel)!==name);
   desktopConnections?.syncPolling();
@@ -255,7 +253,6 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
   if(name==='advanced')loadLogs();
   if(name==='devices')devicePage?.enter();
   else if(previous==='devices'){devicePage?.leave();$('hero-card').hidden=false;}
-  if(activeTab==='notifications')void loadSavedSecrets();
   if(name==='accounts')quotaContinuationToggle?.refresh();
   if(name==='overview')desktopOverview.refreshClients();
   desktopOverview.widgets.syncVisibility();
@@ -319,34 +316,33 @@ function renderGatewayActions(){
 function renderNotificationStatus(value){
   const running=value.runtime.running;
   const notificationsEnabled=value.notifications.enabled||value.notifications.barkEnabled||value.notifications.pushplusEnabled||value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled)||value.notifications.webhookEnabled;
-  const channelKeys={'bark-enabled':'barkEnabled','ntfy-enabled':'enabled','pushplus-enabled':'pushplusEnabled','webhook-enabled':'webhookEnabled','mobile-enabled':'mobileEnabled'};
-  for(const status of document.querySelectorAll('[data-notification-status]'))status.textContent=t((status.dataset.notificationStatus==='webhook-enabled'?value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled):value.notifications[channelKeys[status.dataset.notificationStatus]])?'已启用':'未启用');
   const addressReady=value.notifications.addressEnabled&&notificationsEnabled;
   const addressHint=!value.notifications.addressEnabled?t('入口通知未开启，网关启动或地址变化时不会自动通知你。'):!notificationsEnabled?t('请启用至少一个通知通道，并发送测试通知。'):t('入口通知已开启，每次启动网关都会发送地址，入口变化后补发更新。请先确认手机能收到测试通知。');
   const addressRecords=Object.values(value.addressNotificationStatus?.deliveries||{});
   const addressFailed=addressRecords.some(record=>record.error);
   const securityFailed=Object.values(value.securityNotificationStatus||{}).some(row=>Object.values(row).some(delivery=>delivery?.error));
-  $('security-notification-state').textContent=securityFailed?t('封禁通知发送失败，将自动重试。'):!notificationsEnabled?t('请启用至少一个通知通道，并发送测试通知。'):'';
+  $('security-notification-state').textContent=securityFailed?t('封禁通知发送失败，将自动重试。'):'';
   $('address-notification-state').textContent=addressHint+(addressReady&&addressFailed?' '+t('部分入口通知发送失败，将自动重试。'):'');
+  $('notice-address-error').textContent=addressReady&&addressFailed?t('部分入口通知发送失败，将自动重试。'):'';
+  noticePage.render(value);
   $('update-address-state').hidden=!value.preferences.tunnel;
   $('update-address-state').textContent=addressHint;
   for(const [channel,id] of [['ntfy','notification-detail'],['bark','bark-detail'],['pushplus','pushplus-detail'],['webhook','webhook-detail']]){
-    const status=value.notificationStatus[channel]||(channel==='ntfy'?value.notificationStatus:{});
-    $(id).textContent=t(status.error)||(status.lastSent?t('最近一次发送：')+new Date(status.lastSent*1000).toLocaleString(BridgeI18n.locale()):t('尚无发送记录'));
+    const key=channel==='webhook'&&webhookSelectedId!=='legacy'?'webhook:'+webhookSelectedId:channel;
+    $(id).textContent=noticePage.detail(value.notificationStatus,key).map(part=>part.text).join(' · ');
   }
-  $('notification-readiness').textContent=!notificationsEnabled?t('尚未开启手机通知：填写并保存后，先发送测试通知。'):!running?t('网关尚未启动：可以先测试通知接收，聊天提醒需要启动网关。'):!value.runtime.supportsNotifications?t('当前网关版本不支持聊天提醒。请用上方的网关状态条停止并重新启动网关，再刷新手机网页。'):t('网关已就绪：在手机聊天中点击“提醒”，勾选“开启聊天提醒”并保存。');
+  $('notification-readiness').textContent=!notificationsEnabled?t('尚未开启手机通知：填写并保存后，先发送测试通知。'):!running?t('网关尚未启动：可以先测试通知接收，聊天提醒需要启动网关。'):!value.runtime.supportsNotifications?t('当前网关版本不支持聊天提醒。请用上方的网关状态条停止并重新启动网关，再刷新手机网页。'):t('网关已就绪。可在手机的聊天菜单中打开“聊天通知设置”。');
 }
 function refreshSnapshotDetails(){
   if(!snapshot)return;
   if(activeTab==='network'||activeTab==='overview')openCloudPanel();
   void window.CloudPanel?.refreshStatus(snapshot);
-  if(activeTab==='notifications')void watchPanel.refresh(snapshot);
 }
 function render(value){
   $('login-startup-setting').hidden=$('login-startup-hint').hidden=!value.loginStartup?.supported;
   $('login-startup-hint').textContent=t(value.loginStartup?.requiresApproval?'请在系统设置的登录项中允许此应用。':'开启后，登录电脑时自动启动网关。');
   if(snapshot&&(snapshot.runtime.instanceId!==value.runtime.instanceId||snapshot.dataDir!==value.dataDir)){resetPairing();connectionSetupState.clear();}
-  if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();watchPanel.clear();devicePage?.reset();}
+  if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();noticePage.reset();devicePage?.reset();}
   const appearanceChanged=snapshot?.dataDir!==value.dataDir,accountScopeChanged=snapshot&&accountSummaryScope(snapshot)!==accountSummaryScope(value);
   snapshot=value;
   if(accountScopeChanged){
@@ -365,29 +361,24 @@ function render(value){
   prunePairing(value.urls);
   if(activeTab==='network')renderTransferEntries(value);
   if(!dirty){
-    const p=value.preferences,n=value.notifications;
+    const p=value.preferences;
     for(const [id,key] of [['codex-home','codexHome'],['ipc-path','ipcPath'],['codex-bin','codexBin']])input(id,p[key]);
     $('login-startup').checked=!!(value.loginStartup?.enabled||value.loginStartup?.requiresApproval);$('auto-start').checked=p.autoStart;$('auto-start').disabled=!!(value.loginStartup?.enabled||value.loginStartup?.requiresApproval);
-    $('mobile-enabled').checked=!!n.mobileEnabled;$('mobile-app-links').checked=!!n.mobileAppLinks;
-    $('ntfy-enabled').checked=n.enabled;input('ntfy-server',n.server);input('ntfy-topic',n.topic);input('click-base',n.clickBase);$('include-title').checked=n.includeTitle;$('include-answer').checked=!!n.includeAnswer;
-    $('bark-enabled').checked=!!n.barkEnabled;input('bark-server',n.barkServer||'https://api.day.app');
-    $('pushplus-enabled').checked=!!n.pushplusEnabled;
-    $('security-enabled').checked=n.securityEnabled!==false;$('address-enabled').checked=!!n.addressEnabled;input('address-name',n.addressName||'');
     savedFields=fieldValues();
   }
+  noticePage.sync(value.notifications);
   $('ntfy-token').placeholder=value.notifications.hasToken?t('已保存；留空保留，服务地址变化时清除'):t('如服务需要认证，在这里填写');
   $('bark-key').placeholder=value.notifications.hasBarkKey?t('已保存；留空保留，服务地址变化时清除'):t('填写 Bark App 中的 Device Key');
   $('pushplus-token').placeholder=value.notifications.hasPushplusToken?t('已保存，留空保留'):t('填写 PushPlus Token');
   if(!webhookCreating){if(!webhookRows().some(row=>row.webhookId===webhookSelectedId)&&(!webhookSavedFields||!webhookDirty()))webhookSelectedId=webhookRows()[0]?.webhookId||'legacy';const row=webhookRow();if(!webhookSavedFields||(JSON.stringify(row)!==webhookRenderedRowSignature&&!webhookDirty()))renderWebhookEditor(row);}
   renderWebhookCopy(webhookCreating?{}:webhookRow());
-  renderWebhookList();
+  syncWebhookDelete();
   syncNetwork(value);
   updateDirty();
   for(const id of ['codex-home','ipc-path','codex-bin'])$(id).disabled=running;
   document.querySelectorAll('[data-pick]').forEach(button=>button.disabled=running&&button.dataset.pick!=='cloudflared');
   renderCloudflared();
   renderUpdate();
-  if(activeTab==='notifications')void loadSavedSecrets();
   refreshSnapshotDetails();
   if(activeTab==='devices'&&accountScopeChanged)void devicePage?.refresh();
 }
@@ -442,18 +433,15 @@ function refresh(force=false){
   }).catch(error=>{if(event===snapshotEvent)feedback(error.message,true);}).finally(()=>{loading=null;});
   return loading;
 }
-function collect(){return {...(snapshot?.loginStartup?.supported?{loginStartup:$('login-startup').checked}:{}),preferences:{autoStart:$('auto-start').checked,codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()},notifications:{mobileEnabled:$('mobile-enabled').checked,mobileAppLinks:$('mobile-app-links').checked,securityEnabled:$('security-enabled').checked,addressEnabled:$('address-enabled').checked,addressName:$('address-name').value.trim(),pushplusEnabled:$('pushplus-enabled').checked,pushplusToken:submittedSecret('pushplus-token'),clearPushplusToken:$('clear-pushplus-token').checked,enabled:$('ntfy-enabled').checked,server:$('ntfy-server').value.trim(),topic:$('ntfy-topic').value.trim(),token:submittedSecret('ntfy-token'),clearToken:$('clear-token').checked,barkEnabled:$('bark-enabled').checked,barkServer:$('bark-server').value.trim(),barkKey:submittedSecret('bark-key'),clearBarkKey:$('clear-bark-key').checked,clickBase:$('click-base').value.trim(),includeTitle:$('include-title').checked,includeAnswer:$('include-answer').checked}};}
+function collect(){return {...(snapshot?.loginStartup?.supported?{loginStartup:$('login-startup').checked}:{}),preferences:{autoStart:$('auto-start').checked,codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()}};}
 $('settings').onsubmit=async event=>{
   event.preventDefault();if(activeTab==='network'||networkApplying||saving||busyActions.size)return;const invalid=[...$('settings').querySelectorAll('input,textarea,select')].find(node=>gatewayFieldIds.has(node.id)&&!node.disabled&&!node.validity.valid);if(invalid){focusField(invalid,invalid.validationMessage);feedback(invalid.validationMessage,true);return;}saving=true;$('save').disabled=true;const submitted=fieldValues();
   snapshotEvent++;
   try{
     const value=unwrapValidation(await api.save(collect()));
     savedFields={...submitted};
-    // Edits made while saving must remain visibly unsaved.
-    for(const id of ['ntfy-token','bark-key','pushplus-token'])savedSecretValues.set(id,submitted[id]);
-    for(const id of ['clear-token','clear-bark-key','clear-pushplus-token']){if($(id).checked===submitted[id])$(id).checked=false;savedFields[id]=false;}
-    updateDirty();applySnapshot(value);await loadSavedSecrets(true);
-    feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存。通知设置由新版网关自动读取，登录设置在下次启动生效。'));
+    updateDirty();applySnapshot(value);
+    feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存，登录设置在下次启动生效。'));
   }catch(e){saving=false;refreshAfterSave=true;showError(e);}finally{
     saving=false;updateDirty();renderGatewayActions();
     if(refreshAfterSave){refreshAfterSave=false;void Promise.resolve(loading).then(()=>refresh());}
@@ -573,20 +561,23 @@ $('overview-workbench').onclick=()=>{
   const url=snapshot.urls?.find(url=>url.startsWith('https:'))||snapshot.urls?.[0];
   if(url)api.open(url).catch(error=>feedback(error.message,true));
 };
-for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']])$(id).onclick=async()=>{if(dirty){feedback(t('请先保存通知配置，再发送测试通知。'),true);return;}$(id).disabled=true;try{feedback((await api.testNotification({channel})).message);}catch(e){feedback(e.message,true);}finally{$(id).disabled=false;}};
-$('webhook-add').onclick=()=>{if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookCreating=true;webhookSelectedId='';renderWebhookEditor({webhookProvider:'auto',webhookBodyTemplate:webhookTemplates.generic,webhookTemplates});renderWebhookList();$('webhook-name').focus();};
-$('webhook-cancel').onclick=()=>{if(webhookSaving)return;webhookCreating=false;webhookSelectedId=webhookRows().some(row=>row.webhookId===webhookSelectedId)?webhookSelectedId:webhookRows()[0]?.webhookId||'legacy';renderWebhookEditor(webhookRow());renderWebhookList();};
+for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']]){
+  $(id).onclick=()=>noticePage.test(channel);
+}
+$('webhook-add').onclick=()=>{if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookCreating=true;webhookSelectedId='';renderWebhookEditor({webhookEnabled:true,webhookProvider:'auto',webhookBodyTemplate:webhookTemplates.generic,webhookTemplates});syncWebhookDelete();noticePage.open('webhook',true);$('webhook-name').focus();};
+$('webhook-cancel').onclick=()=>{if(webhookSaving)return;noticePage.close();webhookCreating=false;webhookSelectedId=webhookRows().some(row=>row.webhookId===webhookSelectedId)?webhookSelectedId:webhookRows()[0]?.webhookId||'legacy';renderWebhookEditor(webhookRow());syncWebhookDelete();};
 $('webhook-save').onclick=async()=>{
   if(webhookSaving)return;
-  let headers;try{headers=webhookHeaders();}catch(error){showError(error);return;}
+  let headers;try{headers=webhookHeaders();}catch(error){showError(error,noticePage.message);return;}
   webhookSaving=true;
   const submitted=webhookFields(),url=$('webhook-url').value,rawHeaders=$('webhook-headers').value,secret=$('webhook-sign-secret').value,directory=snapshot?.dataDir;
   try{
     const body={action:'upsert',...(webhookCreating?{}:{webhookId:webhookSelectedId}),...submitted,webhookUrl:webhookUrlDraft(),webhookHeaders:headers,webhookSignSecret:secret};
-    const result=unwrapValidation(await api.webhookEndpoint(body));
+    const result=unwrapValidation(await api.webhookEndpoint(body,directory));
     if(snapshot?.dataDir!==directory)return;
     const edited=JSON.stringify(webhookFields())!==JSON.stringify(submitted)||$('webhook-url').value!==url||$('webhook-headers').value!==rawHeaders||$('webhook-sign-secret').value!==secret;
     webhookSelectedId=result.selectedWebhookId||webhookSelectedId;webhookCreating=false;
+    noticePage.webhookChanged(webhookSelectedId);
     if(edited){
       for(const [id,value] of [['webhook-url',url],['webhook-headers',rawHeaders],['webhook-sign-secret',secret]])if($(id).value===value)$(id).value='';
       for(const [id,key] of [['clear-webhook-url','clearWebhookUrl'],['clear-webhook-headers','clearWebhookHeaders'],['clear-webhook-sign-secret','clearWebhookSignSecret']])if($(id).checked===submitted[key])$(id).checked=false;
@@ -594,20 +585,35 @@ $('webhook-save').onclick=async()=>{
       webhookRenderedRowSignature=JSON.stringify(result.webhookEndpoints?.find(row=>row.webhookId===webhookSelectedId)||{});
     }else webhookSavedFields=null;
     render({...snapshot,notifications:{...snapshot.notifications,...result}});
-    feedback(t(edited?'已保存提交的配置，仍有新修改待保存。':'Webhook 配置已保存'));
-  }catch(error){showError(error);}finally{webhookSaving=false;}
+    if(!edited)noticePage.close();
+    if(edited)noticePage.message('已保存提交的配置，仍有新修改待保存。');
+    else feedback(t('Webhook 配置已保存'));
+  }catch(error){if(snapshot.dataDir===directory)showError(error,noticePage.message);}finally{webhookSaving=false;}
 };
-$('test-webhook').onclick=async()=>{if(webhookDirty()){feedback(t('请先保存通知配置，再发送测试通知。'),true);return;}$('test-webhook').disabled=true;try{feedback((await api.testNotification({channel:'webhook',webhookId:webhookSelectedId})).message);}catch(error){showError(error);}finally{$('test-webhook').disabled=false;}};
-$('webhook-delete').onclick=async()=>{if(webhookSaving||!window.confirm(t('确定删除此 Webhook 配置？')))return;webhookSaving=true;try{const result=unwrapValidation(await api.webhookEndpoint({action:'delete',webhookId:webhookSelectedId}));webhookSelectedId=result.selectedWebhookId||'legacy';webhookCreating=false;webhookSavedFields=null;render({...snapshot,notifications:{...snapshot.notifications,...result}});feedback(t('Webhook 配置已删除'));}catch(error){showError(error);}finally{webhookSaving=false;}};
+$('test-webhook').onclick=()=>noticePage.test('webhook',webhookSelectedId);
+$('webhook-delete').onclick=async()=>{
+  if(webhookSaving||!window.confirm(t('确定删除此 Webhook 配置？')))return;
+  const directory=snapshot.dataDir;
+  webhookSaving=true;
+  try{
+    const result=unwrapValidation(await api.webhookEndpoint({action:'delete',webhookId:webhookSelectedId},directory));
+    if(snapshot.dataDir!==directory)return;
+    noticePage.webhookChanged(webhookSelectedId);
+    webhookSelectedId=result.selectedWebhookId||'legacy';webhookCreating=false;webhookSavedFields=null;
+    noticePage.close();
+    render({...snapshot,notifications:{...snapshot.notifications,...result}});
+    feedback(t('Webhook 配置已删除'));
+  }catch(error){if(snapshot.dataDir===directory)showError(error,noticePage.message);}finally{webhookSaving=false;}
+};
 $('webhook-provider').addEventListener('change',()=>{$('webhook-provider-hint').textContent=webhookProviderHint(webhookRow());switchWebhookTemplate();});
-$('webhook-use-template').onclick=()=>{input('webhook-body-template',selectedWebhookTemplate());updateDirty();};
+$('webhook-use-template').onclick=()=>{input('webhook-body-template',selectedWebhookTemplate());};
 $('webhook-url-eye').onclick=toggleWebhookUrl;
 $('webhook-url').addEventListener('input',()=>{if(revealedWebhookUrl&&$('webhook-url').value!==revealedWebhookUrl)revealedWebhookUrl='';webhookRevealRequest++;});
 $('ntfy-help').onclick=()=>api.open('ntfy-help').catch(e=>feedback(e.message,true));
 $('bark-help').onclick=()=>api.open('bark-help').catch(e=>feedback(e.message,true));
 for(const id of ['project-home'])$(id).onclick=()=>api.open(id).catch(e=>feedback(e.message,true));
 for(const id of ['pushplus-home','pushplus-verify','pushplus-limits'])$(id).onclick=()=>api.open(id).catch(e=>feedback(e.message,true));
-$('generate-topic').onclick=()=>{input('ntfy-topic','codex-'+crypto.randomUUID().replaceAll('-',''));updateDirty();};
+$('generate-topic').onclick=()=>{input('ntfy-topic','codex-'+crypto.randomUUID().replaceAll('-',''));};
 $('migrate-all-credentials').onclick=migrateAllCredentials;
 $('open-data').onclick=()=>api.open('data').catch(e=>feedback(e.message,true));
 $('choose-data').onclick=async()=>{try{if(await api.choose('data')){dirty=false;await refresh();feedback(t('已切换网关目录，原来的网关进程继续运行。'));}}catch(e){feedback(e.message,true);}};

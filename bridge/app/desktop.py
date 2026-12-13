@@ -19,7 +19,7 @@ from bridge.resources import project_root
 
 from bridge.features.auth.auth import Auth, password_matches, password_record, session_hours, session_file_lock
 from bridge.app.lifecycle import read_record, request_stop, request_pairing
-from bridge.features.notifications.channels import Notifications, read_json, read_status_json, write_json, settings, save_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
+from bridge.features.notifications.channels import read_json, read_status_json, write_json, settings, save_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, destination, WebhookDeliveryError, resolved_webhook_provider
 import bridge.features.network.access as access
 import bridge.features.network.addresses as network
 import bridge.features.network.interfaces as interfaces
@@ -41,7 +41,6 @@ class Desktop:
         self.local_bridge = None
         self.local_sessions = None
         self.starting_until = 0
-        self.watch_hosts = None
         self.password_retry = None
 
     def close_local(self, check_busy=False):
@@ -181,7 +180,7 @@ class Desktop:
                 if reply == {'states': {}} and read_record(self.data_dir/'gateway-control.json') == record:
                     managed = True
                     instance = record['instanceId']
-                    supports = bool(record.get('notificationManagement'))
+                    supports = bool(record.get('supportsNotifications'))
             except (OSError, ValueError):
                 pass
         return {'running': managed, 'portOccupied': connected and not managed, 'supportsNotifications': supports,
@@ -237,7 +236,7 @@ class Desktop:
         from bridge.features.accounts.secrets import pending_migrations
         return {'preferences': preferences, 'auth': {'username': config['auth'].get('username', 'admin'), 'mode': config['auth']['mode'], 'sessionHours': config['auth'].get('sessionHours', 12)},
                 'passwordRevision': password_revision(config['auth']),
-                'origins': config.get('origins', []), 'notifications': {**notifications, 'token': '', 'hasToken': bool(notifications['token']), 'barkKey': '', 'hasBarkKey': bool(notifications['barkKey']), 'pushplusToken': '', 'hasPushplusToken': bool(notifications['pushplusToken']), **visible_webhook(notifications)},
+                'origins': config.get('origins', []), 'notifications': self.visible_notifications(notifications),
                 'notificationUrls': notification_urls,
                 'securityNotificationStatus': read_status_json(self.data_dir/'security-notifications.json', {}),
                 'addressNotificationStatus': read_status_json(self.data_dir/'address-notifications.json', {}),
@@ -683,42 +682,6 @@ class Desktop:
         with closing(Auth(self.config()['auth'], self.data_dir)) as auth:
             return auth.manage(value)
 
-    def notification_watches(self, value, *, preferences=None):
-        if value.get('action') != 'list':
-            record = read_record(self.data_dir/'gateway-control.json')
-            if self.status()['running']:
-                if not record or not record.get('notificationManagement'):
-                    raise ValueError('请重新启动网关以管理会话通知')
-                request_pairing(self.data_dir, {'action': 'notification-watches', 'value': value}, timeout=35)
-            elif record:
-                raise ValueError('网关状态暂不可用，请稍后刷新')
-            else:
-                Notifications(None, self.data_dir).control(value)
-        rows = read_json(self.data_dir/'notification-watches.json', [])
-        if not rows:
-            return {'watches': rows}
-        home = Path((preferences or self.preferences())['codexHome']).expanduser()
-        store = None
-        if any(row['host'] == 'local' for row in rows):
-            from bridge.features.sessions.store import SessionStore, StoreUnavailable
-            store = SessionStore(home)
-        hosts = {}
-        if any(row['host'] != 'local' for row in rows):
-            if self.watch_hosts is None or self.watch_hosts.home != home:
-                from bridge.clients.codex.remote import AppHosts
-                self.watch_hosts = AppHosts(home)
-            hosts = self.watch_hosts.hosts(cached=True)
-        for row in rows:
-            row['hostLabel'] = '此电脑' if row['host'] == 'local' else hosts.get(row['host'], {}).get('displayName') or hosts.get(row['host'], {}).get('alias') or row['host']
-            if row['host'] == 'local':
-                try:
-                    meta = store.get(row['id'])
-                    row.update(title=meta.get('name') or meta.get('title') or '未命名聊天', cwd=meta.get('cwd', ''))
-                except (KeyError, StoreUnavailable):
-                    pass
-            row['notifyOnCompletion'] = bool(row.get('notifyOnCompletion'))
-        return {'watches': rows}
-
     def test_notification(self, value=None):
         if (value or {}).get('channel') == 'address':
             from bridge.features.notifications.addresses import send_address
@@ -793,6 +756,18 @@ class Desktop:
         notification = settings(self.data_dir)
         return {key: notification[key] for key in ('token', 'barkKey', 'pushplusToken')}
 
+    @staticmethod
+    def delivery_targets(config):
+        # Disabled channels can still be tested in the desktop editor.
+        keys = ['ntfy', 'bark', 'pushplus', 'webhook']
+        keys.extend('webhook:' + row['webhookId'] for row in config['webhookEndpoints'])
+        return {key: destination(config, key) for key in keys}
+
+    @staticmethod
+    def visible_notifications(notifications):
+        return {**notifications, 'token': '', 'hasToken': bool(notifications['token']), 'barkKey': '', 'hasBarkKey': bool(notifications['barkKey']), 'pushplusToken': '', 'hasPushplusToken': bool(notifications['pushplusToken']), **visible_webhook(notifications),
+                'deliveryTargets': Desktop.delivery_targets(notifications)}
+
     def auth_settings(self, changes):
         allowed = {'mode', 'username', 'sessionHours'}
         if not isinstance(changes, dict) or not changes or set(changes) - allowed:
@@ -814,9 +789,22 @@ class Desktop:
                          'sessionHours': config['auth']['sessionHours']},
                 'passwordRevision': password_revision(config['auth']),
             }
+
+    def notification_settings(self, changes):
+        allowed = {'enabled', 'topic', 'server', 'token', 'clearToken', 'barkEnabled', 'barkServer',
+                   'barkKey', 'clearBarkKey', 'pushplusEnabled', 'pushplusToken', 'clearPushplusToken',
+                   'mobileEnabled', 'mobileAppLinks', 'addressEnabled', 'addressName', 'securityEnabled',
+                   'clickBase', 'includeTitle', 'includeAnswer'}
+        if not isinstance(changes, dict):
+            raise ValueError('通知配置格式不正确')
+        changes = changes.copy()
+        create_channel = changes.pop('createChannel', None)
+        if not changes or changes.keys() - allowed:
+            raise ValueError('通知配置格式不正确')
+        return self.visible_notifications(save_settings(self.data_dir, changes, create_channel=create_channel))
     def webhook_endpoint(self, value):
         config, selected = save_webhook_endpoint(self.data_dir, value)
-        return {**visible_webhook(config), 'selectedWebhookId': selected}
+        return {**visible_webhook(config), 'selectedWebhookId': selected, 'deliveryTargets': self.delivery_targets(config)}
 
     def connection_credentials(self, value):
         entry = next((c for c in self.preferences()['connections'] if c['id'] == value.get('id')), None)

@@ -413,7 +413,7 @@ class TailscaleTests(unittest.TestCase):
     def test_shadowed_status_requires_a_live_private_control_response(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'.tmp') as folder:
             desktop = Desktop(folder)
-            record = {'pid': 42, 'instanceId': 'owner', 'notificationManagement': True}
+            record = {'pid': 42, 'instanceId': 'owner', 'supportsNotifications': True}
             with patch('bridge.app.desktop.http.client.HTTPConnection', side_effect=OSError()), \
                  patch('bridge.app.desktop.read_record', return_value=record), \
                  patch('bridge.app.desktop.request_pairing', return_value={'states': {}}) as control:

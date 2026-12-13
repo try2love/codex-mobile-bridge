@@ -130,7 +130,7 @@ class TransactionTests(unittest.TestCase):
             directory.mkdir()
             (directory / 'version').write_text(version)
         self.data = self.root / 'data'; self.data.mkdir()
-        self.configs = ['config.json', 'desktop.json', 'notifications.json', 'notification-watches.json']
+        self.configs = ['config.json', 'desktop.json', 'notifications.json', 'notification-policies.json']
         for name in self.configs:
             (self.data / name).write_text('preserve exactly: ' + name)
         self.state = {'running': True, 'portOccupied': False, 'instanceId': 'old'}

@@ -163,7 +163,7 @@ function worker(action,payload){
   const passwordAction=action==='change-password'||action==='retry-password-start';
   if(setupPending&&(passwordAction||['save','network-settings','start','stop'].includes(action)))return Promise.reject(Error('请等待服务器操作完成。'));
   if(action==='start'||action==='network-settings'||passwordAction)payload={...payload,connectionSecrets};
-  const writes=(action==='cloud'&&!['status','capabilities','sponsorship','devices'].includes(payload?.action))||(action==='cli-access'&&payload?.action!=='list')||(action==='network-adaptation'&&payload?.action!=='status')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['server-setup','connection-credentials','save','change-password','retry-password-start','network-settings','start','stop','devices','auth-settings','notification-watches','webhook-endpoint', 'transfer-settings'].includes(action);
+  const writes=(action==='cloud'&&!['status','capabilities','sponsorship','devices'].includes(payload?.action))||(action==='cli-access'&&payload?.action!=='list')||(action==='network-adaptation'&&payload?.action!=='status')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['server-setup','connection-credentials','save','change-password','retry-password-start','network-settings','start','stop','devices','auth-settings','notification-settings','webhook-endpoint', 'transfer-settings'].includes(action);
   if(writes&&updater?.busy)return Promise.reject(Error('正在更新应用，请稍候。'));
   if(writes)workerWrites++;
   if(action==='snapshot'&&snapshotPending)return snapshotPending;
@@ -401,9 +401,10 @@ function register(){
     fs.writeFileSync(path.join(directory,'language.json'),JSON.stringify({language:value}));
     language=value;const title=t('Codex 手机网关');if(window.getTitle()!==title)window.setTitle(title);tray?.relabel();return language;
   });
-  for(const action of ['snapshot','network-settings','save','change-password','retry-password-start','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','auth-settings','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload,deviceDirectory)=>{
+  for(const action of ['snapshot','network-settings','save','change-password','retry-password-start','start','stop','logs','test-notification','notification-settings','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions', 'auth-settings', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload,deviceDirectory)=>{
     authorize(event);
-    if(action==='auth-settings'&&deviceDirectory!==dataDir)
+    if(['auth-settings','notification-settings','webhook-endpoint','test-notification'].includes(action)&&
+        deviceDirectory!==dataDir)
       throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='devices'&&(deviceDirectory!==undefined||payload?.action!=='list')&&deviceDirectory!==dataDir)
       throw Error('网关资料目录已变化，请重新打开管理页。');
@@ -442,7 +443,6 @@ function register(){
     if(action==='desktop-sessions'&&payload?.action==='copy-claude-workspace'){const value=await worker(action,{action:'status'});clipboard.writeText(value.claudeWorkspace);return {copied:true};}
     if(action==='desktop-sessions'&&payload?.action==='prepare-claude'){const value=await worker(action,payload);clipboard.writeText(value.script);delete value.script;return value;}
     if(['network-settings','change-password','retry-password-start'].includes(action)&&payload?.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
-    if(action==='notification-watches'&&payload?.action==='list'&&payload.dataDir!==undefined&&payload.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='save'&&(payload?.passwordChange||payload?.auth?.password))throw Error('请在登录验证中单独修改密码。');
     if(action==='save'&&payload?.loginStartup!==undefined){
       loginStartup.validate(payload.loginStartup);
@@ -457,8 +457,7 @@ function register(){
       }
       if(action==='save'&&payload?.loginStartup!==undefined){loginStartup.set(payload.loginStartup);value.loginStartup=loginStartup.status();}
       if(action==='snapshot')tray?.observe(value);
-      if(['save','change-password','retry-password-start','start','stop','auth-settings','webhook-endpoint'].includes(action)||
-          action==='notification-watches'&&payload?.action!=='list'||
+      if(['save','change-password','retry-password-start','start','stop','auth-settings','notification-settings','webhook-endpoint'].includes(action)||
           action==='network-adaptation'&&payload?.action==='set')desktopEvents.publish('snapshot');
       return value;
     }catch(error){if(error.validation)return {validationError:{message:error.message,...error.validation}};throw error;}

@@ -77,7 +77,6 @@ async function openClients(page, browserName) {
       choose:async kind => { calls.choose.push(kind); return kind==='file'?'/fixture/Antigravity.app':'C:\\Fixture\\chosen'; },
       devices:async () => ({sessions:[],policy:{}}),
       cloudStatus:async () => ({profiles:[]}),
-      notificationWatches:async () => ({watches:[]}),
       readCredentials:async () => ({}),
       transferSettings:async () => ({clickDownloadMiB:60}),
       desktopSessions:async request => {

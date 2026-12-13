@@ -37,7 +37,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
     };
     let publish, completeStart, theme = 'light';
     const calls = {open: [], copy: [], pairing: [], clients: [], network: [], quota: [], themes: [], accounts: [], account: [],
-      devices: [], passwords: [], logins: [], cloudStatus: [], cloud: [], watches: [], credentials: [], unsubscribed: 0};
+      devices: [], passwords: [], logins: [], cloudStatus: [], cloud: [], credentials: [], unsubscribed: 0};
     const clients = [
       {id: 'codex', name: 'Codex', entries: [
         {id: 'desktop', name: 'Codex', kind: 'desktop', installed: true, enabled: true, connected: true, icon: 'codex'},
@@ -171,10 +171,6 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         calls.cloud.push(request);
         return overviewFixture.cloudResponses?.[request.action] || {};
       },
-      notificationWatches: async request => {
-        calls.watches.push(request);
-        return {watches: [{id: 'watch-id', host: 'local', title: '关注的聊天'}]};
-      },
       readCredentials: async request => {
         calls.credentials.push(request);
         return overviewFixture.readCredentials?.() || {};
@@ -237,9 +233,8 @@ test('overview refreshes cloud status on scope and visibility changes without po
     .evaluate(row => getComputedStyle(row, '::before').content)).toBe('none');
   const readDetails = () => page.evaluate(() => ({
     cloudStatus: overviewFixture.calls.cloudStatus,
-    watches: overviewFixture.calls.watches,
   }));
-  await expect.poll(readDetails).toEqual({cloudStatus: ['/fixture'], watches: []});
+  await expect.poll(readDetails).toEqual({cloudStatus: ['/fixture']});
 
   const changes = await page.evaluate(() => {
     const observer = new MutationObserver(() => {});
@@ -270,9 +265,7 @@ test('overview refreshes cloud status on scope and visibility changes without po
   }, {lan});
   await expect(page.locator('#addresses')).toContainText('192.168.1.29');
   await page.locator('[data-tab="notifications"]').click();
-  await expect(page.locator('#notification-detail')).toHaveText('通知测试未送达');
-  await expect(page.locator('#watches')).toContainText('关注的聊天');
-  expect((await readDetails()).watches).toEqual([{action: 'list', dataDir: '/fixture'}]);
+  await expect(page.locator('#notification-detail')).toHaveText('最近一次投递失败 · 通知测试未送达');
   await page.locator('[data-tab="overview"]').click();
   expect((await readDetails()).cloudStatus).toEqual(['/fixture', '/fixture']);
   await page.evaluate(() => {
@@ -347,15 +340,18 @@ test('saved credentials load when their settings open and preserve a draft typed
   await page.locator('[data-tab="network"]').click();
   expect(await reads()).toBe(0);
   await page.locator('[data-tab="notifications"]').click();
+  expect(await reads()).toBe(0);
+  await page.locator('#notice-add').click();
+  await page.locator('#ntfy-add').click();
   await expect.poll(reads).toBe(1);
   const input = page.locator('#ntfy-token');
-  await input.evaluate(node => {
-    node.closest('details').open = true;
-  });
   await input.fill('fixture-unsaved-token');
   await page.evaluate(() => overviewFixture.finishCredentials({token: 'fixture-saved-token', barkKey: 'fixture-bark'}));
   await expect(page.locator('#bark-key')).toHaveValue('fixture-bark');
   await expect(input).toHaveValue('fixture-unsaved-token');
+  await page.keyboard.press('Escape');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('#bark-key')).toHaveValue('');
   await page.locator('[data-tab="overview"]').click();
   await page.locator('[data-tab="devices"]').click();
   expect(await reads()).toBe(1);
@@ -1035,10 +1031,10 @@ deviceTest(
   },
 );
 deviceTest(
-  'login saves the password independently of notification and login drafts',
+  'login saves the password independently of startup and login drafts',
   async ({page, click, find, fill, dialog, submit, shot}) => {
     await page.evaluate(() => {
-      document.getElementById('ntfy-enabled').click();
+      document.getElementById('auto-start').click();
       overviewFixture.rejectLogin = true;
     });
     await click(devicesTab, 'auth', 'hours');
@@ -1058,7 +1054,7 @@ deviceTest(
     await fill('synthetic-password');
     await expect(find('#toast-message')).toContainText('密码已保存，网关已重启');
     await expect(find('#save')).toHaveText('保存配置');
-    await expect(find('#ntfy-enabled')).toBeChecked();
+    await expect(find('#auto-start')).toBeChecked();
     await expect(find('#ntfy-topic')).toHaveValue('');
     expect(await page.evaluate(() => [overviewFixture.calls.logins, overviewFixture.calls.passwords])).toEqual([
       [{changes: {sessionHours: 0}, dataDir: '/fixture'}],
@@ -1074,7 +1070,7 @@ deviceTest(
     ]);
     await expect(find('#save-bar')).toBeVisible();
     await shot('login');
-    await page.evaluate(() => document.getElementById('ntfy-enabled').click());
+    await page.evaluate(() => document.getElementById('auto-start').click());
     await expect(find('#save-bar')).toBeHidden();
     await click('[data-tab=overview]');
     await expect(find('#hero-card')).toBeVisible();
@@ -1200,7 +1196,7 @@ deviceTest(
         read = bridgeDesktop.snapshot;
       window.changes = [];
       window.retries = [];
-      document.getElementById('include-answer').click();
+      document.getElementById('auto-start').click();
       bridgeDesktop.changePassword = async (data) => {
         changes.push([data.instanceId, data.confirmation || null, data.revokeBoundDevices]);
         if (!data.confirmation) return {impact: ['手机终端'], confirmation: 'confirmed'};
@@ -1241,7 +1237,7 @@ deviceTest(
     await click('#start');
     await expect(find('#stop')).toBeVisible();
     await expect(find('#toast-message')).toContainText('网关已启动');
-    await expect(find('#include-answer')).toBeChecked();
+    await expect(find('#auto-start')).toBeChecked();
     await expect(find('#save-bar')).toBeVisible();
     expect(await page.evaluate(() => [changes, retries])).toEqual([
       [pending, pending, ['running', 'confirmed', false]],
@@ -1323,3 +1319,257 @@ deviceTest(
     await expect(action('refresh')).toBeFocused();
   },
 );
+
+test('notification history follows the saved destination with the gateway stopped', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const f=overviewFixture, n=f.snapshot.notifications;
+    f.snapshot.runtime.running=false;
+    Object.assign(n,{enabled:true,server:'https://ntfy.sh',topic:'first',barkEnabled:true,hasBarkKey:true,
+      deliveryTargets:{ntfy:'old',bark:'same'}});
+    f.snapshot.notificationStatus={ntfy:{target:'old',error:'Old failure'},bark:{target:'same',lastSent:1700000000}};
+    bridgeDesktop.notificationSettings=async patch=>{
+      Object.assign(n,patch);
+      n.deliveryTargets.ntfy='new';
+      return structuredClone(n);
+    };
+    bridgeDesktop.testNotification=async ()=>({message:'Accepted'});
+    f.push();
+  });
+  await page.locator('[data-tab=notifications]').click();
+  const row=page.locator('[data-channel=ntfy]'), edit=row.locator('.ghost-icon-btn');
+  await expect(row).toContainText('Old failure');
+  await edit.click();
+  await page.locator('#ntfy-topic').fill('second');
+  await page.locator('#notice-form > .dialog-actions [type=submit]').click();
+  await expect(row).toContainText('尚无发送记录');
+  await expect(page.locator('[data-channel=bark]')).toContainText('最近一次发送');
+  await page.screenshot({path:info.outputPath('new-target.png'),fullPage:true});
+  await edit.click();
+  await expect(page.locator('#notification-detail')).toHaveText('尚无发送记录');
+  await page.locator('#test-notification').click();
+  await expect(page.locator('#notification-detail')).toHaveText('测试请求已接受');
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{
+    const f=overviewFixture;
+    f.snapshot.notifications.topic='third';
+    f.snapshot.notifications.deliveryTargets.ntfy='third';
+    f.snapshot.notificationStatus.ntfy={target:'new',lastSent:1700000000};
+    f.push();
+  });
+  await expect(row).toContainText('尚无发送记录');
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.ntfy={target:'third',error:'New failure'};
+    overviewFixture.push();
+  });
+  await expect(row).toContainText('New failure');
+  await check();
+});
+
+test('notification gateway errors stay separate from ntfy delivery status', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  const error='部分聊天暂时无法连接，请检查电脑 App 或 SSH 连接。';
+  await page.evaluate(error=>{
+    const f=overviewFixture;
+    Object.assign(f.snapshot.notifications,{enabled:true,topic:'fixture',server:'https://ntfy.sh'});
+    f.snapshot.notificationStatus={error};
+    f.push();
+  },error);
+  await page.locator('[data-tab=notifications]').click();
+  const ntfy=page.locator('[data-channel=ntfy]'), gateway=page.locator('#notice-gateway-error');
+  await expect(gateway).toBeVisible();
+  await expect(gateway).toHaveText(error);
+  await expect(ntfy).toContainText('尚无发送记录');
+  await expect(ntfy).not.toContainText(error);
+  await page.screenshot({path:info.outputPath('gateway-error.png'),fullPage:true});
+  await ntfy.locator('.ghost-icon-btn').click();
+  await expect(page.locator('#notification-detail')).toHaveText('尚无发送记录');
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.ntfy={error:'ntfy timeout'};
+    overviewFixture.push();
+  });
+  await expect(page.locator('#notification-detail')).toHaveText('最近一次投递失败 · ntfy timeout');
+  await page.keyboard.press('Escape');
+  await expect(gateway).toHaveText(error);
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.error='';
+    overviewFixture.push();
+  });
+  await expect(gateway).toBeHidden();
+  await expect(ntfy).toContainText('最近一次投递失败 · ntfy timeout');
+  await check();
+});
+
+test('notification tests preserve delivery errors and concurrent channel additions', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const f=overviewFixture;
+    Object.assign(f.snapshot.notifications,{barkEnabled:true,hasBarkKey:true});
+    f.snapshot.notificationStatus.bark={error:'Delivery timeout'};
+    bridgeDesktop.testNotification=()=>new Promise(resolve=>{f.finish=()=>resolve({message:'Bark accepted'});});
+    f.saved=[];
+    bridgeDesktop.notificationSettings=async patch=>{f.saved.push(patch);return f.snapshot.notifications;};
+    f.push();
+  });
+  const find=s=>page.locator(s), click=s=>find(s).click();
+  await click('[data-tab=notifications]');
+  const bark=find('[data-channel=bark]');
+  await expect(bark.locator('button')).toHaveCount(1);
+  await click('[data-channel=bark] .ghost-icon-btn');
+  await click('#test-bark');
+  await page.keyboard.press('Escape');
+  await click('#notice-content');
+  await page.evaluate(()=>overviewFixture.finish());
+  await expect(bark).toContainText('测试请求已接受');
+  await expect(bark).toContainText('最近一次投递失败 · Delivery timeout');
+  await expect(find('#notice-form > .error')).toBeEmpty();
+  await page.keyboard.press('Escape');
+  await page.screenshot({path:info.outputPath('delivery-and-test.png'),fullPage:true});
+  await click('[data-channel=bark] .ghost-icon-btn');
+  await expect(find('#bark-detail')).toHaveText(await bark.locator('.notice-caption').innerText());
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.bark={lastSent:1700000000};
+    overviewFixture.push();
+  });
+  await expect(bark).not.toContainText('测试请求已接受');
+  await expect(bark).not.toContainText('Delivery timeout');
+  await click('#notice-add');
+  await click('#ntfy-add');
+  await find('#ntfy-topic').fill('desktop');
+  await page.evaluate(()=>{
+    Object.assign(overviewFixture.snapshot.notifications,{server:'https://phone.example',topic:'phone',hasToken:true});
+    overviewFixture.push();
+  });
+  await click('#notice-form > .dialog-actions [type=submit]');
+  await expect(find('#notice-form > .error')).toContainText('该通道已添加');
+  await expect(find('#ntfy-topic')).toHaveValue('desktop');
+  expect(await page.evaluate(()=>overviewFixture.saved)).toEqual([]);
+  await check();
+});
+
+test('notification tests run only from settings and leave disabled channels off', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const f=overviewFixture;
+    Object.assign(f.snapshot.notifications,{
+      barkEnabled:false,hasBarkKey:true,enabled:false,topic:'sample',server:'https://ntfy.sh',
+      pushplusEnabled:false,hasPushplusToken:true,
+      webhookEndpoints:[{webhookId:'ops',webhookName:'Ops',webhookEnabled:false,hasWebhookUrl:true,webhookProvider:'auto'}],
+    });
+    f.tests=[];f.writes=[];
+    bridgeDesktop.testNotification=async request=>{f.tests.push(request);return {message:'Accepted'};};
+    bridgeDesktop.notificationSettings=bridgeDesktop.webhookEndpoint=async request=>{f.writes.push(request);};
+    f.push();
+  });
+  await page.locator('[data-tab=notifications]').click();
+  await expect(page.locator('#notice-channels button:not(.ghost-icon-btn)')).toHaveCount(0);
+  for(const [key,id] of [['bark','test-bark'],['ntfy','test-notification'],['pushplus','test-pushplus'],['webhook:ops','test-webhook']]){
+    const row=page.locator('[data-channel="'+key+'"]');
+    await expect(row.locator('input')).not.toBeChecked();
+    await row.locator('.ghost-icon-btn').click();
+    await page.locator('#'+id).click();
+    await expect(page.locator('#notice-form > .error')).toHaveText('Accepted');
+    if(key==='ntfy')await page.screenshot({path:info.outputPath('disabled-ntfy.png')});
+    await page.keyboard.press('Escape');
+    await expect(row.locator('input')).not.toBeChecked();
+  }
+  expect(await page.evaluate(()=>overviewFixture.tests)).toEqual([
+    {channel:'bark'},{channel:'ntfy'},{channel:'pushplus'},{channel:'webhook',webhookId:'ops'}
+  ]);
+  expect(await page.evaluate(()=>overviewFixture.writes)).toEqual([]);
+  await check();
+});
+
+test('notification channels save independently, repeat tests and keep inactive entries', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const {snapshot,calls}=overviewFixture;
+    Object.assign(snapshot.notifications,{includeTitle:true,mobileEnabled:true,barkEnabled:true,hasBarkKey:true,addressEnabled:true});
+    calls.notices=[];
+    bridgeDesktop.notificationSettings=async (patch,directory)=>{
+      calls.notices.push({patch,directory});
+      Object.assign(snapshot.notifications,patch);
+      return structuredClone(snapshot.notifications);
+    };
+    let attempts=0;
+    bridgeDesktop.testNotification=async ({channel})=>{
+      if(channel!=='bark')throw Error('Unexpected channel');
+      if(++attempts===1)throw Error('Test timeout');
+      return {message:'Accepted'};
+    };
+    bridgeDesktop.webhookEndpoint=async (patch,directory)=>{
+      if(directory!==snapshot.dataDir)throw Error('wrong directory');
+      const rows=snapshot.notifications.webhookEndpoints??=[];
+      const row=rows.find(item=>item.webhookId===patch.webhookId);
+      if(row)Object.assign(row,patch);
+      else rows.push({...patch,webhookId:'test-1',webhookUrl:'',hasWebhookUrl:true});
+      return {webhookEndpoints:structuredClone(rows),selectedWebhookId:'test-1'};
+    };
+    overviewFixture.push();
+  });
+  const find=s=>page.locator(s), click=s=>find(s).click();
+  await click('[data-tab=notifications]');
+  await expect(find('#notice-home .ui-small-title')).toHaveText(['通知通道','通知设置']);
+  await expect(find('#notice-options .entity-row')).toHaveCount(4);
+  await expect(find('#notice-channels .row-title').first()).toHaveText('手机 App');
+  await expect(find('#notice-channels .entity-row')).toHaveCount(2);
+  await click('[data-channel=bark] .ghost-icon-btn');
+  await click('#test-bark');
+  await expect(find('#bark-detail')).toContainText('Test timeout');
+  await click('#test-bark');
+  await expect(find('#bark-detail')).toContainText('测试请求已接受');
+  await page.keyboard.press('Escape');
+  await expect(find('[data-channel=bark]')).toContainText('测试请求已接受');
+  await click('#notice-add');
+  await expect(find('#bark-add')).toBeDisabled();
+  await click('#ntfy-add');
+  await click('#generate-topic');
+  const topic=await find('#ntfy-topic').inputValue();
+  await click('#notice-form > .dialog-actions [type=submit]');
+  await expect(find('#notice-dialog')).toBeHidden();
+  await click('[data-channel=ntfy] input');
+  await expect(find('[data-channel=ntfy]')).toContainText('未启用');
+  await click('#notice-add');
+  await click('#webhook-add');
+  await find('#webhook-name').fill('Ops');
+  await find('#webhook-url').fill('https://example.test/hook');
+  await click('#webhook-save');
+  await expect(find('#notice-dialog')).toBeHidden();
+  await expect(find('[data-channel="webhook:test-1"]')).toContainText('Ops');
+  await click('[data-channel="webhook:test-1"] input');
+  await click('#security-enabled');
+  await click('#notice-content');
+  await click('#include-answer');
+  await click('#notice-form > .dialog-actions [type=submit]');
+  await expect(find('#notice-summary')).toHaveText('聊天标题和回答预览');
+  const submitted=await page.evaluate(()=>overviewFixture.calls.notices);
+  expect(submitted.map(x=>x.patch)).toEqual([{enabled:true,server:'https://ntfy.sh',topic,token:'',clearToken:false,createChannel:'ntfy'},{enabled:false},{securityEnabled:false},{includeAnswer:true}]);
+  expect(submitted.every(x=>x.directory==='/fixture')).toBe(true);
+  expect(await page.evaluate(()=>overviewFixture.calls.logins)).toEqual([]);
+  await expect(find('#save-bar')).toBeHidden();
+  await page.setViewportSize({width:820,height:640});
+  await click('[data-set-language=en]');
+  await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
+  await click('[data-set-theme=dark]');
+  await click('#toast-close');
+  await expect(find('#notice-home .ui-small-title')).toHaveText(['Notification channels','Notification settings']);
+  await expectNoOverflow(find('html'));
+  await page.screenshot({path:info.outputPath('notifications-dark.png'),fullPage:true});
+  await click('[data-channel=ntfy] .ghost-icon-btn');
+  await expect(find('#ntfy-topic')).toHaveValue(topic);
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.dataDir='/another-profile';
+    overviewFixture.snapshot.notifications={mobileEnabled:true,enabled:false,server:'https://ntfy.sh',topic:''};
+    overviewFixture.push();
+  });
+  await expect(find('#notice-dialog')).toBeHidden();
+  await expect(find('#ntfy-topic')).toHaveValue('');
+  await expect(find('#notice-channels .entity-row')).toHaveCount(1);
+  await check();
+});

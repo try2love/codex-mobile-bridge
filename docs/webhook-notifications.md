@@ -1,12 +1,12 @@
 # Webhook 通知
 
-Webhook 将现有通知以 HTTP POST JSON 发到你配置的服务。无需安装额外插件；Mac、Windows、Linux 网关使用相同配置，Web、Android 与 iOS 可通过直连网关的“第三方通知 → Webhook”管理。电脑网关中的入口是“消息通知 → Webhook”。此功能从 v2.1.3 起提供。
+Webhook 将现有通知以 HTTP POST JSON 发到你配置的服务。无需安装额外插件；Mac、Windows、Linux 网关使用相同配置，Web、Android 与 iOS 可通过直连网关的“第三方通知 → Webhook”管理。电脑端从“消息通知 → 添加通道 → Webhook”新建目标，点已有目标右侧的齿轮编辑。此功能从 v2.1.3 起提供。
 
 ## 配置与测试
 
 1. 新建接收目标并命名，填写完整 HTTPS 地址，选择“自动识别”，或选择通用自定义、飞书、钉钉、Discord、Telegram。可添加多个同类机器人；旧版单个 Webhook 配置作为独立的默认目标保留。签名或密钥查询参数会保留；普通 HTTP 仅允许本机测试地址。
 2. 在“高级设置”按服务要求填写请求头，例如 `{"Authorization":"Bearer YOUR_TOKEN"}`。请求头必须是 JSON 字符串键值对象。
-3. 调整 JSON 正文模板，保存配置，再点击测试。保存不会发送通知；测试只发送已保存配置，不使用表单中未保存的修改。
+3. 调整 JSON 正文模板，保存配置。电脑端点目标右侧的齿轮，选择“发送 Webhook 测试请求”。保存不会发送通知；测试只发送已保存配置，不使用表单中未保存的修改。
 4. 接收服务确认测试后，单独启用该目标并保存。每个目标可分别编辑、测试、停用或删除。聊天提醒继续由全局和单会话通知设置控制，网关入口与安全通知沿用各自开关。
 
 通用 Webhook 默认模板：
@@ -76,7 +76,7 @@ Webhook 将现有通知以 HTTP POST JSON 发到你配置的服务。无需安�
 
 ## English
 
-**Available since v2.1.3:** configure **Push alerts → Webhook** on Web/mobile, or **Notifications → Webhook** in the desktop gateway. Settings are shared across macOS, Windows and Linux; Android/iOS use the gateway's Web interface. Shared-relay configuration permissions are unchanged.
+**Available since v2.1.3:** configure **Push alerts → Webhook** on Web/mobile, or **Notifications → Add channel → Webhook** in the desktop gateway. Settings are shared across macOS, Windows and Linux; Android/iOS use the gateway's Web interface. Shared-relay configuration permissions are unchanged.
 
 Create and name each destination, then set its HTTPS endpoint, optional JSON string-to-string headers and JSON body template. You can add multiple bots of the same service; an existing single Webhook remains available as the default destination. Save before testing: a test uses saved settings only, and saving does not send anything. Enable each destination after confirming receipt; you can edit, test, disable or delete it independently. Existing global/per-chat, gateway-entry, security and account notification preferences remain in control.
 

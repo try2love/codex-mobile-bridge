@@ -107,10 +107,13 @@ function descendants(node){return [node,...(node.children||[]).flatMap(descendan
 async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,loginStartup,AccountsPanel,DesktopConnectionsPanel,platform='darwin'}={}){
   const fs=require('node:fs'),vm=require('node:vm');
   const nodes=new Map();
-  function node(){return {parentNode:{insertBefore(){}},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getAnimations(){return [];},animate(){},scrollIntoView(){},focus(){},addEventListener(){},closest(){return null;},querySelector(){return null;},value:'',checked:false,hidden:false,textContent:'',dataset:{},
+  function node(){return {cloneNode:()=>node(),parentNode:{insertBefore(){}},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getAnimations(){return [];},animate(){},scrollIntoView(){},focus(){},addEventListener(){},closest(selector){return selector==='label'?node():null;},querySelector(){return null;},value:'',checked:false,hidden:false,textContent:'',dataset:{},
     classList:{toggle(){},add(){},contains(){return false;}},before(item){this.beforeNode=item;},get options(){return this.children||[];},click(){return this.onclick?.();},append(...items){this.children=(this.children||[]).concat(items);},replaceChildren(...items){this.children=items;},attributes:{},setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},querySelectorAll(){return [];}};}
   const html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');
   for(const match of html.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],node());
+  for(const match of html.matchAll(/<input [^>]*id="([^"]+)"[^>]*>/g)){
+    if(match[0].includes('type="checkbox"'))nodes.get(match[1]).type='checkbox';
+  }
   nodes.set('clients-page',node());
   const languageButtons=['zh','en'].map(language=>Object.assign(node(),{dataset:{setLanguage:language}}));
   nodes.get('update-cache-list').querySelectorAll=()=>nodes.get('update-cache-list').children?.flatMap(row=>row.children||[]).filter(child=>child.type==='checkbox')||[];
@@ -121,7 +124,7 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   let now=1000,subscriber,gateway;
   const calls=[];
   const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
-    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
+    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),onEvents:callback=>{subscriber=callback;}};
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
   const DesktopOverview=class{
     widgets={syncVisibility(){}};
@@ -132,7 +135,7 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
     localStorage:{getItem(){return null;},setItem(){}},document:{body:node(),head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:selector=>selector==='[data-set-language]'?languageButtons:[]},
     URL,Date:class extends Date{static now(){return now;}},setTimeout(){},clearTimeout(){},clearInterval(){},setInterval(){}});
-  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
+  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/notifications.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
   const run=code=>vm.runInContext(code,context);
   return {nodes,value,context,api,calls,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
@@ -585,7 +588,7 @@ test('Bark-only readiness and delivery status remain independent of ntfy',async(
   ui.value.notificationStatus={ntfy:{error:'ntfy failure'},bark:{lastSent:1000,error:''}};
   await ui.poll();
   assert.match(ui.nodes.get('notification-readiness').textContent,/ready/i);
-  assert.equal(ui.nodes.get('notification-detail').textContent,'ntfy failure');
+  assert.equal(ui.nodes.get('notification-detail').textContent,'Last delivery failed · ntfy failure');
   assert.match(ui.nodes.get('bark-detail').textContent,/Last sent/);
   assert.equal(ui.nodes.get('bark-key').value,'');
   assert.match(ui.nodes.get('bark-key').placeholder,/Saved/);
@@ -596,8 +599,10 @@ test('notification test buttons select the channel and block unsaved drafts',asy
   ui.api.testNotification=async value=>{calls.push(value.channel);return {message:value.channel+' accepted'};};
   await ui.nodes.get('test-bark').onclick();await ui.nodes.get('test-notification').onclick();
   assert.deepEqual(calls,['bark','ntfy']);
-  ui.run('dirty=true');await ui.nodes.get('test-bark').onclick();
-  assert.equal(calls.length,2);assert.match(ui.nodes.get('toast-message').textContent,/请先保存通知配置/);
+  ui.run("noticePage.open('bark')");
+  ui.nodes.get('bark-key').value='draft';
+  await ui.nodes.get('test-bark').onclick();
+  assert.equal(calls.length,2);assert.match(ui.nodes.get('notice-form').children[0].textContent,/请先保存通知配置/);
 });
 
 test('desktop Webhook edits save per endpoint and failed saves retain secrets',async()=>{
@@ -610,7 +615,7 @@ test('desktop Webhook edits save per endpoint and failed saves retain secrets',a
   ui.nodes.get('webhook-enabled').checked=true;await ui.nodes.get('webhook-save').onclick();
   assert.equal(payload.webhookId,'legacy');assert.equal(payload.webhookUrl,'https://example.test/hook?token=secret');assert.deepEqual(JSON.parse(JSON.stringify(payload.webhookHeaders)),{'X-Key':'secret'});
   assert.equal(ui.nodes.get('webhook-url').value,'');assert.equal(ui.nodes.get('webhook-headers').value,'');
-  assert.equal(ui.run('collect().notifications.webhookUrl'),undefined);
+  assert.equal(ui.run('collect().notifications'),undefined);
 });
 
 test('desktop Webhook test is saved-only and named creation has isolated identity',async()=>{
@@ -641,7 +646,7 @@ test('desktop slow create adopts its ID while preserving edits made during save'
 
 test('ordinary desktop settings save omits every legacy Webhook field',async()=>{
   const ui=await renderer();await ui.poll();const notifications=ui.run('collect().notifications');
-  assert.deepEqual(Object.keys(notifications).filter(key=>/^webhook|^clearWebhook/.test(key)),[]);
+  assert.equal(notifications,undefined);
 });
 
 test('unrelated desktop snapshot does not hide a revealed Webhook URL',async()=>{
@@ -680,39 +685,31 @@ test('remote deletion keeps a desktop Webhook draft tied to its original ID',asy
   await ui.nodes.get('webhook-save').onclick();assert.equal(requested.webhookId,'named-2');assert.equal(ui.nodes.get('webhook-name').value,'Unsaved second');
 });
 
-test('watch panel recognizes Webhook and PushPlus as enabled notification channels',async()=>{
+test('Bark edits survive polling and failed saves, then submit only changed fields',async()=>{
   const ui=await renderer();
-  ui.value.runtime.running=true;
-  ui.api.notificationWatches=async()=>({watches:[{id:'fixture-chat',host:'local',title:'Fixture'}]});
-  ui.run("tab('notifications')");
-  ui.value.notifications.webhookEnabled=true;await ui.poll();
-  assert.match(ui.nodes.get('watches').children[0].textContent,/正在监控/);
-  ui.value.notifications.webhookEnabled=false;ui.value.notifications.pushplusEnabled=true;await ui.poll();
-  assert.match(ui.nodes.get('watches').children[0].textContent,/正在监控/);
-});
-
-test('Bark drafts survive polling and language changes and remain after saving',async()=>{
-  const ui=await renderer();
-  const ids=['bark-key','bark-server','bark-enabled','clear-bark-key'];
-  for(const id of ids){ui.nodes.get(id).id=id;ui.nodes.get(id).closest=()=>({dataset:{panel:'notifications'}});}
-  for(const id of ['bark-enabled','clear-bark-key'])ui.nodes.get(id).type='checkbox';
-  ui.run("fields=()=>['bark-key','bark-server','bark-enabled','clear-bark-key'].map($);savedFields=fieldValues()");
-  ui.nodes.get('bark-key').value='first-key';ui.nodes.get('bark-enabled').checked=true;
-  ui.nodes.get('bark-server').value='https://push.example.com';ui.run('updateDirty()');
-  await ui.poll();await ui.languageButtons[1].click();
-  assert.equal(ui.nodes.get('bark-key').value,'first-key');
-  let submitted,resolveSave;
-  ui.api.save=payload=>{submitted=payload;return new Promise(resolve=>{resolveSave=resolve;});};
-  const first=ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(submitted.notifications.barkKey,'first-key');
-  assert.equal(submitted.notifications.barkEnabled,true);
-  assert.equal(submitted.notifications.barkServer,'https://push.example.com');
-  ui.nodes.get('bark-key').value='newer-key';ui.run('updateDirty()');resolveSave(structuredClone(ui.value));await first;
-  assert.equal(ui.nodes.get('bark-key').value,'newer-key');assert.equal(ui.run('dirty'),true);
-  const second=ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  resolveSave(structuredClone(ui.value));await second;
-  assert.equal(ui.nodes.get('bark-key').value,'newer-key');
-  assert.equal(ui.run("collect().notifications.barkKey"),'');
+  ui.run("noticePage.open('bark')");
+  const key=ui.nodes.get('bark-key');
+  key.value='draft';
+  ui.nodes.get('bark-enabled').checked=true;
+  ui.nodes.get('bark-server').value='https://push.example.com';
+  await ui.poll();
+  ui.context.applyLanguage('en');
+  assert.equal(key.value,'draft');
+  const submit=()=>ui.nodes.get('notice-form').onsubmit({preventDefault(){}});
+  ui.api.notificationSettings=async()=>{throw Error('failed');};
+  await submit();
+  assert.equal(key.value,'draft');
+  assert.equal(ui.nodes.get('notice-dialog').open,true);
+  let submitted;
+  ui.api.notificationSettings=async (patch,directory)=>{
+    submitted={...patch,directory};
+    return {...ui.value.notifications,barkEnabled:true,hasBarkKey:true};
+  };
+  await submit();
+  assert.deepEqual(submitted,{barkKey:'draft',barkEnabled:true,barkServer:'https://push.example.com',directory:'/test'});
+  assert.equal(key.value,'');
+  assert.equal(ui.nodes.get('notice-dialog').open,false);
+  assert.equal(ui.run('collect().notifications'),undefined);
 });
 
 test('preload forwards the selected notification channel over private IPC',()=>{
@@ -721,8 +718,8 @@ test('preload forwards the selected notification channel over private IPC',()=>{
     contextBridge:{exposeInMainWorld:(name,value)=>{api=value;}},ipcRenderer:{invoke:(...args)=>{calls.push(args);}}
   })});
   assert.equal('documentsAccess' in api,false);
-  api.testNotification({channel:'bark'});
-  assert.deepEqual(calls,[['bridge:test-notification',{channel:'bark'}]]);
+  api.testNotification({channel:'bark'},'/fixture');
+  assert.deepEqual(calls,[['bridge:test-notification',{channel:'bark'},'/fixture']]);
 });
 
 test('startup timeout replaces pending feedback and a late ready state recovers',async()=>{
@@ -1187,8 +1184,8 @@ test('login fields and passwords stay out of global saves and ordinary Start sti
   assert.equal(ui.nodes.has('username'),false);
   assert.equal(ui.nodes.has('session-hours'),false);
   assert.equal(ui.run('collect().auth'),undefined);
-  const preview=ui.nodes.get('include-answer');
-  Object.assign(preview,{id:'include-answer',type:'checkbox',closest:()=>({dataset:{panel:'notifications'}})});
+  const preview=ui.nodes.get('auto-start');
+  Object.assign(preview,{id:'auto-start',type:'checkbox',closest:()=>({dataset:{panel:'advanced'}})});
   ui.nodes.get('settings').querySelectorAll=()=>[preview];
   ui.run('savedFields=fieldValues()');
   preview.checked=true;ui.nodes.get('settings').onchange();
@@ -1275,7 +1272,7 @@ test('project navigation uses fixed project destinations',async()=>{
   assert.equal(ui.nodes.has('project-issues'),false);assert.equal(ui.nodes.has('project-pulls'),false);
 });
 
-test('entry notification preference, current-link test and update readiness stay independent of chat watches',async()=>{
+test('entry notification preference, current-link test and update readiness stay independent of chat notifications',async()=>{
   const ui=await renderer();
   ui.value.preferences.tunnel=true;
   await ui.poll();
@@ -1293,8 +1290,14 @@ test('entry notification preference, current-link test and update readiness stay
   await ui.nodes.get('test-address').onclick();
   assert.equal(calls[0].channel,'address');
   const config=ui.run('collect()');
-  assert.equal(config.notifications.addressEnabled,true);
-  assert.equal(config.notifications.addressName,'Home computer');
+  assert.equal(config.notifications,undefined);
+  let saved;
+  ui.api.notificationSettings=async patch=>{
+    saved={...patch};
+    return {...ui.value.notifications,...patch};
+  };
+  await ui.nodes.get('address-enabled').onchange({target:{checked:false}});
+  assert.deepEqual(saved,{addressEnabled:false});
 });
 
 
