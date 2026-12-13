@@ -1,4 +1,5 @@
 """Read-only native identity and loopback checks for Antigravity language servers."""
+from collections import OrderedDict
 import configparser
 import hashlib
 import json
@@ -30,6 +31,12 @@ _FORBIDDEN_SIDECAR_FLAGS = _FORBIDDEN_EVAL_FLAGS | frozenset({'--user-data-dir',
 _FORBIDDEN_SIDECAR_PREFIXES = _FORBIDDEN_EVAL_PREFIXES + ('--user-data-dir=', '--profile=', '--new-window=', '--hub=')
 _GUI_ENV_KEYS = ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
                  'XAUTHORITY', 'XDG_SESSION_TYPE')
+_MAX_UNPACKED_MANIFEST_CACHE = 32
+_UNPACKED_MANIFEST_CACHE = OrderedDict()
+_UNPACKED_MANIFEST_CACHE_LOCK = threading.Lock()
+_MAX_LISTENER_FD_HINT = 32
+_LISTENER_FD_HINT = OrderedDict()
+_LISTENER_FD_HINT_LOCK = threading.Lock()
 
 
 def _read_proc_cmdline_raw(path):
@@ -426,8 +433,29 @@ def _read_mounted_desktop(mount_root, desktop_name):
 def _unpacked_installation(path):
     """识别普通解包桌面目录（同时兼容 resources/app/product.json 与 Electron app.asar）。"""
     product_file = path.parent/'resources/app/product.json'
-    if product_file.is_file():
-        product = json.loads(product_file.read_text(encoding='utf-8'))
+    if product_file.is_file() and not product_file.is_symlink():
+        product_identity = _file_identity(product_file)
+        cache_key = ('product', str(product_file), product_identity)
+        product = None
+        with _UNPACKED_MANIFEST_CACHE_LOCK:
+            cached = _UNPACKED_MANIFEST_CACHE.get(cache_key)
+            if cached is not None and cached['reader'] is json.loads:
+                _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                product = cached['manifest']
+        if product is None:
+            product = json.loads(product_file.read_text(encoding='utf-8'))
+            if _file_identity(product_file) != product_identity:
+                return None
+            if isinstance(product, dict):
+                with _UNPACKED_MANIFEST_CACHE_LOCK:
+                    _UNPACKED_MANIFEST_CACHE[cache_key] = {'reader': json.loads, 'manifest': dict(product)}
+                    _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                    while len(_UNPACKED_MANIFEST_CACHE) > _MAX_UNPACKED_MANIFEST_CACHE:
+                        _UNPACKED_MANIFEST_CACHE.popitem(last=False)
+        elif _file_identity(product_file) != product_identity:
+            with _UNPACKED_MANIFEST_CACHE_LOCK:
+                _UNPACKED_MANIFEST_CACHE.pop(cache_key, None)
+            return None
         name = product.get('applicationName')
         if name in ('antigravity', 'antigravity-ide') and path.stem.casefold() in ('antigravity', 'antigravity ide', 'antigravity-ide'):
             return {'application': str(path), 'executable': str(path),
@@ -436,8 +464,26 @@ def _unpacked_installation(path):
     archive = path.parent/'resources/app.asar'
     if archive.is_file() and archive.resolve() == archive and path.stem.casefold() in ('antigravity', 'antigravity ide', 'antigravity-ide'):
         archive_identity = _file_identity(archive)
-        manifest = package_manifest(archive)
-        if _file_identity(archive) != archive_identity:
+        cache_key = ('asar', str(archive), archive_identity)
+        manifest = None
+        with _UNPACKED_MANIFEST_CACHE_LOCK:
+            cached = _UNPACKED_MANIFEST_CACHE.get(cache_key)
+            if cached is not None and cached['reader'] is package_manifest:
+                _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                manifest = cached['manifest']
+        if manifest is None:
+            manifest = package_manifest(archive)
+            if _file_identity(archive) != archive_identity:
+                return None
+            if isinstance(manifest, dict):
+                with _UNPACKED_MANIFEST_CACHE_LOCK:
+                    _UNPACKED_MANIFEST_CACHE[cache_key] = {'reader': package_manifest, 'manifest': dict(manifest)}
+                    _UNPACKED_MANIFEST_CACHE.move_to_end(cache_key)
+                    while len(_UNPACKED_MANIFEST_CACHE) > _MAX_UNPACKED_MANIFEST_CACHE:
+                        _UNPACKED_MANIFEST_CACHE.popitem(last=False)
+        elif _file_identity(archive) != archive_identity:
+            with _UNPACKED_MANIFEST_CACHE_LOCK:
+                _UNPACKED_MANIFEST_CACHE.pop(cache_key, None)
             return None
         name = manifest.get('name')
         product_name = str(manifest.get('productName') or '')
@@ -1131,7 +1177,11 @@ def _candidates():
         for path, image in _process_rows(preserve_deleted_marker=True):
             pid = int(path.name)
             if _trusted_image(image, pid=pid):
-                yield pid, (path/'cmdline').read_bytes().decode('utf-8', 'replace').rstrip('\0').split('\0')
+                try:
+                    raw_cmd = (path/'cmdline').read_bytes()
+                except OSError:
+                    continue
+                yield pid, raw_cmd.decode('utf-8', 'replace').rstrip('\0').split('\0')
 
 
 def _flag(args, name):
@@ -1153,22 +1203,55 @@ def _listener(pid, port, image):
         return listener_identity(port, image)['pid'] == pid
     # Linux exposes socket ownership through /proc without running lsof.
     hex_port = f'{port:04X}'
+    needle = f':{hex_port} '
     listeners = []
     for name in ('tcp', 'tcp6'):
-        for line in (Path('/proc/net')/name).read_text().splitlines()[1:]:
-            fields = line.split()
-            address, number = fields[1].split(':')
-            if number == hex_port and fields[3] == '0A':
-                listeners.append((address, fields[9]))
+        try:
+            with (Path('/proc/net')/name).open('r', encoding='utf-8', errors='replace') as stream:
+                next(stream, None)
+                for line in stream:
+                    if needle not in line:
+                        continue
+                    fields = line.split()
+                    if len(fields) < 10 or ':' not in fields[1]:
+                        continue
+                    address, number = fields[1].split(':', 1)
+                    if number == hex_port and fields[3] == '0A':
+                        listeners.append((address, fields[9]))
+        except FileNotFoundError:
+            if name == 'tcp6':
+                continue
+            raise
     if len(listeners) != 1 or listeners[0][0] != '0100007F':
         return False
     expected_socket = f'socket:[{listeners[0][1]}]'
-    for fd in (Path('/proc')/str(pid)/'fd').iterdir():
+    fd_dir = Path('/proc')/str(pid)/'fd'
+    hint_key = (pid, port)
+    with _LISTENER_FD_HINT_LOCK:
+        hint_fd = _LISTENER_FD_HINT.get(hint_key)
+    if hint_fd:
         try:
-            if os.readlink(fd) == expected_socket:
+            if os.readlink(fd_dir/hint_fd) == expected_socket:
                 return True
         except OSError:
-            continue
+            pass
+    try:
+        with os.scandir(fd_dir) as entries:
+            for entry in entries:
+                try:
+                    if os.readlink(entry.path) == expected_socket:
+                        with _LISTENER_FD_HINT_LOCK:
+                            _LISTENER_FD_HINT[hint_key] = entry.name
+                            _LISTENER_FD_HINT.move_to_end(hint_key)
+                            while len(_LISTENER_FD_HINT) > _MAX_LISTENER_FD_HINT:
+                                _LISTENER_FD_HINT.popitem(last=False)
+                        return True
+                except OSError:
+                    continue
+    except OSError:
+        return False
+    with _LISTENER_FD_HINT_LOCK:
+        _LISTENER_FD_HINT.pop(hint_key, None)
     return False
 
 
@@ -1301,6 +1384,10 @@ def invalidate_endpoint_cache(surface=None):
     if surface is None:
         with _APPIMAGE_TRUST_CACHE_LOCK:
             _APPIMAGE_TRUST_CACHE.clear()
+        with _UNPACKED_MANIFEST_CACHE_LOCK:
+            _UNPACKED_MANIFEST_CACHE.clear()
+        with _LISTENER_FD_HINT_LOCK:
+            _LISTENER_FD_HINT.clear()
 
 
 def endpoint(surface, home, *, expected_identity=None):
