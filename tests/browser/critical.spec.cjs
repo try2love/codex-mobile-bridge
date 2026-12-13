@@ -1534,7 +1534,7 @@ test('desktop update cache and official version controls keep download and insta
  });
  // Retain production HTML, layout, translation and renderer; unrelated client panels
  // stay absent and every host call is served by the isolated bridge stub above.
- const omitted=new Set(['/desktop/features/clients/desktop-sessions.js','/desktop/features/clients/harness.js','/web/features/accounts/accounts.js','/web/features/accounts/client-accounts.js','/web/features/accounts/cli-access.js','/desktop/features/files/settings.js']);
+ const omitted=new Set(['/desktop/features/clients/desktop-sessions.js','/desktop/features/clients/harness.js','/web/features/accounts/accounts.js','/web/features/accounts/client-accounts.js','/web/features/accounts/cli-access.js']);
  await page.route('**/*',async route=>{
   const filename=new URL(route.request().url()).pathname;
   if(filename==='/desktop/index.html')return route.fulfill({contentType:'text/html',body:readFileSync(path.join(root,'desktop/index.html'))});
@@ -1546,27 +1546,41 @@ test('desktop update cache and official version controls keep download and insta
  await page.setViewportSize({width:1200,height:950});await page.goto('/desktop/index.html');
  await expect(page.locator('#hero-title')).toHaveText('网关已停止');
  expect(await page.evaluate(()=>fixtureCacheCalls.length+fixtureVersionCalls.length)).toBe(0);
- await page.locator('[data-tab=advanced]').click();await page.locator('[data-maintenance-tab=updates]').click();
+ await page.locator('[data-tab=advanced]').click();await page.locator('.maintenance [data-jump=updates]').click();
+ await expect(page.locator('#update-versions-platform')).toHaveText('macOS arm64');
+ await expect(page.locator('#cache-summary')).toHaveText('3 KiB');
+ await page.locator('#row-cache').click();
  await expect(page.locator('.update-cache-entry')).toHaveCount(2);
- await expect(page.locator('#update-cache-summary')).toHaveText('2 个更新包 · 3 KiB');
+ await expect(page.locator('#update-cache-summary')).toHaveText('2 个更新包，3 KiB');
  await expect(page.locator('[data-update-cache-id="preview.zip"]')).toBeDisabled();
  await expect(page.locator('.update-cache-in-use')).toHaveText('使用中');
  await page.locator('#update-cache-all').check();await expect(page.locator('#update-cache-delete')).toBeEnabled();
  await page.locator('#update-cache-delete').click();await expect(page.locator('#update-cache-state')).toHaveText('已取消删除，缓存已保留。');
  await expect(page.locator('[data-update-cache-id="stable.zip"]')).toBeChecked();
- await page.locator('[data-set-language=en]').click();
+ await page.keyboard.press('Escape');await page.locator('[data-set-language=en]').click();await page.locator('#row-cache').click();
  await expect(page.locator('#update-cache')).toBeVisible();await expect(page.locator('#update-cache h2')).toHaveText('Download cache');
  await expect(page.locator('#update-versions .update-version-fields label > span')).toHaveText(['Release channel','Version','Package format']);
  await expect(page.locator('.update-cache-in-use')).toHaveText('In use');
  await expect(page.locator('#update-cache-state')).toHaveText('Deletion cancelled. Downloaded packages were kept.');
+ await page.keyboard.press('Escape');await page.locator('#row-versions').click();
  await page.locator('#update-versions-version').selectOption('2.2.2-preview.3');await expect(page.locator('#update-versions-download')).toBeEnabled();
  expect(await page.evaluate(()=>fixtureDownloads.length+fixtureInstalls.length)).toBe(0);
- await page.locator('#update-versions-download').click();await expect(page.locator('#update-state')).toContainText('current version is still running');
+ await page.setViewportSize({width:390,height:844});
+ await page.emulateMedia({colorScheme:'dark'});
+ await expect(page.locator('#update-versions')).toBeVisible();
+ expect(await page.locator('#update-versions').evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+ await expect(page.locator('#update-versions-version')).toHaveCSS('height','48px');
+ await testInfo.attach('versions-dark',{body:await page.screenshot({animations:'disabled'}),contentType:'image/png'});
+ await page.locator('#update-versions-download').click();
+ await expect(page.locator('#update-versions')).toBeHidden();
+ await expect(page.locator('#update-state')).toContainText('current version is still running');
  expect(await page.evaluate(()=>fixtureDownloads.length)).toBe(1);expect(await page.evaluate(()=>fixtureInstalls.length)).toBe(0);
- await page.locator('#update-versions-install').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip']);
- await page.locator('#update-versions-asset').selectOption('preview-dmg');await expect(page.locator('#update-versions-install')).toHaveText('Download and open installer');
+ await page.locator('#install-update').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip']);
+ await page.locator('#row-versions').click();await page.locator('#update-versions-asset').selectOption('preview-dmg');await expect(page.locator('#update-versions-install')).toHaveText('Download and open installer');
  await page.locator('#update-versions-version').selectOption('2.2.2');await expect(page.locator('#update-versions-install')).toHaveText('Switch version and restart');
  await page.locator('#update-versions-install').click();expect(await page.evaluate(()=>fixtureInstalls.map(call=>call.candidateId))).toEqual(['preview-zip','stable-zip']);
+ await page.emulateMedia({colorScheme:'light'});
+ await page.locator('#row-cache').click();
  await page.evaluate(()=>{fixtureSnapshot.update.state='downloading';render(fixtureSnapshot);});
  await expect(page.locator('#update-cache-delete')).toBeDisabled();await expect(page.locator('[data-update-cache-id="stable.zip"]')).toBeDisabled();
  await page.evaluate(()=>{fixtureSnapshot.update.state='error';render(fixtureSnapshot);fixtureCancelDelete=false;});
@@ -1574,17 +1588,17 @@ test('desktop update cache and official version controls keep download and insta
  await expect(page.locator('#update-cache-state')).toHaveText('Selected downloaded packages were deleted.');
  for(const width of [1200,820,700]){
   await page.setViewportSize({width,height:950});
-  const geometry=await page.locator('#update-cache').evaluate(node=>{const article=node.getBoundingClientRect(),toolbar=node.querySelector('.update-cache-toolbar').getBoundingClientRect(),check=node.querySelector('.update-cache-toolbar label').getBoundingClientRect(),actions=node.querySelector('.update-cache-toolbar .actions').getBoundingClientRect();return {fits:node.scrollWidth<=node.clientWidth+1&&toolbar.right<=article.right,overflow:document.documentElement.scrollWidth>innerWidth+1,sameRow:Math.abs(check.y+check.height/2-actions.y-actions.height/2)<2};});
+  const geometry=await page.locator('#update-cache').evaluate(node=>{const article=node.getBoundingClientRect(),toolbar=node.querySelector('.update-cache-toolbar').getBoundingClientRect(),check=node.querySelector('.update-cache-toolbar label').getBoundingClientRect(),actions=node.querySelector('#update-cache-refresh').getBoundingClientRect();return {fits:node.scrollWidth<=node.clientWidth+1&&toolbar.right<=article.right,overflow:document.documentElement.scrollWidth>innerWidth+1,sameRow:Math.abs(check.y+check.height/2-actions.y-actions.height/2)<2};});
   expect(geometry).toEqual({fits:true,overflow:false,sameRow:true});
-  const versionFits=await page.locator('#update-versions').evaluate(node=>node.scrollWidth<=node.clientWidth+1);expect(versionFits).toBe(true);
   await testInfo.attach('desktop-updates-'+width,{body:await page.screenshot({fullPage:true}),contentType:'image/png'});
  }
  await page.evaluate(()=>{fixtureEntries=[];});await page.locator('#update-cache-refresh').click();await expect(page.locator('#update-cache-state')).toHaveText('No downloaded packages.');
  await expect(page.locator('#update-cache-all')).toBeDisabled();await expect(page.locator('#update-cache-delete')).toBeDisabled();
+ await page.keyboard.press('Escape');
  await expect(page.getByRole('group',{name:'Appearance'})).toBeVisible();
  await expect(page.locator('[data-set-theme]')).toHaveText(['Auto','Light','Dark']);
  await page.evaluate(()=>{fixtureSnapshot.update.canInstall=false;render(fixtureSnapshot);});
- await expect(page.locator('#update-versions-install')).toBeHidden();await expect(page.locator('#install-update')).toBeHidden();
+ await page.locator('#row-versions').click();await expect(page.locator('#update-versions-install')).toBeHidden();await expect(page.locator('#install-update')).toBeHidden();
  await expect(page.locator('#update-versions-download')).toBeEnabled();
  await expect(page.locator('#update-state')).toContainText('Test app supports downloads');
  expect(errors).toEqual([]);

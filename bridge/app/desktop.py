@@ -790,6 +790,18 @@ class Desktop:
                 'passwordRevision': password_revision(config['auth']),
             }
 
+    def startup_settings(self, changes):
+        if (not isinstance(changes, dict) or set(changes) - {'autoStart', 'loginStartup'}
+                or not isinstance(changes.get('autoStart'), bool)
+                or not isinstance(changes.get('loginStartup', False), bool)):
+            raise ValueError('启动设置格式不正确')
+        with session_file_lock(self.data_dir/'network-settings'):
+            path = self.data_dir/'desktop.json'
+            preferences = read_json(path, {})
+            preferences['autoStart'] = changes.get('loginStartup', False) or changes['autoStart']
+            write_json(path, preferences)
+            return {'autoStart': preferences['autoStart']}
+
     def notification_settings(self, changes):
         allowed = {'enabled', 'topic', 'server', 'token', 'clearToken', 'barkEnabled', 'barkServer',
                    'barkKey', 'clearBarkKey', 'pushplusEnabled', 'pushplusToken', 'clearPushplusToken',
@@ -802,6 +814,7 @@ class Desktop:
         if not changes or changes.keys() - allowed:
             raise ValueError('通知配置格式不正确')
         return self.visible_notifications(save_settings(self.data_dir, changes, create_channel=create_channel))
+
     def webhook_endpoint(self, value):
         config, selected = save_webhook_endpoint(self.data_dir, value)
         return {**visible_webhook(config), 'selectedWebhookId': selected, 'deliveryTargets': self.delivery_targets(config)}

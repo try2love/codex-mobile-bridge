@@ -35,6 +35,22 @@ class AddressTests(unittest.TestCase):
 
 
 class DesktopTests(unittest.TestCase):
+    def test_startup_settings_only_merge_autostart_and_reject_unrelated_fields(self):
+        path = self.directory/'desktop.json'
+        original = {'custom': 7, 'codexHome': '/missing', 'port': 8789}
+        path.write_text(json.dumps(original))
+        before = self.desktop.config()
+        self.assertEqual(self.desktop.startup_settings({'autoStart': False, 'loginStartup': True}),
+                         {'autoStart': True})
+        self.assertEqual(json.loads(path.read_text()), {**original, 'autoStart': True})
+        for malformed in ({}, {'autoStart': 1}, {'autoStart': False, 'auth': {}},
+                          {'autoStart': False, 'loginStartup': 'false'}):
+            with self.assertRaises(ValueError):
+                self.desktop.startup_settings(malformed)
+        self.assertEqual(json.loads(path.read_text()), {**original, 'autoStart': True})
+        self.assertEqual(self.desktop.config(), before)
+        self.assertEqual(self.desktop.startup_settings({'autoStart': False}), {'autoStart': False})
+
     def test_auth_settings_merge_only_login_fields_and_validate_funnel(self):
         path = self.directory/'desktop.json'
         original = {'custom': 7, 'codexHome': '/missing', 'port': 8789}
@@ -50,6 +66,7 @@ class DesktopTests(unittest.TestCase):
         for malformed in ({}, {'password': 'secret-password'}, {'username': '   '}, {'sessionHours': -1}, {'mode': 'token'}):
             with self.assertRaises(ValueError):
                 self.desktop.auth_settings(malformed)
+
     def test_local_services_follow_selected_app_runtime_and_preserve_explicit_source(self):
         old, discovered = self.directory/'old-runtime', self.directory/'discovered-runtime'
         old.touch(); discovered.touch()

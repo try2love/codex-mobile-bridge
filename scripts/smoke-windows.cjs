@@ -228,7 +228,7 @@ async function main(){
     assert.equal(await client.evaluate("$('login-startup-setting').hidden"),false);
     const previousStartup=await client.evaluate('snapshot.loginStartup.enabled');
     try{
-      await client.evaluate("$('login-startup').checked=true;$('login-startup').onchange();$('settings').requestSubmit()");
+      await client.evaluate("$('login-startup').checked=true;$('login-startup').onchange()");
       await until(()=>client.evaluate('!saving&&!dirty&&snapshot.loginStartup.enabled'),'Login startup save');
       assert.equal(await client.evaluate('snapshot.preferences.autoStart'),true);
       client.close();child.kill();await exited;launch(['--login-startup']);
@@ -241,7 +241,7 @@ async function main(){
       await client.evaluate('stopGateway()');started=false;
     }finally{
       if(client&&child.exitCode===null){
-        await client.evaluate(`$('login-startup').checked=${previousStartup};$('login-startup').onchange();$('settings').requestSubmit()`);
+        await client.evaluate(`$('login-startup').checked=${previousStartup};$('login-startup').onchange()`);
         await until(()=>client.evaluate(`!saving&&!dirty&&snapshot.loginStartup.enabled===${previousStartup}`),'Restore login startup preference');
       }
     }

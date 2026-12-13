@@ -4,9 +4,9 @@
   const $=id=>document.getElementById(id),t=BridgeI18n.t;
   const text=(tag,key,cls='')=>{const n=document.createElement(tag);n.className=cls;n.dataset.i18n=key;n.textContent=t(key);return n;};
   const module=name=>{const n=document.createElement('section');n.dataset.panel=name;n.hidden=true;$('settings').insertBefore(n,$('save-bar'));return n;};
-  const descriptions={accounts:'管理各客户端的连接与账号。',advanced:'管理应用偏好、版本与运行诊断。'};
+  const descriptions={accounts:'管理各客户端的连接与账号。'};
   const description=text('p','','module-description');description.hidden=true;$('hero-card').after(description);
-  const codexPaths=module('accounts');codexPaths.append($('codex-home').closest('article'));codexPaths.dataset.clientConfig='codex';
+  const codexPaths=$('codex-paths');
   const accounts=$('accounts-content').closest('section');accounts.dataset.clientConfig='codex';
   const back=text('button','返回客户端列表','client-config-back');back.type='button';accounts.before(back);back.hidden=true;
   const native=$('desktop-connections');for(const [index,article] of [...native.querySelectorAll(':scope > article')].entries())article.dataset.clientConfig=index===0?'deepseek':'claude';
@@ -48,8 +48,5 @@
   for(const article of document.querySelectorAll('[data-panel="network"] > article')){
     if(!article.classList.contains('network-page'))compact(article).open=article.contains($('connections'));
   }
-  const maintenance=document.querySelector('[data-panel="advanced"]');const maintenanceTabs=document.createElement('div');maintenanceTabs.className='maintenance-tabs';
-  for(const [key,label] of [['general','常规'],['updates','更新'],['logs','日志与诊断']]){const b=text('button',label);b.type='button';b.onclick=()=>maintenanceTab(key);b.dataset.maintenanceTab=key;maintenanceTabs.append(b);}maintenance.before(maintenanceTabs);
-  function maintenanceTab(key){maintenance.hidden=key!=='general';for(const name of ['updates','logs'])document.querySelector('[data-panel="'+name+'"]').hidden=name!==key;maintenanceTabs.querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.maintenanceTab===key));}
-  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,tab(name,{section='general'}={}){const key=descriptions[name]||'';description.dataset.i18n=key;description.textContent=t(key);updateDescription();back.hidden=name!=='accounts'||!client;maintenanceTabs.hidden=name!=='advanced';if(name==='advanced')maintenanceTab(['updates','logs'].includes(section)?section:'general');}};
+  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,tab(name){const key=descriptions[name]||'';description.dataset.i18n=key;description.textContent=t(key);updateDescription();back.hidden=name!=='accounts'||!client;}};
 })();

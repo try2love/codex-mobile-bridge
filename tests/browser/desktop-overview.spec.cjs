@@ -177,7 +177,16 @@ async function openOverview(page, browserName, {populated = false} = {}) {
       },
       logs: async () => ({text: 'fixture log'}),
       cliAccess: async () => ({accounts: []}),
-      transferSettings: async () => ({clickDownloadMiB: 60}),
+      startupSettings: async (value, dataDir) => {
+        (calls.startup ||= []).push({value, dataDir});
+        snapshot.preferences.autoStart = value.autoStart;
+        if ('loginStartup' in value) snapshot.loginStartup.enabled = value.loginStartup;
+        return structuredClone({autoStart:value.autoStart, loginStartup:snapshot.loginStartup});
+      },
+      transferSettings: async (value, dataDir) => {
+        if (value) (calls.transfer ||= []).push({value, dataDir});
+        return value || {clickDownloadMiB: 60};
+      },
       pairing: async request => {
         calls.pairing.push(request);
         if (request.action === 'create') return {id: 'live-qr', state: 'active', image: qrImage, expires: Date.now()/1000 + 298};
@@ -961,7 +970,7 @@ function deviceTest(name, run, populated = true) {
     const action = (name) => find(`#devices-page [data-act="${name}"]`);
     const submit = dialog.locator('[type=submit]'),
       field = dialog.locator('input:not([type=checkbox]),textarea');
-    const shortcuts = {ok: submit, back: find('#device-back')};
+    const shortcuts = {ok: submit, back: find('#page-back')};
     function locate(step) {
       if (typeof step === 'number') return rows.nth(step);
       if (step.startsWith('#') || step.startsWith('[')) return find(step);
@@ -1031,7 +1040,7 @@ deviceTest(
   },
 );
 deviceTest(
-  'login saves the password independently of startup and login drafts',
+  'login saves the password independently of startup settings and login drafts',
   async ({page, click, find, fill, dialog, submit, shot}) => {
     await page.evaluate(() => {
       document.getElementById('auto-start').click();
@@ -1053,7 +1062,6 @@ deviceTest(
     await expect(dialog.locator('.error')).toBeVisible();
     await fill('synthetic-password');
     await expect(find('#toast-message')).toContainText('密码已保存，网关已重启');
-    await expect(find('#save')).toHaveText('保存配置');
     await expect(find('#auto-start')).toBeChecked();
     await expect(find('#ntfy-topic')).toHaveValue('');
     expect(await page.evaluate(() => [overviewFixture.calls.logins, overviewFixture.calls.passwords])).toEqual([
@@ -1068,10 +1076,8 @@ deviceTest(
         },
       ],
     ]);
-    await expect(find('#save-bar')).toBeVisible();
-    await shot('login');
-    await page.evaluate(() => document.getElementById('auto-start').click());
     await expect(find('#save-bar')).toBeHidden();
+    await shot('login');
     await click('[data-tab=overview]');
     await expect(find('#hero-card')).toBeVisible();
   },
@@ -1196,6 +1202,9 @@ deviceTest(
         read = bridgeDesktop.snapshot;
       window.changes = [];
       window.retries = [];
+      const bin = document.getElementById('codex-bin');
+      bin.value = '/draft/codex';
+      bin.dispatchEvent(new Event('input', {bubbles:true}));
       document.getElementById('auto-start').click();
       bridgeDesktop.changePassword = async (data) => {
         changes.push([data.instanceId, data.confirmation || null, data.revokeBoundDevices]);
@@ -1238,6 +1247,7 @@ deviceTest(
     await expect(find('#stop')).toBeVisible();
     await expect(find('#toast-message')).toContainText('网关已启动');
     await expect(find('#auto-start')).toBeChecked();
+    await expect(find('#codex-bin')).toHaveValue('/draft/codex');
     await expect(find('#save-bar')).toBeVisible();
     expect(await page.evaluate(() => [changes, retries])).toEqual([
       [pending, pending, ['running', 'confirmed', false]],
@@ -1572,4 +1582,101 @@ test('notification channels save independently, repeat tests and keep inactive e
   await expect(find('#ntfy-topic')).toHaveValue('');
   await expect(find('#notice-channels .entity-row')).toHaveCount(1);
   await check();
+});
+
+test('maintenance saves independently, drills into updates and logs and isolates profiles', async ({page, browserName, viewport}, info) => {
+  const verify = await openOverview(page, browserName);
+  const find = selector => page.locator(selector);
+  const click = selector => find(selector).click();
+  const shot = async name => {
+    await expectNoOverflow(find('html'));
+    await info.attach(name, {body: await page.screenshot(), contentType:'image/png'});
+  };
+  await page.evaluate(() => {
+    const {snapshot} = overviewFixture;
+    snapshot.loginStartup = {supported:true, enabled:false};
+    snapshot.update = {current:'2.2.3', state:'available', version:'2.3.0', candidateId:'test', notes:'Release notes'};
+    window.opened = [];
+    bridgeDesktop.open = async name => opened.push(name);
+    bridgeDesktop.checkUpdate = async ({channel}) => {
+      snapshot.update = {current:'2.2.3', state:'current', channel};
+    };
+    Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>window.copied=text}});
+    render(structuredClone(snapshot));
+  });
+  await click('[data-tab=advanced]');
+  await expect(find('[data-panel=advanced] .ui-card')).toHaveCount(2);
+  await click('#login-startup');
+  await expect(find('#auto-start')).toBeChecked();
+  await expect(find('#auto-start')).toBeDisabled();
+  await click('#login-startup');
+  await click('#auto-start');
+  expect(await page.evaluate(()=>overviewFixture.calls.startup)).toEqual([
+    {value:{autoStart:true,loginStartup:true},dataDir:'/fixture'},
+    {value:{autoStart:true,loginStartup:false},dataDir:'/fixture'},
+    {value:{autoStart:false},dataDir:'/fixture'},
+  ]);
+  await expect(find('#save-bar')).toBeHidden();
+  await shot('home');
+  await click('#row-data-dir');
+  await expect(find('#directory-path')).toHaveText('/fixture');
+  await click('#open-data');
+  await click('#row-file-limit');
+  await expect(find('#file-limit')).toHaveValue('60');
+  await find('#file-limit').fill('0');
+  await click('#file-limit-form [type=submit]');
+  await expect(find('#file-limit-dialog')).toBeVisible();
+  await find('#file-limit').fill('123');
+  await click('#file-limit-form [type=submit]');
+  await expect(find('#file-limit-value')).toHaveText('123 MiB');
+  expect(await page.evaluate(()=>overviewFixture.calls.transfer)).toEqual([{value:{clickDownloadMiB:123},dataDir:'/fixture'}]);
+  await click('[data-tab=overview]');
+  await click('#update-banner');
+  await expect(find('#page-title')).toHaveText('软件更新');
+  await expect(find('#check-update')).toBeHidden();
+  await expect(find('#install-update')).toBeVisible();
+  await shot('available');
+  await click('#channel-preview');
+  await expect(find('#channel-preview')).toHaveAttribute('aria-pressed','true');
+  await expect(find('#check-update')).toBeVisible();
+  await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloading',received:35,total:100};updates.render();});
+  await expect(find('#refresh-update')).toBeDisabled();
+  await expect(find('#update-progress')).toHaveJSProperty('value',35);
+  await expect(find('.upd-actions')).toBeHidden();
+  await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloaded',version:'2.3.0'};updates.render();});
+  await expect(find('#install-update')).toHaveText('重启并安装');
+  await click('#update-releases');
+  expect(await page.evaluate(()=>opened)).toEqual(['data','releases']);
+  await click('#page-back');
+  await click('[data-tab=overview]');
+  await click('[data-jump=logs]:visible');
+  await expect(find('#log-output')).toHaveText('fixture log');
+  await page.evaluate(()=>bridgeDesktop.logs=async()=>({text:'new log'}));
+  await click('#refresh-logs');
+  await click('#copy-logs');
+  expect(await page.evaluate(()=>copied)).toBe('new log');
+  await click('[data-set-language=en]');
+  await click('[data-set-theme=dark]');
+  await page.emulateMedia({colorScheme:'dark'});
+  await expect(find('.log-card')).toHaveCSS('border-radius','22px');
+  await expect(find('#log-output')).toHaveCSS('border-radius','14px');
+  await expect(find('.log-card')).not.toHaveCSS('background-color','rgb(255, 255, 255)');
+  await click('#toast-close');
+  await shot('logs-dark');
+  await click('#page-back');
+  await expect(find('#row-file-limit')).toContainText('File transfer size limit');
+  await shot('home-dark');
+  await click('#row-file-limit');
+  await shot('limit-dark');
+  if (viewport.width < 480) {
+    const rect = await find('#file-limit-dialog').boundingBox();
+    expect(rect.y + rect.height).toBeCloseTo(viewport.height,0);
+  }
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>bridgeDesktop.choose=async()=>overviewFixture.snapshot.dataDir='/new');
+  await click('#row-data-dir');
+  await click('#choose-data');
+  await expect(find('#data-dir')).toHaveText('/new');
+  await expect(find('#log-output')).toBeEmpty();
+  await verify();
 });

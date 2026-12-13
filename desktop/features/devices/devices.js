@@ -4,7 +4,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   const {load, change, editPolicy} = devices;
   const root = $('device-content'),
     modal = $('device-dialog'),
-    up = $('device-back');
+    up = $('page-back');
   const template = document.createElement('template');
   let current = {screen: 'home'},
     rows = new Map(),
@@ -368,9 +368,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       clearNavigation();
     }
     const {parent, screen} = current;
-    navigate(title(current), !!parent);
-    up.hidden = !parent;
-    if (parent) up.setAttribute('aria-label', (up.title = t('返回') + ' ' + title(parent)));
+    navigate(title(current), parent && title(parent), back);
     const draft = login.read();
     renderSections(pages[screen].render({...state, login: draft, device: d}));
     if (screen === 'home') updateRows(state.error ? [] : (state.data?.sessions ?? []));
@@ -402,7 +400,6 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     rows.clear();
     pendingFocus = usage = null;
     current = {screen: 'home'};
-    up.hidden = true;
     root.replaceChildren();
   }
   function clearDialog() {
@@ -701,19 +698,6 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     editPolicy({...policy, allowlistEnabled: target.checked});
     $('device-only').focus();
   };
-  up.onclick = back;
-  document.addEventListener('keydown', (event) => {
-    if (
-      event.key !== 'Escape' ||
-      !visible ||
-      !current.parent ||
-      event.defaultPrevented ||
-      document.querySelector('dialog[open]')
-    )
-      return;
-    event.preventDefault();
-    back();
-  });
   return {
     refresh: load,
     hasDraft: () => devices.state().dirty,

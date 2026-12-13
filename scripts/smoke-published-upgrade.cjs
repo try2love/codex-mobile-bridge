@@ -246,9 +246,9 @@ function nativeClick(pid,label,platform=process.platform){
 }
 async function selectStable(ui){
   await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','initial background check completion');
-  await ui.evaluate("tab('updates');loadUpdateVersions()");
+  await ui.evaluate("tab('updates');document.getElementById('row-versions').click()");
   const list=await until(async()=>{
-    const state=await ui.evaluate('({value:updateVersionsState.value,loading:updateVersionsState.loading,error:updateVersionsState.error})');
+    const state=await ui.evaluate('updates.catalogue');
     if(state.error)throw Error(state.error);return !state.loading&&state.value;
   },'official history IPC list');
   assert.equal(list.platform,process.platform);assert.equal(list.arch,process.arch);assert.equal(list.current,candidateVersion);
@@ -269,9 +269,9 @@ async function confirmation(main,ui,child,response,native,{from=candidateVersion
   return {mode:native?'native-os-click':'controller-confirmation-integration',defaultId:options.defaultId,cancelId:options.cancelId};
 }
 async function installerHandoffEvidence(main,ui){
-  // The renderer settles its install IPC before clearing updateBusy. Observe
+  // The renderer settles its install IPC before clearing its busy state. Observe
   // that completion so a rejected backup or handoff cannot hide in a timeout.
-  await until(()=>ui.evaluate('!updateBusy'),'official Linux install IPC completion');
+  await until(()=>ui.evaluate('!updates.busy'),'official Linux install IPC completion');
   const renderer=await ui.evaluate('({update:snapshot.update,feedback:lastFeedback})');
   const evidence=await main.evaluate('({update:acceptance.updater.status(),opened:acceptance.opened,packagesOpened:acceptance.packagesOpened})');
   assert.equal(evidence.update.state,'installer-handoff','Official Linux package handoff failed: '+JSON.stringify({renderer,...evidence}));

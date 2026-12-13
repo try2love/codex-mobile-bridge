@@ -3,6 +3,7 @@ const {contextBridge,ipcRenderer}=require('electron');
 
 contextBridge.exposeInMainWorld('bridgeDesktop',{
   platform:process.platform,
+  arch:process.arch,
   onEvents:callback=>{
     const listener=(_event,value)=>callback(value);
     ipcRenderer.on('bridge:events',listener);
@@ -18,7 +19,8 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   language:()=>ipcRenderer.invoke('bridge:language'),
   setLanguage:value=>ipcRenderer.invoke('bridge:set-language',value),
   authSettings:(value,directory)=>ipcRenderer.invoke('bridge:auth-settings',value,directory),
-  transferSettings:value=>ipcRenderer.invoke('bridge:transfer-settings',value),
+  startupSettings:(value,directory)=>ipcRenderer.invoke('bridge:startup-settings',value,directory),
+  transferSettings:(value,directory)=>ipcRenderer.invoke('bridge:transfer-settings',value,directory),
   devices:(value,dataDir)=>ipcRenderer.invoke('bridge:devices',value,dataDir),
   pairing:value=>ipcRenderer.invoke('bridge:pairing',value),
   cloud:value=>ipcRenderer.invoke('bridge:cloud',value),
@@ -46,7 +48,7 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   retryPasswordStart:value=>ipcRenderer.invoke('bridge:retry-password-start',value),
   start:()=>ipcRenderer.invoke('bridge:start'),
   stop:()=>ipcRenderer.invoke('bridge:stop'),
-  logs:()=>ipcRenderer.invoke('bridge:logs'),
+  logs:directory=>ipcRenderer.invoke('bridge:logs',undefined,directory),
   testNotification:(value,directory)=>ipcRenderer.invoke('bridge:test-notification',value,directory),
   exportDeployment:value=>ipcRenderer.invoke('bridge:export-deployment',value),
   copyDeployment:value=>ipcRenderer.invoke('bridge:copy-deployment',value),

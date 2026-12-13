@@ -125,6 +125,11 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   const calls=[];
   const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
     save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),onEvents:callback=>{subscriber=callback;}};
+  api.startupSettings=async changes=>{
+    value.preferences.autoStart=changes.autoStart;
+    if('loginStartup' in changes)value.loginStartup.enabled=changes.loginStartup;
+    return structuredClone({autoStart:changes.autoStart,loginStartup:value.loginStartup});
+  };
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
   const DesktopOverview=class{
     widgets={syncVisibility(){}};
@@ -135,7 +140,7 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
     localStorage:{getItem(){return null;},setItem(){}},document:{body:node(),head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:selector=>selector==='[data-set-language]'?languageButtons:[]},
     URL,Date:class extends Date{static now(){return now;}},setTimeout(){},clearTimeout(){},clearInterval(){},setInterval(){}});
-  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/notifications.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
+  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/notifications.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/features/maintenance/updates.js','desktop/features/maintenance/maintenance.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
   const run=code=>vm.runInContext(code,context);
   return {nodes,value,context,api,calls,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
@@ -172,7 +177,7 @@ test('a snapshot started before saving general settings cannot replace the saved
   const ui=await renderer();let finish;const before=structuredClone(ui.value);
   ui.api.snapshot=()=>new Promise(resolve=>finish=resolve);const reading=ui.poll();
   ui.nodes.get('auto-start').checked=true;
-  await ui.nodes.get('settings').onsubmit({preventDefault(){}});
+  await ui.nodes.get('auto-start').onchange();
   assert.equal(ui.run('snapshot.preferences.autoStart'),true);
   finish(before);await reading;assert.equal(ui.run('snapshot.preferences.autoStart'),true);
 });
@@ -192,45 +197,26 @@ test('desktop tab transitions update visibility before Codex account polling res
   assert.deepEqual(events,[['refresh',false],['resume',true],['refresh',false]]);
 });
 
-for(const transferFirst of [false,true])test(`independent transfer settings ${transferFirst?'before':'after'} snapshot do not block gateway startup or hide real drafts`,async()=>{
-  const ui=await renderer(),fs=require('node:fs'),vm=require('node:vm');
-  const create=ui.context.document.createElement;
-  ui.context.document.createElement=tag=>{
-    const element=create();element.tagName=tag.toUpperCase();element.id='';
-    element.append=function(...items){this.children=(this.children||[]).concat(items);for(const child of items)child.parentElement=this;};
-    element.closest=function(selector){for(let item=this;item;item=item.parentElement){if(selector==='[data-panel]'&&item.dataset.panel)return item;if(selector==='#'+item.id)return item;}return null;};
-    element.validity={valid:true};element.reportValidity=()=>element.validity.valid;
-    return element;
+test('maintenance discards startup, transfer and log replies from a previous profile',async()=>{
+  const ui=await renderer();
+  let startup,transfer,logs;
+  ui.api.startupSettings=(value,directory)=>{
+    assert.equal(directory,'/test');assert.deepEqual({...value},{autoStart:true});
+    return new Promise(done=>startup=done);
   };
-  const panel=ui.context.document.createElement('section');panel.dataset.panel='advanced';panel.hidden=true;
-  const descendants=element=>[element,...(element.children||[]).flatMap(descendants)];
-  const autoStart=ui.nodes.get('auto-start');autoStart.id='auto-start';autoStart.type='checkbox';autoStart.validity={valid:true};autoStart.closest=selector=>selector==='[data-panel]'?panel:null;
-  ui.context.document.querySelector=selector=>selector==='[data-panel=advanced]'?panel:null;
-  ui.nodes.get('settings').querySelectorAll=()=>[autoStart,...descendants(panel).filter(element=>element.tagName==='INPUT')];
-  let reveal;ui.context.MutationObserver=class {constructor(callback){reveal=callback;}observe(){}};ui.context.window.addEventListener=()=>{};
-  let resolveRead;const writes=[];
-  ui.api.transferSettings=value=>value?(writes.push(value),Promise.resolve(value)):new Promise(resolve=>{resolveRead=resolve;});
-  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/workspace/file-actions.js'),'utf8'),ui.context);
-  ui.context.BridgeFileActions=ui.context.window.BridgeFileActions;
-  vm.runInContext(fs.readFileSync(path.join(__dirname,'../desktop/features/files/settings.js'),'utf8'),ui.context);
-  const input=descendants(panel).find(element=>element.tagName==='INPUT');
-  assert.equal(resolveRead,undefined,'hidden settings must not read before reveal');
-  if(transferFirst){panel.hidden=false;reveal();resolveRead({clickDownloadMiB:100});await new Promise(setImmediate);}
-  ui.run('dirty=false;render(snapshot)');
+  ui.api.transferSettings=()=>new Promise(done=>transfer=done);
+  ui.api.logs=()=>new Promise(done=>logs=done);
+  const toggle=ui.nodes.get('auto-start');
+  toggle.checked=true;
+  const pending=[toggle.onchange(),ui.run('maintenance.transfer()'),ui.run('maintenance.logs()')];
+  ui.value.dataDir='/second';
+  await ui.poll();
+  startup({autoStart:true});transfer({clickDownloadMiB:72});logs({text:'private'});
+  await Promise.all(pending);
+  assert.equal(toggle.checked,false);
+  assert.equal(ui.nodes.get('file-limit-value').textContent,'');
+  assert.equal(ui.nodes.get('log-output').textContent,'');
   assert.equal(ui.run('dirty'),false);
-  if(!transferFirst){panel.hidden=false;reveal();resolveRead({clickDownloadMiB:100});await new Promise(setImmediate);}
-  ui.run("applyLanguage('en')");
-  assert.equal(ui.run('dirty'),false,'independently loaded transfer limit is not a gateway draft');
-  await ui.start();assert.ok(ui.calls.includes('start'));
-  input.value=200;input.oninput({stopPropagation(){}});ui.run('updateDirty()');
-  assert.equal(ui.run('dirty'),false,'transfer limit has its own save button');
-  await descendants(panel).find(element=>element.tagName==='BUTTON').onclick();
-  assert.equal(writes.at(-1).clickDownloadMiB,200);
-  autoStart.checked=true;ui.run('updateDirty()');
-  assert.equal(ui.run('dirty'),true,'actual gateway drafts must still be protected');
-  input.validity.valid=false;
-  await ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(ui.value.preferences.autoStart,true,'independent validation cannot block saving gateway settings');
 });
 
 test('client account controls cannot dirty or block saving the gateway, and a gateway draft links to its field',async()=>{
@@ -712,14 +698,24 @@ test('Bark edits survive polling and failed saves, then submit only changed fiel
   assert.equal(ui.run('collect().notifications'),undefined);
 });
 
-test('preload forwards the selected notification channel over private IPC',()=>{
+test('preload scopes notifications, startup, transfers and logs to the selected profile',()=>{
   const fs=require('node:fs'),vm=require('node:vm'),calls=[];let api;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../desktop/preload.cjs'),'utf8'),{process:{platform:'darwin'},require:()=>({
     contextBridge:{exposeInMainWorld:(name,value)=>{api=value;}},ipcRenderer:{invoke:(...args)=>{calls.push(args);}}
   })});
   assert.equal('documentsAccess' in api,false);
   api.testNotification({channel:'bark'},'/fixture');
-  assert.deepEqual(calls,[['bridge:test-notification',{channel:'bark'},'/fixture']]);
+  api.startupSettings({autoStart:true},'/fixture');
+  api.transferSettings(undefined,'/fixture');
+  api.transferSettings({clickDownloadMiB:96},'/fixture');
+  api.logs('/fixture');
+  assert.deepEqual(calls,[
+    ['bridge:test-notification',{channel:'bark'},'/fixture'],
+    ['bridge:startup-settings',{autoStart:true},'/fixture'],
+    ['bridge:transfer-settings',undefined,'/fixture'],
+    ['bridge:transfer-settings',{clickDownloadMiB:96},'/fixture'],
+    ['bridge:logs',undefined,'/fixture'],
+  ]);
 });
 
 test('startup timeout replaces pending feedback and a late ready state recovers',async()=>{
@@ -780,7 +776,7 @@ test('an open connection draft survives relabeling and stays out of other saves'
 test('opening logs starts at the newest records without changing their contents',async()=>{
   const ui=await renderer();ui.api.logs=async()=>({text:'new\nold'});
   ui.nodes.get('log-output').scrollTop=500;
-  await ui.context.loadLogs();
+  await ui.run('maintenance.logs()');
   assert.equal(ui.nodes.get('log-output').textContent,'new\nold');
   assert.equal(ui.nodes.get('log-output').scrollTop,0);
 });
@@ -1003,10 +999,10 @@ test('check update button locks immediately and unlocks after failed check',asyn
 test('desktop update selector only queries and explicit install passes the displayed candidate identity',async()=>{
   const ui=await renderer();let checked,installed;
   ui.value.update={state:'current',current:'2.2.1',channel:'stable',currentChannel:'stable'};await ui.poll();
-  assert.equal(ui.nodes.get('update-channel').value,'stable');
+  assert.equal(ui.nodes.get('channel-stable').attributes['aria-pressed'],'true');
   ui.api.checkUpdate=async value=>{checked=value;ui.value.update={state:'available',current:'2.2.1',channel:'preview',intent:'opt-in-preview',version:'2.2.2-preview.2',candidateId:'checked'};};
   ui.api.installUpdate=async value=>{installed=value;};
-  ui.nodes.get('update-channel').value='preview';await ui.nodes.get('update-channel').onchange();
+  await ui.nodes.get('channel-preview').onclick();
   assert.equal(checked.channel,'preview');assert.equal(installed,undefined);assert.match(ui.nodes.get('install-update').textContent,/安装预览版/);
   await ui.nodes.get('install-update').onclick();assert.equal(installed.candidateId,'checked');
   ui.value.update={...ui.value.update,intent:'return-stable',version:'2.2.1'};await ui.poll();assert.match(ui.nodes.get('install-update').textContent,/返回稳定版/);
@@ -1038,6 +1034,30 @@ test('download and retry states disable updates without permanently locking sett
   assert.equal(ui.nodes.get('install-update').disabled,false);assert.equal(ui.nodes.get('settings').inert,false);
 });
 
+test('recovery and verified packages distinguish restart, manual opening and download-only builds',async()=>{
+  const ui=await renderer();
+  const update=ui.value.update={current:'2.2.3',state:'downloaded',version:'2.3.0',candidateId:'verified'};
+  ui.value.updateResult={recovered:true,message:'fixture recovery'};
+  await ui.poll();
+  assert.match(ui.nodes.get('update-result').textContent,/已恢复原版本/);
+  assert.equal(ui.nodes.get('check-update').hidden,true);
+  assert.equal(ui.nodes.get('refresh-update').disabled,false);
+  assert.equal(ui.nodes.get('install-update').textContent,'重启并安装');
+  ui.value.updateResult={state:'updated',version:'2.1.9'};
+  Object.assign(update,{selected:true,path:'/verified/archive.zip'});
+  await ui.poll();
+  assert.equal(ui.nodes.get('update-result').hidden,true);
+  assert.equal(ui.nodes.get('install-update').textContent,'切换版本并重启');
+  Object.assign(update,{manualInstall:true,path:'/verified/installer.dmg'});
+  await ui.poll();
+  assert.equal(ui.nodes.get('install-update').textContent,'打开安装包');
+  update.canInstall=false;await ui.poll();
+  assert.equal(ui.nodes.get('install-update').hidden,true);
+  assert.equal(ui.nodes.get('skip-update').hidden,true);
+  assert.equal(ui.nodes.get('update-status').textContent,'已下载');
+  assert.doesNotMatch(ui.nodes.get('update-state').textContent,/重启/);
+});
+
 test('unsupported updates explain manual downloads in both languages',async()=>{
   const ui=await renderer();ui.value.update={state:'unsupported',current:'1.2.2'};
   await ui.poll();assert.equal(ui.nodes.get('check-update').disabled,true);
@@ -1046,17 +1066,17 @@ test('unsupported updates explain manual downloads in both languages',async()=>{
   ui.run("applyLanguage('en')");assert.match(ui.nodes.get('update-state').textContent,/releases page/);
 });
 
-test('download cache loads on entering updates and keeps the maintenance tab across languages without polling disk',async()=>{
+test('download cache loads on entering updates and keeps the update page across languages without polling disk',async()=>{
   const ui=await renderer();let reads=0;
   ui.value.update={state:'idle',current:'2.2.2-preview.3'};await ui.poll();
   ui.api.updateCache=async()=>{reads++;return {entries:[],totalBytes:0};};
   assert.equal(reads,0);ui.run("tab('updates')");await new Promise(setImmediate);
   assert.equal(reads,1);assert.equal(ui.nodes.get('update-cache-state').textContent,'暂无下载缓存。');
   assert.equal(ui.nodes.get('update-cache-all').disabled,true);assert.equal(ui.nodes.get('update-cache-delete').disabled,true);
-  for(let i=0;i<10;i++)ui.run('renderUpdate()');
-  ui.run("applyLanguage('en')");assert.equal(reads,1);assert.equal(ui.run('activeMaintenanceTab'),'updates');
+  for(let i=0;i<10;i++)ui.run('updates.render()');
+  ui.run("applyLanguage('en')");assert.equal(reads,1);assert.equal(ui.run('maintenanceView'),'updates');
   assert.equal(ui.nodes.get('update-cache-state').textContent,'No downloaded packages.');
-  assert.equal(ui.nodes.get('update-cache-summary').textContent,'0 packages · 0 B');
+  assert.equal(ui.nodes.get('update-cache-summary').textContent,'0 packages, 0 B');
 });
 
 test('download cache selects only removable packages, preserves cancellation and deletes without installing',async()=>{
@@ -1075,7 +1095,7 @@ test('download cache selects only removable packages, preserves cancellation and
   ui.run("applyLanguage('en')");assert.match(ui.nodes.get('update-cache-state').textContent,/Deletion cancelled/);
   ui.nodes.get('update-cache-all').checked=false;ui.nodes.get('update-cache-all').onchange();assert.equal(ui.nodes.get('update-cache-delete').disabled,true);
   ui.nodes.get('update-cache-all').checked=true;ui.nodes.get('update-cache-all').onchange();
-  assert.deepEqual(ui.run('[...updateCacheState.selected]').join(','),'stable.zip');
+  assert.equal(ui.nodes.get('update-cache-list').querySelectorAll('input')[0].checked,true);
   cancel=false;await ui.nodes.get('update-cache-delete').onclick();
   assert.equal(ui.nodes.get('update-cache-list').children.length,1);assert.equal(ui.nodes.get('update-cache-delete').disabled,true);
   assert.match(ui.nodes.get('update-cache-state').textContent,/were deleted/);assert.equal(installs,0);
@@ -1105,7 +1125,7 @@ test('cache read and deletion failures keep usable state and require an explicit
   ui.api.updateCache=async()=>{reads++;throw Error('fixture unavailable');};
   ui.run("tab('updates')");await new Promise(setImmediate);
   assert.match(ui.nodes.get('update-cache-state').textContent,/Could not complete.*fixture unavailable/);
-  for(let i=0;i<10;i++)ui.run('renderUpdate()');assert.equal(reads,1);
+  for(let i=0;i<10;i++)ui.run('updates.render()');assert.equal(reads,1);
   ui.api.updateCache=async body=>{if(body.action==='delete')throw Error('fixture delete failure');return {entries:[{id:'cache.zip',version:'2.2.1',format:'zip',size:20}],totalBytes:20};};
   await ui.nodes.get('update-cache-refresh').onclick();ui.nodes.get('update-cache-all').checked=true;ui.nodes.get('update-cache-all').onchange();
   await ui.nodes.get('update-cache-delete').onclick();assert.match(ui.nodes.get('update-cache-state').textContent,/fixture delete failure/);
@@ -1123,7 +1143,7 @@ test('official release history preserves explicit version choices and separates 
   assert.equal(ui.nodes.get('update-versions-download').disabled,true);
   ui.nodes.get('update-versions-version').value='2.2.2-preview.3';await ui.nodes.get('update-versions-version').onchange();
   assert.equal(ui.nodes.get('update-versions-asset').value,'preview-zip');assert.equal(ui.nodes.get('update-versions-download').disabled,false);
-  assert.equal(ui.nodes.get('skip-update').hidden,true);assert.equal(ui.nodes.get('update-badge').hidden,true);assert.equal(ui.nodes.get('update-state').textContent,'已选择安装版本。');
+  assert.equal(ui.nodes.get('skip-update').hidden,true);assert.equal(ui.nodes.get('update-badge').hidden,true);assert.equal(ui.nodes.get('update-status').textContent,'已选择版本');
   ui.run("tab('overview')");assert.equal(ui.nodes.get('update-banner').hidden,true);ui.run("tab('updates')");
   assert.equal(downloads.length,0);assert.equal(installs.length,0);
   await ui.nodes.get('update-versions-download').onclick();assert.deepEqual(downloads,['preview-zip']);assert.equal(installs.length,0);
@@ -1144,7 +1164,7 @@ test('release channel filtering clears an out-of-filter package without download
   ui.nodes.get('update-versions-channel').value='stable';ui.nodes.get('update-versions-channel').onchange();
   assert.equal(ui.nodes.get('update-versions-version').disabled,true);assert.match(ui.nodes.get('update-versions-state').textContent,/No packages/);
   assert.equal(ui.nodes.get('update-versions-download').disabled,true);assert.equal(ui.nodes.get('update-versions-install').disabled,true);assert.equal(selected,0);
-  assert.equal(ui.nodes.get('update-versions-platform').textContent,'For this computer: Windows / x64');
+  assert.equal(ui.nodes.get('update-versions-platform').textContent,'Windows x64');
 });
 
 test('release history loading failures are translated and retried only on explicit refresh',async()=>{
@@ -1152,7 +1172,7 @@ test('release history loading failures are translated and retried only on explic
   ui.value.update={state:'idle',current:'2.2.2'};await ui.poll();
   ui.api.updateVersions=async()=>{reads++;throw Error('fixture release failure');};
   ui.run("tab('updates')");await new Promise(setImmediate);assert.equal(reads,1);
-  for(let i=0;i<10;i++)ui.run('renderUpdate()');assert.equal(reads,1);
+  for(let i=0;i<10;i++)ui.run('updates.render()');assert.equal(reads,1);
   assert.match(ui.nodes.get('update-versions-state').textContent,/Could not complete.*fixture release failure/);
   await ui.nodes.get('update-versions-refresh').onclick();assert.equal(reads,2);
 });
@@ -1169,7 +1189,7 @@ test('release list refresh preserves the selected package name while rebinding n
   ui.nodes.get('update-versions-version').value='2.2.2-preview.3';await ui.nodes.get('update-versions-version').onchange();
   await ui.nodes.get('update-versions-refresh').onclick();
   assert.equal(ui.nodes.get('update-versions-version').value,'2.2.2-preview.3');assert.equal(ui.nodes.get('update-versions-asset').value,'opaque-2');
-  assert.deepEqual(selected,['opaque-1','opaque-2']);assert.equal(ui.run('updateVersionsState.candidateId'),'candidate-opaque-2');assert.equal(ui.nodes.get('update-versions-download').disabled,false);
+  assert.deepEqual(selected,['opaque-1','opaque-2']);assert.equal(ui.run('snapshot.update.candidateId'),'candidate-opaque-2');assert.equal(ui.nodes.get('update-versions-download').disabled,false);
   assert.equal(downloads,0);assert.equal(installs,0);
   missing=true;await ui.nodes.get('update-versions-refresh').onclick();
   assert.equal(ui.nodes.get('update-versions-version').value,'');assert.equal(ui.nodes.get('update-versions-asset').value,'');
@@ -1184,11 +1204,11 @@ test('login fields and passwords stay out of global saves and ordinary Start sti
   assert.equal(ui.nodes.has('username'),false);
   assert.equal(ui.nodes.has('session-hours'),false);
   assert.equal(ui.run('collect().auth'),undefined);
-  const preview=ui.nodes.get('auto-start');
-  Object.assign(preview,{id:'auto-start',type:'checkbox',closest:()=>({dataset:{panel:'advanced'}})});
+  const preview=ui.nodes.get('codex-bin');
+  Object.assign(preview,{id:'codex-bin',type:'text',closest:()=>({dataset:{panel:'accounts'}})});
   ui.nodes.get('settings').querySelectorAll=()=>[preview];
   ui.run('savedFields=fieldValues()');
-  preview.checked=true;ui.nodes.get('settings').onchange();
+  preview.value='/draft';ui.nodes.get('settings').onchange();
   await ui.start();
   assert.equal(ui.run('dirty'),true);
   assert.ok(!ui.calls.includes('start'));
@@ -1272,20 +1292,20 @@ test('project navigation uses fixed project destinations',async()=>{
   assert.equal(ui.nodes.has('project-issues'),false);assert.equal(ui.nodes.has('project-pulls'),false);
 });
 
-test('entry notification preference, current-link test and update readiness stay independent of chat notifications',async()=>{
+test('entry notification preference, current-link test and readiness stay independent of chat notifications',async()=>{
   const ui=await renderer();
   ui.value.preferences.tunnel=true;
   await ui.poll();
-  assert.match(ui.nodes.get('update-address-state').textContent,/未开启/);
+  assert.match(ui.nodes.get('address-notification-state').textContent,/未开启/);
   ui.value.notifications.addressEnabled=true;
   ui.value.notifications.addressName='Home computer';
   await ui.poll();
-  assert.match(ui.nodes.get('update-address-state').textContent,/至少一个/);
+  assert.match(ui.nodes.get('address-notification-state').textContent,/至少一个/);
   ui.value.notifications.barkEnabled=true;
   await ui.poll();
   assert.equal(ui.nodes.get('address-enabled').checked,true);
   assert.equal(ui.nodes.get('address-name').value,'Home computer');
-  assert.match(ui.nodes.get('update-address-state').textContent,/已开启/);
+  assert.match(ui.nodes.get('address-notification-state').textContent,/已开启/);
   const calls=[];ui.api.testNotification=async payload=>{calls.push(payload);return {message:'accepted'};};
   await ui.nodes.get('test-address').onclick();
   assert.equal(calls[0].channel,'address');
@@ -1407,12 +1427,35 @@ test('hidden login launch starts the gateway and keeps background polling paused
 test('Windows login startup enables gateway startup and preserves it when unchecked',async()=>{
   const ui=await renderer('zh-CN',{loginStartup:{supported:true,enabled:false}});
   assert.equal(ui.nodes.get('login-startup-setting').hidden,false);
-  ui.nodes.get('login-startup').checked=true;ui.nodes.get('login-startup').onchange();
+  ui.nodes.get('login-startup').checked=true;await ui.nodes.get('login-startup').onchange();
   assert.equal(ui.nodes.get('auto-start').checked,true);
   assert.equal(ui.nodes.get('auto-start').disabled,true);
-  assert.equal(ui.context.collect().loginStartup,true);
-  ui.nodes.get('login-startup').checked=false;ui.nodes.get('login-startup').onchange();
+  assert.equal(ui.value.loginStartup.enabled,true);
+  assert.equal(ui.context.collect().loginStartup,undefined);
+  assert.equal(ui.context.collect().preferences.autoStart,undefined);
+  ui.nodes.get('login-startup').checked=false;await ui.nodes.get('login-startup').onchange();
   assert.equal(ui.nodes.get('auto-start').checked,true);
+  assert.equal(ui.nodes.get('auto-start').disabled,false);
+});
+
+test('startup approval forces auto-start, rejected writes restore saved values without touching drafts',async()=>{
+  const ui=await renderer('zh-CN',{loginStartup:{supported:true,requiresApproval:true}});
+  assert.match(ui.nodes.get('login-startup-hint').textContent,/系统设置/);
+  assert.equal(ui.nodes.get('auto-start').disabled,true);
+  assert.equal(ui.nodes.get('auto-start').checked,true);
+  ui.nodes.get('codex-bin').value='/draft';
+  ui.api.startupSettings=async changes=>{
+    assert.deepEqual({...changes},{loginStartup:false,autoStart:true});
+    throw Error('denied');
+  };
+  ui.nodes.get('login-startup').checked=false;
+  await ui.nodes.get('login-startup').onchange();
+  assert.equal(ui.nodes.get('login-startup').checked,true);
+  assert.equal(ui.nodes.get('codex-bin').value,'/draft');
+  assert.equal(ui.nodes.get('toast-message').textContent,'denied');
+  ui.value.loginStartup={supported:false};
+  await ui.poll();
+  assert.equal(ui.nodes.get('login-startup-setting').hidden,true);
   assert.equal(ui.nodes.get('auto-start').disabled,false);
 });
 
@@ -1505,21 +1548,14 @@ test('gateway changes invalidate home quota without touching the account detail'
  assert.deepEqual(results,['reset']);
 });
 
-test('update reminder routes directly to the maintenance update tab without a synthetic tab click',async()=>{
+test('update reminder opens the update page and returns to maintenance',async()=>{
  const fs=require('node:fs'),vm=require('node:vm'),ui=await renderer();
  const panels=Object.fromEntries(['advanced','updates','logs'].map(name=>[name,{dataset:{panel:name},hidden:false}]));
- const tabs=['general','updates','logs'].map(name=>({dataset:{maintenanceTab:name},classList:{toggle(_name,value){this.active=value;}}}));
- const scope=vm.createContext({window:{},maintenance:panels.advanced,maintenanceTabs:{querySelectorAll:()=>tabs},description:{dataset:{}},back:{},client:null,
-   descriptions:{advanced:'Application maintenance'},t:value=>value,selectClient(){},hasClient(){},clientPage(){},forgetClient(){},document:{querySelector:selector=>panels[selector.match(/data-panel="([^"]+)"/)[1]]}});
- const layout=fs.readFileSync(path.join(__dirname,'../desktop/shell/layout.js'),'utf8');
- const declarations=['function updateDescription(', 'function maintenanceTab(', 'window.GatewayLayout='];
- vm.runInContext(declarations.map(prefix=>layout.split('\n').find(line=>line.trim().startsWith(prefix))).join('\n'),scope);
- ui.context.window.GatewayLayout=scope.window.GatewayLayout;
  const banner=ui.nodes.get('update-banner'),html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');banner.dataset.jump=html.match(/id="update-banner" data-jump="([^"]+)"/)[1];
  ui.context.document.querySelectorAll=selector=>selector==='[data-panel]'?Object.values(panels):selector==='[data-jump]'?[banner]:[];
  const code=fs.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');ui.run(code.split('\n').find(line=>line.startsWith("document.querySelectorAll('[data-jump]')")));
- banner.onclick();assert.equal(ui.run('activeTab'),'advanced');assert.equal(panels.updates.hidden,false);assert.equal(panels.advanced.hidden,true);assert.equal(panels.logs.hidden,true);assert.equal(tabs[1].classList.active,true);
- assert.equal(scope.description.hidden,false);assert.equal(scope.description.textContent,'Application maintenance');
+ banner.onclick();assert.equal(ui.run('activeTab'),'advanced');assert.equal(panels.updates.hidden,false);assert.equal(panels.advanced.hidden,true);assert.equal(panels.logs.hidden,true);assert.equal(ui.nodes.get('page-title').textContent,'软件更新');
+ assert.equal(ui.nodes.get('page-back').hidden,false);
  ui.run("tab('logs')");assert.equal(panels.logs.hidden,false);assert.equal(panels.updates.hidden,true);
- ui.run("tab('advanced')");assert.equal(panels.advanced.hidden,false);assert.equal(panels.updates.hidden,true);assert.equal(tabs[0].classList.active,true);
+ ui.nodes.get('page-back').click();assert.equal(panels.advanced.hidden,false);assert.equal(panels.updates.hidden,true);assert.equal(ui.nodes.get('page-back').hidden,true);
 });

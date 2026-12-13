@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'"><title data-i18n="Codex 手机网关">Codex 手机网关</title><link rel="stylesheet" href="shell/style.css"><link rel="stylesheet" href="shared/language.css"><link rel="stylesheet" href="shell/layout.css"><link rel="stylesheet" href="shared/controls.css"><link rel="stylesheet" href="features/connections/network.css"><link rel="stylesheet" href="../web/features/accounts/account.css"><link rel="stylesheet" href="../web/features/accounts/quota-display.css"><link rel="stylesheet" href="../web/features/clients/client-lifecycle.css"><link rel="stylesheet" href="shared/tokens.css"><link rel="stylesheet" href="shared/ui.css"><link rel="stylesheet" href="features/clients/clients.css"><link rel="stylesheet" href="shell/shell.css"><link rel="stylesheet" href="features/overview/overview.css"><link rel="stylesheet" href="features/devices/devices.css"><link rel="stylesheet" href="features/notifications/notifications.css">
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'"><title data-i18n="Codex 手机网关">Codex 手机网关</title><link rel="stylesheet" href="shell/style.css"><link rel="stylesheet" href="shared/language.css"><link rel="stylesheet" href="shell/layout.css"><link rel="stylesheet" href="shared/controls.css"><link rel="stylesheet" href="features/connections/network.css"><link rel="stylesheet" href="../web/features/accounts/account.css"><link rel="stylesheet" href="../web/features/accounts/quota-display.css"><link rel="stylesheet" href="../web/features/clients/client-lifecycle.css"><link rel="stylesheet" href="shared/tokens.css"><link rel="stylesheet" href="shared/ui.css"><link rel="stylesheet" href="features/clients/clients.css"><link rel="stylesheet" href="shell/shell.css"><link rel="stylesheet" href="features/overview/overview.css"><link rel="stylesheet" href="features/devices/devices.css"><link rel="stylesheet" href="features/notifications/notifications.css"><link rel="stylesheet" href="features/maintenance/maintenance.css">
 <script defer src="../web/shared/brand-icons.js"></script>
 <script defer src="../web/shared/i18n.js"></script>
 <script defer src="../web/shared/dialog-dismiss.js"></script>
@@ -28,9 +28,10 @@
 <script defer src="features/overview/overview.js"></script>
 <script defer src="features/devices/device-state.js"></script>
 <script defer src="features/devices/devices.js"></script>
+<script defer src="features/maintenance/updates.js"></script>
+<script defer src="features/maintenance/maintenance.js"></script>
 <script defer src="shell/renderer.js"></script>
-<script defer src="../web/features/workspace/file-actions.js"></script>
-<script defer src="features/files/settings.js"></script>
+
 </head>
 <body data-active-tab="overview">
 <svg aria-hidden="true" width="0" height="0" hidden>
@@ -85,7 +86,7 @@
   </aside>
 <main>
 <header class="top-bar ui-scope">
-    <button id="device-back" class="ghost-icon-btn" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-7 7 7 7M5 12h15"/></svg></button>
+    <button id="page-back" class="ghost-icon-btn" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-7 7 7 7M5 12h15"/></svg></button>
     <h1 class="page-title" id="page-title" data-i18n="概览">概览</h1>
     <div class="top-tools">
       <div class="ui-segment" role="group" aria-label="外观" data-i18n-aria-label="外观">
@@ -344,7 +345,77 @@
     </div>
   </div>
 </section>
-<section data-panel="advanced" hidden><article><h2><span data-i18n="启动与数据目录">启动与数据目录</span></h2><label id="login-startup-setting" class="check" hidden><input id="login-startup" type="checkbox"><span data-i18n="登录电脑后自动启动">登录电脑后自动启动</span></label><p id="login-startup-hint" class="hint" hidden data-i18n="开启后，登录电脑时自动启动网关。">开启后，登录电脑时自动启动网关。</p><label class="check"><input id="auto-start" type="checkbox"><span data-i18n="打开 App 时自动启动网关">打开 App 时自动启动网关</span></label><p id="data-dir" class="mono"></p><div class="actions"><button id="open-data" type="button"><span data-i18n="打开目录">打开目录</span></button><button id="choose-data" type="button"><span data-i18n="选择已有网关目录">选择已有网关目录</span></button></div><p class="hint"><span data-i18n="目录内保存网关配置、通知 Token、登录凭据和运行日志。">目录内保存网关配置、通知 Token、登录凭据和运行日志。</span></p></article><article><details class="runtime-paths"><summary><span data-i18n="高级路径设置（通常无需修改）">高级路径设置（通常无需修改）</span></summary><p class="hint"><span data-i18n="Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。">Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。</span></p><label><span data-i18n="Codex 数据目录">Codex 数据目录</span><div class="path"><input id="codex-home"><button type="button" data-pick="codex-home" data-kind="folder"><span data-i18n="选择">选择</span></button></div></label><label><span data-i18n="桌面 IPC 地址">桌面 IPC 地址</span><input id="ipc-path" placeholder="留空自动发现；Windows 可填写命名管道" data-i18n-placeholder="留空自动发现；Windows 可填写命名管道"></label><label><span data-i18n="Codex 可执行文件">Codex 可执行文件</span><div class="path"><input id="codex-bin" placeholder="留空自动发现" data-i18n-placeholder="留空自动发现"><button type="button" data-pick="codex-bin" data-kind="file"><span data-i18n="选择">选择</span></button></div></label><p class="hint"><span data-i18n="网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。">网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。</span></p></details></article></section><div id="save-bar" class="save-bar" hidden><details id="dirty-details"><summary class="dirty-status"><span id="dirty-dot" class="dirty-dot" hidden aria-hidden="true"></span><span id="dirty-label" aria-live="polite"><span data-i18n="配置已保存">配置已保存</span></span></summary><div id="dirty-fields"></div></details><button id="save" class="primary" type="submit"><span data-i18n="保存配置">保存配置</span></button></div></form>
+<section data-panel="advanced" class="maintenance ui-scope ui-stack" hidden>
+    <div class="ui-group">
+      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="常规">常规</h2></div>
+      <div class="ui-card squircle">
+        <label class="entity-row" id="login-startup-setting" hidden>
+          <span class="row-text">
+            <span class="row-title" data-i18n="登录电脑后自动启动网关">登录电脑后自动启动网关</span>
+            <span class="row-caption" id="login-startup-hint"></span>
+          </span>
+          <input id="login-startup" aria-describedby="login-startup-hint" class="ui-switch" type="checkbox" role="switch">
+        </label>
+
+        <label class="entity-row">
+          <span class="row-text">
+            <span class="row-title" data-i18n="打开应用时自动启动网关">打开应用时自动启动网关</span>
+            </span>
+          <input id="auto-start" class="ui-switch" type="checkbox" role="switch" checked>
+        </label>
+
+        <button type="button" class="entity-row" id="row-data-dir" aria-haspopup="dialog" aria-controls="data-dir-dialog">
+          <span class="row-text">
+            <span class="row-title" data-i18n="网关数据目录">网关数据目录</span>
+            <span class="row-caption is-mono" id="data-dir"></span>
+          </span>
+          <span class="row-end"><span class="chevron" aria-hidden="true">›</span></span>
+        </button>
+
+        <button type="button" class="entity-row" id="row-file-limit" aria-haspopup="dialog" aria-controls="file-limit-dialog">
+          <span class="row-text">
+            <span class="row-title" data-i18n="文件传输大小阈值">文件传输大小阈值</span>
+            <span class="row-caption" data-i18n="目录上传与点击下载上限">目录上传与点击下载上限</span>
+          </span>
+          <span class="row-end">
+            <span class="row-value tabular" id="file-limit-value"></span>
+            <span class="chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div class="ui-group">
+      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="维护">维护</h2></div>
+      <div class="ui-card squircle">
+        <button type="button" class="entity-row" data-jump="updates">
+          <span class="row-text">
+            <span class="row-title-line">
+              <span class="row-title" data-i18n="软件更新">软件更新</span>
+              <span class="ui-badge is-blue" id="home-upd-badge" hidden></span>
+            </span>
+            <span class="row-caption tabular" id="home-upd-caption"></span>
+          </span>
+          <span class="row-end">
+            <span class="row-value tabular" id="home-upd-value"></span>
+            <span class="chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
+
+        <button type="button" class="entity-row" data-jump="logs">
+          <span class="row-text">
+            <span class="row-title" data-i18n="网关运行日志">网关运行日志</span>
+          </span>
+          <span class="row-end"><span class="chevron" aria-hidden="true">›</span></span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+<section id="codex-paths" data-panel="accounts" data-client-config="codex" hidden>
+<article><details class="runtime-paths"><summary><span data-i18n="高级路径设置（通常无需修改）">高级路径设置（通常无需修改）</span></summary><p class="hint"><span data-i18n="Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。">Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。</span></p><label><span data-i18n="Codex 数据目录">Codex 数据目录</span><div class="path"><input id="codex-home"><button type="button" data-pick="codex-home" data-kind="folder"><span data-i18n="选择">选择</span></button></div></label><label><span data-i18n="桌面 IPC 地址">桌面 IPC 地址</span><input id="ipc-path" placeholder="留空自动发现；Windows 可填写命名管道" data-i18n-placeholder="留空自动发现；Windows 可填写命名管道"></label><label><span data-i18n="Codex 可执行文件">Codex 可执行文件</span><div class="path"><input id="codex-bin" placeholder="留空自动发现" data-i18n-placeholder="留空自动发现"><button type="button" data-pick="codex-bin" data-kind="file"><span data-i18n="选择">选择</span></button></div></label><p class="hint"><span data-i18n="网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。">网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。</span></p></details></article>
+</section>
+<div id="save-bar" class="save-bar" hidden><details id="dirty-details"><summary class="dirty-status"><span id="dirty-dot" class="dirty-dot" hidden aria-hidden="true"></span><span id="dirty-label" aria-live="polite"><span data-i18n="配置已保存">配置已保存</span></span></summary><div id="dirty-fields"></div></details><button id="save" class="primary" type="submit"><span data-i18n="保存配置">保存配置</span></button></div></form>
 <section data-panel="devices" id="devices-page" class="ui-scope" hidden>
   <div id="device-progress" role="status"></div>
   <div id="device-content"></div>
@@ -368,10 +439,84 @@
 <button type="submit" data-i18n="保存 Harness 配置">保存 Harness 配置</button></form>
 <p class="hint" data-i18n="停止 Harness 或网关会中断 Harness 中正在运行的任务。">停止 Harness 或网关会中断 Harness 中正在运行的任务。</p><details><summary data-i18n="运行日志">运行日志</summary><pre></pre></details>
 </article></section>
-<section data-panel="updates" hidden><article><h2 data-i18n="应用更新">应用更新</h2><p id="update-version" class="mono"></p><label><span data-i18n="查看更新渠道">查看更新渠道</span><select id="update-channel"><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label><p class="hint" data-i18n="选择渠道只检查版本；点击安装后才会替换应用。后台检查始终使用当前应用的渠道。">选择渠道只检查版本；点击安装后才会替换应用。后台检查始终使用当前应用的渠道。</p><p id="update-state" role="status"></p><progress id="update-progress" max="100" hidden></progress><div class="actions"><button id="check-update" data-i18n="检查更新">检查更新</button><button id="skip-update" data-i18n="跳过此版本" hidden>跳过此版本</button><button id="install-update" class="primary" data-i18n="更新并重启" hidden>更新并重启</button><button id="update-releases" data-i18n="版本发布记录 ↗">版本发布记录 ↗</button></div><p class="hint" data-i18n="更新会短暂断开手机连接，随后恢复网关。登录、网络和通知设置会保留。">更新会短暂断开手机连接，随后恢复网关。登录、网络和通知设置会保留。</p><p class="hint" data-i18n="临时 HTTPS 地址会随网关重启变化，请重新打开最新地址。">临时 HTTPS 地址会随网关重启变化，请重新打开最新地址。</p><p id="update-address-state" class="hint" role="status"></p><button type="button" data-jump="notifications" data-i18n="配置并测试入口通知">配置并测试入口通知</button><pre id="update-notes" hidden></pre><p id="update-result" role="status" hidden></p></article>
-<article id="update-versions"><div class="section-head"><h2 data-i18n="历史版本与安装包">历史版本与安装包</h2><button id="update-versions-refresh" type="button" data-i18n="刷新">刷新</button></div><p id="update-versions-platform" class="hint"></p><p class="hint" data-i18n="选择版本只查看安装包。下载会保留缓存，安装需单独确认。">选择版本只查看安装包。下载会保留缓存，安装需单独确认。</p><div class="update-version-fields"><label><span data-i18n="发布渠道">发布渠道</span><select id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label><label><span data-i18n="版本">版本</span><select id="update-versions-version" disabled></select></label><label><span data-i18n="安装包格式">安装包格式</span><select id="update-versions-asset" disabled></select></label></div><p id="update-versions-state" class="hint" role="status" aria-live="polite"></p><p id="update-versions-package" class="mono"></p><div class="actions"><button id="update-versions-download" type="button" data-i18n="下载所选安装包" disabled>下载所选安装包</button><button id="update-versions-install" type="button" class="primary" data-i18n="切换版本并重启" disabled>切换版本并重启</button></div></article>
-<article id="update-cache"><h2 data-i18n="下载缓存">下载缓存</h2><p class="hint" data-i18n="安装后的更新包会保留在此，可按需删除以释放空间。">安装后的更新包会保留在此，可按需删除以释放空间。</p><div class="update-cache-toolbar"><label class="check"><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label><span id="update-cache-summary" class="hint"></span><div class="actions"><button id="update-cache-refresh" type="button" data-i18n="刷新">刷新</button><button id="update-cache-delete" type="button" data-i18n="删除所选" disabled>删除所选</button></div></div><p id="update-cache-state" class="hint" role="status" aria-live="polite"></p><div id="update-cache-list" class="update-cache-list"></div></article></section>
-<section data-panel="logs" hidden><div class="section-head"><div><h2><span data-i18n="网关运行日志">网关运行日志</span></h2><p class="hint"><span data-i18n="各日志来源内最新记录在最上方，同一错误的详细堆栈保持原顺序。">各日志来源内最新记录在最上方，同一错误的详细堆栈保持原顺序。</span></p></div><button id="refresh-logs"><span data-i18n="刷新日志">刷新日志</span></button></div><pre id="log-output"><span data-i18n="暂无日志">暂无日志</span></pre></section>
+<section data-panel="updates" class="maintenance ui-scope ui-stack" hidden>
+    <div class="ui-card squircle">
+      <div class="upd-panel">
+        <div class="upd-head">
+          <div class="row-text">
+            <div class="row-title-line">
+              <span class="upd-ver tabular" id="update-version"></span>
+              <span class="ui-badge is-jade" id="update-status" role="status"></span>
+            </div>
+            <span class="row-caption" id="update-state" role="status"></span>
+          </div>
+
+          <div class="upd-head-tools">
+            <button type="button" class="ghost-icon-btn" id="refresh-update" aria-label="重新检查更新" data-i18n-aria-label="重新检查更新" data-i18n-title="重新检查更新">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
+            </button>
+            <div class="ui-segment" role="group" aria-label="更新渠道" data-i18n-aria-label="更新渠道" id="update-channel">
+              <button type="button" id="channel-stable" aria-pressed="true" data-i18n="稳定版">稳定版</button>
+              <button type="button" id="channel-preview" aria-pressed="false" data-i18n="预览版">预览版</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="update-result" class="upd-banner" hidden></div>
+        <div class="upd-progress-block" id="update-download" hidden>
+          <span class="row-caption tabular" id="update-progress-label"></span>
+          <progress id="update-progress" aria-labelledby="update-progress-label" class="ui-progress" max="100"></progress>
+        </div>
+        <pre class="upd-notes" id="update-notes" hidden></pre>
+        <div class="upd-actions">
+          <button type="button" class="btn is-primary squircle" id="install-update" hidden></button>
+          <button type="button" class="btn is-soft squircle" id="check-update" data-i18n="检查更新">检查更新</button>
+          <button type="button" class="btn is-secondary squircle" id="skip-update" hidden data-i18n="跳过此版本">跳过此版本</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="ui-card squircle">
+      <button type="button" class="entity-row" id="row-versions" aria-haspopup="dialog" aria-controls="update-versions">
+        <span class="row-text">
+          <span class="row-title" data-i18n="历史版本与安装包">历史版本与安装包</span>
+        </span>
+        <span class="row-end">
+          <span class="row-value" id="update-versions-platform"></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </span>
+      </button>
+
+      <button type="button" class="entity-row" id="row-cache" aria-haspopup="dialog" aria-controls="update-cache">
+        <span class="row-text">
+          <span class="row-title" data-i18n="下载缓存">下载缓存</span>
+        </span>
+        <span class="row-end">
+          <span class="row-value tabular" id="cache-summary"></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </span>
+      </button>
+
+      <button type="button" class="entity-row" id="update-releases">
+        <span class="row-text">
+          <span class="row-title" data-i18n="更新发布页">更新发布页</span>
+          <span class="row-caption" data-i18n="提供最新版本与历史版本的查看与下载">提供最新版本与历史版本的查看与下载</span>
+        </span>
+        <span class="row-end"><span class="row-value">↗</span></span>
+      </button>
+    </div>
+
+  </section>
+<section data-panel="logs" class="maintenance ui-scope ui-stack" hidden>
+    <div class="logs-toolbar">
+      <button type="button" class="btn is-pill is-surface" id="copy-logs" disabled data-i18n="复制">复制</button>
+      <button type="button" class="btn is-pill is-soft" id="refresh-logs" data-i18n="刷新日志">刷新日志</button>
+    </div>
+    <div class="ui-card squircle log-card">
+      <pre id="log-output" class="log-viewport" tabindex="0"></pre>
+    </div>
+  </section>
+
 <dialog class="network-dialog ui-dialog" id="port-dialog" aria-labelledby="port-dialog-title"><h2 id="port-dialog-title"><span data-i18n="网关端口">网关端口</span></h2><label><span data-i18n="监听端口">监听端口</span><input id="port" type="number" min="1" max="65535" required></label><div class="actions"><button class="gateway-button" type="button" data-network-close data-i18n="取消">取消</button><button type="button" class="gateway-button primary" data-network-save="port" data-i18n="保存">保存</button></div></dialog>
 <dialog class="network-dialog network-pairing ui-dialog squircle" id="network-pairing" aria-labelledby="network-pairing-title">
   <div class="dialog-head">
@@ -511,4 +656,61 @@
     <span class="device-pill-dot" aria-hidden="true"></span>
   </button>
 </template>
-<div id="toast" class="toast" hidden><p id="toast-message" role="status" aria-live="polite"></p><button id="toast-close" type="button" aria-label="关闭通知">×</button><div id="toast-progress" class="toast-progress"></div></div></body></html>
+<div id="toast" class="toast" hidden><p id="toast-message" role="status" aria-live="polite"></p><button id="toast-close" type="button" aria-label="关闭通知">×</button><div id="toast-progress" class="toast-progress"></div></div>
+<dialog id="data-dir-dialog" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="data-dir-dialog-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="data-dir-dialog-title" data-i18n="网关数据目录">网关数据目录</h2>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
+    <div id="directory-path" class="upd-notes"></div>
+    <p class="ui-field-help" data-i18n="保存网关配置、凭据与运行日志。切换目录不影响原网关进程。">保存网关配置、凭据与运行日志。切换目录不影响原网关进程。</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn is-surface squircle" id="choose-data" data-i18n="切换目录">切换目录</button>
+      <button type="button" class="btn is-primary squircle" id="open-data" data-i18n="打开目录">打开目录</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="file-limit-dialog" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="file-limit-dialog-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="file-limit-dialog-title" data-i18n="文件传输大小阈值">文件传输大小阈值</h2>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
+    <form id="file-limit-form" class="ui-stack"></form>
+  </div>
+</dialog>
+<dialog id="update-versions" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-versions-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="update-versions-title" data-i18n="历史版本与安装包">历史版本与安装包</h2>
+      <button type="button" id="update-versions-refresh" class="ghost-icon-btn" aria-label="刷新" data-i18n-aria-label="刷新" data-i18n-title="刷新">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
+      </button>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="update-version-fields">
+      <label class="ui-field-block"><span class="ui-field-label" data-i18n="发布渠道">发布渠道</span><select class="ui-textfield squircle" id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label>
+      <label class="ui-field-block"><span class="ui-field-label" data-i18n="版本">版本</span><select class="ui-textfield squircle" id="update-versions-version" disabled></select></label>
+      <label class="ui-field-block"><span class="ui-field-label" data-i18n="安装包格式">安装包格式</span><select class="ui-textfield squircle" id="update-versions-asset" disabled></select></label>
+    </div>
+    <p id="update-versions-state" class="ui-field-help" role="status"></p>
+    <p id="update-versions-package" class="ui-field-help is-mono"></p>
+    <div class="dialog-actions">
+      <button id="update-versions-download" type="button" class="btn is-surface squircle" disabled data-i18n="下载到缓存">下载到缓存</button>
+      <button id="update-versions-install" type="button" class="btn is-primary squircle" disabled></button>
+    </div>
+  </div>
+</dialog>
+<dialog id="update-cache" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-cache-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="update-cache-title" data-i18n="下载缓存">下载缓存</h2>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
+    <div class="update-cache-toolbar">
+      <label><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label>
+      <button id="update-cache-refresh" class="btn is-soft is-pill" type="button" data-i18n="刷新">刷新</button>
+    </div>
+    <div id="update-cache-list" class="update-cache-list"></div>
+    <p id="update-cache-state" class="ui-field-help" role="status"></p>
+    <div class="update-cache-toolbar">
+      <span id="update-cache-summary" class="ui-field-help"></span>
+      <button id="update-cache-delete" type="button" class="btn is-danger squircle" disabled data-i18n="删除所选">删除所选</button>
+    </div>
+  </div>
+</dialog>
+</body></html>

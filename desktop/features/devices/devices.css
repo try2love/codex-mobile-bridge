@@ -1,11 +1,3 @@
-#device-back {
-  border-radius: 50%;
-  background: var(--ui-surface);
-  color: var(--ui-ink-primary);
-}
-#device-back:not([hidden]) + .page-title {
-  flex: 1;
-}
 #device-progress:not(:empty) {
   position: fixed;
   bottom: 28px;
@@ -302,14 +294,6 @@
     & .box {
       padding: 16px 14px;
     }
-  }
-}
-@media (max-width: 480px) {
-  body > main > .top-bar:has(#device-back:not([hidden])) {
-    gap: 7px;
-  }
-  #device-back:not([hidden]) + .page-title {
-    font-size: 22px;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
