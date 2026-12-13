@@ -21,7 +21,7 @@ test('desktop shell follows system colors without losing settings, controls or r
     await page.addStyleTag({url});
   }
   await page.evaluate(()=>{
-    window.originalMain=document.querySelector('main');document.getElementById('username').value='unsaved-theme-draft';
+    window.originalMain=document.querySelector('main');document.getElementById('webhook-name').value='unsaved-theme-draft';
     const probe=document.createElement('article');probe.id='theme-probe';probe.innerHTML='<p class="account-muted">Shared account text</p><button>Action</button><button class="primary">Primary</button><input value="Editable"><input disabled value="Disabled"><select><option>Option</option></select><pre>Runtime log</pre><div class="error">Failure detail</div><div class="feedback">Saved feedback</div>';
     const clients=document.createElement('section');
     clients.id='clients-page';
@@ -50,7 +50,7 @@ test('desktop shell follows system colors without losing settings, controls or r
     });
   });
   for(const check of checks)expect(check.contrast,JSON.stringify(check)).toBeGreaterThanOrEqual(4.5);
-  await expect(page.locator('#username')).toHaveValue('unsaved-theme-draft');
+  await expect(page.locator('#webhook-name')).toHaveValue('unsaved-theme-draft');
   expect(await page.evaluate(()=>originalMain===document.querySelector('main'))).toBe(true);
   await page.screenshot({path:info.outputPath('desktop-dark.png')});
   await page.evaluate(()=>document.getElementById('theme-dialog').showModal());
@@ -59,7 +59,7 @@ test('desktop shell follows system colors without losing settings, controls or r
   await page.screenshot({path:info.outputPath('desktop-dialog-dark.png')});
   await page.emulateMedia({colorScheme:'light'});
   await expect.poll(()=>page.locator('html').evaluate(node=>getComputedStyle(node).colorScheme)).toBe('light');
-  await expect(page.locator('#username')).toHaveValue('unsaved-theme-draft');
+  await expect(page.locator('#webhook-name')).toHaveValue('unsaved-theme-draft');
   await expect(page.locator('#theme-dialog')).toBeVisible();
 });
 

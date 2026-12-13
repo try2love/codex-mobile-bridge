@@ -272,9 +272,10 @@ function createNotificationPage() {
     dialogRevision++;
     dialog.close();
     if (editor === 'webhook') {
-      hideWebhookUrl();
+      if (webhookCreating) webhookSelectedId = webhookRows()[0]?.webhookId || 'legacy';
       webhookCreating = false;
       renderWebhookEditor(webhookRow());
+      syncWebhookDelete();
     }
     editor = '';
     sync(snapshot.notifications);
@@ -429,7 +430,7 @@ function createNotificationPage() {
   $('notice-address').append(gear());
   $('notice-help').onclick = () => open('guide');
   $('notice-add').onclick = $('notice-back').onclick = () => open('picker');
-  $('notice-close').onclick = actions.cancel.onclick = () => {
+  $('notice-close').onclick = $('webhook-cancel').onclick = actions.cancel.onclick = () => {
     if (!writing && !webhookSaving) close();
   };
   $('notice-remove').onclick = () => {

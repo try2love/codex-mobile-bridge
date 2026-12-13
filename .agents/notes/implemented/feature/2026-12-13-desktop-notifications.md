@@ -20,7 +20,7 @@ Status: implemented
 
 ## Consequences
 
-已配置的第三方通道可以直接启停，新建通道从添加弹窗进入。列表不读取明文密钥。关闭通道弹窗会清理凭据输入与未完成的读取。原有[通道投递状态](../bug-fix/2026-11-17-notification-worker-status-isolation.md)与发送重试逻辑保持独立。
+已配置的第三方通道可以直接启停，新建通道从添加弹窗进入。列表不读取明文密钥。关闭通道弹窗会清理凭据输入与未完成的读取。退出新增 Webhook 时，返回、关闭、Esc 和取消都先选回已有通道或默认项，再记录表单初始值。否则下次刷新配置时，空名称变为“默认 Webhook”，会被误判为未保存的修改。原有[通道投递状态](../bug-fix/2026-11-17-notification-worker-status-isolation.md)与发送重试逻辑保持独立。
 
 ## Verification
 

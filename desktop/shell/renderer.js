@@ -621,7 +621,6 @@ for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['t
   $(id).onclick=()=>noticePage.test(channel);
 }
 $('webhook-add').onclick=()=>{if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookCreating=true;webhookSelectedId='';renderWebhookEditor({webhookEnabled:true,webhookProvider:'auto',webhookBodyTemplate:webhookTemplates.generic,webhookTemplates});syncWebhookDelete();noticePage.open('webhook',true);$('webhook-name').focus();};
-$('webhook-cancel').onclick=()=>{if(webhookSaving)return;noticePage.close();webhookCreating=false;webhookSelectedId=webhookRows().some(row=>row.webhookId===webhookSelectedId)?webhookSelectedId:webhookRows()[0]?.webhookId||'legacy';renderWebhookEditor(webhookRow());syncWebhookDelete();};
 $('webhook-save').onclick=async()=>{
   if(webhookSaving)return;
   let headers;try{headers=webhookHeaders();}catch(error){showError(error,noticePage.message);return;}

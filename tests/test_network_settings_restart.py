@@ -181,7 +181,15 @@ class NetworkSettingsTests(unittest.TestCase):
             app.change_password(edit)
         with self.assertRaisesRegex(ValueError, '保留手机绑定'):
             app.change_password(self.password_edit())
-        with patch.object(Path, 'unlink', side_effect=PermissionError):
+
+        unlink = Path.unlink
+
+        def deny_credential_cleanup(path, *args, **kwargs):
+            if path == app.data_dir/'首次登录.txt':
+                raise PermissionError(path)
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', deny_credential_cleanup):
             result = app.change_password(self.password_edit(revokeBoundDevices=True))
         self.assertTrue(result['saved'])
         self.assertIn('cleanupError', result)

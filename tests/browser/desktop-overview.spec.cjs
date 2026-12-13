@@ -1495,6 +1495,34 @@ test('notification tests run only from settings and leave disabled channels off'
   await check();
 });
 
+test('dismissed Webhook drafts do not block adding a channel after refresh', async ({page,browserName,viewport})=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  const click=selector=>page.locator(selector).click();
+  await click('[data-tab=notifications]');
+  await click('#notice-add');
+  await click('#webhook-add');
+  for(const exit of ['Escape','#notice-close','#notice-back','#webhook-cancel']){
+    if(exit==='Escape')await page.keyboard.press('Escape');
+    else await click(exit);
+    if(exit==='#notice-back')await page.keyboard.press('Escape');
+    await expect(page.locator('#notice-dialog')).toBeHidden();
+    await click('[data-tab=accounts]');
+    await page.evaluate(()=>{
+      overviewFixture.snapshot.preferences.autoStart=!overviewFixture.snapshot.preferences.autoStart;
+      overviewFixture.push();
+    });
+    await click('[data-tab=notifications]');
+    await click('#notice-add');
+    await click('#webhook-add');
+    await expect(page.locator('#webhook-name')).toBeVisible();
+    await expect(page.locator('#webhook-name')).toHaveValue('');
+    await page.locator('#webhook-name').fill('Draft');
+  }
+  await click('#webhook-cancel');
+  await check();
+});
+
 test('notification channels save independently, repeat tests and keep inactive entries', async ({page,browserName,viewport}, info)=>{
   test.skip(viewport.width < 820, 'Desktop settings');
   const check=await openOverview(page,browserName,{populated:true});
