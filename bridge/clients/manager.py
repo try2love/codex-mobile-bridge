@@ -1851,105 +1851,118 @@ class DesktopSessions:
         # A single stable native tail shape lets subsequent process, body or
         # older requests independently revalidate the scan against its source.
         file_revision = DesktopSessions._history_transcript_revision(provider, adapter, sid)
-        prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
-        _HISTORY_SYNC_LOCAL.skip_files = True
-        try:
-            newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
-            if adapter is None:
-                with self.read_lock:
-                    constructed = getattr(self, 'adapters', {}).get(provider)
-                    if constructed is not None:
-                        if self.binding_epochs[provider] != binding:
-                            raise BridgeUnavailable('客户端状态已变化，请重试')
-                        if record:
-                            return {'pending': True, 'scanReset': True}
-                        # The first authorized detail read may instantiate a
-                        # deferred adapter. Bind the new view to that adapter.
-                        adapter = constructed
-                        identity = (provider, sid, binding, id(adapter))
-                        scope = (identity, mode, options)
-                        cached = None
-            tail = DesktopSessions._history_page_fingerprint(newest)
-            revision = DesktopSessions._history_source_revision(provider, newest) or file_revision
-            native_history = newest.get('history') or {}
-            if file_revision and 'revision' not in native_history:
-                newest = {**newest, 'history': {**native_history, 'revision': history_sync.digest(file_revision)}}
-            native_cursor = native_history.get('before') if native_history.get('hasMore') else None
-            if record:
-                if tail != record['tail'] or revision != record['revision']:
-                    return {'pending': True, 'scanReset': True}
-                native_cursor, batches, seen, signatures, checkpoint, revision_bound = record['state']
-            else:
-                batches, seen, signatures, checkpoint = [], set(), [], 1
-                revision_bound = revision is not None
-
-            timeline = None
-            watch_version = None
-            if mode in ('recent', 'watch'):
-                watch_timeline = DesktopSessions._project_history([newest.get('messages', [])], newest,
-                    bool(native_history.get('hasMore')),
-                    not native_history.get('hasMore') and native_history.get('complete', True))
-                watch_version = history_sync.watch(watch_timeline)['version']
-                if mode == 'watch':
-                    timeline = watch_timeline
-
-            proved_view = cached and cached['tail'] == tail and cached['revision'] == revision
-            if proved_view:
-                proved_view = not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False
-            if proved_view and cached['revision_bound']:
-                timeline = cached['timeline']
-
-            if timeline is None:
-                matches_view = bool(proved_view and tuple(signatures) == cached['signatures'][:len(signatures)])
-                # Checkpoints grow geometrically while looking for an anchor.
-                # A long turn is not projected again for every native 100-row page.
-                budget = 5 if record else 6
-                for _ in range(budget):
-                    if not batches:
-                        native = newest
-                        current_signature = tail
-                    else:
-                        try:
-                            native = self.call(provider, 'detail', sid, {
-                                'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
-                        except ValueError:
-                            if scan:
+        slice_read = provider == 'antigravity' and mode in ('process', 'body')
+        # Only disk-backed idle slices can bypass the tail. A live step may
+        # change without changing either log or the native step count.
+        reuse_slice = (slice_read and not scan and cached and cached.get('idle')
+                       and cached.get('revision_bound') and file_revision is not None
+                       and cached['revision'] == file_revision
+                       and not history_sync.needs_older(cached['timeline'], mode, options))
+        if reuse_slice:
+            timeline = cached['timeline']
+            newest = {'session': {'cwd': cached.get('cwd')}}
+        else:
+            if slice_read:
+                native_options['background'] = True
+            prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
+            _HISTORY_SYNC_LOCAL.skip_files = True
+            try:
+                newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
+                if adapter is None:
+                    with self.read_lock:
+                        constructed = getattr(self, 'adapters', {}).get(provider)
+                        if constructed is not None:
+                            if self.binding_epochs[provider] != binding:
+                                raise BridgeUnavailable('客户端状态已变化，请重试')
+                            if record:
                                 return {'pending': True, 'scanReset': True}
-                            raise
-                        current_signature = DesktopSessions._history_page_fingerprint(native)
-                    native_history = native.get('history') or {}
-                    observed_revision = (file_revision if revision == file_revision else
-                                         DesktopSessions._history_source_revision(provider, native))
-                    if revision is not None and observed_revision is not None and observed_revision != revision:
+                            # The first authorized detail read may instantiate a
+                            # deferred adapter. Bind the new view to that adapter.
+                            adapter = constructed
+                            identity = (provider, sid, binding, id(adapter))
+                            scope = (identity, mode, options)
+                            cached = None
+                tail = DesktopSessions._history_page_fingerprint(newest)
+                revision = DesktopSessions._history_source_revision(provider, newest) or file_revision
+                native_history = newest.get('history') or {}
+                if file_revision and 'revision' not in native_history:
+                    newest = {**newest, 'history': {**native_history, 'revision': history_sync.digest(file_revision)}}
+                native_cursor = native_history.get('before') if native_history.get('hasMore') else None
+                if record:
+                    if tail != record['tail'] or revision != record['revision']:
                         return {'pending': True, 'scanReset': True}
-                    if observed_revision is None and revision and revision[0] != 'claude-file':
-                        revision_bound = False
-                    batches.append(native.get('messages', []))
-                    signatures.append(current_signature)
-                    more = bool(native_history.get('hasMore'))
-                    native_cursor = native_history.get('before') if more else None
-                    complete = not more and native_history.get('complete', True)
-                    stalled = not native_cursor or native_cursor in seen
-                    if native_cursor:
-                        seen.add(native_cursor)
-                    if matches_view:
-                        position = len(signatures) - 1
-                        matches_view = (position < len(cached['signatures']) and
-                                        current_signature == cached['signatures'][position])
-                        if matches_view and len(signatures) == len(cached['signatures']):
-                            # An unversioned source must reproduce all contributing
-                            # native pages before its existing projection is reused.
-                            timeline = cached['timeline']
-                            break
-                    if not more or stalled or len(batches) >= checkpoint and not matches_view:
-                        candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
-                                     DesktopSessions._project_history(batches, newest, more, complete))
-                        if not more or stalled or not history_sync.needs_older(candidate, mode, options):
-                            timeline = candidate
-                            break
-                        checkpoint = len(batches) * 2
-        finally:
-            _HISTORY_SYNC_LOCAL.skip_files = prev_skip_files
+                    native_cursor, batches, seen, signatures, checkpoint, revision_bound = record['state']
+                else:
+                    batches, seen, signatures, checkpoint = [], set(), [], 1
+                    revision_bound = revision is not None
+
+                timeline = None
+                watch_version = None
+                if mode in ('recent', 'watch'):
+                    watch_timeline = DesktopSessions._project_history([newest.get('messages', [])], newest,
+                        bool(native_history.get('hasMore')),
+                        not native_history.get('hasMore') and native_history.get('complete', True))
+                    watch_version = history_sync.watch(watch_timeline)['version']
+                    if mode == 'watch':
+                        timeline = watch_timeline
+
+                proved_view = cached and cached['tail'] == tail and cached['revision'] == revision
+                if proved_view:
+                    proved_view = not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False
+                if proved_view and cached['revision_bound']:
+                    timeline = cached['timeline']
+
+                if timeline is None:
+                    matches_view = bool(proved_view and tuple(signatures) == cached['signatures'][:len(signatures)])
+                    # Checkpoints grow geometrically while looking for an anchor.
+                    # A long turn is not projected again for every native 100-row page.
+                    budget = 5 if record else 6
+                    for _ in range(budget):
+                        if not batches:
+                            native = newest
+                            current_signature = tail
+                        else:
+                            try:
+                                native = self.call(provider, 'detail', sid, {
+                                    'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
+                            except ValueError:
+                                if scan:
+                                    return {'pending': True, 'scanReset': True}
+                                raise
+                            current_signature = DesktopSessions._history_page_fingerprint(native)
+                        native_history = native.get('history') or {}
+                        observed_revision = (file_revision if revision == file_revision else
+                                             DesktopSessions._history_source_revision(provider, native))
+                        if revision is not None and observed_revision is not None and observed_revision != revision:
+                            return {'pending': True, 'scanReset': True}
+                        if observed_revision is None and revision and revision[0] != 'claude-file':
+                            revision_bound = False
+                        batches.append(native.get('messages', []))
+                        signatures.append(current_signature)
+                        more = bool(native_history.get('hasMore'))
+                        native_cursor = native_history.get('before') if more else None
+                        complete = not more and native_history.get('complete', True)
+                        stalled = not native_cursor or native_cursor in seen
+                        if native_cursor:
+                            seen.add(native_cursor)
+                        if matches_view:
+                            position = len(signatures) - 1
+                            matches_view = (position < len(cached['signatures']) and
+                                            current_signature == cached['signatures'][position])
+                            if matches_view and len(signatures) == len(cached['signatures']):
+                                # An unversioned source must reproduce all contributing
+                                # native pages before its existing projection is reused.
+                                timeline = cached['timeline']
+                                break
+                        if not more or stalled or len(batches) >= checkpoint and not matches_view:
+                            candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
+                                         DesktopSessions._project_history(batches, newest, more, complete))
+                            if not more or stalled or not history_sync.needs_older(candidate, mode, options):
+                                timeline = candidate
+                                break
+                            checkpoint = len(batches) * 2
+            finally:
+                _HISTORY_SYNC_LOCAL.skip_files = prev_skip_files
         if timeline is None:
             if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
                 return {'pending': True, 'scanReset': True}
@@ -1975,7 +1988,11 @@ class DesktopSessions:
                 view = cached if cached and timeline is cached['timeline'] else {
                     'timeline': timeline, 'revision': revision, 'tail': tail,
                     'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock()}
-                self.history_views[identity] = {**view, 'expires': time.monotonic() + 45}
+                if not reuse_slice:
+                    session = newest.get('session') or {}
+                    self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
+                                                    'cwd': session.get('cwd'),
+                                                    'idle': session.get('status', 'idle') == 'idle' and not session.get('requests')}
                 self.history_views.move_to_end(identity)
                 while len(self.history_views) > 4:
                     self.history_views.popitem(last=False)
