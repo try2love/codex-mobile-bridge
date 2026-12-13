@@ -2818,6 +2818,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         func valid() -> Bool { ticket == self.generation && (poll.map { self.canFinishInbox($0) } ?? true) }
         var query = after.map { "?after=\(max(0, $0))" } ?? ""
+        let wait = poll != nil && backgroundInboxDone != nil ? inboxWaits[address] : nil
+        if let wait { query += "&wait=\(Self.inboxWaitSeconds)&streamId=\(wait.stream)&revision=\(wait.revision)" }
         if route == "/api/mobile/events", appUpdates.enabled { query += (query.isEmpty ? "?" : "&") + "appUpdates=1" }
         guard let target = URL(string: address + route + query), !address.isEmpty else { done(.failure(GatewayURL.InvalidURL())); return }
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
@@ -2826,6 +2828,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             let matching = cookies.filter { cookie in self.cookieMatches(cookie, address: address, discover: route == "/api/auth") }
             guard !matching.isEmpty else { done(.failure(NSError(domain: "Bridge", code: 401, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("请先连接并登录电脑网关")]))); return }
             var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
+            if wait != nil { request.timeoutInterval = TimeInterval(Self.inboxWaitSeconds + 4) }
             if let body { request.httpMethod = "POST"; request.httpBody = try? JSONSerialization.data(withJSONObject: body); request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token") }
             let task = self.session.dataTask(with: request) { data, response, error in
                 let code = (response as? HTTPURLResponse)?.statusCode
@@ -3096,14 +3099,21 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func pauseInbox() {
         inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll()
-        // Keep only authenticated snapshots already being read. Never start an SSE stream in the background.
-        if backgroundAlerts, backgroundInboxDone == nil, !polling.isEmpty || pendingInboxPosts > 0 {
+        // Handoff idle direct subscriptions to one bounded read. Never reconnect SSE or retry in the background.
+        let idle = backgroundSources.intersection(inboxWaits.keys).subtracting(polling).filter {
+            saved.contains($0) && channelEnabled($0) && notificationSourceEnabled($0) && !inboxRejected.contains($0)
+        }
+        if backgroundAlerts, backgroundInboxDone == nil, !polling.isEmpty || pendingInboxPosts > 0 || !idle.isEmpty {
             let ticket = pollGeneration
             let id = UIApplication.shared.beginBackgroundTask(withName: "Finish inbox reads") { [weak self] in
                 self?.expireInboxRefresh(ticket)
             }
             if id != .invalid {
                 backgroundInboxDone = { _ in UIApplication.shared.endBackgroundTask(id) }
+                loadingBackgroundSources = true
+                for address in idle { refreshInbox(address, ticket: ticket, once: true) }
+                loadingBackgroundSources = false
+                finishInboxIfIdle()
                 return
             }
         }
@@ -3152,6 +3162,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func cancelSync() {
         let complete = backgroundInboxDone
         backgroundInboxDone = nil; loadingBackgroundSources = false; backgroundFailed = false; pendingInboxPosts = 0
+        inboxWaits.removeAll()
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
         inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()
         inboxStates.removeAll()
@@ -3272,6 +3283,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private var inboxDirty: Set<String> = []
+    private static let inboxWaitSeconds = 20
+    private var inboxWaits: [String: (stream: String, revision: String)] = [:]
     private var backgroundInboxDone: ((Bool) -> Void)?
     private var loadingBackgroundSources = false, backgroundFailed = false
     private var pendingInboxPosts = 0
@@ -3286,6 +3299,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func retireInboxBaseline(_ address: String) {
         foregroundBaselines.remove(address)
+        inboxWaits.removeValue(forKey: address)
         var sources = backgroundSources
         if sources.remove(address) != nil { defaults.set(Array(sources), forKey: "backgroundInboxSources") }
     }
@@ -3344,6 +3358,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 self.polling.remove(address)
                 defer { self.finishInboxIfIdle() }
                 let inBackground = self.backgroundInboxDone != nil
+                self.inboxWaits.removeValue(forKey: address)
                 if inBackground, case .failure = result { self.backgroundFailed = true }
                 if self.notificationCloud(address) != nil { CloudDiagnostics.record("notice.inbox", "received", started: started) }
                 defer { if !inBackground, self.inboxDirty.remove(address) != nil { self.refreshInbox(address, ticket: ticket) } }
@@ -3371,6 +3386,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     if self.defaults.string(forKey: "stream:" + address) == stream, cursor < previous {
                         if inBackground { self.backgroundFailed = true }
                         return
+                    }
+                    if !inBackground, self.saved.contains(address), data["longPoll"] as? Int == 60,
+                       let revision = data["revision"] as? String,
+                       revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
+                       stream.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil {
+                        self.inboxWaits[address] = (stream, revision)
                     }
                     let continuing = self.backgroundAlerts && self.backgroundSources.contains(address)
                     let ready = (self.foregroundBaselines.contains(address) || continuing) && self.defaults.string(forKey: "stream:" + address) == stream

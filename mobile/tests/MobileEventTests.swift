@@ -379,3 +379,30 @@ spin { isolated.defaults.integer(forKey: key) == 303 && !isolated.loading }
 precondition(notices.delivered.count == directCount + 2, "Reauthentication replayed the rejected inbox")
 isolated.background()
 print("PASS iOS direct snapshot handoff, expiration, single completion, resume, and auth refusal")
+
+// No read is in flight when Home is pressed. Deliver the change only after the foreground stream is gone.
+let standby = BridgeController()
+standby.defaults.set([first], forKey: "origins")
+standby.defaults.set(true, forKey: "backgroundAlerts")
+_ = control(first, "cursor=400&stream=idle&longPoll=1")
+standby.foreground()
+spin { standby.defaults.integer(forKey: key) == 400 && !standby.loading }
+let priorGrants = app.granted, priorNotices = notices.delivered.count
+let idleStreams = control(first, streams: true).count
+let idleReads = control(first, "hold=1").count
+standby.background()
+spin { control(first).count == idleReads + 1 }
+let waitQuery = control(first).last!["target"] as! String
+precondition(waitQuery.hasPrefix("/api/mobile/events?after=400&wait=") && waitQuery.contains("&streamId=idle&revision=" + String(repeating: "f", count: 32)))
+_ = control(first, "cursor=401&release=1")
+spin { standby.defaults.integer(forKey: key) == 401 && app.ended == priorGrants + 1 }
+precondition(notices.delivered.count == priorNotices + 1 && notices.titles.last == "任务提醒")
+_ = control(first, "cursor=402"); idle()
+precondition(control(first).count == idleReads + 1 && control(first, streams: true).count == idleStreams, "Idle handoff must not restart SSE or poll again")
+standby.defaults.set(true, forKey: "notificationsMuted:" + first)
+standby.foreground()
+spin { standby.defaults.integer(forKey: key) == 402 && !standby.loading }
+let mutedReads = control(first).count
+standby.background(); idle()
+precondition(control(first).count == mutedReads && app.granted == priorGrants + 1, "Muted source must not start a wait")
+print("PASS iOS idle Home transition, single bounded request, notification after backgrounding, no background stream or repeat, muted source")

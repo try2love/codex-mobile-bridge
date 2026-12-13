@@ -30,7 +30,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(urlsplit(self.path).query)
         if self.path.startswith('/control'):
             with state['changed']:
-                for key in ('cursor', 'status', 'unread', 'streamStatus', 'appUpdate', 'age', 'seen'):
+                for key in ('cursor', 'status', 'unread', 'streamStatus', 'appUpdate', 'age', 'seen', 'longPoll'):
                     if key in query: state[key] = int(query[key][0])
                 if 'stream' in query: state['stream'] = query['stream'][0]
                 if 'hold' in query: state['hold'] = True; state['release'].clear()
@@ -79,6 +79,8 @@ class Handler(BaseHTTPRequestHandler):
                 event.update(ageMs=state.get('age', 0), unread=not state.get('seen'))
         summary = [{'provider': 'claude', 'kind': 'request' if state['cursor'] % 2 == 0 else 'completion', 'sequence': state['cursor']}]
         value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
+        if state.get('longPoll'):
+            value.update(longPoll=60, revision='f' * 32)
         if state.get('appUpdate') and query.get('appUpdates') == ['1']:
             value['appUpdate'] = {'schema': 1, 'platform': 'iOS', 'releases': []}
         body = json.dumps(value, ensure_ascii=False).encode()
