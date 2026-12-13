@@ -47,7 +47,9 @@ public final class MonitorService extends Service {
   }
 
   static boolean startBackground(Context context) {
-    if (!context.getSharedPreferences("bridge", 0).getBoolean("backgroundNotifications", false)) return true;
+    // A saved opt-in can outlive the OS permission. Starting a foreground
+    // service commits us to promoting it even while the Activity is bound.
+    if (!backgroundEnabled(context)) return true;
     try {
       context.startForegroundService(new Intent(context, MonitorService.class));
       return true;
@@ -56,6 +58,13 @@ public final class MonitorService extends Service {
       refresh();
       return false;
     }
+  }
+
+  private static boolean backgroundEnabled(Context context) {
+    SharedPreferences prefs = context.getSharedPreferences("bridge", 0);
+    return prefs.getBoolean("backgroundNotifications", false)
+        && (prefs.getBoolean("alerts", false) || prefs.getBoolean(AppUpdateNotifications.ENABLED, true))
+        && ((NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
   }
 
   private final CloudNetworkRecovery cloudNetwork = new CloudNetworkRecovery();
@@ -108,9 +117,7 @@ public final class MonitorService extends Service {
     SharedPreferences prefs = getSharedPreferences("bridge", 0);
     if (intent != null && "pause".equals(intent.getAction()))
       prefs.edit().putBoolean("backgroundNotifications", false).apply();
-    if (prefs.getBoolean("backgroundNotifications", false)
-        && (prefs.getBoolean("alerts", false)||prefs.getBoolean(AppUpdateNotifications.ENABLED,true))
-        && ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled()) {
+    if (backgroundEnabled(this)) {
       try { promote(); }
       catch (RuntimeException denied) { prefs.edit().putBoolean("backgroundNotifications", false).apply(); }
     }
@@ -120,10 +127,7 @@ public final class MonitorService extends Service {
   }
 
   private void configure() {
-    SharedPreferences prefs = getSharedPreferences("bridge", 0);
-    boolean background = prefs.getBoolean("backgroundNotifications", false)
-        && (prefs.getBoolean("alerts", false)||prefs.getBoolean(AppUpdateNotifications.ENABLED,true))
-        && ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).areNotificationsEnabled();
+    boolean background = backgroundEnabled(this);
     if (!background) {
       if (foreground) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false; stopSelf(); }
     }
