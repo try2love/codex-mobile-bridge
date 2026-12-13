@@ -269,29 +269,32 @@ class Workbench {
   paint() {
     const session = this.current; if (!session) return;
     const review=session.files.find(tab=>tab.id===session.active&&tab.review);
-    if(review)session.splitTab=this.canSplit()?review.id:null;
-    this.panel.classList.toggle('chat-review-sheet',!!review&&!this.canSplit());
-    this.chat.classList.toggle('chat-review-overlay',!!review&&!this.canSplit());
-    this.mainPane.inert=!!review&&!this.canSplit();
-    const restoreMain=this.chat.classList.contains('workbench-active')&&!this.isFileVisible;
+    const splitEligible=this.canSplit();
+    if(review)session.splitTab=splitEligible?review.id:null;
+    const splitMode=splitEligible&&!!session.splitTab;
+    const fileVisible=!splitMode&&session.active!=='chat'&&!session.active.startsWith('child:');
+    this.panel.classList.toggle('chat-review-sheet',!!review&&!splitEligible);
+    this.chat.classList.toggle('chat-review-overlay',!!review&&!splitEligible);
+    this.mainPane.inert=!!review&&!splitEligible;
+    const restoreMain=this.chat.classList.contains('workbench-active')&&!fileVisible;
     for (const node of this.panel.querySelectorAll('.wb-file-list,.wb-preview-content,.wb-git-list,.wb-git-diff,.wb-branch-list,.wb-side-messages')) this.scrollPositions.set(node, node.scrollTop);
     for (const stage of this.panel.querySelectorAll('.wb-pdf-stage,.wb-source-body')) this.scrollPositions.set(stage, {top:stage.scrollTop, left:stage.scrollLeft});
-    this.splitEligible=this.canSplit();
+    this.splitEligible=splitEligible;
     this.tabs.replaceChildren();
     for (const tab of [{id: 'chat', name: BridgeI18n.t('聊天')}, ...session.files]) {
-      const group = this.node('div', 'wb-tab');group.dataset.tab=tab.id; group.classList.toggle('selected', this.splitMode ? [session.chatId&&session.chatId!==session.id?'child:'+session.chatId:'chat',session.splitTab].includes(tab.id) : session.active === tab.id);
-      const select = this.button(tab.name, () => this.select(tab.id)); if(tab.id.startsWith('file:'))this.raw(select); select.setAttribute('role', 'tab'); select.setAttribute('aria-selected', String(this.splitMode?[session.chatId&&session.chatId!==session.id?'child:'+session.chatId:'chat',session.splitTab].includes(tab.id):session.active===tab.id));
+      const group = this.node('div', 'wb-tab');group.dataset.tab=tab.id; group.classList.toggle('selected', splitMode ? [session.chatId&&session.chatId!==session.id?'child:'+session.chatId:'chat',session.splitTab].includes(tab.id) : session.active === tab.id);
+      const select = this.button(tab.name, () => this.select(tab.id)); if(tab.id.startsWith('file:'))this.raw(select); select.setAttribute('role', 'tab'); select.setAttribute('aria-selected', String(splitMode?[session.chatId&&session.chatId!==session.id?'child:'+session.chatId:'chat',session.splitTab].includes(tab.id):session.active===tab.id));
       group.append(select);
-      group.draggable=this.splitEligible&&tab.id!=='chat'&&!tab.chatId;
+      group.draggable=splitEligible&&tab.id!=='chat'&&!tab.chatId;
       group.ondragstart=event=>{if(!group.draggable){event.preventDefault();return;}this.dragTab=tab.id;event.dataTransfer.setData('text/plain',tab.id);event.dataTransfer.effectAllowed='move';this.layout.classList.add('wb-dragging');};
       group.ondragend=()=>this.endDrag();
       if (tab.id !== 'chat') group.append(this.button('×', () => this.close(tab.id), BridgeI18n.t('关闭')));
       this.tabs.append(group);
     }
-    this.chat.classList.toggle('workbench-active', this.isFileVisible); this.panel.hidden = !this.isFileVisible&&!this.splitMode;
-    this.chat.classList.toggle('wb-split',this.splitMode);this.splitButton.hidden=!this.splitEligible;this.splitButton.disabled=!this.splitEligible;
-    const splitLabel=this.splitMode?'退出分屏':'在右侧分屏';this.splitButton.dataset.i18nTitle=splitLabel;this.splitButton.dataset.i18nAriaLabel=splitLabel;this.splitButton.title=BridgeI18n.t(splitLabel);this.splitButton.setAttribute('aria-label',BridgeI18n.t(splitLabel));this.splitButton.setAttribute('aria-pressed',String(this.splitMode));if(this.splitMode)this.setRatio(session.splitRatio??.5,false);
-    const active = session.files.find(t => !t.chatId && t.id === (this.splitMode?session.splitTab:session.active));
+    this.chat.classList.toggle('workbench-active', fileVisible); this.panel.hidden = !fileVisible&&!splitMode;
+    this.chat.classList.toggle('wb-split',splitMode);this.splitButton.hidden=!splitEligible;this.splitButton.disabled=!splitEligible;
+    const splitLabel=splitMode?'退出分屏':'在右侧分屏';this.splitButton.dataset.i18nTitle=splitLabel;this.splitButton.dataset.i18nAriaLabel=splitLabel;this.splitButton.title=BridgeI18n.t(splitLabel);this.splitButton.setAttribute('aria-label',BridgeI18n.t(splitLabel));this.splitButton.setAttribute('aria-pressed',String(splitMode));if(splitMode)this.setRatio(session.splitRatio??.5,false);
+    const active = session.files.find(t => !t.chatId && t.id === (splitMode?session.splitTab:session.active));
     // Keep the visible tool mounted across resizing (including its focus and scroll).
     if(this.panel.firstElementChild!==active?.body)this.panel.replaceChildren(...(active?[active.body]:[]));
     if (active) {
@@ -300,12 +303,14 @@ class Workbench {
     }
     if(restoreMain)this.chat.querySelector('.timeline').scrollTop=session.scroll;
     this.refreshThumbnails();
-    this.updateNavigation();
+    this.updateNavigation({fileVisible,splitMode});
     window.BridgeUpdates?.sync();
   }
-  updateNavigation(){
+  updateNavigation(layout=null){
     const prefs=this.chat.__chatPreferences;
-    const collapsed=prefs?.workspaceMode==='auto'&&!this.isFileVisible&&!this.splitMode;
+    const fileVisible=layout?layout.fileVisible:this.isFileVisible;
+    const splitMode=layout?layout.splitMode:this.splitMode;
+    const collapsed=prefs?.workspaceMode==='auto'&&!fileVisible&&!splitMode;
     this.strip.classList.toggle('is-collapsed',collapsed);this.strip.inert=collapsed;this.strip.setAttribute('aria-hidden',String(collapsed));
   }
   back() {

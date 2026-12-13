@@ -160,7 +160,9 @@ function renderChatMessageActions(node,row,{readText,onQuote,actions=[]}){
 function setChatProcessVisibility(nodes,open){
   const targets=new Set(nodes.map(node=>node.__chatProcessGroup||node));
   for(const node of targets){
+    if(node.__chatVisible===open)continue;
     if(!open&&node.contains(document.activeElement))node.__chatTurnControl?.focus({preventScroll:true});
+    node.__chatVisible=open;
     node.classList.toggle('chat-process-collapsed',!open);
     // Keep expanded tools mounted and their scroll offsets intact.
     node.inert=!open;
@@ -168,16 +170,65 @@ function setChatProcessVisibility(nodes,open){
   }
 }
 function groupChatProcessNodes(container,nodes,{compact}){
-  const groups=container.__chatGroups||new Map(),next=new Map(),result=[];
-  // A changed first row creates a new group. Restore its children's offsets
-  // only after that group is attached; detached layouts clamp them to zero.
-  const previous=new Map([...container.querySelectorAll('[data-key]')].map(node=>[node.dataset.key,node]));
-  container.__chatPendingReading=new Map(nodes.filter(node=>previous.has(node.dataset.key)).map(node=>[node,captureChatActivityState(previous.get(node.dataset.key))]));
+  const groups=container.__chatGroups||new Map(),next=new Map(),result=[],usedGroups=new Set();
+  const previous=new Map();
+  if(container.__chatGroups){
+    for(const child of container.children||[]){
+      if(child.dataset?.key!==undefined)previous.set(child.dataset.key,child);
+      if(child.__body)for(const sub of child.__body.children||[])if(sub.dataset?.key!==undefined)previous.set(sub.dataset.key,sub);
+    }
+  }
+  if(!previous.size&&container.querySelectorAll){
+    for(const node of container.querySelectorAll('[data-key]'))previous.set(node.dataset.key,node);
+  }
+  // Capture activity state only for replaced nodes or open disclosures before any DOM writes.
+  const pendingReading=new Map();
+  for(const node of nodes){
+    const prior=previous.get(node.dataset.key);
+    if(!prior)continue;
+    if(prior===node){
+      if(prior.classList?.contains('message'))continue;
+      const details=prior.tagName==='DETAILS'?prior:prior.querySelector?.('details.activity');
+      if(!details||!details.open)continue;
+    }
+    const state=captureChatActivityState(prior);
+    if(state&&(prior!==node||state.open||state.activities))pendingReading.set(node,state);
+  }
+  container.__chatPendingReading=pendingReading;
+
+  // Phase 1 (Collect runs + READ ONLY): read scroll offsets across all existing groups before mutating DOM.
+  const planned=[];
   let run=[];
-  const flush=(prose=false)=>{
+  const collect=(prose=false)=>{
     if(!run.length)return;
     const key='process-group:'+run[0].dataset.key;
-    let group=groups.get(key)||run.map(node=>node.__chatProcessGroup).find(value=>value&&value.__prose===prose&&![...next.values()].includes(value));
+    let group=groups.get(key)||run.map(node=>node.__chatProcessGroup).find(value=>value&&value.__prose===prose&&!usedGroups.has(value));
+    let top=0,left=0,compactScroll;
+    if(group){
+      usedGroups.add(group);
+      const closed=group.classList.contains('is-closed')||group.classList.contains('chat-process-collapsed');
+      if(!closed&&group.__compact){top=group.__body.scrollTop;left=group.__body.scrollLeft;}
+      if(group.__compact&&!compact)compactScroll=closed?group.__body.scrollTop:top;
+    }
+    planned.push({key,prose,run,group,top,left,compactScroll});
+    run=[];
+  };
+  for(const node of nodes){
+    const row=node.__chatMessage;
+    if(row&&chatTurnProcessRow(row)){
+      // Commentary is readable prose between action groups, never an extra
+      // nested task. A partial history window must not group across turns.
+      if(row.role==='assistant'&&row.phase==='commentary'){collect();run.push(node);collect(true);}
+      else{if(run.length&&run[0].__chatMessage.turnId!==row.turnId)collect();run.push(node);}
+    }else{collect();planned.push({passthrough:node});}
+  }
+  collect();
+
+  // Phase 2 (WRITE ONLY): apply classes, group bodies, and visibility without interleaved layout reads.
+  for(const item of planned){
+    if(item.passthrough){result.push(item.passthrough);continue;}
+    const {key,prose,run,top,left,compactScroll}=item;
+    let {group}=item;
     if(!group){
       group=document.createElement('div');group.className='chat-process-group';group.dataset.key=key;
       const inner=document.createElement('div');inner.className='chat-process-group-inner';
@@ -187,20 +238,32 @@ function groupChatProcessNodes(container,nodes,{compact}){
       chainChatProcessScroll(body);
       Object.assign(group,{__body:body,__toggle:toggle,__region:region,__open:true});
       group.__setOpen=open=>{group.__open=open;group.__paint();};
+      group.__paint=()=>{
+        const open=!group.__compact||group.__prose||group.__count<2||group.__open;
+        const paintState=group.__compact+'|'+open;
+        if(group.__paintState!==paintState){
+          group.__paintState=paintState;
+          group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
+          group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
+        }
+        const paintLang=typeof BridgeI18n?.language==='function'?BridgeI18n.language():'zh-CN';
+        const labelKey=paintLang+'|'+group.__count;
+        if(group.__paintLabelKey!==labelKey){
+          group.__paintLabelKey=labelKey;
+          const label=document.createElement('span');label.textContent=(typeof BridgeI18n==='undefined'?'思考与执行':BridgeI18n.t('思考与执行'))+' '+group.__count;
+          group.__toggle.replaceChildren(chatProcessIcon('process'),label);
+        }
+      };
       toggle.onclick=()=>group.__setOpen(!group.__open);
     }
     group.dataset.key=key;group.__prose=prose;
-    if(group.__compact&&!compact)group.__compactScroll=group.__body.scrollTop;
+    if(compactScroll!==undefined)group.__compactScroll=compactScroll;
     const resized=group.__compact!==compact;group.__compact=compact;
-    group.__paint=()=>{
-      const open=!group.__compact||group.__prose||group.__count<2||group.__open;
-      group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
-      group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
-      const label=document.createElement('span');label.textContent=BridgeI18n.t('思考与执行')+' '+group.__count;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
-    };
     group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
-    group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);
-    group.__toggle.hidden=prose||group.__count<2;
+    if(group.classList.contains?.('is-prose')!==prose)group.classList.toggle('is-prose',prose);
+    const single=group.__count<2;
+    if(group.classList.contains?.('is-single')!==single)group.classList.toggle('is-single',single);
+    if(group.__toggle.hidden!==(prose||single))group.__toggle.hidden=prose||single;
     const closed=run.some(node=>node.classList.contains('chat-process-collapsed'));
     const control=run.find(node=>node.__chatTurnControl)?.__chatTurnControl;
     const status=control?.__chatTurn?.status;
@@ -208,21 +271,23 @@ function groupChatProcessNodes(container,nodes,{compact}){
     // Routine history refreshes must retain independent manual group choices.
     if(status==='completed'&&!control.__chatRetained&&(group.__turnStatus!==status||group.__chatTurnControl!==control))group.__open=control.__chatGroupOpen??(window.BridgeChatCustomization?.preferences(container)?.expandProcessGroups===true);
     group.__turnStatus=status;
-    for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
+    for(const node of run){
+      if(node.__chatProcessGroup!==group){
+        node.__chatProcessGroup=group;
+        if(node.classList.contains('chat-process-collapsed'))node.classList.remove('chat-process-collapsed');
+        if(node.inert)node.inert=false;
+        if(node.hasAttribute?.('aria-hidden'))node.removeAttribute('aria-hidden');
+        delete node.__chatVisible;
+      }
+    }
     group.__chatTurnControl=control;
-    const top=group.__body.scrollTop,left=group.__body.scrollLeft;
-    syncChatMessageNodes(group.__body,run);group.__body.scrollTop=top;group.__body.scrollLeft=left;
-    group.__paint();if(resized&&compact)group.__body.scrollTop=group.__compactScroll||0;setChatProcessVisibility([group],control?.__chatOpen??!closed);
-    next.set(key,group);result.push(group);run=[];
-  };
-  for(const node of nodes){
-    const row=node.__chatMessage;
-    if(row&&chatTurnProcessRow(row)){
-      // Commentary is readable prose between action groups, never an extra
-      // nested task. A partial history window must not group across turns.
-      if(row.role==='assistant'&&row.phase==='commentary'){flush();run.push(node);flush(true);}
-      else{if(run.length&&run[0].__chatMessage.turnId!==row.turnId)flush();run.push(node);}
-    }else{flush();result.push(node);}
+    // Apply toggles, body sync, and visibility in one write pass.
+    syncChatMessageNodes(group.__body,run);
+    if(top||left){group.__body.scrollTop=top;group.__body.scrollLeft=left;}
+    group.__paint();
+    if(resized&&compact&&group.__compactScroll)group.__body.scrollTop=group.__compactScroll||0;
+    setChatProcessVisibility([group],control?.__chatOpen??!closed);
+    next.set(key,group);result.push(group);
   }
-  flush();container.__chatGroups=next;return result;
+  container.__chatGroups=next;return result;
 }

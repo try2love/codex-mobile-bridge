@@ -1,17 +1,28 @@
 'use strict';
 function bindChatListToolbar(toolbar){
-  const selects=[...toolbar.querySelectorAll('select')];
+  const selects=[...toolbar.querySelectorAll('select')],cached=new WeakMap();
   const measure=document.createElement('span');
   measure.style.cssText='position:absolute;visibility:hidden;white-space:pre;pointer-events:none';
   document.body.append(measure);
   const update=()=>{
+    const pending=[];
     for(const select of selects){
-      const style=getComputedStyle(select);
-      measure.style.font=style.font;
-      measure.style.letterSpacing=style.letterSpacing;
-      measure.textContent=select.selectedOptions[0]?.textContent||'';
+      const style=getComputedStyle(select),text=select.selectedOptions[0]?.textContent||'';
+      const font=style.font,letterSpacing=style.letterSpacing,prior=cached.get(select);
+      if(prior&&prior.text===text&&prior.font===font&&prior.letterSpacing===letterSpacing)continue;
+      pending.push({select,text,font,letterSpacing,width:''});
+    }
+    if(!pending.length)return;
+    for(const item of pending){
+      measure.style.font=item.font;
+      measure.style.letterSpacing=item.letterSpacing;
+      measure.textContent=item.text;
       // Reserve the native arrow and its spacing; only the selected label determines width.
-      select.style.width=Math.ceil(measure.getBoundingClientRect().width+30)+'px';
+      item.width=Math.ceil(measure.getBoundingClientRect().width+30)+'px';
+    }
+    for(const item of pending){
+      cached.set(item.select,item);
+      if(item.select.style.width!==item.width)item.select.style.width=item.width;
     }
   };
   const later=()=>requestAnimationFrame(update);
@@ -391,7 +402,7 @@ class ClientNavigation {
     if((this.listGesture||this.swipePreview)&&(!this.clients.some(c=>c.id===this.activeClient()&&c.enabled)||this.swipePreview&&this.swipePreview.provider!==this.activeClient()))this.cancelListSwipe();
     this.syncViewClients();
     const provider=this.provider,row=this.clients.find(c=>c.id===this.activeClient()),badgeName=row?.name||(provider?'Codex':BridgeI18n.t('应用'));if(this.badge.dataset.provider!==provider||this.badge.dataset.name!==badgeName){const name=document.createElement('span');name.className='client-badge-name';name.textContent=badgeName;this.badge.replaceChildren();if(provider)this.badge.append(this.icon(provider));this.badge.append(name);this.badge.dataset.provider=provider||'';this.badge.dataset.name=badgeName;}
-    if(this.switcher.clientWidth&&!this.restoringSwitch)this.switchPosition=this.switcher.scrollLeft;
+    if(!this.switchDock.hidden&&!this.restoringSwitch&&this.switcher.clientWidth)this.switchPosition=this.switcher.scrollLeft;
     const target=provider&&!isCodexClient(provider)?this.view.list:this.sidebar,navigationMoved=this.navigation.parentElement!==target;let switchChanged=navigationMoved;if(this.heading.parentElement!==target)target.prepend(this.heading);if(navigationMoved)target.append(this.navigation);
     this.account.classList.toggle('navigation-hidden',!provider||row?.capabilities?.accounts===false||(isCodexClient(provider)&&BridgeHost.isLegacySharedRelay()));this.notifications.classList.toggle('navigation-hidden',!provider||row?.capabilities?.notifications===false);this.manage.hidden=!this.preference('clients');
     this.account.textContent=BridgeI18n.t('账号管理');this.account.removeAttribute('data-i18n');this.notifications.textContent=BridgeI18n.language()==='en'?'Push alerts':'第三方通知';this.notifications.removeAttribute('data-i18n');this.notifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));this.home.textContent=BridgeI18n.language()==='en'?'Computers':'返回电脑列表';
@@ -399,17 +410,30 @@ class ClientNavigation {
     this.clientPicker.disabled=enabled.length<2&&!window.BridgeMobileChannels;switchChanged ||= switchWasHidden!==this.switchDock.hidden;
     for(const [id,node] of this.switchNodes)if(!visible.some(client=>client.id===id)){node.remove();this.switchNodes.delete(id);switchChanged=true;}
     visible.forEach((client,index)=>{let button=this.switchNodes.get(client.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.clientId=client.id;button.onclick=()=>this.choose(client.id).catch(e=>this.notify(e.message));this.switchNodes.set(client.id,button);}if(button.dataset.name!==client.name){button.replaceChildren(this.icon(client.id),document.createTextNode(client.name));button.dataset.name=client.name;switchChanged=true;}button.classList.toggle('selected',client.id===this.activeClient());button.setAttribute('aria-pressed',String(client.id===this.activeClient()));if(this.switcher.children[index]!==button){this.switcher.insertBefore(button,this.switcher.children[index]||null);switchChanged=true;}});
-    if(switchChanged)this.restoreSwitchPosition();else this.paintSwitchOverflow();this.paintClientPicker();
+    if(switchChanged)this.restoreSwitchPosition();else this.scheduleSwitchOverflow();this.paintClientPicker();
     document.getElementById('desktop-backend').hidden=true;
     document.getElementById('new-chat').disabled=!provider||row?.capabilities?.create===false||this.view.previewOnly===true;document.getElementById('new-chat').hidden=false;
     this.sidebar.classList.toggle('no-client',!provider);document.getElementById('app').classList.toggle('no-enabled-client',!provider);
     let empty=this.sidebar.querySelector('.no-client-message');if(!empty){empty=document.createElement('p');empty.className='no-client-message muted';empty.dataset.i18n='尚未启用应用，请打开应用管理。';this.heading.after(empty);}empty.textContent=BridgeI18n.t(empty.dataset.i18n||'尚未启用应用，请打开应用管理。');empty.hidden=!!provider;this.renderManager();
   }
   restoreSwitchPosition(){
-    this.restoringSwitch=true;cancelAnimationFrame(this.switchFrame);
-    this.switchFrame=requestAnimationFrame(()=>{if(this.switcher.clientWidth){this.switcher.scrollLeft=this.switchPosition;this.switchPosition=this.switcher.scrollLeft;}this.paintSwitchOverflow();this.restoringSwitch=false;});
+    this.restoringSwitch=true;
+    if(typeof cancelAnimationFrame==='function'){cancelAnimationFrame(this.switchFrame);cancelAnimationFrame(this.switchOverflowFrame);this.switchOverflowFrame=null;}
+    if(typeof requestAnimationFrame==='function'){
+      this.switchFrame=requestAnimationFrame(()=>{if(this.switcher.clientWidth){this.switcher.scrollLeft=this.switchPosition;this.switchPosition=this.switcher.scrollLeft;}this.paintSwitchOverflow();this.restoringSwitch=false;});
+    }else{
+      if(this.switcher.clientWidth){this.switcher.scrollLeft=this.switchPosition;this.switchPosition=this.switcher.scrollLeft;}
+      this.paintSwitchOverflow();this.restoringSwitch=false;
+    }
+  }
+  scheduleSwitchOverflow(){
+    if(this.switchDock.hidden)return;
+    if(typeof requestAnimationFrame!=='function'){this.paintSwitchOverflow();return;}
+    cancelAnimationFrame(this.switchOverflowFrame);
+    this.switchOverflowFrame=requestAnimationFrame(()=>{this.switchOverflowFrame=null;this.paintSwitchOverflow();});
   }
   paintSwitchOverflow(){
+    if(this.switchDock.hidden)return;
     const width=this.switcher.clientWidth,left=this.switcher.scrollLeft;
     this.switchDock.querySelector('.previous').hidden=!width||left<=1;
     this.switchDock.querySelector('.next').hidden=!width||left+width>=this.switcher.scrollWidth-1;

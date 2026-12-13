@@ -232,3 +232,142 @@ test('a late preview respects native visibility independently of connectivity',a
  f.document.hidden=true;assert.equal(sync.previewActive(),false);
  f.document.hidden=false;sync.abort.abort();assert.equal(sync.previewActive(),false);
 });
+
+test('wide background refreshRunning caps concurrent process reads newest-first while disclosure stays immediate',async()=>{
+ const {ChatTimelineSync}=syncProjection(),inflight=new Map();
+ const processes=new Map(['old','mid','new','latest'].map(k=>[k,{cursor:k,version:'v1',rows:[],turnId:'t-'+k}]));
+ const turns=new Map(['old','mid','new','latest'].map(k=>['t-'+k,{status:'completed'}]));
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+  abort:new AbortController(),target:{},host:{compact:false},files:new Map(),turns,processes,rows:[],
+  active:()=>true,paint(){},
+  read:(_mode,query)=>new Promise(resolve=>inflight.set(query.key,()=>resolve({rows:[],next:null,previous:null}))),
+ });
+ sync.refreshRunning();
+ assert.deepEqual([...inflight.keys()],['latest','new'],'at most 2 background process reads start, newest-first');
+ // User opening an older process must start immediately without waiting behind the background queue.
+ sync.disclosure('t-old',true);
+ await Promise.resolve();
+ assert.ok(inflight.has('old'),'disclosure starts immediately');
+ inflight.get('latest')();inflight.delete('latest');
+ await new Promise(setImmediate);
+ assert.ok(inflight.has('mid'),'queued background work drains as slots free');
+});
+
+test('scheduleProcessPaint coalesces multiple process replies into one animation frame',()=>{
+ const frames=[],painted=[];
+ const context=vm.createContext({
+  queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},
+  chatTurnStopped:()=>false,
+  requestAnimationFrame:cb=>{frames.push(cb);return frames.length;},
+  cancelAnimationFrame:()=>{},
+ });
+ vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
+ vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
+ const Type=vm.runInContext('ChatTimelineSync',context);
+ const sync=Object.assign(Object.create(Type.prototype),{abort:new AbortController(),active:()=>true,paint:opts=>painted.push(opts)});
+ sync.scheduleProcessPaint();
+ sync.scheduleProcessPaint();
+ sync.scheduleProcessPaint();
+ assert.equal(frames.length,1);
+ assert.equal(painted.length,0);
+ frames.shift()();
+ assert.equal(painted.length,1);assert.equal(painted[0].process,true);
+});
+
+test('non-manual wide auto-disclosure queues through concurrency cap even across refreshRunning while manual click opens immediately',async()=>{
+ const {ChatTimelineSync}=syncProjection(),inflight=new Map();
+ const processes=new Map(['p1','p2','p3','p4'].map(k=>[k,{cursor:k,version:'v1',rows:[],turnId:'t-'+k}]));
+ const turns=new Map(['p1','p2','p3','p4'].map(k=>['t-'+k,{status:'completed'}]));
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+  abort:new AbortController(),target:{},host:{compact:false},files:new Map(),turns,processes,rows:[],
+  active:()=>true,paint(){},
+  read:(_mode,query)=>new Promise(resolve=>inflight.set(query.key,()=>resolve({rows:[],next:null,previous:null}))),
+ });
+ for(const k of ['p1','p2','p3','p4'])sync.disclosure('t-'+k,true,{manual:false});
+ sync.refreshRunning();
+ assert.equal(inflight.size,2,'auto-disclosure and refreshRunning obey background concurrency cap of 2');
+ sync.disclosure('t-p4',true,{manual:true});
+ assert.ok(inflight.has('p4'),'manual disclosure bypasses queue immediately');
+});
+
+test('accept with wide auto-disclosure inside paint caps concurrent process reads at 2',async()=>{
+ const {ChatTimelineSync}=syncProjection(),inflight=new Map();
+ let maxInflight=0;
+ const turns=['t1','t2','t3','t4'].map(id=>({
+  id,status:'completed',
+  processes:[{key:'row-'+id,processCursor:'cur-'+id,version:'v1'}],
+ }));
+ const pageRows=turns.map((turn,i)=>({
+  key:'row-'+turn.id,id:'row-'+turn.id,role:'activity',kind:'processPage',turnId:turn.id,order:i,version:'v1',
+ }));
+ let sync;
+ sync=Object.assign(Object.create(ChatTimelineSync.prototype),{
+  abort:new AbortController(),target:{},host:{compact:false,renderSync(){
+   for(const turn of turns)sync.disclosure(turn.id,true,{manual:false});
+  }},files:new Map(),turns:new Map(),processes:new Map(),rows:[],
+  active:()=>true,
+  read:(_mode,query)=>new Promise(resolve=>{
+   inflight.set(query.key,()=>resolve({rows:[],next:null,previous:null}));
+   maxInflight=Math.max(maxInflight,inflight.size);
+  }),
+ });
+ sync.accept({index:pageRows,rows:pageRows,turns,hasMore:false});
+ assert.equal(maxInflight,2,'accept paint auto-disclosure + refreshRunning + fill loop never exceed concurrency cap 2');
+});
+
+test('scheduleProcessPaint defers while host.scrolling is true and flushes once scrolling settles',()=>{
+ const frames=[],painted=[];
+ const context=vm.createContext({
+  queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},
+  chatTurnStopped:()=>false,
+  requestAnimationFrame:cb=>{frames.push(cb);return frames.length;},
+  cancelAnimationFrame:()=>{},
+ });
+ vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
+ vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
+ const Type=vm.runInContext('ChatTimelineSync',context);
+ const host={scrolling:true};
+ const sync=Object.assign(Object.create(Type.prototype),{abort:new AbortController(),host,active:()=>true,paint:opts=>painted.push(opts)});
+ sync.scheduleProcessPaint();
+ sync.scheduleProcessPaint({immediate:true});
+ assert.equal(frames.length,0,'must not paint or queue rAF while user is actively scrolling');
+ assert.equal(sync.processPaintDeferred,true);
+ sync.flushDeferredProcessPaint();
+ assert.equal(frames.length,0,'must remain deferred while host.scrolling is still true');
+ host.scrolling=false;
+ sync.flushDeferredProcessPaint();
+ assert.equal(frames.length,1);
+ frames.shift()();
+ assert.equal(painted.length,1);assert.equal(painted[0].process,true);
+ assert.equal(sync.processPaintDeferred,false);
+});
+
+test('paint after initial render defers live updates while host.scrolling is true and preserves process:false on flush',()=>{
+ const frames=[],painted=[];
+ const context=vm.createContext({
+  queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},
+  chatTurnStopped:()=>false,
+  requestAnimationFrame:cb=>{frames.push(cb);return frames.length;},
+  cancelAnimationFrame:()=>{},
+ });
+ vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
+ vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
+ const Type=vm.runInContext('ChatTimelineSync',context);
+ const host={scrolling:false,renderSync:opts=>painted.push(opts)};
+ const sync=Object.assign(Object.create(Type.prototype),{
+  abort:new AbortController(),host,rows:[],turns:new Map(),processes:new Map(),files:new Map(),ranges:new Map(),
+  active:()=>true,
+ });
+ sync.paint({cached:false,history:false});
+ assert.equal(painted.length,1);assert.equal(sync.hasPainted,true);
+ host.scrolling=true;
+ sync.paint({cached:false,history:false,process:false});
+ sync.scheduleProcessPaint();
+ assert.equal(painted.length,1,'live paint after initial screen defers while scrolling');
+ assert.equal(sync.processPaintDeferred,true);
+ host.scrolling=false;
+ sync.flushDeferredProcessPaint();
+ assert.equal(painted.length,2);
+ assert.equal(painted[1].process,false,'deferred full paint retains process:false instead of downgrading to process:true');
+ assert.equal(sync.processPaintDeferred,false);
+});
