@@ -70,17 +70,29 @@ class Handler(BaseHTTPRequestHandler):
             state['hold'] = False
             state['release'].wait(5)
         after = int(query.get('after', ['0'])[0])
+        if state.get('longPoll') == 2 and 'wait' in query:
+            with state['changed']:
+                revision = state['revision']
+                if query.get('revision') == [f'{revision:032x}'] and after == state['cursor']:
+                    state['changed'].wait_for(lambda: state['revision'] != revision or state['stopped'], timeout=4)
         events = [{'id': f'event-{i}', 'sequence': i, 'threadId': 'thread', 'host': 'local',
                    'kind': 'attention' if i == 201 else 'request' if i % 2 == 0 else 'completion',
                    'title': 'Codex 需要你处理' if i == 201 else '任务提醒', 'body': '消息内容' * 30}
                   for i in range(max(1, state['cursor'] - 199), state['cursor'] + 1) if i > after]
+        if state['stream'] == 'handoff':
+            for event in events:
+                n = event['sequence']
+                chat = {502: 'a', 503: 'a', 504: 'b', 505: 'c', 506: 'c'}.get(n, str(n))
+                kind = 'completion' if n in (501, 506) else 'attention' if n == 504 else 'request'
+                event.update(threadId=chat, kind=kind, unread=True, title='Codex', body='Private answer')
+                if n != 504: event['sessionTitle'] = 'Chat ' + chat
         if state.get('age') or state.get('seen'):
             for event in events:
                 event.update(ageMs=state.get('age', 0), unread=not state.get('seen'))
         summary = [{'provider': 'claude', 'kind': 'request' if state['cursor'] % 2 == 0 else 'completion', 'sequence': state['cursor']}]
         value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
         if state.get('longPoll'):
-            value.update(longPoll=60, revision='f' * 32)
+            value.update(longPoll=60, revision=f"{state['revision']:032x}" if state['longPoll'] == 2 else 'f' * 32)
         if state.get('appUpdate') and query.get('appUpdates') == ['1']:
             value['appUpdate'] = {'schema': 1, 'platform': 'iOS', 'releases': []}
         body = json.dumps(value, ensure_ascii=False).encode()
@@ -156,7 +168,21 @@ enum MobileStrings { static func text(_ value: String) -> String { value } }
 enum NotificationSource { static func apply(_ content: UNMutableNotificationContent, provider: String?, host: String?) {} }
 final class UNMutableNotificationContent { var title = "", body = ""; struct Sound { static let `default` = Sound() }; var sound: Sound?; var userInfo: [String: Any] = [:] }
 struct UNNotificationRequest { let identifier: String; let content: UNMutableNotificationContent; let trigger: String? }
-final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var delivered: [String] = []; var titles: [String] = []; var rejectNext = false; func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) { if rejectNext { rejectNext = false; completion?(URLError(.unknown)); return }; titles.append(request.content.title); delivered.append(request.identifier); completion?(nil) } }
+final class UNUserNotificationCenter {
+    static let instance = UNUserNotificationCenter()
+    static func current() -> UNUserNotificationCenter { instance }
+    var delivered = [String](), titles = [String](), bodies = [String]()
+    var rejectNext = false, rejectSequence = -1
+    var onSubmit: (() -> Void)?
+    func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) {
+        if rejectNext || request.content.userInfo["sequence"] as? Int == rejectSequence {
+            rejectNext = false; rejectSequence = -1; completion?(URLError(.unknown)); return
+        }
+        titles.append(request.content.title); bodies.append(request.content.body); delivered.append(request.identifier)
+        onSubmit?()
+        completion?(nil)
+    }
+}
 struct Downloads { func pause() {} }
 struct ConnectionDiscovery { func cancel() {}; static func descriptor(_ auth: [String: Any], secret: String) -> [String: Any] { auth } }
 final class FixtureWeb: NSObject { var url: URL?; func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }
@@ -258,6 +284,7 @@ methods = '''
     func rejected(_ address: String) -> Bool { inboxRejected.contains(address) }
     func state(_ address: String) -> InboxState? { inboxStates[address] }
     func retryNotifications() { refreshNotificationSources() }
+    func retireLogin(_ address: String) { retireInboxBaseline(address) }
     func markOfflineStatus(_ address: String, _ status: String) {}
     func rejectedOfflineStatus(_ auth: [String: Any]) -> String { "unknownRejected" }
     func routeNotice(_ message: String) {}
