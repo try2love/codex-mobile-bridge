@@ -1394,8 +1394,12 @@ class Bridge:
         with self.lock:
             if host not in self.remote_bridges:
                 folder = self.data_dir / 'hosts' / hashlib.sha256(host.encode()).hexdigest()[:16]
-                self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.path,
+                self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.original_path,
                                                   observation_enabled=lambda: self.observation_enabled())
+                from bridge.clients.codex.remote_desktop import RemoteDesktopIPC
+                target = self.remote_bridges[host]
+                target.ipc = RemoteDesktopIPC(self.ipc.original_path, self.codex_home, host,
+                    available[host]['alias'], target.store, target._event, target._disconnected)
                 self.remote_bridges[host].accounts = self.accounts
             return self.remote_bridges[host]
 
@@ -4173,6 +4177,20 @@ class Bridge:
                     self._attach(session)
                 if session.connected:
                     return session
+                if session.origin == 'desktop' and not self.local and hasattr(self.ipc, 'activate'):
+                    with session.attach_lock:
+                        with session.condition:
+                            session.owner = None
+                            session.revision = None
+                            session.discovering = True
+                        try:
+                            if self.ipc.activate(session.id):
+                                if not session.connected:
+                                    raise IPCError('远程桌面快照尚未就绪，请重新连接')
+                                return session
+                        finally:
+                            with session.condition:
+                                session.discovering = False
                 if session.origin == 'ide' and not allow_ide_resume:
                     raise IPCError(session.error or 'VS Code 原会话尚未连接。若编辑器已关闭，请主动继续此会话以启用后台接续。')
                 if session.origin == 'ide' and session.desktop_owner_probe != 'absent':
