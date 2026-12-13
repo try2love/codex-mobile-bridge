@@ -536,7 +536,7 @@ test('desktop WSL Manage buttons mount the real account panel for the exact prov
  for(const [provider,kind,prefix] of [['codex','wsl-cli','wsl:'],['claude','wsl-claude-cli','wsl-claude:']]){
   const ui=fixture(),entry=prefix+'a'.repeat(32),client={id:entry,kind,name:'Fixture WSL',configured:true,enabled:true,installed:true,canQuitDesktop:false};ui.panel.clients=[client];
   ui.setHandler(async value=>{assert.equal(value.action,'wslAccounts');assert.equal(value.provider,provider);assert.equal(value.entry,entry);return{provider,entry,identity:'fixture',available:true,target:{distribution:'Fixture',user:'tester',configDir:'/home/tester/.config'},accounts:[],blockers:['External CLI remains running'],capabilities:{save:true,import:true,capture:false,switch:false}};});
-  ui.panel.renderClients();assert.ok(ui.text().includes('在网关中管理 WSL 账号与 API'));const button=ui.all().find(node=>node.tag==='button'&&node.textContent==='管理');const panel=await button.onclick();await new Promise(resolve=>setImmediate(resolve));
+  ui.panel.renderClients();assert.ok(ui.text().includes(provider==='codex'?'WSL Codex CLI':'WSL Claude Code'));const button=ui.all().find(node=>node.tag==='button'&&node.textContent==='管理');const panel=await button.onclick();await new Promise(resolve=>setImmediate(resolve));
   const page=ui.pages.get(entry),account=ui.panel.managementPages.get(entry).panel;
   assert.ok(page);assert.equal(ui.selected.at(-1),entry);assert.equal(ui.document.body.children.length,0);assert.equal(page.children[0].children[0].textContent,'Fixture WSL');const labels=page.querySelectorAll('button').map(node=>node.textContent);assert.ok(labels.includes('保存 API 接入'));assert.ok(labels.includes('从本机导入 API 接入'));assert.equal(labels.includes('确认切换'),false);assert.equal(account.entry,entry);
   await button.onclick();assert.equal(ui.pages.size,1,'reuse the management page');
@@ -564,14 +564,20 @@ test('desktop WSL resource is optional and remains in the package',()=>{
  const html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');assert.ok(html.includes('../web/features/accounts/account.css'));assert.equal(html.includes('src="../web/features/accounts/wsl-accounts.js"'),false);assert.ok(fs.existsSync(path.join(__dirname,'../web/features/accounts/wsl-accounts.js')));
 });
 
-test('Codex overview shows unsaved native login quota and refreshes that exact login',async()=>{
- const ui=fixture();ui.document.querySelector=selector=>ui.all().find(node=>node.matches(selector))||null;
- ui.panel.clients=[{id:'codex',name:'Codex',enabled:true,configured:true}];ui.panel.renderClients();
- const login={id:'native-login',kind:'chatgpt',name:'fixture@example.invalid',details:{usage:{status:'ready',resetCredits:{availableCount:2},limits:[{name:'5h',windows:[{remainingPercent:75}]}]}}};
- const value={activeId:null,accounts:[],loginAccount:login,current:{name:login.name}};
- ui.panel.renderAccount(value);assert.match(ui.text(),/75%/);assert.match(ui.text(),/重置卡 · 2/);assert.equal(ui.all().find(node=>node.tag==='progress').value,75);
- const calls=[];ui.panel.api.accounts=async request=>{calls.push(request);return value;};await ui.all().find(node=>node.textContent==='查看剩余额度').onclick();assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{action:'details',id:'native-login',section:'usage',refresh:true}]);
- ui.panel.renderAccount({accounts:[{...login,id:'another'}],activeId:null,current:{name:'Unknown'}});assert.doesNotMatch(ui.text(),/75%|重置卡/);
+test('phone access supports CLI alone, keeps WSL separate and never reads quotas in the directory',async()=>{
+ const ui=fixture({accounts:true}),codex={id:'codex',name:'Codex',installed:false,configured:true,enabled:false,cliAvailable:true,canQuitDesktop:false};
+ const claude={id:'claude',name:'Claude',installed:false,nativeEnabled:false,enabled:true,configured:true,cliAvailable:true,localCliAvailable:null,entries:[
+   {id:'wsl-claude:abc',kind:'wsl-claude-cli',enabled:true,configured:true,name:'Linux',distributionRunning:false}]};
+ ui.panel.clients=[codex,claude];ui.panel.renderClients();
+ assert.match(ui.text(),/Codex CLI/);assert.match(ui.text(),/WSL Claude Code/);
+ assert.doesNotMatch(ui.text(),/账号与额度|Codex Desktop|初始化连接|关闭电脑 App/);
+ assert.equal(ui.all().filter(n=>n.textContent==='CLI 可用').length,1);
+ assert.deepEqual(ui.all().filter(n=>n.dataset.clientId).map(n=>n.dataset.clientId),['codex','wsl-claude:abc']);
+ assert.deepEqual(ui.calls,[]);
+ const toggle=ui.all().find(n=>n.className==='client-toggle');assert.equal(!!toggle.disabled,false);
+ assert.match(toggle.attributes['aria-label'],/手机接入/);
+ toggle.checked=true;await toggle.onchange();assert.equal(ui.calls[0].provider,'codex');assert.equal(ui.calls[0].enabled,true);
+ assert.equal(ui.initializations.length,0);assert.equal(ui.choices.length,0);
 });
 
 test('absent unconfigured clients do not occupy the list, but offline configured bindings remain',async()=>{
@@ -590,10 +596,10 @@ test('ZCode uses its own logo and shared next-level management page',async()=>{
     canQuitDesktop:false,description:'连接 ZCode 原生聊天',accountNotice:'在 ZCode 中管理模型与账号',configurationNotice:'仅接入原生测试聊天'};
   ui.panel.clients=[client];ui.panel.renderClients();
   assert.ok(ui.all().some(node=>node.tag==='img'&&node.src==='../web/client-icons/zcode.png'));
-  assert.match(ui.text(),/连接 ZCode 原生聊天/);assert.match(ui.text(),/在 ZCode 中管理模型与账号/);
+  assert.doesNotMatch(ui.text(),/在 ZCode 中管理模型与账号/);
   assert.doesNotMatch(ui.text(),/在 Harness 中管理/);
   await ui.all().find(node=>node.tag==='button'&&node.textContent==='管理').onclick();
-  assert.equal(ui.selected.at(-1),'zcode');assert.ok(ui.pages.get('zcode'));assert.equal(ui.document.body.children.length,0);assert.deepEqual(ui.calls.map(value=>value.action),['zcode-official-state']);
+  assert.equal(ui.selected.at(-1),'zcode');assert.ok(ui.pages.get('zcode').querySelectorAll('p').some(p=>p.textContent==='在 ZCode 中管理模型与账号'));assert.equal(ui.document.body.children.length,0);assert.deepEqual(ui.calls.map(value=>value.action),['zcode-official-state']);
 });
 
 test('ZCode management removes the compatibility port even from legacy descriptors',async()=>{
@@ -809,6 +815,7 @@ test('Codex alone creates no other account editors or account reads; invisible l
   ui.nodes['clients-page'].hidden=true;ui.panel.syncPolling();
   assert.equal(ui.timers.filter(Boolean).length,0);
   ui.nodes['clients-page'].hidden=false;ui.panel.clients[2].enabled=true;ui.panel.renderClients();
+  assert.deepEqual(ui.calls,[]);await ui.panel.manageClient(ui.panel.clients[2]);
   assert.deepEqual(Object.keys(ui.panel.accountPanels),['deepseek']);assert.ok(ui.calls.some(call=>call.provider==='deepseek'));
   assert.ok(!ui.calls.some(call=>call.provider==='claude'));
 });

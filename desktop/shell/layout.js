@@ -8,6 +8,7 @@
   const description=text('p','','module-description');description.hidden=true;$('hero-card').after(description);
   module('devices').append($('auth-mode').closest('article'));
   const codexPaths=module('accounts');codexPaths.append($('codex-home').closest('article'));codexPaths.dataset.clientConfig='codex';
+  $('codex-home').closest('details').id='codex-home-container';
   const accounts=$('accounts-content').closest('section');accounts.dataset.clientConfig='codex';
   const back=text('button','返回客户端列表','client-config-back');back.type='button';accounts.before(back);back.hidden=true;
   const native=$('desktop-connections');for(const [index,article] of [...native.querySelectorAll(':scope > article')].entries())article.dataset.clientConfig=index===0?'deepseek':'claude';
@@ -27,7 +28,8 @@
     </div>
     <p id="client-scan-status" class="client-scan-status" role="status"></p>
     <div id="client-overview"></div>`;
-  $('settings').before(clients);clients.after(back);
+  const header=document.createElement('section');header.id='client-config-header';header.className='ui-card';header.hidden=true;
+  $('settings').before(clients);clients.after(back,header);
   const claudeArticle=native.querySelectorAll(':scope > article')[1],claudeCli=document.createElement('details');claudeCli.className='account-compact';
   claudeCli.append(text('summary','Claude Code CLI 接入'));const claudeCliRoot=document.createElement('div');claudeCliRoot.id='cli-access-claude-content';claudeCli.append(claudeCliRoot);claudeArticle.append(claudeCli);
   let client=null;const clientPages=new Map();
@@ -38,7 +40,20 @@
     const page=module('accounts');page.dataset.clientConfig=id;page.classList.add('client-config-hidden');page.hidden=$('clients-page').hidden;clientPages.set(id,page);return page;
   }
   function forgetClient(id){const page=clientPages.get(id);if(page){page.remove();clientPages.delete(id);}if(client===id)selectClient(null);}
-  function selectClient(id){client=id;const section=id?.startsWith('codex:')?'codex':id;native.classList.toggle('client-config-hidden',!['claude','deepseek'].includes(id));back.hidden=!id;clients.classList.toggle('configuration-open',!!id);document.querySelectorAll('[data-client-config]').forEach(n=>n.classList.toggle('client-config-hidden',n.dataset.clientConfig!==section));codexPaths.classList.toggle('client-config-hidden',section!=='codex'||!!id?.startsWith('codex:'));(id?back:clients).scrollIntoView({block:'start'});document.dispatchEvent(new CustomEvent('bridge-client-config',{detail:id}));}
+  function selectClient(id){
+    const previous=client,section=id?.startsWith('codex:')?'codex':id;
+    client=id;native.classList.toggle('client-config-hidden',!['claude','deepseek'].includes(id));
+    back.hidden=header.hidden=!id;clients.classList.toggle('configuration-open',!!id);
+    header.replaceChildren();
+    document.querySelectorAll('[data-client-config]').forEach(n=>n.classList.toggle('client-config-hidden',n.dataset.clientConfig!==section));
+    codexPaths.classList.toggle('client-config-hidden',section!=='codex'||!!id?.startsWith('codex:'));
+    document.dispatchEvent(new CustomEvent('bridge-client-config',{detail:id}));
+    if(id){back.scrollIntoView({block:'start'});back.focus({preventScroll:true});}
+    else if(previous){
+      const origin=[...clients.querySelectorAll('[data-manage-client]')].find(n=>n.dataset.manageClient===previous)||$('refresh-clients');
+      origin.focus();origin.scrollIntoView({block:'nearest'});
+    }
+  }
   back.onclick=()=>selectClient(null);selectClient(null);
   // Keep connection setup and device controls visible; secondary settings stay compact.
   for(const name of ['network','devices','notifications'])for(const article of document.querySelectorAll('[data-panel="'+name+'"] > article'))if(!article.classList.contains('network-page'))compact(article).open=name==='devices'||name==='network'&&article.contains($('connections'));
@@ -48,5 +63,5 @@
   const maintenance=document.querySelector('[data-panel="advanced"]');const maintenanceTabs=document.createElement('div');maintenanceTabs.className='maintenance-tabs';
   for(const [key,label] of [['general','常规'],['updates','更新'],['logs','日志与诊断']]){const b=text('button',label);b.type='button';b.onclick=()=>maintenanceTab(key);b.dataset.maintenanceTab=key;maintenanceTabs.append(b);}maintenance.before(maintenanceTabs);
   function maintenanceTab(key){maintenance.hidden=key!=='general';for(const name of ['updates','logs'])document.querySelector('[data-panel="'+name+'"]').hidden=name!==key;maintenanceTabs.querySelectorAll('button').forEach(b=>b.classList.toggle('active',b.dataset.maintenanceTab===key));}
-  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,tab(name,{section='general'}={}){const key=descriptions[name]||'';description.dataset.i18n=key;description.textContent=t(key);description.hidden=!key;back.hidden=name!=='accounts'||!client;maintenanceTabs.hidden=name!=='advanced';if(name==='advanced')maintenanceTab(['updates','logs'].includes(section)?section:'general');}};
+  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,tab(name,{section='general'}={}){const key=descriptions[name]||'';description.dataset.i18n=key;description.textContent=t(key);description.hidden=!key;back.hidden=header.hidden=name!=='accounts'||!client;maintenanceTabs.hidden=name!=='advanced';if(name==='advanced')maintenanceTab(['updates','logs'].includes(section)?section:'general');}};
 })();

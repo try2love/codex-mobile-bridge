@@ -101,8 +101,11 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         overviewFixture.conflict = false;
         return {applied: true};
       },
+      harness: async () => ({state:'stopped', config:{}, logs:[]}),
       desktopSessions: async request => {
         calls.clients.push(request.action);
+        if (request.action === 'accounts') return {accounts:[], current:{name:'开发环境'}, capabilities:{}};
+        if (request.action === 'antigravity-management') return {enabled:true, surfaces:[{id:'ide', name:'IDE', historyAvailable:true, sessions:[]}]};
         if (['list', 'clients'].includes(request.action)) return {clients: structuredClone(overviewFixture.clients), gatewayRunning: snapshot.runtime.running};
         return {};
       },
@@ -937,19 +940,24 @@ test('overview renders live clients and addresses, copies in place and reuses th
   await verifyConsole();
 });
 
-test('client directory keeps identity, access, quota and management visible together', async ({page, browserName}, info) => {
+test('client directory shows phone scope and CLI-only access without duplicating account data', async ({page, browserName}, info) => {
   const finish = await openOverview(page, browserName, {populated: true});
   await page.evaluate(() => {
     for (const client of overviewFixture.clients) {
       for (const entry of client.entries || [client]) entry.configured = true;
     }
-    Object.assign(overviewFixture.clients[1], {connected: false, setupStatus: 'needs-permission'});
+    Object.assign(overviewFixture.clients[0].entries[0], {installed:false, cliAvailable:true, connected:false, canQuitDesktop:false});
+    Object.assign(overviewFixture.clients[1], {connected:false, setupStatus:'needs-permission', localCliAvailable:true});
   });
   await page.locator('[data-tab="accounts"]').click();
   const list = page.locator('#clients-page');
   await expect(list.locator('tbody tr')).toHaveCount(4);
   await expect(list.locator('#client-scan-status')).toBeHidden();
-  await expect(list.locator('.client-quota-window')).toHaveText(['5 小时额度 82%', '每周额度 64%']);
+  await expect(list.locator('th')).toHaveText(['客户端','接入方式','手机接入','连接状态','管理']);
+  await expect(list.locator('.connection-sources span')).toHaveText(['Codex CLI','VS Code / CLI','Claude Desktop','Claude Code CLI','DeepSeek Harness']);
+  await expect(list.locator('[data-client-id="codex"] [role="status"]')).toHaveText('CLI 可用');
+  await expect(list.locator('[data-client-account], progress')).toHaveCount(0);
+  expect(await page.evaluate(() => overviewFixture.calls.clients.includes('accounts'))).toBe(false);
   await expect(list).not.toContainText('undefined');
   for (const [width, language, colorScheme] of [[1140,'zh','light'], [820,'en','dark']]) {
     await page.setViewportSize({width, height: 740});
@@ -965,7 +973,53 @@ test('client directory keeps identity, access, quota and management visible toge
   }
   await list.locator('tr[data-client-id="codex"] .connection-actions button').last().click();
   await expect(page.locator('#quota-continue-setting')).toBeVisible();
+  const header = page.locator('#client-config-header');
+  await expect(header).toContainText('VS Code');
+  await expectNoOverflow(header);
+  await header.getByRole('button', {name:'Advanced paths'}).click();
+  await expect(page.locator('#codex-home')).toBeVisible();
   await page.locator('.client-config-back').click();
   await expect(list).toBeVisible();
+  await expect(list.locator('[data-manage-client="codex"]')).toBeFocused();
+  await list.locator('[data-manage-client^="codex:"]').click();
+  await expect(header.locator('h2')).toHaveText('工作 · Codex');
+  await expect(header.getByRole('button', {name:'Advanced paths'})).toHaveCount(0);
+  await expect(page.locator('#quota-continue-setting')).toBeHidden();
+  await finish();
+});
+
+test('each client opens only its own management sections and preserves edits when navigating', async ({page, browserName}) => {
+  const finish = await openOverview(page, browserName, {populated:true});
+  await page.evaluate(() => {
+    overviewFixture.clients.push(
+      {id:'zcode', name:'ZCode', installed:true, configured:true, enabled:true, capabilities:{accounts:true}},
+      {id:'antigravity', name:'Antigravity', installed:true, configured:true, setupStatus:'history-only', capabilities:{accounts:true, management:true}}
+    );
+  });
+  await page.locator('[data-tab="accounts"]').click();
+  const header = page.locator('#client-config-header');
+  for (const [id, name, jump, target] of [
+    ['claude','Claude Code','Claude Code CLI 接入','#cli-access-claude-content'],
+    ['deepseek','DeepSeek','手动绑定','[data-desktop-action="bind-deepseek-plugin"]'],
+    ['zcode','ZCode','官方远控','[data-zcode-official]'],
+    ['antigravity','Antigravity','聊天与模型','[data-antigravity-management]'],
+  ]) {
+    const manage = page.locator('[data-manage-client="'+id+'"]');
+    await manage.click();
+    await expect(header.locator('h2')).toHaveText(name);
+    await header.getByRole('button', {name:jump, exact:true}).click();
+    await expect(page.locator(target)).toBeVisible();
+    if (id === 'deepseek') {
+      await header.getByRole('button', {name:'连接诊断'}).click();
+      await page.locator('[data-deepseek-home]').fill('/fixture/test');
+      await header.getByRole('button', {name:'官方 Web'}).click();
+      await expect(page.locator('[data-harness-state]')).toBeVisible();
+      await expect(page.locator('[data-deepseek-home]')).toHaveValue('/fixture/test');
+    }
+    await expectNoOverflow(header);
+    await page.locator('.client-config-back').click();
+    await expect(manage).toBeFocused();
+    await expect(header).toBeHidden();
+  }
   await finish();
 });
