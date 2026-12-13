@@ -22,6 +22,7 @@ final class NotificationReceiver implements AutoCloseable {
     EventClient.Read read;
     ScheduledFuture<?> next;
     int failures;
+    long nextFastRetry;
     boolean reconnect;
     boolean legacyInbox;
     String revision;
@@ -180,6 +181,15 @@ final class NotificationReceiver implements AutoCloseable {
         if (current(computer) && (computer.reconnect || computer.status != Status.SIGN_IN_REQUIRED)) {
           long delay = computer.reconnect || (computer.legacyInbox && computer.failures == 0 && computer.revision != null)
               ? 0 : Math.min(120, (computer.legacyInbox ? 15L : 2L) << computer.failures);
+          // A dropped subscription need not wait for a network-change callback.
+          // Limit this exception even when a broken proxy sends a baseline before every EOF.
+          if (read.lostSubscription && !computer.reconnect) {
+            long now = System.nanoTime();
+            if (computer.nextFastRetry == 0 || now - computer.nextFastRetry >= 0) {
+              computer.nextFastRetry = now + TimeUnit.SECONDS.toNanos(delay);
+              delay = 0;
+            }
+          }
           computer.reconnect = false;
           CloudDiagnostics.record("notice.retry",computer.diagnosticSource+" scheduled",delay*1000);
           schedule(computer, delay);

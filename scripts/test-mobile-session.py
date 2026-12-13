@@ -8,9 +8,10 @@ import subprocess
 root = Path(__file__).resolve().parents[1]
 work = Path(os.environ.get('BRIDGE_MOBILE_TEST_WORK', root / '.tmp/mobile-session-tests'))
 work.mkdir(parents=True, exist_ok=True)
-# Only Android platform storage/context and JSON parsing are replaced; the
+# Only Android platform storage/context, diagnostics and JSON parsing are replaced; the
 # production EventClient performs real HTTP against an isolated loopback server.
 stubs = {
+    'io/github/try2love/codexbridge/CloudDiagnostics.java': 'package io.github.try2love.codexbridge; final class CloudDiagnostics {static void record(String stage,String state,long elapsed){}}',
     'android/webkit/CookieManager.java': '''package android.webkit;
 public class CookieManager {
  private static final CookieManager instance=new CookieManager();

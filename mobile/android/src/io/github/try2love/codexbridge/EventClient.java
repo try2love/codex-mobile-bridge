@@ -23,6 +23,7 @@ final class EventClient {
  static String cookieName(String origin){return names.getOrDefault(origin,"codex_mobile_session");}
  static final class Read {
   boolean appUpdates;
+  boolean lostSubscription;
   String userAgent=USER_AGENT;
   private volatile boolean cancelled;
   private final java.util.Set<HttpURLConnection> connections=new java.util.HashSet<>();
@@ -92,8 +93,11 @@ final class EventClient {
    if(code==404||code==405||code==501)throw new SubscriptionUnavailable();
    if(code!=200||!"text/event-stream".equals(c.getContentType()))throw new HttpFailure(code);
    try(Reader stream=new BufferedReader(new InputStreamReader(c.getInputStream(),StandardCharsets.UTF_8))){
-    StringBuilder line=new StringBuilder();int ch;
-    while((ch=stream.read())!=-1){
+    StringBuilder line=new StringBuilder();boolean established=false;
+    while(true){
+     int ch;
+     try{ch=stream.read();if(ch<0)throw new EOFException("Notification subscription closed");}
+     catch(IOException failure){pending.lostSubscription=established;throw failure;}
      pending.check();
      if(ch!='\n'){if(line.length()>=128)throw new IOException("Invalid notification event");line.append((char)ch);continue;}
      String value=line.toString();line.setLength(0);
@@ -102,9 +106,9 @@ final class EventClient {
      if(headers!=null)headers.read(c.getURL().toString());else if(!binding.equals(sessionCookie(CookieManager.getInstance().getCookie(origin+"/"),origin)))throw new AuthenticationRequired();
      CloudDiagnostics.record("notice.signal",headers==null?"direct":"cloud",0);
      changed.read();
+     established=true;
     }
    }
-   throw new EOFException("Notification subscription closed");
   }finally{pending.detach(c);c.disconnect();}
  }
  static void register(android.content.Context context,String token)throws Exception {
