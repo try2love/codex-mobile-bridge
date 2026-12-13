@@ -4297,6 +4297,20 @@ class DesktopSessions:
             if self.gateway_running and self.enabled(provider):
                 self.adapters[provider].reconnect()
 
+    def antigravity_quota_snapshots(self):
+        # get() only sees initialized adapters. An enabled installation may
+        # not have had a foreground visitor since the gateway last restarted.
+        provider = 'antigravity'
+        if self.closed.is_set() or not self.enabled(provider) or provider not in self.adapters:
+            return []
+        try:
+            adapter = self.adapters[provider]
+            usage = adapter.quota_snapshots()
+        except (OSError, ValueError, KeyError, BridgeUnavailable):
+            return []
+        return usage if (not self.closed.is_set() and self.enabled(provider)
+                         and self.adapters.get(provider) is adapter) else []
+
     def client_accounts(self, provider, value):
         operation = value.get('operation', 'list')
         if provider == 'antigravity':
@@ -4304,10 +4318,17 @@ class DesktopSessions:
             adapter = self.adapters[provider]
             key = (provider, str(adapter.home))
             if key not in self.account_stores:
-                self.account_stores[key] = AntigravityAccounts(adapter.directory/'accounts', adapter.home, adapter.accounts)
+                self.account_stores[key] = AntigravityAccounts(
+                    adapter.directory/'accounts',
+                    adapter.home,
+                    adapter.accounts,
+                    quota_reader=lambda surface='app', refresh=False, a=adapter: a.account_quota(surface=surface, refresh=refresh),
+                )
             store = self.account_stores[key]
             if operation == 'list':
                 result = store.public()
+            elif operation == 'details':
+                result = store.details(value.get('id'), refresh=value.get('refresh') is True)
             elif operation == 'edit':
                 return store.edit(value.get('id'))
             elif operation in ('import-current', 'switch', 'rename', 'remove'):

@@ -77,7 +77,7 @@ class MobileEvents:
             self.closed = True
             self.changed()
 
-    def append(self, keys, row, title, body, completed, *, session_title=''):
+    def append(self, keys, row, title, body, completed, *, session_title='', quota_kind=None):
         identity = hashlib.sha256('\n'.join(sorted(keys)).encode()).hexdigest()
         with self.lock:
             if any(event['id'] == identity for event in self.value['events']):
@@ -88,6 +88,8 @@ class MobileEvents:
                      'trace': keys[0][-64:][:16] if len(keys[0]) >= 64 else '',
                      'kind': 'attention' if completed == 'attention' else 'completion' if completed else 'request', 'title': title, 'body': body,
                      'createdAt': time.time()}
+            if quota_kind in ('lowQuota', 'quotaReset'):
+                event['kind'] = quota_kind
             # Body may be an answer preview, so never infer a chat name from it.
             name = ' '.join(session_title[:120].split())
             if name:

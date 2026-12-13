@@ -141,7 +141,7 @@ class DesktopClientAccountsPanel {
   queryTime(seconds){const date=new Date(seconds*1000),pad=value=>String(value).padStart(2,'0');return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;}
   usageControls(row){
     const usage=row.usage||row.quota,controls=this.node('div',undefined,'accounts-usage-controls');
-    const label=this.text(this.queryingId===row.id?'查询中…':this.provider==='zcode'?'读取原 App 最新额度':this.provider==='claude'?'查看剩余额度':'刷新余额');
+    const label=this.text(this.queryingId===row.id?'查询中…':this.provider==='zcode'?'读取原 App 最新额度':this.provider==='claude'?'查看剩余额度':this.provider==='antigravity'?'刷新额度':'刷新余额');
     const refresh=this.button('',()=>this.perform({action:'details',id:row.id,refresh:true}));
     refresh.title=label;refresh.setAttribute('aria-label',label);refresh.className='accounts-usage-refresh';
     refresh.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>';
@@ -153,7 +153,7 @@ class DesktopClientAccountsPanel {
     const usage=row.usage||row.quota;
     if(row.kind==='api'&&!usage?.balance)return;
     const heading=this.node('div',undefined,'accounts-client-usage-heading');
-    heading.append(this.node('strong',this.provider==='zcode'?'今日剩余额度':this.provider==='claude'?'剩余额度':'账户余额'));
+    heading.append(this.node('strong',this.provider==='zcode'?'今日剩余额度':this.provider==='claude'||this.provider==='antigravity'?'剩余额度':'账户余额'));
     box.append(heading);
     const results=this.node('div',undefined,'accounts-client-usage-results');
     let shown=false;
@@ -163,8 +163,9 @@ class DesktopClientAccountsPanel {
       if(wallet.toppedUp!=null||wallet.granted!=null)line.append(this.node('small',[wallet.toppedUp!=null?this.text('充值余额：')+wallet.toppedUp:'',wallet.granted!=null?this.text('赠送余额：')+wallet.granted:''].filter(Boolean).join(' · '),'account-reset-time'));
       results.append(line);shown=true;
     }
-    const unavailable=this.provider==='claude'?'暂未提供额度信息':'余额信息暂不可用',failure=this.provider==='claude'?'额度查询失败':'余额查询失败';
-    if(!shown)results.append(this.node('span',usage?.source==='nativeSnapshot'?'原 App 暂无当前账号的今日额度记录':usage?.status==='error'?(usage.error||failure):usage?.status==='loading'?'查询中…':usage?.status==='unsupported'?unavailable:!usage&&this.provider==='claude'?'尚未查询':!usage&&this.provider==='zcode'?'正在读取额度…':!usage?'正在读取余额…':unavailable,'account-muted'));
+    const quotaLike=this.provider==='claude'||this.provider==='antigravity';
+    const unavailable=quotaLike?'暂未提供额度信息':'余额信息暂不可用',failure=quotaLike?'额度查询失败':'余额查询失败';
+    if(!shown)results.append(this.node('span',usage?.source==='nativeSnapshot'?'原 App 暂无当前账号的今日额度记录':usage?.status==='error'?(usage.error||failure):usage?.status==='loading'?'查询中…':usage?.status==='unsupported'?unavailable:!usage&&this.provider==='claude'?'尚未查询':!usage&&(this.provider==='zcode'||this.provider==='antigravity')?'正在读取额度…':!usage?'正在读取余额…':unavailable,'account-muted'));
     if(shown&&usage?.status==='error')results.append(this.node('small',this.text(usage.error||failure)+' · '+this.text('保留上次结果，数据尚未更新'),'account-muted'));
     box.append(results);
   }

@@ -198,6 +198,7 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
             session = server.auth.sessions.get(key)
             return bool(session and server.auth.valid(session) and server.auth.permitted(session["ip"]))
     notifications.mobile_push.session_valid = valid_push_session
+    bridge.accounts.monitor.mobile_quota = notifications.quota_notice
     for listener in servers:
         listener.notifications = notifications
     def stop_signal(signum, frame):

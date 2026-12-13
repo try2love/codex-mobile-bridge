@@ -128,6 +128,10 @@ class GatewayServer(ThreadingHTTPServer):
             self.desktop_uploads = DesktopUploads(data_dir) if data_dir else None
             self.history_transfer = HistoryTransfer(data_dir, HistorySources(bridge, self.desktop_sessions, self.desktop_uploads)) if data_dir else None
             self.cli_connections = CliConnections(data_dir, lambda: [self.bridge, self.desktop_sessions], private_json) if data_dir else None
+            if (self.desktop_sessions is not None
+                    and getattr(self.bridge, 'accounts', None) is not None
+                    and getattr(self.bridge.accounts, 'monitor', None) is not None):
+                self.bridge.accounts.monitor.desktop_quota_reader = self.desktop_sessions.antigravity_quota_snapshots
             self.instance_id = secrets.token_hex(16)
             self.auth = Auth(config["auth"], data_dir, transfer_usage=transfer_usage)
             self.origins = set(config["origins"])

@@ -23,18 +23,35 @@ def account_identity(owner, fallback):
 
 def events(account, previous, now, preferences):
     result = []
+    provider = str(account.get('providerLabel') or 'Codex').strip() or 'Codex'
     for bucket in account.get('limits', []):
+        bucket_name = str(bucket.get('name') or '').strip()
         for window in bucket.get('windows', []):
             key = bucket['id'] + ':' + window['kind']
             before = previous.get(key, {})
             remaining, reset = window.get('remainingPercent'), window.get('resetsAt')
-            if remaining is None or reset is None:
+            if remaining is None:
                 continue
-            if preferences['lowQuota'] and remaining <= 10 and reset > now:
-                result.append(('lowQuota', f'{key}:{reset}', 'Codex 额度不足', '某个额度窗口剩余不超过 10%，请打开账号与额度查看。'))
-            if (preferences['quotaReset'] and before.get('resetsAt')
+            pool_desc = f'{bucket_name} ({window["kind"]})' if bucket_name else window.get('kind', '')
+            if preferences['lowQuota'] and remaining <= 10 and reset is not None and reset > now:
+                body = (
+                    f'{pool_desc} 剩余 {remaining:.1f}%（不超过 10%），请打开账号与额度查看。'
+                    if account.get('providerLabel')
+                    else '某个额度窗口剩余不超过 10%，请打开账号与额度查看。'
+                )
+                result.append(('lowQuota', f'{key}:{reset}', f'{provider} 额度不足', body))
+            reset_body = (
+                f'{pool_desc} 额度窗口已重置，可用额度已恢复至 {remaining:.1f}%。'
+                if account.get('providerLabel')
+                else '额度窗口已更新，查询已确认可用额度增加。'
+            )
+            if (preferences['quotaReset'] and before.get('resetsAt') and reset is not None
                     and reset > before['resetsAt'] and remaining > before.get('remainingPercent', 100)):
-                result.append(('quotaReset', f'{key}:{reset}', 'Codex 额度已恢复', '额度窗口已更新，查询已确认可用额度增加。'))
+                result.append(('quotaReset', f'{key}:{reset}', f'{provider} 额度已恢复', reset_body))
+            elif (preferences['quotaReset'] and account.get('providerLabel')
+                  and before.get('resetsAt') and reset is None
+                  and remaining >= 99.9 and before.get('remainingPercent', 100) < 99.9):
+                result.append(('quotaReset', f"{key}:reset:{before['resetsAt']}", f'{provider} 额度已恢复', reset_body))
     if preferences['resetExpiry']:
         for card in (account.get('resetCredits') or {}).get('credits') or []:
             expiry = card.get('expiresAt')
@@ -71,6 +88,8 @@ class AccountMonitor:
         self.current_checked = 0
         self.global_watch_path = manager.root/'global-reset-watch.json'
         self.global_watch = read_json(self.global_watch_path, {})
+        self.desktop_quota_reader = None
+        self.mobile_quota = None
         self.continuation = QuotaContinuation(self)
 
     def adopt_identity(self, identity, aliases):
@@ -127,13 +146,20 @@ class AccountMonitor:
         self.global_watch.update({kind: time.time() for kind in GLOBAL_REMINDERS})
         write_json(self.global_watch_path, self.global_watch)
 
+    def _destinations(self, config, kind):
+        targets = channels(config)
+        if (kind in ('lowQuota', 'quotaReset') and config.get('mobileEnabled')
+                and callable(getattr(self, 'mobile_quota', None))):
+            targets['mobile'] = 'mobile-quota'
+        return targets
+
     def deliver(self, identity, event):
         kind, key, title, body = event
         config = settings(self.notification_data_dir)
         now = time.time()
         delivered = True
         before = copy.deepcopy(self.ledger)
-        for channel, destination in channels(config).items():
+        for channel, destination in self._destinations(config, kind).items():
             ledger_key = '|'.join((identity, kind, key, destination))
             if self.ledger.get(ledger_key, {}).get('sent'):
                 continue
@@ -141,11 +167,14 @@ class AccountMonitor:
                 delivered = False
                 continue
             current = settings(self.notification_data_dir)
-            if (self.closed.is_set() or not self.preferences[kind] or channels(current).get(channel) != destination or
+            if (self.closed.is_set() or not self.preferences[kind] or self._destinations(current, kind).get(channel) != destination or
                     kind in GLOBAL_REMINDERS and (not self.manager.reset_dynamic_enabled or float(key) <= self.global_watch.get(kind, 0))):
                 continue
             try:
-                if channel == 'webhook' or channel.startswith('webhook:'):
+                if channel == 'mobile':
+                    provider = 'antigravity' if identity.startswith('antigravity:') else 'codex'
+                    self.mobile_quota(provider, kind, hashlib.sha256(ledger_key.encode()).hexdigest(), title, body)
+                elif channel == 'webhook' or channel.startswith('webhook:'):
                     publish_webhook(webhook_channel_config(current, channel), title, body, current['clickBase'], event='account.' + kind,
                                     event_id=hashlib.sha256((identity + '|' + kind + '|' + key).encode()).hexdigest())
                 else:
@@ -189,9 +218,30 @@ class AccountMonitor:
         for event in pending:
             self.deliver('global', event)
 
+    def _scan_desktop_quotas(self):
+        reader = self.desktop_quota_reader
+        if not callable(reader) or not (self.preferences.get('lowQuota') or self.preferences.get('quotaReset')):
+            return
+        try:
+            snapshots = reader() or []
+        except Exception:
+            return
+        for item in snapshots:
+            if self.closed.is_set() or not isinstance(item, dict):
+                return
+            identity = str(item.get('id') or '').strip()
+            usage = item.get('usage')
+            if not identity or not isinstance(usage, dict) or usage.get('status') != 'ready':
+                continue
+            observed = {**usage, 'providerLabel': 'Antigravity'}
+            self.observe(identity, observed)
+
     def scan(self):
         if self.closed.is_set() or not any(self.preferences.values()):
             return
+        quota = self.preferences.get('lowQuota') or self.preferences.get('quotaReset')
+        if quota and self._destinations(settings(self.notification_data_dir), 'lowQuota'):
+            self._scan_desktop_quotas()
         if not getattr(self.manager.bridge, 'observation_enabled', lambda: True)():
             return
         try:
@@ -199,7 +249,8 @@ class AccountMonitor:
         except Exception:
             self.continuation.error = '额度自动继续检查暂不可用，将在下一次检查时重试。'
         # Reminder polling needs a channel; quota continuation above is independent.
-        if not channels(settings(self.notification_data_dir)):
+        config = settings(self.notification_data_dir)
+        if not channels(config) and not (quota and self._destinations(config, 'lowQuota')):
             return
         if any(self.preferences[k] for k in GLOBAL_REMINDERS):
             self.scan_global_reset()
