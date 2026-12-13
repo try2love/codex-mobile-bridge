@@ -52,11 +52,11 @@ class GatewayControl:
         self.closed = threading.Event()
         self.worker = None
 
-    def start(self, shutdown, pairing=None, instance_id=None, auth=None, account=None, notifications=None, accounts=None, harness=None, desktop_sessions=None, cli_access=None, network_adaptation=None, cloud=None, restart_impact=None, network_settings=None):
+    def start(self, shutdown, pairing=None, instance_id=None, auth=None, account=None, accounts=None, harness=None, desktop_sessions=None, cli_access=None, network_adaptation=None, cloud=None, restart_impact=None, network_settings=None, supports_notifications=False):
         from bridge.features.accounts.account import AccountError
         self.pairing_dir = Path(tempfile.mkdtemp(prefix=".pairing-", dir=self.path.parent))
         self.record.update(networkSettingsManagement=network_settings is not None, restartImpact=restart_impact is not None, pairingDir=self.pairing_dir.name, instanceId=instance_id, deviceManagement=auth is not None,
-                           desktopSessionsManagement=desktop_sessions is not None, harnessManagement=harness is not None, accountsManagement=accounts is not None, accountManagement=account is not None, cliAccessManagement=cli_access is not None, notificationManagement=notifications is not None, networkAdaptationManagement=network_adaptation is not None, cloudManagement=cloud is not None)
+                           desktopSessionsManagement=desktop_sessions is not None, harnessManagement=harness is not None, accountsManagement=accounts is not None, accountManagement=account is not None, cliAccessManagement=cli_access is not None, supportsNotifications=supports_notifications, networkAdaptationManagement=network_adaptation is not None, cloudManagement=cloud is not None)
         self.request_path.unlink(missing_ok=True)
         private_json(self.path, self.record)
         def watch_requests(wait):
@@ -100,8 +100,6 @@ class GatewayControl:
                                 result = {'ok': True, 'result': restart_impact()}
                             elif payload.get('action') == 'devices' and auth:
                                 result = {'ok': True, 'result': auth.manage(payload.get('value', {}))}
-                            elif payload.get('action') == 'notification-watches' and notifications:
-                                result = {'ok': True, 'result': notifications(payload.get('value', {}))}
                             elif payload.get('action') == 'network-adaptation' and network_adaptation:
                                 result = {'ok': True, 'result': network_adaptation(payload.get('value', {}))}
                             elif payload.get('action') == 'network-settings' and network_settings:

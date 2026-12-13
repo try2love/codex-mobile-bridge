@@ -55,14 +55,15 @@ class NotificationTests(unittest.TestCase):
                 return self
             def session(self, thread, **kwargs):
                 return session
+            store = {}
         self.source = Source()
         self.manager = Notifications(self.source, self.directory, lambda: ['http://10.0.0.1:8787', 'https://example.com'])
         save_settings(self.directory, {'enabled': True, 'topic': 'test', 'token': 'secret-token',
                                        'includeTitle': False, 'mobileEnabled': False})
-        self.manager.watch(self.thread, 'remote', True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'off'})
 
     def test_opt_in_answer_preview_uses_completed_turn_and_excludes_tools(self):
-        self.manager.watch(self.thread, 'remote', True, True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
         self.session.state = {'title': 'Title', 'requests': [], 'turns': []}
         save_settings(self.directory, {'includeAnswer': True})
         with patch('bridge.features.notifications.channels.publish') as send:
@@ -80,7 +81,7 @@ class NotificationTests(unittest.TestCase):
             self.assertNotIn('private', body)
 
     def test_queued_preview_obeys_disabled_setting_and_cannot_use_another_turn(self):
-        self.manager.watch(self.thread, 'remote', True, True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
         row = {'id': self.thread, 'host': 'remote'}
         config = settings(self.directory)
         target = self.manager._targets(config)['ntfy']
@@ -105,8 +106,7 @@ class NotificationTests(unittest.TestCase):
         other = str(uuid.uuid4())
         self.source.notification_candidates = lambda: [{'id': other, 'host': 'local'}]
         self.source.notification_session = lambda identifier: self.session
-        self.source.store = type('Store', (), {'get': lambda _, identifier: {}})()
-        self.manager.watch(self.thread, 'remote', False)
+        self.manager.policy(self.thread, 'remote', {'requests': 'off', 'completion': 'off'})
         with patch.object(self.source, 'session', side_effect=AssertionError('history read')), patch('bridge.features.notifications.channels.publish') as send:
             self.manager.scan()
             self.assertEqual(send.call_count, 1)
@@ -130,7 +130,6 @@ class NotificationTests(unittest.TestCase):
 
     def test_global_policy_inheritance_and_explicit_overrides_survive_restart(self):
         other = str(uuid.uuid4())
-        self.source.store = type('Store', (), {'get': lambda _, identifier: {}})()
         self.assertTrue(self.manager.policy(other, 'local')['notifyOnRequest'])
         self.manager.defaults({'requests': False, 'completion': True})
         self.assertFalse(self.manager.policy(other, 'local')['notifyOnRequest'])
@@ -139,7 +138,6 @@ class NotificationTests(unittest.TestCase):
         other_manager = Notifications(self.source, self.directory)
         self.assertTrue(other_manager.policy(other, 'local')['notifyOnRequest'])
         self.assertFalse(other_manager.policy(other, 'local')['notifyOnCompletion'])
-        # Legacy explicit choices are independent of the new defaults.
         self.assertFalse(other_manager.policy(self.thread, 'remote')['notifyOnCompletion'])
         other_manager.close()
 
@@ -742,12 +740,12 @@ class NotificationTests(unittest.TestCase):
             self.manager.scan();self.assertFalse(self.session.watched)
             self.assertFalse(send.called)
 
-    def test_coalesces_pending_requests_and_unwatch_releases(self):
+    def test_coalesces_pending_requests_and_releases_when_both_notifications_disabled(self):
         self.session.state['requests'].append({'id': 2, 'method': 'item/permissions/requestApproval', 'params': {}})
         with patch('bridge.features.notifications.channels.publish') as send:
             self.manager.scan();self.assertEqual(send.call_count, 1)
             self.assertIn('2 项', send.call_args.args[2])
-            self.manager.watch(self.thread, 'remote', False)
+            self.manager.policy(self.thread, 'remote', {'requests': 'off', 'completion': 'off'})
             self.manager.scan();self.assertFalse(self.session.watched)
 
     def test_async_question_is_detected(self):
@@ -776,16 +774,32 @@ class NotificationTests(unittest.TestCase):
         self.session.state = {'title': 'Private project', 'turns': [
             {'turnId': turn_id, 'status': status, 'items': []} for turn_id, status in rows]}
 
-    def test_completion_option_is_per_host_and_defaults_off_for_existing_watches(self):
-        write_json(self.directory/'notification-watches.json', [{'id': self.thread, 'host': 'remote'}])
-        self.assertFalse(self.manager.watch(self.thread, 'remote')['notifyOnCompletion'])
-        self.manager.watch(self.thread, 'local', True)
+    def test_retired_watches_are_ignored_without_migration(self):
+        thread = str(uuid.uuid4())
+        legacy = self.directory/'notification-watches.json'
+        write_json(legacy, [{'host': 'remote', 'id': thread, 'notifyOnCompletion': False}])
+        saved = self.directory/'notification-policies.json'
+        before = saved.read_bytes()
+        self.assertTrue(self.manager.policy(thread, 'remote')['notifyOnCompletion'])
+        self.assertEqual(saved.read_bytes(), before)
+        self.manager.defaults({'requests': False, 'completion': False})
+        self.assertFalse(self.manager.policy(thread, 'remote')['watching'])
+        self.assertNotIn(thread, [r['id'] for r in self.manager._selected()])
+        self.manager.policy(thread, 'remote', {'requests': 'off', 'completion': 'on'})
+        self.assertEqual([r['id'] for r in self.manager._selected()].count(thread), 1)
+        self.assertFalse(self.manager.policy(thread, 'remote')['notifyOnRequest'])
+        self.assertTrue(self.manager.policy(thread, 'remote')['notifyOnCompletion'])
+        self.assertFalse(json.loads(legacy.read_text())[0]['notifyOnCompletion'])
+
+    def test_completion_option_is_per_host(self):
+        self.assertFalse(self.manager.policy(self.thread, 'remote')['notifyOnCompletion'])
+        self.manager.policy(self.thread, 'local', {'requests': 'on', 'completion': 'off'})
         self.turns(('run', 'inProgress'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
-        self.assertTrue(self.manager.watch(self.thread, 'remote', True)['notifyOnCompletion'])
-        self.assertFalse(self.manager.watch(self.thread, 'local')['notifyOnCompletion'])
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.assertTrue(self.manager.policy(self.thread, 'remote')['notifyOnCompletion'])
+        self.assertFalse(self.manager.policy(self.thread, 'local')['notifyOnCompletion'])
         other = Notifications(self.source, self.directory)
-        self.assertTrue(other.watch(self.thread, 'remote')['notifyOnCompletion'])
+        self.assertTrue(other.policy(self.thread, 'remote')['notifyOnCompletion'])
         with patch('bridge.features.notifications.channels.publish') as send:
             other.scan()
             self.turns(('run', 'completed'))
@@ -793,15 +807,16 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual(send.call_count, 1)
             self.assertEqual(send.call_args.args[1], 'Codex 运行已完成')
         other.close()
-        self.assertFalse(self.manager.watch(self.thread, 'remote', False)['watching'])
-        self.assertFalse(self.manager.watch(self.thread, 'remote', True)['notifyOnCompletion'])
+        self.assertFalse(self.manager.policy(self.thread, 'remote', {'requests': 'off', 'completion': 'off'})['watching'])
+        self.assertFalse(self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'off'})['notifyOnCompletion'])
         for invalid in ('true', 1, []):
             with self.assertRaises(ValueError):
-                self.manager.watch(self.thread, 'remote', notify_on_completion=invalid)
+                self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': invalid})
 
     def test_completion_of_current_run_deduplicates_after_restart_and_hides_content(self):
         self.turns(('old', 'completed'), ('current', 'inProgress'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         with patch('bridge.features.notifications.channels.publish') as send:
             self.manager.scan();self.assertFalse(send.called)
             self.turns(('old', 'completed'), ('current', 'completed'))
@@ -816,7 +831,8 @@ class NotificationTests(unittest.TestCase):
 
     def test_fast_run_between_scans_notifies_but_paginated_history_does_not(self):
         self.turns(('last', 'completed'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         with patch('bridge.features.notifications.channels.publish') as send:
             self.turns(('older', 'completed'), ('last', 'completed'))
             self.manager.scan();self.assertFalse(send.called)
@@ -832,7 +848,8 @@ class NotificationTests(unittest.TestCase):
 
     def test_empty_chat_can_notify_first_fast_run_and_ignores_failed_or_stopped(self):
         self.turns()
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         with patch('bridge.features.notifications.channels.publish') as send:
             self.turns(('failed', 'failed'), ('stopped', 'interrupted'))
             self.manager.scan();self.assertFalse(send.called)
@@ -842,7 +859,8 @@ class NotificationTests(unittest.TestCase):
 
     def test_completion_retries_after_followup_and_restart_but_opt_out_cancels(self):
         self.turns(('run', 'inProgress'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         self.turns(('run', 'completed'))
         with patch('bridge.features.notifications.channels.publish', side_effect=OSError('offline')) as send:
             self.manager.scan();self.manager.scan();self.assertEqual(send.call_count, 1)
@@ -863,15 +881,16 @@ class NotificationTests(unittest.TestCase):
         self.turns(('new', 'completed'))
         with patch('bridge.features.notifications.channels.publish', side_effect=OSError('offline')):
             self.manager.scan()
-        self.manager.watch(self.thread, 'remote', notify_on_completion=False)
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'off'})
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         with patch('bridge.features.notifications.channels.publish') as send:
             self.manager.scan();self.assertFalse(send.called)
 
     def test_completion_offline_baseline_and_reconnect(self):
         self.session.connected = False
         self.turns(('old', 'completed'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
         with patch('bridge.features.notifications.channels.publish') as send:
             self.manager.scan()
             self.session.connected = True
@@ -886,7 +905,8 @@ class NotificationTests(unittest.TestCase):
 
     def test_completion_does_not_replace_pending_approvals_or_replay_after_global_disable(self):
         self.turns(('approval', 'inProgress'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         self.turns(('approval', 'completed'))
         self.session.state['requests'] = [{'id': 'approval', 'method': 'item/tool/requestUserInput', 'params': {}}]
         with patch('bridge.features.notifications.channels.publish') as send:
@@ -905,13 +925,14 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(settings(self.directory)['token'], '')
         for change in [{'server': 'https://user:pass@example.com'}, {'topic': '../bad'}, {'token': 'x\nInjected'}, {'enabled': 'yes'}]:
             with self.assertRaises(ValueError): save_settings(self.directory, change)
-        with self.assertRaises(KeyError): self.manager.watch(self.thread, 'unknown', True)
+        with self.assertRaises(KeyError): self.manager.policy(self.thread, 'unknown', {'requests': 'on', 'completion': 'off'})
 
     def test_bark_only_subscription_sends_requests_and_opt_in_completion(self):
-        self.manager.watch(self.thread, 'remote', False)
+        self.manager.policy(self.thread, 'remote', {'requests': 'off', 'completion': 'off'})
         save_settings(self.directory, {'enabled': False, 'topic': '', 'barkEnabled': True, 'barkKey': 'device-key'})
         self.turns(('current', 'inProgress'))
-        result = self.manager.watch(self.thread, 'remote', True, True)
+        result = self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         self.assertTrue(result['available'])
         with patch('bridge.features.notifications.channels.publish') as ntfy, patch('bridge.features.notifications.channels.publish_bark') as bark:
             self.turns(('current', 'completed'))
@@ -923,10 +944,11 @@ class NotificationTests(unittest.TestCase):
             self.assertTrue(bark.call_args.args[3].endswith('~remote'))
 
     def test_pushplus_only_subscription_sends_requests_and_opt_in_completion(self):
-        self.manager.watch(self.thread, 'remote', False)
+        self.manager.policy(self.thread, 'remote', {'requests': 'off', 'completion': 'off'})
         save_settings(self.directory, {'enabled': False, 'topic': '', 'pushplusEnabled': True, 'pushplusToken': 'pushplus-token'})
         self.turns(('current', 'inProgress'))
-        result = self.manager.watch(self.thread, 'remote', True, True)
+        result = self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         self.assertTrue(result['available'])
         with patch('bridge.features.notifications.channels.publish') as ntfy, patch('bridge.features.notifications.channels.publish_pushplus') as bark:
             self.turns(('current', 'completed'))
@@ -942,8 +964,9 @@ class NotificationTests(unittest.TestCase):
         for failing in ('ntfy', 'bark'):
             with self.subTest(failing=failing):
                 self.turns((failing, 'inProgress'))
-                self.manager.watch(self.thread, 'remote', notify_on_completion=False)
-                self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+                self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'off'})
+                self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+                self.manager.scan()
                 self.turns((failing, 'completed'))
                 with patch('bridge.features.notifications.channels.publish', side_effect=OSError('secret-token') if failing == 'ntfy' else None) as ntfy, \
                         patch('bridge.features.notifications.channels.publish_bark', side_effect=OSError('device-key') if failing == 'bark' else None) as bark:
@@ -963,7 +986,8 @@ class NotificationTests(unittest.TestCase):
 
     def test_new_bark_destination_does_not_replay_completed_history(self):
         self.turns(('old', 'completed'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         save_settings(self.directory, {'barkEnabled': True, 'barkKey': 'first-device'})
         with patch('bridge.features.notifications.channels.publish') as ntfy, patch('bridge.features.notifications.channels.publish_bark') as bark:
             self.manager.scan();self.assertFalse(bark.called)
@@ -986,14 +1010,15 @@ class NotificationTests(unittest.TestCase):
             self.manager.scan();self.assertEqual((ntfy.call_count, bark.call_count), (1, 2))
             save_settings(self.directory, {'topic': 'second-topic'})
             self.manager.scan();self.assertEqual((ntfy.call_count, bark.call_count), (2, 2))
-            self.manager.watch(self.thread, 'local', True)
+            self.manager.policy(self.thread, 'local', {'requests': 'on', 'completion': 'off'})
             self.manager.scan();self.assertEqual((ntfy.call_count, bark.call_count), (3, 3))
         self.assertNotIn('second-device', (self.directory/'notification-delivery.json').read_text())
 
     def test_disabling_bark_cancels_completion_retry_without_disabling_ntfy(self):
         save_settings(self.directory, {'barkEnabled': True, 'barkKey': 'device-key'})
         self.turns(('run', 'inProgress'))
-        self.manager.watch(self.thread, 'remote', notify_on_completion=True)
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
+        self.manager.scan()
         self.turns(('run', 'completed'))
         with patch('bridge.features.notifications.channels.publish') as ntfy, patch('bridge.features.notifications.channels.publish_bark', side_effect=OSError('offline')) as bark:
             self.manager.scan()
@@ -1010,7 +1035,7 @@ class NotificationTests(unittest.TestCase):
         write_json(self.directory/'notification-delivery.json', {
             self.manager._delivery_key(row, 'approval'): {'delivered': True, 'time': 1},
             self.manager._delivery_key(row, 'run', completion=True): {'delivered': False, 'next': 0, 'time': 1}})
-        write_json(self.directory/'notification-watches.json', [{**row, 'notifyOnCompletion': True}])
+        self.manager.policy(self.thread, 'remote', {'requests': 'on', 'completion': 'on'})
         write_json(self.directory/'notification-completions.json', {json.dumps(['remote', self.thread]):
             {'anchor': 'run', 'running': [], 'pending': ['run']}})
         save_settings(self.directory, {'barkEnabled': True, 'barkKey': 'device-key'})

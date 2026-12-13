@@ -36,8 +36,8 @@ async function updateAppearance(theme){
   }
 }
 for(const button of appearanceButtons)button.onclick=()=>updateAppearance(button.dataset.setTheme);
-let snapshot,dirty=false,loading,startingUntil=0,startingTimer,activeTab='overview',activeMaintenanceTab='general',savedFields={},lastFeedback;
-let gatewayStartFailure=null,startingFor=null;
+let snapshot,dirty=false,loading,startingUntil=0,startingTimer,activeTab='overview',maintenanceView='advanced',savedFields={},lastFeedback;
+let gatewayStartFailure=null,startingFor=null,passwordRetry=null;
 let networkAdaptationState,networkAdaptationBusy=false,networkAdaptationRevision=0,networkAdaptationError='';
 const defaultWebhookBodyTemplate=JSON.stringify({event:'{{event}}',title:'{{title}}',body:'{{body}}',session_name:'{{session_name}}',url:'{{url}}'},null,2);
 let webhookTemplates={},revealedWebhookUrl='',webhookRevealRequest=0;
@@ -47,7 +47,9 @@ function webhookRow(){return webhookRows().find(row=>row.webhookId===webhookSele
 function webhookFields(){return {webhookName:webhookSelectedId==='legacy'?'默认 Webhook':$('webhook-name').value.trim(),webhookEnabled:$('webhook-enabled').checked,webhookProvider:$('webhook-provider').value,webhookSignEnabled:$('webhook-sign-enabled').checked,webhookBodyTemplate:$('webhook-body-template').value,clearWebhookUrl:$('clear-webhook-url').checked,clearWebhookHeaders:$('clear-webhook-headers').checked,clearWebhookSignSecret:$('clear-webhook-sign-secret').checked};}
 function webhookDirty(){return webhookCreating||!webhookSavedFields||JSON.stringify(webhookFields())!==JSON.stringify(webhookSavedFields)||!!(webhookUrlDraft()||$('webhook-headers').value||$('webhook-sign-secret').value);}
 function webhookDisplayName(row){return row.webhookId==='legacy'&&(!row.webhookName||row.webhookName==='默认 Webhook')?t('默认 Webhook'):row.webhookName||'';}
-function renderWebhookList(){const list=$('webhook-endpoint-list');list.replaceChildren();const rows=[...webhookRows()];if(!rows.some(row=>row.webhookId==='legacy'))rows.unshift({webhookId:'legacy',webhookName:'默认 Webhook'});for(const row of rows){const button=document.createElement('button');button.type='button';button.dataset.webhookId=row.webhookId;button.setAttribute('aria-current',String(!webhookCreating&&webhookSelectedId===row.webhookId));button.textContent=[webhookDisplayName(row),row.webhookUrlDisplay||'',t(row.webhookEnabled?'已启用':'未启用')].filter(Boolean).join(' · ');button.onclick=()=>selectWebhook(row.webhookId);list.append(button);}$('webhook-delete').hidden=webhookCreating||!webhookRows().some(row=>row.webhookId===webhookSelectedId);}
+function syncWebhookDelete(){
+  $('webhook-delete').hidden=webhookCreating||!webhookRows().some(row=>row.webhookId===webhookSelectedId);
+}
 function renderWebhookCopy(row){
   if(webhookSelectedId==='legacy'&&!webhookCreating)$('webhook-name').value=webhookDisplayName({...row,webhookId:'legacy'});
   $('webhook-url-saved').textContent=row.hasWebhookUrl?t('地址已保存：')+(row.webhookUrlDisplay||''):t('尚未保存地址');
@@ -66,10 +68,10 @@ function renderWebhookEditor(row){
   for(const id of ['clear-webhook-url','clear-webhook-headers','clear-webhook-sign-secret'])$(id).checked=false;
   renderWebhookCopy(row);webhookSavedFields=webhookFields();webhookRenderedRowSignature=JSON.stringify(row);
 }
-function selectWebhook(id){if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookSelectedId=id;webhookCreating=false;renderWebhookEditor(webhookRow());renderWebhookList();}
+function selectWebhook(id){if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookSelectedId=id;webhookCreating=false;renderWebhookEditor(webhookRow());syncWebhookDelete();}
 function webhookUrlDraft(){return $('webhook-url').value===revealedWebhookUrl?'':$('webhook-url').value.trim();}
 function selectedWebhookTemplate(config=webhookRow()){const provider=$('webhook-provider').value;return webhookTemplates[provider==='auto'?config.webhookResolvedProvider||'generic':provider]||webhookTemplates.generic||defaultWebhookBodyTemplate;}
-function switchWebhookTemplate(){const current=$('webhook-body-template').value;if(!current.trim()||(current===defaultWebhookBodyTemplate||Object.values(webhookTemplates).includes(current)))input('webhook-body-template',selectedWebhookTemplate());updateDirty();}
+function switchWebhookTemplate(){const current=$('webhook-body-template').value;if(!current.trim()||(current===defaultWebhookBodyTemplate||Object.values(webhookTemplates).includes(current)))input('webhook-body-template',selectedWebhookTemplate());}
 function hideWebhookUrl(){webhookRevealRequest++;if(revealedWebhookUrl&&$('webhook-url').value===revealedWebhookUrl)$('webhook-url').value='';revealedWebhookUrl='';$('webhook-url').type='password';$('webhook-url-eye').textContent=t('显示地址');$('webhook-url-eye').setAttribute('aria-label',t('显示地址'));}
 async function toggleWebhookUrl(){
   if($('webhook-url').type==='text'){hideWebhookUrl();updateDirty();return;}
@@ -89,10 +91,60 @@ function webhookHeaders(){
 }
 const busyActions=new Set();
 let saving=false,startPending=false,stopPending=false,cloudflaredBusy=false,cloudflaredResult=null,cloudflaredProgress=null;
-const titles={'desktop-sessions':'桌面会话',harness:'Harness 官方 Web',overview:t('概览'),network:t('网络访问'),devices:t('登录与设备'),notifications:t('消息通知'),advanced:t('应用与维护'),accounts:t('客户端与接入'),account:t('账户与额度'),updates:t('应用更新'),logs:t('运行日志')};
-const watchPanel=new WatchPanel({root:$('watches'),read:dataDir=>api.notificationWatches({action:'list',dataDir}),change:value=>api.notificationWatches(value)});
+const titles={'desktop-sessions':'桌面会话',harness:'Harness 官方 Web',overview:t('概览'),network:t('网络访问'),devices:t('登录与设备'),notifications:t('消息通知'),advanced:t('应用与维护'),accounts:t('客户端与接入'),account:t('账户与额度'),updates:t('软件更新'),logs:t('网关运行日志')};
+const noticePage=createNotificationPage();
+const updates=DesktopUpdates({
+  $,api,t,feedback,refresh,read:()=>snapshot,
+  visible:()=>activeTab==='advanced'&&maintenanceView==='updates',
+  hideBanner:()=>activeTab==='advanced',
+  installBlocker(){
+    if(dirty||devicePage?.hasDraft()||networkApplying||editedConnection&&connectionEdited(editedConnection))return '请先保存配置，再更新应用。';
+    if(cloudflaredBusy||startPending||$('save').disabled||busyActions.size)return '请等待当前操作完成后再更新。';
+  },
+  lock(locked){
+    $('settings').inert=locked;
+    if(locked)for(const id of ['start','stop','choose-data','install-cloudflared'])$(id).disabled=true;
+    else renderCloudflared();
+  }
+});
+const maintenance=DesktopMaintenance({
+  $,api,t,feedback,read:()=>snapshot,
+  startupSaved(result){
+    snapshotEvent++;
+    snapshot.preferences.autoStart=result.autoStart;
+    if(result.loginStartup)snapshot.loginStartup=result.loginStartup;
+    renderedSnapshot='';
+  },
+  async chooseDirectory(){
+    try{
+      const selected=await api.choose('data');
+      if(!selected||selected===snapshot.dataDir)return;
+      snapshotEvent++;
+      maintenance.reset();
+      if(loading)await loading;
+      await refresh(true);
+      if(snapshot.dataDir===selected)feedback('已切换网关目录，原来的网关进程继续运行。');
+    }catch(error){feedback(error.message,true);}
+  }
+});
+function pageHeader(title,parent,back){
+  const up=$('page-back');
+  $('page-title').textContent=title;
+  $('hero-card').hidden=!!parent;
+  up.hidden=!parent;
+  up.onclick=parent?back:null;
+  if(parent)up.setAttribute('aria-label',up.title=t('返回')+' '+parent);
+}
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!event.defaultPrevented&&!$('page-back').hidden&&!document.querySelector('dialog[open]')){
+    event.preventDefault();
+    $('page-back').click();
+  }
+});
 const harnessPanel=typeof HarnessPanel==='undefined'?null:new HarnessPanel({root:$('harness-panel'),api,t,feedback});
-const desktopConnections=typeof DesktopConnectionsPanel==='undefined'?null:new DesktopConnectionsPanel({root:$('desktop-connections'),api,feedback});
+const accountSummaryScope=value=>JSON.stringify([value?.dataDir,value?.runtime?.instanceId,value?.runtime?.running]);
+const desktopConnections=typeof DesktopConnectionsPanel==='undefined'?null:new DesktopConnectionsPanel({root:$('desktop-connections'),api,feedback,
+  summaryScope:()=>accountSummaryScope(snapshot),summaryRunning:()=>snapshot?.runtime?.running!==false});
 const desktopOverview=new DesktopOverview({
   root:document.querySelector('[data-panel="overview"]'),hero:$('hero-card'),
   api,connections:desktopConnections,selectTab:tab,reportError:showError,
@@ -102,11 +154,7 @@ $('codex-home').placeholder=codexPathExample;
 // Only these scalar controls submit through collect(). Client editors and instant-save
 // panels may mount inside the same form but own their values and validation.
 const gatewayFieldIds=new Set([
-  'login-startup','auto-start','codex-home','ipc-path','codex-bin',
-  'auth-mode','username','password','revoke-bound-devices','session-hours','mobile-enabled','mobile-app-links',
-  'security-enabled','address-enabled','address-name','pushplus-enabled','pushplus-token','clear-pushplus-token',
-  'ntfy-enabled','ntfy-server','ntfy-topic','ntfy-token','clear-token','bark-enabled','bark-server','bark-key',
-  'clear-bark-key','click-base','include-title'
+  'codex-home','ipc-path','codex-bin'
 ]);
 function fields(){return [...$('settings').querySelectorAll('input,textarea,select')].filter(node=>gatewayFieldIds.has(node.id));}
 function fieldValue(node){return node.type==='checkbox'?node.checked:node.value;}
@@ -153,9 +201,10 @@ function updateDirty(){
   $('dirty-dot').hidden=!dirty;
   $('dirty-label').textContent=dirty?t('有未保存的修改')+' ('+changes.length+')':t('配置已保存');
   renderSaveBar();
+  devicePage?.sync();
   refreshConnectionControls();
   renderCredentialMigration();
-  $('choose-data').disabled=cloudflaredBusy||credentialMigrationBusy;
+  $('choose-data').disabled=saving||cloudflaredBusy||credentialMigrationBusy;
 }
 function renderSaveBar(){
   const bar=$('save-bar'),hidden=!dirty||activeTab==='network';
@@ -174,7 +223,7 @@ function feedback(text,error=false){
   toastTimer=setTimeout(dismissToast,5000);
 }
 $('toast-close').onclick=dismissToast;
-function revealField(node){
+function revealField(node,message){
   if(!node)return;
   const panel=node.closest('[data-panel]');if(panel)tab(panel.dataset.panel);
   const client=node.closest('[data-client-config]')?.dataset.clientConfig;
@@ -183,22 +232,22 @@ function revealField(node){
   const dialog=node.closest('dialog');if(dialog&&!dialog.open)dialog.showModal();
   node.scrollIntoView({block:'center',behavior:'instant'});node.focus({preventScroll:true});
 }
-function focusField(node){
+function focusField(node,message){
   if(!node)return;
-  revealField(node);
+  revealField(node,message);
   document.querySelectorAll('[aria-invalid="true"]').forEach(item=>item.removeAttribute('aria-invalid'));
   node.setAttribute('aria-invalid','true');
   node.addEventListener('input',()=>node.removeAttribute('aria-invalid'),{once:true});
 }
 function unwrapValidation(value){if(value?.validationError)throw Object.assign(Error(value.validationError.message),{validation:value.validationError});return value;}
-function showError(error){
+function showError(error,report){
   const location=error.validation;
   if(location?.connectionId&&editedConnection?.id!==location.connectionId&&!$('connection-'+location.connectionId+'-'+location.field)){
     const row=snapshot?.preferences.connections.find(item=>item.id===location.connectionId);
     if(row)openConnectionEditor(row);
   }
-  if(location)focusField($(location.connectionId?'connection-'+location.connectionId+'-'+location.field:location.field));
-  feedback(error.message,true);
+  if(location)focusField($(location.connectionId?'connection-'+location.connectionId+'-'+location.field:location.field),error.message);
+  if(!report?.(error.message,true))feedback(error.message,true);
 }
 
 function moduleName(name){return ({account:'accounts','desktop-sessions':'accounts',harness:'accounts',updates:'advanced',logs:'advanced'})[name]||name;}
@@ -224,10 +273,10 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
   if(name!==previous)closeNetworkPairing();
   activeTab=name;
   document.body.dataset.activeTab=name;
-  if(name==='advanced')activeMaintenanceTab=['updates','logs'].includes(requested)?requested:'general';
-  if(name!=='notifications')hideWebhookUrl();
+  if(name==='advanced')maintenanceView=requested;
+  if(previous==='notifications')noticePage.leave();
   if(name!=='accounts'&&typeof claudeCliAccessPanel!=='undefined')claudeCliAccessPanel?.clear();
-  document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=moduleName(node.dataset.panel)!==name);
+  document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=name==='advanced'?node.dataset.panel!==requested:moduleName(node.dataset.panel)!==name);
   desktopConnections?.syncPolling();
   if(name==='network')void window.CloudPanel?.refreshDirectory();
   if(name==='accounts'){
@@ -242,28 +291,37 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
     node.classList.toggle('active',current);
     if(current)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');
   });
-  window.GatewayLayout?.tab(name,{section:requested});$('page-title').textContent=t(titles[name]);
+  window.GatewayLayout?.tab(name);
+  if(previous==='devices'&&name!=='devices')devicePage?.leave();
+  const nested=name==='advanced'&&requested!==name;
+  pageHeader(t(titles[nested?requested:name]),nested&&t('应用与维护'),()=>{
+    tab('advanced');
+    document.querySelector('.maintenance [data-jump="'+requested+'"]')?.focus();
+  });
   if(snapshot){
     if(previous==='overview'||previous==='network')renderSaveBar();
     else updateDirty();
-    if(name==='advanced')renderUpdate();
-    else renderUpdateBanner(snapshot.update);
+    if(name==='advanced')updates.render();
+    else updates.banner(snapshot.update);
   }
-  if(name==='advanced')loadLogs();
-  if(name==='devices')loadDevices();
-  loadVisibleSecrets();
+  if(name==='devices')devicePage?.enter();
+  if(name==='advanced'){
+    if(nested)$('page-back').focus({preventScroll:true});
+    if(requested==='logs')void maintenance.logs();
+    if(requested==='advanced'&&snapshot)void maintenance.transfer();
+    window.scrollTo?.(0,0);
+  }
   if(name==='accounts')quotaContinuationToggle?.refresh();
   if(name==='overview')desktopOverview.refreshClients();
   desktopOverview.widgets.syncVisibility();
-  if(snapshot&&(name==='notifications'||name==='advanced'))renderNotificationStatus(snapshot);
+  if(snapshot&&name==='notifications')renderNotificationStatus(snapshot);
   if(snapshot&&name==='network')renderTransferEntries(snapshot);
   refreshSnapshotDetails();
   if(['desktop-sessions','harness'].includes(requested))document.querySelectorAll('[data-panel="'+requested+'"] > details').forEach(node=>node.open=true);
 }
 document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>tab(button.dataset.tab));
 document.querySelectorAll('[data-jump]').forEach(button=>button.onclick=()=>tab(button.dataset.jump));
-$('settings').oninput=$('settings').onchange=()=>{if(snapshot){$('revoke-bound-devices-option').hidden=!$('password').value;updateDirty();}};
-$('login-startup').onchange=()=>{if($('login-startup').checked)$('auto-start').checked=true;$('auto-start').disabled=$('login-startup').checked;updateDirty();};
+$('settings').oninput=$('settings').onchange=()=>{if(snapshot)updateDirty();};
 function renderNetworkAdaptation(value=networkAdaptationState){
   if(value!==undefined)networkAdaptationState=value;
   const box=$('network-adaptation-enabled'),known=typeof networkAdaptationState?.enabled==='boolean';
@@ -300,7 +358,7 @@ function renderGatewayActions(){
   const blocked=networkApplying||saving||cloudflaredBusy||stopPending;
   $('start').disabled=blocked||!snapshot||running||starting;
   $('start').setAttribute('aria-busy',String(starting));
-  $('stop').disabled=networkApplying||!running||startPending||stopPending;
+  $('stop').disabled=saving||networkApplying||!running||startPending||stopPending;
   $('stop').setAttribute('aria-busy',String(stopPending));
   $('overview-workbench').disabled=!running||!snapshot.urls?.length;
   if(!snapshot)return;
@@ -315,72 +373,70 @@ function renderGatewayActions(){
 function renderNotificationStatus(value){
   const running=value.runtime.running;
   const notificationsEnabled=value.notifications.enabled||value.notifications.barkEnabled||value.notifications.pushplusEnabled||value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled)||value.notifications.webhookEnabled;
-  const channelKeys={'bark-enabled':'barkEnabled','ntfy-enabled':'enabled','pushplus-enabled':'pushplusEnabled','webhook-enabled':'webhookEnabled','mobile-enabled':'mobileEnabled'};
-  for(const status of document.querySelectorAll('[data-notification-status]'))status.textContent=t((status.dataset.notificationStatus==='webhook-enabled'?value.notifications.webhookEndpoints?.some(row=>row.webhookEnabled):value.notifications[channelKeys[status.dataset.notificationStatus]])?'已启用':'未启用');
   const addressReady=value.notifications.addressEnabled&&notificationsEnabled;
   const addressHint=!value.notifications.addressEnabled?t('入口通知未开启，网关启动或地址变化时不会自动通知你。'):!notificationsEnabled?t('请启用至少一个通知通道，并发送测试通知。'):t('入口通知已开启，每次启动网关都会发送地址，入口变化后补发更新。请先确认手机能收到测试通知。');
   const addressRecords=Object.values(value.addressNotificationStatus?.deliveries||{});
   const addressFailed=addressRecords.some(record=>record.error);
   const securityFailed=Object.values(value.securityNotificationStatus||{}).some(row=>Object.values(row).some(delivery=>delivery?.error));
-  $('security-notification-state').textContent=securityFailed?t('封禁通知发送失败，将自动重试。'):!notificationsEnabled?t('请启用至少一个通知通道，并发送测试通知。'):'';
+  $('security-notification-state').textContent=securityFailed?t('封禁通知发送失败，将自动重试。'):'';
   $('address-notification-state').textContent=addressHint+(addressReady&&addressFailed?' '+t('部分入口通知发送失败，将自动重试。'):'');
-  $('update-address-state').hidden=!value.preferences.tunnel;
-  $('update-address-state').textContent=addressHint;
+  $('notice-address-error').textContent=addressReady&&addressFailed?t('部分入口通知发送失败，将自动重试。'):'';
+  noticePage.render(value);
   for(const [channel,id] of [['ntfy','notification-detail'],['bark','bark-detail'],['pushplus','pushplus-detail'],['webhook','webhook-detail']]){
-    const status=value.notificationStatus[channel]||(channel==='ntfy'?value.notificationStatus:{});
-    $(id).textContent=t(status.error)||(status.lastSent?t('最近一次发送：')+new Date(status.lastSent*1000).toLocaleString(BridgeI18n.locale()):t('尚无发送记录'));
+    const key=channel==='webhook'&&webhookSelectedId!=='legacy'?'webhook:'+webhookSelectedId:channel;
+    $(id).textContent=noticePage.detail(value.notificationStatus,key).map(part=>part.text).join(' · ');
   }
-  $('notification-readiness').textContent=!notificationsEnabled?t('尚未开启手机通知：填写并保存后，先发送测试通知。'):!running?t('网关尚未启动：可以先测试通知接收，聊天提醒需要启动网关。'):!value.runtime.supportsNotifications?t('当前网关版本不支持聊天提醒。请用上方的网关状态条停止并重新启动网关，再刷新手机网页。'):t('网关已就绪：在手机聊天中点击“提醒”，勾选“开启聊天提醒”并保存。');
+  $('notification-readiness').textContent=!notificationsEnabled?t('尚未开启手机通知：填写并保存后，先发送测试通知。'):!running?t('网关尚未启动：可以先测试通知接收，聊天提醒需要启动网关。'):!value.runtime.supportsNotifications?t('当前网关版本不支持聊天提醒。请用上方的网关状态条停止并重新启动网关，再刷新手机网页。'):t('网关已就绪。可在手机的聊天菜单中打开“聊天通知设置”。');
 }
 function refreshSnapshotDetails(){
   if(!snapshot)return;
   if(activeTab==='network'||activeTab==='overview')openCloudPanel();
   void window.CloudPanel?.refreshStatus(snapshot);
-  if(activeTab==='notifications')void watchPanel.refresh(snapshot);
 }
 function render(value){
-  $('login-startup-setting').hidden=$('login-startup-hint').hidden=!value.loginStartup?.supported;
-  $('login-startup-hint').textContent=t(value.loginStartup?.requiresApproval?'请在系统设置的登录项中允许此应用。':'开启后，登录电脑时自动启动网关。');
   if(snapshot&&(snapshot.runtime.instanceId!==value.runtime.instanceId||snapshot.dataDir!==value.dataDir)){resetPairing();connectionSetupState.clear();}
-  if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();watchPanel.clear();devicesState=null;devicesDirty=false;$('device-list').replaceChildren();$('auto-blocks').replaceChildren();}
-  const appearanceChanged=snapshot?.dataDir!==value.dataDir;
-  snapshot=value;if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
+  if(snapshot&&snapshot.dataDir!==value.dataDir){hideWebhookUrl();webhookSavedFields=null;webhookCreating=false;webhookSelectedId='legacy';resetSecretFields();harnessPanel?.clear();if(activeTab==='accounts'&&!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();noticePage.reset();devicePage?.reset();maintenance.reset();dirty=false;}
+  const appearanceChanged=snapshot?.dataDir!==value.dataDir,accountScopeChanged=snapshot&&accountSummaryScope(snapshot)!==accountSummaryScope(value);
+  snapshot=value;
+  if(accountScopeChanged){
+    desktopConnections?.resetHomeWallets?.();
+    if(activeTab==='accounts'&&!$('clients-page').classList.contains('configuration-open'))void desktopConnections?.readVisibleClients?.(true);
+  }
+  if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
   if(appearanceChanged)credentialMigrationError='';
   renderCredentialMigration();
   if(!networkAdaptationBusy){if(typeof value.networkAdaptation?.enabled==='boolean')networkAdaptationError='';renderNetworkAdaptation(value.networkAdaptation??null);}
   if(running||value.runtime.portOccupied){startingUntil=0;clearTimeout(startingTimer);}
-  $('credentials').disabled=!value.credentialsAvailable;
+
   renderNotificationStatus(value);
-  $('data-dir').textContent=value.dataDir;
+  maintenance.render();
+  if(appearanceChanged&&activeTab==='advanced'){
+    if(maintenanceView==='logs')void maintenance.logs();
+    if(maintenanceView==='advanced')void maintenance.transfer();
+  }
   if(!running||networkPairing?.transfer&&!value.preferences.lan)closeNetworkPairing();
   prunePairing(value.urls);
   if(activeTab==='network')renderTransferEntries(value);
   if(!dirty){
-    const p=value.preferences,n=value.notifications;
+    const p=value.preferences;
     for(const [id,key] of [['codex-home','codexHome'],['ipc-path','ipcPath'],['codex-bin','codexBin']])input(id,p[key]);
-    $('login-startup').checked=!!(value.loginStartup?.enabled||value.loginStartup?.requiresApproval);$('auto-start').checked=p.autoStart;$('auto-start').disabled=!!(value.loginStartup?.enabled||value.loginStartup?.requiresApproval);
-    input('auth-mode',value.auth.mode);input('session-hours',value.auth.sessionHours??12);input('username',value.auth.username);$('revoke-bound-devices').checked=true;$('revoke-bound-devices-option').hidden=!$('password').value;
-    $('mobile-enabled').checked=!!n.mobileEnabled;$('mobile-app-links').checked=!!n.mobileAppLinks;
-    $('ntfy-enabled').checked=n.enabled;input('ntfy-server',n.server);input('ntfy-topic',n.topic);input('click-base',n.clickBase);$('include-title').checked=n.includeTitle;$('include-answer').checked=!!n.includeAnswer;
-    $('bark-enabled').checked=!!n.barkEnabled;input('bark-server',n.barkServer||'https://api.day.app');
-    $('pushplus-enabled').checked=!!n.pushplusEnabled;
-    $('security-enabled').checked=n.securityEnabled!==false;$('address-enabled').checked=!!n.addressEnabled;input('address-name',n.addressName||'');
     savedFields=fieldValues();
   }
+  noticePage.sync(value.notifications);
   $('ntfy-token').placeholder=value.notifications.hasToken?t('已保存；留空保留，服务地址变化时清除'):t('如服务需要认证，在这里填写');
   $('bark-key').placeholder=value.notifications.hasBarkKey?t('已保存；留空保留，服务地址变化时清除'):t('填写 Bark App 中的 Device Key');
   $('pushplus-token').placeholder=value.notifications.hasPushplusToken?t('已保存，留空保留'):t('填写 PushPlus Token');
   if(!webhookCreating){if(!webhookRows().some(row=>row.webhookId===webhookSelectedId)&&(!webhookSavedFields||!webhookDirty()))webhookSelectedId=webhookRows()[0]?.webhookId||'legacy';const row=webhookRow();if(!webhookSavedFields||(JSON.stringify(row)!==webhookRenderedRowSignature&&!webhookDirty()))renderWebhookEditor(row);}
   renderWebhookCopy(webhookCreating?{}:webhookRow());
-  renderWebhookList();
+  syncWebhookDelete();
   syncNetwork(value);
   updateDirty();
   for(const id of ['codex-home','ipc-path','codex-bin'])$(id).disabled=running;
   document.querySelectorAll('[data-pick]').forEach(button=>button.disabled=running&&button.dataset.pick!=='cloudflared');
   renderCloudflared();
-  renderUpdate();
-  loadVisibleSecrets();
+  updates.render();
   refreshSnapshotDetails();
+  if(activeTab==='devices'&&accountScopeChanged)void devicePage?.refresh();
 }
 let renderedSnapshot='',renderedValue,renderedDirty=false,snapshotEvent=0,refreshAfterSave=false;
 function snapshotSettingsSignature({notificationStatus,addressNotificationStatus,securityNotificationStatus,networkStatus,
@@ -388,6 +444,8 @@ function snapshotSettingsSignature({notificationStatus,addressNotificationStatus
   return JSON.stringify(settings);
 }
 function applySnapshot(value){
+  // Only a fresh snapshot can retire a recovery. A read failure leaves the pre-restart snapshot visible.
+  if(value.runtime.running||!canRetryPassword(value))passwordRetry=null;
   const signature=snapshotSettingsSignature(value);
   if(signature===renderedSnapshot&&renderedDirty===dirty&&!startingUntil){
     // Network saves can render their result directly while an older event is on its way.
@@ -401,7 +459,7 @@ function applySnapshot(value){
     const tunnelChanged=JSON.stringify(quickTunnel)!==JSON.stringify(snapshot.quickTunnel);
     Object.assign(snapshot,{notificationStatus,addressNotificationStatus,securityNotificationStatus,
       networkStatus,urls,notificationUrls,externalStatus,quickTunnel});
-    if(activeTab==='notifications'||activeTab==='advanced')renderNotificationStatus(snapshot);
+    if(activeTab==='notifications')renderNotificationStatus(snapshot);
     if(addressesChanged){
       prunePairing(urls);
       if(activeTab==='network')renderTransferEntries(snapshot);
@@ -431,26 +489,102 @@ function refresh(force=false){
   }).catch(error=>{if(event===snapshotEvent)feedback(error.message,true);}).finally(()=>{loading=null;});
   return loading;
 }
-function collect(){return {...(snapshot?.loginStartup?.supported?{loginStartup:$('login-startup').checked}:{}),preferences:{autoStart:$('auto-start').checked,codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()},auth:{sessionHours:Number($('session-hours').value),mode:$('auth-mode').value,username:$('username').value.trim(),password:submittedSecret('password'),revokeBoundDevices:$('revoke-bound-devices').checked},notifications:{mobileEnabled:$('mobile-enabled').checked,mobileAppLinks:$('mobile-app-links').checked,securityEnabled:$('security-enabled').checked,addressEnabled:$('address-enabled').checked,addressName:$('address-name').value.trim(),pushplusEnabled:$('pushplus-enabled').checked,pushplusToken:submittedSecret('pushplus-token'),clearPushplusToken:$('clear-pushplus-token').checked,enabled:$('ntfy-enabled').checked,server:$('ntfy-server').value.trim(),topic:$('ntfy-topic').value.trim(),token:submittedSecret('ntfy-token'),clearToken:$('clear-token').checked,barkEnabled:$('bark-enabled').checked,barkServer:$('bark-server').value.trim(),barkKey:submittedSecret('bark-key'),clearBarkKey:$('clear-bark-key').checked,clickBase:$('click-base').value.trim(),includeTitle:$('include-title').checked,includeAnswer:$('include-answer').checked}};}
+function collect(){return {preferences:{codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()}};}
 $('settings').onsubmit=async event=>{
-  event.preventDefault();if(activeTab==='network'||networkApplying||saving||busyActions.size)return;const invalid=[...$('settings').querySelectorAll('input,textarea,select')].find(node=>gatewayFieldIds.has(node.id)&&!node.disabled&&!node.validity.valid);if(invalid){focusField(invalid);feedback(invalid.validationMessage,true);return;}saving=true;$('save').disabled=true;const submitted=fieldValues();
+  event.preventDefault();if(activeTab==='network'||networkApplying||saving||busyActions.size)return;const invalid=[...$('settings').querySelectorAll('input,textarea,select')].find(node=>gatewayFieldIds.has(node.id)&&!node.disabled&&!node.validity.valid);if(invalid){focusField(invalid,invalid.validationMessage);feedback(invalid.validationMessage,true);return;}saving=true;$('save').disabled=true;const submitted=fieldValues();
   snapshotEvent++;
   try{
-    const value=unwrapValidation(await api.save(collect()));savedFields={...submitted};
-    // Edits made while saving must remain visibly unsaved.
-    for(const id of ['password','ntfy-token','bark-key','pushplus-token'])savedSecretValues.set(id,submitted[id]);
-    for(const id of ['clear-token','clear-bark-key','clear-pushplus-token']){if($(id).checked===submitted[id])$(id).checked=false;savedFields[id]=false;}
-    updateDirty();applySnapshot(value);await loadSavedSecrets(true);
-    feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存。通知设置由新版网关自动读取，登录设置在下次启动生效。'));
-  }catch(e){showError(e);}finally{
+    const value=unwrapValidation(await api.save(collect()));
+    savedFields={...submitted};
+    updateDirty();applySnapshot(value);
+    feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存，登录设置在下次启动生效。'));
+  }catch(e){saving=false;refreshAfterSave=true;showError(e);}finally{
     saving=false;updateDirty();renderGatewayActions();
     if(refreshAfterSave){refreshAfterSave=false;void Promise.resolve(loading).then(()=>refresh());}
   }
 };
+async function confirmRestart(request, payload) {
+  let result = unwrapValidation(await request(payload));
+  while (result.confirmation) {
+    if (!window.confirm(t('重启网关将中断以下任务。现在重启吗？') + '\n' + result.impact.map(t).join('、')))
+      return false;
+    result = unwrapValidation(await request({...payload, confirmation: result.confirmation}));
+  }
+  return result;
+}
+// The password dialog owns this write. Never submit or rebase the shared settings form.
+async function changePassword({dataDir, passwordRevision, running, instanceId}, password, revokeBoundDevices) {
+  if (
+    snapshot.dataDir !== dataDir ||
+    snapshot.passwordRevision !== passwordRevision ||
+    running !== snapshot.runtime.running ||
+    instanceId !== snapshot.runtime.instanceId ||
+    snapshot.runtime.portOccupied
+  )
+    return t('网关状态已变化，请关闭后重新打开。');
+  const payload = {dataDir, passwordRevision, instanceId: running ? instanceId : null, password, revokeBoundDevices};
+  if (
+    saving ||
+    networkApplying ||
+    busyActions.size ||
+    startPending ||
+    stopPending ||
+    Date.now() < startingUntil ||
+    (running && !instanceId)
+  )
+    return t('网关状态正在变化，请稍后重试');
+  const port = snapshot.preferences.port;
+  saving = true;
+  snapshotEvent++;
+  updateDirty();
+  renderGatewayActions();
+  let result;
+  try {
+    result = await confirmRestart(api.changePassword, payload);
+    if (result === false) return false;
+    if (!result.saved) return t('本机操作超时，请刷新状态确认结果');
+  } catch (error) {
+    return t(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
+  } finally {
+    // Discard stale polls and read back only the persisted state. Dirty fields remain untouched.
+    await loading;
+    saving = false;
+    refreshAfterSave = false;
+    updateDirty();
+    await refresh(true);
+    renderGatewayActions();
+  }
+  if (snapshot.dataDir !== payload.dataDir) return;
+  const warning = result.cleanupError ? ' ' + t(result.cleanupError) : '';
+  if (result.restartError) {
+    passwordRetry = {dataDir: payload.dataDir, port, passwordRevision: result.passwordRevision};
+    gatewayStartFailure = {dataDir: payload.dataDir, port, message: result.restartError};
+    devicePage?.home();
+    tab('devices');
+    renderGatewayActions();
+    feedback(t('密码已保存，网关启动失败。请点击「启动」重试。') + ' ' + t(result.restartError) + warning, true);
+  } else {
+    if (activeTab === 'devices' && !payload.instanceId) void devicePage?.refresh();
+    feedback(
+      t(payload.instanceId ? '密码已保存，网关已重启。' : '密码已保存，网关仍处于停止状态。') + warning,
+      !!warning,
+    );
+  }
+}
+function canRetryPassword(value) {
+  return (
+    passwordRetry?.passwordRevision &&
+    passwordRetry.dataDir === value.dataDir &&
+    passwordRetry.port === value.preferences.port &&
+    passwordRetry.passwordRevision === value.passwordRevision
+  );
+}
+
 async function startGateway(){
   if(!snapshot||networkApplying||saving||cloudflaredBusy||startPending||stopPending||snapshot.runtime.running||Date.now()<startingUntil)return;
-  if(dirty){feedback(t('请先保存配置，再启动网关。'),true);return;}
   const dataDir=snapshot.dataDir,port=snapshot.preferences.port;
+  const retry=canRetryPassword(snapshot)?passwordRetry:null;
+  if(dirty&&!retry){feedback(t('请先保存配置，再启动网关。'),true);return;}
   gatewayStartFailure=null;
   startPending=true;
   renderGatewayActions();
@@ -459,7 +593,8 @@ async function startGateway(){
       try{await api.checkCloudflared(snapshot.preferences.cloudflared);}
       catch(error){if(activeTab!=='overview')openCloudflareSetup();throw error;}
     }
-    const result=unwrapValidation(await api.start());
+    const result=unwrapValidation(await (retry?api.retryPasswordStart(retry):api.start()));
+    if(retry){passwordRetry=null;feedback(t('网关已启动，正在运行。'));}
     startingFor={dataDir,port};
     startingUntil=result.started?Date.now()+70000:0;
     if(startingUntil)startingTimer=setTimeout(()=>refresh(true),70000);
@@ -474,7 +609,7 @@ async function startGateway(){
     renderGatewayActions();
   }
 }
-async function stopGateway(){if(networkApplying||startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{await api.stop();startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
+async function stopGateway(){if(saving||networkApplying||startPending||stopPending||!snapshot?.runtime.running)return;stopPending=true;renderGatewayActions();try{await api.stop();startingUntil=0;await refresh();}catch(e){feedback(e.message,true);}finally{stopPending=false;renderGatewayActions();}}
 $('start').onclick=startGateway;
 $('stop').onclick=stopGateway;
 $('overview-workbench').onclick=()=>{
@@ -482,20 +617,22 @@ $('overview-workbench').onclick=()=>{
   const url=snapshot.urls?.find(url=>url.startsWith('https:'))||snapshot.urls?.[0];
   if(url)api.open(url).catch(error=>feedback(error.message,true));
 };
-for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']])$(id).onclick=async()=>{if(dirty){feedback(t('请先保存通知配置，再发送测试通知。'),true);return;}$(id).disabled=true;try{feedback((await api.testNotification({channel})).message);}catch(e){feedback(e.message,true);}finally{$(id).disabled=false;}};
-$('webhook-add').onclick=()=>{if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookCreating=true;webhookSelectedId='';renderWebhookEditor({webhookProvider:'auto',webhookBodyTemplate:webhookTemplates.generic,webhookTemplates});renderWebhookList();$('webhook-name').focus();};
-$('webhook-cancel').onclick=()=>{if(webhookSaving)return;webhookCreating=false;webhookSelectedId=webhookRows().some(row=>row.webhookId===webhookSelectedId)?webhookSelectedId:webhookRows()[0]?.webhookId||'legacy';renderWebhookEditor(webhookRow());renderWebhookList();};
+for(const [id,channel] of [['test-notification','ntfy'],['test-bark','bark'],['test-pushplus','pushplus'],['test-address','address']]){
+  $(id).onclick=()=>noticePage.test(channel);
+}
+$('webhook-add').onclick=()=>{if(webhookSaving)return;if(webhookDirty()){feedback(t('请先保存或取消当前修改。'),true);return;}webhookCreating=true;webhookSelectedId='';renderWebhookEditor({webhookEnabled:true,webhookProvider:'auto',webhookBodyTemplate:webhookTemplates.generic,webhookTemplates});syncWebhookDelete();noticePage.open('webhook',true);$('webhook-name').focus();};
 $('webhook-save').onclick=async()=>{
   if(webhookSaving)return;
-  let headers;try{headers=webhookHeaders();}catch(error){showError(error);return;}
+  let headers;try{headers=webhookHeaders();}catch(error){showError(error,noticePage.message);return;}
   webhookSaving=true;
   const submitted=webhookFields(),url=$('webhook-url').value,rawHeaders=$('webhook-headers').value,secret=$('webhook-sign-secret').value,directory=snapshot?.dataDir;
   try{
     const body={action:'upsert',...(webhookCreating?{}:{webhookId:webhookSelectedId}),...submitted,webhookUrl:webhookUrlDraft(),webhookHeaders:headers,webhookSignSecret:secret};
-    const result=unwrapValidation(await api.webhookEndpoint(body));
+    const result=unwrapValidation(await api.webhookEndpoint(body,directory));
     if(snapshot?.dataDir!==directory)return;
     const edited=JSON.stringify(webhookFields())!==JSON.stringify(submitted)||$('webhook-url').value!==url||$('webhook-headers').value!==rawHeaders||$('webhook-sign-secret').value!==secret;
     webhookSelectedId=result.selectedWebhookId||webhookSelectedId;webhookCreating=false;
+    noticePage.webhookChanged(webhookSelectedId);
     if(edited){
       for(const [id,value] of [['webhook-url',url],['webhook-headers',rawHeaders],['webhook-sign-secret',secret]])if($(id).value===value)$(id).value='';
       for(const [id,key] of [['clear-webhook-url','clearWebhookUrl'],['clear-webhook-headers','clearWebhookHeaders'],['clear-webhook-sign-secret','clearWebhookSignSecret']])if($(id).checked===submitted[key])$(id).checked=false;
@@ -503,24 +640,36 @@ $('webhook-save').onclick=async()=>{
       webhookRenderedRowSignature=JSON.stringify(result.webhookEndpoints?.find(row=>row.webhookId===webhookSelectedId)||{});
     }else webhookSavedFields=null;
     render({...snapshot,notifications:{...snapshot.notifications,...result}});
-    feedback(t(edited?'已保存提交的配置，仍有新修改待保存。':'Webhook 配置已保存'));
-  }catch(error){showError(error);}finally{webhookSaving=false;}
+    if(!edited)noticePage.close();
+    if(edited)noticePage.message('已保存提交的配置，仍有新修改待保存。');
+    else feedback(t('Webhook 配置已保存'));
+  }catch(error){if(snapshot.dataDir===directory)showError(error,noticePage.message);}finally{webhookSaving=false;}
 };
-$('test-webhook').onclick=async()=>{if(webhookDirty()){feedback(t('请先保存通知配置，再发送测试通知。'),true);return;}$('test-webhook').disabled=true;try{feedback((await api.testNotification({channel:'webhook',webhookId:webhookSelectedId})).message);}catch(error){showError(error);}finally{$('test-webhook').disabled=false;}};
-$('webhook-delete').onclick=async()=>{if(webhookSaving||!window.confirm(t('确定删除此 Webhook 配置？')))return;webhookSaving=true;try{const result=unwrapValidation(await api.webhookEndpoint({action:'delete',webhookId:webhookSelectedId}));webhookSelectedId=result.selectedWebhookId||'legacy';webhookCreating=false;webhookSavedFields=null;render({...snapshot,notifications:{...snapshot.notifications,...result}});feedback(t('Webhook 配置已删除'));}catch(error){showError(error);}finally{webhookSaving=false;}};
+$('test-webhook').onclick=()=>noticePage.test('webhook',webhookSelectedId);
+$('webhook-delete').onclick=async()=>{
+  if(webhookSaving||!window.confirm(t('确定删除此 Webhook 配置？')))return;
+  const directory=snapshot.dataDir;
+  webhookSaving=true;
+  try{
+    const result=unwrapValidation(await api.webhookEndpoint({action:'delete',webhookId:webhookSelectedId},directory));
+    if(snapshot.dataDir!==directory)return;
+    noticePage.webhookChanged(webhookSelectedId);
+    webhookSelectedId=result.selectedWebhookId||'legacy';webhookCreating=false;webhookSavedFields=null;
+    noticePage.close();
+    render({...snapshot,notifications:{...snapshot.notifications,...result}});
+    feedback(t('Webhook 配置已删除'));
+  }catch(error){if(snapshot.dataDir===directory)showError(error,noticePage.message);}finally{webhookSaving=false;}
+};
 $('webhook-provider').addEventListener('change',()=>{$('webhook-provider-hint').textContent=webhookProviderHint(webhookRow());switchWebhookTemplate();});
-$('webhook-use-template').onclick=()=>{input('webhook-body-template',selectedWebhookTemplate());updateDirty();};
+$('webhook-use-template').onclick=()=>{input('webhook-body-template',selectedWebhookTemplate());};
 $('webhook-url-eye').onclick=toggleWebhookUrl;
 $('webhook-url').addEventListener('input',()=>{if(revealedWebhookUrl&&$('webhook-url').value!==revealedWebhookUrl)revealedWebhookUrl='';webhookRevealRequest++;});
 $('ntfy-help').onclick=()=>api.open('ntfy-help').catch(e=>feedback(e.message,true));
 $('bark-help').onclick=()=>api.open('bark-help').catch(e=>feedback(e.message,true));
 for(const id of ['project-home'])$(id).onclick=()=>api.open(id).catch(e=>feedback(e.message,true));
 for(const id of ['pushplus-home','pushplus-verify','pushplus-limits'])$(id).onclick=()=>api.open(id).catch(e=>feedback(e.message,true));
-$('generate-topic').onclick=()=>{input('ntfy-topic','codex-'+crypto.randomUUID().replaceAll('-',''));updateDirty();};
-$('credentials').onclick=()=>api.open('credentials').catch(e=>feedback(e.message,true));
+$('generate-topic').onclick=()=>{input('ntfy-topic','codex-'+crypto.randomUUID().replaceAll('-',''));};
 $('migrate-all-credentials').onclick=migrateAllCredentials;
-$('open-data').onclick=()=>api.open('data').catch(e=>feedback(e.message,true));
-$('choose-data').onclick=async()=>{try{if(await api.choose('data')){dirty=false;await refresh();feedback(t('已切换网关目录，原来的网关进程继续运行。'));}}catch(e){feedback(e.message,true);}};
 for(const button of document.querySelectorAll('[data-pick]'))button.onclick=async()=>{try{const selected=await api.choose(button.dataset.kind);if(selected){input(button.dataset.pick,selected);updateDirty();}}catch(e){feedback(e.message,true);}};
 function quickTunnelMessage(){
   if(snapshot?.quickTunnel?.message&&snapshot.runtime.running)return t(snapshot.quickTunnel.message);
@@ -538,7 +687,7 @@ function renderCloudflared(){
   $('cloudflared-progress').textContent=progress?.message?t(progress.message)+(progress.total?' '+Math.floor(100*progress.received/progress.total)+'%':''):'';
   $('install-cloudflared').disabled=cloudflaredBusy||!!snapshot?.runtime.running;
   $('check-cloudflared').disabled=cloudflaredBusy;
-  $('choose-data').disabled=cloudflaredBusy||credentialMigrationBusy;
+  $('choose-data').disabled=saving||cloudflaredBusy||credentialMigrationBusy;
   renderQuickTunnelStatus();
   renderGatewayActions();
 }
@@ -566,9 +715,7 @@ function openCloudflareSetup(){
   setup.scrollIntoView({block:'nearest'});
 }
 $('cloudflared').oninput=()=>{renderCloudflared();updateDirty();};
-async function loadLogs(){try{$('log-output').textContent=(await api.logs()).text||t('暂无运行日志');$('log-output').scrollTop=0;}catch(e){feedback(e.message,true);}}
-$('refresh-logs').onclick=loadLogs;
-for(const id of ['password','ntfy-token','bark-key','pushplus-token'])secretControl($(id));
+for(const id of ['ntfy-token','bark-key','pushplus-token'])secretControl($(id));
 const offEvents=api.onEvents?.(event=>{
   if(event.directory)window.CloudPanel?.directoryChanged();
   if(document.hidden)return;
@@ -578,7 +725,7 @@ const offEvents=api.onEvents?.(event=>{
     desktopOverview.refreshClients();
   }
   if(event.accounts)desktopOverview.widgets.accountStatusChanged();
-  if(event.update&&snapshot){snapshot.update=event.update;renderUpdate();}
+  if(event.update&&snapshot){snapshot.update=event.update;updates.render();}
   if(event.cloudflaredInstall&&snapshot){snapshot.cloudflaredInstall=event.cloudflaredInstall;renderCloudflared();}
 });
 window.addEventListener('pagehide',()=>offEvents?.(),{once:true});
@@ -602,8 +749,8 @@ function applyLanguage(value){
   document.title=t('Codex 手机网关');
   if(snapshot){const pending=dirty;dirty=true;render(snapshot);dirty=pending;renderConnections();if(editedConnection)renderConnectionEditor(editedConnection);else updateDirty();}
   if(lastFeedback)feedback(...lastFeedback);
-  tab(activeTab==='advanced'&&activeMaintenanceTab!=='general'?activeMaintenanceTab:activeTab);
-  renderPairing();if(devicesState)renderDevices(devicesState);
+  tab(activeTab==='advanced'?maintenanceView:activeTab);
+  renderPairing();
 }
 for(const button of languageButtons)button.onclick=async()=>{
   if(button.dataset.setLanguage===BridgeI18n.language())return;
@@ -617,338 +764,75 @@ BridgeI18n.apply();
 bindNetworkSettings();
 bindNetworkPairing();
 
-const updateMessages={idle:'检查是否有新版本。',checking:'正在检查更新…',current:'当前已是最新可用版本。',available:'有新版本可用。',skipped:'已跳过此版本。手动检查仍可更新。',downloading:'正在下载更新…',preparing:'正在验证并准备更新…',restarting:'即将重启应用…',downloaded:'更新包已校验并保存，请手动完成安装或替换。当前版本仍在运行。','installer-handoff':'更新包已校验并交给系统打开，请在安装器中完成安装。当前版本仍在运行。','manual-release':'已打开官方发布页，请手动下载并安装此版本。',unsupported:'当前系统或运行方式不支持应用内更新，请从发布页面下载新版。'};
-let updateBusy=false,updateChannel;
-const updateCacheState={entries:[],totalBytes:0,selected:new Set(),loaded:false,loading:false,deleting:false,stale:true,error:'',message:'',listSignature:''};
-let updateCacheSnapshot;
-function updateCacheBusy(){return updateBusy||['checking','downloading','preparing','restarting'].includes(snapshot?.update?.state);}
-function updateCacheVisible(){return activeTab==='advanced'&&activeMaintenanceTab==='updates';}
-function updateCacheSize(value){const bytes=Math.max(0,Number(value)||0);if(bytes<1024)return bytes+' B';const units=['KiB','MiB','GiB'];let size=bytes/1024,index=0;while(size>=1024&&index<units.length-1){size/=1024;index++;}return size.toLocaleString(BridgeI18n.locale(),{maximumFractionDigits:1})+' '+units[index];}
-function renderUpdateCache(){
-  const state=updateCacheState,busy=updateCacheBusy(),locked=busy||state.loading||state.deleting;
-  const eligible=state.entries.filter(entry=>!entry.inUse);
-  state.selected=new Set([...state.selected].filter(id=>eligible.some(entry=>entry.id===id)));
-  const selected=state.selected.size;
-  $('update-cache-all').disabled=locked||!eligible.length;
-  $('update-cache-all').checked=eligible.length>0&&selected===eligible.length;
-  $('update-cache-all').indeterminate=selected>0&&selected<eligible.length;
-  $('update-cache-refresh').disabled=locked;
-  $('update-cache-delete').disabled=locked||!selected;
-  $('update-cache-summary').textContent=state.loaded?t('{count} 个更新包 · {size}').replace('{count}',state.entries.length).replace('{size}',updateCacheSize(state.totalBytes)):'';
-  const message=state.deleting?'正在删除所选缓存…':state.loading?'正在读取下载缓存…':state.error?'缓存操作失败，请重试。':busy?'更新进行中，暂时无法删除缓存。':state.message||(!state.entries.length&&state.loaded?'暂无下载缓存。':'');
-  $('update-cache-state').textContent=t(message)+(state.error?' '+t(state.error):'');
-  $('update-cache-state').classList.toggle('state-error',!!state.error);
-  const signature=JSON.stringify([state.entries,BridgeI18n.language()]);
-  if(signature!==state.listSignature){
-    state.listSignature=signature;
-    $('update-cache-list').replaceChildren();
-    for(const entry of state.entries){
-      const row=document.createElement('label'),box=document.createElement('input'),info=document.createElement('span'),version=document.createElement('strong'),details=document.createElement('small'),size=document.createElement('span');
-      row.className='update-cache-entry';box.type='checkbox';box.dataset.updateCacheId=entry.id;
-      info.className='update-cache-info';version.textContent=entry.version||t('未知版本');
-      const platform=({darwin:'macOS',win32:'Windows',linux:'Linux'})[entry.platform]||entry.platform;
-      details.textContent=[platform,entry.arch].filter(Boolean).join(' / ')+' · '+String(entry.format||'').toUpperCase();
-      info.append(version,details);size.className='update-cache-size';size.textContent=updateCacheSize(entry.size);
-      if(entry.inUse){const status=document.createElement('small');status.textContent=t('使用中');status.className='update-cache-in-use';size.append(status);}
-      box.onchange=()=>{if(updateCacheBusy()||state.loading||state.deleting||entry.inUse)return;if(box.checked)state.selected.add(entry.id);else state.selected.delete(entry.id);state.message='';renderUpdateCache();};
-      row.append(box,info,size);$('update-cache-list').append(row);
-    }
-  }
-  for(const box of $('update-cache-list').querySelectorAll('input')){box.checked=state.selected.has(box.dataset.updateCacheId);box.disabled=locked||!!state.entries.find(entry=>entry.id===box.dataset.updateCacheId)?.inUse;}
+function savedLogin({dataDir, passwordRevision, runtime, auth, credentialsAvailable}) {
+  return {
+    dataDir,
+    passwordRevision,
+    running: runtime.running,
+    instanceId: runtime.instanceId,
+    auth,
+    credentialsAvailable,
+  };
 }
-function acceptUpdateCache(value){
-  const state=updateCacheState;state.entries=value.entries||[];state.totalBytes=value.totalBytes||0;state.loaded=true;state.stale=false;
-}
-async function loadUpdateCache(force=false){
-  const state=updateCacheState;
-  if(typeof api.updateCache!=='function'||state.loading||state.deleting||updateCacheBusy()||!force&&state.loaded&&!state.stale)return;
-  state.loading=true;state.error='';state.message='';renderUpdateCache();
-  try{acceptUpdateCache(await api.updateCache({action:'list'}));}
-  catch(error){state.error=error.message;state.stale=false;}
-  finally{state.loading=false;renderUpdateCache();}
-}
-$('update-cache-all').onchange=()=>{const state=updateCacheState;if(updateCacheBusy()||state.loading||state.deleting)return;state.selected=$('update-cache-all').checked?new Set(state.entries.filter(entry=>!entry.inUse).map(entry=>entry.id)):new Set();state.message='';renderUpdateCache();};
-$('update-cache-refresh').onclick=()=>loadUpdateCache(true);
-$('update-cache-delete').onclick=async()=>{
-  const state=updateCacheState;if(updateCacheBusy()||state.loading||state.deleting||!state.selected.size)return;
-  state.deleting=true;state.error='';state.message='';renderUpdate();
-  try{const result=await api.updateCache({action:'delete',ids:[...state.selected]});if(result.entries)acceptUpdateCache(result);if(result.cancelled)state.message='已取消删除，缓存已保留。';else{state.selected.clear();state.message='所选下载缓存已删除。';}}
-  catch(error){state.error=error.message;}
-  finally{state.deleting=false;renderUpdate();}
-};
-const updateVersionsState={value:null,loading:false,selecting:false,error:'',filter:'all',version:'',assetId:'',candidateId:'',signature:''};
-function updateVersionRelease(){return updateVersionsState.value?.releases?.find(release=>release.version===updateVersionsState.version);}
-function updateVersionAsset(){return updateVersionRelease()?.assets?.find(asset=>asset.id===updateVersionsState.assetId);}
-function renderUpdateVersions(){
-  const state=updateVersionsState,value=snapshot?.update||{},busy=updateCacheBusy()||updateCacheState.deleting||state.loading||state.selecting;
-  const releases=(state.value?.releases||[]).filter(release=>state.filter==='all'||release.channel===state.filter);
-  const signature=JSON.stringify([state.value,state.filter,state.version,state.assetId,BridgeI18n.language()]);
-  if(signature!==state.signature){
-    state.signature=signature;
-    $('update-versions-channel').value=state.filter;
-    $('update-versions-version').replaceChildren(new Option(t('请选择版本'),''),...releases.map(release=>new Option(release.version+' · '+t(release.channel==='preview'?'预览版（Preview）':'稳定版（Stable）'),release.version)));
-    $('update-versions-version').value=state.version;
-    $('update-versions-asset').replaceChildren(...(updateVersionRelease()?.assets||[]).map(asset=>new Option(String(asset.format).toUpperCase()+' · '+updateCacheSize(asset.size),asset.id)));
-    $('update-versions-asset').value=state.assetId;
-  }
-  const platform=state.value&&[({darwin:'macOS',win32:'Windows',linux:'Linux'})[state.value.platform]||state.value.platform,state.value.arch].filter(Boolean).join(' / ');
-  $('update-versions-platform').textContent=platform?t('适用于此电脑：')+platform:'';
-  $('update-versions-refresh').disabled=busy;
-  $('update-versions-channel').disabled=busy;
-  $('update-versions-version').disabled=busy||!releases.length;
-  $('update-versions-asset').disabled=busy||!updateVersionRelease();
-  $('update-versions-package').textContent=updateVersionAsset()?.name||'';
-  const message=state.loading?'正在读取官方历史版本…':state.selecting?'正在读取所选安装包…':state.error?'历史版本操作失败，请重试。':state.value&&!releases.length?'此渠道暂无适用于此电脑的安装包。':'';
-  $('update-versions-state').textContent=t(message)+(state.error?' '+t(state.error):'');
-  $('update-versions-state').classList.toggle('state-error',!!state.error);
-  const selected=value.selected&&state.candidateId&&state.candidateId===value.candidateId&&!!updateVersionAsset();
-  $('update-versions-download').disabled=busy||!selected;
-  $('update-versions-install').disabled=busy||!selected||value.canInstall===false;
-  $('update-versions-install').hidden=value.canInstall===false;
-  $('update-versions-install').textContent=t(value.manualInstall?(value.path?'打开安装包':'下载并打开安装包'):'切换版本并重启');
-}
-async function loadUpdateVersions(force=false){
-  const state=updateVersionsState;
-  if(typeof api.updateVersions!=='function'||state.loading||state.selecting||updateCacheBusy()||updateCacheState.deleting||state.value&&!force)return;
-  const previousAsset=updateVersionAsset();let reselect=false;
-  state.loading=true;state.error='';renderUpdateVersions();
-  try{
-    state.value=await api.updateVersions({action:'list'});
-    if(state.version){const asset=updateVersionRelease()?.assets?.find(asset=>asset.name===previousAsset?.name);state.candidateId='';if(asset){state.assetId=asset.id;reselect=true;}else{state.version='';state.assetId='';}}
-  }
-  catch(error){state.error=error.message;}
-  finally{state.loading=false;renderUpdateVersions();}
-  if(reselect)await selectUpdateVersion();
-}
-async function selectUpdateVersion(){
-  const state=updateVersionsState;if(updateCacheBusy()||updateCacheState.deleting||state.selecting||!updateVersionAsset())return;
-  state.selecting=true;state.error='';state.candidateId='';updateBusy=true;renderUpdate();
-  try{const value=await api.updateVersions({action:'select',id:state.assetId});state.candidateId=value.candidateId;await refresh();}
-  catch(error){state.error=error.message;}
-  finally{state.selecting=false;updateBusy=false;renderUpdate();}
-}
-$('update-versions-channel').onchange=()=>{const state=updateVersionsState;state.filter=$('update-versions-channel').value;if(state.version&&state.filter!=='all'&&updateVersionRelease()?.channel!==state.filter){state.version='';state.assetId='';state.candidateId='';}renderUpdateVersions();};
-$('update-versions-version').onchange=()=>{const state=updateVersionsState;state.version=$('update-versions-version').value;const assets=updateVersionRelease()?.assets||[];state.assetId=(assets.find(asset=>asset.format==='zip')||assets[0])?.id||'';if(state.assetId)return selectUpdateVersion();renderUpdateVersions();};
-$('update-versions-asset').onchange=()=>{updateVersionsState.assetId=$('update-versions-asset').value;return selectUpdateVersion();};
-$('update-versions-refresh').onclick=()=>loadUpdateVersions(true);
-$('update-versions-download').onclick=async()=>{
-  if(updateCacheBusy()||updateCacheState.deleting||!updateVersionsState.candidateId||updateVersionsState.candidateId!==snapshot?.update?.candidateId)return;
-  updateBusy=true;renderUpdate();
-  try{await api.downloadUpdate({candidateId:updateVersionsState.candidateId});await refresh();}
-  catch(error){feedback(error.message,true);}
-  finally{updateBusy=false;updateCacheState.stale=true;renderUpdate();}
-};
-$('update-versions-install').onclick=()=>{if(updateVersionsState.candidateId&&updateVersionsState.candidateId===snapshot?.update?.candidateId)return $('install-update').onclick();};
-document.querySelectorAll('[data-maintenance-tab]').forEach(button=>button.addEventListener('click',()=>{activeMaintenanceTab=button.dataset.maintenanceTab;if(activeMaintenanceTab==='updates'){loadUpdateCache();loadUpdateVersions();}}));
-function renderUpdateBanner(value){
-  if(!value)return;
-  const banner=$('update-banner'),hidden=value.state!=='available'||!!value.selected||activeTab==='advanced';
-  if(banner.hidden!==hidden)banner.hidden=hidden;
-}
-function renderUpdate(){
-  const value=snapshot?.update;if(!value)return;
-  const busy=['downloading','preparing','restarting'].includes(value.state)||updateBusy||updateCacheState.deleting;
-  updateChannel??=value.channel||(value.current.includes('-')?'preview':'stable');
-  $('update-channel').value=updateChannel;
-  $('update-channel').disabled=busy||value.state==='unsupported';
-  $('update-version').textContent=t('当前版本：')+value.current+(value.version?' → '+value.version:'');
-  $('update-state').textContent=(value.canInstall===false?t('Test 版支持下载和缓存管理，请手动安装所选版本。')+'\n':'')+(value.selected&&value.state==='available'?t('已选择安装版本。'):value.message?t(value.message):t(value.skipped?'已跳过此版本。手动检查仍可更新。':value.selected&&!value.manualInstall&&value.state==='downloaded'?'所选安装包已校验并缓存，点击“切换版本并重启”完成安装。当前版本仍在运行。':value.manualRelease&&value.state==='available'?'此版本缺少签名的 Linux 更新包信息，请从官方发布页手动安装。':updateMessages[value.state]||''))+(value.path?'\n'+value.path:'');
-  $('update-badge').hidden=value.state!=='available'||!!value.selected;
-  renderUpdateBanner(value);
-  $('update-banner').textContent=t('发现新版本，点击查看：')+(value.version||'');
-  $('check-update').disabled=busy||value.state==='checking'||value.state==='unsupported';
-  $('skip-update').hidden=value.state!=='available'||value.skipped===true||!!value.selected;
-  $('skip-update').disabled=busy||value.state==='checking';
-  $('install-update').hidden=value.canInstall===false||!value.version||value.selected||['current','unsupported','downloaded','installer-handoff','manual-release'].includes(value.state);
-  $('install-update').textContent=t(value.manualRelease?'打开官方发布页':value.manualInstall?'下载所选版本':value.intent==='return-stable'?'返回稳定版并重启':value.intent==='opt-in-preview'?'安装预览版并重启':'更新并重启');
-  $('install-update').disabled=busy||value.state==='checking';
-  $('update-notes').hidden=!value.notes;$('update-notes').textContent=value.notes||'';
-  $('update-progress').hidden=value.state!=='downloading';
-  $('update-progress').value=value.total?100*value.received/value.total:0;
-  let result=snapshot.updateResult;
-  // A successful record describes the app that was installed at that time.
-  // Manual app replacement preserves this data file, so an old success cannot
-  // claim that the newly deployed binary is still that older release.
-  if(result?.state==='updated'&&result.version!==value.current)result=null;
-  $('update-result').hidden=!result;
-  $('update-result').textContent=result?(result.state==='updated'?t('已更新到 ')+result.version:result.recovered?t('上次更新未完成，已恢复原版本。')+' '+t(result.message):t('更新恢复未完成，请查看数据目录中的 desktop-update.log。')):'';
-  if(busy){
-    $('settings').inert=true;
-    for(const id of ['start','stop','choose-data','install-cloudflared'])$(id).disabled=true;
-  }else $('settings').inert=false;
-  const cacheSnapshot=JSON.stringify([value.state,value.path]);
-  if(updateCacheSnapshot!==undefined&&updateCacheSnapshot!==cacheSnapshot&&['downloading','preparing','restarting','downloaded','installer-handoff','error'].includes(value.state))updateCacheState.stale=true;
-  updateCacheSnapshot=cacheSnapshot;
-  renderUpdateCache();
-  renderUpdateVersions();
-  if(updateCacheVisible()){if(updateCacheState.stale)loadUpdateCache();if(!updateVersionsState.value&&!updateVersionsState.error)loadUpdateVersions();}
-}
-async function checkUpdateChannel(){
-  if(updateBusy||updateCacheState.deleting)return;
-  updateChannel=$('update-channel').value;
-  updateBusy=true;renderUpdate();
-  try{await api.checkUpdate({channel:updateChannel});await refresh();}
-  catch(error){feedback(error.message,true);}
-  finally{updateBusy=false;renderUpdate();}
-}
-$('check-update').onclick=checkUpdateChannel;
-$('update-channel').onchange=checkUpdateChannel;
-$('skip-update').onclick=async()=>{
-  if(updateBusy||updateCacheState.deleting)return;
-  updateBusy=true;renderUpdate();
-  try{await api.skipUpdate();await refresh();}
-  catch(error){feedback(error.message,true);}
-  finally{updateBusy=false;renderUpdate();}
-};
-$('install-update').onclick=async()=>{
-  if(updateBusy||updateCacheState.deleting)return;
-  if(dirty||devicesDirty||networkApplying||editedConnection&&connectionEdited(editedConnection)){feedback('请先保存配置，再更新应用。',true);return;}
-  if(cloudflaredBusy||startPending||$('save').disabled||busyActions.size){feedback('请等待当前操作完成后再更新。',true);return;}
-  updateBusy=true;renderUpdate();
-  try{await api.installUpdate({candidateId:snapshot?.update?.candidateId});await refresh();}catch(error){feedback(error.message,true);}
-  finally{updateBusy=false;updateCacheState.stale=true;renderUpdate();}
-};
-$('update-releases').onclick=()=>api.open('releases').catch(error=>feedback(error.message,true));
-
-let devicesState=null,devicesDirty=false,devicesBusy=false;
-function renderTransferTable(container,data){
-  if(!data.sessions.length){container.textContent=t('暂无会话传输记录。');return;}
-  const total=document.createElement('p');
-  total.className='transfer-total';
-  total.textContent=t('累计传输 {size}').replace('{size}',updateCacheSize(data.totalBytes));
-  if(Number.isFinite(data.totalReusedBytes))total.textContent+=' · '+t('缓存复用')+' '+updateCacheSize(data.totalReusedBytes);
-  const viewport=document.createElement('div'),table=document.createElement('table');
-  viewport.className='transfer-table-scroll';viewport.tabIndex=0;
-  viewport.setAttribute('role','region');viewport.setAttribute('aria-label',t('传输用量'));
-  const header=table.createTHead().insertRow();
-  for(const name of ['Agent 平台与连接方式','已同步数据量','聊天名称']){
-    const cell=document.createElement('th');cell.scope='col';cell.textContent=t(name);header.append(cell);
-  }
-  const providers={codex:'Codex',claude:'Claude',deepseek:'DeepSeek',zcode:'ZCode',antigravity:'Antigravity'};
-  const methods={app:'APP',cli:'CLI',ide:'IDE',code:'Code',cowork:'Cowork'};
-  const body=table.createTBody();
-  for(const item of data.sessions){
-    const row=body.insertRow(),source=row.insertCell(),bytes=row.insertCell(),chat=row.insertCell();
-    const family=item.provider.split(':')[0],method=methods[item.method];
-    let host=item.hostLabel||item.host;
-    if(host==='local')host=family==='codex'||item.hostLabel||method?t('此电脑'):'';
-    else if(host==='此电脑')host=t('此电脑');
-    source.textContent=[providers[family]||family,method,host].filter(Boolean).join(' · ');
-    source.title=source.textContent;bytes.textContent=updateCacheSize(item.bytes);
-    bytes.title=Number(item.bytes).toLocaleString(BridgeI18n.locale())+' B';
-    chat.textContent=item.title||item.sessionId;chat.title=chat.textContent;
-  }
-  viewport.append(table);container.replaceChildren(total,viewport);
-}
-function devicePolicy(){
-  const lines=id=>$(id).value.split('\n').map(value=>value.trim()).filter(Boolean);
-  return {allowlistEnabled:$('allowlist-enabled').checked,allowlist:lines('ip-allowlist'),blocklist:lines('ip-blocklist'),trustedProxies:lines('trusted-proxies')};
-}
-function renderDevices(value){
-  devicesState=value;
-  if(!devicesDirty){
-    $('allowlist-enabled').checked=value.policy.allowlistEnabled;
-    for(const [id,key] of [['ip-allowlist','allowlist'],['ip-blocklist','blocklist'],['trusted-proxies','trustedProxies']])input(id,value.policy[key].join('\n'));
-  }
-  $('auto-blocks').replaceChildren();
-  if(!value.autoBlocks?.length)$('auto-blocks').textContent=t('暂无自动封禁的 IP。');
-  for(const block of value.autoBlocks||[]){
-    const row=document.createElement('div');row.className='device-row';
-    const text=document.createElement('p');text.textContent=block.ip+' · '+new Date(block.blockedAt*1000).toLocaleString(BridgeI18n.locale());
-    const button=document.createElement('button');button.type='button';button.textContent=t('解除封禁并重置次数');button.disabled=devicesBusy;
-    button.onclick=()=>{if(devicesDirty){feedback(t('请先保存 IP 规则。'),true);return;}return changeDevices({action:'unblock',ip:block.ip});};row.append(text,button);$('auto-blocks').append(row);
-  }
-  if(!devicesBusy&&$('device-list').querySelector('.device-rename'))return;
-  $('device-list').replaceChildren();
-  if(!value.sessions.length)$('device-list').textContent=t('暂无有效登录记录。');
-  const date=value=>new Date(value*1000).toLocaleString(BridgeI18n.locale());
-  for(const session of value.sessions){
-    const row=document.createElement('div');row.className='device-row';
-    const address=document.createElement('strong');address.textContent=session.name?session.name+'（'+session.ip+'）':session.ip;
-    const browser=document.createElement('p'),info=session.clientInfo||{};
-    browser.textContent=[session.trustedDevice?t('已绑定手机'):'',info.kind==='app'?t('手机 App'):info.browser?[info.browser,info.browserVersion].filter(Boolean).join(' '):t('浏览器'),
-      info.model,[info.platform,info.osVersion].filter(Boolean).join(' '),
-      info.appVersion?'v'+info.appVersion+(info.build?' ('+info.build+')':''):''].filter(Boolean).join(' · ');
-    const detail=document.createElement('p');detail.className='hint';
-    detail.textContent=t(session.source==='proxy'?'代理 IP（未提供客户端地址）':session.source==='forwarded'?'经可信代理转发':'直连地址')+' · '+t('登录时间：')+date(session.created)+' · '+t('最近访问：')+date(session.lastSeen)+' · '+t('有效期至：')+(session.expires?date(session.expires):t('不自动过期'));
-    const actions=document.createElement('div');actions.className='actions';
-    for(const [label,action] of [['重命名','rename'],['撤销登录','revoke'],['封禁此 IP','block'],['加入白名单','allow']]){
-      const button=document.createElement('button');button.type='button';button.textContent=t(action==='revoke'&&session.trustedDevice?'解除绑定':label);button.disabled=devicesBusy;
-      button.onclick=()=>{
-        if(action==='allow'){
-          input('ip-allowlist',[...new Set([...devicePolicy().allowlist,session.ip])].join('\n'));
-          devicesDirty=true;$('device-feedback').textContent=t('白名单有未保存的修改。');return;
-        }
-        if(devicesDirty){feedback(t('请先保存 IP 规则。'),true);return;}
-        if(action==='rename'){
-          const existing=$('device-list').querySelector('.device-rename input');
-          if(existing){existing.focus();return;}
-          const form=document.createElement('form'),name=document.createElement('input'),save=document.createElement('button'),cancel=document.createElement('button');
-          form.className='device-rename';name.type='text';name.value=session.name||'';name.maxLength=80;
-          name.setAttribute('aria-label',t('设备名称'));name.placeholder=t('留空则显示 IP');
-          save.type='submit';save.textContent=t('保存名称');cancel.type='button';cancel.textContent=t('取消');
-          button.disabled=true;
-          cancel.onclick=()=>{form.remove();button.disabled=false;button.focus();};
-          form.onsubmit=event=>{
-            event.preventDefault();
-            if(devicesDirty){feedback(t('请先保存 IP 规则。'),true);return;}
-            const value=name.value;form.remove();return changeDevices({action:'rename',id:session.id,name:value});
-          };
-          form.append(name,save,cancel);actions.after(form);name.focus();name.select();return;
-        }
-        return changeDevices({action,id:session.id});
-      };
-      actions.append(button);
-    }
-    const usage=document.createElement('details'),summary=document.createElement('summary'),totals=document.createElement('div');
-    usage.className='device-transfer';
-    summary.textContent=t('传输用量');
-    usage.append(summary,totals);
-    usage.ontoggle=async()=>{
-      if(!usage.open)return;
-      totals.textContent=t('正在读取…');
-      try{
-        const data=await api.devices({action:'usage',id:session.id});
-        if(!usage.isConnected||!usage.open)return;
-        renderTransferTable(totals,data);
-      }catch(error){totals.textContent=error.message;}
-    };
-    row.append(address,browser,detail,actions,usage);$('device-list').append(row);
-  }
-}
-async function loadDevices(){
-  if(devicesBusy)return;
-  devicesBusy=true;$('refresh-devices').disabled=true;$('device-policy').inert=true;
-  try{renderDevices(await api.devices({action:'list'}));}
-  catch(error){feedback(error.message,true);}
-  finally{devicesBusy=false;$('refresh-devices').disabled=false;$('device-policy').inert=false;$('save-device-policy').disabled=!devicesState;if(devicesState)renderDevices(devicesState);}
-}
-async function changeDevices(payload){
-  if(devicesBusy)return;
-  devicesBusy=true;busyActions.add('devices');$('device-policy').inert=true;$('refresh-devices').disabled=true;
-  if(devicesState)renderDevices(devicesState);
-  try{
-    const value=await api.devices(payload);
-    devicesDirty=false;renderDevices(value);
-    $('device-feedback').textContent=t(payload.action==='save'?'IP 规则已保存并生效。':payload.action==='block'?'IP 已封禁，关联登录已撤销。':payload.action==='unblock'?'IP 已解封，剩余尝试次数已重置。':payload.action==='rename'?'设备名称已保存。':'登录已撤销。');
-  }catch(error){feedback(error.message,true);}
-  finally{devicesBusy=false;busyActions.delete('devices');$('device-policy').inert=false;$('refresh-devices').disabled=false;if(devicesState)renderDevices(devicesState);}
-}
-$('refresh-devices').onclick=loadDevices;
-$('device-policy').oninput=$('device-policy').onchange=()=>{devicesDirty=true;$('device-feedback').textContent=t('IP 规则有未保存的修改。');};
-$('device-policy').onsubmit=event=>{event.preventDefault();return changeDevices({action:'save',policy:devicePolicy()});};
+const devicePage =
+  typeof DesktopDevices === 'undefined'
+    ? null
+    : DesktopDevices({
+        $,
+        t,
+        feedback,
+        formatSize: updates.formatSize,
+        request: (payload) => api.devices(payload, snapshot?.dataDir),
+        setWriting(writing) {
+          if (writing) busyActions.add('devices');
+          else busyActions.delete('devices');
+          $('save').disabled = saving || busyActions.size > 0;
+        },
+        navigate: pageHeader,
+        login: {
+          read: () => ({
+            saved: snapshot && savedLogin(snapshot),
+            saving,
+            funnel: snapshot?.preferences.connections?.some(
+              (c) => c.enabled && c.accessMode === 'tailscale' && c.tailscaleMode === 'funnel',
+            ),
+          }),
+          async saveAuth(saved, changes) {
+            if (!snapshot || snapshot.dataDir !== saved.dataDir) return t('网关资料目录已变化，请重新打开管理页。');
+            busyActions.add('auth');
+            $('save').disabled = true;
+            try {
+              const result = unwrapValidation(await api.authSettings(changes, saved.dataDir));
+              if (snapshot?.dataDir === saved.dataDir) {
+                snapshot.auth = result.auth;
+                if (result.passwordRevision) snapshot.passwordRevision = result.passwordRevision;
+                devicePage?.sync();
+              }
+              feedback(
+                snapshot?.runtime.running ? '已保存，下次启动网关时生效。' : '已保存',
+              );
+            } catch (error) {
+              return t(error.message);
+            } finally {
+              busyActions.delete('auth');
+              $('save').disabled = saving || busyActions.size > 0;
+            }
+          },
+          credentials: () => api.open('credentials'),
+          changePassword,
+        },
+      });
 
 const claudeCliAccessPanel=typeof CliAccessPanel==='undefined'?null:new CliAccessPanel({root:$('cli-access-claude-content'),provider:'claude',read:()=>api.cliAccess({action:'list'}),request:value=>api.cliAccess(value)});
 document.addEventListener('bridge-client-config',event=>{if(event.detail==='deepseek')harnessPanel?.refresh();claudeCliAccessPanel?.clear();if(event.detail==='claude'&&!$('cli-access-claude-content').hidden)claudeCliAccessPanel?.refresh();});
 let codexAccountEntry='desktop';
 document.addEventListener('bridge-client-config',event=>{const next=event.detail?.startsWith('codex:')?event.detail:'desktop';if(codexAccountEntry!==next){codexAccountEntry=next;accountsPanel?.clear();accountsPanel?.resetForm();}if(event.detail==='codex'||next!=='desktop')accountsPanel?.refresh();});
-const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({root:$('accounts-content'),desktop:true,configurationPlaceholder:codexPathExample,read:force=>api.accounts({entry:codexAccountEntry,action:'list',resetForecast:accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?(force?'refresh':true):false}),request:value=>api.accounts({...value,entry:codexAccountEntry}),onUpdate:value=>{if(codexAccountEntry==='desktop')desktopConnections?.renderAccount(value);}});
-if(accountsPanel){
-  if(quotaContinuationSetting)accountsPanel.desktopRuntime?.after(quotaContinuationSetting);
-  if(desktopConnections)desktopConnections.onClientsRendered=()=>accountsPanel.resume();
-  const visible=accountsPanel.visible.bind(accountsPanel);
-  accountsPanel.visible=()=>visible()||(!document.hidden&&!$('clients-page').hidden&&!$('clients-page').classList.contains('configuration-open')&&!!desktopConnections?.managementClients().some(row=>row.id==='codex'&&row.enabled));
-}
+const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({
+  root:$('accounts-content'),desktop:true,configurationPlaceholder:codexPathExample,
+  read:force=>api.accounts({entry:codexAccountEntry,action:'list',resetForecast:accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?(force?'refresh':true):false}),
+  request:value=>api.accounts({...value,entry:codexAccountEntry}),
+});
+if(accountsPanel&&quotaContinuationSetting)accountsPanel.desktopRuntime?.after(quotaContinuationSetting);
 
 let wslAccountsLoading;
 window.loadWslAccounts=()=>{

@@ -3,11 +3,13 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from bridge.app.desktop import Desktop
 from bridge.app.lifecycle import GatewayControl
+from bridge.features.auth.auth import Auth
 from bridge.features.notifications.channels import write_json
 
 
@@ -61,36 +63,149 @@ class NetworkSettingsTests(unittest.TestCase):
         self.assertFalse(self.desktop.status()['running'])
         self.assertEqual(self.desktop.config()['auth'], old)
 
-    def test_confirmation_is_bound_to_tasks_and_instance(self):
-        app = self.desktop
-        activities = {'手机终端': ['command-1']}
+    @contextmanager
+    def pending_restart(self):
+        tasks = {'手机终端': ['command-1']}
         stopped = threading.Event()
-        control = GatewayControl(app.data_dir)
-        control.start(stopped.set, lambda _: {'states': {}}, 'original',
-                      restart_impact=lambda: dict(activities))
-        def cleanup():
+        control = GatewayControl(self.desktop.data_dir)
+        control.start(stopped.set, lambda _: {'states': {}}, 'original', restart_impact=lambda: tasks.copy())
+
+        def close():
             stopped.wait()
             control.close()
 
-        worker = threading.Thread(target=cleanup)
+        worker = threading.Thread(target=close)
         worker.start()
         try:
-            edit = {'setting': 'port', 'value': available_port()}
-            first = app.network_settings(edit)
-            self.assertEqual(first['impact'], ['手机终端'])
-            self.assertFalse(stopped.is_set())
-            self.assertEqual(app.preferences()['port'], self.port)
-            activities['手机终端'] = ['command-2']
-            second = app.network_settings({**edit, 'confirmation': first['confirmation']})
-            self.assertNotEqual(second['confirmation'], first['confirmation'])
-            self.assertFalse(stopped.is_set())
-            app.network_settings({**edit, 'confirmation': second['confirmation']})
-            self.assertTrue(stopped.is_set())
-            self.assertTrue(app.status()['running'])
-            self.assertNotEqual(app.status()['instanceId'], 'original')
+            yield tasks, stopped
         finally:
             stopped.set()
             worker.join()
+
+    def changed_tasks(self, apply, edit, tasks, stopped):
+        first = apply(edit)
+        self.assertEqual(first['impact'], ['手机终端'])
+        self.assertTrue(first['confirmation'])
+        self.assertFalse(stopped.is_set())
+        self.assertEqual(self.desktop.preferences()['port'], self.port)
+        tasks['手机终端'] = ['command-2']
+        second = apply({**edit, 'confirmation': first['confirmation']})
+        self.assertNotEqual(second['confirmation'], first['confirmation'])
+        self.assertFalse(stopped.is_set())
+        return {**edit, 'confirmation': second['confirmation']}
+
+    def test_confirmation_is_bound_to_tasks_and_instance(self):
+        with self.pending_restart() as (tasks, stopped):
+            apply = self.desktop.network_settings
+            apply(self.changed_tasks(apply, {'setting': 'port', 'value': available_port()}, tasks, stopped))
+            self.assertTrue(stopped.is_set())
+            self.assertTrue(self.desktop.status()['running'])
+            self.assertNotEqual(self.desktop.status()['instanceId'], 'original')
+
+    def password_edit(self, **changes):
+        snapshot = self.desktop.snapshot()
+        return {'dataDir': snapshot['dataDir'], 'passwordRevision': snapshot['passwordRevision'],
+                'instanceId': snapshot['runtime']['instanceId'], 'password': 'temporary-test-password',
+                'revokeBoundDevices': False, **changes}
+
+    def test_password_confirmation_does_not_stop_or_write(self):
+        app = self.desktop
+        value = self.password_edit()
+        original = app.config_path.read_bytes()
+        with self.pending_restart() as (tasks, stopped):
+            with self.assertRaisesRegex(ValueError, '网关实例已变化'):
+                app.change_password(value)
+            value['instanceId'] = 'original'
+            with self.assertRaisesRegex(ValueError, '密码长度'):
+                app.change_password({**value, 'password': 'short'})
+            self.changed_tasks(app.change_password, value, tasks, stopped)
+            self.assertEqual(app.config_path.read_bytes(), original)
+
+    def test_password_restart_keeps_only_paired_phones(self):
+        app = self.desktop
+        auth = Auth(app.config()['auth'], app.data_dir)
+        phone, _ = auth.new_session('192.0.2.1', 'BridgeMobile/0.1-iOS')
+        auth.new_session('192.0.2.2', 'Safari')
+        app.start(wait_ready=True)
+        value = self.password_edit()
+        original = value['instanceId']
+        with self.assertRaisesRegex(ValueError, '网关实例已变化'):
+            app.change_password({**value, 'instanceId': 'stale'})
+        self.assertEqual(app.status()['instanceId'], original)
+        with patch('bridge.app.desktop.save_settings', side_effect=AssertionError('notification write')):
+            result = app.change_password(value)
+        self.assertTrue(result['saved'])
+        self.assertTrue(app.status()['running'], result.get('restartError'))
+        self.assertNotEqual(app.status()['instanceId'], original)
+        self.assertEqual([s['id'] for s in app.devices({'action': 'list'})['sessions']], [auth.key(phone)])
+        self.assertFalse(app.snapshot()['credentialsAvailable'])
+        edit = self.password_edit(password='another-test-password', revokeBoundDevices=True)
+        app.change_password(edit)
+        self.assertTrue(app.status()['running'])
+        self.assertEqual(app.devices({'action': 'list'})['sessions'], [])
+
+    def test_password_restart_recovers_write_failure_and_reports_start_failure(self):
+        app = self.desktop
+        app.start(wait_ready=True)
+        value = self.password_edit()
+        old = app.config()['auth']
+        with patch('bridge.app.desktop.write_json', side_effect=OSError('write failed')), self.assertRaisesRegex(OSError, 'write failed'):
+            app.change_password(value)
+        self.assertEqual(app.config()['auth'], old)
+        self.assertTrue(app.status()['running'])
+        value['instanceId'] = app.status()['instanceId']
+        with patch.object(app, 'start', side_effect=ValueError('start failed')) as start:
+            result = app.change_password(value)
+        start.assert_called_once()
+        self.assertEqual(result['restartError'], 'start failed')
+        self.assertFalse(app.status()['running'])
+        committed = app.config()['auth']
+        self.assertNotEqual(committed['hash'], old['hash'])
+        retry = {'dataDir': value['dataDir'], 'port': self.port, 'passwordRevision': result['passwordRevision']}
+        with self.assertRaises(ValueError):
+            app.retry_password_start({**retry, 'port': 0})
+        app.retry_password_start(retry)
+        self.assertTrue(app.status()['running'])
+        self.assertEqual(app.config()['auth'], committed)
+
+    def test_offline_password_change_uses_only_saved_identity_and_reports_cleanup_failure(self):
+        app = self.desktop
+        edit = self.password_edit(revokeBoundDevices=True)
+        prefs = (app.data_dir/'desktop.json').read_bytes()
+        with self.assertRaises(ValueError):
+            app.change_password({**edit, 'notifications': {'enabled': True, 'topic': ''}})
+        config = app.config()
+        config['auth'].update(mode='none', username='other', sessionHours=48)
+        write_json(app.config_path, config)
+        with self.assertRaisesRegex(ValueError, '设置已变化'):
+            app.change_password(edit)
+        with self.assertRaisesRegex(ValueError, '保留手机绑定'):
+            app.change_password(self.password_edit())
+
+        unlink = Path.unlink
+
+        def deny_credential_cleanup(path, *args, **kwargs):
+            if path == app.data_dir/'首次登录.txt':
+                raise PermissionError(path)
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', deny_credential_cleanup):
+            result = app.change_password(self.password_edit(revokeBoundDevices=True))
+        self.assertTrue(result['saved'])
+        self.assertIn('cleanupError', result)
+        self.assertFalse(app.status()['running'])
+        self.assertEqual((app.data_dir/'desktop.json').read_bytes(), prefs)
+        self.assertNotIn('password', app.read_credentials({}))
+        self.assertNotIn('temporary-test-password', app.config_path.read_text(encoding='utf-8'))
+        self.assertEqual(app.snapshot()['auth'], {'mode': 'none', 'username': 'other', 'sessionHours': 48})
+        with self.assertRaisesRegex(ValueError, '不同的新密码'):
+            app.change_password(self.password_edit(revokeBoundDevices=True))
+        later = app.snapshot()
+        later['auth']['mode'] = 'password'
+        committed = app.config()['auth']['hash']
+        app.save(later)
+        self.assertEqual(app.config()['auth']['hash'], committed)
+        self.assertEqual(app.config()['auth']['mode'], 'password')
 
     def test_live_entry_edits_keep_gateway_instance_and_auth(self):
         app = self.desktop

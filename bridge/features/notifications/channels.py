@@ -281,16 +281,25 @@ def merge_webhook_config(prior, value):
     return result
 
 
-def save_settings(data_dir, value):
+def save_settings(data_dir, value, *, create_channel=None):
     with SETTINGS_LOCK:
         path = Path(data_dir)/'notifications.json'
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with session_file_lock(path):
-            return _save_settings_unlocked(data_dir, value)
+            return _save_settings_unlocked(data_dir, value, create_channel)
 
 
-def _save_settings_unlocked(data_dir, value):
+def _save_settings_unlocked(data_dir, value, create_channel):
     prior = settings(data_dir)
+    if create_channel is not None:
+        # Compare under the same file lock as the write, including disabled channels.
+        fields = {'ntfy': ('enabled', 'server', 'topic', 'token'),
+                  'bark': ('barkEnabled', 'barkServer', 'barkKey'),
+                  'pushplus': ('pushplusEnabled', 'pushplusToken')}
+        if not isinstance(create_channel, str) or create_channel not in fields:
+            raise ValueError('通知配置格式不正确')
+        if any(prior[key] != DEFAULTS[key] for key in fields[create_channel]):
+            raise ValueError('该通道已添加，请关闭弹窗后从列表编辑。')
     result = {**prior, **{k: value[k] for k in DEFAULTS if k in value}}
     result['server'] = at_field('ntfy-server', valid_url, str(result['server']), allow_path=True)
     result['barkServer'] = at_field('bark-server', valid_url, str(result['barkServer']), allow_path=True)
@@ -701,7 +710,7 @@ class Notifications:
     def _mobile_snapshot(self, after):
         """One passive snapshot for all phones; reads never attach a desktop chat."""
         enabled = settings(self.data_dir).get('mobileEnabled', False)
-        policies, legacy = self.policies(), self.watches()
+        policies = self.policies()
         cached = getattr(self.desktop_sessions, 'client_cache', None)
         states = {row['id']: row for row in cached[1].get('clients', [])} if isinstance(cached, tuple) and len(cached) == 2 else {}
         clients = [{'id': provider, 'connected': states.get(provider, {}).get('connected'), 'enabled': self.desktop_sessions.enabled(provider)
@@ -714,7 +723,7 @@ class Notifications:
                 return False
             key = (event['host'], event['threadId'])
             if key not in effective:
-                effective[key] = self._effective({'id': event['threadId'], 'host': event['host']}, policies, legacy)
+                effective[key] = self._effective({'id': event['threadId'], 'host': event['host']}, policies)
             policy = effective[key]
             return policy['notifyOnCompletion' if event['kind'] == 'completion' else 'notifyOnRequest']
         snapshot = self.mobile.read(after, allowed)
@@ -743,9 +752,6 @@ class Notifications:
         for session in self.attached.values():
             session.watched = False
 
-    def watches(self):
-        return read_json(self.data_dir/'notification-watches.json', [])
-
     def policies(self):
         return read_json(self.data_dir/'notification-policies.json',
                          {'requests': True, 'completion': True, 'chats': {}})
@@ -764,13 +770,11 @@ class Notifications:
                 self.mobile.changed()
             return {key: policies[key] for key in ('requests', 'completion')}
 
-    def _effective(self, row, policies=None, legacy_rows=None):
+    def _effective(self, row, policies=None):
         policies = policies or self.policies()
         key = row['host'] + '|' + row['id']
         overrides = policies.get('chats', {}).get(key, {})
-        # Existing explicit watches keep their old preferences on upgrade.
-        legacy = next((r for r in (self.watches() if legacy_rows is None else legacy_rows) if r['host'] == row['host'] and r['id'] == row['id']), None)
-        choices = {key: overrides.get(key, ('on' if legacy.get('notifyOnCompletion') else 'off') if key == 'completion' and legacy else 'on' if legacy else 'inherit') for key in ('requests', 'completion')}
+        choices = {name: overrides.get(name, 'inherit') for name in ('requests', 'completion')}
         enabled = {key: policies[key] if choice == 'inherit' else choice == 'on' for key, choice in choices.items()}
         return {**row, 'notifyOnRequest': enabled['requests'], 'notifyOnCompletion': enabled['completion'], 'choices': choices}
 
@@ -818,89 +822,15 @@ class Notifications:
 
     def _selected(self):
         policies = self.policies()
-        legacy_rows = self.watches()
-        rows = {(r['host'], r['id']): r for r in legacy_rows}
-        if policies['requests'] or policies['completion']:
-            rows.update(self.candidates)
+        rows = self.candidates.copy() if policies['requests'] or policies['completion'] else {}
         for key in policies.get('chats', {}):
             if self.desktop_provider(key.rsplit('|', 1)[0]):
                 continue
             host, identifier = key.rsplit('|', 1)
             rows.setdefault((host, identifier), {'id': identifier, 'host': host})
-        effective = [self._effective(row, policies, legacy_rows) for row in rows.values()]
+        effective = [self._effective(row, policies) for row in rows.values()]
         return [row for row in effective if self._client_enabled(row['host']) and
                 (row['notifyOnRequest'] or row['notifyOnCompletion'])]
-
-    def watch(self, thread_id, host, enabled=None, notify_on_completion=None, *, existing_only=False):
-        uuid.UUID(thread_id)
-        for value in (enabled, notify_on_completion):
-            if value is not None and not isinstance(value, bool):
-                raise ValueError('提醒开关格式不正确')
-        with self.lock:
-            config = settings(self.data_dir)
-            targets = self._targets(config)
-            rows = self.watches()
-            prior = next((r for r in rows if r['id'] == thread_id and r['host'] == host), None)
-            if existing_only and prior is None:
-                raise ValueError('该会话的通知监控已移除，请刷新列表')
-            selected = prior is not None if enabled is None else enabled
-            completion = bool(prior and prior.get('notifyOnCompletion')) if notify_on_completion is None else notify_on_completion
-            if enabled is False:
-                completion = False
-            if enabled is not None or notify_on_completion is not None:
-                self.dormant.discard((host, thread_id))
-                self.wakeup.set()
-                if selected and not targets and not existing_only:
-                    raise ValueError('请先配置并开启 PushPlus、Bark 或 ntfy 通知')
-                if not selected and completion:
-                    raise ValueError('请先开启此聊天提醒')
-                rows = [r for r in rows if not (r['id'] == thread_id and r['host'] == host)]
-                if selected:
-                    if len(rows) >= 100:
-                        raise ValueError('最多关注 100 个聊天')
-                    session = self.attached.get((host, thread_id)) if existing_only else None
-                    if not existing_only and self.bridge is not None:
-                        session = self.bridge.for_host(host).session(thread_id, background=True)
-                    row = {**(prior or {}), 'id': thread_id, 'host': host, 'notifyOnCompletion': completion}
-                    if session is not None:
-                        with session.condition:
-                            state = session.state or {}
-                            row.update({k: state[k] for k in ('title', 'cwd') if state.get(k)})
-                    index = next((i for i, r in enumerate(self.watches()) if r['id'] == thread_id and r['host'] == host), len(rows))
-                    rows.insert(index, row)
-                if not selected or not completion:
-                    self._clear_completion(host, thread_id)
-                elif not prior or not prior.get('notifyOnCompletion'):
-                    # Establish the boundary at opt-in, including an already running turn.
-                    self._clear_completion(host, thread_id)
-                    if session is not None:
-                        with session.condition:
-                            if session.connected:
-                                for target in targets.values():
-                                    key = self._completion_key(host, thread_id, target)
-                                    self.completions[key] = self._completion_baseline(ordered_turns(session.state or {}))
-                write_json(self.data_dir/'notification-completions.json', self.completions)
-                write_json(self.data_dir/'notification-watches.json', rows)
-                policies = self.policies()
-                key = host + '|' + thread_id
-                if not selected:
-                    policies.setdefault('chats', {})[key] = {'requests': 'off', 'completion': 'off'}
-                else:
-                    policies.setdefault('chats', {}).pop(key, None)
-                write_json(self.data_dir/'notification-policies.json', policies)
-                self.mobile.changed()
-            return {'available': bool(targets), 'watching': selected, 'notifyOnCompletion': selected and completion}
-
-    def control(self, value):
-        if not isinstance(value, dict) or not isinstance(value.get('id'), str) or not isinstance(value.get('host'), str):
-            raise ValueError('通知监控操作格式不正确')
-        action = value.get('action')
-        if action == 'remove' and set(value) == {'action', 'id', 'host'}:
-            # Removal is also available for a host/chat that is no longer reachable.
-            return self.watch(value['id'], value['host'], False, existing_only=True)
-        if action == 'update' and set(value) == {'action', 'id', 'host', 'notifyOnCompletion'} and isinstance(value['notifyOnCompletion'], bool):
-            return self.watch(value['id'], value['host'], notify_on_completion=value['notifyOnCompletion'], existing_only=True)
-        raise ValueError('通知监控操作格式不正确')
 
     def _clear_completion(self, host, thread_id):
         self.completions = {k: v for k, v in self.completions.items() if json.loads(k)[:2] != [host, thread_id]}
@@ -1202,9 +1132,9 @@ class Notifications:
                     attempts = self.ledger.get(key, {}).get('attempts', 0) + 1
                     self.ledger[key] = {'delivered': False, 'attempts': attempts, 'next': now + min(300, 5 * 2 ** min(attempts, 6)), 'time': now}
             if success:
-                self._status(channel, lastSent=now, error='')
+                self._status(channel, target=target, lastSent=now, error='')
             else:
-                self._status(channel, error='发送失败，将在提醒仍开启时重试完成通知；待确认通知仅在请求仍待处理时重试。请检查服务地址、认证和网络。')
+                self._status(channel, target=target, error='发送失败，将在提醒仍开启时重试完成通知；待确认通知仅在请求仍待处理时重试。请检查服务地址、认证和网络。')
             if len(self.ledger) > 5000:
                 self.ledger = dict(sorted(self.ledger.items(), key=lambda p: p[1].get('time', 0))[-4000:])
             write_json(self.data_dir/'notification-delivery.json', self.ledger)
@@ -1231,7 +1161,7 @@ class Notifications:
                 self.dormant.discard(key)
         if targets and time.monotonic() >= self.discovery_at and hasattr(self.bridge, 'notification_candidates'):
             self.discovery_at = time.monotonic() + 30
-            # Explicit watches also need to discover a new run after going idle.
+            # Chats with individual policies also need to discover a new run after going idle.
             discovery_started = time.monotonic()
             candidates = self.bridge.notification_candidates()
             logging.debug('notification stage=discovery work_ms=%.1f count=%d',
@@ -1241,13 +1171,13 @@ class Notifications:
                 self.candidates[key] = row
                 self.dormant.discard(key)
         with self.lock:
-            watches = [r for r in self._selected() if (r['host'], r['id']) not in self.dormant] if targets else []
+            selected_rows = [r for r in self._selected() if (r['host'], r['id']) not in self.dormant] if targets else []
             changed = False
-            policies, legacy_rows = self.policies(), self.watches()
+            policies = self.policies()
             for key, record in list(self.attention.items()):
                 host, identifier, target = json.loads(key)
                 row = {'host': host, 'id': identifier}
-                if target not in targets.values() or not self._effective(row, policies, legacy_rows)['notifyOnRequest']:
+                if target not in targets.values() or not self._effective(row, policies)['notifyOnRequest']:
                     del self.attention[key]
                     write_json(self.data_dir/'notification-attention.json', self.attention)
                     continue
@@ -1264,14 +1194,14 @@ class Notifications:
                 provider = self.desktop_provider(host)
                 if not self._client_enabled(host):
                     continue
-                if target not in targets.values() or not self._effective(row, policies, legacy_rows)['notifyOnCompletion']:
+                if target not in targets.values() or not self._effective(row, policies)['notifyOnCompletion']:
                     del self.completions[key]
                     write_json(self.data_dir/'notification-completions.json', self.completions)
                     continue
                 channel = next(c for c, t in targets.items() if t == target)
                 keys = [self._delivery_key(row, turn, completion=True, target=target) for turn in record['pending']]
                 changed = self._dispatch(config, row, record.get('title') or '聊天', channel, target, keys, True) or changed
-        selected = {(r['host'], r['id']) for r in watches}
+        selected = {(r['host'], r['id']) for r in selected_rows}
         for key in set(self.attached) - selected:
             session = self.attached[key]
             source = self.bridge.for_host(key[0])
@@ -1284,7 +1214,7 @@ class Notifications:
         self._status(error='')
         for channel, target in targets.items():
             self._status(channel, target=target)
-        for row in watches:
+        for row in selected_rows:
             if self.closed.is_set():
                 break
             try:
@@ -1294,12 +1224,6 @@ class Notifications:
                 self.attached[(row['host'], row['id'])] = session
                 with self.lock:
                     with session.condition:
-                        metadata = {k: session.state[k] for k in ('title', 'cwd') if (session.state or {}).get(k)}
-                        rows = self.watches()
-                        legacy = next((r for r in rows if r['id'] == row['id'] and r['host'] == row['host']), None)
-                        if legacy is not None and any(legacy.get(k) != v for k, v in metadata.items()):
-                            legacy.update(metadata)
-                            write_json(self.data_dir/'notification-watches.json', rows)
                         current = self._effective(row)
                         if not session.connected:
                             # Allow an asynchronous initial snapshot to arrive, then
@@ -1337,7 +1261,7 @@ class Notifications:
                             self.candidates.pop(key, None)
                             self.attached.pop(key, None)
             except Exception:
-                self._status(error='部分关注聊天暂时无法连接，请检查电脑 App 或 SSH 连接。')
+                self._status(error='部分聊天暂时无法连接，请检查电脑 App 或 SSH 连接。')
         changed = self._scan_desktops(config, targets) or changed
         # Retry failed durable inbox writes after fresh native snapshots have
         # cancelled recovered episodes, including now-dormant subscriptions.

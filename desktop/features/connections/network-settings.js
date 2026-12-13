@@ -83,11 +83,8 @@ async function applyNetwork(edit,dialog){
   if(dialog){dialog.inert=true;if(submit)submit.textContent=t('正在应用网络设置…');}
   status.textContent=t('正在应用网络设置…');status.hidden=false;
   try{
-    let result=unwrapValidation(await api.networkSettings({...edit,dataDir:snapshot.dataDir}));
-    while(result.confirmation){
-      if(!window.confirm(t('重启网关将中断以下任务。现在重启吗？')+'\n'+result.impact.map(t).join('、')))return;
-      result=unwrapValidation(await api.networkSettings({...edit,dataDir:snapshot.dataDir,confirmation:result.confirmation}));
-    }
+    const result=await confirmRestart(api.networkSettings,{...edit,dataDir:snapshot.dataDir});
+    if(result===false)return;
     if(!result.applied)throw Error(t('未能确认设置是否生效，请刷新后检查。'));
     if(edit.setting==='connection'){connectionSecretDraft.delete(edit.id);connectionSetupState.delete(edit.id);editedConnection=null;}
     if(dialog)dialog.close();

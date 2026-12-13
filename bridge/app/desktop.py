@@ -1,5 +1,6 @@
 """Local desktop controller. No management API is exposed to the network."""
 import errno
+import hashlib
 import http.client
 import json
 import os
@@ -16,14 +17,20 @@ from urllib.parse import urlsplit, parse_qsl
 
 from bridge.resources import project_root
 
-from bridge.features.auth.auth import Auth, password_record, session_hours, session_file_lock
+from bridge.features.auth.auth import Auth, password_matches, password_record, session_hours, session_file_lock
 from bridge.app.lifecycle import read_record, request_stop, request_pairing
-from bridge.features.notifications.channels import Notifications, read_json, read_status_json, write_json, settings, save_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, WebhookDeliveryError, resolved_webhook_provider
+from bridge.features.notifications.channels import read_json, read_status_json, write_json, settings, save_settings, save_webhook_endpoint, webhook_config, publish, publish_bark, publish_pushplus, publish_webhook, visible_webhook, destination, WebhookDeliveryError, resolved_webhook_provider
 import bridge.features.network.access as access
 import bridge.features.network.addresses as network
 import bridge.features.network.interfaces as interfaces
 from bridge.features.network.adaptation import settings as adaptation_settings, migrate_legacy_interfaces
 from bridge.api.validation import FieldError, at_field
+
+
+def password_revision(auth):
+    # A fresh random salt accompanies each password change. No password verifier leaves the worker.
+    identity = [auth.get(key) for key in ('mode', 'username', 'salt')]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
 class Desktop:
@@ -34,7 +41,7 @@ class Desktop:
         self.local_bridge = None
         self.local_sessions = None
         self.starting_until = 0
-        self.watch_hosts = None
+        self.password_retry = None
 
     def close_local(self, check_busy=False):
         if self.local_bridge:
@@ -173,7 +180,7 @@ class Desktop:
                 if reply == {'states': {}} and read_record(self.data_dir/'gateway-control.json') == record:
                     managed = True
                     instance = record['instanceId']
-                    supports = bool(record.get('notificationManagement'))
+                    supports = bool(record.get('supportsNotifications'))
             except (OSError, ValueError):
                 pass
         return {'running': managed, 'portOccupied': connected and not managed, 'supportsNotifications': supports,
@@ -228,7 +235,8 @@ class Desktop:
         notifications = settings(self.data_dir)
         from bridge.features.accounts.secrets import pending_migrations
         return {'preferences': preferences, 'auth': {'username': config['auth'].get('username', 'admin'), 'mode': config['auth']['mode'], 'sessionHours': config['auth'].get('sessionHours', 12)},
-                'origins': config.get('origins', []), 'notifications': {**notifications, 'token': '', 'hasToken': bool(notifications['token']), 'barkKey': '', 'hasBarkKey': bool(notifications['barkKey']), 'pushplusToken': '', 'hasPushplusToken': bool(notifications['pushplusToken']), **visible_webhook(notifications)},
+                'passwordRevision': password_revision(config['auth']),
+                'origins': config.get('origins', []), 'notifications': self.visible_notifications(notifications),
                 'notificationUrls': notification_urls,
                 'securityNotificationStatus': read_status_json(self.data_dir/'security-notifications.json', {}),
                 'addressNotificationStatus': read_status_json(self.data_dir/'address-notifications.json', {}),
@@ -339,6 +347,108 @@ class Desktop:
                                     {'enabled': value['enabled']} if value['action'] == 'set' else None)
         return {**saved, 'running': False}
 
+    @staticmethod
+    def _validate_login(auth, connections, revoke, default_hours=12):
+        from bridge.app.network_settings import validate_funnel_auth
+        username = auth.get('username')
+        if auth.get('mode') not in ('password', 'none') or not isinstance(username, str) or not username.strip() or len(username) > 200:
+            raise FieldError('请填写有效的登录账号和登录方式', 'username')
+        validate_funnel_auth(auth, connections)
+        if type(revoke) is not bool:
+            raise FieldError('设备撤销选项格式不正确', 'revoke-bound-devices')
+        return at_field('session-hours', session_hours, auth.get('sessionHours', default_hours))
+
+    def _publish_auth(self, config, old_auth, preserve):
+        if preserve:
+            Auth.preserve_trusted_on_password_change(old_auth, config['auth'], self.data_dir,
+                                                     lambda: write_json(self.config_path, config))
+        else:
+            write_json(self.config_path, config)
+
+    def _password_context(self, value):
+        config = read_json(self.config_path, {})
+        if (not isinstance(value, dict) or value.get('dataDir') != str(self.data_dir) or not config.get('auth')
+                or value.get('passwordRevision') != password_revision(config['auth'])):
+            raise ValueError('设置已变化，请关闭后重新打开。')
+        return config, self.preferences()
+
+    def _prepare_password_restart(self, value, config, preferences, temporary):
+        from bridge.app.network_settings import prepare_restart
+
+        runtime = self.status()
+        record = read_record(self.data_dir/'gateway-control.json')
+        if runtime['portOccupied'] or (not runtime['running'] and time.monotonic() < self.starting_until):
+            raise ValueError('网关状态正在变化，请稍后重试')
+        if runtime['instanceId'] != value['instanceId'] or (not runtime['running'] and record):
+            raise ValueError('网关实例已变化，请重试')
+        if not runtime['running']:
+            return
+        if not value['instanceId']:
+            raise ValueError('网关实例已变化，请重试')
+        return prepare_restart(self, preferences, preferences, config.get('origins', []),
+                               temporary, record, runtime, value.get('confirmation'))
+
+    def change_password(self, value):
+        allowed = {'dataDir', 'passwordRevision', 'instanceId', 'password', 'revokeBoundDevices',
+                   'confirmation', 'connectionSecrets'}
+        if not isinstance(value, dict) or set(value) - allowed or 'instanceId' not in value:
+            raise ValueError('改密请求格式不正确')
+        password, revoke = value.get('password'), value.get('revokeBoundDevices', True)
+        if not isinstance(password, str) or not 12 <= len(password) <= 1000:
+            raise FieldError('密码长度应为 12～1000 个字符', 'password')
+        temporary = value.get('connectionSecrets', {})
+        stopped = False
+        with session_file_lock(self.data_dir/'network-settings'):
+            try:
+                with session_file_lock(self.config_path):
+                    config, preferences = self._password_context(value)
+                    old = config['auth']
+                    self._validate_login(old, preferences['connections'], revoke)
+                    if not revoke and old['mode'] != 'password':
+                        raise ValueError('保留手机绑定需保持原账号和账号密码登录方式。')
+                    if old.get('hash') and password_matches(old, password):
+                        raise FieldError('请输入不同的新密码。', 'password')
+                    config['auth'] = {**old, **password_record(password)}
+                    pending = self._prepare_password_restart(value, config, preferences, temporary)
+                    if pending:
+                        return pending
+                    stopped = value['instanceId'] is not None
+                    if stopped:
+                        state = self.status()
+                        if state['running'] or state['portOccupied']:
+                            raise ValueError('网关实例已变化，请重试')
+                    self._publish_auth(config, old, not revoke)
+            except Exception as error:
+                if stopped:
+                    try:
+                        self.start({'connectionSecrets': temporary}, wait_ready=True)
+                    except Exception as recovery:
+                        raise ValueError(f'{error}。恢复网关失败：{recovery}') from error
+                raise
+            # The config write committed. Neither cleanup nor launch may turn it into a failed save.
+            result = {'saved': True, 'passwordRevision': password_revision(config['auth'])}
+            self.password_retry = None
+            try:
+                (self.data_dir/'首次登录.txt').unlink(missing_ok=True)
+            except OSError:
+                result['cleanupError'] = '首次登录凭据文件未能删除，文件内的旧密码已失效。'
+            if stopped:
+                try:
+                    self.start({'connectionSecrets': temporary}, wait_ready=True)
+                except Exception as error:
+                    self.password_retry = (result['passwordRevision'], preferences['port'])
+                    result['restartError'] = str(error) or '网关未能在新配置上启动，请查看网关日志'
+            return result
+
+    def retry_password_start(self, value):
+        with session_file_lock(self.data_dir/'network-settings'):
+            _, preferences = self._password_context(value)
+            if (set(value) - {'dataDir', 'passwordRevision', 'port', 'connectionSecrets'}
+                    or self.password_retry != (value['passwordRevision'], value.get('port'))
+                    or preferences['port'] != value['port'] or read_record(self.data_dir/'gateway-control.json')):
+                raise ValueError('网关状态已变化，请关闭后重新打开。')
+            return self.start({'connectionSecrets': value.get('connectionSecrets', {})}, wait_ready=True)
+
     def save(self, value):
         with session_file_lock(self.data_dir/'network-settings'), session_file_lock(self.config_path):
             return self._save(value)
@@ -372,21 +482,19 @@ class Desktop:
             raise ValueError('请先停止网关再更改网络或运行路径，以免正在使用的地址失效')
         config = self.config()
         old_auth = dict(config['auth'])
-        auth = value['auth']
-        if auth.get('mode') not in ('password', 'none') or not isinstance(auth.get('username'), str) or not auth['username'].strip() or len(auth['username']) > 200:
-            raise FieldError('请填写有效的登录账号和登录方式', 'username')
-        network_settings.validate_funnel_auth(auth, preferences['connections'])
-        password = auth.get('password', '')
-        revoke_bound_devices = auth.get('revokeBoundDevices', True)
-        if type(revoke_bound_devices) is not bool:
-            raise FieldError('设备撤销选项格式不正确', 'revoke-bound-devices')
-        hours = at_field('session-hours', session_hours, auth.get('sessionHours', config['auth'].get('sessionHours', 12)))
-        if not isinstance(password, str) or (password and not 12 <= len(password) <= 1000):
-            raise FieldError('新密码至少需要 12 个字符', 'password')
-        preserve_bound_devices = (bool(password) and not revoke_bound_devices and old_auth.get('mode') == 'password'
-                                  and auth['mode'] == 'password' and old_auth.get('username') == auth['username'].strip())
-        if preserve_bound_devices and (self.status()['running'] or self.status()['portOccupied']):
-            raise ValueError('请先停止网关再更改密码并保留手机绑定')
+        auth = value.get('auth')
+        password, revoke = (auth.get('password', ''), auth.get('revokeBoundDevices', True)) if auth is not None else ('', True)
+        if auth is not None:
+            hours = self._validate_login(auth, preferences['connections'], revoke, old_auth.get('sessionHours', 12))
+            if not isinstance(password, str) or (password and not 12 <= len(password) <= 1000):
+                raise FieldError('新密码至少需要 12 个字符', 'password')
+            preserve_bound_devices = (bool(password) and not revoke and old_auth.get('mode') == 'password'
+                                      and auth['mode'] == 'password' and old_auth.get('username') == auth['username'].strip())
+            if preserve_bound_devices and (self.status()['running'] or self.status()['portOccupied']):
+                raise ValueError('请先停止网关再更改密码并保留手机绑定')
+        else:
+            hours = old_auth.get('sessionHours', 12)
+            preserve_bound_devices = False
         origins = value.get('origins', config.get('origins', []))
         if not isinstance(origins, list):
             raise FieldError('额外 HTTPS 源格式不正确', 'origins')
@@ -403,19 +511,15 @@ class Desktop:
             raise ValueError('请先停止网关再更改 HTTPS 地址，保存后重新启动')
         if any(preferences[k] != old_preferences[k] for k in ('codexHome', 'codexBin', 'ipcPath')):
             self.close_local(check_busy=True)
-        # Validate all values before writing any setting.
         notification_value = value.get('notifications', {})
         # save_settings performs the remaining validation; settings files have separate owners.
         save_settings(self.data_dir, notification_value)
-        config['auth'].update(mode=auth['mode'], username=auth['username'].strip(), sessionHours=hours)
-        if password:
-            config['auth'].update(password_record(password))
+        if auth is not None:
+            config['auth'].update(mode=auth['mode'], username=auth['username'].strip(), sessionHours=hours)
+            if password:
+                config['auth'].update(password_record(password))
         network_settings.update_config(config, preferences, origins)
-        if preserve_bound_devices:
-            Auth.preserve_trusted_on_password_change(old_auth, config['auth'], self.data_dir,
-                                                     lambda: write_json(self.config_path, config))
-        else:
-            write_json(self.config_path, config)
+        self._publish_auth(config, old_auth, preserve_bound_devices)
         write_json(self.data_dir/'desktop.json', preferences)
         if password:
             (self.data_dir/'首次登录.txt').unlink(missing_ok=True)
@@ -510,6 +614,7 @@ class Desktop:
                 status = self.status(require_listener=True)
                 if status['running'] and status['pid'] == process.pid:
                     threading.Thread(target=process.wait, daemon=True).start()
+                    self.password_retry = None
                     return {'started': True, 'pid': process.pid}
                 time.sleep(.1)
             if process.poll() is None:
@@ -517,6 +622,7 @@ class Desktop:
                 process.wait(timeout=5)
             self.starting_until = 0
             raise ValueError('网关未能在新配置上启动，请查看网关日志')
+        self.password_retry = None
         return {'started': True, 'pid': process.pid, 'message': '正在启动网关'}
 
     def stop(self, expected=None):
@@ -575,42 +681,6 @@ class Desktop:
             raise ValueError('网关状态暂不可用，请稍后刷新设备列表')
         with closing(Auth(self.config()['auth'], self.data_dir)) as auth:
             return auth.manage(value)
-
-    def notification_watches(self, value, *, preferences=None):
-        if value.get('action') != 'list':
-            record = read_record(self.data_dir/'gateway-control.json')
-            if self.status()['running']:
-                if not record or not record.get('notificationManagement'):
-                    raise ValueError('请重新启动网关以管理会话通知')
-                request_pairing(self.data_dir, {'action': 'notification-watches', 'value': value}, timeout=35)
-            elif record:
-                raise ValueError('网关状态暂不可用，请稍后刷新')
-            else:
-                Notifications(None, self.data_dir).control(value)
-        rows = read_json(self.data_dir/'notification-watches.json', [])
-        if not rows:
-            return {'watches': rows}
-        home = Path((preferences or self.preferences())['codexHome']).expanduser()
-        store = None
-        if any(row['host'] == 'local' for row in rows):
-            from bridge.features.sessions.store import SessionStore, StoreUnavailable
-            store = SessionStore(home)
-        hosts = {}
-        if any(row['host'] != 'local' for row in rows):
-            if self.watch_hosts is None or self.watch_hosts.home != home:
-                from bridge.clients.codex.remote import AppHosts
-                self.watch_hosts = AppHosts(home)
-            hosts = self.watch_hosts.hosts(cached=True)
-        for row in rows:
-            row['hostLabel'] = '此电脑' if row['host'] == 'local' else hosts.get(row['host'], {}).get('displayName') or hosts.get(row['host'], {}).get('alias') or row['host']
-            if row['host'] == 'local':
-                try:
-                    meta = store.get(row['id'])
-                    row.update(title=meta.get('name') or meta.get('title') or '未命名聊天', cwd=meta.get('cwd', ''))
-                except (KeyError, StoreUnavailable):
-                    pass
-            row['notifyOnCompletion'] = bool(row.get('notifyOnCompletion'))
-        return {'watches': rows}
 
     def test_notification(self, value=None):
         if (value or {}).get('channel') == 'address':
@@ -684,16 +754,70 @@ class Desktop:
             except LegacyCredentialsRequired:
                 return {'migrationRequired': True}
         notification = settings(self.data_dir)
-        result = {key: notification[key] for key in ('token', 'barkKey', 'pushplusToken')}
-        initial = self.data_dir/'首次登录.txt'
-        result['password'] = ''
-        if initial.exists():
-            result['password'] = next((line[3:] for line in initial.read_text(encoding='utf-8').splitlines() if line.startswith('密码：')), '')
-        return result
+        return {key: notification[key] for key in ('token', 'barkKey', 'pushplusToken')}
+
+    @staticmethod
+    def delivery_targets(config):
+        # Disabled channels can still be tested in the desktop editor.
+        keys = ['ntfy', 'bark', 'pushplus', 'webhook']
+        keys.extend('webhook:' + row['webhookId'] for row in config['webhookEndpoints'])
+        return {key: destination(config, key) for key in keys}
+
+    @staticmethod
+    def visible_notifications(notifications):
+        return {**notifications, 'token': '', 'hasToken': bool(notifications['token']), 'barkKey': '', 'hasBarkKey': bool(notifications['barkKey']), 'pushplusToken': '', 'hasPushplusToken': bool(notifications['pushplusToken']), **visible_webhook(notifications),
+                'deliveryTargets': Desktop.delivery_targets(notifications)}
+
+    def auth_settings(self, changes):
+        allowed = {'mode', 'username', 'sessionHours'}
+        if not isinstance(changes, dict) or not changes or set(changes) - allowed:
+            raise ValueError('登录设置格式不正确')
+        with session_file_lock(self.data_dir/'network-settings'), session_file_lock(self.config_path):
+            preferences = self.preferences()
+            config = self.config()
+            old_auth = dict(config['auth'])
+            merged = {
+                'mode': changes.get('mode', old_auth.get('mode', 'password')),
+                'username': changes.get('username', old_auth.get('username', 'admin')),
+                'sessionHours': changes.get('sessionHours', old_auth.get('sessionHours', 12)),
+            }
+            hours = self._validate_login(merged, preferences['connections'], True, old_auth.get('sessionHours', 12))
+            config['auth'].update(mode=merged['mode'], username=merged['username'].strip(), sessionHours=hours)
+            self._publish_auth(config, old_auth, False)
+            return {
+                'auth': {'username': config['auth']['username'], 'mode': config['auth']['mode'],
+                         'sessionHours': config['auth']['sessionHours']},
+                'passwordRevision': password_revision(config['auth']),
+            }
+
+    def startup_settings(self, changes):
+        if (not isinstance(changes, dict) or set(changes) - {'autoStart', 'loginStartup'}
+                or not isinstance(changes.get('autoStart'), bool)
+                or not isinstance(changes.get('loginStartup', False), bool)):
+            raise ValueError('启动设置格式不正确')
+        with session_file_lock(self.data_dir/'network-settings'):
+            path = self.data_dir/'desktop.json'
+            preferences = read_json(path, {})
+            preferences['autoStart'] = changes.get('loginStartup', False) or changes['autoStart']
+            write_json(path, preferences)
+            return {'autoStart': preferences['autoStart']}
+
+    def notification_settings(self, changes):
+        allowed = {'enabled', 'topic', 'server', 'token', 'clearToken', 'barkEnabled', 'barkServer',
+                   'barkKey', 'clearBarkKey', 'pushplusEnabled', 'pushplusToken', 'clearPushplusToken',
+                   'mobileEnabled', 'mobileAppLinks', 'addressEnabled', 'addressName', 'securityEnabled',
+                   'clickBase', 'includeTitle', 'includeAnswer'}
+        if not isinstance(changes, dict):
+            raise ValueError('通知配置格式不正确')
+        changes = changes.copy()
+        create_channel = changes.pop('createChannel', None)
+        if not changes or changes.keys() - allowed:
+            raise ValueError('通知配置格式不正确')
+        return self.visible_notifications(save_settings(self.data_dir, changes, create_channel=create_channel))
 
     def webhook_endpoint(self, value):
         config, selected = save_webhook_endpoint(self.data_dir, value)
-        return {**visible_webhook(config), 'selectedWebhookId': selected}
+        return {**visible_webhook(config), 'selectedWebhookId': selected, 'deliveryTargets': self.delivery_targets(config)}
 
     def connection_credentials(self, value):
         entry = next((c for c in self.preferences()['connections'] if c['id'] == value.get('id')), None)

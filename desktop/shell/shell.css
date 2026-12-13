@@ -480,3 +480,20 @@ body > .toast {
   body > main > .top-bar { flex-wrap: wrap; }
   .page-title { font-size: 26px; }
 }
+
+#page-back {
+  border-radius: 50%;
+  background: var(--ui-surface);
+  color: var(--ui-ink-primary);
+}
+#page-back:not([hidden]) + .page-title {
+  flex: 1;
+}
+@media (max-width: 480px) {
+  body > main > .top-bar:has(#page-back:not([hidden])) {
+    gap: 7px;
+  }
+  #page-back:not([hidden]) + .page-title {
+    font-size: 22px;
+  }
+}

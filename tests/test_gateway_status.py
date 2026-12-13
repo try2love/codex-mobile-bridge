@@ -28,7 +28,7 @@ class GatewayStatusTests(unittest.TestCase):
     def control(self):
         pairing = Pairing(Auth({'mode': 'none'}), set())
         control = GatewayControl(self.home)
-        control.start(lambda: None, pairing.control, 'own-instance', notifications=lambda _: {})
+        control.start(lambda: None, pairing.control, 'own-instance', supports_notifications=True)
         self.addCleanup(control.close)
         return control
 

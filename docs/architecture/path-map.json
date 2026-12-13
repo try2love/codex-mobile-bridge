@@ -119,7 +119,6 @@
   "desktop/pairing.js": "desktop/features/connections/pairing.js",
   "desktop/qr.cjs": "desktop/features/connections/qr.cjs",
   "desktop/shared-relay.js": "desktop/features/connections/shared-relay.js",
-  "desktop/watches.js": "desktop/features/notifications/watches.js",
   "desktop/updater.cjs": "desktop/features/updates/updater.cjs",
   "desktop/update-public-key.pem": "desktop/features/updates/update-public-key.pem",
   "tests/floating-panel-ui.test.js": "tests/browser/floating-panel-ui.browser.js",

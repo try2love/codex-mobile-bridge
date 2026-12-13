@@ -399,8 +399,8 @@ class OverviewWidgets {
         const progress = tile.querySelector('progress');
         progress.value = bar.percent;
         progress.setAttribute('aria-label', bar.label);
-        progress.classList.toggle('is-empty', bar.percent === 0);
-        progress.classList.toggle('is-low', bar.percent > 0 && bar.percent < 20);
+        progress.classList.toggle('is-low', bar.percent === 0);
+        progress.classList.toggle('is-warn', bar.percent > 0 && bar.percent < 20);
         return tile;
       }));
     } else if (wallets.length) {

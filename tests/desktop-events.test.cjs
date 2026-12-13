@@ -43,7 +43,8 @@ function fixture(){
  return {scope,time,reads,oneShot,sent,observed,watchers,setRead:fn=>read=fn,change:file=>watchers.at(-1).change('change',file),
   choose:directory=>{selected=directory;const target=vm.runInContext('window.webContents',scope);return handlers['bridge:choose']({sender:target,senderFrame:target.mainFrame},'data');},
   snapshot:()=>{const target=vm.runInContext('window.webContents',scope);return handlers['bridge:snapshot']({sender:target,senderFrame:target.mainFrame});},
-  devices:payload=>{const target=vm.runInContext('window.webContents',scope);return handlers['bridge:devices']({sender:target,senderFrame:target.mainFrame},payload);},
+  setting:(action,payload,directory)=>{const target=vm.runInContext('window.webContents',scope);return handlers['bridge:'+action]({sender:target,senderFrame:target.mainFrame},payload,directory);},
+  devices:(payload,directory)=>{const target=vm.runInContext('window.webContents',scope);return handlers['bridge:devices']({sender:target,senderFrame:target.mainFrame},payload,directory);},
   close:()=>scope.releaseTray()};
 }
 
@@ -89,6 +90,19 @@ test('account completion invalidates accounts without reading the gateway snapsh
  }finally{ui.close();}
 });
 
+test('device requests from the previous directory cannot reach the new gateway',async()=>{
+ const ui=fixture(),save={action:'save',policy:{allowlist:[]}};
+ try{
+  await ui.choose('/other');
+  await assert.rejects(ui.devices(save),/资料目录已变化/);
+  await assert.rejects(ui.devices(save,'/fixture'),/资料目录已变化/);
+  await assert.rejects(ui.devices({action:'list'},'/fixture'),/资料目录已变化/);
+  assert.equal(ui.oneShot.length,0);
+  await ui.devices(save,'/other');
+  assert.equal(ui.oneShot[0].directory,'/other');
+ }finally{ui.close();}
+});
+
 test('only an ordinary live device list uses the snapshot process',async()=>{
  const ui=fixture(),list={action:'list'},revoke={action:'revoke',id:'phone'};
  try{
@@ -100,7 +114,7 @@ test('only an ordinary live device list uses the snapshot process',async()=>{
   });
   await ui.snapshot();
   assert.deepEqual(await ui.devices(list),{sessions:[{id:'phone'}]});
-  await ui.devices(revoke);
+  await ui.devices(revoke,'/fixture');
   ui.setRead(async()=>null);
   await ui.devices(list);
   assert.deepEqual(statusReads,['snapshot','devices']);
@@ -142,4 +156,15 @@ test('an old in-flight snapshot cannot publish or arrange retries after a direct
  finish(state('/fixture'));await new Promise(setImmediate);
  assert.equal(ui.sent.filter(event=>event.snapshot).length,1);assert.equal(ui.sent.at(-1).snapshot.dataDir,'/other');
  assert.equal(ui.time.timers.size,0);ui.close();
+});
+
+test('startup, transfer and log IPC reject stale profiles before dispatch',async()=>{
+  const ui=fixture();
+  try{
+    for(const [action,payload] of [['startup-settings',{autoStart:true}],['transfer-settings',{clickDownloadMiB:128}],['logs',undefined]]){
+      for(const directory of [undefined,'/stale'])await assert.rejects(ui.setting(action,payload,directory),/资料目录已变化/);
+      await ui.setting(action,payload,'/fixture');
+    }
+    assert.deepEqual(ui.oneShot.map(item=>item.action),['startup-settings','transfer-settings','logs']);
+  }finally{ui.close();}
 });

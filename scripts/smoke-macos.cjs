@@ -1,5 +1,6 @@
 // Launch the actual signed bundle with isolated data; do not start a gateway.
 'use strict';
+const saveAllowlist=require('./smoke-device-policy.cjs');
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),net=require('node:net');
 const {execFileSync,spawn}=require('node:child_process');
 const root=path.resolve(__dirname,'..'),delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -75,11 +76,7 @@ async function main(){
         const deadline=Date.now()+10000;
         while((typeof snapshot==='undefined'||!snapshot)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,100));
         if(typeof snapshot==='undefined'||!snapshot)throw Error('Bundled worker did not return a snapshot');
-        tab('devices');const deviceDeadline=Date.now()+5000;
-        while(devicesBusy&&Date.now()<deviceDeadline)await new Promise(resolve=>setTimeout(resolve,50));
-        if(devicesBusy||!devicesState)throw Error('Device management did not load');
-        document.getElementById('ip-allowlist').value='192.0.2.7';document.getElementById('allowlist-enabled').checked=true;
-        await changeDevices({action:'save',policy:devicePolicy()});
+        await (${saveAllowlist})('192.0.2.7');
         return {accounts:typeof AccountsPanel==='function'&&typeof window.bridgeDesktop.accounts==='function',deviceOverflow:document.documentElement.scrollWidth>innerWidth,directory:snapshot.dataDir,running:snapshot.runtime.running,notifications:snapshot.notifications.enabled,
           sessionHours:document.getElementById('session-hours').value,devices:await window.bridgeDesktop.devices({action:'list'}),
           barkEnabled:snapshot.notifications.barkEnabled,barkServer:document.getElementById('bark-server').value,

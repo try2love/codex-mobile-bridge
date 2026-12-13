@@ -14,7 +14,7 @@ function appendPairing(card,url,running,{dialog=false,transfer=!dialog}={}){
     image.width=image.height=320;image.hidden=true;
     const status=pairingLabel('p','',dialog?'qr-message':'qr-status');
     const error=pairingLabel('p','',dialog?'qr-message':'error');
-    const refresh=pairingLabel('button','',dialog?'btn btn-secondary squircle':'primary');
+    const refresh=pairingLabel('button','',dialog?'btn is-secondary squircle':'primary');
     status.setAttribute('role','status');error.setAttribute('role','alert');refresh.type='button';
     entry={url,dialog,transfer,node,image,status,error,refresh,grant:null,generation:0,busy:false,running};
     if(dialog){
