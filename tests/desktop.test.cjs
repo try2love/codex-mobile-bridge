@@ -232,34 +232,34 @@ for(const transferFirst of [false,true])test(`independent transfer settings ${tr
 
 test('client account controls cannot dirty or block saving the gateway, and a gateway draft links to its field',async()=>{
   const ui=await renderer();
-  const port=ui.nodes.get('session-hours'),settings=ui.nodes.get('settings');
-  const network={dataset:{panel:'devices'}},client={dataset:{panel:'accounts'}};
-  port.id='session-hours';port.type='number';port.closest=selector=>selector==='[data-panel]'?network:null;
-  port.validity={valid:true};
+  const field=ui.nodes.get('codex-home'),settings=ui.nodes.get('settings');
+  const codexPanel={dataset:{panel:'accounts'}},client={dataset:{panel:'accounts'}};
+  field.id='codex-home';field.type='text';field.closest=selector=>selector==='[data-panel]'?codexPanel:null;
+  field.validity={valid:true};
   // Agent account editors mount after the first snapshot. Their required name and auth fields
   // share an empty DOM id, have different defaults and are saved by the account API.
   const independent=['','bearer'].map(value=>({id:'',value,dataset:{},validity:{valid:false},
     closest:selector=>selector==='[data-panel]'?client:null}));
-  settings.querySelectorAll=()=>[port];
+  settings.querySelectorAll=()=>[field];
   ui.run('dirty=false;render(snapshot)');
-  settings.querySelectorAll=()=>[port,...independent];
+  settings.querySelectorAll=()=>[field,...independent];
   ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
-  port.value='24';ui.run('updateDirty()');assert.equal(ui.run('dirty'),true);
-  assert.equal(port.dataset.unsaved,'true');
-  let focused=false;port.focus=()=>{focused=true;};
+  field.value='/tmp/custom-codex';ui.run('updateDirty()');assert.equal(ui.run('dirty'),true);
+  assert.equal(field.dataset.unsaved,'true');
+  let focused=false;field.focus=()=>{focused=true;};
   const list=ui.nodes.get('dirty-fields');
   assert.equal(list.children.length,1);list.children[0].click();
-  assert.equal(ui.run('activeTab'),'devices');assert.equal(focused,true);
+  assert.equal(ui.run('activeTab'),'accounts');assert.equal(focused,true);
   ui.context.tab('network');
   assert.equal(ui.nodes.get('save-bar').hidden,true);
   ui.context.tab('overview');
   assert.equal(ui.nodes.get('save-bar').hidden,false);
   assert.equal(list.children.length,1);
-  port.value=12;ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
-  port.value='24';ui.run('updateDirty()');
+  field.value='';ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
+  field.value='/tmp/custom-codex';ui.run('updateDirty()');
   await settings.onsubmit({preventDefault(){}});
-  assert.equal(ui.context.collect().auth.sessionHours,24);assert.equal(ui.run('dirty'),false);
-  assert.equal(port.dataset.unsaved,undefined);assert.equal(independent[1].value,'bearer');
+  assert.equal(ui.context.collect().preferences.codexHome,'/tmp/custom-codex');assert.equal(ui.run('dirty'),false);
+  assert.equal(field.dataset.unsaved,undefined);assert.equal(independent[1].value,'bearer');
 });
 
 test('Tailscale detection fills a read-only URL and preserves its unsaved identity across polls',async()=>{
@@ -753,9 +753,9 @@ test('runtime polling preserves a newer save notification',async()=>{
 
 test('language changes preserve startup and entered values',async()=>{
   const ui=await renderer();await ui.start();
-  ui.nodes.get('password').value='private draft';ui.context.applyLanguage('en');
+  ui.nodes.get('ntfy-token').value='private draft';ui.context.applyLanguage('en');
   assert.equal(ui.gateway.starting,true);
-  assert.equal(ui.nodes.get('password').value,'private draft');
+  assert.equal(ui.nodes.get('ntfy-token').value,'private draft');
   ui.context.applyLanguage('zh-CN');assert.equal(ui.gateway.starting,true);
 });
 
@@ -968,15 +968,15 @@ test('missing Cloudflare opens setup before start and installing preserves draft
   ui.value.preferences.tunnel=true;await ui.poll();ui.api.start=async()=>{started++;};
   ui.api.checkCloudflared=async()=>{throw Error('未找到 cloudflared，请点击一键安装，或选择已下载的程序。');};
   ui.context.tab('accounts');await ui.start();assert.equal(started,0);assert.equal(ui.run('activeTab'),'network');
-  const password=ui.nodes.get('password');
-  password.id='password';password.closest=()=>({dataset:{panel:'devices'}});
-  ui.nodes.get('settings').querySelectorAll=()=>[password];
+  const token=ui.nodes.get('ntfy-token');
+  token.id='ntfy-token';token.closest=()=>({dataset:{panel:'notifications'}});
+  ui.nodes.get('settings').querySelectorAll=()=>[token];
   ui.run('savedFields=fieldValues()');
-  ui.nodes.get('password').value='unsaved password';ui.nodes.get('ntfy-topic').value='draft-topic';
+  token.value='unsaved token';ui.nodes.get('ntfy-topic').value='draft-topic';
   ui.api.installCloudflared=async()=>({path:'/data/bin/cloudflared',version:'cloudflared version fixture'});
   await ui.nodes.get('install-cloudflared').onclick();
   assert.equal(ui.nodes.get('cloudflared').value,'/data/bin/cloudflared');
-  assert.equal(ui.nodes.get('password').value,'unsaved password');assert.equal(ui.nodes.get('ntfy-topic').value,'draft-topic');
+  assert.equal(token.value,'unsaved token');assert.equal(ui.nodes.get('ntfy-topic').value,'draft-topic');
   assert.match(ui.nodes.get('toast-message').textContent,/保存配置/);
 });
 
@@ -1179,45 +1179,23 @@ test('release list refresh preserves the selected package name while rebinding n
   assert.equal(ui.nodes.get('update-versions-download').disabled,true);assert.equal(ui.nodes.get('update-versions-install').disabled,true);assert.deepEqual(selected,['opaque-1','opaque-2']);
 });
 
-test('login validity is collected as zero and survives polling and language edits',async()=>{
-  const ui=await renderer();const field=ui.nodes.get('session-hours');field.id='session-hours';field.type='number';field.closest=selector=>selector==='[data-panel]'?({dataset:{panel:'network'}}):null;
-  ui.nodes.get('settings').querySelectorAll=()=>[field];
-  ui.run('dirty=false;render(snapshot)');assert.equal(Number(field.value),12);
-  field.value='0';ui.run('updateDirty()');await ui.poll();ui.run("applyLanguage('en')");
-  assert.equal(field.value,'0');assert.equal(ui.run('collect().auth.sessionHours'),0);
-});
-
-test('password edit defaults to revoking phones and can keep bindings explicitly',async()=>{
+test('login fields and passwords stay out of global saves and ordinary Start still blocks unrelated drafts',async()=>{
   const ui=await renderer();
-  const password=ui.nodes.get('password'),option=ui.nodes.get('revoke-bound-devices-option'),box=ui.nodes.get('revoke-bound-devices');
-  assert.equal(option.hidden,true);assert.equal(box.checked,true);
-  password.value='a new password';ui.nodes.get('settings').oninput();
-  assert.equal(option.hidden,false);assert.equal(ui.run('collect().auth.revokeBoundDevices'),true);
-  box.checked=false;ui.nodes.get('settings').onchange();
-  assert.equal(ui.run('collect().auth.revokeBoundDevices'),false);
-  password.value='';ui.nodes.get('settings').oninput();assert.equal(option.hidden,true);
-});
-
-test('device policy drafts survive list refresh and language changes and use local IPC',async()=>{
-  const ui=await renderer();const calls=[];
-  const state={policy:{allowlistEnabled:false,allowlist:[],blocklist:[],trustedProxies:[]},sessions:[]};
-  ui.api.devices=async payload=>{calls.push(payload);if(payload.action==='save')Object.assign(state.policy,payload.policy);return structuredClone(state);};
-  await ui.run('loadDevices()');
-  ui.nodes.get('ip-allowlist').value='192.0.2.7';ui.nodes.get('allowlist-enabled').checked=true;
-  ui.nodes.get('device-policy').oninput();await ui.run('loadDevices()');ui.run("applyLanguage('en')");
-  assert.equal(ui.nodes.get('ip-allowlist').value,'192.0.2.7');
-  assert.equal(ui.nodes.get('allowlist-enabled').checked,true);
-  await ui.nodes.get('device-policy').onsubmit({preventDefault(){}});
-  assert.equal(calls.at(-1).action,'save');assert.deepEqual([...calls.at(-1).policy.allowlist],['192.0.2.7']);
-  assert.equal(ui.run('devicesDirty'),false);assert.equal(ui.nodes.get('device-policy').inert,false);
-});
-
-test('failed device policy save retains the editable draft',async()=>{
-  const ui=await renderer();ui.api.devices=async()=>{throw Error('synthetic failure');};
-  ui.nodes.get('ip-allowlist').value='192.0.2.7';ui.nodes.get('device-policy').oninput();
-  await ui.nodes.get('device-policy').onsubmit({preventDefault(){}});
-  assert.equal(ui.run('devicesDirty'),true);assert.equal(ui.nodes.get('ip-allowlist').value,'192.0.2.7');
-  assert.equal(ui.nodes.get('device-policy').inert,false);
+  assert.equal(ui.nodes.has('password'),false);
+  assert.equal(ui.nodes.has('revoke-bound-devices'),false);
+  assert.equal(ui.nodes.has('auth-mode'),false);
+  assert.equal(ui.nodes.has('username'),false);
+  assert.equal(ui.nodes.has('session-hours'),false);
+  assert.equal(ui.run('collect().auth'),undefined);
+  const preview=ui.nodes.get('include-answer');
+  Object.assign(preview,{id:'include-answer',type:'checkbox',closest:()=>({dataset:{panel:'notifications'}})});
+  ui.nodes.get('settings').querySelectorAll=()=>[preview];
+  ui.run('savedFields=fieldValues()');
+  preview.checked=true;ui.nodes.get('settings').onchange();
+  await ui.start();
+  assert.equal(ui.run('dirty'),true);
+  assert.ok(!ui.calls.includes('start'));
+  assert.match(ui.nodes.get('toast-message').textContent,/请先保存配置/);
 });
 
 test('LAN selection drafts survive polling and are saved with local browser access disabled',async()=>{

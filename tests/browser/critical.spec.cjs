@@ -183,7 +183,9 @@ test('Codex initialization is available remotely and shares one confirmed native
   await page.evaluate(readFileSync(path.join(__dirname,'codex-initialization.browser.js'),'utf8'));
   const result=await page.evaluate(()=>runCodexInitializationChecks());
   expect(result.passed).toBe(8);
-  await page.evaluate(readFileSync(path.join(__dirname,'../../desktop/features/clients/desktop-sessions.js'),'utf8')+'\nwindow.DesktopConnectionsPanel=DesktopConnectionsPanel;void 0;');
+  const panelScripts=['shared/controls.js','features/clients/desktop-sessions.js']
+    .map(file=>readFileSync(path.join(__dirname,'../../desktop',file),'utf8')).join('\n');
+  await page.evaluate(panelScripts+'\nwindow.DesktopConnectionsPanel=DesktopConnectionsPanel;void 0;');
   const desktop=await page.evaluate(()=>runCodexGatewayInitializationChecks());
   expect(desktop.passed).toBe(4);
 });

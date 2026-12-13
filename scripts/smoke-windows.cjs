@@ -1,6 +1,7 @@
 // Test the real packaged app over its loopback-only Chromium debugging socket.
 // Only synthetic gateway data is used; no model requests or real phone pushes.
 'use strict';
+const saveAllowlist=require('./smoke-device-policy.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),path=require('node:path'),net=require('node:net'),http=require('node:http');
 const {spawn,execFile}=require('node:child_process');
@@ -181,11 +182,9 @@ async function main(){
     assert.equal(await client.evaluate("document.getElementById('bark-key').value"),'synthetic-bark-key');
     assert.equal(await client.evaluate("document.getElementById('bark-key').type"),'password');
     screenshots.push(await screenshot('notifications'));
-    await client.evaluate("tab('devices')");
-    await until(()=>client.evaluate('!devicesBusy&&!!devicesState'),'Device management');
-    await client.evaluate("document.getElementById('ip-allowlist').value='127.0.0.1';document.getElementById('allowlist-enabled').checked=true;changeDevices({action:'save',policy:devicePolicy()})");
-    await until(()=>client.evaluate('!devicesBusy&&devicesState.policy.allowlistEnabled'),'IP rule save');
-    assert.deepEqual(await client.evaluate('devicesState.policy.allowlist'),['127.0.0.1']);
+    const policy=await client.evaluate(`(${saveAllowlist})('127.0.0.1')`);
+    assert.equal(policy.allowlistEnabled,true);
+    assert.deepEqual(policy.allowlist,['127.0.0.1']);
     assert.equal(await client.evaluate('document.documentElement.scrollWidth>innerWidth'),false);
     screenshots.push(await screenshot('devices'));
 

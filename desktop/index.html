@@ -26,11 +26,18 @@
 <script defer src="../web/shared/quota-continuation.js"></script>
 <script defer src="features/overview/widgets.js"></script>
 <script defer src="features/overview/overview.js"></script>
+<script defer src="features/devices/device-state.js"></script>
+<script defer src="features/devices/devices.js"></script>
 <script defer src="shell/renderer.js"></script>
 <script defer src="../web/features/workspace/file-actions.js"></script>
 <script defer src="features/files/settings.js"></script>
+<link rel="stylesheet" href="features/devices/devices.css">
 </head>
 <body data-active-tab="overview">
+<svg aria-hidden="true" width="0" height="0" hidden>
+  <symbol id="ui-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></symbol>
+  <symbol id="ui-pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v4m-4 0h8"/></symbol>
+</svg>
 <aside class="nav-rail ui-scope" aria-label="主导航" data-i18n-aria-label="主导航">
 <div class="brand">
   <img class="brand-mark" src="assets/icon.png" data-icon-light="assets/icon.png" data-icon-dark="assets/icon-dark.png" alt="" width="40" height="40">
@@ -79,6 +86,7 @@
   </aside>
 <main>
 <header class="top-bar ui-scope">
+    <button id="device-back" class="ghost-icon-btn" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-7 7 7 7M5 12h15"/></svg></button>
     <h1 class="page-title" id="page-title" data-i18n="概览">概览</h1>
     <div class="top-tools">
       <div class="ui-segment" role="group" aria-label="外观" data-i18n-aria-label="外观">
@@ -303,7 +311,7 @@
       </div>
     </details>
   </div>
-</details></div><article><h2><span data-i18n="登录验证">登录验证</span></h2><div class="two fields"><label><span data-i18n="登录方式">登录方式</span><select id="auth-mode"><option value="password" data-i18n="账号密码">账号密码</option><option value="none" data-i18n="免密访问">免密访问</option></select></label><label><span data-i18n="账号">账号</span><input id="username" autocomplete="off" required></label></div><label><span data-i18n="登录有效期（小时）">登录有效期（小时）</span><input id="session-hours" type="number" min="0" max="87600" step="1" required></label><p class="hint" data-i18n="普通网页登录默认 12 小时；0 表示不自动过期。网页记住登录后，使用时自动续期，闲置 7 天后过期。手机 App 登录或扫码后持续信任。修改账号或登录方式会使登录失效；修改密码时可选择是否保留已绑定手机。">普通网页登录默认 12 小时；0 表示不自动过期。网页记住登录后，使用时自动续期，闲置 7 天后过期。手机 App 登录或扫码后持续信任。修改账号或登录方式会使登录失效；修改密码时可选择是否保留已绑定手机。</p><p class="hint"><span data-i18n="浏览器可能清理长期未使用的登录凭据；“不自动过期”表示网关不设到期时间。">浏览器可能清理长期未使用的登录凭据；“不自动过期”表示网关不设到期时间。</span></p><label><span data-i18n="设置新密码">设置新密码</span><input id="password" type="password" minlength="12" autocomplete="new-password" placeholder="留空保留原密码；至少 12 个字符" data-i18n-placeholder="留空保留原密码；至少 12 个字符"></label><label class="check" id="revoke-bound-devices-option" hidden><input id="revoke-bound-devices" type="checkbox" checked><span data-i18n="同时撤销所有已绑定手机">同时撤销所有已绑定手机</span></label><p class="hint"><span data-i18n="登录设置保存后，在下次启动网关时生效。">登录设置保存后，在下次启动网关时生效。</span></p><button type="button" id="credentials"><span data-i18n="查看首次登录凭据">查看首次登录凭据</span></button></article></section>
+</details></div></section>
 <section data-panel="notifications" hidden>
 <article><h2 data-i18n="登录安全通知">登录安全通知</h2><label class="check"><input id="security-enabled" type="checkbox"><span data-i18n="IP 因连续输错密码被封禁时通知手机">IP 因连续输错密码被封禁时通知手机</span></label><p class="hint" data-i18n="默认开启，使用已启用的通知通道。关闭通知不影响自动封禁；仅可在电脑 App 的登录设备中解除封禁。">默认开启，使用已启用的通知通道。关闭通知不影响自动封禁；仅可在电脑 App 的登录设备中解除封禁。</p><p id="security-notification-state" class="hint" role="status"></p></article>
 <article><h2 data-i18n="网关启动与入口通知">网关启动与入口通知</h2><label class="check"><input id="address-enabled" type="checkbox"><span data-i18n="每次启动网关及入口变化时发送地址">每次启动网关及入口变化时发送地址</span></label><label><span data-i18n="网关名称（可选）">网关名称（可选）</span><input id="address-name" maxlength="80" placeholder="例如：家中电脑" data-i18n-placeholder="例如：家中电脑"></label><p class="hint" data-i18n="向已启用的 PushPlus、Bark、ntfy 发送访问链接，不包含密码或登录令牌，与聊天提醒开关无关。">向已启用的 PushPlus、Bark、ntfy 发送访问链接，不包含密码或登录令牌，与聊天提醒开关无关。</p><p id="address-notification-state" class="hint" role="status"></p><button id="test-address" type="button" data-i18n="发送当前入口测试通知">发送当前入口测试通知</button><p class="hint" data-i18n="请先保存设置并启动网关，再测试手机接收。通知包含已启用的局域网、固定域名和已就绪的临时入口；局域网地址需在同一网络访问。">请先保存设置并启动网关，再测试手机接收。通知包含已启用的局域网、固定域名和已就绪的临时入口；局域网地址需在同一网络访问。</p></article>
@@ -336,7 +344,11 @@
 <article><h2><span data-i18n="已关注聊天">已关注聊天</span></h2><div id="watches" class="watch-list"></div><p class="hint"><span data-i18n="在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。">在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。</span></p></article>
 </section>
 <section data-panel="advanced" hidden><article><h2><span data-i18n="启动与数据目录">启动与数据目录</span></h2><label id="login-startup-setting" class="check" hidden><input id="login-startup" type="checkbox"><span data-i18n="登录电脑后自动启动">登录电脑后自动启动</span></label><p id="login-startup-hint" class="hint" hidden data-i18n="开启后，登录电脑时自动启动网关。">开启后，登录电脑时自动启动网关。</p><label class="check"><input id="auto-start" type="checkbox"><span data-i18n="打开 App 时自动启动网关">打开 App 时自动启动网关</span></label><p id="data-dir" class="mono"></p><div class="actions"><button id="open-data" type="button"><span data-i18n="打开目录">打开目录</span></button><button id="choose-data" type="button"><span data-i18n="选择已有网关目录">选择已有网关目录</span></button></div><p class="hint"><span data-i18n="目录内保存网关配置、通知 Token、登录凭据和运行日志。">目录内保存网关配置、通知 Token、登录凭据和运行日志。</span></p></article><article><details class="runtime-paths"><summary><span data-i18n="高级路径设置（通常无需修改）">高级路径设置（通常无需修改）</span></summary><p class="hint"><span data-i18n="Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。">Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。</span></p><label><span data-i18n="Codex 数据目录">Codex 数据目录</span><div class="path"><input id="codex-home"><button type="button" data-pick="codex-home" data-kind="folder"><span data-i18n="选择">选择</span></button></div></label><label><span data-i18n="桌面 IPC 地址">桌面 IPC 地址</span><input id="ipc-path" placeholder="留空自动发现；Windows 可填写命名管道" data-i18n-placeholder="留空自动发现；Windows 可填写命名管道"></label><label><span data-i18n="Codex 可执行文件">Codex 可执行文件</span><div class="path"><input id="codex-bin" placeholder="留空自动发现" data-i18n-placeholder="留空自动发现"><button type="button" data-pick="codex-bin" data-kind="file"><span data-i18n="选择">选择</span></button></div></label><p class="hint"><span data-i18n="网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。">网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。</span></p></details></article></section><div id="save-bar" class="save-bar" hidden><details id="dirty-details"><summary class="dirty-status"><span id="dirty-dot" class="dirty-dot" hidden aria-hidden="true"></span><span id="dirty-label" aria-live="polite"><span data-i18n="配置已保存">配置已保存</span></span></summary><div id="dirty-fields"></div></details><button id="save" class="primary" type="submit"><span data-i18n="保存配置">保存配置</span></button></div></form>
-<section data-panel="devices" hidden><article><div class="section-head"><h2><span data-i18n="登录设备">登录设备</span></h2><button id="refresh-devices" type="button"><span data-i18n="刷新设备列表">刷新设备列表</span></button></div><p class="hint"><span data-i18n="每条记录代表一次浏览器登录。撤销登录会要求重新验证；封禁 IP 会同时阻止使用该 IP 的所有设备，包括重新登录。">每条记录代表一次浏览器登录。撤销登录会要求重新验证；封禁 IP 会同时阻止使用该 IP 的所有设备，包括重新登录。</span></p><div id="device-list" class="device-list"></div><h3 data-i18n="自动封禁 IP">自动封禁 IP</h3><p class="hint" data-i18n="同一 IP 连续输错密码 5 次后永久封禁，重启不会清除。解除后恢复 5 次尝试；白名单不会绕过自动封禁。">同一 IP 连续输错密码 5 次后永久封禁，重启不会清除。解除后恢复 5 次尝试；白名单不会绕过自动封禁。</p><div id="auto-blocks" class="device-list"></div><p class="hint"><span data-i18n="网页无法读取网卡 MAC。手机可能使用私有 MAC，IP 也会随网络变化；共用公网 IP 的设备会一起受到 IP 规则影响。">网页无法读取网卡 MAC。手机可能使用私有 MAC，IP 也会随网络变化；共用公网 IP 的设备会一起受到 IP 规则影响。</span></p></article><article><h2><span data-i18n="IP 访问规则">IP 访问规则</span></h2><form id="device-policy"><label class="check"><input id="allowlist-enabled" type="checkbox"><span data-i18n="仅允许白名单中的 IP">仅允许白名单中的 IP</span></label><div class="two fields"><label><span data-i18n="白名单 · 每行一个 IP">白名单 · 每行一个 IP</span><textarea id="ip-allowlist" rows="4" placeholder="192.168.1.20&#10;2001:db8::1"></textarea></label><label><span data-i18n="黑名单 · 每行一个 IP">黑名单 · 每行一个 IP</span><textarea id="ip-blocklist" rows="4" placeholder="192.168.1.20&#10;2001:db8::1"></textarea></label></div><p class="hint"><span data-i18n="黑名单优先。规则保存后立即生效，被排除的登录会被撤销。规则不影响电脑端管理，可在这里解除限制。">黑名单优先。规则保存后立即生效，被排除的登录会被撤销。规则不影响电脑端管理，可在这里解除限制。</span></p><details><summary><span data-i18n="代理 IP 设置（高级）">代理 IP 设置（高级）</span></summary><label><span data-i18n="可信代理 IP · 每行一个">可信代理 IP · 每行一个</span><textarea id="trusted-proxies" rows="2"></textarea></label><p class="hint"><span data-i18n="仅在使用 NAS 等 HTTPS 反向代理时填写直连网关的代理 IP。代理必须覆盖或追加 X-Forwarded-For；本机 HTTPS 隧道自动受信任。未正确转发时显示代理 IP，封禁它会影响所有经该代理访问的设备。">仅在使用 NAS 等 HTTPS 反向代理时填写直连网关的代理 IP。代理必须覆盖或追加 X-Forwarded-For；本机 HTTPS 隧道自动受信任。未正确转发时显示代理 IP，封禁它会影响所有经该代理访问的设备。</span></p></details><p id="device-feedback" class="hint" role="status"></p><button id="save-device-policy" class="primary" type="submit"><span data-i18n="保存 IP 规则">保存 IP 规则</span></button></form></article></section>
+<section data-panel="devices" id="devices-page" class="ui-scope" hidden>
+  <div id="device-progress" role="status"></div>
+  <div id="device-content"></div>
+  <dialog id="device-dialog" class="ui-dialog ui-form-dialog squircle" aria-labelledby="device-question"></dialog>
+</section>
 <section data-panel="accounts" hidden><article id="accounts-content"></article><section id="quota-continue-setting" class="accounts-quota-continuation" hidden><label class="check"><input id="quota-continue-enabled" type="checkbox" role="switch" disabled aria-describedby="quota-continue-hint"><span data-i18n="额度恢复后自动继续">额度恢复后自动继续</span></label><p id="quota-continue-hint" class="hint" data-i18n="默认关闭。适用于本机默认 Codex 桌面账号的额度中断任务；可排除具体聊天。">默认关闭。适用于本机默认 Codex 桌面账号的额度中断任务；可排除具体聊天。</p><p id="quota-continue-status" class="account-muted hint" role="status" aria-live="polite"></p><p id="quota-continue-error" class="error" role="status"></p><div id="quota-continue-tasks" hidden></div></section></section>
 
 <section data-panel="desktop-sessions" id="desktop-connections" hidden>
@@ -373,8 +385,8 @@
   </div>
   <p class="dialog-note" id="network-pairing-note" data-i18n="使用 Bridge App 或手机相机扫码登录">使用 Bridge App 或手机相机扫码登录</p>
   <div class="dialog-actions">
-    <button type="button" id="pairing-download" class="btn btn-secondary squircle" data-i18n="下载 App">下载 App</button>
-    <button type="button" id="pairing-copy" class="btn btn-primary squircle" data-i18n="复制地址">复制地址</button>
+    <button type="button" id="pairing-download" class="btn is-secondary squircle" data-i18n="下载 App">下载 App</button>
+    <button type="button" id="pairing-copy" class="btn is-primary squircle" data-i18n="复制地址">复制地址</button>
   </div>
 </dialog>
 </main>
@@ -391,7 +403,7 @@
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9a15 15 0 0 1 18 0M6 13a9 9 0 0 1 12 0m-9 4a4.5 4.5 0 0 1 6 0m-3 3h.01"/></svg>
       </div>
       <div class="icon-tile tile-local squircle">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v4m-4 0h8"/></svg>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#ui-pc"/></svg>
       </div>
       <div class="row-text">
         <div class="row-title"></div>
@@ -424,13 +436,13 @@
       <span class="quota-tile-pct"></span>
       <span class="quota-tile-reset"></span>
     </div>
-    <progress class="quota-track" max="100"></progress>
+    <progress class="ui-progress quota-track" max="100"></progress>
   </div>
 </template>
 <template id="overview-device-pill">
   <button type="button" class="device-pill">
-    <svg viewBox="0 0 24 24" class="device-phone" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
-    <svg viewBox="0 0 24 24" class="device-desktop" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v4m-4 0h8"/></svg>
+    <svg viewBox="0 0 24 24" class="device-phone" aria-hidden="true"><use href="#ui-phone"/></svg>
+    <svg viewBox="0 0 24 24" class="device-desktop" aria-hidden="true"><use href="#ui-pc"/></svg>
     <span class="device-pill-name"></span>
     <span class="device-pill-dot" aria-hidden="true"></span>
   </button>

@@ -35,6 +35,21 @@ class AddressTests(unittest.TestCase):
 
 
 class DesktopTests(unittest.TestCase):
+    def test_auth_settings_merge_only_login_fields_and_validate_funnel(self):
+        path = self.directory/'desktop.json'
+        original = {'custom': 7, 'codexHome': '/missing', 'port': 8789}
+        path.write_text(json.dumps(original))
+        before = self.desktop.config()
+        result = self.desktop.auth_settings({'username': ' operator ', 'sessionHours': 0})
+        self.assertEqual(result['auth'], {'username': 'operator', 'mode': 'password', 'sessionHours': 0})
+        self.assertEqual(self.desktop.config()['auth']['username'], 'operator')
+        self.assertEqual(self.desktop.config()['auth']['sessionHours'], 0)
+        self.assertEqual(self.desktop.config()['auth']['hash'], before['auth']['hash'])
+        self.assertEqual(json.loads(path.read_text()), original)
+        self.assertEqual(self.desktop.auth_settings({'mode': 'none'})['auth']['mode'], 'none')
+        for malformed in ({}, {'password': 'secret-password'}, {'username': '   '}, {'sessionHours': -1}, {'mode': 'token'}):
+            with self.assertRaises(ValueError):
+                self.desktop.auth_settings(malformed)
     def test_local_services_follow_selected_app_runtime_and_preserve_explicit_source(self):
         old, discovered = self.directory/'old-runtime', self.directory/'discovered-runtime'
         old.touch(); discovered.touch()

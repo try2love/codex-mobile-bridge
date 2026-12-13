@@ -238,23 +238,6 @@
 }
 
 /* Add client: this native modal alone opts into these two-stage layouts. */
-dialog.client-add-dialog {
-  width: min(460px, calc(100vw - 32px));
-  max-width: none;
-  max-height: calc(100dvh - 32px);
-  overflow: auto;
-  padding: 24px;
-  border-radius: 32px;
-}
-.client-add-dialog .client-add-title {
-  margin: 0;
-  color: var(--ui-ink-primary);
-  font-size: 18px;
-  font-weight: 650;
-  line-height: 1.35;
-  text-align: center;
-  letter-spacing: -0.015em;
-}
 .client-add-dialog .client-add-types {
   margin: 14px -8px 0;
   overflow: hidden;
@@ -321,7 +304,7 @@ dialog.client-add-dialog {
 .client-add-dialog .client-add-type-value { max-width: 36%; text-align: end; }
 .client-add-dialog .chevron { flex: none; }
 
-.client-add-dialog .client-add-fields { display: grid; min-width: 0; gap: 14px; margin-top: 16px; }
+.client-add-dialog .ui-stack { margin-top: 16px; }
 .client-add-dialog .client-add-environment { width: 100%; }
 .client-add-dialog .client-add-environment button { flex: 1; min-width: 0; }
 .client-add-dialog .client-add-environment button:disabled { cursor: not-allowed; }
@@ -338,14 +321,6 @@ dialog.client-add-dialog {
 }
 .client-add-dialog .client-add-tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .client-add-dialog .client-add-tools .btn { height: auto; min-height: 36px; padding: 8px 14px; }
-.client-add-dialog .client-add-help {
-  margin: 0;
-  padding-inline: 4px;
-  color: var(--ui-ink-summary);
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
 .client-add-dialog .client-config-candidates {
   display: grid;
   gap: 6px;
@@ -367,20 +342,8 @@ dialog.client-add-dialog {
   overflow-wrap: anywhere;
 }
 .client-add-dialog .client-config-candidates .client-add-candidate:hover:not(:disabled) { background: var(--ui-surface-hover); }
-.client-add-dialog .client-add-error {
-  margin: 12px 0 0;
-  padding: 10px 12px;
-  border-radius: var(--ui-radius-control);
-  background: var(--ui-error-soft);
-  color: var(--ui-on-error-soft);
-}
-.client-add-dialog .client-add-error:empty { margin: 0; padding: 0; }
-.client-add-dialog .dialog-actions { gap: 12px; margin-top: 20px; }
-.client-add-dialog .dialog-actions .btn { height: auto; min-height: 44px; }
-.client-add-dialog .btn.is-surface:not(:hover) { background: var(--ui-surface-inset); }
-/* Dark mode uses a brighter primary blue; dark ink stays legible even on hover. */
-.client-add-dialog .btn.is-primary { color: light-dark(var(--ui-on-primary), var(--ui-canvas)); }
-.client-add-dialog .client-add-single-action { grid-template-columns: 1fr; }
+.client-add-dialog .error:not(:empty) { margin-top: 12px; }
+.client-add-dialog .dialog-actions { margin-top: 20px; }
 
 @media (max-width: 400px) {
   dialog.client-add-dialog { padding: 18px; }

@@ -10,27 +10,22 @@ function secretControl(input){
   eye.onclick=()=>{input.type=input.type==='password'?'text':'password';label();};label();wrap.append(eye);
 }
 function submittedSecret(id){return $(id).value===savedSecretValues.get(id)?'':$(id).value;}
-function loadVisibleSecrets(){
-  if(activeTab==='notifications'||activeTab==='devices')void loadSavedSecrets();
-}
 async function loadSavedSecrets(force=false){
   if(!api.readCredentials||!snapshot)return;
   if(credentialDirectory===snapshot.dataDir&&!force)return credentialLoad;
   const directory=snapshot.dataDir,revision=++credentialRevision;credentialDirectory=directory;
-  const ids={password:'password','ntfy-token':'token','bark-key':'barkKey','pushplus-token':'pushplusToken'};
+  const ids={'ntfy-token':'token','bark-key':'barkKey','pushplus-token':'pushplusToken'};
   const before=Object.fromEntries(Object.keys(ids).map(id=>[id,savedFields[id]]));
   credentialLoad=(async()=>{
     try{
       const values=await api.readCredentials({});
       if(revision!==credentialRevision||snapshot.dataDir!==directory)return;
       for(const [id,key] of Object.entries(ids)){
-        // Changed gateway passwords are one-way hashes; retain this session's value only.
-        const value=id==='password'&&!values[key]?(savedSecretValues.get(id)||''):values[key]||'';
+        const value=values[key]||'';
         savedSecretValues.set(id,value);
         if($(id).value===before[id])$(id).value=value;
         savedFields[id]=value;
       }
-      if(!$('password').value){$('password').placeholder=t('已设置；旧密码无法查看，可填写新密码');$('password').setAttribute('data-i18n-placeholder','已设置；旧密码无法查看，可填写新密码');}
       updateDirty();
     }catch(error){
       if(revision!==credentialRevision||snapshot.dataDir!==directory)return;
@@ -42,5 +37,5 @@ async function loadSavedSecrets(force=false){
 function resetSecretFields(){
   credentialRevision++;credentialDirectory='';credentialLoad=undefined;
   savedSecretValues.clear();connectionSecretDraft.clear();connectionSetupState.clear();
-  for(const id of ['password','ntfy-token','bark-key','pushplus-token']){$(id).value='';$(id).type='password';}
+  for(const id of ['ntfy-token','bark-key','pushplus-token']){$(id).value='';$(id).type='password';}
 }

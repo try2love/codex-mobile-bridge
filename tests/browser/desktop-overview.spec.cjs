@@ -30,14 +30,14 @@ async function openOverview(page, browserName, {populated = false} = {}) {
       preferences: {port: 8787, lan: true, autoStart: false, connections: [
         {id: 'tailnet', accessMode: 'tailscale', enabled: true, publicUrl: tailscale.slice(0, -1)},
       ]},
-      auth: {mode: 'password', username: 'fixture'},
+      auth: {mode: 'password', username: 'fixture'}, passwordRevision: 'initial',
       notifications: {enabled: false, server: 'https://ntfy.sh', topic: ''},
       notificationStatus: {}, origins: [], urls: [local, lan, remote, tailscale], notificationUrls: [remote, tailscale],
       dataDir: '/fixture',
     };
     let publish, completeStart, theme = 'light';
     const calls = {open: [], copy: [], pairing: [], clients: [], network: [], quota: [], themes: [], accounts: [], account: [],
-      devices: [], cloudStatus: [], cloud: [], watches: [], credentials: [], unsubscribed: 0};
+      devices: [], passwords: [], logins: [], cloudStatus: [], cloud: [], watches: [], credentials: [], unsubscribed: 0};
     const clients = [
       {id: 'codex', name: 'Codex', entries: [
         {id: 'desktop', name: 'Codex', kind: 'desktop', installed: true, enabled: true, connected: true, icon: 'codex'},
@@ -75,6 +75,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         publish({snapshot: structuredClone(snapshot)});
       },
     };
+    const policies = new Map();
     window.bridgeDesktop = {
       platform: 'darwin',
       onEvents: callback => { publish = callback; return () => { calls.unsubscribed++; }; },
@@ -118,9 +119,49 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         return structuredClone(overviewFixture.accountsValue);
       },
       account: async request => { calls.account.push(request); return structuredClone(overviewFixture.accountQuota); },
-      devices: async request => {
+      devices: async (request, directory) => {
+        if (request.action !== 'list' && directory !== snapshot.dataDir) throw Error('Unexpected device directory');
         calls.devices.push(request);
-        return {sessions: structuredClone(overviewFixture.sessions), policy: {allowlist: [], blocklist: [], trustedProxies: []}};
+        const {action,id,policy,name} = request, {sessions,autoBlocks=[]} = overviewFixture;
+        if (overviewFixture.expire && ['usage','rename'].includes(action)) {
+          sessions.shift();
+          throw Error('登录设备已失效');
+        }
+        if (action==='usage') return {totalBytes:1024,totalReusedBytes:512,
+          sessions:[{title:'<script>test</script>',provider:'codex',method:'app',host:'local',bytes:1024}]};
+        if (action==='save') {
+          if (overviewFixture.failSave) throw Error('save failed');
+          policies.set(snapshot.dataDir,policy);
+        }
+        const rules = policies.get(snapshot.dataDir) || {allowlist:[],blocklist:autoBlocks.map(b=>b.ip),trustedProxies:[]};
+        const result = structuredClone({sessions,policy:rules,autoBlocks});
+        const selected = sessions.find(s=>s.id===id);
+        if (action==='rename') {
+          selected.name = name;
+          result.sessions = structuredClone([sessions[1],sessions[0],sessions[2]]);
+        }
+        if (action==='block') result.sessions = sessions.filter(s=>s.ip!==selected.ip);
+        if (action==='unblock') {
+          overviewFixture.autoBlocks = result.autoBlocks = [];
+          result.policy.blocklist = [];
+        }
+        return result;
+      },
+      changePassword: async data=>{
+        calls.passwords.push(data);
+        snapshot.passwordRevision = 'changed';
+        if (snapshot.runtime.running) snapshot.runtime.instanceId = 'new-instance';
+        return {saved:true,passwordRevision:'changed'};
+      },
+      authSettings: async (changes, dataDir) => {
+        if (overviewFixture.rejectLogin) return {validationError:{field:'session-hours',message:'请修改登录有效期'}};
+        calls.logins.push({changes, dataDir});
+        snapshot.auth = {...snapshot.auth, ...changes};
+        return {auth: structuredClone(snapshot.auth), passwordRevision: snapshot.passwordRevision};
+      },
+      save: async ({preferences})=>{
+        if (preferences) snapshot.preferences = {...snapshot.preferences, ...preferences};
+        return structuredClone(snapshot);
       },
       cloudStatus: async dataDir => {
         calls.cloudStatus.push(dataDir);
@@ -471,7 +512,7 @@ test('overview widgets render live quota, device sessions and activity, and shar
     await expect(meters.nth(index)).toHaveAttribute('max', '100');
     await expect(meters.nth(index)).toHaveAttribute('value', String(value));
     await expect(meters.nth(index)).toHaveCSS('height', '6px');
-    await expect(meters.nth(index)).toHaveCSS('--progress-color', '#2563EB');
+    await expect(meters.nth(index)).toHaveCSS('--ui-progress-fill', '#2563EB');
   }
   expect(await page.evaluate(() => overviewFixture.calls.accounts)).toEqual([
     {entry: 'desktop', action: 'list'},
@@ -563,9 +604,9 @@ test('overview widgets render live quota, device sessions and activity, and shar
   await expect(cards.nth(3).locator('.widget-transfer-badge')).toHaveText('待机');
   await expect(cards.nth(3).locator('.transfer-addr')).toBeHidden();
   await expect(meters.first()).toHaveAttribute('value', '19');
-  await expect(meters.first()).toHaveCSS('--progress-color', '#FFC53D');
+  await expect(meters.first()).toHaveCSS('--ui-progress-fill', '#FFC53D');
   await expect(meters.last()).toHaveAttribute('value', '0');
-  await expect(meters.last()).toHaveCSS('--progress-color', '#F12522');
+  await expect(meters.last()).toHaveCSS('--ui-progress-fill', '#F12522');
   await expect(activity.locator('.activity-text')).toHaveText(['远程 HTTPS 入口已就绪', '网关已启动，监听端口 8788', 'iPhone 16 Pro 已登录']);
   await page.evaluate(() => {
     overviewFixture.clients[1].connected = false;
@@ -914,3 +955,371 @@ test('overview renders live clients and addresses, copies in place and reuses th
   await expect(page.locator('[data-tab="network"]')).toHaveAttribute('aria-current', 'page');
   await verifyConsole();
 });
+
+function deviceTest(name, run, populated = true) {
+  test('device ' + name, async ({page, browserName}, info) => {
+    const check = await openOverview(page, browserName, {populated});
+    const find = (selector) => page.locator(selector),
+      dialog = find('#device-dialog'),
+      rows = find('.home-devices .device');
+    const action = (name) => find(`#devices-page [data-act="${name}"]`);
+    const submit = dialog.locator('[type=submit]'),
+      field = dialog.locator('input:not([type=checkbox]),textarea');
+    const shortcuts = {ok: submit, back: find('#device-back')};
+    function locate(step) {
+      if (typeof step === 'number') return rows.nth(step);
+      if (step.startsWith('#') || step.startsWith('[')) return find(step);
+      return shortcuts[step] ?? action(step);
+    }
+    const click = async (...steps) => {
+      for (const step of steps) await locate(step).click();
+    };
+    const fill = async (value) => {
+      await field.fill(value);
+      await submit.click();
+    };
+    const shot = (name) => page.screenshot({path: info.outputPath(name + '.png'), fullPage: true});
+    const writes = () => page.evaluate(() => overviewFixture.calls.devices.filter((r) => r.action !== 'list'));
+    const content = find('#device-content');
+    await run({page, find, dialog, rows, action, click, field, submit, fill, shot, writes, content});
+    await check();
+  });
+}
+const devicesTab = '[data-tab=devices]',
+  english = '[data-set-language=en]';
+deviceTest(
+  'details read usage on demand and scope writes to the selected login',
+  async ({page, click, rows, dialog, find, content, action, shot, fill, writes}) => {
+    await page.evaluate(() => {
+      const {sessions} = overviewFixture;
+      Object.assign(sessions[0], {trustedDevice: true, source: 'forwarded', peer: '192.168.1.2'});
+      Object.assign(sessions[1], {ip: sessions[0].ip, source: 'proxy'});
+    });
+    await click(devicesTab);
+    await expect(rows.first().locator('.row-leading .ui-badge')).toHaveText('已绑定');
+    await shot('home');
+    await click(0);
+    await expect(find('#hero-card')).toBeHidden();
+    await expect(content).toContainText('192.168.1.2');
+    await shot('detail');
+    const unchanged = await Promise.all(['rename', 'revoke'].map((a) => action(a).elementHandle()));
+    await click('usage');
+    await expect(dialog).toContainText('<script>test</script>');
+    await expect(dialog.locator('.usage-meter rect')).toHaveAttribute('width', '100');
+    for (const node of unchanged) expect(await node.evaluate((n) => n.isConnected)).toBe(true);
+    await expect(dialog.locator('script')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await click('rename');
+    await fill('Phone <test>');
+    await expect(content).toContainText('Phone <test>');
+    await click('back');
+    for (const index of [1, 0]) {
+      if (!index)
+        await page.evaluate(() => {
+          overviewFixture.snapshot.runtime.instanceId = 'restarted';
+          overviewFixture.push();
+        });
+      await expect(rows.nth(index)).toContainText('Phone <test>');
+      await expect(rows.nth(index)).toBeFocused();
+    }
+    await click(1, 'block');
+    await expect(dialog).toContainText(/2 条登录记录.*代理地址/s);
+    await expect(dialog.locator('[type=button]')).toBeFocused();
+    await click('ok');
+    await expect(rows).toHaveCount(1);
+    expect(await writes()).toEqual([
+      {action: 'usage', id: 'iphone'},
+      {action: 'rename', id: 'iphone', name: 'Phone <test>'},
+      {action: 'block', id: 'safari'},
+    ]);
+  },
+);
+deviceTest(
+  'login saves the password independently of notification and login drafts',
+  async ({page, click, find, fill, dialog, submit, shot}) => {
+    await page.evaluate(() => {
+      document.getElementById('ntfy-enabled').click();
+      overviewFixture.rejectLogin = true;
+    });
+    await click(devicesTab, 'auth', 'hours');
+    await fill('0');
+    await expect(dialog.locator('.error')).toHaveText('请修改登录有效期');
+    await page.evaluate(() => (overviewFixture.rejectLogin = false));
+    await click('ok');
+    await expect(dialog).toBeHidden();
+    await expect(find('#save-bar')).toBeHidden();
+    await click('password');
+    await expect(dialog.locator('[role=switch]')).not.toBeChecked();
+    await expect(submit).toHaveText('保存并重启');
+    await expect(dialog.getByLabel('新密码', {exact: true})).toHaveAttribute('type', 'password');
+    await shot('password');
+    await fill('short');
+    await expect(dialog.locator('.error')).toBeVisible();
+    await fill('synthetic-password');
+    await expect(find('#toast-message')).toContainText('密码已保存，网关已重启');
+    await expect(find('#save')).toHaveText('保存配置');
+    await expect(find('#ntfy-enabled')).toBeChecked();
+    await expect(find('#ntfy-topic')).toHaveValue('');
+    expect(await page.evaluate(() => [overviewFixture.calls.logins, overviewFixture.calls.passwords])).toEqual([
+      [{changes: {sessionHours: 0}, dataDir: '/fixture'}],
+      [
+        {
+          dataDir: '/fixture',
+          passwordRevision: 'initial',
+          instanceId: 'running',
+          password: 'synthetic-password',
+          revokeBoundDevices: true,
+        },
+      ],
+    ]);
+    await expect(find('#save-bar')).toBeVisible();
+    await shot('login');
+    await page.evaluate(() => document.getElementById('ntfy-enabled').click());
+    await expect(find('#save-bar')).toBeHidden();
+    await click('[data-tab=overview]');
+    await expect(find('#hero-card')).toBeVisible();
+  },
+);
+deviceTest(
+  'IP draft survives refresh and failure, and overlapping bans are disclosed',
+  async ({page, find, click, dialog, action, content, shot, fill, writes}) => {
+    await page.evaluate(() =>
+      Object.assign(overviewFixture, {failSave: true, autoBlocks: [{ip: '192.0.2.1', blockedAt: 123456789}]}),
+    );
+    await click(devicesTab, 'ip');
+    await shot('rules');
+    await click('autoBlocks', 'remove0');
+    await expect(dialog).toContainText('同时移除黑名单记录');
+    await click('ok', 'back', 'allowlist', '#device-only');
+    await expect(find('#device-only')).not.toBeChecked();
+    await click('add');
+    await fill('invalid');
+    await expect(dialog.locator('.error')).toBeVisible();
+    await fill('192.0.2.15\n2001:db8::1');
+    await click('#device-only', 'back', 'back', 'refresh', 'ip', 'allowlist');
+    await expect(find('#device-only')).toBeChecked();
+    await click('save', 'ok');
+    await expect(action('save')).toBeVisible();
+    await expect(content).toContainText('2001:db8::1');
+    await page.evaluate(() => (overviewFixture.failSave = false));
+    await click('save', 'ok');
+    await expect(action('save')).toHaveCount(0);
+    const policy = {
+      allowlist: ['192.0.2.15', '2001:db8::1'],
+      blocklist: [],
+      trustedProxies: [],
+      allowlistEnabled: true,
+    };
+    expect(await writes()).toEqual([{action: 'unblock', ip: '192.0.2.1'}, ...Array(2).fill({action: 'save', policy})]);
+  },
+  false,
+);
+deviceTest(
+  'details recover after expiry and reject changed IPs before blocking',
+  async ({page, click, action, fill, rows, content, dialog, find, shot, writes}) => {
+    await page.evaluate(() => (overviewFixture.expire = true));
+    await click(devicesTab, 0, 'block');
+    await page.evaluate(() => {
+      overviewFixture.sessions[0].ip = '192.0.2.99';
+      overviewFixture.snapshot.runtime.instanceId = 'replaced';
+      overviewFixture.push();
+    });
+    await expect(action('block')).toContainText('192.0.2.99');
+    await expect(dialog).toContainText('192.168.1.40');
+    await click('ok');
+    await expect(action('block')).toContainText('192.0.2.99');
+    expect(await writes()).toEqual([]);
+    await click('usage');
+    await expect(rows).toHaveCount(2);
+    await click(0, 'rename');
+    await fill('Browser');
+    await expect(rows).toHaveCount(1);
+    await expect(action('refresh')).toBeFocused();
+    expect(await page.evaluate(() => overviewFixture.calls.devices.slice(-2))).toEqual([
+      {action: 'rename', id: 'safari', name: 'Browser'},
+      {action: 'list'},
+    ]);
+    await click('#toast-close', english, '[data-set-theme=dark]');
+    await page.emulateMedia({colorScheme: 'dark'});
+    await expect(action('ip')).toContainText('IP access');
+    const fits = async () =>
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await shot('english');
+    await fits();
+    for (const step of ['auth', 'password']) {
+      await expect(content).not.toHaveText(/[\u4e00-\u9fff]/);
+      await click(step);
+    }
+    await expect(dialog).not.toHaveText(/[\u4e00-\u9fff]/);
+    await page.keyboard.press('Escape');
+    await expect(find('#devices-page')).toBeVisible();
+    await fits();
+  },
+);
+deviceTest(
+  'login can retain phone bindings when stopped and IP drafts stay separate',
+  async ({page, click, field, submit, find, dialog, content, fill}) => {
+    await click(devicesTab, 'auth', 'password');
+    await field.fill('test-only-password');
+    await dialog.locator('[role=switch]').check();
+    await expect(submit).toHaveText('保存密码');
+    await click('ok');
+    await expect(find('#toast-message')).toContainText('仍处于停止状态');
+    expect(await page.evaluate(() => overviewFixture.calls.passwords)).toEqual([
+      expect.objectContaining({instanceId: null, revokeBoundDevices: false}),
+    ]);
+    await click('username');
+    await expect(field).toHaveValue('fixture');
+    await fill('new login');
+    await click('hours');
+    await fill('24');
+    await click('mode', '[name=method][value=none]', 'ok');
+    await expect(content).toContainText('免密访问');
+    await expect(find('#save-bar')).toBeHidden();
+    await click('back', 'ip', 'allowlist', 'add');
+    await fill('::ffff:192.0.2.4\n192.0.2.4');
+    await expect(content.locator('.list li')).toHaveCount(1);
+    await click(english);
+    await expect(content).toContainText('192.0.2.4');
+    await expect(content).not.toHaveText(/[\u4e00-\u9fff]/);
+    expect(await page.evaluate(() => overviewFixture.calls.logins)).toEqual([
+      {changes: {username: 'new login'}, dataDir: '/fixture'},
+      {changes: {sessionHours: 24}, dataDir: '/fixture'},
+      {changes: {mode: 'none'}, dataDir: '/fixture'},
+    ]);
+    await expect(find('#save-bar')).toBeHidden();
+    await expect(content.locator('.list li')).toContainText('192.0.2.4');
+  },
+  false,
+);
+deviceTest(
+  'login restarts only the confirmed instance, handles cancellation and offers retry after launch failure',
+  async ({page, click, dialog, shot, field, find, submit}) => {
+    await page.evaluate(() => {
+      const {snapshot} = overviewFixture,
+        read = bridgeDesktop.snapshot;
+      window.changes = [];
+      window.retries = [];
+      document.getElementById('include-answer').click();
+      bridgeDesktop.changePassword = async (data) => {
+        changes.push([data.instanceId, data.confirmation || null, data.revokeBoundDevices]);
+        if (!data.confirmation) return {impact: ['手机终端'], confirmation: 'confirmed'};
+        snapshot.runtime = {running: false, portOccupied: false};
+        snapshot.passwordRevision = 'changed';
+        bridgeDesktop.snapshot = async () => {
+          bridgeDesktop.snapshot = read;
+          throw Error('temporary read failure');
+        };
+        return {saved: true, passwordRevision: 'changed', restartError: 'start failed'};
+      };
+      bridgeDesktop.retryPasswordStart = async (data) => {
+        if (retries.push(data) === 1) throw Error('still unavailable');
+        snapshot.runtime = {running: true, instanceId: 'recovered', portOccupied: false};
+        return {started: true};
+      };
+    });
+    await click(devicesTab, 'auth', 'password');
+    await field.fill('temporary-test-password');
+    await dialog.locator('[role=switch]').check();
+    await shot('restart');
+    await expect(submit).toHaveText('保存并重启');
+    page.once('dialog', (d) => d.dismiss());
+    await click('ok');
+    await expect(dialog).toBeVisible();
+    const pending = ['running', null, false],
+      retry = {dataDir: '/fixture', port: 8787, passwordRevision: 'changed'};
+    expect(await page.evaluate(() => changes)).toEqual([pending]);
+    page.once('dialog', (d) => d.accept());
+    await click('ok');
+    await expect(find('#toast-message')).toContainText('密码已保存，网关启动失败');
+    await click(english, '[data-set-language=zh]');
+    await page.evaluate(() => overviewFixture.push());
+    await expect(find('#start')).toBeVisible();
+    await expect(find('#save-bar')).toBeVisible();
+    await click('#start');
+    await expect(find('#start')).toBeEnabled();
+    await click('#start');
+    await expect(find('#stop')).toBeVisible();
+    await expect(find('#toast-message')).toContainText('网关已启动');
+    await expect(find('#include-answer')).toBeChecked();
+    await expect(find('#save-bar')).toBeVisible();
+    expect(await page.evaluate(() => [changes, retries])).toEqual([
+      [pending, pending, ['running', 'confirmed', false]],
+      [retry, retry],
+    ]);
+  },
+);
+deviceTest(
+  'IP smoke flow saves once and changing data directories clears the next draft',
+  async ({page, find, click, dialog, content, action, writes}) => {
+    expect(await page.evaluate(require('../../scripts/smoke-device-policy.cjs'), '192.0.2.7')).toMatchObject({
+      allowlistEnabled: true,
+      allowlist: ['192.0.2.7'],
+    });
+    await click('remove0');
+    await expect(action('save')).toBeVisible();
+    await click('add');
+    await page.evaluate(() => {
+      overviewFixture.snapshot.dataDir = '/next';
+      overviewFixture.push();
+    });
+    await expect(dialog).toBeHidden();
+    await expect(find('#hero-card')).toBeVisible();
+    await click('ip', 'allowlist');
+    await expect(action('save')).toHaveCount(0);
+    await expect(find('#device-only')).not.toBeChecked();
+    await expect(content).not.toContainText('192.0.2.7');
+    expect(await writes()).toHaveLength(1);
+  },
+  false,
+);
+deviceTest(
+  'rows retain their nodes and focus across edits, insertion, removal and reorder',
+  async ({page, click, rows, action, content}) => {
+    await click(devicesTab);
+    await expect(rows).toHaveCount(3);
+    await rows.first().focus();
+    await rows.evaluateAll(([phone, browser, tablet]) => {
+      window.originalRows = {
+        phone,
+        browser,
+        tablet,
+        icon: phone.querySelector('svg'),
+        security: document.querySelector('#device-content .security'),
+      };
+      const {sessions, snapshot} = overviewFixture;
+      sessions[0].name = 'Renamed phone';
+      sessions.splice(1, 1);
+      sessions.reverse();
+      sessions.unshift({...sessions[0], id: 'private-login-id', name: 'New tablet'});
+      snapshot.runtime.instanceId = 'next';
+      overviewFixture.push();
+    });
+    await expect(rows.nth(2)).toContainText('Renamed phone');
+    await expect(rows.nth(2)).toBeFocused();
+    expect(
+      await rows.evaluateAll((nodes) => {
+        const {phone, browser, tablet, icon, security} = originalRows;
+        return (
+          nodes[1] === tablet &&
+          nodes[2] === phone &&
+          !browser.isConnected &&
+          phone.querySelector('svg') === icon &&
+          security.isConnected
+        );
+      }),
+    ).toBe(true);
+    expect(await content.innerHTML()).not.toContain('private-login-id');
+    await click(2);
+    await expect(content.locator('h3').first()).toHaveText('Renamed phone');
+    await click('back');
+    await expect(rows.nth(2)).toBeFocused();
+    await page.evaluate(() => {
+      overviewFixture.sessions.pop();
+      overviewFixture.snapshot.runtime.instanceId = 'removed';
+      overviewFixture.push();
+    });
+    await expect(rows).toHaveCount(2);
+    await expect(action('refresh')).toBeFocused();
+  },
+);

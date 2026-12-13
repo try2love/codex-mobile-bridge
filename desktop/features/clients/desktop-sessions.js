@@ -273,10 +273,10 @@ class DesktopConnectionsPanel {
       const value=await this.api.desktopSessions({action:'client-profiles',operation:'list'});
       const page=document.getElementById('clients-page');
       if(page?.hidden||page?.classList.contains('configuration-open'))return;
-      const view=this.clientProfileDialog(),{dialog,title,node,button}=view,t=BridgeI18n.t;
+      const view=this.clientProfileDialog(),{dialog,title}=view,{node,button}=DesktopUI,t=BridgeI18n.t;
       title.textContent=t('添加客户端');
       const picker=node('div','client-add-picker'),list=node('div','client-add-types squircle');
-      const actions=node('div','dialog-actions client-add-single-action'),cancel=button('取消','is-surface');
+      const actions=node('div','dialog-actions'),cancel=button('取消','is-surface');
       cancel.onclick=()=>dialog.close();actions.append(cancel);picker.append(list,actions);dialog.append(picker);
       const families=[
         ['codex','Codex','独立配置目录','独立配置目录或 WSL 实例'],
@@ -314,13 +314,8 @@ class DesktopConnectionsPanel {
     finally{this.clientProfileLoading=false;}
   }
   clientProfileDialog(){
-    const t=BridgeI18n.t,node=(tag,cls='',key)=>{
-      const element=document.createElement(tag);element.className=cls;if(key!==undefined)element.textContent=t(key);return element;
-    };
-    const button=(key,variant='',type='button')=>{
-      const element=node('button',('btn squircle '+variant).trim(),key);element.type=type;return element;
-    };
-    const dialog=node('dialog','ui-dialog squircle client-add-dialog'),title=node('h2','client-add-title');
+    const {node}=DesktopUI;
+    const dialog=node('dialog','ui-dialog ui-form-dialog squircle client-add-dialog'),title=node('h2','ui-form-title');
     title.id='client-add-title';dialog.setAttribute('aria-labelledby',title.id);dialog.append(title);
     let closed=false;
     dialog.addEventListener('close',()=>{
@@ -329,26 +324,23 @@ class DesktopConnectionsPanel {
     const show=focus=>{
       this.openClientProfile=dialog;document.body.append(dialog);dialog.showModal();focus.focus();
     };
-    return {dialog,title,node,button,show,isOpen:()=>!closed&&dialog.open};
+    return {dialog,title,show,isOpen:()=>!closed&&dialog.open};
   }
   clientProfileForm(view,{family,label,kind,wslSupported},back){
-    const {dialog,title,node,button}=view,t=BridgeI18n.t,application=kind==='default-application';
+    const {dialog,title}=view,{node,button}=DesktopUI,t=BridgeI18n.t,application=kind==='default-application';
     title.textContent=t('添加 Codex 客户端').replace('Codex',label);
     const field=(id,text,maxLength)=>{
-      const block=node('div','ui-field-block'),caption=node('label','ui-field-label',text),input=node('input','ui-textfield squircle');
-      input.id='client-add-'+id;caption.htmlFor=input.id;input.required=true;if(maxLength)input.maxLength=maxLength;
-      block.append(caption,input);return {block,caption,input};
+      return DesktopUI.field('client-add-'+id,text,{required:true,...(maxLength?{maxLength}:{})});
     };
     const nameField=field('name','客户端名称',80),homeField=field('path',application?'应用程序路径':'Codex 配置目录');
     const name=nameField.input,home=homeField.input;name.value=t('Codex 独立配置').replace('Codex',label);
-    const help=node('p','hint client-add-help');
+    const help=node('p','hint ui-field-help');
     const localHelp=application?(family==='antigravity'?'支持 App、IDE 或官方 agy 程序，原账号和会话不变。':'保存后可在管理页选择连接方式。'):'使用此目录中的账号和会话，不更改默认接入。';
     const choose=button(application?'选择应用程序':'选择文件夹','is-surface'),scan=button('扫描配置','is-surface');
     const pathRow=node('div','ui-field-row client-add-path'),tools=node('div','client-add-tools');
     pathRow.append(home,choose);homeField.block.replaceChildren(homeField.caption,pathRow);
-    const error=node('p','error client-add-error');error.setAttribute('role','alert');
     const candidates=node('div','client-config-candidates');candidates.hidden=true;
-    const form=node('form','client-add-form'),fields=node('div','client-add-fields');
+    const form=node('form','client-add-form'),fields=node('div','ui-stack');
     const wslFields=node('div','client-add-wsl-fields'),distroField=field('distro','WSL 发行版',256),userField=field('user','Linux 用户',256);
     const distribution=distroField.input,user=userField.input;
     distribution.placeholder='Ubuntu-24.04';user.placeholder='username';wslFields.append(distroField.block,userField.block);
@@ -359,10 +351,10 @@ class DesktopConnectionsPanel {
     const environmentButtons=Object.fromEntries([['local','此电脑'],['wsl','WSL']].map(([id,label])=>{
       const option=node('button','',label);option.type='button';option.dataset.envBtn=id;segment.append(option);return [id,option];
     }));
-    const actions=node('div','dialog-actions'),backButton=button('返回','is-surface'),save=button('保存配置','is-primary','submit');
-    actions.append(backButton,save);tools.append(scan);
+    tools.append(scan);
     fields.append(...(wslSupported?[environmentField]:[]),...(application?[]:[nameField.block]),...(wslSupported?[wslFields]:[]),homeField.block,help,tools,candidates);
-    form.append(fields,error,actions);
+    form.append(fields);
+    const {error,cancel:backButton}=DesktopUI.formActions(form,'保存配置','返回');
     let environment='local',busy=false;const drafts={local:{home:'',name:name.value},wsl:{home:'',name:name.value}},isWsl=()=>wslSupported&&environment==='wsl';
     const alive=()=>view.isOpen()&&!form.hidden;
     const clearCandidates=()=>{candidates.replaceChildren();candidates.hidden=true;};
@@ -405,7 +397,7 @@ class DesktopConnectionsPanel {
       const value=await this.api.desktopSessions({action:'client-profiles',operation:'scan',family,kind});if(!alive())return;
       clearCandidates();candidates.hidden=false;
       const rows=(value.candidates||[]).filter(row=>row.family===family&&row.kind===kind);
-      if(!rows.length){candidates.append(node('p','client-add-help','未发现新的配置目录，可选择文件夹或手动输入路径。'));return;}
+      if(!rows.length){candidates.append(node('p','ui-field-help','未发现新的配置目录，可选择文件夹或手动输入路径。'));return;}
       for(const row of rows){
         const choice=button(undefined,'is-surface client-add-candidate');choice.textContent=row.home;
         choice.onclick=()=>{if(!busy&&alive()){
@@ -489,11 +481,11 @@ class DesktopConnectionsPanel {
       toggleDisabled:!!((!client.enabled&&!(client.selectable??client.configured))||blocked||uncertain),actions,wallet};
   }
   buildHomeClientRow(id){
-    const node=(tag,className='')=>Object.assign(document.createElement(tag),{className});
+    const {node}=DesktopUI;
     const row=node('li','client-row'),leading=node('button','client-row-leading'),logo=node('span','client-row-logo'),img=node('img');
     const identity=node('span','client-row-text'),name=node('span','client-row-name'),title=node('strong'),status=node('span','client-row-status');
     const extra=node('div','client-row-extra'),controls=node('div','client-row-controls'),gear=node('button','ghost-icon-btn'),toggle=node('input','ui-switch');
-    const badge=node('span','ui-badge is-iris');badge.textContent=BridgeI18n.t('WSL');
+    const badge=node('span','ui-badge is-iris','WSL');
     row.dataset.clientId=id;leading.type=gear.type='button';leading.dataset.clientLeading=id;
     gear.dataset.manageClient=id;gear.dataset.manageKind='settings';
     gear.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1.51 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
