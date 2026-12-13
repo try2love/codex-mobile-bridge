@@ -52,6 +52,9 @@ ANTIGRAVITY_MODEL_REFRESH_SECONDS = 60
 
 LIFECYCLE_GATE_WAIT = 2
 
+_HISTORY_SYNC_LOCAL = threading.local()
+_DETAIL_SCOPE_LOCAL = threading.local()
+
 
 CLIENT_SETTINGS_UNREADABLE = '网关客户端设置无法读取。请恢复当前用户对 {path} 的读取权限，然后重启网关。'
 CLIENT_SETTINGS_FALLBACK = 'settings.user.json'
@@ -593,13 +596,14 @@ class DesktopSessions:
 
     def _read(self, provider, action, sid=None, body=None):
         body = body or {}
+        skip_files = (action == 'detail' and getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False) is True)
         with self.read_lock:
             if self.closed.is_set():
                 raise BridgeUnavailable('客户端连接已关闭')
             adapter = self.adapters[provider]
             epoch = self.read_epochs[provider]
             binding = self.binding_epochs[provider]
-            key = (provider, id(adapter), epoch, action, sid, json.dumps(body, sort_keys=True))
+            key = (provider, id(adapter), epoch, action, sid, json.dumps(body, sort_keys=True), skip_files)
             future = self.reads.get(key) if not self.read_changes[provider] else None
             owner = future is None
             if owner:
@@ -627,8 +631,9 @@ class DesktopSessions:
                             bind_project_files(self._receipts(adapter), sid, value.get('messages', []),
                                                value.get('session', {}).get('cwd'))
                     self.history_images.bind(provider, sid, value.get('messages', []))
-                    from bridge.features.workspace.files import workspace_references
-                    value['files'] = workspace_references(value.get('messages', []), value.get('session', {}).get('cwd'), host_files=True)
+                    if not skip_files:
+                        from bridge.features.workspace.files import workspace_references
+                        value['files'] = workspace_references(value.get('messages', []), value.get('session', {}).get('cwd'), host_files=True)
                     # A truncated tail or any older page can start or end in
                     # the middle of a turn. Its last turn is not current state.
                     history = value.get('history')
@@ -1052,7 +1057,13 @@ class DesktopSessions:
     def _account_model_identity(self, provider, surface=None):
         adapter = self.adapters[provider]
         if provider == 'antigravity' and surface is not None:
-            return ModelStore.key('antigravity-model-directory-v2', str(adapter.home), surface, adapter.account_scope(surface))
+            scoped = getattr(_DETAIL_SCOPE_LOCAL, 'antigravity_surface_scope', None)
+            if (isinstance(scoped, tuple) and len(scoped) == 3 and scoped[0] == id(adapter)
+                    and scoped[1] == surface and isinstance(scoped[2], str) and scoped[2]):
+                scope_value = scoped[2]
+            else:
+                scope_value = adapter.account_scope(surface)
+            return ModelStore.key('antigravity-model-directory-v2', str(adapter.home), surface, scope_value)
         if provider == 'antigravity':
             return ModelStore.key('antigravity-account-directory-v2', str(adapter.home), adapter.account_scope())
         if provider == 'zcode':
@@ -1840,113 +1851,118 @@ class DesktopSessions:
         # A single stable native tail shape lets subsequent process, body or
         # older requests independently revalidate the scan against its source.
         file_revision = DesktopSessions._history_transcript_revision(provider, adapter, sid)
-        newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
-        if adapter is None:
-            with self.read_lock:
-                constructed = getattr(self, 'adapters', {}).get(provider)
-                if constructed is not None:
-                    if self.binding_epochs[provider] != binding:
-                        raise BridgeUnavailable('客户端状态已变化，请重试')
-                    if record:
-                        return {'pending': True, 'scanReset': True}
-                    # The first authorized detail read may instantiate a
-                    # deferred adapter. Bind the new view to that adapter.
-                    adapter = constructed
-                    identity = (provider, sid, binding, id(adapter))
-                    scope = (identity, mode, options)
-                    cached = None
-        tail = DesktopSessions._history_page_fingerprint(newest)
-        revision = DesktopSessions._history_source_revision(provider, newest) or file_revision
-        native_history = newest.get('history') or {}
-        if file_revision and 'revision' not in native_history:
-            newest = {**newest, 'history': {**native_history, 'revision': history_sync.digest(file_revision)}}
-        native_cursor = native_history.get('before') if native_history.get('hasMore') else None
-        if record:
-            if tail != record['tail'] or revision != record['revision']:
-                return {'pending': True, 'scanReset': True}
-            native_cursor, batches, seen, signatures, checkpoint, revision_bound = record['state']
-        else:
-            batches, seen, signatures, checkpoint = [], set(), [], 1
-            revision_bound = revision is not None
-
-        timeline = None
-        watch_version = None
-        if mode in ('recent', 'watch'):
-            watch_timeline = DesktopSessions._project_history([newest.get('messages', [])], newest,
-                bool(native_history.get('hasMore')),
-                not native_history.get('hasMore') and native_history.get('complete', True))
-            watch_version = history_sync.watch(watch_timeline)['version']
-            if mode == 'watch':
-                timeline = watch_timeline
-
-        proved_view = cached and cached['tail'] == tail and cached['revision'] == revision
-        if proved_view:
-            proved_view = not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False
-        if proved_view and cached['revision_bound']:
-            timeline = cached['timeline']
-
-        if timeline is None:
-            matches_view = bool(proved_view and tuple(signatures) == cached['signatures'][:len(signatures)])
-            # Checkpoints grow geometrically while looking for an anchor.
-            # A long turn is not projected again for every native 100-row page.
-            budget = 5 if record else 6
-            for _ in range(budget):
-                if not batches:
-                    native = newest
-                    current_signature = tail
-                else:
-                    try:
-                        native = self.call(provider, 'detail', sid, {
-                            'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
-                    except ValueError:
-                        if scan:
-                            return {'pending': True, 'scanReset': True}
-                        raise
-                    current_signature = DesktopSessions._history_page_fingerprint(native)
-                native_history = native.get('history') or {}
-                observed_revision = (file_revision if revision == file_revision else
-                                     DesktopSessions._history_source_revision(provider, native))
-                if revision is not None and observed_revision is not None and observed_revision != revision:
-                    return {'pending': True, 'scanReset': True}
-                if observed_revision is None and revision and revision[0] != 'claude-file':
-                    revision_bound = False
-                batches.append(native.get('messages', []))
-                signatures.append(current_signature)
-                more = bool(native_history.get('hasMore'))
-                native_cursor = native_history.get('before') if more else None
-                complete = not more and native_history.get('complete', True)
-                stalled = not native_cursor or native_cursor in seen
-                if native_cursor:
-                    seen.add(native_cursor)
-                if matches_view:
-                    position = len(signatures) - 1
-                    matches_view = (position < len(cached['signatures']) and
-                                    current_signature == cached['signatures'][position])
-                    if matches_view and len(signatures) == len(cached['signatures']):
-                        # An unversioned source must reproduce all contributing
-                        # native pages before its existing projection is reused.
-                        timeline = cached['timeline']
-                        break
-                if not more or stalled or len(batches) >= checkpoint and not matches_view:
-                    candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
-                                 DesktopSessions._project_history(batches, newest, more, complete))
-                    if not more or stalled or not history_sync.needs_older(candidate, mode, options):
-                        timeline = candidate
-                        break
-                    checkpoint = len(batches) * 2
-            if timeline is None:
-                if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
-                    return {'pending': True, 'scanReset': True}
-                token = secrets.token_hex(16)
+        prev_skip_files = getattr(_HISTORY_SYNC_LOCAL, 'skip_files', False)
+        _HISTORY_SYNC_LOCAL.skip_files = True
+        try:
+            newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
+            if adapter is None:
                 with self.read_lock:
-                    if self.binding_epochs[provider] != binding:
-                        raise BridgeUnavailable('客户端状态已变化，请重试')
-                    self.history_scans[token] = {'scope': scope, 'expires': time.monotonic() + 75,
-                                                'tail': tail, 'revision': revision,
-                                                'state': (native_cursor, batches, seen, signatures, checkpoint, revision_bound)}
-                    while len(self.history_scans) > 8:
-                        self.history_scans.popitem(last=False)
-                return {'pending': True, 'scan': token}
+                    constructed = getattr(self, 'adapters', {}).get(provider)
+                    if constructed is not None:
+                        if self.binding_epochs[provider] != binding:
+                            raise BridgeUnavailable('客户端状态已变化，请重试')
+                        if record:
+                            return {'pending': True, 'scanReset': True}
+                        # The first authorized detail read may instantiate a
+                        # deferred adapter. Bind the new view to that adapter.
+                        adapter = constructed
+                        identity = (provider, sid, binding, id(adapter))
+                        scope = (identity, mode, options)
+                        cached = None
+            tail = DesktopSessions._history_page_fingerprint(newest)
+            revision = DesktopSessions._history_source_revision(provider, newest) or file_revision
+            native_history = newest.get('history') or {}
+            if file_revision and 'revision' not in native_history:
+                newest = {**newest, 'history': {**native_history, 'revision': history_sync.digest(file_revision)}}
+            native_cursor = native_history.get('before') if native_history.get('hasMore') else None
+            if record:
+                if tail != record['tail'] or revision != record['revision']:
+                    return {'pending': True, 'scanReset': True}
+                native_cursor, batches, seen, signatures, checkpoint, revision_bound = record['state']
+            else:
+                batches, seen, signatures, checkpoint = [], set(), [], 1
+                revision_bound = revision is not None
+
+            timeline = None
+            watch_version = None
+            if mode in ('recent', 'watch'):
+                watch_timeline = DesktopSessions._project_history([newest.get('messages', [])], newest,
+                    bool(native_history.get('hasMore')),
+                    not native_history.get('hasMore') and native_history.get('complete', True))
+                watch_version = history_sync.watch(watch_timeline)['version']
+                if mode == 'watch':
+                    timeline = watch_timeline
+
+            proved_view = cached and cached['tail'] == tail and cached['revision'] == revision
+            if proved_view:
+                proved_view = not history_sync.needs_older(cached['timeline'], mode, options) if mode != 'watch' else False
+            if proved_view and cached['revision_bound']:
+                timeline = cached['timeline']
+
+            if timeline is None:
+                matches_view = bool(proved_view and tuple(signatures) == cached['signatures'][:len(signatures)])
+                # Checkpoints grow geometrically while looking for an anchor.
+                # A long turn is not projected again for every native 100-row page.
+                budget = 5 if record else 6
+                for _ in range(budget):
+                    if not batches:
+                        native = newest
+                        current_signature = tail
+                    else:
+                        try:
+                            native = self.call(provider, 'detail', sid, {
+                                'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
+                        except ValueError:
+                            if scan:
+                                return {'pending': True, 'scanReset': True}
+                            raise
+                        current_signature = DesktopSessions._history_page_fingerprint(native)
+                    native_history = native.get('history') or {}
+                    observed_revision = (file_revision if revision == file_revision else
+                                         DesktopSessions._history_source_revision(provider, native))
+                    if revision is not None and observed_revision is not None and observed_revision != revision:
+                        return {'pending': True, 'scanReset': True}
+                    if observed_revision is None and revision and revision[0] != 'claude-file':
+                        revision_bound = False
+                    batches.append(native.get('messages', []))
+                    signatures.append(current_signature)
+                    more = bool(native_history.get('hasMore'))
+                    native_cursor = native_history.get('before') if more else None
+                    complete = not more and native_history.get('complete', True)
+                    stalled = not native_cursor or native_cursor in seen
+                    if native_cursor:
+                        seen.add(native_cursor)
+                    if matches_view:
+                        position = len(signatures) - 1
+                        matches_view = (position < len(cached['signatures']) and
+                                        current_signature == cached['signatures'][position])
+                        if matches_view and len(signatures) == len(cached['signatures']):
+                            # An unversioned source must reproduce all contributing
+                            # native pages before its existing projection is reused.
+                            timeline = cached['timeline']
+                            break
+                    if not more or stalled or len(batches) >= checkpoint and not matches_view:
+                        candidate = (watch_timeline if mode == 'recent' and len(batches) == 1 else
+                                     DesktopSessions._project_history(batches, newest, more, complete))
+                        if not more or stalled or not history_sync.needs_older(candidate, mode, options):
+                            timeline = candidate
+                            break
+                        checkpoint = len(batches) * 2
+        finally:
+            _HISTORY_SYNC_LOCAL.skip_files = prev_skip_files
+        if timeline is None:
+            if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
+                return {'pending': True, 'scanReset': True}
+            token = secrets.token_hex(16)
+            with self.read_lock:
+                if self.binding_epochs[provider] != binding:
+                    raise BridgeUnavailable('客户端状态已变化，请重试')
+                self.history_scans[token] = {'scope': scope, 'expires': time.monotonic() + 75,
+                                            'tail': tail, 'revision': revision,
+                                            'state': (native_cursor, batches, seen, signatures, checkpoint, revision_bound)}
+                while len(self.history_scans) > 8:
+                    self.history_scans.popitem(last=False)
+            return {'pending': True, 'scan': token}
 
         if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
             return {'pending': True, 'scanReset': True}
@@ -2190,6 +2206,7 @@ class DesktopSessions:
             return self._catalog_models(provider, sid, body)
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
+            surface_scope = result.pop('_surfaceAccountScope', None) if action == 'detail' and isinstance(result, dict) else None
             if action == 'list':
                 result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row)
                                       for row in result.get('sessions', [])]
@@ -2215,12 +2232,19 @@ class DesktopSessions:
                 result['environments'] = [self._public_project(row) for row in environments]
             if action == 'detail' and result.get('session'):
                 if (body.get('background') is True or
+                        provider == 'antigravity' and bool(body.get('historyBefore')) or
                         result.get('readOnly') is True or result['session'].get('readOnly') is True or
                         provider == 'zcode' and result['session'].get('controlScope') == 'session' and
                         result.get('capabilities', {}).get('models') is False):
                     result['modelCatalogIdentity'] = result['draftAccountIdentity'] = ''
                     return result
+                prev_scope = getattr(_DETAIL_SCOPE_LOCAL, 'antigravity_surface_scope', None)
                 try:
+                    _DETAIL_SCOPE_LOCAL.antigravity_surface_scope = (
+                        (id(adapter), result['session'].get('surfaceDirKey'), surface_scope)
+                        if (provider == 'antigravity' and isinstance(surface_scope, str) and surface_scope)
+                        else None
+                    )
                     result['modelCatalogIdentity'] = self._model_identity(provider, sid)
                 except (ClaudeLoginDatabaseUnavailable, BridgeUnavailable) as error:
                     if provider != 'antigravity' and not isinstance(error, ClaudeLoginDatabaseUnavailable):
@@ -2238,6 +2262,8 @@ class DesktopSessions:
                                               'manualModels': False, 'manualEffort': False}
                     result['notice'] = 'Claude 账号暂不可读，模型切换与账号草稿暂不可用'
                     return result
+                finally:
+                    _DETAIL_SCOPE_LOCAL.antigravity_surface_scope = prev_scope
                 try:
                     result['draftAccountIdentity'] = self._draft_account_identity(provider, sid, result)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, BridgeUnavailable):
