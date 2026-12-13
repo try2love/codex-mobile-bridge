@@ -3398,12 +3398,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func catchUpEvents(_ events: [[String: Any]]) -> (events: [[String: Any]], extra: Int) {
         var seen = Set<[String]>()
         let latest = events.reversed().filter { event in
-            let key = [event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
+            let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
             return seen.insert(key).inserted && event["unread"] as? Bool != false && (event["ageMs"] as? Int ?? 0) < 3_600_000
         }
-        let waiting = latest.filter { !["completion", "lowQuota", "quotaReset"].contains($0["kind"] as? String ?? "") }
-        if waiting.isEmpty { return (Array(latest.prefix(1)), 0) }
-        return (Array(waiting.prefix(3).reversed()), max(0, waiting.count - 3))
+        func needsAction(_ event: [String: Any]) -> Bool {
+            !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
+        }
+        let waiting = latest.filter(needsAction)
+        // Fill spare slots without displacing requests. Submit in cursor order so a
+        // failed system post never commits a later sequence ahead of an earlier one.
+        let spare = max(0, 3 - waiting.count)
+        let selected = waiting.prefix(3) + latest.filter { !needsAction($0) }.prefix(spare)
+        return (selected.sorted { ($0["sequence"] as? Int ?? 0) < ($1["sequence"] as? Int ?? 0) },
+                max(0, waiting.count - 3))
     }
     private func inboxNotice(_ event: [String: Any], address: String, stream: String, catchingUp: Bool, extra: Int = 0) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
