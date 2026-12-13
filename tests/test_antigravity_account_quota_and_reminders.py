@@ -13,6 +13,8 @@ from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.manager import DesktopSessions
 from bridge.features.accounts.monitor import AccountMonitor, DEFAULTS, events
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class FakeBridge:
     def __init__(self, root):
@@ -80,9 +82,10 @@ def _sample_quota_raw(*, gemini_5h=0.521, third_party_5h=1.0, reset_gemini='2026
 
 class AntigravityAccountQuotaTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        (ROOT / '.tmp').mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.home = self.root / 'home'
         self.home.mkdir()
 
