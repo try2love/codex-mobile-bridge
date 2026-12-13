@@ -329,6 +329,54 @@ test('saved credentials load when their settings open and preserve a draft typed
   await check();
 });
 
+test('settings submit only edited fields, retain old watches and retry password restarts without resending secrets', async ({page, browserName}) => {
+  const check = await openOverview(page, browserName);
+  await page.evaluate(() => {
+    const {snapshot} = overviewFixture;
+    snapshot.passwordRevision = 'initial';
+    snapshot.runtime = {...snapshot.runtime, running: true, instanceId: 'instance'};
+    overviewFixture.push();
+    const writes = overviewFixture.writes = [];
+    bridgeDesktop.notificationSettings = async (edit, dir) => {
+      writes.push(['notifications', dir, Object.keys(edit)]);
+      Object.assign(snapshot.notifications, edit);
+      return structuredClone(snapshot.notifications);
+    };
+    bridgeDesktop.changePassword = async edit => {
+      writes.push(['password', edit.instanceId, edit.revokeBoundDevices, !!edit.confirmation]);
+      if (!edit.confirmation) return {confirmation: 'task-check', impact: ['fixture task']};
+      snapshot.runtime = {...snapshot.runtime, running: false, instanceId: null};
+      snapshot.passwordRevision = 'new';
+      return {saved: true, passwordRevision: 'new', restartError: 'fixture start failed'};
+    };
+    bridgeDesktop.retryPasswordStart = async edit => {
+      writes.push(['retry', edit.passwordRevision, Object.hasOwn(edit, 'password')]);
+      snapshot.runtime.running = true;
+      return {started: true};
+    };
+  });
+  await page.locator('[data-tab="notifications"]').click();
+  await page.locator('#include-answer').evaluate(node => node.click());
+  await page.locator('#save').click();
+  await expect(page.locator('#save-bar')).toBeHidden();
+  await page.locator('[data-tab="devices"]').click();
+  await page.locator('#password').fill('fixture-temporary-password');
+  await page.locator('#revoke-bound-devices').uncheck();
+  const prompts = [];
+  page.on('dialog', async dialog => { prompts.push(dialog.message()); await dialog.accept(); });
+  await page.locator('#save').click();
+  await expect(page.locator('#password')).toHaveValue('');
+  expect(prompts.length).toBe(2);
+  expect(prompts[1]).toContain('fixture task');
+  await page.locator('#start').click();
+  const writes = () => page.evaluate(() => overviewFixture.writes);
+  await expect.poll(writes).toEqual([
+    ['notifications', '/fixture', ['includeAnswer']], ['password', 'instance', false, false],
+    ['password', 'instance', false, true], ['retry', 'new', false]
+  ]);
+  await check();
+});
+
 test('device usage distinguishes cumulative transfers from storage', async ({page, browserName}) => {
   const check = await openOverview(page, browserName, {populated: true});
   await page.locator('[data-tab="devices"]').click();

@@ -121,6 +121,8 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   let now=1000,subscriber,gateway;
   const calls=[];
   const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
+    authSettings:async payload=>{Object.assign(value.auth,payload);return {auth:structuredClone(value.auth)};},
+    startupSettings:async payload=>{value.preferences.autoStart=payload.autoStart;return {autoStart:payload.autoStart,loginStartup};},
     save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
   const DesktopOverview=class{
@@ -168,7 +170,9 @@ test('event snapshots cannot replace the active profile while network settings a
 test('a snapshot started before saving general settings cannot replace the saved result',async()=>{
   const ui=await renderer();let finish;const before=structuredClone(ui.value);
   ui.api.snapshot=()=>new Promise(resolve=>finish=resolve);const reading=ui.poll();
-  ui.nodes.get('auto-start').checked=true;
+  const toggle=ui.nodes.get('auto-start');Object.assign(toggle,{id:'auto-start',type:'checkbox'});
+  ui.run("fields=()=>[$('auto-start')];savedFields=fieldValues()");
+  toggle.checked=true;
   await ui.nodes.get('settings').onsubmit({preventDefault(){}});
   assert.equal(ui.run('snapshot.preferences.autoStart'),true);
   finish(before);await reading;assert.equal(ui.run('snapshot.preferences.autoStart'),true);
@@ -258,7 +262,7 @@ test('client account controls cannot dirty or block saving the gateway, and a ga
   port.value=12;ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
   port.value='24';ui.run('updateDirty()');
   await settings.onsubmit({preventDefault(){}});
-  assert.equal(ui.context.collect().auth.sessionHours,24);assert.equal(ui.run('dirty'),false);
+  assert.equal(ui.value.auth.sessionHours,24);assert.equal(ui.run('dirty'),false);
   assert.equal(port.dataset.unsaved,undefined);assert.equal(independent[1].value,'bearer');
 });
 
@@ -610,7 +614,7 @@ test('desktop Webhook edits save per endpoint and failed saves retain secrets',a
   ui.nodes.get('webhook-enabled').checked=true;await ui.nodes.get('webhook-save').onclick();
   assert.equal(payload.webhookId,'legacy');assert.equal(payload.webhookUrl,'https://example.test/hook?token=secret');assert.deepEqual(JSON.parse(JSON.stringify(payload.webhookHeaders)),{'X-Key':'secret'});
   assert.equal(ui.nodes.get('webhook-url').value,'');assert.equal(ui.nodes.get('webhook-headers').value,'');
-  assert.equal(ui.run('collect().notifications.webhookUrl'),undefined);
+  assert.equal(ui.run('notificationFields.webhookUrl'),undefined);
 });
 
 test('desktop Webhook test is saved-only and named creation has isolated identity',async()=>{
@@ -640,7 +644,7 @@ test('desktop slow create adopts its ID while preserving edits made during save'
 });
 
 test('ordinary desktop settings save omits every legacy Webhook field',async()=>{
-  const ui=await renderer();await ui.poll();const notifications=ui.run('collect().notifications');
+  const ui=await renderer();await ui.poll();const notifications=ui.run('notificationFields');
   assert.deepEqual(Object.keys(notifications).filter(key=>/^webhook|^clearWebhook/.test(key)),[]);
 });
 
@@ -702,17 +706,17 @@ test('Bark drafts survive polling and language changes and remain after saving',
   await ui.poll();await ui.languageButtons[1].click();
   assert.equal(ui.nodes.get('bark-key').value,'first-key');
   let submitted,resolveSave;
-  ui.api.save=payload=>{submitted=payload;return new Promise(resolve=>{resolveSave=resolve;});};
+  ui.api.notificationSettings=payload=>{submitted=payload;return new Promise(resolve=>{resolveSave=resolve;});};
   const first=ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(submitted.notifications.barkKey,'first-key');
-  assert.equal(submitted.notifications.barkEnabled,true);
-  assert.equal(submitted.notifications.barkServer,'https://push.example.com');
-  ui.nodes.get('bark-key').value='newer-key';ui.run('updateDirty()');resolveSave(structuredClone(ui.value));await first;
+  assert.equal(submitted.barkKey,'first-key');
+  assert.equal(submitted.barkEnabled,true);
+  assert.equal(submitted.barkServer,'https://push.example.com');
+  ui.nodes.get('bark-key').value='newer-key';ui.run('updateDirty()');resolveSave({...ui.value.notifications,...submitted});await first;
   assert.equal(ui.nodes.get('bark-key').value,'newer-key');assert.equal(ui.run('dirty'),true);
   const second=ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  resolveSave(structuredClone(ui.value));await second;
+  resolveSave({...ui.value.notifications,...submitted});await second;
   assert.equal(ui.nodes.get('bark-key').value,'newer-key');
-  assert.equal(ui.run("collect().notifications.barkKey"),'');
+  assert.equal(ui.run('changedSettings(notificationFields,fieldValues()).barkKey'),undefined);
 });
 
 test('preload forwards the selected notification channel over private IPC',()=>{
@@ -776,8 +780,7 @@ test('an open connection draft survives relabeling and stays out of other saves'
   assert.equal(ui.nodes.get('dirty-dot').hidden,true);
   let submitted;ui.api.save=async payload=>{submitted=payload;return structuredClone(ui.value);};
   await ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(Object.hasOwn(submitted.preferences,'connections'),false);
-  assert.equal(Object.hasOwn(submitted,'origins'),false);
+  assert.equal(submitted,undefined,'no changed settings means no write');
 });
 
 test('opening logs starts at the newest records without changing their contents',async()=>{
@@ -1184,7 +1187,7 @@ test('login validity is collected as zero and survives polling and language edit
   ui.nodes.get('settings').querySelectorAll=()=>[field];
   ui.run('dirty=false;render(snapshot)');assert.equal(Number(field.value),12);
   field.value='0';ui.run('updateDirty()');await ui.poll();ui.run("applyLanguage('en')");
-  assert.equal(field.value,'0');assert.equal(ui.run('collect().auth.sessionHours'),0);
+  assert.equal(field.value,'0');assert.equal(ui.run('changedSettings(loginFields,fieldValues()).sessionHours'),0);
 });
 
 test('password edit defaults to revoking phones and can keep bindings explicitly',async()=>{
@@ -1192,10 +1195,59 @@ test('password edit defaults to revoking phones and can keep bindings explicitly
   const password=ui.nodes.get('password'),option=ui.nodes.get('revoke-bound-devices-option'),box=ui.nodes.get('revoke-bound-devices');
   assert.equal(option.hidden,true);assert.equal(box.checked,true);
   password.value='a new password';ui.nodes.get('settings').oninput();
-  assert.equal(option.hidden,false);assert.equal(ui.run('collect().auth.revokeBoundDevices'),true);
+  assert.equal(option.hidden,false);assert.equal(ui.run("$(passwordFields.revokeBoundDevices).checked"),true);
   box.checked=false;ui.nodes.get('settings').onchange();
-  assert.equal(ui.run('collect().auth.revokeBoundDevices'),false);
+  assert.equal(ui.run("$(passwordFields.revokeBoundDevices).checked"),false);
   password.value='';ui.nodes.get('settings').oninput();assert.equal(option.hidden,true);
+});
+
+function settingsDraft(ui,ids){
+  for(const [id,type] of Object.entries(ids)){
+    const node=ui.nodes.get(id);
+    Object.assign(node,{id,type,validity:{valid:true},closest:()=>({dataset:{panel:'devices'}})});
+  }
+  ui.nodes.get('settings').querySelectorAll=()=>Object.keys(ids).map(id=>ui.nodes.get(id));
+  ui.run('savedFields=fieldValues()');
+  return ()=>ui.nodes.get('settings').onsubmit({preventDefault(){}});
+}
+
+test('notification-only changes are scoped to the chosen profile and cannot submit credentials',async()=>{
+  const ui=await renderer(),submit=settingsDraft(ui,{'include-answer':'checkbox','session-hours':'number',password:'password'});
+  let submitted;
+  ui.api.notificationSettings=async (changes,dir)=>{
+    submitted=[{...changes},dir];
+    return {...ui.value.notifications,...changes};
+  };
+  ui.api.save=ui.api.authSettings=ui.api.changePassword=()=>assert.fail('unexpected write');
+  ui.nodes.get('include-answer').checked=true;
+  await submit();
+  assert.deepEqual(submitted,[{includeAnswer:true},'/test']);
+  assert.equal(ui.run('dirty'),false);
+});
+
+test('password changes confirm the affected tasks, retain drafts on cancel, and retry only the start',async()=>{
+  const ui=await renderer(),calls=[];
+  ui.value.runtime={running:true,instanceId:'running-1'};
+  ui.value.passwordRevision='old';await ui.poll();
+  const submit=settingsDraft(ui,{password:'password','revoke-bound-devices':'checkbox'});
+  ui.nodes.get('password').value='fixture-new-password';ui.nodes.get('revoke-bound-devices').checked=false;
+  ui.api.changePassword=async payload=>{
+    calls.push({...payload});
+    if(!payload.confirmation)return {confirmation:'affected',impact:['active task']};
+    ui.value.runtime={running:false};ui.value.passwordRevision='new';
+    return {saved:true,passwordRevision:'new',restartError:'fixture start failed'};
+  };
+  ui.context.window.confirm=text=>!text.includes('active task');
+  await submit();assert.equal(calls.length,1);assert.equal(ui.run('dirty'),true);
+  assert.equal(calls[0].instanceId,'running-1');assert.equal(calls[0].revokeBoundDevices,false);
+  ui.context.window.confirm=()=>true;await submit();await new Promise(setImmediate);
+  assert.equal(calls[2].confirmation,'affected');assert.equal(ui.nodes.get('password').value,'');
+  assert.match(ui.nodes.get('toast-message').textContent,/fixture start failed/);
+  let retry;
+  ui.api.retryPasswordStart=async payload=>{retry={...payload};return {started:true};};
+  await ui.start();
+  assert.deepEqual(retry,{dataDir:'/test',passwordRevision:'new',port:8787});
+  assert.equal(calls.length,3);
 });
 
 test('device policy drafts survive list refresh and language changes and use local IPC',async()=>{
@@ -1250,7 +1302,7 @@ test('selected adapter identity survives its address changing',async()=>{
   await ui.poll();
   assert.deepEqual(Array.from(ui.run('lanDraft')),['Wi-Fi']);
   assert.match(ui.run("document.getElementById('lan-addresses').children[0].children[1].textContent"),/192\.168\.3\.9/);
-  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'lanAddresses'),false);
+  assert.equal(Object.hasOwn(ui.run('pathFields'),'lanAddresses'),false);
 });
 
 test('network recovery preserves an explicit off choice and does not overwrite general drafts',async()=>{
@@ -1259,8 +1311,8 @@ test('network recovery preserves an explicit off choice and does not overwrite g
   await ui.poll();const box=ui.nodes.get('network-adaptation-enabled');assert.equal(box.checked,false);assert.equal(box.disabled,false);
   ui.nodes.get('port').value='8790';box.checked=true;await box.onchange({stopPropagation(){}});
   assert.equal(calls.length,1);assert.equal(calls[0].action,'set');assert.equal(calls[0].enabled,true);assert.equal(box.checked,true);assert.equal(ui.nodes.get('port').value,'8790');
-  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'networkAdaptation'),false);
-  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'networkAdaptationEnabled'),false);
+  assert.equal(Object.hasOwn(ui.run('pathFields'),'networkAdaptation'),false);
+  assert.equal(Object.hasOwn(ui.run('pathFields'),'networkAdaptationEnabled'),false);
   box.id='network-adaptation-enabled';ui.nodes.get('settings').querySelectorAll=()=>[box];assert.equal(ui.run('fields().length'),0);
 });
 
@@ -1314,7 +1366,7 @@ test('entry notification preference, current-link test and update readiness stay
   const calls=[];ui.api.testNotification=async payload=>{calls.push(payload);return {message:'accepted'};};
   await ui.nodes.get('test-address').onclick();
   assert.equal(calls[0].channel,'address');
-  const config=ui.run('collect()');
+  const config={notifications:ui.run("changedSettings(notificationFields,{'address-enabled':true,'address-name':'Home computer'})")};
   assert.equal(config.notifications.addressEnabled,true);
   assert.equal(config.notifications.addressName,'Home computer');
 });
@@ -1429,7 +1481,7 @@ test('Windows login startup enables gateway startup and preserves it when unchec
   ui.nodes.get('login-startup').checked=true;ui.nodes.get('login-startup').onchange();
   assert.equal(ui.nodes.get('auto-start').checked,true);
   assert.equal(ui.nodes.get('auto-start').disabled,true);
-  assert.equal(ui.context.collect().loginStartup,true);
+  assert.equal(ui.run("$(startupFields.loginStartup).checked"),true);
   ui.nodes.get('login-startup').checked=false;ui.nodes.get('login-startup').onchange();
   assert.equal(ui.nodes.get('auto-start').checked,true);
   assert.equal(ui.nodes.get('auto-start').disabled,false);

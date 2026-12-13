@@ -23,3 +23,9 @@ Status: implemented
 ## 影响
 
 回归入口为 tests/test_network_settings_restart.py 和 tests/desktop.test.cjs。与云接入合并后的验证及边界见 [Test 集成记录](2026-11-30-test-cloud-network-integration.md)。
+
+### 登录、启动和通知
+
+采用 heiqiu47 在 #333 中的分项保存和改密逻辑。沿用原有设置表单，登录、启动、通知、运行路径各自只提交发生变化的字段。保留旧会话订阅的读取、编辑和生效路径。普通凭据回填不再读取首次登录密码。更改密码前核对资料目录、密码版本、网关实例和受影响任务。用户可选择保留同账号下的手机绑定。写入失败时尝试恢复原服务，写入成功但重启失败时仅重试启动，不重交密码。
+
+回归覆盖 `tests/test_desktop.py`、`tests/test_network_settings_restart.py`、`tests/test_watch_management.py`、`tests/desktop.test.cjs` 与 `tests/browser/desktop-overview.spec.cjs` 中的分项保存、确认、失效草稿及重启失败路径。
