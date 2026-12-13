@@ -247,7 +247,10 @@ test('ZCode project image exposes both the shared image viewer and the session f
 test('shared task indicator separates native work, approvals, stale reads and completion',async()=>{
  const ui=await opened(),view=ui.view,apply=(status,requests=[])=>view.applyDetail({connected:true,session:{id:'a',title:'Chat',status,requests},messages:[]});
  apply('active');assert.equal(view.progress.dataset.state,'working');assert.equal(view.progress.hidden,false);assert.ok(view.messageList.children.includes(view.progress));
- apply('active',[{id:'approval',tool:'Confirm',input:{}}]);assert.equal(view.progress.dataset.state,'waiting');
+ const showProgress=(focus,requests=[])=>view.applyDetail({connected:true,session:{id:'a',status:'active',requests,liveProgress:{focus,steps:[{title:'Run tests',status:'in_progress'}]}},messages:[]});
+ showProgress('Read files');assert.match(view.progress.textContent,/Read files/);
+ showProgress('');assert.match(view.progress.textContent,/Run tests/);
+ showProgress('Read files',[{id:'approval',tool:'Confirm',input:{}}]);assert.equal(view.progress.dataset.state,'waiting');assert.doesNotMatch(view.progress.textContent,/Read files/);
  view.staleDetail();assert.equal(view.progress.dataset.state,'unknown');assert.doesNotMatch(view.progress.textContent,/正在工作/);
  apply('blocked');assert.equal(view.progress.dataset.state,'blocked');apply('idle');assert.equal(view.progress.hidden,true);
  view.provider='future-agent';apply('active');assert.equal(view.progress.dataset.state,'working');assert.match(view.progress.textContent,/future-agent/);

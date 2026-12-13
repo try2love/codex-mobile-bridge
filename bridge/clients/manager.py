@@ -632,6 +632,10 @@ class DesktopSessions:
                                                value.get('session', {}).get('cwd'))
                     self.history_images.bind(provider, sid, value.get('messages', []))
                     if not skip_files:
+                        if provider == 'antigravity':
+                            for message in value.get('messages', []):
+                                message.pop('_turnFileChanges', None)
+                                message.pop('_turnFileChangesBasis', None)
                         from bridge.features.workspace.files import workspace_references
                         value['files'] = workspace_references(value.get('messages', []), value.get('session', {}).get('cwd'), host_files=True)
                     # A truncated tail or any older page can start or end in
@@ -1692,6 +1696,34 @@ class DesktopSessions:
         return result
 
     @staticmethod
+    def _merge_turn_file_changes(turn, changes, basis='recorded'):
+        existing = turn.get('fileChanges')
+        by_path = {row['path']: dict(row) for row in existing} if isinstance(existing, list) else {}
+        order = list(by_path.keys())
+        for item in changes:
+            if not isinstance(item, dict) or not item.get('path'):
+                continue
+            path = item['path']
+            added = int(item.get('added') or 0)
+            removed = int(item.get('removed') or 0)
+            diff = str(item.get('diff') or '')
+            if path not in by_path:
+                by_path[path] = {'path': path, 'added': added, 'removed': removed, 'diff': diff}
+                order.append(path)
+            else:
+                prev = by_path[path]
+                prev['added'] += added
+                prev['removed'] += removed
+                if diff:
+                    joined = f"{prev['diff']}\n{diff}".strip() if prev['diff'] else diff
+                    if len(joined) > 24000:
+                        joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
+                    prev['diff'] = joined
+        if by_path:
+            turn['fileChanges'] = [by_path[path] for path in order]
+            turn['fileChangesBasis'] = basis or 'recorded'
+
+    @staticmethod
     def _history_turns(messages, session):
         # Native adapters may expose only one loaded window. Do not invent an
         # older source cursor or connect/resume a writer to obtain one.
@@ -1714,8 +1746,13 @@ class DesktopSessions:
                 turns[-1]['status'] = message['turnStatus']
                 turns[-1]['completionKnown'] = (message.get('turnCompletionKnown') is not False and
                                                message['turnStatus'] in ('completed', 'interrupted', 'failed'))
-            normalized = dict(message, kind=message.get('kind') or message.get('type') or message.get('role', 'unknown'))
+            raw_changes = message.get('_turnFileChanges')
+            raw_basis = message.get('_turnFileChangesBasis')
+            normalized = {k: v for k, v in message.items() if k not in ('_turnFileChanges', '_turnFileChangesBasis')}
+            normalized['kind'] = message.get('kind') or message.get('type') or message.get('role', 'unknown')
             turns[-1]['messages'].append(normalized)
+            if isinstance(raw_changes, list) and raw_changes:
+                DesktopSessions._merge_turn_file_changes(turns[-1], raw_changes, raw_basis)
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]

@@ -459,13 +459,15 @@ function syncChatMessageNodes(container,nodes){
   for(const group of container.__chatGroups?.values()||[])group.__applyDefaults();
 }
 // All chat surfaces render native task evidence through this shared indicator.
-function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true}={}){
+function renderChatProgress(node,{agentName='',active=false,waiting=false,blocked=false,connected=true,fresh=true,liveProgress=null}={}){
   const state=!connected||!fresh?'unknown':waiting?'waiting':active?'working':blocked?'blocked':'idle';
   const text={unknown:'运行状态暂不可用',waiting:'等待你的确认',blocked:'任务受阻，请查看提示',working:'正在工作…',idle:''}[state];
   node.hidden=state==='idle';node.dataset.state=state;node.setAttribute('role','status');node.setAttribute('aria-live','polite');
-  const key=JSON.stringify([state,agentName,BridgeI18n.language()]);if(node.dataset.progress===key)return state;node.dataset.progress=key;
+  const steps=Array.isArray(liveProgress?.steps)?liveProgress.steps:[];
+  const focus=state==='working'?(liveProgress?.focus||steps.find(step=>step?.status==='in_progress')?.title||''):'';
+  const key=JSON.stringify([state,agentName,focus,BridgeI18n.language()]);if(node.dataset.progress===key)return state;node.dataset.progress=key;
   node.replaceChildren();if(state==='working'){const dot=document.createElement('i');dot.setAttribute('aria-hidden','true');node.append(dot);}
-  const label=document.createElement('span');label.textContent=[agentName,BridgeI18n.t(text)].filter(Boolean).join(' ');node.append(label);
+  const label=document.createElement('span');label.textContent=[agentName,focus||BridgeI18n.t(text)].filter(Boolean).join(' ');node.append(label);
   return state;
 }
 class SessionActivity {

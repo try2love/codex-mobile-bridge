@@ -1038,6 +1038,8 @@ class Antigravity:
                         pass
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
+            if session['status'] == 'active' and not body.get('historyBefore') and isinstance(page.get('liveProgress'), dict):
+                session['liveProgress'] = dict(page['liveProgress'])
             if not background and not session['readOnly'] and not body.get('historyBefore'):
                 has_transcript_usage = (
                     isinstance(session.get('contextUsage'), dict)
