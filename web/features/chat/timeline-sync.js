@@ -67,7 +67,7 @@ class ChatTimelineSync {
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
-  dispose(){this.processFrame=null;this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){this.processQueue?.clear();this.processFrame=null;this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;
@@ -169,7 +169,7 @@ class ChatTimelineSync {
     if(this.recentRange&&recent.some(row=>!index.some(other=>other.key===row.key)))this.keepRange(this.recentRange);
     this.accept(page,{joined,openProcesses});this.recent=index;this.recentRange=page.range;
   }
-  clearWindow(){this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
+  clearWindow(){this.processQueue?.clear();this.rows=[];this.turns.clear();this.processes.clear();this.files.clear();this.ranges.clear();this.recentRange=null;this.before=null;this.hasMore=false;}
   keepRange(range){if(range?.start&&range?.end)this.ranges.set(range.start,range);}
   async readOlder(before,limit){
     const page=await this.read('older',{before,limit});
@@ -264,7 +264,7 @@ class ChatTimelineSync {
     if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
       this.refreshRunning();
-      for(const [key,group] of this.processes)if(group.open)void this.fillProcess(key);
+      for(const [key,group] of this.processes)if(group.open)this.queueProcess(key,group);
     }
   }
   project(cached=this.host.cached){
@@ -317,8 +317,29 @@ class ChatTimelineSync {
         this.readProcess(key,'recent',this.target.offline?'manual':'live');
       }else if(status!=='inProgress'&&!group.loadedVersion&&(!this.host.compact||status!=='completed'||!this.rows.some(row=>
         row.turnId===group.turnId&&chatFinalAnswer(row)))){
-        this.readProcess(key,'recent','manual');
+        this.queueProcess(key,group);
       }
+    }
+  }
+  queueProcess(key,group){
+    if(group.open===false||group.error||group.filling||group.loading)return;
+    if(group.manualOpen||this.turns.get(group.turnId)?.status==='inProgress'){
+      this.processQueue?.delete(key);
+      void this.fillProcess(key);
+      return;
+    }
+    if(group.loadedVersion===group.version&&!group.previous&&!group.next)return;
+    (this.processQueue??=new Map()).set(key,group);
+    this.drainProcesses();
+  }
+  drainProcesses(){
+    while(this.processQueue?.size&&(this.backgroundReads||0)<2){
+      const [key,group]=this.processQueue.entries().next().value;
+      this.processQueue.delete(key);
+      if(this.processes.get(key)!==group||group.open===false||group.loading||group.filling||group.error)continue;
+      this.backgroundReads=(this.backgroundReads||0)+1;
+      const pending=group.open?this.fillProcess(key):this.readProcess(key,'recent','manual');
+      Promise.resolve(pending).finally(()=>{this.backgroundReads--;this.drainProcesses();});
     }
   }
   async readProcess(key,direction,source='manual'){
@@ -359,7 +380,7 @@ class ChatTimelineSync {
       }
     }finally{
       if(group.loading===loading)group.loading=null;
-      if(group.open&&!group.filling&&!group.error)void this.fillProcess(key);
+      if(this.processes.get(key)===group&&group.open&&!group.filling&&!group.error)this.queueProcess(key,group);
     }
   }
   async fillProcess(key){
@@ -377,14 +398,15 @@ class ChatTimelineSync {
     }finally{if(group.filling===filling)group.filling=null;}
   }
   processAction(key,direction){const group=this.processes.get(key);if(group){group.open=true;group.recovering=false;group.recoveredAt=null;this.readProcess(key,group.error||direction);}}
-  disclosure(turnId,open){
+  disclosure(turnId,open,manual=true){
     for(const [key,group] of this.processes){
       if(group.turnId!==turnId)continue;
       group.open=open;
-      if(!open)group.filling=null;
+      if(manual)group.manualOpen=open;
+      if(!open){group.filling=null;group.manualOpen=false;this.processQueue?.delete(key);}
       // Closing a turn preserves its loaded rows, nested disclosures and scroll.
       // Their version is reconciled when the user opens the process again.
-      if(open)void this.fillProcess(key);
+      if(open)this.queueProcess(key,group);
     }
   }
   latest(){

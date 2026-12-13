@@ -280,7 +280,7 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     // A new process page may arrive before there are visible steps. Replay
     // the current choice for that page without reopening an older one.
     const pages=process.filter(({row})=>row.kind==='syncProcessPage'&&row.pageDirection==='earlier').map(({row})=>row.processKey);
-    if(responsive&&(previousOpen!==control.__chatOpen||pages.some(key=>!control.__chatPages?.has(key))))onDisclosure?.(turn.id,control.__chatOpen);
+    if(responsive&&(previousOpen!==control.__chatOpen||pages.some(key=>!control.__chatPages?.has(key))))onDisclosure?.(turn.id,control.__chatOpen,false);
     else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
     control.__chatPages=new Set(pages);
     if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);

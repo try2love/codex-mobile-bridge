@@ -332,3 +332,20 @@ test('a step under the pinned clock cannot drag the visible reply away during ba
  context.restoreChatScrollAnchor(viewport,anchor.key==='reading'?next:steps[0],anchor);
  assert.equal(viewport.scrollTop,1040);
 });
+
+test('wide background groups share two slots, manual disclosure bypasses the queue and closed groups stay closed',async()=>{
+ const {ChatTimelineSync}=syncProjection(),pending=[],started=[];
+ const groups=new Map(Array.from({length:32},(_,i)=>[i,{version:1,turnId:i}]));
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{host:{compact:false},processes:groups,turns:new Map(),
+   fillProcess:async key=>started.push(key),readProcess:key=>new Promise(done=>{started.push(key);pending.push(done);})});
+ sync.refreshRunning();
+ assert.deepEqual(started,[0,1]);
+ sync.disclosure(2,true,false);sync.disclosure(3,false);sync.disclosure(4,true);
+ assert.deepEqual(started,[0,1,4]);
+ pending.shift()();await new Promise(setImmediate);
+ assert.deepEqual(started,[0,1,4,2,5]);
+ sync.clearWindow=ChatTimelineSync.prototype.clearWindow;
+ Object.assign(sync,{files:new Map(),ranges:new Map()});sync.clearWindow();
+ for(const done of pending)done();await new Promise(setImmediate);
+ assert.equal(started.length,5);
+});
