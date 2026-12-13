@@ -77,6 +77,17 @@ class AttentionNotifications(unittest.TestCase):
         self.fail_turn()
         self.assertEqual(len(self.scan()[0]), 2)
 
+    def test_attention_session_title_is_only_visible_when_enabled(self):
+        save_settings(self.directory, {'includeTitle': True})
+        self.scan()
+        self.fail_turn()
+        self.scan()
+        event, = self.manager.mobile_snapshot()['events']
+        self.assertEqual(event['kind'], 'attention')
+        self.assertEqual(event['sessionTitle'], 'private title')
+        save_settings(self.directory, {'includeTitle': False})
+        self.assertNotIn('sessionTitle', self.manager.mobile_snapshot()['events'][0])
+
     def test_automatic_retry_is_silent_until_explicit_terminal_failure(self):
         self.scan()
         self.fail_turn(willRetry=True)

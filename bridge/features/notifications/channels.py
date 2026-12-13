@@ -700,7 +700,8 @@ class Notifications:
 
     def _mobile_snapshot(self, after):
         """One passive snapshot for all phones; reads never attach a desktop chat."""
-        enabled = settings(self.data_dir).get('mobileEnabled', False)
+        config = settings(self.data_dir)
+        enabled = config.get('mobileEnabled', False)
         policies, legacy = self.policies(), self.watches()
         cached = getattr(self.desktop_sessions, 'client_cache', None)
         states = {row['id']: row for row in cached[1].get('clients', [])} if isinstance(cached, tuple) and len(cached) == 2 else {}
@@ -717,7 +718,7 @@ class Notifications:
                 effective[key] = self._effective({'id': event['threadId'], 'host': event['host']}, policies, legacy)
             policy = effective[key]
             return policy['notifyOnCompletion' if event['kind'] == 'completion' else 'notifyOnRequest']
-        snapshot = self.mobile.read(after, allowed)
+        snapshot = self.mobile.read(after, allowed, include_title=config['includeTitle'] is True)
         return {**snapshot, 'enabled': enabled, 'clients': [
             {**row, 'unread': snapshot['unread'].get(row['id'], 0)} for row in clients]}
 
@@ -1172,7 +1173,8 @@ class Notifications:
         success = False
         try:
             if channel == 'mobile':
-                self.mobile.append(pending, row, heading, body, completed)
+                self.mobile.append(pending, row, heading, body, completed,
+                                   session_title=title if config['includeTitle'] is True else '')
             else:
                 click = self.click_url(config, row['id'], row['host'])
                 if channel == 'webhook' or channel.startswith('webhook:'):

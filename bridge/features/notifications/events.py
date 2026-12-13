@@ -77,7 +77,7 @@ class MobileEvents:
             self.closed = True
             self.changed()
 
-    def append(self, keys, row, title, body, completed):
+    def append(self, keys, row, title, body, completed, *, session_title=''):
         identity = hashlib.sha256('\n'.join(sorted(keys)).encode()).hexdigest()
         with self.lock:
             if any(event['id'] == identity for event in self.value['events']):
@@ -88,6 +88,10 @@ class MobileEvents:
                      'trace': keys[0][-64:][:16] if len(keys[0]) >= 64 else '',
                      'kind': 'attention' if completed == 'attention' else 'completion' if completed else 'request', 'title': title, 'body': body,
                      'createdAt': time.time()}
+            # Body may be an answer preview, so never infer a chat name from it.
+            name = ' '.join(session_title[:120].split())
+            if name:
+                event['sessionTitle'] = name
             updated = {**before, 'cursor': cursor, 'events': (before['events'] + [event])[-self.LIMIT:],
                        'pending': before['pending'] + [self.metadata(event)]}
             write_json(self.path, updated)
@@ -145,7 +149,7 @@ class MobileEvents:
         with self.lock:
             return {key: self.value[key] for key in ('streamId', 'cursor')}
 
-    def read(self, after=0, allowed=None):
+    def read(self, after=0, allowed=None, *, include_title=False):
         if type(after) is not int or after < 0:
             raise ValueError('通知游标格式不正确')
         with self.lock:
@@ -165,6 +169,8 @@ class MobileEvents:
                 event = {**item, 'provider': provider, 'clientId': self.client(item), 'unread': item['sequence'] > self.seen(item)}
                 latest[provider] = {'provider': provider, 'kind': event['kind'], 'sequence': event['sequence']}
                 if event['sequence'] > after:
+                    if not include_title:
+                        event.pop('sessionTitle', None)
                     events.append(event)
             return {'streamId': self.value['streamId'], 'cursor': self.value['cursor'],
                     'unread': counts, 'seen': dict(seen), 'summary': list(latest.values()), 'events': events}

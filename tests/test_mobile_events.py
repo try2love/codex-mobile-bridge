@@ -97,6 +97,37 @@ class MobileEventTests(unittest.TestCase):
                                else '有 1 项请求等待处理，请打开聊天查看。')
                     self.assertEqual(event['body'], title[:120] if include_title else generic)
                     self.assertEqual(event['title'], 'Codex 运行已完成' if completed else 'Codex 需要你的确认')
+                    snapshot = manager.mobile_snapshot()['events'][-1]
+                    if include_title:
+                        self.assertEqual(snapshot['sessionTitle'], title[:120])
+                    else:
+                        self.assertNotIn('sessionTitle', snapshot)
+
+    def test_session_title_is_independent_of_answer_preview_and_rechecked_on_read(self):
+        manager = Notifications(None, self.path)
+        self.addCleanup(manager.close)
+        manager.defaults({'requests': True, 'completion': True})
+        row = {'id': THREAD, 'host': 'local'}
+        manager.mobile.append(['legacy'], row, 'Heading', 'Old answer without a title', True)
+        for turn, include in (('hidden', False), ('visible', True)):
+            config = save_settings(self.path, {'includeTitle': include, 'includeAnswer': True})
+            target = manager._targets(config)['mobile']
+            key = manager._delivery_key(row, turn, completion=True, target=target)
+            self.assertTrue(manager._dispatch(config, row, 'Project', 'mobile', target, [key], True,
+                                              answer_previews={turn: 'Private answer'}))
+        reopened = Notifications(None, self.path)
+        self.addCleanup(reopened.close)
+        snapshot = reopened.mobile_snapshot()
+        legacy, hidden, visible = snapshot['events']
+        self.assertNotIn('sessionTitle', legacy)
+        self.assertNotIn('sessionTitle', hidden)
+        self.assertEqual(hidden['body'], 'Private answer')
+        self.assertEqual(visible['body'], 'Project\nPrivate answer')
+        self.assertEqual(visible['sessionTitle'], 'Project')
+        self.assertNotIn('sessionTitle', str(snapshot['summary']))
+        self.assertNotIn('sessionTitle', str(reopened.mobile.read()))  # provider push feed
+        save_settings(self.path, {'includeTitle': False})
+        self.assertNotIn('sessionTitle', str(reopened.mobile_snapshot()))
 
     def test_inbox_delivery_preserves_global_policy_and_hides_private_title(self):
         manager = Notifications(None, self.path, lambda: ['https://gateway.example'])
@@ -129,7 +160,8 @@ class MobileEventTests(unittest.TestCase):
         server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test', **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
         server.notifications = Notifications(None, self.path)
         save_settings(self.path, {'mobileEnabled': True})
-        server.notifications.mobile.append(['a'], {'id': THREAD, 'host': 'local'}, 'Test', 'Body', False)
+        server.notifications.mobile.append(['a'], {'id': THREAD, 'host': 'local'}, 'Test', 'Body', False,
+                                           session_title='Test chat')
         worker = threading.Thread(target=server.serve_forever, daemon=True); worker.start()
         def request(cookie='', origin='https://gateway.example'):
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
@@ -142,6 +174,7 @@ class MobileEventTests(unittest.TestCase):
             self.assertEqual(request(cookie, 'https://evil.example')[0], 403)
             code, value = request(cookie)
             self.assertEqual(code, 200);self.assertEqual(len(value['events']), 1)
+            self.assertEqual(value['events'][0]['sessionTitle'], 'Test chat')
             save_settings(self.path, {'mobileEnabled': False})
             self.assertEqual(request(cookie)[1]['events'], [])
             self.assertEqual(request(cookie)[1]['summary'], [])

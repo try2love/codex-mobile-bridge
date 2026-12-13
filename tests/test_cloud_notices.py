@@ -49,7 +49,7 @@ class CloudNoticeTests(unittest.TestCase):
         outbox = CloudNotifications(directory)
         self.addCleanup(outbox.close)
         mobile = MobileEvents(directory)
-        manager = SimpleNamespace(mobile=mobile, mobile_snapshot=lambda after: {**mobile.read(after), 'enabled': True})
+        manager = SimpleNamespace(mobile=mobile, mobile_snapshot=lambda after: {**mobile.read(after, include_title=True), 'enabled': True})
         updates = MobileUpdates(directory)
         self.addCleanup(updates.close)
         updates.announcements.fetch = lambda: [{'version': '2.2.3', 'notes': 'Fixture release', 'size': 123,
@@ -63,7 +63,8 @@ class CloudNoticeTests(unittest.TestCase):
                                 accounts=SimpleNamespace(request=cloud_request), notifications=outbox,
                                 gateway=SimpleNamespace(notifications=manager, mobile_updates=updates),
                                 secret={'control_private': encoded(desktop_private), 'preview_private': encoded(b'\x04' * 32)})
-        mobile.append(['synthetic-event'], {'id': 'fixture-chat', 'host': 'local'}, 'Example', 'Body', True)
+        mobile.append(['synthetic-event'], {'id': 'fixture-chat', 'host': 'local'}, 'Example', 'Body', True,
+                      session_title='Private chat name')
         request = str(uuid.uuid4())
         signal = {'origin': origin, 'device_id': gateway, 'account_id': account, 'binding_id': binding,
                   'request_id': request, 'operation': 'snapshot', 'access_revision': 4, 'ciphertext': ''}
@@ -71,9 +72,11 @@ class CloudNoticeTests(unittest.TestCase):
         status = rows[-1][2]
         self.assertEqual(status['status'], 200)
         self.assertNotIn('fixture-chat', str(status))
+        self.assertNotIn('Private chat name', str(status))
         ciphertext = status['ciphertext']
         value = json.loads(open_notice(origin, binding, request, 'snapshot_reply', phone_private, desktop_public, ciphertext))
         self.assertEqual(value['events'][0]['threadId'], 'fixture-chat')
+        self.assertEqual(value['events'][0]['sessionTitle'], 'Private chat name')
         self.assertTrue(value['events'][0]['unread'])
         self.assertEqual(value['appUpdate']['releases'][0]['version'], '2.2.3')
         self.assertNotIn('Fixture release', str(status))
