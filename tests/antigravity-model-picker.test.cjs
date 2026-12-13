@@ -486,3 +486,37 @@ test('refresh removing every effort explains the disabled choice and lets users 
   assert.equal(dialog.querySelector('.ds-effort-error').hidden,true);
   assert.equal(dialog.querySelector('button.primary').disabled,false);
 });
+
+test('cached model picker falls back to catalog.currentModel when state.model is empty and activeTaskCount pill opens agents',async()=>{
+  let nowSec=1_800_000_000;
+  const ui=fixture({nowMs:()=>nowSec*1000});
+  ui.view.listCacheIdentity='gw';ui.view.listCacheHost='local';
+  const catalog=sampleCatalog(nowSec);
+  catalog.currentModel='orchestrator:gemini-4-neon';
+  let agentsOpened=0;
+  ui.view.workbench.agents=()=>{agentsOpened++;};
+  let resolveCatalog;
+  ui.setHandler(async url=>{
+    if(url.includes('/catalog'))return new Promise(resolve=>resolveCatalog=resolve);
+    if(url.includes('/detail'))return {session:{id:'s1',title:'AGY',status:'active',activeTaskCount:2,model:'',effort:'',requests:[]},capabilities:{send:true,models:true,effort:true,manualModels:true,tasks:true},modelCatalogIdentity:'agy-account-1',messages:[]};
+    return {sessions:[{id:'s1',title:'AGY'}]};
+  });
+  await ui.view.choose('antigravity');
+  await ui.view.open('s1');
+  const pill=ui.view.activeTasksButton;
+  assert.equal(pill.hidden,false);
+  assert.equal(pill.textContent,'子任务 (2)');
+  pill.onclick();
+  assert.equal(agentsOpened,1);
+
+  ui.view.modelCatalogs.set(
+    ui.run(`window.BridgeModelCatalogCache.key(['gw','local','antigravity'],'agy-account-1')`),
+    catalog
+  );
+  const opening=ui.view.models();
+  const dialog=ui.view.modelDialog;
+  assert.equal(dialog.querySelector('.model-options').querySelector('input:checked').value,'orchestrator:gemini-4-neon');
+  resolveCatalog(catalog);
+  await opening;
+  dialog.close();
+});

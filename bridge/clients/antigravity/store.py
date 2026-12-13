@@ -314,6 +314,7 @@ class AntigravityStore:
         self.scratch_dir = Path(scratch_dir)
         self.home = Path(home).expanduser().resolve() if home else Path.home().resolve()
         self._transcript_cache = OrderedDict()
+        self._recorded_models_cache = OrderedDict()
         self._projects_cache = None
         self._cache_lock = threading.Lock()
         self._sid_index = OrderedDict()
@@ -1360,6 +1361,65 @@ class AntigravityStore:
                     self._transcript_cache.popitem(last=False)
         return result
 
+    @staticmethod
+    def _extract_recorded_models(steps):
+        """Return newest-first distinct model IDs seen on reconciled planner steps."""
+        seen = set()
+        models = []
+        for step in reversed(steps or ()):
+            if not isinstance(step, dict):
+                continue
+            stype = str(step.get('type') or '')
+            if stype not in ('PLANNER_RESPONSE', 'CORTEX_STEP_TYPE_PLANNER_RESPONSE'):
+                continue
+            raw = step.get('model')
+            if not isinstance(raw, str) or not raw.strip():
+                planner = step.get('plannerResponse')
+                if isinstance(planner, dict):
+                    raw = planner.get('model')
+            if not isinstance(raw, str):
+                continue
+            model_id = raw.strip()
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            models.append(model_id)
+            if len(models) >= 16:
+                break
+        return models
+
+    def read_recorded_models(self, surface_root, conversation_id):
+        """Stat-cached reader returning newest-first planner model IDs for a session."""
+        if (not isinstance(conversation_id, str)
+                or not re.fullmatch(r'[0-9a-fA-F-]{36}', conversation_id)
+                or (Path(surface_root) / 'brain' / conversation_id).is_symlink()):
+            return []
+        compact_path = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs' / 'transcript.jsonl'
+        try:
+            if compact_path.is_symlink() or not compact_path.is_file():
+                return []
+            st = compact_path.stat()
+            stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        except OSError:
+            return []
+        key = (str(surface_root), conversation_id)
+        with self._cache_lock:
+            cached = self._recorded_models_cache.get(key)
+            if cached and cached[0] == stamp:
+                self._recorded_models_cache.move_to_end(key)
+                return list(cached[1])
+        try:
+            all_steps = self._load_reconciled_steps(compact_path)
+        except OSError:
+            return []
+        models = self._extract_recorded_models(all_steps)
+        with self._cache_lock:
+            self._recorded_models_cache[key] = (stamp, tuple(models))
+            self._recorded_models_cache.move_to_end(key)
+            while len(self._recorded_models_cache) > 64:
+                self._recorded_models_cache.popitem(last=False)
+        return models
+
     def _read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
                               session_active=False, extra_tail_steps=None):
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
@@ -1463,12 +1523,14 @@ class AntigravityStore:
             initial_turn_status=initial_turn_status,
             initial_turn_completion_known=initial_turn_completion_known,
         )
+        models = self._extract_recorded_models(all_steps)
         return {
             'messages': messages,
             'turns': turns,
             'history': {'hasMore': has_more, 'before': next_before},
             'contextUsage': usage,
             '_lastStepIndex': last_step_index,
+            '_recordedModels': models,
         }
 
     @staticmethod
