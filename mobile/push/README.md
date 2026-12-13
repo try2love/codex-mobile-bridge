@@ -1,6 +1,12 @@
 # 原生系统推送：本地开发接入
 
-当前预览包没有配置 APNs、Firebase 或华为推送项目，不能用于验证后台任务通知。手机收件箱与本地定时通知测试不等同于系统推送。
+当前预览包没有配置 APNs、Firebase 或华为推送项目。未配置时，先在网关开启手机通知收件箱和目标聊天的提醒，登录后允许系统通知。每台电脑首次同步只记录起点。
+
+- iOS 在“设置 → 通知”中打开“后台任务提醒”（默认关闭）。切到后台时可完成在途读取，之后由 [iOS 安排后台刷新](https://developer.apple.com/documentation/uikit/using-background-tasks-to-update-your-app)。每个来源只提醒最近一条符合条件的未读事件，刷新时间不固定。
+- 鸿蒙同时打开“任务通知”和“后台推送”。已连接的来源可在[系统允许的短时任务](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-resourceschedule-backgroundtaskmanager/)内收取首批未读通知。退到后台后没有持续订阅保证。
+- Android 可使用已有的后台通知服务。撤销系统权限后不再尝试启动该服务。
+
+以下配置用于厂商远程推送。没有对应的签名和凭据时，不能据本地通知或模拟器结果判断进程退出后的远程送达。
 
 本地开发链路为：电脑网关 → APNs / FCM / Huawei Push Kit → 手机系统。平台私钥只放在电脑网关的私有数据目录，不能打包进手机 App、源码或公开安装包。公开产品的统一推送中转尚未部署；Android 国内厂商推送尚未接入，HarmonyOS 使用独立的 Push Kit 接口。
 
