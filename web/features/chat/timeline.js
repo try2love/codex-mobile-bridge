@@ -351,7 +351,7 @@ class ChatTimeline {
     }});
     };
     const paint=()=>{
-      const reading=captureChatActivityState(node);
+      const reading=body.childElementCount?captureChatActivityState(node):null;
       const detail=this.details.get(row.key),text=detail&&(!automatic||detail.next===null||detail.text.length>=(row.text||'').length)?detail.text:row.text;
       if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row),this.container);
       else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
@@ -391,12 +391,21 @@ class ChatTimeline {
       }catch(e){if(!this.abort.signal.aborted&&node.isConnected){bodyFailed=true;more.hidden=false;more.textContent=timelineText('读取失败，点击重试');}}
       finally{more.disabled=false;}
     };
-    more.onclick=load;content.append(body,more);paint();
+    more.onclick=load;content.append(body,more);
+    // Keep summaries available for every step. A closed command does not
+    // need the input/output cards until its first disclosure.
+    if(activity&&!toolImages&&!row.attachments?.length&&!open&&!this.details.has(row.key)){
+      content.__loadActivityBody=()=>{delete content.__loadActivityBody;paint();};
+    }else paint();
     if(automatic&&row.truncated){node.__loadReply=()=>{void load();};queueMicrotask(()=>{if(node.isConnected)node.__loadReply();});}
     if(row.offlinePartial)content.append(renderChatPartialOfflineNote());
     if(!activity&&['user','assistant'].includes(row.role))renderChatMessageActions(node,row,{readText:()=>this.fullText(row)});
 
-    if(activity){content.open=!!open;content.ontoggle=()=>{if(content.open&&!this.details.has(row.key)&&(!this.sync||row.truncated))load();};animateChatDisclosure(content);}
+    if(activity){content.open=!!open;content.ontoggle=()=>{
+      if(!content.open)return;
+      content.__loadActivityBody?.();
+      if(!this.details.has(row.key)&&(!this.sync||row.truncated))load();
+    };animateChatDisclosure(content);}
     return node;
   }
   fileUrl(file){

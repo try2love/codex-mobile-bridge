@@ -352,7 +352,7 @@ function restoreChatActivityState(node,state){
   const details=node.tagName==='DETAILS'?node:node.querySelector('details.activity');
   if(!details)return;
   details.open=state.open;
-  if(state.open)details.__loadActivityBody?.();
+  if(state.open||state.cards?.length)details.__loadActivityBody?.();
   const body=details.querySelector('.activity-body');
   if(body){body.scrollTop=state.top;body.scrollLeft=state.left;}
   for(const saved of state.cards||[]){const card=details.querySelector('[data-part="'+saved.part+'"]');if(!card)continue;if(card.tagName==='DETAILS')card.open=saved.open;card.dataset.wrap=saved.wrap;const wrap=card.querySelector('.chat-process-action');if(wrap){const on=saved.wrap!=='false';wrap.setAttribute('aria-pressed',String(on));wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');}const pre=card.querySelector('pre');pre.scrollTop=saved.top;pre.scrollLeft=saved.left;}
@@ -446,7 +446,7 @@ function syncChatMessageNodes(container,nodes){
   for(const node of nodes){
     if(node===position)position=position.nextSibling;
     else{
-      if(!reading.has(node))reading.set(node,captureChatActivityState(node));
+      if(node.isConnected&&!reading.has(node))reading.set(node,captureChatActivityState(node));
       container.insertBefore(node,position);
     }
   }

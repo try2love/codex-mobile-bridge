@@ -69,6 +69,7 @@ function chainChatProcessScroll(body){
 
 function chatSetDisclosure(details,open){
   details.__disclosureTarget=open;details.__disclosureAnimation?.cancel();
+  if(open)details.__loadActivityBody?.();
   const from=details.getBoundingClientRect().height;
   details.open=true;
   const to=open?details.scrollHeight:details.querySelector('summary').getBoundingClientRect().height;
@@ -193,6 +194,7 @@ function applyChatStepDefaults(group){
     if(details.open===details.__chatAutoOpen)continue;
     const selected=document.getSelection();
     if(!open&&(!selected?.isCollapsed&&details.contains(selected?.anchorNode)||details.matches(':focus-within')||details.querySelector('[data-copied=true]')))continue;
+    if(open)details.__loadActivityBody?.();
     details.open=details.__chatAutoOpen;
   }
 }
@@ -207,6 +209,15 @@ function groupChatProcessNodes(container,nodes,{compact}){
   for(const node of nodes){
     const old=previous.get(node.dataset.key);
     if(old&&old!==node)container.__chatPendingReading.set(node,captureChatActivityState(old));
+  }
+  // Read the old inner windows together. Measuring between insertions forces
+  // a fresh layout for every process group on a long, partially loaded turn.
+  const windows=new Map(),restore=[];
+  for(const group of groups.values()){
+    if(group.__prose)continue;
+    const body=group.__body,top=body.scrollTop,left=body.scrollLeft;
+    const anchor=body.scrollHeight>body.clientHeight?captureChatScrollAnchor(body,body):null;
+    windows.set(body,{top,left,anchor});
   }
   let run=[];
   const flush=(prose=false)=>{
@@ -238,7 +249,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
       };
     }
     group.dataset.key=key;group.__prose=prose;
-    if(group.__compact&&!compact)group.__compactScroll=group.__body.scrollTop;
+    if(group.__compact&&!compact)group.__compactScroll=windows.get(group.__body)?.top||0;
     const resized=group.__compact!==compact;group.__compact=compact;
     group.__paint=()=>{
       const open=!group.__compact||group.__prose||group.__count<2||group.__open;
@@ -259,13 +270,19 @@ function groupChatProcessNodes(container,nodes,{compact}){
     group.__choiceKey??=key;
     group.__chatTurnControl=control;
     group.__open=group.__preferredOpen();
-    for(const node of run){node.__chatProcessGroup=group;node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');}
-    const body=group.__body;
-    if(body.childElementCount!==run.length||run.some((node,i)=>body.children[i]!==node)){
-      const top=body.scrollTop,left=body.scrollLeft;
-      syncChatMessageNodes(body,run);body.scrollTop=top;body.scrollLeft=left;
+    for(const node of run){
+      node.__chatProcessGroup=group;
+      if(node.hasAttribute('aria-hidden')){
+        node.classList.remove('chat-process-collapsed');node.inert=false;node.removeAttribute('aria-hidden');
+      }
     }
-    group.__paint();if(resized&&compact)group.__body.scrollTop=group.__compactScroll||0;setChatProcessVisibility([group],control?.__chatOpen??!closed);
+    const body=group.__body,reading=windows.get(body);
+    if(body.childElementCount!==run.length||run.some((node,i)=>body.children[i]!==node)){
+      syncChatMessageNodes(body,run);
+      if(reading&&!resized)restore.push({body,...reading,step:reading.anchor&&run.find(node=>node.dataset.key===reading.anchor.key)});
+    }
+    group.__paint();setChatProcessVisibility([group],control?.__chatOpen??!closed);
+    if(resized&&compact&&reading)restore.push({body,top:group.__compactScroll||0,left:reading.left});
     next.set(key,group);result.push(group);run=[];
   };
   for(const node of nodes){
@@ -277,5 +294,12 @@ function groupChatProcessNodes(container,nodes,{compact}){
       else{if(run.length&&run[0].__chatMessage.turnId!==row.turnId)flush();run.push(node);}
     }else{flush();result.push(node);}
   }
-  flush();container.__chatGroups=next;return result;
+  flush();
+  // Settle inner anchors before the timeline restores its outer viewport.
+  for(const item of restore){
+    const {body,step,anchor}=item;
+    if(step&&!step.hidden)item.top=body.scrollTop+step.getBoundingClientRect().top-body.getBoundingClientRect().top-anchor.offset;
+  }
+  for(const {body,top,left} of restore){body.scrollTop=top;body.scrollLeft=left;}
+  container.__chatGroups=next;return result;
 }

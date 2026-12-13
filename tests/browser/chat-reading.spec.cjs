@@ -327,6 +327,48 @@ test('a running turn without a final answer keeps its shaded locator through rec
   await expect(page.locator('#messages .chat-turn-completion')).toContainText('2 分钟 10 秒');
 });
 
+test('earlier process pages keep the same visible step and defer closed command details',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  const samples=await page.evaluate(async()=>{
+    const t=readingFixture.timeline,s=t.sync,frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const row=(key,role,text,extra={})=>({key,id:key,role,text,version:'v',turnId:'active',...extra});
+    const actions=(from,n)=>Array.from({length:n},(_,i)=>row('step'+(from+i),'activity','pwd\n\n/output-'+(from+i),
+      {kind:'commandExecution',activityInputLength:3,activityOutputOffset:5}));
+    const prose=key=>row(key,'assistant',Array(25).fill(key).join('\n\n'),{phase:'commentary'});
+    const rows=[row('input','user','任务输入'),prose('before'),...actions(80,40),prose('after')];
+    s.clearWindow();
+    s.accept({rows,index:rows,turns:[{id:'active',status:'inProgress',startedAt:Date.now()-70000}],meta:{connected:true,requests:[]},files:[]});
+    await frame();
+    const target=t.findNode('step90'),inner=target.__chatProcessGroup.__body,outer=t.viewport;
+    inner.scrollTop=250;
+    outer.scrollTop+=target.getBoundingClientRect().top-outer.getBoundingClientRect().top-140;
+    await frame();
+    t.following=false;t.anchor=t.capture();
+    const sample=()=>({key:t.capture().key,y:target.getBoundingClientRect().top,outer:outer.scrollTop,nested:inner.scrollTop>0});
+    const samples=[sample()];
+    for(let i=60;i>=0;i-=20){
+      s.rows.splice(2,0,...actions(i,20));s.paint({process:true});await frame();
+      samples.push(sample());
+    }
+    return samples;
+  });
+  const first=samples[0];
+  expect(first.key).toMatch(/^step/);
+  for(const sample of samples.slice(1)){
+    expect(sample.key).toBe(first.key);
+    expect(Math.abs(sample.y-first.y)).toBeLessThanOrEqual(1);
+    if(first.nested)expect(Math.abs(sample.outer-first.outer)).toBeLessThanOrEqual(1);
+  }
+  await expect(page.locator('#messages details.activity')).toHaveCount(120);
+  await expect(page.locator('#messages .chat-activity-card')).toHaveCount(0);
+  const step=page.locator('#messages [data-key=step90]');
+  await step.locator(':scope > summary').click();
+  await expect(step.locator('[data-part=input] pre')).toHaveText('pwd');
+  await expect(step.locator('[data-part=output] pre')).toHaveText('/output-90');
+  await expect(page.locator('#messages .chat-activity-card')).toHaveCount(2);
+});
+
 test('automatic reply completion above the reading position does not move the visible message',async({page})=>{
   await mount(page,{cached:false});await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
   await page.evaluate(()=>{
