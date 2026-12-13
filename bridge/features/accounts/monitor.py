@@ -23,18 +23,35 @@ def account_identity(owner, fallback):
 
 def events(account, previous, now, preferences):
     result = []
+    provider = str(account.get('providerLabel') or 'Codex').strip() or 'Codex'
     for bucket in account.get('limits', []):
+        bucket_name = str(bucket.get('name') or '').strip()
         for window in bucket.get('windows', []):
             key = bucket['id'] + ':' + window['kind']
             before = previous.get(key, {})
             remaining, reset = window.get('remainingPercent'), window.get('resetsAt')
-            if remaining is None or reset is None:
+            if remaining is None:
                 continue
-            if preferences['lowQuota'] and remaining <= 10 and reset > now:
-                result.append(('lowQuota', f'{key}:{reset}', 'Codex 额度不足', '某个额度窗口剩余不超过 10%，请打开账号与额度查看。'))
-            if (preferences['quotaReset'] and before.get('resetsAt')
+            pool_desc = f'{bucket_name} ({window["kind"]})' if bucket_name else window.get('kind', '')
+            if preferences['lowQuota'] and remaining <= 10 and reset is not None and reset > now:
+                body = (
+                    f'{pool_desc} 剩余 {remaining:.1f}%（不超过 10%），请打开账号与额度查看。'
+                    if account.get('providerLabel')
+                    else '某个额度窗口剩余不超过 10%，请打开账号与额度查看。'
+                )
+                result.append(('lowQuota', f'{key}:{reset}', f'{provider} 额度不足', body))
+            reset_body = (
+                f'{pool_desc} 额度窗口已重置，可用额度已恢复至 {remaining:.1f}%。'
+                if account.get('providerLabel')
+                else '额度窗口已更新，查询已确认可用额度增加。'
+            )
+            if (preferences['quotaReset'] and before.get('resetsAt') and reset is not None
                     and reset > before['resetsAt'] and remaining > before.get('remainingPercent', 100)):
-                result.append(('quotaReset', f'{key}:{reset}', 'Codex 额度已恢复', '额度窗口已更新，查询已确认可用额度增加。'))
+                result.append(('quotaReset', f'{key}:{reset}', f'{provider} 额度已恢复', reset_body))
+            elif (preferences['quotaReset'] and account.get('providerLabel')
+                  and before.get('resetsAt') and reset is None
+                  and remaining >= 99.9 and before.get('remainingPercent', 100) < 99.9):
+                result.append(('quotaReset', f"{key}:reset:{before['resetsAt']}", f'{provider} 额度已恢复', reset_body))
     if preferences['resetExpiry']:
         for card in (account.get('resetCredits') or {}).get('credits') or []:
             expiry = card.get('expiresAt')
@@ -71,6 +88,7 @@ class AccountMonitor:
         self.current_checked = 0
         self.global_watch_path = manager.root/'global-reset-watch.json'
         self.global_watch = read_json(self.global_watch_path, {})
+        self.desktop_quota_reader = None
         self.continuation = QuotaContinuation(self)
 
     def adopt_identity(self, identity, aliases):
@@ -189,6 +207,24 @@ class AccountMonitor:
         for event in pending:
             self.deliver('global', event)
 
+    def _scan_desktop_quotas(self):
+        reader = self.desktop_quota_reader
+        if not callable(reader) or not (self.preferences.get('lowQuota') or self.preferences.get('quotaReset')):
+            return
+        try:
+            snapshots = reader() or []
+        except Exception:
+            return
+        for item in snapshots:
+            if self.closed.is_set() or not isinstance(item, dict):
+                return
+            identity = str(item.get('id') or '').strip()
+            usage = item.get('usage')
+            if not identity or not isinstance(usage, dict) or usage.get('status') != 'ready':
+                continue
+            observed = {**usage, 'providerLabel': 'Antigravity'}
+            self.observe(identity, observed)
+
     def scan(self):
         if self.closed.is_set() or not any(self.preferences.values()):
             return
@@ -211,6 +247,7 @@ class AccountMonitor:
                                         '官方更新渠道发布了新版本，请在客户端管理的 Codex 版本与更新中查看。'))
         if not any(self.preferences[k] for k in DEFAULTS if k not in (*GLOBAL_REMINDERS, 'desktopUpdate', 'autoContinue')):
             return
+        self._scan_desktop_quotas()
         with self.manager.lock:
             self.manager.check_ready()
             rows = [dict(row) for row in self.manager.index['accounts'] if row['kind'] == 'chatgpt']
