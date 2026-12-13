@@ -1,13 +1,15 @@
 import json
+import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import bridge.features.network.addresses as network
 from bridge.app.desktop import Desktop
-from bridge.features.network.runtime import DynamicListenerManager, RuntimeNetworkMonitor, notify_route_rechecks
+from bridge.features.network.runtime import DynamicListenerManager, RuntimeNetworkMonitor, notify_route_rechecks, probe_listener
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,18 +24,39 @@ ROWS = [
 
 
 class FakeServer:
+    # Blocks like a real accept loop until shutdown(), so liveness checks see a
+    # running listener; stop_serving() simulates an accept loop that ended.
     def __init__(self, address, *args, **kwargs):
         self.address = address[0]
         self.closed = False
+        self.server_closed = False
+        self.stopped = threading.Event()
 
     def serve_forever(self, **kwargs):
-        pass
+        self.stopped.wait()
+
+    def stop_serving(self):
+        self.stopped.set()
 
     def shutdown(self):
         self.closed = True
+        self.stopped.set()
 
     def server_close(self):
         self.server_closed = True
+        self.stopped.set()
+
+
+class StuckServer(FakeServer):
+    """An accept loop that never gets back to serve_forever's shutdown check."""
+    release = None
+
+    def serve_forever(self, **kwargs):
+        self.release.wait()
+
+    def shutdown(self):
+        self.closed = True
+        self.release.wait()
 
 
 class ListenerTests(unittest.TestCase):
@@ -128,10 +151,98 @@ class ListenerTests(unittest.TestCase):
         active, error = self.manager.apply(['192.168.1.8'])
         self.assertEqual(sorted(active), ['192.168.1.7', '192.168.1.8'])
         self.assertIn('192.168.1.7', error)
-        entries[0].shutdown = lambda: None
+        del entries[0].shutdown  # back to the fixture's own shutdown()
         active, error = self.manager.apply(['192.168.1.8'])
         self.assertEqual(active, ['192.168.1.8'])
         self.assertEqual(error, '')
+
+    def _record_servers(self, factory=FakeServer):
+        created = []
+
+        def build(address, *args, **kwargs):
+            server = factory(address, *args, **kwargs)
+            created.append(server)
+            return server
+        self.manager.server_factory = build
+        return created
+
+    def _stuck_factory(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.manager.SHUTDOWN_TIMEOUT = 0.05
+        return type('Stuck', (StuckServer,), {'release': release})
+
+    def test_dead_accept_loop_reopens_even_when_addresses_are_unchanged(self):
+        created = self._record_servers()
+        self.manager.apply(['192.168.1.7'])
+        created[0].stop_serving()
+        self.manager.listeners['192.168.1.7'][1].join(1)
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            active, error = self.manager.apply(['192.168.1.7'])
+        self.assertEqual((active, error), (['192.168.1.7'], ''))
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0].server_closed)
+        self.assertTrue(self.manager.listeners['192.168.1.7'][1].is_alive())
+        self.assertIn('http://192.168.1.7:8787', self.root.origins)
+
+    def test_health_check_reopens_listener_whose_thread_ended(self):
+        created = self._record_servers()
+        self.manager.probe = lambda address, port: True
+        self.manager.apply(['192.168.1.7'])
+        created[0].stop_serving()
+        self.manager.listeners['192.168.1.7'][1].join(1)
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            self.manager.check_health()
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0].server_closed)
+        self.assertEqual(self.manager.addresses(), ['192.168.1.7'])
+        self.assertTrue(self.manager.listeners['192.168.1.7'][1].is_alive())
+
+    def test_unanswered_listener_reopens_after_repeated_probe_failures(self):
+        created = self._record_servers(self._stuck_factory())
+        self.manager.probe = lambda address, port: False
+        self.manager.apply(['192.168.1.7'])
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            self.manager.check_health()
+        self.assertEqual(len(created), 1)  # a single miss is not enough
+        started = time.monotonic()
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            self.manager.check_health()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0].server_closed)
+        self.assertEqual(self.manager.addresses(), ['192.168.1.7'])
+
+    def test_wedged_accept_loop_does_not_block_close(self):
+        created = self._record_servers(self._stuck_factory())
+        self.manager.apply(['192.168.1.7'])
+        started = time.monotonic()
+        with self.assertLogs('bridge.features.network.runtime', level='WARNING'):
+            active, error = self.manager.apply([])
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual((active, error), ([], ''))
+        self.assertTrue(created[0].server_closed)
+
+    def test_probe_requires_an_http_answer(self):
+        silent = socket.socket()
+        self.addCleanup(silent.close)
+        silent.bind(('127.0.0.1', 0))
+        silent.listen(8)  # the kernel completes handshakes, nobody answers
+        self.assertFalse(probe_listener('127.0.0.1', silent.getsockname()[1], timeout=0.2))
+        answering = socket.socket()
+        self.addCleanup(answering.close)
+        answering.bind(('127.0.0.1', 0))
+        answering.listen(8)
+
+        def answer():
+            connection, _ = answering.accept()
+            with connection:
+                connection.recv(1024)
+                connection.sendall(b'HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
+        worker = threading.Thread(target=answer, daemon=True)
+        worker.start()
+        self.assertTrue(probe_listener('127.0.0.1', answering.getsockname()[1], timeout=2))
+        worker.join(1)
 
 
 class FakeRuntimeManager:

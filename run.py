@@ -257,6 +257,7 @@ def main(connections=None, connection_secrets=None, *, defer_legacy_credentials=
     except Exception:
         monitor.close()
         raise
+    listener_manager.start_watchdog()
     print("Codex App 手机网关已启动", flush=True)
     for origin in sorted(server.origins):
         if not config.get("localAccess", True) and urlsplit(origin).hostname in ("127.0.0.1", "localhost"):

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import ipaddress
+import socket
 import threading
 import time
 from pathlib import Path
@@ -28,6 +29,23 @@ def notify_route_rechecks(callbacks):
             LOGGER.exception('Network route check failed')
 
 
+def probe_listener(address, port, timeout=2.0):
+    """True when a listener completes an HTTP exchange on its own address.
+
+    Any status counts: access rules may refuse the request, but an answer
+    proves the accept loop and a worker thread are alive. A direct socket keeps
+    system proxies out of a check that targets this machine.
+    """
+    host = f'[{address}]' if ':' in address else address
+    try:
+        with socket.create_connection((address, port), timeout=timeout) as connection:
+            connection.sendall((f'GET /api/auth HTTP/1.0\r\nHost: {host}:{port}\r\n'
+                                'Connection: close\r\n\r\n').encode('ascii'))
+            return connection.recv(16).startswith(b'HTTP/')
+    except OSError:
+        return False
+
+
 def _write_status(path, value):
     path = Path(path)
     if os.name == 'nt':
@@ -43,7 +61,11 @@ def _write_status(path, value):
 class DynamicListenerManager:
     """Own dynamic LAN listeners and keep their HTTP origins in sync."""
 
-    def __init__(self, root, port, bridge, config, web_dir, server_factory):
+    HEALTH_INTERVAL = 30.0
+    HEALTH_FAILURES = 2
+    SHUTDOWN_TIMEOUT = 3.0
+
+    def __init__(self, root, port, bridge, config, web_dir, server_factory, probe=None):
         self.root = root
         self.port = port
         self.bridge = bridge
@@ -56,6 +78,11 @@ class DynamicListenerManager:
         self.active = []
         self.error = ''
         self._owned_origins = set()
+        self.probe = probe or probe_listener
+        self._probe_failures = {}
+        self._lost = set()
+        self._closing = threading.Event()
+        self._watchdog = None
         self._clean_legacy_http_origins()
 
     def _clean_legacy_http_origins(self):
@@ -90,24 +117,75 @@ class DynamicListenerManager:
     def _start(self, address):
         listener = self.server_factory((address, self.port), self.bridge, self.config,
                                        self.web_dir, shared=self.root)
-        thread = threading.Thread(target=listener.serve_forever,
-                                  kwargs={'poll_interval': 0.5},
+        thread = threading.Thread(target=self._serve, args=(listener, address),
                                   name='gateway-lan-' + address, daemon=True)
         thread.start()
         return listener, thread
 
+    @staticmethod
+    def _serve(listener, address):
+        # The default thread hook is silent for SystemExit; record every way an
+        # accept loop can end so a dead LAN entry never disappears unlogged.
+        try:
+            listener.serve_forever(poll_interval=0.5)
+        except BaseException:
+            LOGGER.exception('LAN listener crashed address=%s', address)
+        finally:
+            LOGGER.info('LAN listener stopped address=%s', address)
+
     def _close(self, entry):
         listener, thread = entry
-        listener.shutdown()
-        thread.join(timeout=3)
+        if thread.is_alive():
+            # shutdown() waits for serve_forever to notice; a wedged accept loop
+            # would hold the manager lock forever. Bound the wait, then free the
+            # socket so the address can be bound again.
+            failure = []
+
+            def stop():
+                try:
+                    listener.shutdown()
+                except BaseException as exc:
+                    failure.append(exc)
+
+            helper = threading.Thread(target=stop, name='lan-listener-shutdown', daemon=True)
+            helper.start()
+            helper.join(self.SHUTDOWN_TIMEOUT)
+            if failure:
+                raise failure[0]
+            if helper.is_alive():
+                LOGGER.warning('LAN listener did not stop within %.1fs thread=%s; closing its socket',
+                               self.SHUTDOWN_TIMEOUT, thread.name)
+            else:
+                thread.join(timeout=self.SHUTDOWN_TIMEOUT)
+        # An ended (or never started) accept loop cannot acknowledge shutdown().
         listener.server_close()
+
+    def _discard(self, address, reason):
+        entry = self.listeners.pop(address)
+        self._probe_failures.pop(address, None)
+        LOGGER.warning('LAN listener unhealthy address=%s reason=%s', address, reason)
+        try:
+            self._close(entry)
+        except OSError:
+            LOGGER.warning('Could not stop unhealthy LAN listener address=%s', address, exc_info=True)
+            try:
+                entry[0].server_close()
+            except OSError:
+                pass
 
     def apply(self, addresses):
         desired = list(dict.fromkeys(addresses))
         with self.lock:
             previous = list(self.active)
-            if set(desired) == set(self.active) and not self.error:
+            dead = [address for address, entry in self.listeners.items()
+                    if not entry[1].is_alive()]
+            if set(desired) == set(self.active) and not self.error and not dead:
                 return list(self.active), ''
+            # The address set never changes when an accept loop dies, so a dead
+            # thread must be reopened explicitly.
+            for address in dead:
+                self._discard(address, 'listener thread stopped')
+            self._lost.intersection_update(desired)
             errors = []
             started = []
             for address in desired:
@@ -150,6 +228,70 @@ class DynamicListenerManager:
             self._set_origins(self.active)
             return list(self.active), self.error
 
+    def check_health(self):
+        """Reopen LAN listeners whose accept loop ended or stopped answering."""
+        with self.lock:
+            if self._closing.is_set():
+                return
+            entries = dict(self.listeners)
+        # Probe outside the lock: each probe may wait for its full timeout.
+        unanswered = {address for address, entry in entries.items()
+                      if entry[1].is_alive() and not self.probe(address, self.port)}
+        with self.lock:
+            if self._closing.is_set():
+                return
+            self._probe_failures = {address: count for address, count in self._probe_failures.items()
+                                    if address in self.listeners}
+            for address, entry in entries.items():
+                if self.listeners.get(address) is not entry:
+                    continue
+                alive = entry[1].is_alive()
+                if alive and address not in unanswered:
+                    self._probe_failures.pop(address, None)
+                    continue
+                if alive:
+                    count = self._probe_failures.get(address, 0) + 1
+                    self._probe_failures[address] = count
+                    LOGGER.warning('LAN listener probe failed address=%s count=%d', address, count)
+                    if count < self.HEALTH_FAILURES:
+                        continue
+                self._discard(address, 'no HTTP answer' if alive else 'listener thread stopped')
+                self._lost.add(address)
+            errors = []
+            for address in sorted(self._lost - set(self.listeners)):
+                try:
+                    entry = self._start(address)
+                except OSError as exc:
+                    errors.append(f'{address}: {exc}')
+                    continue
+                self.listeners[address] = entry
+                self.configure(entry[0])
+                LOGGER.warning('LAN listener reopened address=%s', address)
+            self._lost.difference_update(self.listeners)
+            if errors:
+                # Still-lost addresses are retried on the next health pass and
+                # by the monitor, which reapplies while the manager reports errors.
+                self.error = '; '.join(errors)
+            self.active = sorted(self.listeners)
+            self._set_origins(self.active)
+
+    def start_watchdog(self):
+        # Independent of network adaptation: it also runs when adaptation is off
+        # and is never delayed by a slow interface enumeration.
+        with self.lock:
+            if self._watchdog is not None or self._closing.is_set():
+                return
+            self._watchdog = threading.Thread(target=self._watch, name='lan-listener-watchdog',
+                                              daemon=True)
+            self._watchdog.start()
+
+    def _watch(self):
+        while not self._closing.wait(self.HEALTH_INTERVAL):
+            try:
+                self.check_health()
+            except Exception:
+                LOGGER.exception('LAN listener health check failed')
+
     def addresses(self):
         with self.lock:
             return list(self.active)
@@ -159,6 +301,7 @@ class DynamicListenerManager:
             return self.error
 
     def close(self):
+        self._closing.set()
         failures = []
         with self.lock:
             for address in list(self.listeners):
