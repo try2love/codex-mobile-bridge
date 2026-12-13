@@ -649,6 +649,8 @@ const en={
 "原 CLI 使用的本机代理已失效，当前系统代理可用。":"The CLI’s previous local proxy is offline. The current system proxy is reachable.",
 "未检测到可恢复的失效本机代理":"No recoverable local proxy failure was found",
 "CLI 连接已恢复":"CLI connection restored",
+"当前进度":"Current progress",
+"已完成步骤":"Completed steps",
 "我了解完全访问允许直接修改文件和执行命令":"I understand that full access allows direct file changes and command execution",
 "确认启用":"Confirm and enable",
 "变更前确认":"Ask before changes",
