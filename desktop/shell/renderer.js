@@ -828,11 +828,14 @@ function renderTransferTable(container,data){
   total.className='transfer-total';
   total.textContent=t('累计传输 {size}').replace('{size}',updateCacheSize(data.totalBytes));
   if(Number.isFinite(data.totalReusedBytes))total.textContent+=' · '+t('缓存复用')+' '+updateCacheSize(data.totalReusedBytes);
+  const note=document.createElement('p');
+  note.className='transfer-total';
+  note.textContent=t('统计网关发送的会话数据，重复传输会累加。实际占用请查看设备的存储空间。');
   const viewport=document.createElement('div'),table=document.createElement('table');
   viewport.className='transfer-table-scroll';viewport.tabIndex=0;
   viewport.setAttribute('role','region');viewport.setAttribute('aria-label',t('传输用量'));
   const header=table.createTHead().insertRow();
-  for(const name of ['Agent 平台与连接方式','已同步数据量','聊天名称']){
+  for(const name of ['Agent 平台与连接方式','累计传输','聊天名称']){
     const cell=document.createElement('th');cell.scope='col';cell.textContent=t(name);header.append(cell);
   }
   const providers={codex:'Codex',claude:'Claude',deepseek:'DeepSeek',zcode:'ZCode',antigravity:'Antigravity'};
@@ -849,7 +852,7 @@ function renderTransferTable(container,data){
     bytes.title=Number(item.bytes).toLocaleString(BridgeI18n.locale())+' B';
     chat.textContent=item.title||item.sessionId;chat.title=chat.textContent;
   }
-  viewport.append(table);container.replaceChildren(total,viewport);
+  viewport.append(table);container.replaceChildren(total,note,viewport);
 }
 function devicePolicy(){
   const lines=id=>$(id).value.split('\n').map(value=>value.trim()).filter(Boolean);

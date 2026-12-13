@@ -499,6 +499,8 @@ test('device usage is requested on open and signed-out users can clear selected 
     await page.locator('[data-open-appearance]:visible').first().click();
     await page.locator('#transfer-usage').click();
     await expect(page.locator('#transfer-usage-dialog [data-usage]')).toContainText(/\d[\d,.]* [KMGT]?B/);
+    await expect(page.locator('#transfer-usage-dialog th').nth(1)).toHaveText(/累计传输|Transferred/);
+    await expect(page.locator('#transfer-usage-dialog')).toContainText(/重复传输会累加|Repeated transfers count/);
     expect(summaries).toBe(1);
     await page.locator('[data-close="transfer-usage-dialog"]').click();
     const logout=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/logout');

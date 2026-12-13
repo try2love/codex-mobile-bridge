@@ -120,6 +120,11 @@ async function openOverview(page, browserName, {populated = false} = {}) {
       account: async request => { calls.account.push(request); return structuredClone(overviewFixture.accountQuota); },
       devices: async request => {
         calls.devices.push(request);
+        if (request.action === 'usage') {
+          const bytes = 12.5 * 1024 * 1024;
+          return {totalBytes: bytes, totalReusedBytes: 1024,
+            sessions: [{provider: 'codex', host: 'local', method: 'app', title: 'Reading', bytes}]};
+        }
         return {sessions: structuredClone(overviewFixture.sessions), policy: {allowlist: [], blocklist: [], trustedProxies: []}};
       },
       cloudStatus: async dataDir => {
@@ -318,6 +323,18 @@ test('saved credentials load when their settings open and preserve a draft typed
   await page.locator('[data-tab="overview"]').click();
   await page.locator('[data-tab="devices"]').click();
   expect(await reads()).toBe(1);
+  await check();
+});
+
+test('device usage distinguishes cumulative transfers from storage', async ({page, browserName}) => {
+  const check = await openOverview(page, browserName, {populated: true});
+  await page.locator('[data-tab="devices"]').click();
+  const usage = page.locator('#device-list .device-transfer').first();
+  await usage.locator('summary').click();
+  await expect(usage.locator('th').nth(1)).toHaveText('累计传输');
+  await expect(usage.locator('td').nth(1)).toHaveText('12.5 MiB');
+  await expect(usage).toContainText('重复传输会累加');
+  await expect(usage).toContainText('存储空间');
   await check();
 });
 

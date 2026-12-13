@@ -81,14 +81,15 @@
     try{
       const data=await request('/api/session-transfers');if(!dialog.open)return;
       const bytes=value=>window.BridgeHistoryTransfer?.size(Number(value))||Number(value).toLocaleString()+' B';
-      list.replaceChildren(textNode('p',label('合计')+' '+bytes(data.totalBytes)));
+      list.replaceChildren(textNode('p',label('累计传输 {size}').replace('{size}',bytes(data.totalBytes))));
       if(Number.isFinite(data.totalReusedBytes))list.append(textNode('p',label('缓存复用')+' '+bytes(data.totalReusedBytes)));
       if(!data.sessions.length){list.append(textNode('p',label('暂无会话传输记录。')));return;}
+      list.append(textNode('p',label('统计网关发送的会话数据，重复传输会累加。实际占用请查看设备的存储空间。')));
       const viewport=document.createElement('div'),table=document.createElement('table');
       viewport.className='transfer-usage-scroll';viewport.tabIndex=0;
       viewport.setAttribute('role','region');viewport.setAttribute('aria-label',label('传输用量'));
       const header=table.createTHead().insertRow();
-      for(const name of ['Agent 平台与连接方式','已同步数据量','聊天名称']){
+      for(const name of ['Agent 平台与连接方式','累计传输','聊天名称']){
         const cell=textNode('th',label(name));cell.scope='col';header.append(cell);
       }
       const providers={codex:'Codex',claude:'Claude',deepseek:'DeepSeek',zcode:'ZCode',antigravity:'Antigravity'};
