@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import threading
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
@@ -401,6 +402,16 @@ class Antigravity:
             except (OSError, ValueError, PermissionError):
                 continue
         return None
+
+    def live_step_count(self, sid):
+        """Return cached LS stepCount without issuing RPCs, or None if unavailable."""
+        try:
+            row = self.store.resolve_session(sid)
+        except (OSError, ValueError, sqlite3.DatabaseError, BridgeUnavailable):
+            return None
+        if row is None:
+            return None
+        return self.cli.step_count_for(row['nativeId'], surface=row.get('surface') or 'app')
 
     @staticmethod
     def _build_media(body):
@@ -886,11 +897,14 @@ class Antigravity:
             else None
         )
         if action == 'detail':
+            sync_local = getattr(sys.modules.get('bridge.clients.manager'), '_HISTORY_SYNC_LOCAL', None)
+            metadata_optional = bool(sync_local is not None and getattr(sync_local, 'metadata_optional', False))
             background = body.get('background') is True
+            skip_metadata = background or metadata_optional
             # UI detail retains its write-preflight identity; notification scans
             # only need the native task state and never authorize a write.
-            draft_account_identity = '' if background else self.account_scope()
-            if not background and not session['readOnly'] and session.get('model') and (
+            draft_account_identity = '' if skip_metadata else self.account_scope()
+            if not skip_metadata and not session['readOnly'] and session.get('model') and (
                     not session.get('modelDisplayName') or session['modelDisplayName'] == session['model']):
                 try:
                     proj_model, proj_effort, display_name = self.cli.resolve_model_display(
@@ -931,7 +945,7 @@ class Antigravity:
                         )
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
-            if not background and not session['readOnly'] and not body.get('historyBefore'):
+            if not skip_metadata and not session['readOnly'] and not body.get('historyBefore'):
                 try:
                     ctx_meta = self.cli.context_window_metadata(cid, surface=surface, step_count=row.get('stepCount'))
                 except (OSError, ValueError, BridgeUnavailable):
