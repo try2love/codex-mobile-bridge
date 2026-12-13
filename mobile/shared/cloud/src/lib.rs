@@ -288,6 +288,14 @@ async fn action(
         .context("云配置已删除，请刷新")?
         .clone();
     match op {
+        "uploadDiagnostics" => {
+            ensure!(!vault.signed_out && vault.origin.starts_with("https://"), "请先登录此云配置");
+            let report = input.get("report").context("缺少诊断记录")?;
+            ensure!(report["format"] == "codex-ios-cloud-diagnostics-v1"
+                && report["events"].as_array().is_some_and(|rows| (1..=768).contains(&rows.len()))
+                && serde_json::to_vec(report)?.len() <= 128 * 1024, "诊断记录无效");
+            return Ok(relay::upload_diagnostics(&vault.credentials, &vault.origin, &vault.account, report.clone()).await?);
+        }
         "forgetBinding" => {
             let binding = field(&input, "binding")?;
             let gateway = field(&input, "gateway")?;
@@ -415,7 +423,7 @@ async fn open_workbench(input: &Value, id: &str, vault: &Vault, binding: &str,
         let entry = web::open(id.into(), binding.into(), fingerprint.clone(), client,
             local_state::Store::open(field(input, "stateRoot")?, id, peer)?).await?;
         Ok(json!({"status":"active","entry":entry.url,"authority":entry.authority,
-            "archiveOrigin":archive_origin,"safety":safety,"name":name}))
+            "archiveOrigin":archive_origin,"safety":safety,"name":name,"cloudOrigin":vault.origin}))
     }.await;
     if result.is_err() { web::retire_unused_transport(id, binding, &fingerprint).await; }
     result

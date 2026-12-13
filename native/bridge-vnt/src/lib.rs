@@ -4,6 +4,7 @@ pub mod notice;
 mod probe;
 use anyhow::{Context, Result, bail, ensure};
 pub use probe::{PROBE_POLICY, ProbeRole};
+pub use vnt_core::tunnel_core::server::transport::config::observe_connections;
 use serde::{Deserialize, Serialize};
 use std::{
     net::Ipv4Addr,
@@ -18,7 +19,7 @@ use vnt_core::{
     log_manager::InstanceLog,
     network_info::RuntimeChangeManager,
     tls::verifier::CertValidationMode,
-    tunnel_core::server::transport::config::{ProtocolAddress, SecretHeaders},
+    tunnel_core::server::transport::config::{ProtocolAddress, SecretHeaders, progress},
 };
 
 pub const PROTOCOL: &str = "vnt-v1";
@@ -349,11 +350,18 @@ impl Runtime {
                         _ = tokio::time::sleep(Duration::from_millis(20)) => {},
                     }
                 }
+                progress("vnt.quic", "start");
                 self.0.endpoint.connect(self.0.peer).await
-            }).await.context("peer route or connection timed out")??,
+                    .inspect_err(|_| progress("vnt.quic", "failed"))
+            }).await.inspect_err(|_| progress("vnt.stream", "timeout"))
+                .context("peer route or connection timed out")??,
         };
+        progress("vnt.quic", "connected");
         let (mut send, mut recv) = conn.open_bi().await?;
-        self.handshake(&mut send, &mut recv).await?;
+        progress("vnt.service", "start");
+        self.handshake(&mut send, &mut recv).await
+            .inspect_err(|_| progress("vnt.service", "failed"))?;
+        progress("vnt.service", "success");
         *self.0.connection.lock().unwrap() = Some(conn);
         Ok(tokio::io::join(recv, send))
     }

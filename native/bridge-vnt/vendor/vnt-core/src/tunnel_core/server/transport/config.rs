@@ -10,6 +10,21 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 
+// Bridge embeds one transport library per app process. Emit only fixed milestones,
+// including before awaits that can be cancelled by the outer route deadline.
+type Observer = fn(&'static str, &'static str);
+static OBSERVER: std::sync::OnceLock<Observer> = std::sync::OnceLock::new();
+
+pub fn observe_connections(observer: Observer) {
+    let _ = OBSERVER.set(observer);
+}
+
+pub fn progress(stage: &'static str, state: &'static str) {
+    if let Some(observer) = OBSERVER.get() {
+        observer(stage, state);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ConnectRegConfig {
     pub server_addr: ProtocolAddress,
@@ -213,6 +228,7 @@ impl ConnectRegConfig {
                     continue;
                 }
             };
+            progress("vnt.dns", "start");
             let addrs = match crate::utils::dns_query::dns_query_all(
                 host,
                 &vec![],
@@ -220,8 +236,12 @@ impl ConnectRegConfig {
             )
             .await
             {
-                Ok(addrs) => addrs,
+                Ok(addrs) => {
+                    progress("vnt.dns", if addrs.is_empty() { "empty" } else { "success" });
+                    addrs
+                }
                 Err(error) => {
+                    progress("vnt.dns", "failed");
                     log::warn!("DNS query failed for {host:?}: {error:#}");
                     continue;
                 }

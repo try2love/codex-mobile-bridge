@@ -21,6 +21,7 @@ use zeroize::Zeroize;
 
 use crate::api::types::*;
 use crate::cloud_crypto::{self, ControlCipher, Frame, MAX_CHUNK};
+use crate::diagnostics;
 use crate::error::{BridgeError, Result};
 use crate::transport::{MAX_FILE, Transport};
 
@@ -151,7 +152,7 @@ async fn api(
     }
     let stage = if path.contains("/transport/") { "api.transport" }
         else if path.contains("/bindings") { "api.bindings" } else { "api.other" };
-    let _timing = crate::diagnostics::Span::new(stage);
+    let timing = diagnostics::Span::new(stage);
     let (client, changed) = api_network()?;
     let request = async {
         let mut request = client.request(method, format!("{origin}{path}"));
@@ -177,11 +178,13 @@ async fn api(
         }
         Ok(value)
     };
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         _ = changed.cancelled() => Err(BridgeError::Network),
         result = request => result,
-    }
+    };
+    timing.mark(result.as_ref().err().map(diagnostics::failure).unwrap_or("success"));
+    result
 }
 
 pub(crate) async fn capabilities(origin: &str) -> Result<CloudCapabilities> {
@@ -500,6 +503,13 @@ fn new_binding(
         mobile_control_public_key: secret.control_public.clone(),
         mobile_preview_public_key: secret.preview_public.clone(),
     })
+}
+
+pub(crate) async fn upload_diagnostics(raw: &str, origin: &str, account_id: &str, report: Value) -> Result<Value> {
+    let account = device_account(raw, origin, account_id)?;
+    let reply = api(origin, "/v1/mobile/diagnostics", Method::POST, Some(report), &account.device_token).await?;
+    let receipt = reply["receipt"].as_str().filter(|s| s.len() == 16 && s.bytes().all(|c| c.is_ascii_hexdigit())).ok_or_else(invalid)?;
+    Ok(json!({"receipt":receipt}))
 }
 
 pub(crate) async fn devices(
@@ -968,14 +978,15 @@ impl Relay {
             &s.device_token,
         )
         .await?;
-        let settings = vnt::settings(&value, &s)?;
+        let settings = vnt::settings(&value, &s).inspect_err(|_| diagnostics::record("vnt.settings", "invalid", 0))?;
+        diagnostics::record("vnt.settings", "success", 0);
         let probe = (value["probe_policy"] == bridge_vnt::PROBE_POLICY
             && value["binding"]["status"] == "active"
             && matches!(authorization, Authorization::Existing)
             && !s.pairing_code.is_empty() && !s.desktop_preview_public.is_empty())
             .then(api_client).transpose()?.map(bridge_vnt::ProbeRole::Initiator);
         let (stream, runtime) = vnt::open(settings, probe).await?;
-        let _noise_timing = crate::diagnostics::Span::new("business.authorize");
+        let noise_timing = diagnostics::Span::new("business.authorize");
         let mut request = "ws://bridge-vnt/bridge-vnt".into_client_request().map_err(|_| invalid())?;
         request.headers_mut().insert("Sec-WebSocket-Protocol", "bridge-noise-v1".parse().unwrap());
         let config = WebSocketConfig::default()
@@ -988,6 +999,7 @@ impl Relay {
         if response.headers().get("Sec-WebSocket-Protocol").and_then(|v| v.to_str().ok()) != Some("bridge-noise-v1") {
             return Err(invalid());
         }
+        noise_timing.mark("websocket");
         let open = read_frame(&mut socket, 15).await?;
         let desktop = checked(cloud_crypto::key(&s.connection.desktop_public_key))?;
         if open.kind != 1
@@ -1045,6 +1057,7 @@ impl Relay {
         if channel.control(15).await? != json!({"kind":"key_confirmed"}) {
             return Err(invalid());
         }
+        noise_timing.mark("confirmed");
         let pairing = matches!(authorization, Authorization::Pair(_));
         let mut request = if pairing {
             json!({"kind":"pair","device_name":s.device_name,"preview_public_key":s.preview_public})
@@ -1088,6 +1101,7 @@ impl Relay {
         let mut saved = self.secret.write().unwrap();
         saved.desktop_preview_public = preview.into();
         saved.pairing_code = code;
+        noise_timing.mark("success");
         Ok(Some(channel))
     }
     pub(crate) fn connection_status(&self) -> tokio::sync::watch::Receiver<String> {
@@ -1220,12 +1234,14 @@ impl Relay {
             }
         }
         if let Some(next) = cache.next {
+            diagnostics::record("business.session", "backoff", 0);
             tokio::select! {_=cancelled.cancelled()=>return Err(BridgeError::Cancelled),_=tokio::time::sleep_until(next)=>{}}
         }
         self.status.send_replace("connecting".into());
         let connected = tokio::select! {_=cancelled.cancelled()=>Err(BridgeError::Cancelled), result=self.connect(Authorization::Existing)=>result};
         match connected {
             Ok(Some(channel)) => {
+                diagnostics::record("business.session", "connected", 0);
                 self.generation
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 let active = session::Session::start(channel, self.status.clone());
@@ -1245,6 +1261,7 @@ impl Relay {
                         + Duration::from_millis((base * 1000 + jitter).min(15_000)),
                 );
                 let error = result.err().unwrap_or_else(invalid);
+                diagnostics::record("business.session", diagnostics::failure(&error), 0);
                 let state = match &error {
                     BridgeError::Relay(code) => code.as_str(),
                     BridgeError::Tls => "certificate",

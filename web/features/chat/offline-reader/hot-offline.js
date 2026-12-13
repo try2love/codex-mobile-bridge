@@ -2,7 +2,7 @@
 (() => {
   const reader=window.OfflineChatReader;
   if(!reader||reader.cold)return;
-  let visit,opening,proof,retry,networkAvailable,health;
+  let visit,opening,proof,retry,networkAvailable,health,initialCloud;
   const foreground=()=>!document.hidden&&window.BridgeChatForeground!==false;
 
   function route(){return typeof browserNavigation==='undefined'?null:browserNavigation.read();}
@@ -16,6 +16,19 @@
   }
   const query=(path,params)=>path+(path.includes('?')?'&':'?')+new URLSearchParams(params);
   const stillHere=v=>visit===v&&(v.preview||window.BridgeChatSyncCache?.owner===v.owner);
+  function connectionStatus(state){
+    if(!visit?.preview)return;
+    visit.status=state;
+    document.dispatchEvent(new CustomEvent('bridge-cloud-status'));
+    if(/-iOS(?:\s|$)/.test(navigator.userAgent||''))
+      void window.CodexBridgeNativeOffline?.request({type:'cloudDiagnostic',state}).catch(()=>{});
+  }
+  function connectionFailure(error,signal){
+    if(networkAvailable===false||navigator.onLine===false)return 'offline';
+    if(signal.aborted)return 'timeout';
+    if(error?.name==='AbortError'||error?.code==='page_read_cancelled')return 'cancelled';
+    return ({403:'http_403',429:'http_429',503:'http_503'})[error?.status]||'failed';
+  }
   function keepReadingLayout(selected){
     if(!selected)return;
     const codex=selected.provider==='codex';
@@ -134,22 +147,26 @@
     if(proof)return proof.promise;
     const v=visit;
     if(!v||!foreground())return false;
+    if(v.preview&&initialCloud)return false;
+    clearTimeout(retry);retry=null;
     const pending={abort:new AbortController()};proof=pending;
     const attempt=async()=>{
+      connectionStatus('retry');
       const selected=route(),view=timeline(selected);
       const current=()=>proof===pending&&!pending.abort.signal.aborted&&stillHere(v)&&foreground()&&(v.preview||JSON.stringify(route())===JSON.stringify(selected));
-      const abort=pending.abort,deadline=setTimeout(()=>abort.abort(),7000);
+      const abort=pending.abort,deadline=setTimeout(()=>abort.abort(),v.preview?30000:7000);
       try{
         const auth=await api('/api/auth',undefined,abort.signal,current,true);
         if(!current())return false;
-        if(!auth.authenticated){finished();authLost(auth.authStatus);return false;}
-        if(auth.online===false)return false;
+        if(!auth.authenticated){connectionStatus('rejected');finished();authLost(auth.authStatus);return false;}
+        if(auth.online===false){connectionStatus('offline');return false;}
         if(auth.sessionSync?.version!==1||auth.sessionSync.gatewayId!==v.owner.gatewayId||auth.sessionSync.identity!==v.owner.identity){
+          connectionStatus('identity_changed');
           const preview=v.preview;finished();if(preview)clearListSnapshot();showLogin();csrf=auth.csrf;await enter(auth);return false;
         }
         if(auth.csrf&&csrf!==auth.csrf){csrf=auth.csrf;window.BridgeUpdates?.bind(csrf,authLost,auth.updateTopics);}
         if(v.preview){
-          finished();csrf=auth.csrf;await enter(auth);return true;
+          connectionStatus('success');finished();csrf=auth.csrf;await enter(auth);return true;
         }
         if(selected){
           const page=await api(query(sessionPath(selected),{mode:'recent',indexOnly:1,limit:1}),undefined,abort.signal,current,true);
@@ -176,7 +193,10 @@
         }
         void window.BridgeOfflineComposer?.flush();
         return true;
-      }catch{return false;}finally{clearTimeout(deadline);if(proof===pending&&visit===v)schedule();}
+      }catch(error){
+        if(proof===pending&&stillHere(v))connectionStatus(connectionFailure(error,abort.signal));
+        return false;
+      }finally{clearTimeout(deadline);if(proof===pending&&visit===v)schedule();}
     };
     pending.promise=attempt().finally(()=>{if(proof===pending)proof=null;});
     return pending.promise;
@@ -184,7 +204,7 @@
   function change(available){
     networkAvailable=available;
     if(!foreground())return;
-    if(!available){clearTimeout(retry);void enterOffline();}
+    if(!available){clearTimeout(retry);connectionStatus('offline');void enterOffline();}
     else if(visit)void reconnect();
   }
   window.addEventListener('offline',()=>change(false));
@@ -238,6 +258,7 @@
     if(!window.BridgeCloudWorkbench||!/(?:^|\s)BridgeMobile\/[\w.-]+-(?:Android|iOS|HarmonyOS)(?:\s|$)/.test(navigator.userAgent||''))return false;
     let saved;try{saved=JSON.parse(window.BridgeLocalStateStorage?.getItem(cloudOwnerKey)||'null');}catch{}
     if(!cloudScope(saved?.owner))return false;
+    initialCloud=true;
     let stopped=false,wake,rendering;
     const ready=new Promise(resolve=>{
       let timer;
@@ -254,6 +275,7 @@
       if(!catalog.sessions.length)return;
       const v=visit={owner:saved.owner,native:true,preview:true,catalog};
       reader.enableHot((action,fields)=>transport(v,action,fields));
+      connectionStatus(networkAvailable===false||navigator.onLine===false?'offline':'start');
       document.dispatchEvent(new CustomEvent('bridge-hot-offline',{detail:{active:true}}));
       const display=await reader.request('/api/auth');
       if(stopped){if(visit===v)finished();return;}
@@ -264,16 +286,23 @@
     try{
       // Start the real connection concurrently; showing a cache must not cancel it.
       const auth=await api('/api/auth',undefined,abort.signal,()=>!stopped,true);
+      if(auth.authenticated&&auth.online===false){
+        await preview;
+        if(visit?.preview){connectionStatus('offline');schedule();return true;}
+        throw Error('Cloud offline');
+      }
+      connectionStatus(auth.authenticated?'success':'rejected');
       stopped=true;wake();await rendering?.catch(()=>{});
       if(visit?.preview)finished();
       if(auth.authenticated&&(auth.sessionSync?.gatewayId!==saved.owner.gatewayId||auth.sessionSync?.identity!==saved.owner.identity)){clearListSnapshot();showLogin();}
       if(!auth.authenticated){authLost(auth.authStatus);return true;}
       csrf=auth.csrf;await enter(auth);return true;
     }catch(error){
+      const failure=connectionFailure(error,abort.signal);
       await preview;
-      if(visit?.preview){schedule();return true;}
+      if(visit?.preview){connectionStatus(failure);schedule();return true;}
       throw error;
-    }finally{stopped=true;wake();clearTimeout(deadline);}
+    }finally{initialCloud=false;stopped=true;wake();clearTimeout(deadline);}
   }
-  window.BridgeHotOffline={fallback,reconnect,startCloud,rememberCloud,forgetCloud,get cloudPreview(){return visit?.preview===true;}};
+  window.BridgeHotOffline={fallback,reconnect,startCloud,rememberCloud,forgetCloud,get cloudPreview(){return visit?.preview===true;},get cloudStatus(){return visit?.preview?visit.status:null;}};
 })();

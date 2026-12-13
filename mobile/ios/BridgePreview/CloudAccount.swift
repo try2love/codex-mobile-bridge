@@ -17,31 +17,53 @@ private func cloudDiagnosticsEnable(_ enabled: Int32)
 private func cloudDiagnosticsSnapshot() -> UnsafeMutablePointer<CChar>?
 
 enum CloudDiagnostics {
-    static let enabled = Bundle.main.object(forInfoDictionaryKey: "BridgeTestDiagnostics") as? Bool == true
-    private static let lock = NSLock()
-    private static var rows: [[String: Any]] = []
-    static func record(_ stage: String, _ state: String, started: Date? = nil) {
-        guard enabled else { return }
-        lock.lock(); defer { lock.unlock() }
-        rows.append(["timeMs": Int64(Date().timeIntervalSince1970 * 1000), "stage": stage, "state": state,
-                     "elapsedMs": started.map { max(0, Int(Date().timeIntervalSince($0) * 1000)) } ?? 0])
-        if rows.count > 256 { rows.removeFirst(rows.count - 256) }
+    private struct Event: Decodable {
+        let timeMs: Int64
+        let stage: String
+        let state: String
+        let elapsedMs: Int64
     }
-    static func text() -> String {
-        lock.lock(); let recent = Array(rows.suffix(30)); lock.unlock()
-        var native: [[String: Any]] = []
+    private static let lock = NSLock()
+    private static var rows: [Event] = []
+    private static let stages: Set<String> = [
+        "app.lifecycle", "network.path", "network.type", "network.ip", "network.dns", "network.reset",
+        "web.document", "web.auth", "notification.tap", "notice.inbox", "notice.post", "native.open",
+        "native.close", "native.notificationSources", "native.devices", "native.account", "native.uploadDiagnostics"
+    ]
+    private static let pageStates: Set<String> = ["start", "preview", "retry", "success", "rejected", "offline",
+        "failed", "timeout", "cancelled", "http_403", "http_503", "http_429", "invalid", "identity_changed"]
+    private static let states: Set<String> = ["foreground", "background", "changed", "unchanged", "initial", "wifi",
+        "cellular", "wired", "other", "unavailable", "dual", "ipv4", "ipv6", "none", "available", "dispatch",
+        "loaded", "open", "start", "received", "shown", "queued", "success", "failed"]
+    static func record(_ stage: String, _ state: String, started: Date? = nil) {
+        guard stages.contains(stage), (stage == "web.auth" ? pageStates : states).contains(state) else { return }
+        let now = Date()
+        let elapsed = started.map { Int64(min(86400000, max(0, now.timeIntervalSince($0) * 1000))) } ?? 0
+        lock.lock(); defer { lock.unlock() }
+        rows.append(Event(timeMs: Int64(now.timeIntervalSince1970 * 1000), stage: stage, state: state, elapsedMs: elapsed))
+        if rows.count > 512 { rows.removeFirst(rows.count - 512) }
+    }
+    static func report() -> [String: Any] {
+        lock.lock(); let recent = rows; lock.unlock()
+        var native: [Event] = []
         if let result = cloudDiagnosticsSnapshot() {
             defer { cloudFree(result) }
-            native = (try? JSONSerialization.jsonObject(with: Data(bytes: result, count: strlen(result)))) as? [[String: Any]] ?? []
+            let data = Data(bytes: result, count: strlen(result))
+            native = (try? JSONDecoder().decode([Event].self, from: data)) ?? []
         }
-        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm:ss.SSS"
-        func lines(_ rows: [[String: Any]]) -> String {
-            rows.reversed().map { row in
-                let time = formatter.string(from: Date(timeIntervalSince1970: ((row["timeMs"] as? NSNumber)?.doubleValue ?? 0) / 1000))
-                return "\(time) \(row["stage"] as? String ?? "") \(row["state"] as? String ?? "") ms=\(row["elapsedMs"] as? Int ?? 0)"
-            }.joined(separator: "\n")
+        // Only Rust can contribute transport events. Its callback accepts static literals.
+        let swiftRows = recent.map { ($0, $0.stage == "web.auth" ? "web" : "ios") }
+        let rustRows = native.suffix(256).map { ($0, "rust") }
+        let sorted = (swiftRows + rustRows).sorted { $0.0.timeMs < $1.0.timeMs }
+        let events: [[String: Any]] = sorted.map { event, layer in
+            ["timeMs": event.timeMs, "stage": event.stage, "state": event.state,
+             "elapsedMs": min(86400000, event.elapsedMs), "layer": layer]
         }
-        return "BridgeTestDiag/iOS \(Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "") tz=\(TimeZone.current.identifier)\n[iOS] newest first\n" + lines(recent) + "\n[Native] newest first\n" + lines(Array(native.suffix(30)))
+        return ["format": "codex-ios-cloud-diagnostics-v1",
+                "appVersion": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
+                "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0",
+                "iosVersion": UIDevice.current.systemVersion,
+                "generatedAtMs": Int64(Date().timeIntervalSince1970 * 1000), "events": events]
     }
 }
 
@@ -55,14 +77,13 @@ enum MobileCloud {
          kSecAttrAccount as String: "cloud-v1"]
     }
     static func run(_ input: [String: Any], _ done: @escaping (Result<[String: Any], Error>) -> Void) {
-        cloudDiagnosticsEnable(CloudDiagnostics.enabled ? 1 : 0)
+        cloudDiagnosticsEnable(1)
         let started = Date()
         let operation = input["op"] as? String ?? "unknown"
-        let stage = ["open", "close", "notificationSources", "devices"].contains(operation) ? "native." + operation : "native.account"
-        CloudDiagnostics.record(stage, "queued")
+        let stage = ["open", "close", "notificationSources", "devices", "uploadDiagnostics"].contains(operation) ? "native." + operation : "native.account"
+        CloudDiagnostics.record(stage, "queued", started: started)
         queue.async {
             CloudDiagnostics.record(stage, "start", started: started)
-            defer { CloudDiagnostics.record(stage, "done", started: started) }
             do {
                 var data: CFTypeRef?
                 var query = key; query[kSecReturnData as String] = true
@@ -94,8 +115,12 @@ enum MobileCloud {
                 guard response?["ok"] as? Bool == true, let value = response?["result"] as? [String: Any] else {
                     throw CloudFailure(response?["error"] as? String ?? "云服务请求未完成")
                 }
+                CloudDiagnostics.record(stage, "success", started: started)
                 DispatchQueue.main.async { done(.success(value)) }
-            } catch { DispatchQueue.main.async { done(.failure(error)) } }
+            } catch {
+                CloudDiagnostics.record(stage, "failed", started: started)
+                DispatchQueue.main.async { done(.failure(error)) }
+            }
         }
     }
 }
@@ -126,6 +151,7 @@ struct CloudNetworkPath: Equatable {
 // Rust. The loopback capability authorizes only this native view's API traffic.
 struct CloudConnection {
     let profile: String
+    let cloudOrigin: String?
     let binding: String
     let name: String
     let entry: URL
@@ -144,6 +170,7 @@ struct CloudConnection {
               let archive = value["archiveOrigin"] as? String, Self.isArchiveOrigin(archive)
         else { return nil }
         self.profile = profile; self.binding = binding; self.name = value["name"] as? String ?? name
+        self.cloudOrigin = value["cloudOrigin"] as? String
         self.entry = entry; self.origin = GatewayURL.httpOrigin(entry.absoluteString)
         self.archiveOrigin = archive; self.authority = String(fragment.dropFirst("cmb-cloud=".count))
     }

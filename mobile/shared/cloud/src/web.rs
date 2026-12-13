@@ -379,12 +379,15 @@ async fn serve(
             None => failure(404, "Not found"),
         });
     }
+    let timing = (drafts.is_some() && path == "/api/auth" && req.method() == Method::GET)
+        .then(|| crate::diagnostics::Span::new("workbench.auth"));
     if req
         .headers()
         .get("X-CMB-Cloud-View")
         .and_then(|v| v.to_str().ok())
         != Some(cap.as_str())
     {
+        if let Some(t) = &timing { t.mark("view_denied"); }
         return Ok(failure(403, "Cloud view required"));
     }
     let method = req.method().clone();
@@ -427,10 +430,15 @@ async fn serve(
         Ok(body) => body.to_bytes().to_vec(),
         Err(_) => return Ok(failure(413, "Request too large")),
     };
+    if let Some(t) = &timing { t.mark("forward"); }
     let response = match relay.request(method, &target, Some(body), &kind, headers).await {
         Ok(res) => res,
-        Err(err) => return Ok(relay_failure(err)),
+        Err(err) => {
+            if let Some(t) = &timing { t.mark(crate::diagnostics::failure(&err)); }
+            return Ok(relay_failure(err));
+        }
     };
+    if let Some(t) = &timing { t.mark(crate::diagnostics::http(response.status().as_u16())); }
     let mut reply =
         Response::builder().status(StatusCode::from_u16(response.status().as_u16()).unwrap());
     for (key, val) in response.headers() {

@@ -29,14 +29,16 @@ pub(super) async fn open(
     if let Some(stream) = crate::relay_coexistence_tests::business_stream(&settings).await {
         return Ok((Box::new(stream?), None));
     }
-    let startup = crate::diagnostics::Span::new("vnt.register");
+    let startup = crate::diagnostics::Span::new("vnt.local");
     let runtime = match probe {
         Some(role) => bridge_vnt::Runtime::start_with_probe(settings, role).await,
         None => bridge_vnt::Runtime::start(settings).await,
-    }.map_err(|_| BridgeError::Network)?;
+    }.map_err(|_| { startup.mark("failed"); BridgeError::Network })?;
+    startup.mark("success");
     drop(startup);
-    let _stream_timing = crate::diagnostics::Span::new("vnt.stream");
-    let stream = runtime.open().await.map_err(|_| BridgeError::Network)?;
+    let stream_timing = crate::diagnostics::Span::new("vnt.stream");
+    let stream = runtime.open().await.map_err(|_| { stream_timing.mark("failed"); BridgeError::Network })?;
+    stream_timing.mark("success");
     Ok((Box::new(stream), Some(runtime)))
 }
 

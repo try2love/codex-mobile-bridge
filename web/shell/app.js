@@ -430,6 +430,7 @@ $('logout').onclick=async()=>{await api('/api/logout',{});await window.BridgeCha
 if(window.OfflineChatReader){
   const offlineReader=window.OfflineChatReader;
   let offlineListStamp=0;
+  const offlineConnectionLabel=()=>t(({start:'正在连接…',retry:'正在重试连接…',failed:'连接失败',cancelled:'连接失败',timeout:'连接超时',offline:'离线',http_403:'服务拒绝了连接',http_429:'连接请求过多',http_503:'连接失败'}[window.BridgeHotOffline?.cloudStatus])||'离线');
   const offlineAccessLabel=()=>t(offlineReader.composerWritable===true||!offlineReader.cold&&!window.CodexBridgeNativeOffline?'可编辑草稿':'只读');
   const labelOfflineLists=()=>{
     for(const list of [$('sessions'),desktopSessions.rowsRoot]){
@@ -440,11 +441,23 @@ if(window.OfflineChatReader){
       }
       note.hidden=!offlineReader.enabled;
       const stamp=offlineListStamp&&Number.isFinite(new Date(offlineListStamp).getTime())?t('最后同步')+' '+new Date(offlineListStamp).toLocaleString():'';
-      note.textContent=[t(window.BridgeHotOffline?.cloudPreview?'正在连接…':'离线'),offlineAccessLabel(),stamp].filter(Boolean).join(' · ');
+      note.textContent=[offlineConnectionLabel(),offlineAccessLabel(),stamp].filter(Boolean).join(' · ');
+      if(window.BridgeHotOffline?.cloudPreview&&!['start','retry'].includes(window.BridgeHotOffline.cloudStatus)){
+        const reconnect=el('button','plain',t('重新连接'));
+        reconnect.type='button';reconnect.onclick=()=>void window.BridgeHotOffline.reconnect();
+        note.append(' ',reconnect);
+      }
     }
   };
   for(const event of ['bridge-offline-list','bridge-hot-offline','bridge-language'])
     document.addEventListener(event,notification=>{offlineListStamp=notification.detail?.syncedAt??offlineListStamp;labelOfflineLists();});
+  document.addEventListener('bridge-cloud-status',()=>{
+    labelOfflineLists();
+    if(offlineReader.enabled&&$('app').classList.contains('chat-open')){
+      const label=isCodexClient(clientNavigation.provider)?$('status'):desktopSessions.status;
+      if(label)label.textContent=offlineConnectionLabel();
+    }
+  });
 
   offlineReader.backToList=()=>{
     if(!isCodexClient(clientNavigation.provider))return desktopSessions.backToList();
@@ -459,7 +472,7 @@ if(window.OfflineChatReader){
     const parts=[offlineAccessLabel()];
     if(syncedAt&&Number.isFinite(new Date(syncedAt).getTime()))parts.push(t('最后同步')+' '+new Date(syncedAt).toLocaleString());
     if(gaps)parts.push(t('本机缓存可能缺少部分聊天记录'));
-    label.textContent=t(window.BridgeHotOffline?.cloudPreview?'正在连接…':'离线');
+    label.textContent=offlineConnectionLabel();
     if(info&&notice){
       info.textContent=parts.join(' · ');notice.hidden=false;
       if(!codex){const reconnect=el('button','plain',t('重新连接'));reconnect.type='button';reconnect.onclick=()=>offlineReader.reconnect();notice.append(reconnect);}

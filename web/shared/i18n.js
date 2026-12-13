@@ -3622,6 +3622,8 @@ const en={
   "正在读取聊天…": "Loading chat…",
   "未命名聊天": "Untitled chat",
   "正在连接…": "Connecting…",
+  "服务拒绝了连接": "The connection was rejected",
+  "连接请求过多": "Too many connection attempts",
   "正在连接桌面，可先阅读已保存的历史。": "Connecting to the desktop. You can read saved history in the meantime.",
   "此电脑": "This computer",
   "此网关已启用免密访问。": "Passwordless access is enabled on this gateway.",
