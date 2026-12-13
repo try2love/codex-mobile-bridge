@@ -93,6 +93,73 @@ class SavedAsyncQuestionTests(unittest.TestCase):
                                           'params': {'command': 'echo test', 'cwd': '/workspace'}}]
         self.assertEqual(self.bridge.view(THREAD)['requests'][0]['id'], 'approval')
 
+    def publish(self, session):
+        self.fixture.revision += 1
+        self.fixture.snapshot()
+        with session.condition:
+            self.assertTrue(session.condition.wait_for(lambda: session.revision == self.fixture.revision, timeout=2))
+
+    def test_live_question_survives_the_owner_item_window_and_can_be_answered(self):
+        questions = self.question()
+        self.fixture.state['threadRuntimeStatus'] = {'type': 'active'}
+        turn = self.fixture.state['turns'][0]
+        turn['status'] = 'inProgress'
+        self.fixture.state['turns'] = [turn]
+        session = self.bridge.session(THREAD)
+        pending = session.pending_requests()[0]
+        turn.update(_itemsComplete=False, items=[{'type': 'reasoning', 'id': str(i)} for i in range(100)])
+        self.publish(session)
+        self.assertEqual(session.state, self.fixture.state)
+        self.assertEqual(self.bridge.timeline_read(THREAD, 'sync', sync_mode='recent')['meta']['requests'], [pending])
+        self.bridge.respond(THREAD, pending['id'], {'action': 'skip', 'questionId': questions[0]['id']})
+        self.bridge.respond(THREAD, pending['id'], {'answers': {questions[1]['id']: ['Yes']}})
+        call = self.fixture.requests[-1]
+        self.assertEqual(call['method'], 'thread-follower-steer-turn')
+        reply = call['params']['input'][0]['text']
+        self.assertEqual(json.loads(reply.splitlines()[1])[0]['questionItemId'], questions[1]['id'])
+        turn['items'].append({'type': 'steeringUserMessage', 'id': 'r', 'status': 'accepted', 'input': reply})
+        self.publish(session)
+        self.assertEqual(session.pending_requests(), [])
+
+        turn['items'].pop()
+        self.publish(session)
+        self.assertEqual(session.pending_requests(), [])
+
+    def test_live_reply_window_obeys_acceptance_and_rollback(self):
+        first, second = self.question()
+        question, reply = self.fixture.state['turns']
+        reply['items'] = [{'type': 'steeringUserMessage', 'id': 'r', 'status': 'pending', 'input': self.reply}]
+        session = self.bridge.session(THREAD)
+        self.assertEqual(session.pending_requests()[0]['params']['questions'], [first, second])
+        reply['items'][0]['status'] = 'accepted'
+        self.publish(session)
+        question.update(itemsPagination={'hasLoadedOldest': False}, items=[])
+        reply['items'] = []
+        self.publish(session)
+        self.assertEqual(session.pending_requests()[0]['params']['questions'], [second])
+        self.fixture.state['turns'].pop()
+        self.publish(session)
+        self.assertEqual(session.pending_requests()[0]['params']['questions'], [first, second])
+        self.bridge._invalidate(session, 'disconnected')
+        self.assertFalse(self.bridge.view(THREAD)['requests'])
+
+    def test_live_window_never_preserves_rpc_approval_or_reuses_invalidated_question(self):
+        self.question()
+        self.fixture.state['requests'] = [{'id': 'command', 'method': 'item/commandExecution/requestApproval',
+                                            'params': {'command': 'echo test', 'cwd': '/workspace'}}]
+        session = self.bridge.session(THREAD)
+        turn = self.fixture.state['turns'][0]
+        self.fixture.state['requests'] = []
+        turn.update(_itemsComplete=False, items=[])
+        self.publish(session)
+        self.assertEqual([item['method'] for item in session.pending_requests()], ['bridge/requestUserInputAsync'])
+        turn['_itemsComplete'] = True
+        self.publish(session)
+        self.assertEqual(session.pending_requests(), [])
+        turn['_itemsComplete'] = False
+        self.publish(session)
+        self.assertEqual(session.pending_requests(), [])
+
     def test_pending_answer_no_longer_in_current_turns_does_not_hide_question(self):
         questions = self.question()
         self.save()

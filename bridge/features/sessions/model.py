@@ -489,8 +489,13 @@ def prepend_saved_process(live_turns, saved_turns):
             turn.pop('itemsComplete', None)
 
 
+def turn_items_complete(turn):
+    return (turn.get('_itemsComplete', True) and (turn.get('itemsPagination') or {}).get('hasLoadedOldest', True)
+            and (not isinstance(turn.get('items'), dict) or turn['items'].get('isComplete', True)))
+
+
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
-                    retain_transfer_attachments=False, question_answers=()):
+                    retain_transfer_attachments=False, question_answers=(), question_window=None):
     turns = ordered_turns(state)
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
@@ -505,10 +510,7 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
         if skip >= len(items) and skip:
             skip -= len(items)
             continue
-        pagination = turn.get('itemsPagination') or {}
-        items_complete = turn.get('_itemsComplete', True) and pagination.get('hasLoadedOldest', True)
-        if isinstance(turn.get('items'), dict):
-            items_complete = items_complete and turn['items'].get('isComplete', True)
+        items_complete = turn_items_complete(turn)
         authoritative_diff = isinstance(turn.get('diff'), str) and turn['diff'].startswith('diff --git ')
         omitted = skip
         file_changes_complete = '_nativeFileChanges' in turn or not omitted and (items_complete or authoritative_diff)
@@ -642,11 +644,12 @@ def normalize_state(state, connected=True, *, image_cache=None, item_limit=None,
             "collaborationMode": (state.get("latestCollaborationMode") or {}).get("mode"),
             **({'serviceTier': tier['serviceTier']} if 'serviceTier' in tier else {}),
             "goal": copy.deepcopy(state.get("threadGoal") or state.get("completedThreadGoal")),
-            "turns": result, "requests": pending_requests(state, question_answers=question_answers), "historyWindowMore": window_more,
+            "turns": result, "requests": pending_requests(state, question_answers=question_answers, question_window=question_window),
+            "historyWindowMore": window_more,
             "historyComplete": history.get("isComplete", state.get("turnsPagination", {}).get("hasLoadedOldest", True))}
 
 
-def pending_requests(state, *, question_answers=()):
+def pending_requests(state, *, question_answers=(), question_window=None):
     turns = ordered_turns(state)
     requests = []
     for request in state.get("requests", []):
@@ -659,7 +662,7 @@ def pending_requests(state, *, question_answers=()):
             elif request.get("method") == "item/commandExecution/requestApproval" and not normalized["params"].get("command"):
                 normalized["params"]["command"] = related.get("command", "")
         requests.append(normalized)
-    return requests + async_requests(state, question_answers=question_answers)
+    return requests + async_requests(state, question_answers=question_answers, question_window=question_window)
 
 
 def computer_use_approval(params):
@@ -766,19 +769,57 @@ def retain_async_question_answers(state, previous=None, *, replace_complete=Fals
             turn.pop('_asyncQuestionAnswers', None)
 
 
-def async_requests(state, *, question_answers=()):
+def observe_async_questions(state, previous):
+    """Preserve only questions seen on this owner, outside its revisioned item array."""
+    window = {}
+    turns = ordered_turns(state)
+    for turn in turns:
+        key = turn.get('turnId')
+        if not key or turn.get('status') not in ('inProgress', 'completed'):
+            continue
+        cards = {} if turn_items_complete(turn) else dict(previous.get(key, {}).get('cards', {}))
+        for item in items_array(turn.get('items')):
+            identifier = item.get('id')
+            if not isinstance(identifier, str):
+                continue
+            if item.get('type') == 'agentMessage' and item.get('questions'):
+                cards[identifier] = {'type': 'agentMessage', 'id': identifier, 'questions': item['questions']}
+            else:
+                cards.pop(identifier, None)
+        if cards:
+            window[key] = {'cards': cards}
+    if window:
+        # Keep accepted IDs only for observed questions. A rollback can remove
+        # the reply turn without removing the earlier question turn.
+        ids = {_async_question_id(item['id'], i) for entry in window.values()
+               for item in entry['cards'].values() for i in range(len(item['questions']))}
+        for turn in turns:
+            key = turn.get('turnId')
+            answers = async_question_answers(turn)
+            answers.update(turn.get('_asyncQuestionAnswers', ()))
+            if not turn_items_complete(turn):
+                answers.update(previous.get(key, {}).get('answers', ()))
+            if key and answers & ids:
+                window.setdefault(key, {})['answers'] = answers & ids
+    return window
+
+
+def async_requests(state, *, question_answers=(), question_window=None):
     result = []
     turns = ordered_turns(state)
     # An answer can start a new turn while other cards remain pending, and its
     # body can later leave the hosted window while the question stays visible.
     answered = {key for turn in turns for key in turn.get('_asyncQuestionAnswers', [])}
     answered.update(question_answers)
+    for entry in (question_window or {}).values():
+        answered.update(entry.get('answers', ()))
     for turn in turns:
         answered.update(async_question_answers(turn))
     for turn in turns:
         if turn.get("status") not in ("inProgress", "completed"):
             continue
-        for item in items_array(turn.get("items")):
+        cards = (question_window or {}).get(turn.get('turnId'), {}).get('cards')
+        for item in cards.values() if cards else items_array(turn.get("items")):
             if item.get("type") != "agentMessage" or not item.get("questions"):
                 continue
             questions = []

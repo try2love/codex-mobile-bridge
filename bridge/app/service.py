@@ -35,7 +35,7 @@ from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
 from bridge.clients.codex.native_queue import read_native_queue
-from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, async_question_answers, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
+from bridge.features.sessions.model import apply_patches, attachment_prompt, computer_use_approval, context_usage, items_array, normalize_state, normalize_request, ordered_turns, pending_requests, async_requests, async_question_answers, observe_async_questions, request_id, resumable_turn, user_display_text, merge_saved_message_times, prepend_saved_process
 from bridge.features.sessions.store import SessionStore, StoreUnavailable, persisted_submission_ids
 from bridge.features.workspace.files import artifact_paths, referenced_model_images, host_file_links, visualization_files, visualization_paths
 from bridge.features.workspace.visualize import identifier as visualization_id, read_source as read_visualization
@@ -105,6 +105,7 @@ class LiveSession:
         self.recorded_context_usage = None
         self.context_usage_revision = None
         self.recorded_question_answers = {}
+        self.question_window = {}
         self.question_read_lock = threading.Lock()
         self.question_retry_at = 0
         self.saved_title = None
@@ -234,7 +235,7 @@ class LiveSession:
     def pending_requests(self):
         if self.runtime == 'cli-observer':
             return (self.state or {}).get('notificationRequests', [])
-        requests = pending_requests(self.state or {}, question_answers=self.question_answers())
+        requests = pending_requests(self.state or {}, question_answers=self.question_answers(), question_window=self.question_window)
         return self.question_skips.project(self.id, requests) if self.question_skips else requests
 
     def question_answers(self):
@@ -247,7 +248,7 @@ class LiveSession:
             source = (self.state if self.connected else self.history_state or self.state) or {"id": self.id}
             result = normalize_state(source, self.connected,
                                      image_cache=self.tool_image_cache, item_limit=item_limit, process_bodies=process_bodies,
-                                     question_answers=self.question_answers())
+                                     question_answers=self.question_answers(), question_window=self.question_window)
             if result['title'] == '未命名聊天' and self.saved_title:
                 result['title'] = self.saved_title
             if self.question_skips:
@@ -2799,6 +2800,7 @@ class Bridge:
                     not session.native_attaching and not (session.runtime == 'cli' and session.connected)):
                 return
             newly_connected = not session.connected or session.runtime != 'cli'
+            session.question_window = {}
             session.state = state
             if state.get('modelProvider'):
                 session.saved_provider = state['modelProvider']
@@ -3675,7 +3677,7 @@ class Bridge:
         # Reconcile their bounded question window against native saved replies;
         # never mutate the revisioned stream or replay an answer.
         with session.condition:
-            if not session.connected or not async_requests(session.state or {}):
+            if not session.connected or not async_requests(session.state or {}, question_window=session.question_window):
                 return
             remote = isinstance(self.store, RemoteStore)
             if remote and time.monotonic() < session.question_retry_at:
@@ -4351,6 +4353,7 @@ class Bridge:
                     reason = 'owner_identity_mismatch'
                     raise ValueError("CLI owner identity mismatch")
                 newly_connected = not session.connected or session.runtime != 'desktop'
+                session.question_window = observe_async_questions(state, {} if newly_connected else session.question_window)
                 session.state = state
                 session.revision = change["revision"]
                 session.runtime = 'desktop'
@@ -4400,6 +4403,7 @@ class Bridge:
                     "Codex connection transition thread=%s cause=%s", session.id, reason)
             session.connected = False
             session.connection_epoch += 1
+            session.question_window = {}
             if reason in ('desktop_ipc_disconnected', 'desktop_client_disconnected'):
                 # The old route's successful read is no longer a reason to
                 # delay recovery. Allow two ordinary maintenance passes while
@@ -6471,7 +6475,7 @@ class Bridge:
             if not self.question_skips.contains(thread_id, request_id, question_id):
                 if not session.connected:
                     raise ValueError('请先连接原会话')
-                pending = next((r for r in async_requests(session.state, question_answers=session.question_answers())
+                pending = next((r for r in async_requests(session.state, question_answers=session.question_answers(), question_window=session.question_window)
                                 if r['id'] == request_id), None)
                 if not pending or question_id not in {q['id'] for q in pending['params']['questions']}:
                     raise ValueError('此请求已处理或已过期')
