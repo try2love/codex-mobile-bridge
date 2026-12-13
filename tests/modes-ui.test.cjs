@@ -172,3 +172,18 @@ test('native agent capabilities reuse goal controls without claiming unsupported
  ui.panel.render(view,'send',false);assert.match(ui.text(),/恢复目标/);assert.doesNotMatch(ui.text(),/修改目标/);
  const details=ui.goalRoot.firstElementChild;ui.panel.render(view,'send',false);assert.equal(ui.goalRoot.firstElementChild,details,'unchanged polling preserves reading position');
 });
+
+test('planExecute syncs Plan mode selection until explicitly overridden, and goal action flags hide unsupported controls',()=>{
+ const ui=fixture();ui.panel.open('agy|chat');
+ ui.panel.render({...idle,collaborationMode:'default',planExecute:true,capabilities:{plan:true,goal:true}},'send',false);
+ assert.equal(ui.select.value,'plan');
+ ui.select.value='default';ui.select.onchange();
+ ui.panel.render({...idle,collaborationMode:'default',planExecute:true,capabilities:{plan:true,goal:true}},'send',false);
+ assert.equal(ui.select.value,'default');
+
+ ui.panel.open('agy|goal');
+ ui.panel.render({...idle,capabilities:{plan:true,goal:true,goalPause:false,goalEdit:false,goalCancel:false},goal:{createdAt:1,objective:'Keep shipping',status:'active'}},'send',false);
+ assert.match(ui.text(),/Keep shipping/);
+ assert.equal(ui.find(n=>(n.className||'').includes('goal-actions')),undefined);
+ assert.doesNotMatch(ui.text(),/关闭目标|暂停目标|修改目标|停止/);
+});
