@@ -81,9 +81,9 @@ class ClientScanTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.app = self.root/'Codex'
         self.app.write_bytes(b'fixture executable')
-        self.accounts = SimpleNamespace(index={'desktopExecutable': str(self.app)},
+        self.accounts = SimpleNamespace(index={'desktopExecutable': str(self.app)}, gate=RLock(), lock=RLock(),
             info=SimpleNamespace(current=lambda: {'status': 'ready', 'kind': 'chatgpt'}), runtime=None, home=self.root/'codex-home')
-        self.bridge = SimpleNamespace(accounts=self.accounts)
+        self.bridge = SimpleNamespace(accounts=self.accounts, suspend_observation=Mock())
         self.bridge.for_host = lambda host: self.bridge
         self.discovered = {key: {'id': key, 'installed': True, 'executable': str(self.root/key),
             'dataDirectory': str(self.root/(key+'-home')), 'desktopProfileReady': True}
@@ -125,11 +125,10 @@ class ClientScanTests(unittest.TestCase):
         self.discovered['codex'].update(installed=False, executable='')
         self.accounts.index = {}
         self.accounts.assert_editable = Mock()
-        self.accounts.gate = RLock()
-        self.accounts.lock = RLock()
         self.bridge.cli_sessions = SimpleNamespace(available=Mock(return_value=True))
         self.manager.gateway_running = True
         self.manager.config['enabled'] = {'codex': False}
+        cli_reason = 'Codex CLI 可用，接入会话时检查账号配置'
         with patch('bridge.clients.desktop_app.DesktopApp.discover', return_value=None), \
              patch('bridge.clients.lifecycle.launch_client') as launch:
             row = self.scan()['codex']['entries'][0]
@@ -137,12 +136,44 @@ class ClientScanTests(unittest.TestCase):
             self.assertTrue(row['selectable'])
             self.assertFalse(row['installed'])
             self.assertFalse(row['canQuitDesktop'])
+            self.assertEqual(row['reason'], cli_reason)
             result = self.manager.toggle_client({'provider': 'codex', 'enabled': True})
             row = next(r for r in result['clients'] if r['id'] == 'codex')['entries'][0]
             self.assertTrue(row['enabled'])
             self.assertTrue(row['configured'])
             self.assertFalse(row['connected'])
+            self.assertFalse(row['installed'])
+            self.assertEqual(row['reason'], '接入配置已就绪')
+            for status, reason in [('checking', '正在检查账号配置'), ('unavailable', cli_reason)]:
+                self.accounts.info.current = Mock(return_value={'status': status})
+                row = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+                self.assertEqual(row['reason'], reason)
+            self.accounts.info.current.reset_mock()
+            result = self.manager.toggle_client({'provider': 'codex', 'enabled': False, 'quitDesktop': False})
+            row = result['clients'][0]['entries'][0]
+            self.assertFalse(row['installed'])
+            self.assertFalse(row['enabled'])
+            self.assertEqual(row['reason'], cli_reason)
+            self.accounts.info.current.assert_not_called()
             launch.assert_not_called()
+
+    def test_disabling_access_without_inventory_preserves_known_desktop_installation(self):
+        self.bridge.cli_sessions = SimpleNamespace(available=Mock(return_value=True))
+        self.manager.gateway_running = True
+        self.manager.config.pop('discovered', None)
+        self.accounts.info.current = Mock(return_value={'status': 'unavailable'})
+        row = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertTrue(row['installed'])
+        self.assertNotIn('CLI 可用', row['reason'])
+        result = self.manager.toggle_client({'provider': 'codex', 'enabled': False, 'quitDesktop': False})
+        row = result['clients'][0]['entries'][0]
+        self.assertTrue(row['installed'])
+        self.assertFalse(row['enabled'])
+        self.assertNotIn('CLI 可用', row['reason'])
+        self.manager.config['discovered'] = {'codex': {'installed': False}}
+        row = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertFalse(row['installed'])
+        self.accounts.info.current.assert_called_once_with()
 
     def test_cli_readiness_without_inventory_never_grants_desktop_controls(self):
         self.accounts.index = {}

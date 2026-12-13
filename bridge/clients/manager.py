@@ -3445,12 +3445,13 @@ class DesktopSessions:
             desktop_installed = False
             cli = getattr(self.bridge, 'cli_sessions', None)
             cli_available = bool(cli and cli.available() is True)
-            reason = '请在电脑端安装 Codex 并配置账号或 API'
+            reason = ''
             if self.bridge is not None and not self.native_enabled('codex') and probe != 'codex':
                 # Preserve display knowledge without AccountInfo.current() spawning
                 # another auth/runtime probe. Explicit enable always probes afresh.
                 previous = next((row for row in (self.client_snapshot or {}).get('clients', [])
                                  if row['id'] == 'codex'), {})
+                desktop_installed = previous.get('nativeInstalled') is True
                 ready = (discovered.get('codex', {}).get('installed', True) is not False and
                          bool(previous.get('nativeConfigured', previous.get('configured'))))
                 if ready:
@@ -3468,7 +3469,11 @@ class DesktopSessions:
                     reason = '接入配置已就绪' if ready else ('正在检查账号配置' if current.get('status') == 'checking' else reason)
                 except (AttributeError, ValueError, OSError):
                     pass
-            rows.append({'id': 'codex', 'name': 'Codex', 'installed': discovered.get('codex', {}).get('installed', desktop_installed), 'configured': ready, 'connected': False,
+            desktop_installed = discovered.get('codex', {}).get('installed', desktop_installed)
+            if not reason:
+                reason = ('Codex CLI 可用，接入会话时检查账号配置' if cli_available and not desktop_installed
+                          else '请在电脑端安装 Codex 并配置账号或 API')
+            rows.append({'id': 'codex', 'name': 'Codex', 'installed': desktop_installed, 'configured': ready, 'connected': False,
                          'setupStatus': 'ready' if ready else 'unconfigured',
                          'enabled': self.enabled('codex'), 'reason': reason})
             rows[-1]['cliAvailable'] = cli_available
