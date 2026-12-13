@@ -2279,7 +2279,7 @@ const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='un
     clearCodexProvisionalDrafts();clearQuoteComposer();codexDraftScope=null;codexDraftTouched=false;
   }
   resetModelCatalog();
-},onUpdate:value=>{codexActiveAccountId=value.activeId;const label='账号管理';$('accounts-button').setAttribute('data-i18n',label);$('accounts-button').textContent=t(label);}});
+},onUpdate:value=>{codexActiveAccountId=value.activeId;const label='账号管理',text=t(label),btn=$('accounts-button');if(btn.getAttribute?.('data-i18n')!==label)btn.setAttribute('data-i18n',label);if(btn.textContent!==text)btn.textContent=text;}});
 accountsPanel?.attachApiAccess(codexCliAccessPanel,codexCliDetails);
 if(accountsPanel&&$('quota-continue-setting')){accountsPanel.desktopRuntime.after($('quota-continue-setting'));$('quota-continue-setting').hidden=false;}
 function openCurrentAccounts(){

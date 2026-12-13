@@ -42,6 +42,9 @@ function chatProjectSummary(node,project,row){
 }
 function isCodexEntry(id){return typeof id==='string'&&/^(?:wsl|codex):[0-9a-f]{32}$/.test(id);}
 function isCodexClient(id){return id==='codex'||isCodexEntry(id);}
+function setNodeText(node,text){if(node&&node.textContent!==text)node.textContent=text;}
+function setNodeAttribute(node,name,value){if(node&&node.getAttribute?.(name)!==value)node.setAttribute?.(name,value);}
+function clearNodeAttribute(node,name){if(node&&(typeof node.hasAttribute!=='function'||node.hasAttribute(name)))node.removeAttribute?.(name);}
 
 class ClientNavigation {
   constructor({view,request,notify}) {
@@ -394,7 +397,7 @@ class ClientNavigation {
     const collapsed=this.preference('chat-list-collapsed',undefined,false),label=BridgeI18n.t(collapsed?'展开聊天列表':'收起聊天列表');
     if(collapsed&&(this.sidebar.contains(document.activeElement)||this.view.list.contains(document.activeElement)))this.listToggle.focus();
     document.getElementById('app').classList.toggle('chat-list-collapsed',collapsed);
-    this.listToggle.textContent=collapsed?'›':'‹';this.listToggle.title=label;this.listToggle.setAttribute('aria-label',label);this.listToggle.setAttribute('aria-expanded',String(!collapsed));
+    setNodeText(this.listToggle,collapsed?'›':'‹');if(this.listToggle.title!==label)this.listToggle.title=label;setNodeAttribute(this.listToggle,'aria-label',label);setNodeAttribute(this.listToggle,'aria-expanded',String(!collapsed));
   }
   paint(){
     this.paintChatList();
@@ -405,16 +408,17 @@ class ClientNavigation {
     if(!this.switchDock.hidden&&!this.restoringSwitch&&this.switcher.clientWidth)this.switchPosition=this.switcher.scrollLeft;
     const target=provider&&!isCodexClient(provider)?this.view.list:this.sidebar,navigationMoved=this.navigation.parentElement!==target;let switchChanged=navigationMoved;if(this.heading.parentElement!==target)target.prepend(this.heading);if(navigationMoved)target.append(this.navigation);
     this.account.classList.toggle('navigation-hidden',!provider||row?.capabilities?.accounts===false||(isCodexClient(provider)&&BridgeHost.isLegacySharedRelay()));this.notifications.classList.toggle('navigation-hidden',!provider||row?.capabilities?.notifications===false);this.manage.hidden=!this.preference('clients');
-    this.account.textContent=BridgeI18n.t('账号管理');this.account.removeAttribute('data-i18n');this.notifications.textContent=BridgeI18n.language()==='en'?'Push alerts':'第三方通知';this.notifications.removeAttribute('data-i18n');this.notifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));this.home.textContent=BridgeI18n.language()==='en'?'Computers':'返回电脑列表';
-    const enabled=this.clients.filter(c=>c.enabled),visible=this.visibleClients();const collapsed=this.preference('switch-collapsed',undefined,false),switchWasHidden=this.switchDock.hidden;this.switchToggle.hidden=enabled.length<2||!visible.length;this.paintSettingsActions();this.switchDock.hidden=this.switchToggle.hidden||collapsed;this.navigation.classList.toggle('switch-dock-hidden',this.switchDock.hidden);this.switchToggle.textContent=BridgeI18n.t(collapsed?'显示底部 APP 图标':'隐藏底部 APP 图标');this.switchToggle.setAttribute('aria-expanded',String(!collapsed));this.switchToggle.setAttribute('aria-label',BridgeI18n.t(collapsed?'展开应用图标':'收起应用图标'));this.switchToggle.title=this.switchToggle.getAttribute('aria-label');this.settingsNotifications.textContent=BridgeI18n.language()==='en'?'Push alerts':'第三方通知';
+    const en=BridgeI18n.language()==='en';
+    setNodeText(this.account,BridgeI18n.t('账号管理'));clearNodeAttribute(this.account,'data-i18n');setNodeText(this.notifications,en?'Push alerts':'第三方通知');clearNodeAttribute(this.notifications,'data-i18n');setNodeAttribute(this.notifications,'aria-label',BridgeI18n.t('第三方通知'));setNodeText(this.home,en?'Computers':'返回电脑列表');
+    const enabled=this.clients.filter(c=>c.enabled),visible=this.visibleClients();const collapsed=this.preference('switch-collapsed',undefined,false),switchWasHidden=this.switchDock.hidden;this.switchToggle.hidden=enabled.length<2||!visible.length;this.paintSettingsActions();this.switchDock.hidden=this.switchToggle.hidden||collapsed;this.navigation.classList.toggle('switch-dock-hidden',this.switchDock.hidden);setNodeText(this.switchToggle,BridgeI18n.t(collapsed?'显示底部 APP 图标':'隐藏底部 APP 图标'));const switchLabel=BridgeI18n.t(collapsed?'展开应用图标':'收起应用图标');setNodeAttribute(this.switchToggle,'aria-expanded',String(!collapsed));setNodeAttribute(this.switchToggle,'aria-label',switchLabel);if(this.switchToggle.title!==switchLabel)this.switchToggle.title=switchLabel;setNodeText(this.settingsNotifications,en?'Push alerts':'第三方通知');
     this.clientPicker.disabled=enabled.length<2&&!window.BridgeMobileChannels;switchChanged ||= switchWasHidden!==this.switchDock.hidden;
     for(const [id,node] of this.switchNodes)if(!visible.some(client=>client.id===id)){node.remove();this.switchNodes.delete(id);switchChanged=true;}
-    visible.forEach((client,index)=>{let button=this.switchNodes.get(client.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.clientId=client.id;button.onclick=()=>this.choose(client.id).catch(e=>this.notify(e.message));this.switchNodes.set(client.id,button);}if(button.dataset.name!==client.name){button.replaceChildren(this.icon(client.id),document.createTextNode(client.name));button.dataset.name=client.name;switchChanged=true;}button.classList.toggle('selected',client.id===this.activeClient());button.setAttribute('aria-pressed',String(client.id===this.activeClient()));if(this.switcher.children[index]!==button){this.switcher.insertBefore(button,this.switcher.children[index]||null);switchChanged=true;}});
+    visible.forEach((client,index)=>{let button=this.switchNodes.get(client.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.clientId=client.id;button.onclick=()=>this.choose(client.id).catch(e=>this.notify(e.message));this.switchNodes.set(client.id,button);}if(button.dataset.name!==client.name){button.replaceChildren(this.icon(client.id),document.createTextNode(client.name));button.dataset.name=client.name;switchChanged=true;}button.classList.toggle('selected',client.id===this.activeClient());setNodeAttribute(button,'aria-pressed',String(client.id===this.activeClient()));if(this.switcher.children[index]!==button){this.switcher.insertBefore(button,this.switcher.children[index]||null);switchChanged=true;}});
     if(switchChanged)this.restoreSwitchPosition();else this.scheduleSwitchOverflow();this.paintClientPicker();
     document.getElementById('desktop-backend').hidden=true;
     document.getElementById('new-chat').disabled=!provider||row?.capabilities?.create===false||this.view.previewOnly===true;document.getElementById('new-chat').hidden=false;
     this.sidebar.classList.toggle('no-client',!provider);document.getElementById('app').classList.toggle('no-enabled-client',!provider);
-    let empty=this.sidebar.querySelector('.no-client-message');if(!empty){empty=document.createElement('p');empty.className='no-client-message muted';empty.dataset.i18n='尚未启用应用，请打开应用管理。';this.heading.after(empty);}empty.textContent=BridgeI18n.t(empty.dataset.i18n||'尚未启用应用，请打开应用管理。');empty.hidden=!!provider;this.renderManager();
+    let empty=this.sidebar.querySelector('.no-client-message');if(!empty){empty=document.createElement('p');empty.className='no-client-message muted';empty.dataset.i18n='尚未启用应用，请打开应用管理。';this.heading.after(empty);}setNodeText(empty,BridgeI18n.t(empty.dataset.i18n||'尚未启用应用，请打开应用管理。'));empty.hidden=!!provider;this.renderManager();
   }
   restoreSwitchPosition(){
     this.restoringSwitch=true;
