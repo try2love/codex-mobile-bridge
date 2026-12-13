@@ -54,6 +54,7 @@ final class Controller {
      refreshInbox(address, ticket: pollGeneration)
    }
  }
+ func stopCloudInbox() {}
  func signalChange() {
    for address in inboxStreams.keys.sorted() { refreshInbox(address, ticket: pollGeneration) }
  }

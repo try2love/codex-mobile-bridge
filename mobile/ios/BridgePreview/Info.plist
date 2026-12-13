@@ -20,6 +20,10 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Verify your identity before viewing saved offline chats.</string>
+	<key>UIBackgroundModes</key>
+	<array><string>fetch</string></array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array><string>$(PRODUCT_BUNDLE_IDENTIFIER).inbox</string></array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UILaunchScreen</key>

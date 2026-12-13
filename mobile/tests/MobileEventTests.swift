@@ -285,3 +285,97 @@ spin { controller.appUpdateSnapshots == cloudUpdates + 1 && !controller.loading 
 precondition(controller.defaults.integer(forKey: "cursor:" + cloudB) == 202 && notices.delivered.count == beforeUpdateNotice, "Cloud update metadata uses the same native grant without changing task state")
 controller.background()
 print("PASS iOS offline cloud startup, no failure hot loop, and explicit source recovery")
+
+// iOS schedules these callbacks. Supply each grant explicitly and use real HTTP
+// to distinguish finishing an existing read from starting another subscription.
+func refreshOnce(_ expected: Bool = true, line: UInt = #line) {
+    var results: [Bool] = []
+    controller.runInboxRefresh { results.append($0) }
+    spin(line: line) { !results.isEmpty }
+    precondition(results == [expected], "Refresh completion mismatch at line \(line)")
+}
+let noGrantReads = control(second).count
+refreshOnce(false)
+precondition(control(second).count == noGrantReads, "Opted-out refresh contacted a source")
+controller.defaults.set(true, forKey: "backgroundAlerts")
+controller.foreground()
+spin { controller.state(cloudB) == .receiving && !controller.loading }
+controller.background()
+let oldStreams = control(second, streams: true).count
+let cloudNoticeCount = notices.delivered.count
+_ = control(second, "cursor=205")
+refreshOnce()
+precondition(notices.delivered.count == cloudNoticeCount + 1 && notices.titles.last == "任务提醒")
+precondition(controller.defaults.integer(forKey: "cursor:" + cloudB) == 205 && control(second, streams: true).count == oldStreams, "Background work opened SSE or failed to update cursor")
+refreshOnce()
+precondition(notices.delivered.count == cloudNoticeCount + 1, "A duplicate grant replayed the cloud message")
+_ = control(second, "cursor=204")
+refreshOnce(false)
+precondition(controller.defaults.integer(forKey: "cursor:" + cloudB) == 205, "A stale same-stream snapshot moved the checkpoint back")
+_ = control(second, "cursor=206")
+notices.rejectNext = true
+refreshOnce(false)
+precondition(controller.defaults.integer(forKey: "cursor:" + cloudB) == 205, "Notification submission failure consumed the event")
+refreshOnce()
+precondition(notices.delivered.count == cloudNoticeCount + 2)
+_ = control(second, "cursor=207&age=3600000")
+refreshOnce()
+_ = control(second, "cursor=208&age=0&seen=1")
+refreshOnce()
+precondition(notices.delivered.count == cloudNoticeCount + 2, "Expired or read events should stay silent")
+let originalSources = MobileCloud.sources
+MobileCloud.sources[0]["binding"] = "different-binding"
+let previousReads = control(second, "cursor=209&seen=0").count
+refreshOnce()
+precondition(control(second).count == previousReads, "A different cloud binding inherited the old notification scope")
+MobileCloud.sources = originalSources
+MobileCloud.offline = true; refreshOnce(false)
+MobileCloud.offline = false
+controller.foreground()
+spin { controller.defaults.integer(forKey: "cursor:" + cloudB) == 209 && !controller.loading }
+precondition(notices.delivered.count == cloudNoticeCount + 3, "Return did not catch up the missed notification once")
+controller.background()
+print("PASS iOS opt-in one-shot cloud refresh, no new stream, rebind, offline failure, and foreground catch-up")
+
+let isolated = BridgeController()
+isolated.defaults.set([first], forKey: "origins")
+isolated.defaults.set(true, forKey: "backgroundAlerts")
+isolated.defaults.set(true, forKey: "foregroundAlerts")
+MobileCloud.sources = []; replaceCookie("fixture")
+_ = control(first, "cursor=300&stream=background")
+isolated.foreground()
+spin { isolated.defaults.integer(forKey: key) == 300 && !isolated.loading }
+let directCount = notices.delivered.count
+let heldReads = control(first, "hold=1&cursor=301").count
+spin { control(first).count == heldReads + 1 }
+isolated.background()
+let app = UIApplication.shared
+precondition(app.granted == 1 && app.ended == 0)
+_ = control(first, "release=1")
+spin { app.ended == 1 && isolated.defaults.integer(forKey: key) == 301 }
+precondition(notices.delivered.count == directCount + 1 && notices.titles.last == "任务提醒", "In-flight response should post only a generic background reminder")
+let previousExpiry = app.expire
+let expiredReads = control(first, "hold=1&cursor=302").count
+var expired: [Bool] = []
+let refreshTicket = isolated.runInboxRefresh { expired.append($0) }!
+spin { control(first).count == expiredReads + 1 }
+previousExpiry?()
+precondition(expired.isEmpty, "Old expiration interrupted the next grant")
+isolated.expireInboxRefresh(refreshTicket); isolated.expireInboxRefresh(refreshTicket)
+_ = control(first, "release=1"); idle()
+precondition(expired == [false] && isolated.defaults.integer(forKey: key) == 301 && notices.delivered.count == directCount + 1, "Expired work posted or consumed an event")
+isolated.foreground()
+spin { isolated.defaults.integer(forKey: key) == 302 }
+precondition(notices.delivered.count == directCount + 2, "Missed event was not recovered")
+isolated.background()
+var rejected: Bool?
+_ = control(first, "status=401&cursor=303")
+isolated.runInboxRefresh { rejected = $0 }
+spin { rejected != nil }
+precondition(rejected == false && isolated.defaults.integer(forKey: key) == 302)
+_ = control(first, "status=200")
+isolated.foreground()
+spin { isolated.defaults.integer(forKey: key) == 303 && !isolated.loading }
+precondition(notices.delivered.count == directCount + 2, "Reauthentication replayed the rejected inbox")
+isolated.background()
+print("PASS iOS direct snapshot handoff, expiration, single completion, resume, and auth refusal")

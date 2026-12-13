@@ -30,7 +30,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(urlsplit(self.path).query)
         if self.path.startswith('/control'):
             with state['changed']:
-                for key in ('cursor', 'status', 'unread', 'streamStatus', 'appUpdate'):
+                for key in ('cursor', 'status', 'unread', 'streamStatus', 'appUpdate', 'age', 'seen'):
                     if key in query: state[key] = int(query[key][0])
                 if 'stream' in query: state['stream'] = query['stream'][0]
                 if 'hold' in query: state['hold'] = True; state['release'].clear()
@@ -74,6 +74,9 @@ class Handler(BaseHTTPRequestHandler):
                    'kind': 'attention' if i == 201 else 'request' if i % 2 == 0 else 'completion',
                    'title': 'Codex 需要你处理' if i == 201 else '任务提醒', 'body': '消息内容' * 30}
                   for i in range(max(1, state['cursor'] - 199), state['cursor'] + 1) if i > after]
+        if state.get('age') or state.get('seen'):
+            for event in events:
+                event.update(ageMs=state.get('age', 0), unread=not state.get('seen'))
         summary = [{'provider': 'claude', 'kind': 'request' if state['cursor'] % 2 == 0 else 'completion', 'sequence': state['cursor']}]
         value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
         if state.get('appUpdate') and query.get('appUpdates') == ['1']:
@@ -117,7 +120,15 @@ platform = r'''
 import Foundation
 enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4-iOS" }
 enum CloudDiagnostics { static func record(_ stage: String, _ state: String, started: Date? = nil) {} }
-final class UIApplication { enum State { case active, background }; static let shared = UIApplication(); var applicationState = State.active }
+final class UIApplication { enum State { case active, background }; static let shared = UIApplication(); var applicationState = State.active
+    struct ID: Equatable { let raw: Int; static let invalid = ID(raw: -1) }
+    var granted = 0, ended = 0
+    var expire: (() -> Void)?
+    func beginBackgroundTask(withName: String, expirationHandler: @escaping () -> Void) -> ID {
+        granted += 1; expire = expirationHandler; return ID(raw: granted)
+    }
+    func endBackgroundTask(_ id: ID) { precondition(id.raw == granted && ended < granted); ended += 1 }
+}
 final class CookieStore {
     var cookies: [HTTPCookie] = [HTTPCookie(properties: [.name: "codex_mobile_session", .value: "fixture", .domain: "127.0.0.1", .path: "/"])!]
     var afterSet: (() -> Void)?
@@ -143,7 +154,7 @@ enum MobileStrings { static func text(_ value: String) -> String { value } }
 enum NotificationSource { static func apply(_ content: UNMutableNotificationContent, provider: String?, host: String?) {} }
 final class UNMutableNotificationContent { var title = "", body = ""; struct Sound { static let `default` = Sound() }; var sound: Sound?; var userInfo: [String: Any] = [:] }
 struct UNNotificationRequest { let identifier: String; let content: UNMutableNotificationContent; let trigger: String? }
-final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var delivered: [String] = []; var titles: [String] = []; func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) { titles.append(request.content.title); delivered.append(request.identifier); completion?(nil) } }
+final class UNUserNotificationCenter { static let instance = UNUserNotificationCenter(); static func current() -> UNUserNotificationCenter { instance }; var delivered: [String] = []; var titles: [String] = []; var rejectNext = false; func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) { if rejectNext { rejectNext = false; completion?(URLError(.unknown)); return }; titles.append(request.content.title); delivered.append(request.identifier); completion?(nil) } }
 struct Downloads { func pause() {} }
 struct ConnectionDiscovery { func cancel() {}; static func descriptor(_ auth: [String: Any], secret: String) -> [String: Any] { auth } }
 final class FixtureWeb: NSObject { var url: URL?; func evaluateJavaScript(_ source: String, completionHandler: ((Any?, Error?) -> Void)?) {} }

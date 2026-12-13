@@ -93,7 +93,7 @@ final class Controller {
         configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false; configuration.urlCredentialStorage = nil
         session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
     }
-    func pollCurrent(_ value: Int) -> Bool { value == pollGeneration }
+    func canFinishInbox(_ value: Int) -> Bool { value == pollGeneration }
 ''' + methods + '}\n'
 (WORK / 'CloudFixture.swift').write_text(fixture)
 try:

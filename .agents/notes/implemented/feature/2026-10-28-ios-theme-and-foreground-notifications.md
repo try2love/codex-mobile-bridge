@@ -2,6 +2,8 @@
 
 Status: implemented
 
+iOS 默认保持前台接收。用户另行开启[后台任务提醒](2026-12-13-ios-background-inbox.md)后，可在有限时间内完成在途读取，并按系统调度补收。
+
 现行接收触发见[网关业务更新订阅](../architecture/2026-11-30-gateway-update-subscriptions.md)。本篇继续记录主题和前台通知的权限与生命周期决定。
 
 ## 问题
