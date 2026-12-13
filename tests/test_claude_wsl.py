@@ -183,6 +183,30 @@ class WslClaudeContract(unittest.TestCase):
             manager.scan()
             manager.claude_wsl.scan.assert_called_once_with()
 
+    def test_client_inventory_separates_local_cli_from_wsl_without_extra_probes(self):
+        with patch('bridge.clients.manager.sys.platform', 'win32'):
+            manager = DesktopSessions(self.root/'manager')
+        self.addCleanup(manager.close)
+        manager.claude_wsl.entries = [{**self.row, 'enabled': True}]
+        manager.config['enabled'] = {'claude': True}
+        adapter = manager.adapters['claude']
+        with patch('bridge.clients.claude.wsl.wsl.running_distributions', return_value=['Ubuntu']):
+            for local in (False, True):
+                with self.subTest(local=local):
+                    adapter.cli.status = Mock(return_value={'cliAvailable': local, 'cliAuthReady': False})
+                    row = next(r for r in manager.clients(refresh=True)['clients'] if r['id'] == 'claude')
+                    self.assertIs(row.get('localCliAvailable'), local)
+                    self.assertTrue(row['cliAvailable'])
+                    self.assertFalse(row['cliAuthReady'])
+                    adapter.cli.status.assert_called_once_with()
+            manager.config['enabled']['claude'] = False
+            adapter.cli.status.reset_mock()
+            row = next(r for r in manager.clients(refresh=True)['clients'] if r['id'] == 'claude')
+            self.assertIsNone(row.get('localCliAvailable'))
+            self.assertTrue(row['cliAvailable'])
+            self.assertFalse(row['nativeEnabled'])
+            adapter.cli.status.assert_not_called()
+
     def test_wsl_only_selection_cannot_offer_or_run_native_reconnect(self):
         with patch('bridge.clients.manager.sys.platform', 'win32'):
             manager = DesktopSessions(self.root/'manager', gateway_running=True)

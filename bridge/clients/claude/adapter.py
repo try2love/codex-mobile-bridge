@@ -632,6 +632,7 @@ class Claude:
         elif not self.discovery:
             result.update(setupState='not-scanned', reason='请扫描本机客户端')
         result.update(self.cli.status())
+        result['localCliAvailable'] = result['cliAvailable']
         result['cliAvailable'] = result['cliAvailable'] or self.remote_cli.available()
         return result
 

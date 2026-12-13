@@ -3546,6 +3546,7 @@ class DesktopSessions:
                              'setupStatus': ('recovered' if provider == 'deepseek' and setup_status == 'recovered' else 'ready') if ready and not pending_restart else setup_status, 'configured': configured, 'connected': connected,
                              'enabled': self.enabled(provider), 'reason': reason,
                              **({'cliAvailable': status.get('cliAvailable') is True,
+                                 'localCliAvailable': status.get('localCliAvailable'),
                                  'cliAuthReady': status.get('cliAuthReady') is True,
                                  'canStartDesktop': status.get('automaticConnection') == 'native-console'} if provider == 'claude' else {})})
             if 'zcode' in self.adapters:

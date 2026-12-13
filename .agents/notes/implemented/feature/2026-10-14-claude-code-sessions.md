@@ -18,6 +18,8 @@ Claude Desktop 发现机制不暴露终端 Claude Code 聊天。复用 Desktop �
 
 展示状态立即判断 CLI 可用性，在后台刷新缓存认证结果。Desktop 初始化及就绪检查只使用 Desktop 连接和会话证据，因此 CLI 认证和保存历史扫描不会拖慢它们。显式 CLI 新建和恢复仍做即时认证检查；展示缓存不授权写入。
 
+客户端清单保留本次检查的 `localCliAvailable`，再将本机、SSH 和 WSL 的可用性合并为 `cliAvailable`。仅凭汇总值会把远端入口误报为本机 Claude Code。本机接入关闭或状态缺失时，本机字段为未知，显示时须与明确不可用区分，不能为补齐清单再探测。认证就绪仍由 `cliAuthReady` 单独表示。
+
 CLI 或 SSH 可用不代表用户只选择了 CLI。启用时，若已安装的 Desktop 支持原生接入、已有 connection.json，且用户没有取消自动接入，则恢复尚未连通的既有签名文件通道。此路径不启动、重启或前台初始化 Desktop；真正没有桌面连接资料的 CLI-only 接入保持不启动 App，已连通状态也不重复重连。
 
 Web 和手机 App 管理中，CLI 可用性不隐藏 Desktop 启动控件。仅当 Claude Desktop 已安装、支持原生控制台且进程确认停止时，网关报告 `canStartDesktop`。确认单一主进程运行时报告 `canInitializeDesktop`，使空闲设置状态仍暴露初始化，除非可以重新连接。进程状态未知时两种操作均不提供。两个初始化控件都使用既有确认及 `initializeDesktop` 请求；仅启用 CLI 接入不发送该意图。
