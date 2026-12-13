@@ -1476,14 +1476,18 @@ class Notifications:
 
     def _run(self):
         while not self.closed.is_set():
+            self.wakeup.clear()
             try:
                 self.scan(deliver=False)
             except Exception:
                 self._report_worker_error(error='通知配置读取失败，请在电脑启动器重新保存配置。')
-            self.wakeup.wait(3)
-            self.wakeup.clear()
-            # Coalesce a burst of stream patches rather than scan per token.
-            self.closed.wait(1)
+            # Preserve the four-second idle fallback. Only coalesce patches
+            # inside the first second after a scan, never delay an idle wake.
+            finished = time.monotonic()
+            if not self.closed.is_set() and self.wakeup.wait(4):
+                remaining = finished + 1 - time.monotonic()
+                if remaining > 0:
+                    self.closed.wait(remaining)
 
     def _delivery_run(self):
         while not self.closed.is_set():
