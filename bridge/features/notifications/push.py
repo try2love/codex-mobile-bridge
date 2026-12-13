@@ -49,6 +49,8 @@ class MobilePush:
         with self.lock:
             if body.get('enabled') is False:
                 self.devices.pop(key, None)
+                if kind == 'apns':
+                    self.devices.pop(hashlib.sha256((owner + identifier + 'activity').encode()).hexdigest(), None)
                 write_json(self.path, self.devices)
                 return {'registered': False}
             token = body.get('token', '')

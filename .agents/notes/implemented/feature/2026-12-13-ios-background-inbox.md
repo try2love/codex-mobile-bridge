@@ -39,3 +39,5 @@ iOS 26.2 登记模拟器使用独立应用标识、合成来源和系统通知�
 ## Consequences
 
 系统决定[何时执行刷新](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app)。应用不能保证提醒时延。系统限制后台刷新、锁屏导致登录材料不可用或用户强制退出时，消息可能要等下次打开应用。模拟器验收只证明应用逻辑、后台切换和本地通知展示，系统自然唤醒频率与锁屏可达性仍需在真机上核对。
+
+有推送签名且显式启用 BridgePushEnabled 的构建，在直连登录后按电脑选择 Apple 推送。凭据只在原生侧提交给当前网关。撤销普通推送同时删除本机在该登录下的实时活动登记。网关等待收件箱版本变化，避免固定轮询带来的空等。登记成功仅代表网关接受，不代表 Apple 已投递。

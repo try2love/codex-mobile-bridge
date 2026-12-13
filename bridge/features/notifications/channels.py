@@ -1527,8 +1527,10 @@ class Notifications:
 
     def _push_run(self):
         while not self.closed.is_set():
+            # Observe before draining so an append during a send cannot be lost.
+            version = self.mobile.version()
             try:
                 self.mobile_push.drain(settings(self.data_dir).get('mobileEnabled', False), self._push_allowed)
             except Exception:
                 self._report_worker_error('nativePush', error='系统推送暂不可用，请检查平台配置')
-            self.closed.wait(3)
+            self.mobile.wait(version, 3)
