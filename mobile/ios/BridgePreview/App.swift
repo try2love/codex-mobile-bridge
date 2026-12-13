@@ -3110,12 +3110,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); showPendingAppUpdate() }
     @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
     private func pauseInbox() {
-        inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll()
-        // Hand off direct subscriptions under one deadline. No background SSE or transport retries.
-        let idle = backgroundSources.intersection(inboxWaits.keys).subtracting(polling).filter {
-            saved.contains($0) && channelEnabled($0) && notificationSourceEnabled($0) && !inboxRejected.contains($0)
+        // A cloud grant has a snapshot endpoint and a change stream, but no
+        // long poll. Keep only a verified, already open stream while finishing.
+        let eligible = backgroundSources.filter {
+            backgroundAlerts && knownConnection($0) && channelEnabled($0) && notificationSourceEnabled($0) && !inboxRejected.contains($0)
         }
-        if backgroundAlerts, backgroundInboxDone == nil, !polling.isEmpty || pendingInboxPosts > 0 || !idle.isEmpty {
+        let cloud = eligible.filter { notificationCloud($0) != nil }
+        let idle = eligible.filter { !polling.contains($0) && (cloud.contains($0) || inboxWaits[$0] != nil) }
+        for address in Array(inboxStreams.keys) where !cloud.contains(address) || !openCloudStreams.contains(address) {
+            inboxStreams.removeValue(forKey: address)?.cancel()
+        }
+        inboxDirty.formIntersection(cloud)
+        if backgroundAlerts, backgroundInboxDone == nil, !polling.isEmpty || pendingInboxPosts > 0 || !idle.isEmpty || !inboxStreams.isEmpty {
             let ticket = pollGeneration
             let id = UIApplication.shared.beginBackgroundTask(withName: "Finish inbox reads") { [weak self] in
                 self?.expireInboxRefresh(ticket)
@@ -3123,6 +3129,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if id != .invalid {
                 backgroundInboxDone = { _ in UIApplication.shared.endBackgroundTask(id) }
                 inboxDeadline = ProcessInfo.processInfo.systemUptime + 20
+                if !inboxStreams.isEmpty {
+                    cloudHandoff = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
+                        guard let self, self.pollGeneration == ticket else { return }
+                        self.inboxStreams.values.forEach { $0.cancel() }
+                        self.inboxStreams.removeAll()
+                        self.finishInboxIfIdle()
+                    }
+                }
                 loadingBackgroundSources = true
                 for address in idle { refreshInbox(address, ticket: ticket, once: true) }
                 loadingBackgroundSources = false
@@ -3175,6 +3190,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func cancelSync() {
         let complete = backgroundInboxDone
         backgroundInboxDone = nil; loadingBackgroundSources = false; backgroundFailed = false; pendingInboxPosts = 0
+        cloudHandoff?.cancel(); cloudHandoff = nil; openCloudStreams.removeAll()
         inboxWaits.removeAll(); inboxDeadline = 0
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
         inboxStreams.values.forEach { $0.cancel() }; inboxStreams.removeAll(); inboxDirty.removeAll(); inboxRejected.removeAll()
@@ -3198,7 +3214,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             inboxStreams[address] = Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.watchInbox(address, ticket: ticket)
-                if !Task.isCancelled && self.pollGeneration == ticket { self.inboxStreams.removeValue(forKey: address) }
+                if !Task.isCancelled && self.pollGeneration == ticket {
+                    self.inboxStreams.removeValue(forKey: address)
+                    self.finishInboxIfIdle()
+                }
             }
         }
     }
@@ -3265,6 +3284,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard let target = URL(string: cloud.origin + "/api/updates"), let headers = cloud.headers(for: target) else { return }
         var backoff = 1, legacy = false
         func current() -> Bool { !Task.isCancelled && pollCurrent(ticket) && notificationCloud(cloud.archiveOrigin)?.authority == cloud.authority && !inboxRejected.contains(cloud.archiveOrigin) }
+        func receiving() -> Bool {
+            current() || (!Task.isCancelled && ticket == pollGeneration && backgroundInboxDone != nil
+                && inboxWaitSeconds > 0 && backgroundAlerts && backgroundSources.contains(cloud.archiveOrigin)
+                && notificationCloud(cloud.archiveOrigin)?.authority == cloud.authority
+                && notificationSourceEnabled(cloud.archiveOrigin) && channelEnabled(cloud.archiveOrigin)
+                && !inboxRejected.contains(cloud.archiveOrigin))
+        }
         while current() {
             if legacy { refreshInbox(cloud.archiveOrigin, ticket: ticket); try? await Task.sleep(nanoseconds: 3_000_000_000); continue }
             do {
@@ -3280,11 +3306,15 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 }
                 if [404, 405, 501].contains(response.statusCode) { legacy = true; continue }
                 guard response.statusCode == 200, response.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
+                openCloudStreams.insert(cloud.archiveOrigin)
+                defer {
+                    if ticket == pollGeneration { openCloudStreams.remove(cloud.archiveOrigin) }
+                }
                 var line = [UInt8]()
                 for try await byte in bytes {
-                    guard current() else { return }
+                    guard receiving() else { return }
                     if byte == 10 {
-                        if line == Array("data: changed".utf8) { backoff = 1; refreshInbox(cloud.archiveOrigin, ticket: ticket) }
+                        if line == Array("data: changed".utf8) { backoff = 1; refreshInbox(cloud.archiveOrigin, ticket: ticket, once: backgroundInboxDone != nil) }
                         else if !line.isEmpty && line.first != 58 { throw URLError(.cannotParseResponse) }
                         line.removeAll(keepingCapacity: true)
                     } else { guard line.count < 128 else { throw URLError(.cannotParseResponse) }; line.append(byte) }
@@ -3296,6 +3326,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
     }
     private var inboxDirty: Set<String> = []
+    private var openCloudStreams: Set<String> = []
+    private var cloudHandoff: Task<Void, Never>?
     private var inboxDeadline: TimeInterval = 0
     private var inboxWaitSeconds: Int {
         max(0, Int((inboxDeadline - ProcessInfo.processInfo.systemUptime).rounded(.up)))
@@ -3323,7 +3355,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         pollCurrent(ticket) || (ticket == pollGeneration && backgroundInboxDone != nil && backgroundAlerts)
     }
     private func finishInboxIfIdle() {
-        guard let complete = backgroundInboxDone, !loadingBackgroundSources, polling.isEmpty, pendingInboxPosts == 0 else { return }
+        guard let complete = backgroundInboxDone, !loadingBackgroundSources, inboxStreams.isEmpty, polling.isEmpty, pendingInboxPosts == 0 else { return }
         let success = !backgroundFailed
         backgroundInboxDone = nil
         cancelSync()
@@ -3402,6 +3434,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             commitInboxCursor(address, stream: stream, cursor: cursor)
             if changed, backgroundInboxDone != nil, inboxWaitSeconds > 0, inboxWaits[address] != nil {
                 refreshInbox(address, ticket: ticket, once: true)
+            } else if backgroundInboxDone != nil, inboxWaitSeconds > 0, openCloudStreams.contains(address),
+                      inboxDirty.remove(address) != nil {
+                refreshInbox(address, ticket: ticket, once: true)
             } else if pollCurrent(ticket), inboxDirty.remove(address) != nil {
                 refreshInbox(address, ticket: ticket)
             }
@@ -3469,7 +3504,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         if inBackground { self.backgroundFailed = true }
                         return
                     }
-                    if !inBackground || self.inboxWaitSeconds > 0, self.saved.contains(address), data["longPoll"] as? Int == 60,
+                    if !inBackground || self.inboxWaitSeconds > 0, self.saved.contains(address), self.notificationCloud(address) == nil, data["longPoll"] as? Int == 60,
                        let revision = data["revision"] as? String,
                        revision.range(of: #"\A[a-f0-9]{32}\z"#, options: .regularExpression) != nil,
                        stream.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil {
