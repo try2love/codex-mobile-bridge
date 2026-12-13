@@ -896,7 +896,9 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await expect(lastStep).toBeVisible();
     await stopControl.click();
     await expect(lastStep).toBeHidden();
-    await expect(outcome).toBeHidden();
+    // Folding cached steps keeps the interruption status readable.
+    await expect(outcome).toBeVisible();
+    await expect(outcome).toHaveText('已停止');
     await stopControl.click();
     await expect(lastStep).toBeVisible();
     await expect(outcome).toBeVisible();
