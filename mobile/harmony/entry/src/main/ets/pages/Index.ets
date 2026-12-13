@@ -38,6 +38,7 @@ import { ArchiveObject } from '../services/OfflineArchive';
 import { NotificationRoute } from '../services/NotificationRoute';
 import { CloudPage } from './CloudPage';
 import { TaskNotifications } from '../services/TaskNotifications';
+import { NotificationHandoff } from '../services/NotificationHandoff';
 import { SystemPush } from '../services/SystemPush';
 import { PushIdentity } from '../services/PushIdentity';
 import { HomeDirectory, HomeEntry, HomeSnapshot, HomeClient } from '../services/HomeDirectory';
@@ -594,6 +595,7 @@ struct Index {
   private store: ComputerStore = new ComputerStore();
   private prefs: NativePreferences = new NativePreferences();
   private notifications: TaskNotifications = new TaskNotifications();
+  private notificationHandoff: NotificationHandoff = new NotificationHandoff();
   private guard: DocumentGuard = new DocumentGuard();
   private token: string = util.generateRandomUUID();
   private controller: webview.WebviewController = new webview.WebviewController();
@@ -623,11 +625,19 @@ struct Index {
   private stagedUploads: string[] = [];
   private foregroundChanged = (foreground: boolean): void => {
     this.appForeground = foreground;
-    this.notifications.visibility(foreground);
-    this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.visibility(foreground); }
-    if (foreground) { if (this.inWeb) { this.refreshDirectNotifications(); } this.refreshSources(); }
-    if (foreground) { this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap(); }
-    else { this.stopHome(); this.channel.stop(); this.downloads.pause(); this.updater.cancel(); clearTimeout(this.networkTimer); this.network.stop(); this.stopCloudNotifications(); }
+    this.directRevision++;
+    if (foreground) {
+      this.notificationHandoff.end();
+      this.notifications.visibility(true);
+      for (const receiver of this.directNotices.values()) { receiver.visibility(true); }
+      if (this.inWeb) { this.refreshDirectNotifications(); }
+      this.refreshSources(); this.network.start().catch(() => {}); this.refreshCloudNotifications(); this.notificationTap();
+    } else {
+      this.cloudNoticeRevision++; clearTimeout(this.cloudNoticeTimer);
+      const receivers = [this.notifications, ...Array.from(this.directNotices.values()), ...Array.from(this.cloudNotices.values())];
+      this.notificationHandoff.pause(receivers, this.systemPush.enabled(), () => { this.stopCloudNotifications(); });
+      this.stopHome(); this.channel.stop(); this.downloads.pause(); this.updater.cancel(); clearTimeout(this.networkTimer); this.network.stop();
+    }
     this.updateForeground();
     if (foreground && this.inWeb && !this.webReady && !this.recoveryOpen) { this.watchConnection(); }
     if (foreground) { this.channel.check('foreground'); this.channel.enroll(); }
@@ -675,7 +685,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
-    this.cancelConnectionDeadline();
+    this.notificationHandoff.end(); this.cancelConnectionDeadline();
     this.stopHome(); this.directRevision++; for (const receiver of this.directNotices.values()) { receiver.detach(); }
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-foreground', this.foregroundChanged);
     (getContext(this) as common.UIAbilityContext).eventHub.off('bridge-notification', this.notificationTap);
@@ -1458,9 +1468,9 @@ struct Index {
                 Column() {
                   PhoneToggle({ label: '任务通知', checked: this.tasksEnabled, change: value => { this.setTaskNotifications(value); } })
                   PhoneDivider()
-                  PhoneToggle({ label: '后台推送', checked: this.pushEnabled, change: value => { this.changeSystemPush(value); } })
+                  PhoneToggle({ label: '后台推送', detail: '退到后台后可短时接收任务通知，长时间接收需华为推送。', checked: this.pushEnabled, change: value => { this.changeSystemPush(value); } })
                   PhoneDivider()
-                  PhoneRow({ label: '推送状态', icon: 'bell', value: this.pushStatus, action: () => {
+                  PhoneRow({ label: '华为推送状态', icon: 'bell', value: this.pushStatus, action: () => {
                     this.systemPush.retry().then(() => { this.pushReceived(); }).catch(() => {});
                   } })
                   PhoneDivider()

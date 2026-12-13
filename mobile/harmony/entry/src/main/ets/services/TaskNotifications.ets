@@ -12,7 +12,7 @@ import { GatewayUrl } from './GatewayUrl';
 import { Digest } from './Digest';
 import { PushIdentity } from './PushIdentity';
 
-/** A foreground-only receiver. It never registers a cloud push or starts a task. */
+/** The foreground owns connections. A granted handoff can only finish the current delivery. */
 export class TaskNotifications {
   status: string = '暂未连接';
   statusChanged: (() => void) | undefined = undefined;
@@ -30,6 +30,8 @@ export class TaskNotifications {
   private generation: number = 0;
   private timer: number = -1;
   private foreground: boolean = true;
+  private receiving: boolean = false;
+  private deliveryDone: (() => void) | undefined = undefined;
   private base: string = '';
   private cookie: string = '';
   private identity: string = '';
@@ -156,19 +158,20 @@ export class TaskNotifications {
     }
     await this.prefs?.flush(); this.recover();
   }
-  private async routeFor(stream: string, event: ArchiveObject): Promise<ArchiveObject> {
+  private async routeFor(stream: string, event: ArchiveObject, delivery?: number): Promise<ArchiveObject> {
     const base = this.base, cookie = this.cookie, identity = this.identity;
     const update = event['kind'] === 'appUpdate';
     const messageId = update ? await Digest.sha256(new util.TextEncoder().encodeInto(JSON.stringify(['app-update', event['version']]))) :
       await PushIdentity.message(await PushIdentity.route(this.key()), stream, event['sequence'] as number);
-    if (base !== this.base || cookie !== this.cookie || identity !== this.identity || !this.foreground || DeviceBinding.cookies(base) !== cookie) { throw new Error('通知连接已变化'); }
+    if (base !== this.base || cookie !== this.cookie || identity !== this.identity ||
+      (!this.foreground && (update || delivery === undefined || !this.current(delivery))) || DeviceBinding.cookies(base) !== cookie) { throw new Error('通知连接已变化'); }
     const thread = typeof event['threadId'] === 'string' ? event['threadId'] as string : '', host = typeof event['host'] === 'string' ? event['host'] as string : 'local';
     if (thread) { GatewayUrl.chat(this.base, thread, host); }
     return { 'key': messageId, 'base': this.cloud?.archiveOrigin || this.base, 'profile': this.cloud?.profile || '', 'binding': this.cloud?.binding || '', 'name': this.cloud?.name || '', 'gateway': this.archiveGateway, 'identity': this.identity, 'thread': thread, 'host': host, 'appUpdate': update,
       'source': this.key(), 'stream': stream, 'sequence': event['sequence'] || 0, 'title': String(event['title'] || '任务提醒').slice(0, 160), 'body': String(event['body'] || '').slice(0, 600), 'time': typeof event['createdAt'] === 'number' ? (event['createdAt'] as number) * 1000 : Date.now() };
   }
-  private async record(stream: string, event: ArchiveObject): Promise<string> {
-    const route = await this.routeFor(stream, event), messageId = route['key'] as string;
+  private async record(stream: string, event: ArchiveObject, generation: number): Promise<string> {
+    const route = await this.routeFor(stream, event, generation), messageId = route['key'] as string;
     this.prefs?.putSync('route:' + messageId, JSON.stringify(route));
     const keys = JSON.parse(this.prefs?.getSync('routes', '[]') as string) as string[];
     const next = [messageId, ...keys.filter(key => key !== messageId)];
@@ -176,10 +179,22 @@ export class TaskNotifications {
     this.prefs?.putSync('routes', JSON.stringify(next.slice(0, 64))); await this.prefs?.flush(); return messageId;
   }
   detach(): void { this.stop(); this.base = ''; this.cookie = ''; this.identity = ''; this.cloud = null; this.account = null; this.setStatus('暂未连接'); }
-  visibility(foreground: boolean): void { this.foreground = foreground; this.restart(); }
-  private stop(): void { this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel(); }
+  canFinishDelivery(): boolean {
+    return this.foreground && this.receiving && this.enabled() && this.current(this.generation);
+  }
+  visibility(foreground: boolean, done?: () => void): void {
+    this.foreground = foreground;
+    if (!foreground && done) { this.deliveryDone = done; return; }
+    this.restart();
+  }
+  private stop(): void {
+    const done = this.deliveryDone;
+    this.deliveryDone = undefined; this.receiving = false;
+    this.generation++; clearTimeout(this.timer); this.timer = -1; this.http.cancel(); this.changes.cancel();
+    done?.();
+  }
   private current(generation: number): boolean {
-    if (generation !== this.generation || !this.foreground || !this.base || !this.cookie ||
+    if (generation !== this.generation || (!this.foreground && (!this.deliveryDone || !this.enabled())) || !this.base || !this.cookie ||
       !(this.enabled() || this.updatesEnabled?.() === true)) { return false; }
     // ArkWeb may still be starting when the foreground or network callback arrives.
     try { return DeviceBinding.cookies(this.base) === this.cookie; }
@@ -208,14 +223,14 @@ export class TaskNotifications {
     this.prefs.putSync('checkpoint:' + this.key(), JSON.stringify(checkpoint)); await this.prefs.flush();
   }
   private async post(stream: string, event: ArchiveObject, generation: number): Promise<void> {
-    if (!this.context || !this.current(generation)) { throw new Error('通知连接已变化'); }
-    const messageId = await this.record(stream, event);
-    if (!this.current(generation)) { return; }
+    const valid = (): boolean => this.current(generation) && (this.foreground || event['kind'] !== 'appUpdate');
+    if (!this.context || !valid()) { throw new Error('通知连接已变化'); }
+    const messageId = await this.record(stream, event, generation);
+    if (!valid()) { throw new Error('通知连接已变化'); }
     const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-    if (!this.current(generation)) { return; }
     const agent = await wantAgent.getWantAgent({ wants: [{ bundleName: info.name, abilityName: 'EntryAbility', parameters: { 'bridgeNotification': messageId } }],
       operationType: wantAgent.OperationType.START_ABILITY, requestCode: parseInt(messageId.slice(0, 7), 16), wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG] });
-    if (!this.current(generation)) { throw new Error('通知连接已变化'); }
+    if (!valid()) { throw new Error('通知连接已变化'); }
     const started = Date.now();
     await notificationManager.publish({ id: parseInt(messageId.slice(0, 7), 16), label: messageId, appMessageId: messageId,
       notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION, tapDismissed: true, isAlertOnce: true, wantAgent: agent,
@@ -225,7 +240,7 @@ export class TaskNotifications {
   }
   async postUpdate(version: string): Promise<void> {
     const generation = this.generation;
-    if (this.updatesEnabled?.() !== true || !await notificationManager.isNotificationEnabled()) { throw new Error('更新提醒尚未启用'); }
+    if (!this.foreground || this.updatesEnabled?.() !== true || !await notificationManager.isNotificationEnabled()) { throw new Error('更新提醒尚未启用'); }
     await this.post('', { 'kind': 'appUpdate', 'version': version, 'title': '发现新版本 ' + version, 'body': '查看新版与更新方式' }, generation);
     if (!this.current(generation)) { throw new Error('通知连接已变化'); }
   }
@@ -259,7 +274,7 @@ export class TaskNotifications {
       }
       // Notification-only cloud grants deliberately cannot register a push device.
       // Cloud registration happens only through an authenticated workbench view.
-      if (!this.cloud && this.enabled()) { this.registerPush?.(this.key(), this.base, this.cookie, proof, () => this.current(generation) && this.enabled()); }
+      if (!this.cloud && this.enabled()) { this.registerPush?.(this.key(), this.base, this.cookie, proof, () => this.foreground && this.current(generation) && this.enabled()); }
       const result = await this.changes.request(this.base, '/api/updates', this.cookie, 1024 * 1024, chunk => {
         if (!this.current(generation) || bodyFailed) { throw new Error('通知连接已变化'); }
         // RCP supplies body chunks before the final HTTP status. Error pages
@@ -279,6 +294,9 @@ export class TaskNotifications {
       if ([401, 403].includes(result.status)) { this.rejectLogin(generation); return; }
       if ([404, 405, 501].includes(result.status)) { this.poll(generation).catch(() => {}); return; }
     } catch (error) { if (error instanceof Error && /^网关请求失败 (401|403)$/.test(error.message)) { this.rejectLogin(generation); return; } }
+    if (generation !== this.generation) { return; }
+    this.receiving = false;
+    if (!this.foreground) { this.stop(); return; }
     if (this.current(generation)) {
       this.setStatus('正在重试');
       this.timer = setTimeout(() => { this.subscribe(generation, Math.min(30, backoff * 2)).catch(() => {}); }, backoff * 1000);
@@ -293,6 +311,9 @@ export class TaskNotifications {
       if (error instanceof Error && /^网关请求失败 (401|403)$/.test(error.message)) { this.rejectLogin(generation); return; }
       if (this.current(generation)) { this.setStatus('正在重试'); }
     }
+    if (generation !== this.generation) { return; }
+    this.receiving = false;
+    if (!this.foreground) { this.stop(); return; }
     if (this.current(generation)) {
       this.timer = setTimeout(() => { this.poll(generation).catch(() => {}); }, delay);
     }
@@ -305,8 +326,9 @@ export class TaskNotifications {
       if (!this.current(generation)) { return 0; }
       const revision = checkpoint['revision'] as string;
       const waiting = legacy && !!stream && /^[a-f0-9]{32}$/.test(revision || '');
+      if (waiting) { this.receiving = true; }
       const query = '?after=' + checkpoint['cursor'] + (waiting ? '&wait=60&streamId=' + encodeURIComponent(stream) + '&revision=' + revision : '') +
-        (this.updatesEnabled?.() === true ? '&appUpdates=1' : '');
+        (this.foreground && this.updatesEnabled?.() === true ? '&appUpdates=1' : '');
       const started = Date.now(); CloudDiagnostics.record('notice.inbox', 'start');
       const data = await this.http.json(this.base, '/api/mobile/events' + query, this.cookie) as ArchiveObject;
       if (!this.current(generation)) { return 0; }
@@ -315,20 +337,28 @@ export class TaskNotifications {
       const same = stream === data['streamId']; let previous = checkpoint['cursor'] as number;
       if (same && (data['cursor'] as number) < previous) { throw new Error('通知游标倒退'); }
       this.setStatus(data['enabled'] === true ? '已连接' : '网关通知未开启');
-      this.summary?.(this.cloud?.archiveOrigin || this.base, data);
-      if (this.updatesEnabled?.() === true && data['appUpdate']) { this.appUpdate?.(data['appUpdate'] as ArchiveObject); }
+      if (this.foreground) {
+        this.summary?.(this.cloud?.archiveOrigin || this.base, data);
+        if (this.updatesEnabled?.() === true && data['appUpdate']) { this.appUpdate?.(data['appUpdate'] as ArchiveObject); }
+      }
       CloudDiagnostics.record('notice.inbox', 'received', started);
+      let delivered = false;
       if (same && data['enabled'] === true && this.enabled()) {
         for (const event of data['events'] as ArchiveObject[]) {
           const sequence = event['sequence'] as number;
           if (!Number.isSafeInteger(sequence) || sequence <= previous || sequence > (data['cursor'] as number)) { throw new Error('无效通知顺序'); }
-          if (event['unread'] !== false) { await this.post(stream, event, generation); }
+          if (event['unread'] !== false) { await this.post(stream, event, generation); delivered = true; }
           previous = sequence; await this.save({ 'binding': binding, 'streamId': stream, 'cursor': sequence }, generation);
         }
       }
       // First use and stream replacement establish a baseline, never replay old alerts.
       await this.save({ 'binding': binding, 'streamId': data['streamId'], 'cursor': data['cursor'],
         'revision': data['enabled'] === true && data['longPoll'] === 60 ? data['revision'] || '' : '' }, generation);
+      if (generation === this.generation) {
+        this.receiving = data['enabled'] === true;
+        // Unrelated SSE changes (e.g. summary refreshes) don't finish an outstanding batch.
+        if (!this.foreground && (!this.receiving || !same || delivered)) { this.stop(); }
+      }
       return waiting ? Math.max(250, 1000 - (Date.now() - started)) : 3000;
   }
 }

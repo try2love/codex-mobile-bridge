@@ -348,3 +348,84 @@ test('a late event read from the previous binding cannot cancel the new Harmony 
  assert.equal(f.timers.size,0);assert.equal(f.notifications.status,'已连接');
  await f.change();f.notifications.detach();
 });
+
+function handoffFixture({allowed=true,denied=false}={}) {
+ const releases=[],requests=[],closed=[];
+ const source=fs.readFileSync('mobile/harmony/entry/src/main/ets/services/NotificationHandoff.ets','utf8')
+   .replace(/^import .*;\r?\n/gm,'').replace('export class','class');
+ const context=vm.createContext({notificationManager:{isNotificationEnabledSync:()=>allowed},
+  backgroundTaskManager:{requestSuspendDelay(reason,expired){
+   if(denied)throw Error('quota');
+   requests.push(expired);return {requestId:requests.length,actualDelayTime:180000};
+  },cancelSuspendDelay:id=>releases.push(id)}});
+ const Handoff=vm.runInContext(stripTypeScriptTypes(source)+';NotificationHandoff',context),handoff=new Handoff();
+ return {handoff,requests,releases,closed,pause:(receivers,enabled=true)=>handoff.pause(receivers,enabled,()=>closed.push(true))};
+}
+
+test('Harmony background delivery keeps only authenticated task streams and finishes the first batch once',async()=>{
+ const f=fixture(),h=handoffFixture(),snapshots=[],updates=[],registrations=[];
+ await f.notifications.init({});f.notifications.summary=(base,data)=>snapshots.push(data);
+ f.notifications.updatesEnabled=()=>true;f.notifications.appUpdate=data=>updates.push(data);f.notifications.registerPush=(...args)=>registrations.push(args);
+ f.configure();await f.notifications.enable(true);await f.flush();
+ h.pause([f.notifications]);assert.equal(h.requests.length,1);assert.equal(registrations.at(-1)[4](),false);
+ const before=snapshots.length,streamCount=f.requests.filter(r=>r.path==='/api/updates').length;
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:10,events:[],appUpdate:{}});await f.change();
+ assert.equal(h.releases.length,0);assert.equal(snapshots.length,before);assert.equal(updates.length,0);
+ await assert.rejects(f.notifications.inbox());await assert.rejects(f.notifications.postUpdate('2.2.5'));
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:12,events:[{sequence:11,unread:false},{sequence:12,title:'Background event'}]});
+ await f.change();assert.equal(f.posted.length,1);assert.equal(f.notifications.history()[0].sequence,12);
+ assert.deepEqual(h.releases,[1]);assert.equal(h.closed.length,1);assert.equal(f.timers.size,0);
+ assert.equal(f.requests.filter(r=>r.path==='/api/updates').length,streamCount);
+ assert.equal(f.requests.at(-1).path,'/api/mobile/events?after=10');
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:12,events:[]});f.notifications.visibility(true);await f.flush();
+ assert.match(f.requests.at(-1).path,/after=12/);assert.equal(f.posted.length,1);
+ h.requests[0]();assert.deepEqual(h.releases,[1]);await f.change();f.notifications.detach();
+});
+test('Harmony direct and cloud notifications share one transient task, expiry discards late responses',async()=>{
+ const direct=fixture(),cloud=fixture(),h=handoffFixture();
+ await direct.notifications.init({});direct.configure();await direct.notifications.enable(true);
+ await cloud.notifications.init({});cloud.auth({authenticated:true,notifications:true});cloud.cookie('cloud:'+'a'.repeat(32));
+ cloud.notifications.configureCloud({origin:'http://127.0.0.1:32123',authority:'a'.repeat(32),archiveOrigin:'https://'+'a'.repeat(64)+'.cloud.codexbridge.invalid',profile:'profile',binding:'binding',name:'computer'});
+ await cloud.notifications.enable(true);await cloud.flush();
+ h.pause([direct.notifications,cloud.notifications]);assert.equal(h.requests.length,1);
+ cloud.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Cloud event'}]});await cloud.change();
+ assert.equal(cloud.posted.length,1);assert.equal(h.releases.length,0);
+ let resolve;direct.reply(new Promise(done=>resolve=done));await direct.change();
+ h.requests[0]();resolve({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Late'}]});await direct.flush();
+ assert.equal(direct.posted.length,0);assert.deepEqual(h.releases,[1]);assert.equal(h.closed.length,1);
+ direct.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Catch-up'}]});
+ direct.notifications.visibility(true);await direct.flush();assert.equal(direct.posted.length,1);
+ h.pause([direct.notifications]);h.requests[0]();assert.deepEqual(h.releases,[1]);
+ h.handoff.end();assert.deepEqual(h.releases,[1,2]);direct.notifications.detach();
+});
+test('Harmony never retries after background failure, denied quota, disabled alerts or expired credentials',async()=>{
+ for(const mode of ['quota','permission','off','source','replaced','updates','disconnect','rejected']){
+  const f=fixture(),h=handoffFixture({allowed:mode!=='permission',denied:mode==='quota'});
+  await f.notifications.init({});f.notifications.updatesEnabled=()=>true;f.configure();
+  if(mode!=='updates')await f.notifications.enable(true);
+  if(mode==='source')await f.notifications.enableSource(false);
+  await f.flush();if(mode==='replaced')f.cookie('session=replaced');
+  h.pause([f.notifications],mode!=='off');
+  if(mode==='disconnect'||mode==='rejected'){
+   f.inboxStatus(mode==='disconnect'?500:403);await f.change();assert.deepEqual(h.releases,[1]);
+  }else assert.equal(h.requests.length,0);
+  const n=f.requests.length;f.notifications.recover();await f.flush();assert.equal(f.requests.length,n);
+  assert.equal(f.posted.length,0);assert.equal(h.closed.length,1);assert.equal(f.timers.size,0);
+  f.notifications.detach();
+ }
+});
+test('Harmony hands off an existing legacy long poll without starting another one',async()=>{
+ const f=fixture(),h=handoffFixture();f.status(404);await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ let release;f.reply(new Promise(done=>release=done));await f.tick();
+ assert.match(f.requests.at(-1).path,/wait=60/);const n=f.requests.length;h.pause([f.notifications]);assert.equal(h.requests.length,1);
+ release({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,title:'Long poll'}]});await f.flush();
+ assert.equal(f.posted.length,1);assert.deepEqual(h.releases,[1]);assert.equal(f.requests.length,n);assert.equal(f.timers.size,0);
+});
+test('Harmony ignores read events during the handoff and never alerts on a stream reset',async()=>{
+ const f=fixture(),h=handoffFixture();await f.notifications.init({});f.configure();await f.notifications.enable(true);await f.flush();
+ h.pause([f.notifications]);h.pause([f.notifications]);assert.equal(h.requests.length,1);
+ f.reply({enabled:true,streamId:'fixture-stream',cursor:11,events:[{sequence:11,unread:false}]});await f.change();
+ assert.equal(h.releases.length,0);assert.equal(f.posted.length,0);
+ f.reply({enabled:true,streamId:'other-stream',cursor:200,events:[{sequence:200,title:'Past'}]});await f.change();
+ assert.equal(f.posted.length,0);assert.deepEqual(h.releases,[1]);assert.equal(h.closed.length,1);
+});
