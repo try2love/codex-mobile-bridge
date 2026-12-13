@@ -104,9 +104,24 @@ class Handler(BaseHTTPRequestHandler):
         try: self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError): pass
     def do_POST(self):
-        assert self.path == '/api/mobile/events/read'
         raw = self.rfile.read(int(self.headers['Content-Length']))
         value = json.loads(raw)
+        if self.path == '/api/mobile/push':
+            assert self.headers.get('X-CSRF-Token') == 'fixture'
+            assert self.headers.get('Cookie') == 'codex_mobile_session=fixture'
+            assert self.headers.get('Origin') == f'http://127.0.0.1:{self.server.server_port}'
+            assert value['kind'] == 'apns'
+            enabling = value.get('enabled', True)
+            if enabling:
+                assert value['token'] == 'ab' * 32
+                assert 'pushDevice' not in self.server.state
+                self.server.state['pushDevice'] = value['deviceId']
+            else:
+                assert 'token' not in value and value['deviceId'] == self.server.state.pop('pushDevice')
+            body = json.dumps({'registered': enabling}).encode()
+            self.send_response(200); self.send_header('Content-Length', str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        assert self.path == '/api/mobile/events/read'
         assert value['streamId'] == self.server.state['stream']
         with self.server.state['changed']:
             self.server.state['unread'] = 0
@@ -136,6 +151,8 @@ enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4
 enum CloudDiagnostics { static func record(_ stage: String, _ state: String, started: Date? = nil) {} }
 final class UIApplication { enum State { case active, background }; static let shared = UIApplication(); var applicationState = State.active
     struct ID: Equatable { let raw: Int; static let invalid = ID(raw: -1) }
+    var registrationRequests = 0
+    func registerForRemoteNotifications() { registrationRequests += 1 }
     var granted = 0, ended = 0
     var expire: (() -> Void)?
     func beginBackgroundTask(withName: String, expirationHandler: @escaping () -> Void) -> ID {
@@ -173,6 +190,8 @@ final class UNUserNotificationCenter {
     static func current() -> UNUserNotificationCenter { instance }
     var delivered = [String](), titles = [String](), bodies = [String]()
     var rejectNext = false, rejectSequence = -1
+    enum Option { case alert, sound, badge }
+    func requestAuthorization(options: [Option], completion: (Bool, Error?) -> Void) { completion(true, nil) }
     var onSubmit: (() -> Void)?
     func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) {
         if rejectNext || request.content.userInfo["sequence"] as? Int == rejectSequence {
@@ -195,7 +214,14 @@ enum DeviceBinding {
     @discardableResult static func save(_ address: String, _ credential: Credential) -> Bool { values[address] = credential; return true }
     static func clear(_ address: String) { values.removeValue(forKey: address) }
 }
-final class LiveActivityController { static let shared = LiveActivityController(); func pause() async {} }
+struct ActivitySource { let origin: String, host: String, thread: String }
+final class LiveActivityController {
+    static let shared = LiveActivityController()
+    var pushAvailable = false
+    var onPushToken: ((ActivitySource, String) -> Void)?
+    func recoverPushTokens() {}
+    func pause() async {}
+}
 enum MobileCloud {
     static var sources: [[String: Any]] = []
     static var offline = false, calls = 0
@@ -270,7 +296,10 @@ fields += section('    private func binding(', '    private func loadWithRecover
 methods = '''
     func checkComputers() {}
     func stopComputerChecks() {}
-    func registerNativePush() {}
+    var pushSupported = false
+    func optIntoPush(_ enabled: Bool, _ done: @escaping (Bool) -> Void) {
+        changePush(origin, enabled: enabled, completion: done)
+    }
     nonisolated func syncLiveActivity() {}
     func follow() { sync() }
     func reloadCloudSources() { cancelSync(); sync() }
@@ -291,6 +320,7 @@ methods = '''
     func enrollChannels(_ auth: [String: Any], address: String, cookie: HTTPCookie, ticket: Int) { precondition(auth["mobileRoutes"] == nil, "Legacy fixture does not enroll mobile routes") }
 }
 '''
+methods = section('    private var pushAddress:', '    private func testNotification()') + methods
 runner = (ROOT / 'mobile/tests/MobileEventTests.swift').read_text()
 if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
     runner = runner[:runner.index('controller.origin = first')] + runner[runner.index('// Cloud-only foreground reception'):]

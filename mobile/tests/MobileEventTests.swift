@@ -37,6 +37,36 @@ func resume(cursor: Int) {
     spin { controller.defaults.integer(forKey: key) == cursor && !controller.loading && control(first).count == before + 1 }
 }
 
+let push = BridgeController()
+push.origin = first
+push.web = FixtureWeb()
+push.web?.url = try! GatewayURL.connection(first)
+push.pageReady = true
+push.defaults.set([first], forKey: "origins")
+let phone = UIApplication.shared
+push.registerNativePush()
+push.pushSupported = true
+push.registerNativePush()
+precondition(phone.registrationRequests == 0)
+var pushed: Bool?
+push.optIntoPush(true) { pushed = $0 }
+spin { phone.registrationRequests == 1 }
+push.generation += 1
+push.receivedPushToken(Data(repeating: 0xab, count: 32))
+precondition(pushed == false && !push.defaults.bool(forKey: "apnsEnabled:" + first))
+pushed = nil
+push.optIntoPush(true) { pushed = $0 }
+spin { phone.registrationRequests == 2 }
+push.receivedPushToken(Data(repeating: 0xab, count: 32))
+spin { pushed == true }
+precondition(push.defaults.bool(forKey: "apnsEnabled:" + first))
+push.registerNativePush()
+pushed = nil
+push.optIntoPush(false) { pushed = $0 }
+spin { pushed == true }
+precondition(!push.defaults.bool(forKey: "apnsEnabled:" + first))
+print("PASS iOS push opt-in, stale callback rejection, authenticated registration and device-scoped removal")
+
 controller.origin = first
 controller.computerNotifications[first] = UILabel()
 controller.defaults.set([first], forKey: "origins")
