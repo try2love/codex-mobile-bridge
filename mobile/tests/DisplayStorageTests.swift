@@ -7,7 +7,7 @@ import Foundation
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let manager = FileManager.default
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
-        try verifyStorage(root.appendingPathComponent("sandbox", isDirectory: true))
+        try verifyStorage(root)
         let a = String(repeating: "a", count: 32), b = String(repeating: "b", count: 32)
         let direct = a + "\0token1", cloud = "https://cloud-one.invalid\0cloud", other = "https://cloud-two.invalid\0cloud"
         func read(_ binding: String, _ gateway: String? = nil, _ key: String = "appearance") throws -> Any {
@@ -57,8 +57,9 @@ import Foundation
         print("PASS production Swift display storage: \(checks) assertions; isolated directory, no iPhone runtime")
     }
 
-    static func verifyStorage(_ home: URL) throws {
+    static func verifyStorage(_ root: URL) throws {
         let manager = FileManager.default
+        let home = root.appendingPathComponent("private/var/mobile/sandbox", isDirectory: true)
         let files: [(String, AppStorage.Part)] = [
             ("Library/Application Support/OfflineArchive/history.sqlite", .archive),
             ("Library/Application Support/OfflineArchive/history.sqlite-wal", .journal),
@@ -82,9 +83,14 @@ import Foundation
             expected[part, default: 0] += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
         }
         try manager.createSymbolicLink(at: home.appendingPathComponent("Documents/link"), withDestinationURL: home.appendingPathComponent("Library"))
+        // iOS may expose /var/mobile/... as the home while Foundation enumerates /private/var/mobile/....
+        let alias = root.appendingPathComponent("var")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: root.appendingPathComponent("private/var"))
         let usage = try AppStorage.measure(home: home)
+        let aliased = try AppStorage.measure(home: alias.appendingPathComponent("mobile/sandbox", isDirectory: true))
         for part in AppStorage.data + AppStorage.cache {
             check(usage[part] > 0 && usage[part] == expected[part])
+            check(aliased[part] == usage[part])
         }
         check(manager.fileExists(atPath: home.appendingPathComponent("Library/Cookies/Cookies.binarycookies").path))
     }

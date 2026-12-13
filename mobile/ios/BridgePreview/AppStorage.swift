@@ -19,13 +19,13 @@ struct AppStorage {
             throw CocoaError(.fileReadUnknown)
         }
         var usage = AppStorage()
-        let offset = home.pathComponents.count
         for case let file as URL in files {
             try Task.checkCancellation()
             guard let values = try? file.resourceValues(forKeys: keys) else { continue }
             if values.isSymbolicLink == true { files.skipDescendants(); continue }
             guard values.isRegularFile == true, let size = values.totalFileAllocatedSize ?? values.fileAllocatedSize else { continue }
-            let relative = file.pathComponents.dropFirst(offset).joined(separator: "/")
+            // Enumerated URLs can start with /private/var even when the container starts with /var.
+            let relative = file.pathComponents.suffix(files.level).joined(separator: "/")
             guard let part = classify(relative) else { continue }
             usage.bytes[part, default: 0] += Int64(size)
         }
