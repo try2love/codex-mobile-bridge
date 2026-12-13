@@ -61,6 +61,7 @@ PLATFORM_SOURCES = {
     'bridge/platforms/codex_daemon_env.py',
     'bridge/platforms/linux/codex_daemon_env.py',
     'bridge/platforms/linux/codex_cli_control.py',
+    'bridge/platforms/linux/codex_socket_proxy.py',
     'bridge/platforms/macos/codex_daemon_env.py',
     'bridge/platforms/macos/force_exit.py',
     'bridge/platforms/windows/codex_daemon_env.py',

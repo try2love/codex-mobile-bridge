@@ -72,7 +72,7 @@ class _NativeClient:
         value = self.request('thread/read', {**params, 'includeTurns': False}, timeout)
         thread = value.get('thread') or {}
         if thread.get('historyMode') != 'paginated':
-            return response_result('thread/read', params, self.router.request_packet('thread/read', params, timeout))
+            return self.read_complete_history(params, timeout)
         if thread.get('path') is None and thread.get('ephemeral') is False:
             # A newly created durable thread has no stored turns before input.
             return value
@@ -100,6 +100,9 @@ class _NativeClient:
             turns = [{**turn, 'items': items, '_itemsComplete': not page.get('nextCursor')}]
         return {**value, 'thread': {**thread, 'turns': turns, '_historyHeaders': headers,
             'turnsPagination': {'hasLoadedOldest': not more}}}
+
+    def read_complete_history(self, params, timeout):
+        return response_result('thread/read', params, self.router.request_packet('thread/read', params, timeout))
 
     def is_loaded(self, thread_id):
         cursor, seen = None, set()

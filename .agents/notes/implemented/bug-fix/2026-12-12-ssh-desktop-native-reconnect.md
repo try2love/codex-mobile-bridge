@@ -1,0 +1,37 @@
+# Agent Note: SSH 桌面会话接入原生运行时
+
+Status: implemented
+
+## Problem
+
+Windows Codex 不再提供旧公开 IPC 时，Bridge 的 SSH Desktop 会话仍使用创建时复制的本机 IPC 路径。SSH 与原生 daemon 在线、历史可读，显式重连却等待二十秒并返回 409。本机 hosted stdio 仅承载 local，不能路由远程聊天。
+
+## Decision
+
+远程 Bridge 固定使用原公开 IPC 入口，不复制父实例已经选中的 hosted 管道。保留有效的旧 Desktop IPC；入口不可用时通过 SSH 连接目标 Linux 已存在的 managed daemon。目标侧复用已有 PID、进程代次、home、socket 权限与 SO_PEERCRED 核验，字节通道绑定核验过的 socket，不启动或重启 daemon。
+
+保存历史与后台跟随不执行 thread/resume。显式重连在确认聊天由 Desktop 创建、已在该运行时加载且 ID/provider/cwd 与保存记录一致后，使用不带配置覆盖的 thread/resume 加入同一聊天。复用原生事件、审批和桌面操作转换；对外继续保留 Desktop 来源和远程 host。断线撤销本连接控制权，未知写入或未知订阅结果不自动重放。取消跟随只取消本连接订阅，不停止原任务。
+
+原生协议没有原子的“仅已加载时 resume”参数；查验与加入间仍有卸载窗口，通过连接代次、原路径、返回的 sessionId（可用时）及前后身份核验限制，不能宣称该窗口不存在。首次接入不改 App、账号、provider、cwd、模型、权限或动态工具配置。
+
+事件读取线程只更新有界状态，合并发布在独立线程执行，避免回复前的事件被 Bridge 会话锁阻塞。每代发布线程持有独立退出信号；连接重新打开不能复活上一代线程。断线通知携带旧 owner，不能清除新连接。历史复用已有分页和状态校验，不一次性拉取全部聊天正文。
+
+## 历史核对
+
+- [旁路接入调查](../../proposed/architecture/2026-11-29-codex-unmodified-native-attachment.md)部分重叠：沿用原 writer 证明和现场事实；本篇只实现 SSH 已存在 Linux daemon 的恢复，不宣称完成跨平台未接管 App 提案。
+- [本机连接恢复](../../implemented/bug-fix/2026-11-21-desktop-connection-recovery.md)及[显式 IPC 重建](../../implemented/bug-fix/2026-10-30-desktop-ipc-rebuild-and-send-receipts.md)部分重叠，原本机恢复与未知写入规则保留。
+- [SSH 离线隔离](../../implemented/bug-fix/2026-10-30-ssh-offline-isolation-and-backoff.md)与[元数据重试](../../implemented/bug-fix/2026-11-16-passive-metadata-retry.md)处理其他故障，保持原决定。没有完全吸收或过时而需删除的记录。
+
+## Alternatives considered
+
+- 只更新远程对象的本机管道路径：改动最小，但当前 hosted 接口明确拒绝 remote host，不能恢复远程执行连接。
+- 把 Desktop 聊天标记成 CLI，复用任意历史恢复：接入代码更少，但会改变来源与能力并可能启动另一执行器，因此拒绝。
+- 重启远端服务或不断延长等待：可消除部分临时断线，但不能补齐已移除 IPC，且会干扰原任务。
+
+## Testing
+
+本地回归使用隔离会话，覆盖被动观察、断开与重连、接收首帧、身份变化、撤销订阅和结果未知的请求。运行 `test_remote_desktop`、`test_hosted_desktop`、`test_resource_layout`、`test_disabled_observers`。Windows 到 Linux 的实机记录来自 [原贡献 #321](https://github.com/try2love/codex-mobile-bridge/pull/321)，不代表其他平台或当前集成版本的实机结果。
+
+## Consequences
+
+旧 IPC 缺失时，已加载的远程 Desktop 聊天可通过原生通道继续使用，后台读取仍不能主动恢复聊天。代价是维护一条明确限定于 Linux managed daemon 的协议适配路径；Linux 以外的 SSH 原生 fallback 暂未验收，旧 Desktop IPC 保留。运行时协议可能变更，身份或状态不明确时拒绝控制。进程与会话身份核验不等于操作系统提供了 App 代理与每条聊天的原子归属证明；上游若增加仅订阅或原子加载条件接口，应重新评估 resume 窗口。成品 HTTP 验证不等于 iPhone 真机界面验收。
