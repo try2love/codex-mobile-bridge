@@ -51,7 +51,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
     const accountQuota = {visible: true, accountKey: loginAccount.accountKey, updatedAt: now, limits: [
       {id: 'codex', windows: [
         {windowDurationMins: 300, remainingPercent: 82, resetsAt: now + 7200},
-        {windowDurationMins: 10080, remainingPercent: 64, resetsAt: now + 345600},
+        {windowDurationMins: 10080, remainingPercent: 64, resetsAt: now + 496800},
       ]},
     ]};
     const sessions = [
@@ -483,7 +483,12 @@ test('overview widgets render live quota, device sessions and activity, and shar
   await expect(cards.nth(0).locator('.quota-email')).toHaveText('dev@example.com');
   await expect(cards.nth(0).locator('.quota-client-icon')).toHaveCSS('width', '16px');
   await expect(cards.nth(0).locator('.quota-tile-label')).toHaveText(['5 小时额度', '每周额度']);
-  await expect(cards.nth(0).locator('.quota-tile-reset')).toHaveText(['2 小时后重置', '4 天后重置']);
+  await expect(cards.nth(0).locator('.quota-tile-reset')).toHaveText(['2 小时后重置', '5 天 18 小时后重置']);
+  await expectNoOverflow(cards.nth(0).locator('.quota-tile-reset').last());
+  expect(await page.evaluate(() => {
+    const now = Math.floor(Date.now() / 1000);
+    return [86400, 90000, 3600, 60, -1].map(seconds => OverviewWidgets.prototype.resetLabel(now + seconds));
+  })).toEqual(['1 天后重置', '1 天 1 小时后重置', '1 小时后重置', '1 分钟后重置', '等待刷新']);
   for (const [index, value] of [82, 64].entries()) {
     await expect(meters.nth(index)).toHaveAttribute('max', '100');
     await expect(meters.nth(index)).toHaveAttribute('value', String(value));

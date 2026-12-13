@@ -440,10 +440,13 @@ class OverviewWidgets {
     if (!reset) return '';
     const minutes = Math.ceil((reset * 1000 - Date.now()) / 60000);
     if (minutes <= 0) return t('等待刷新');
-    const [value, unit] = minutes >= 1440 ? [Math.floor(minutes / 1440), 'day']
-      : minutes >= 60 ? [Math.floor(minutes / 60), 'hour'] : [minutes, 'minute'];
-    const time = new Intl.NumberFormat(BridgeI18n.locale(), {style: 'unit', unit}).format(value);
-    return t('{time}后重置').replace('{time}', BridgeI18n.language() === 'zh' ? time.replace(/^(\d+)/, '$1 ') : time);
+    const format = (value, unit) => {
+      const text = new Intl.NumberFormat(BridgeI18n.locale(), {style: 'unit', unit}).format(value);
+      return BridgeI18n.language() === 'zh' ? text.replace(/^(\d+)/, '$1 ') : text;
+    };
+    const days = Math.floor(minutes / 1440), hours = Math.floor(minutes % 1440 / 60);
+    const time = [days && format(days, 'day'), hours && format(hours, 'hour')].filter(Boolean).join(' ');
+    return t('{time}后重置').replace('{time}', time || format(minutes, 'minute'));
   }
 
   async readDevices(data) {
