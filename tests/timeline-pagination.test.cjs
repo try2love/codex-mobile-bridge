@@ -156,3 +156,83 @@ test('restoring after a viewport resize does not swallow the next real upward re
   f.ui.lastTop=9200;f.viewport.scrollTop=9164;f.emit('scroll');assert.equal(f.ui.following,false);
  }finally{f.ui.dispose();}
 });
+
+test('ChatTimeline defers background paints and resize restores during scrollbar drag and forwards disclosure meta',()=>{
+ const listeners=new Map(),winListeners=new Map(),flushed=[],disclosed=[];
+ let resize;
+ const viewport={clientWidth:800,clientHeight:600,scrollTop:100,scrollHeight:2000,getBoundingClientRect:()=>({top:0}),closest:()=>null,
+  addEventListener:(t,fn)=>listeners.set(t,fn),removeEventListener:t=>listeners.delete(t)};
+ const container={children:[],classList:{contains:()=>false,toggle(){}},querySelectorAll:()=>[]};
+ const windowObj={addEventListener:(t,fn)=>winListeners.set(t,fn),removeEventListener:t=>winListeners.delete(t)};
+ const ctx=vm.createContext({window:windowObj,document:{documentElement:{dataset:{}}},AbortController,URLSearchParams,clearTimeout,setTimeout,requestAnimationFrame:fn=>fn(),BridgeI18n:{t:s=>s},ResizeObserver:class{constructor(cb){resize=cb;}observe(){}disconnect(){}}});
+ for(const file of ['activity','turn-presentation','timeline-sync','timeline'])vm.runInContext(fs.readFileSync('web/features/chat/'+file+'.js','utf8'),ctx);
+ const Type=vm.runInContext('ChatTimeline',ctx);
+ const ui=new Type({elements:{viewport,container,older:{},newer:{}},url:a=>'/f/'+a,renderMeta(){},renderText(){},status(){},request:()=>new Promise(()=>{})});
+ try{
+  let restores=0;
+  ui.restore=()=>{restores++;};
+  ui.sync={dispose(){},flushDeferredProcessPaint(){flushed.push(true);},disclosure:(...args)=>disclosed.push(args)};
+  ui.foldOptions().onDisclosure('t1',true,{manual:false});
+  assert.deepEqual(disclosed,[['t1',true,{manual:false}]]);
+  listeners.get('pointerdown')({target:viewport,offsetX:805});
+  assert.equal(ui.scrolling,true);
+  resize();
+  assert.equal(restores,0,'ResizeObserver restore is deferred while holding scrollbar thumb');
+  winListeners.get('pointerup')();
+  assert.equal(ui.scrolling,false);
+  assert.equal(restores,1,'deferred resize restore runs immediately on pointerup');
+  assert.equal(flushed.length,1,'deferred process paints flush on pointerup');
+ }finally{ui.dispose();}
+});
+
+test('ChatTimeline scrollbarDragging ignores non-primary buttons, clears on blur/visibilitychange/pointermove, and taps do not defer',()=>{
+ const listeners=new Map(),winListeners=new Map(),docListeners=new Map(),flushed=[];
+ const doc={hidden:false,documentElement:{dataset:{}},addEventListener:(t,fn)=>docListeners.set(t,fn),removeEventListener:t=>docListeners.delete(t)};
+ const viewport={clientWidth:800,clientHeight:600,scrollTop:100,scrollHeight:2000,getBoundingClientRect:()=>({top:0}),closest:()=>null,
+  addEventListener:(t,fn)=>listeners.set(t,fn),removeEventListener:t=>listeners.delete(t)};
+ const container={children:[],classList:{contains:()=>false,toggle(){}},querySelectorAll:()=>[]};
+ const windowObj={addEventListener:(t,fn)=>winListeners.set(t,fn),removeEventListener:t=>winListeners.delete(t)};
+ const ctx=vm.createContext({window:windowObj,document:doc,AbortController,URLSearchParams,clearTimeout,setTimeout,requestAnimationFrame:fn=>fn(),BridgeI18n:{t:s=>s},ResizeObserver:class{observe(){}disconnect(){}}});
+ for(const file of ['activity','turn-presentation','timeline-sync','timeline'])vm.runInContext(fs.readFileSync('web/features/chat/'+file+'.js','utf8'),ctx);
+ const Type=vm.runInContext('ChatTimeline',ctx);
+ const ui=new Type({elements:{viewport,container,older:{},newer:{}},url:a=>'/f/'+a,renderMeta(){},renderText(){},status(){},request:()=>new Promise(()=>{})});
+ try{
+  ui.sync={dispose(){},flushDeferredProcessPaint(){flushed.push(true);}};
+  // Right-click (button 2) on scrollbar must not latch scrollbarDragging.
+  listeners.get('pointerdown')({target:viewport,button:2,offsetX:805});
+  assert.equal(ui.scrolling,false);
+  // Left-click drag cleared by window blur.
+  listeners.get('pointerdown')({target:viewport,button:0,offsetX:805});
+  assert.equal(ui.scrolling,true);
+  winListeners.get('blur')();
+  assert.equal(ui.scrolling,false);assert.equal(flushed.length,1);
+  // Left-click drag cleared by pointermove with buttons===0.
+  listeners.get('pointerdown')({target:viewport,button:0,offsetX:805});
+  winListeners.get('pointermove')({buttons:1});
+  assert.equal(ui.scrolling,true);
+  winListeners.get('pointermove')({buttons:0});
+  assert.equal(ui.scrolling,false);assert.equal(flushed.length,2);
+  // Left-click drag cleared by document hidden visibilitychange.
+  listeners.get('pointerdown')({target:viewport,button:0,offsetX:805});
+  doc.hidden=true;docListeners.get('visibilitychange')();
+  assert.equal(ui.scrolling,false);assert.equal(flushed.length,3);
+  doc.hidden=false;
+  // Zero-movement tap does not trigger 200ms deferral; moving touch does; multi-touch waits for last finger.
+  listeners.get('touchstart')({target:{closest:()=>null},touches:[{clientY:200}]});
+  assert.equal(ui.scrolling,true);
+  listeners.get('touchend')({touches:[{clientY:200}]});
+  assert.equal(ui.scrolling,true,'multi-touch stays active until last finger lifts');
+  listeners.get('touchend')({touches:[]});
+  assert.equal(ui.scrolling,false,'tap without touchmove flushes immediately without 200ms deferral');
+  assert.equal(flushed.length,4);
+  listeners.get('touchstart')({target:{closest:()=>null},touches:[{clientY:200}]});
+  listeners.get('touchmove')({target:{closest:()=>null},touches:[{clientY:180}]});
+  listeners.get('touchend')({touches:[]});
+  assert.equal(ui.scrolling,true,'real touch drag keeps 200ms momentum deferral window');
+ }finally{
+  ui.dispose();
+ }
+ assert.equal(winListeners.has('blur'),false,'dispose removes blur listener');
+ assert.equal(winListeners.has('pointermove'),false,'dispose removes pointermove listener');
+ assert.equal(docListeners.has('visibilitychange'),false,'dispose removes visibilitychange listener');
+});

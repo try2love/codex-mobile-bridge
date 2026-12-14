@@ -11,14 +11,25 @@ function chatListTime(value){
   const pad=n=>String(n).padStart(2,'0');
   return pad(date.getHours())+':'+pad(date.getMinutes())+' '+pad(date.getMonth()+1)+'/'+pad(date.getDate());
 }
+const _chatDateFormatters=new Map(),_chatTitleFormatters=new Map();
+function chatDateFormatter(locale,sameYear){
+  const key=locale+'|'+(sameYear?1:0);let fmt=_chatDateFormatters.get(key);
+  if(!fmt){fmt=new Intl.DateTimeFormat(locale,{...(sameYear?{}:{year:'numeric'}),month:'numeric',day:'numeric'});_chatDateFormatters.set(key,fmt);}
+  return fmt;
+}
+function chatTitleFormatter(locale){
+  let fmt=_chatTitleFormatters.get(locale);
+  if(!fmt){fmt=new Intl.DateTimeFormat(locale,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZoneName:'short'});_chatTitleFormatters.set(locale,fmt);}
+  return fmt;
+}
 function renderChatMessageTime(container,value,now=new Date()){
   const date=chatMessageDate(value);if(!date||!Number.isFinite(date.getTime()))return;
   const locale=typeof BridgeI18n==='undefined'?'zh-CN':BridgeI18n.locale();
   const clock=[date.getHours(),date.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':');
   const sameYear=date.getFullYear()===now.getFullYear(),sameDay=sameYear&&date.getMonth()===now.getMonth()&&date.getDate()===now.getDate();
-  const prefix=sameDay?'':(/^zh/.test(locale)?`${sameYear?'':date.getFullYear()+'年'}${date.getMonth()+1}月${date.getDate()}日`:new Intl.DateTimeFormat(locale,{...(sameYear?{}:{year:'numeric'}),month:'numeric',day:'numeric'}).format(date))+' ';
+  const prefix=sameDay?'':(/^zh/.test(locale)?`${sameYear?'':date.getFullYear()+'年'}${date.getMonth()+1}月${date.getDate()}日`:chatDateFormatter(locale,sameYear).format(date))+' ';
   const time=document.createElement('time');time.className='message-time';time.dateTime=date.toISOString();time.textContent=prefix+clock;
-  time.title=new Intl.DateTimeFormat(locale,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZoneName:'short'}).format(date);
+  time.title=chatTitleFormatter(locale).format(date);
   time.setAttribute('aria-label',time.title);container.append(time);
 }
 function chatTurnStopped(status){return ['failed','interrupted','cancelled','canceled'].includes(status);}
@@ -110,19 +121,25 @@ function refreshChatStickyLocator(viewport){
   if(!viewport?.addEventListener||typeof requestAnimationFrame==='undefined')return;
   if(!viewport.__chatLocatorUpdate){
     viewport.__chatLocatorUpdate=()=>{
+      viewport.__chatLocatorFrame=null;
       const top=viewport.getBoundingClientRect().top+viewport.clientTop+(parseFloat(getComputedStyle(viewport).paddingTop)||0);
       for(const control of viewport.querySelectorAll('.chat-turn-locator')){
         const edge=top+(parseFloat(getComputedStyle(control).top)||0);
         control.classList.toggle('is-stuck',viewport.scrollTop>0&&control.getBoundingClientRect().top<=edge+1);
       }
     };
-    viewport.addEventListener('scroll',viewport.__chatLocatorUpdate,{passive:true});
+    viewport.__chatLocatorSchedule=()=>{
+      if(viewport.__chatLocatorFrame)return;
+      viewport.__chatLocatorFrame=requestAnimationFrame(viewport.__chatLocatorUpdate);
+    };
+    viewport.addEventListener('scroll',viewport.__chatLocatorSchedule,{passive:true});
   }
   // Turn controls are assembled before insertion. Read geometry next frame.
-  requestAnimationFrame(viewport.__chatLocatorUpdate);
+  viewport.__chatLocatorSchedule();
 }
 function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=true,onDisclosure,live=false,responsive=false,compact=true}={}){
-  container.classList.toggle('chat-compact-layout',responsive&&compact);
+  const compactLayout=!!(responsive&&compact);
+  if(container.classList.contains?.('chat-compact-layout')!==compactLayout)container.classList.toggle('chat-compact-layout',compactLayout);
   const turns=new Map(),nodeByKey=new Map(nodes.map(node=>[node.dataset.key,node])),managed=new Set();
   for(const [index,row] of rows.entries()){
     const key=String(row.key??row.id??index);
@@ -138,8 +155,25 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     }
     turns.set(id,turn);
   }
-  const existing=new Map([...container.querySelectorAll('[data-key]')].map(node=>[node.dataset.key,node]));
-  if(responsive)for(const [key,node] of container.__chatControls||[])existing.set(key,node);
+  let scannedExisting=null;
+  const existingMap=()=>{
+    if(scannedExisting)return scannedExisting;
+    scannedExisting=new Map();
+    if(responsive){
+      for(const [key,node] of container.__chatControls||[])scannedExisting.set(key,node);
+      for(const child of container.children||[]){
+        if(child.dataset?.key!==undefined&&!scannedExisting.has(child.dataset.key))scannedExisting.set(child.dataset.key,child);
+        if(child.__body)for(const sub of child.__body.children||[])if(sub.dataset?.key!==undefined)scannedExisting.set(sub.dataset.key,sub);
+      }
+      if(!scannedExisting.size&&container.querySelectorAll){
+        for(const node of container.querySelectorAll('[data-key]'))scannedExisting.set(node.dataset.key,node);
+      }
+    }else{
+      for(const node of container.querySelectorAll('[data-key]'))scannedExisting.set(node.dataset.key,node);
+    }
+    return scannedExisting;
+  };
+  const existing=(responsive&&container.__chatControls)?container.__chatControls:{get:key=>existingMap().get(key)};
   const controls=new Map();
   const before=new Map(),after=new Map(),outcomes=new Set();
   for(const turn of turns.values()){
@@ -160,8 +194,12 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     const control=existing.get(key)||document.createElement('button');
     controls.set(key,control);
     const finished=control.__chatTurn?.status==='inProgress'&&turn.status==='completed';
-    control.type='button';control.className='chat-turn-completion';control.dataset.key=key;control.__chatTurn=turn;
-    control.classList.toggle('chat-turn-locator',locate);
+    if(control.type!=='button')control.type='button';
+    if(!control.classList.contains?.('chat-turn-completion'))control.classList.add('chat-turn-completion');
+    if(control.dataset.key!==key)control.dataset.key=key;
+    control.__chatTurn=turn;
+    if(control.classList.contains?.('chat-turn-locator')!==locate)control.classList.toggle('chat-turn-locator',locate);
+    if(!locate)control.classList.remove?.('is-stuck','is-locating');
     if(responsive){
       control.__chatLayoutOpen||={};
       if(control.__chatAnswer!==turn.answerKey)control.__chatLayoutOpen={};
@@ -176,10 +214,10 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     if(stopped&&!turn.answerKey&&process.length){
       const tail=process.findLast(({row,key})=>row.kind!=='syncProcessPage'&&!nodeByKey.get(key)?.hidden)||process.at(-1);
       const error=turn.rows.findLast(({row})=>row.role==='error'&&row.text?.slice(0,500)===turn.error);
-      const native=error&&nodeByKey.get(error.key),key='turn-outcome:'+turn.id;
-      outcome=native||existing.get(key)||document.createElement('p');
+      const native=error&&nodeByKey.get(error.key),outcomeKey='turn-outcome:'+turn.id;
+      outcome=native||existingMap().get(outcomeKey)||document.createElement('p');
       if(!native){
-        outcome.dataset.key=key;
+        outcome.dataset.key=outcomeKey;
         const text=turn.error||label;
         if(outcome.textContent!==text)outcome.textContent=text;
       }
@@ -188,12 +226,12 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     }
     const selected=document.getSelection?.();
     const selecting=selected&&!selected.isCollapsed&&processNodes.some(node=>{
-      const prior=existing.get(node.dataset.key)||node;
+      const prior=existingMap().get(node.dataset.key)||node;
       return !prior.hidden&&!prior.closest?.('.chat-process-collapsed,.is-closed')&&prior.contains(selected.anchorNode);
     });
     const region=finished&&!following&&viewport?.getBoundingClientRect();
     const reading=region&&processNodes.some(node=>{
-      const prior=existing.get(node.dataset.key);
+      const prior=existingMap().get(node.dataset.key);
       if(!prior||prior.hidden||prior.closest?.('.chat-process-collapsed,.is-closed'))return false;
       const rect=prior.getBoundingClientRect();
       return rect.bottom>region.top&&rect.top<region.bottom;
@@ -210,17 +248,18 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
       if(responsive)setChatProcessVisibility(processNodes,open);
       else for(const node of processNodes)node.classList.toggle('chat-process-collapsed',!open);
       outcome?.classList.toggle('chat-process-collapsed',!open);
-      control.disabled=!foldable&&!locate;
-      if(foldable)control.setAttribute('aria-expanded',String(open));else control.removeAttribute('aria-expanded');
+      if(control.disabled!==(!foldable&&!locate))control.disabled=!foldable&&!locate;
+      if(foldable){const expanded=String(open);if(control.getAttribute('aria-expanded')!==expanded)control.setAttribute('aria-expanded',expanded);}
+      else if(control.hasAttribute?.('aria-expanded')??control.getAttribute('aria-expanded')!==null)control.removeAttribute('aria-expanded');
       const text=label;
       if(!control.__chatLabel){control.__chatLabel=document.createElement('span');control.__chatLabel.className='chat-turn-label';control.replaceChildren(control.__chatLabel);}
       if(control.__chatLabel.textContent!==text)control.__chatLabel.textContent=text;
       if(control.getAttribute('aria-label')!==label)control.setAttribute('aria-label',label);
       if(locate)refreshChatStickyLocator(viewport);
     };
-    const toggle=open=>{
+    const toggle=(open,manual=true)=>{
       if(responsive)control.__chatLayoutOpen[control.__chatLayout]=open;
-      control.__chatProcessOpen=open;control.__chatRetained=false;update();onDisclosure?.(turn.id,open);
+      control.__chatProcessOpen=open;control.__chatRetained=false;update();onDisclosure?.(turn.id,open,{manual});
     };
     control.__chatSetOpen=toggle;
     control.__chatSetGroupsOpen=open=>{
@@ -250,8 +289,8 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
     };
     const previousOpen=control.__chatOpen;update();
     chatTurnClocks(control,running&&live?()=>{turn.observedAt=Date.now();label=chatTurnCompletionLabel(turn,{live:true,now:turn.observedAt})||runningLabel;update();}:null);
-    if(responsive&&previousOpen!==control.__chatOpen)onDisclosure?.(turn.id,control.__chatOpen);
-    else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false);
+    if(responsive&&previousOpen!==control.__chatOpen)onDisclosure?.(turn.id,control.__chatOpen,{manual:false});
+    else if(!responsive&&finished&&foldable&&!control.__chatProcessOpen)onDisclosure?.(turn.id,false,{manual:false});
     if(responsive&&!compact&&turn.answerKey&&!running)before.set(turn.answerKey,control);
     else if(process.length)before.set(process[0].key,control);else after.set(turn.last,control);
   }
@@ -274,12 +313,99 @@ function chatFollowsLatest(viewport){
 function chatShouldSlideHistory(count,following){
   return following&&count>240&&document.getSelection?.()?.isCollapsed!==false;
 }
+function isChatRowAnchorCandidate(node,accept){
+  return !(node.hidden||node.dataset?.key===undefined||node.classList?.contains('chat-turn-completion')||node.classList?.contains('chat-turn-outcome')||node.classList?.contains('chat-process-collapsed')||!accept(node));
+}
+function isChatBoxVisible(node){
+  return !!(node&&!node.hidden&&!node.classList?.contains('chat-process-collapsed')&&!node.classList?.contains('is-closed'));
+}
+function isChatFlowBoxVisible(node){
+  return isChatBoxVisible(node)&&!node.classList?.contains('chat-turn-locator');
+}
+function firstCrossingIndex(list,top){
+  if(list.length<=16||typeof list[0]?.getBoundingClientRect!=='function')return 0;
+  let lo=0,hi=list.length-1,ans=list.length;
+  while(lo<=hi){
+    const mid=(lo+hi)>>1;
+    let probe=mid;
+    while(probe<=hi&&!isChatFlowBoxVisible(list[probe]))probe++;
+    if(probe<=hi){
+      if(list[probe].getBoundingClientRect().bottom>top){ans=probe;hi=mid-1;}
+      else lo=probe+1;
+    }else{
+      probe=mid-1;
+      while(probe>=lo&&!isChatFlowBoxVisible(list[probe]))probe--;
+      if(probe<lo)break;
+      if(list[probe].getBoundingClientRect().bottom>top){ans=probe;hi=probe-1;}
+      else break;
+    }
+  }
+  return ans;
+}
 function captureChatScrollAnchor(viewport,container,accept=()=>true){
   const top=viewport.getBoundingClientRect().top;
+  if(!container.__chatGroups&&container.children){
+    const children=container.children,idx=firstCrossingIndex(children,top);
+    let anchor=null;
+    const start=idx<children.length?idx:Math.max(0,children.length-1);
+    for(let i=start;i<children.length;i++){
+      const node=children[i];
+      if(!isChatRowAnchorCandidate(node,accept))continue;
+      const rect=node.getBoundingClientRect();
+      anchor={key:node.dataset.key,offset:rect.top-top};
+      if(rect.bottom>top)return anchor;
+    }
+    for(let i=start-1;i>=0;i--){
+      const node=children[i];
+      if(!isChatRowAnchorCandidate(node,accept))continue;
+      const rect=node.getBoundingClientRect();
+      return {key:node.dataset.key,offset:rect.top-top};
+    }
+    return anchor;
+  }
+  if(container.__chatGroups&&container.children){
+    const children=container.children,idx=firstCrossingIndex(children,top);
+    const start=idx<children.length?idx:Math.max(0,children.length-1);
+    let anchor=null;
+    const scanNode=node=>{
+      if(!isChatBoxVisible(node))return false;
+      if(node.__body){
+        const inner=node.__body.children||[],innerIdx=firstCrossingIndex(inner,top);
+        const innerStart=innerIdx<inner.length?innerIdx:Math.max(0,inner.length-1);
+        for(let j=innerStart;j<inner.length;j++){
+          const row=inner[j];
+          if(!isChatRowAnchorCandidate(row,accept))continue;
+          const rect=row.getBoundingClientRect();
+          anchor={key:row.dataset.key,offset:rect.top-top};
+          if(rect.bottom>top)return true;
+        }
+        for(let j=innerStart-1;j>=0;j--){
+          const row=inner[j];
+          if(!isChatRowAnchorCandidate(row,accept))continue;
+          const rect=row.getBoundingClientRect();
+          anchor={key:row.dataset.key,offset:rect.top-top};
+          if(rect.bottom>top)return true;
+          break;
+        }
+        return false;
+      }
+      if(!isChatRowAnchorCandidate(node,accept))return false;
+      const rect=node.getBoundingClientRect();
+      anchor={key:node.dataset.key,offset:rect.top-top};
+      return rect.bottom>top;
+    };
+    for(let i=start;i<children.length;i++)if(scanNode(children[i]))return anchor;
+    if(anchor)return anchor;
+    for(let i=start-1;i>=0;i--){
+      if(scanNode(children[i]))return anchor;
+      if(anchor)return anchor;
+    }
+    return anchor;
+  }
   let anchor=null;
   for(const node of container.__chatGroups?container.querySelectorAll('.timeline-row[data-key]'):container.children){
     if(node.closest?.('.chat-process-group.chat-process-collapsed,.chat-process-group.is-closed'))continue;
-    if(node.hidden||node.dataset.key===undefined||node.classList?.contains('chat-turn-completion')||node.classList?.contains('chat-turn-outcome')||node.classList?.contains('chat-process-collapsed')||!accept(node))continue;
+    if(!isChatRowAnchorCandidate(node,accept))continue;
     const rect=node.getBoundingClientRect();
     anchor={key:node.dataset.key,offset:rect.top-top};
     if(rect.bottom>top)break;
@@ -287,31 +413,53 @@ function captureChatScrollAnchor(viewport,container,accept=()=>true){
   return anchor;
 }
 function restoreChatScrollAnchor(viewport,node,anchor){
-  if(!node||node.hidden||!anchor)return false;
-  viewport.scrollTop+=node.getBoundingClientRect().top-viewport.getBoundingClientRect().top-anchor.offset;
+  if(!node||node.hidden||!anchor||node.closest?.('.chat-process-collapsed,.is-closed'))return false;
+  const delta=node.getBoundingClientRect().top-viewport.getBoundingClientRect().top-anchor.offset;
+  if(Math.abs(delta)>0.5)viewport.scrollTop+=delta;
   return true;
 }
 function captureChatActivityState(node){
-  if(node?.__body)return {groupTop:node.__body.scrollTop,groupLeft:node.__body.scrollLeft,
-    activities:[...node.__body.children].map(child=>[child.dataset.key,captureChatActivityState(child)])};
+  if(node?.__body){
+    const closed=node.classList?.contains('is-closed')||node.classList?.contains('chat-process-collapsed');
+    const customHeight=!node.__compact&&(typeof window!=='undefined'&&window.BridgeChatCustomization?.preferences(node)?.processHeight>0);
+    const scrollable=!closed&&(!!node.__compact||customHeight)&&!node.classList?.contains('is-prose')&&!node.classList?.contains('is-single');
+    const groupTop=scrollable?node.__body.scrollTop||0:0,groupLeft=scrollable?node.__body.scrollLeft||0:0;
+    const activities=[];
+    for(const child of node.__body.children){
+      const state=captureChatActivityState(child);
+      if(state&&(state.open||state.activities))activities.push([child.dataset.key,state]);
+    }
+    return groupTop||groupLeft||activities.length?{groupTop,groupLeft,activities}:null;
+  }
+  if(node?.tagName!=='DETAILS'&&node?.classList?.contains('message'))return null;
   const details=node?.tagName==='DETAILS'?node:node?.querySelector('details.activity');
   if(!details)return null;
+  if(!details.open)return {open:false};
   const body=details.querySelector('.activity-body');
-  return {open:details.open,top:body?.scrollTop||0,left:body?.scrollLeft||0,cards:[...details.querySelectorAll('.chat-activity-card')].map(card=>({part:card.dataset.part,open:card.open,wrap:card.dataset.wrap,top:card.querySelector('pre').scrollTop,left:card.querySelector('pre').scrollLeft}))};
+  return {open:true,top:body?.scrollTop||0,left:body?.scrollLeft||0,cards:[...details.querySelectorAll('.chat-activity-card')].map(card=>{
+    const pre=card.querySelector('pre');
+    return {part:card.dataset.part,open:card.open,wrap:card.dataset.wrap,top:pre?.scrollTop||0,left:pre?.scrollLeft||0};
+  })};
 }
 function restoreChatActivityState(node,state){
   if(!state)return;
   if(state.activities&&node.__body){
-    for(const [key,reading] of state.activities){const child=[...node.__body.children].find(child=>child.dataset.key===key);if(child)restoreChatActivityState(child,reading);}
-    node.__body.scrollTop=state.groupTop;node.__body.scrollLeft=state.groupLeft;return;
+    if(state.activities.length){
+      const byKey=new Map();
+      for(const child of node.__body.children)if(child.dataset?.key!==undefined)byKey.set(child.dataset.key,child);
+      for(const [key,reading] of state.activities){const child=byKey.get(key);if(child)restoreChatActivityState(child,reading);}
+    }
+    if(state.groupTop||state.groupLeft){node.__body.scrollTop=state.groupTop;node.__body.scrollLeft=state.groupLeft;}
+    return;
   }
   const details=node.tagName==='DETAILS'?node:node.querySelector('details.activity');
   if(!details)return;
-  details.open=state.open;
-  if(state.open)details.__loadActivityBody?.();
+  if(!state.open){if(details.open)details.open=false;return;}
+  if(!details.open)details.open=true;
+  details.__loadActivityBody?.();
   const body=details.querySelector('.activity-body');
-  if(body){body.scrollTop=state.top;body.scrollLeft=state.left;}
-  for(const saved of state.cards||[]){const card=details.querySelector('[data-part="'+saved.part+'"]');if(!card)continue;if(card.tagName==='DETAILS')card.open=saved.open;card.dataset.wrap=saved.wrap;const wrap=card.querySelector('.chat-process-action');if(wrap){const on=saved.wrap!=='false';wrap.setAttribute('aria-pressed',String(on));wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');}const pre=card.querySelector('pre');pre.scrollTop=saved.top;pre.scrollLeft=saved.left;}
+  if(body&&(state.top||state.left)){body.scrollTop=state.top;body.scrollLeft=state.left;}
+  for(const saved of state.cards||[]){const card=details.querySelector('[data-part="'+saved.part+'"]');if(!card)continue;if(card.tagName==='DETAILS'&&card.open!==saved.open)card.open=saved.open;card.dataset.wrap=saved.wrap;const wrap=card.querySelector('.chat-process-action');if(wrap){const on=saved.wrap!=='false';wrap.setAttribute('aria-pressed',String(on));wrap.setAttribute('aria-label',BridgeI18n.t(on?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');}const pre=card.querySelector('pre');if(pre&&(saved.top||saved.left)){pre.scrollTop=saved.top;pre.scrollLeft=saved.left;}}
 }
 function renderChatFileSummary(content,row,onFile){
   const translate=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source),heading=content.children[0];
@@ -391,20 +539,39 @@ async function readChatHistoryBatch(read,before,{known=new Set(),current=()=>tru
 // Stable row keys are local to this conversation container. Do not detach
 // unchanged rows: even reattaching the same node resets nested scroll areas.
 function syncChatMessageNodes(container,nodes){
-  const previous=new Map([...container.children].filter(node=>node.dataset.key!==undefined).map(node=>[node.dataset.key,node]));
-  const reading=new Map(),wanted=new Set(nodes);
+  const children=[...(container.children||[])];
+  if(children.length===nodes.length&&children.every((child,i)=>child===nodes[i])){
+    for(const [node,state] of container.__chatPendingReading||[])restoreChatActivityState(node,state);
+    delete container.__chatPendingReading;
+    return;
+  }
+  const previous=new Map(),previousSet=new Set();
+  for(const node of children){
+    previousSet.add(node);
+    if(node.dataset?.key!==undefined)previous.set(node.dataset.key,node);
+  }
+  const reading=new Map(),wanted=new Set(nodes),placed=new Set();
   for(const node of nodes){
-    const old=previous.get(node.dataset.key);
+    const old=previous.get(node.dataset?.key);
     if(old&&old!==node)reading.set(node,captureChatActivityState(old));
   }
-  for(const node of [...container.children])if(!wanted.has(node))node.remove();
+  let probe=container.firstChild;
+  while(probe&&!wanted.has(probe))probe=probe.nextSibling;
+  for(const node of nodes){
+    if(node===probe){
+      placed.add(node);
+      probe=probe.nextSibling;
+      while(probe&&(!wanted.has(probe)||placed.has(probe)))probe=probe.nextSibling;
+    }else{
+      if((previousSet.has(node)||node.parentNode)&&!reading.has(node))reading.set(node,captureChatActivityState(node));
+      placed.add(node);
+    }
+  }
+  for(const node of children)if(!wanted.has(node))node.remove();
   let position=container.firstChild;
   for(const node of nodes){
     if(node===position)position=position.nextSibling;
-    else{
-      if(!reading.has(node))reading.set(node,captureChatActivityState(node));
-      container.insertBefore(node,position);
-    }
+    else container.insertBefore(node,position);
   }
   // Restore only changed/moved rows, after their new layout exists. Browsers
   // clamp offsets naturally when an updated activity becomes shorter.

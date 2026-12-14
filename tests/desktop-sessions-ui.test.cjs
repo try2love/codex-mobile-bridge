@@ -2544,3 +2544,92 @@ test('cold CreationModelPicker outage shows truthful refresh guidance instead of
  assert.match(picker.feedback.textContent,/刷新模型确认账号后方可创建/);
  picker.dispose();
 });
+
+test('renderMessages reuses existing row DOM nodes when only sync order and turn summary metadata shift',async()=>{
+ const ui=await opened(),view=ui.view;
+ const rows=[
+  {id:'u1',role:'user',turnId:'t1',turnStatus:'completed',version:'v1',order:1,text:'Question'},
+  {id:'a1',role:'assistant',turnId:'t1',turnStatus:'completed',version:'v2',order:2,text:'Answer'},
+ ];
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},messages:rows});
+ const uNode=view.messageNodes.get('u1').node,aNode=view.messageNodes.get('a1').node;
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},messages:[
+  {...rows[0],order:15,turnStartedAt:100,turnCompletedAt:200},
+  {...rows[1],order:16,turnStartedAt:100,turnCompletedAt:200},
+ ]});
+ assert.equal(view.messageNodes.get('u1').node,uNode);
+ assert.equal(view.messageNodes.get('a1').node,aNode);
+ assert.equal(aNode.__chatMessage.order,16);
+});
+
+test('restoreReading syncs reading.top after anchor adjustment so an async scroll event does not flip following or trigger deferral',async()=>{
+ const ui=await opened(),view=ui.view;
+ const rows=[
+  {id:'m1',role:'user',turnId:'t1',turnStatus:'completed',version:'v1',order:1,text:'Older'},
+  {id:'m2',role:'assistant',turnId:'t1',turnStatus:'completed',version:'v2',order:2,text:'Target'},
+ ];
+ view.applyDetail({session:{id:'a',title:'A'},messages:rows});
+ const m1=view.messageNodes.get('m1').node,target=view.messageNodes.get('m2').node;
+ let targetTopInFlow=900;
+ view.messages.clientHeight=400;view.messages.scrollHeight=2000;view.messages.scrollTop=850;
+ view.messages.getBoundingClientRect=()=>({top:0,bottom:400});
+ m1.getBoundingClientRect=()=>({top:-400,bottom:-50});
+ target.getBoundingClientRect=()=>({top:targetTopInFlow-view.messages.scrollTop,bottom:targetTopInFlow+120-view.messages.scrollTop});
+ view.reading={top:900,following:true};
+ view.rememberReading();
+ assert.equal(view.reading.following,false);
+ assert.equal(view.reading.anchor.key,'m2');
+ assert.equal(view.reading.anchor.offset,50);
+ // Simulate background content expanding 350px above the anchored node; near-bottom check is satisfied unless upward reading is preserved.
+ targetTopInFlow=1250;
+ view.messages.scrollHeight=1650;
+ view.renderMessages(rows);
+ assert.equal(view.messages.scrollTop,1200,'synchronous restoreReading keeps anchor at 50px');
+ assert.equal(view.reading.top,1200,'reading.top syncs to the restored scrollTop');
+ assert.equal(view.workbench.current.reading.top,1200);
+ assert.equal(view.rememberReading(),false,'browser scroll event at restored scrollTop does not look like user scrolling');
+ assert.equal(view.reading.following,false);
+ assert.equal(view.isUserScrolling(),false);
+});
+
+test('DesktopSessionsView scrollbarDragging guards right-click/blur/visibilitychange/pointermove, touch tap avoids deferral, and fast-path tracks activity metadata',async()=>{
+ const ui=await opened(),view=ui.view;
+ // Right-click on scrollbar does not latch scrollbarDragging.
+ view.messages.clientWidth=400;
+ view.messages.onpointerdown({target:view.messages,button:2,offsetX:405});
+ assert.equal(view.isUserScrolling(),false);
+ // Primary button scrollbar drag clears on window blur, visibilitychange(hidden), and pointermove(buttons=0).
+ view.messages.onpointerdown({target:view.messages,button:0,offsetX:405});
+ assert.equal(view.isUserScrolling(),true);
+ ui.run('window.dispatchEvent({type:"blur"})');
+ assert.equal(view.isUserScrolling(),false);
+ view.messages.onpointerdown({target:view.messages,button:0,offsetX:405});
+ ui.document.hidden=true;ui.document.dispatchEvent({type:'visibilitychange'});
+ assert.equal(view.isUserScrolling(),false);
+ ui.document.hidden=false;
+ view.messages.onpointerdown({target:view.messages,button:0,offsetX:405});
+ ui.run('window.dispatchEvent({type:"pointermove",buttons:0})');
+ assert.equal(view.isUserScrolling(),false);
+ // Zero-movement tap on messages flushes immediately without 200ms deferral; inner scroll touch is ignored.
+ view.messages.ontouchstart({target:{closest:sel=>sel.includes('.activity-body')?{}:null},touches:[{clientY:100}]});
+ assert.equal(view.isUserScrolling(),false,'touch inside activity-body does not set touchDragging');
+ view.messages.ontouchstart({target:{closest:()=>null},touches:[{clientY:100}]});
+ assert.equal(view.isUserScrolling(),true);
+ view.messages.ontouchend({touches:[{clientY:100}]});
+ assert.equal(view.isUserScrolling(),true,'multi-touch waits for last finger to lift');
+ view.messages.ontouchend({touches:[]});
+ assert.equal(view.isUserScrolling(),false,'simple tap clears touchDragging without 200ms deferral');
+ // Fast-path detects toolName/activityType/revertMessageId changes even with identical version.
+ const rows=[
+  {id:'t1',role:'activity',kind:'tool',toolName:'read_file',version:'v1',order:1,text:'a'},
+  {id:'u1',role:'user',revertStepIndex:1,revertMessageId:'rev-1',version:'v1',order:2,text:'hi'},
+ ];
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:rows});
+ const toolNode=view.messageNodes.get('t1').node,userNode=view.messageNodes.get('u1').node;
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:[
+  {...rows[0],toolName:'edit_file'},
+  {...rows[1],revertMessageId:'rev-2'},
+ ]});
+ assert.notEqual(view.messageNodes.get('t1').node,toolNode,'toolName change invalidates fast-path node reuse');
+ assert.notEqual(view.messageNodes.get('u1').node,userNode,'revertMessageId change invalidates fast-path node reuse');
+});

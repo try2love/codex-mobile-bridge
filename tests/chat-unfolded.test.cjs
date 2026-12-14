@@ -43,3 +43,71 @@ test('message synchronization keeps direct chronological siblings and does not i
  for(const node of nodes)node.__chatMessage.turnStatus='completed';
  vm.runInContext('syncChatMessageNodes(container,nodes)',ctx);assert.deepEqual(container.children,nodes);
 });
+
+test('closed details skip body scroll queries while open details retain scroll offsets across restore',()=>{
+ const ctx=vm.createContext({window:{},BridgeI18n:{t:s=>s}});
+ vm.runInContext(source('features/chat/activity.js'),ctx);
+ let queries=0,topReads=0;
+ const closed={tagName:'DETAILS',open:false,querySelector(){queries++;return null;},querySelectorAll(){queries++;return [];}};
+ const capturedClosed=ctx.captureChatActivityState(closed);
+ assert.equal(capturedClosed?.open,false);assert.equal(Object.keys(capturedClosed).length,1);
+ assert.equal(queries,0);
+ ctx.restoreChatActivityState(closed,{open:false});
+ assert.equal(queries,0);
+ const body={_top:0,_left:0,get scrollTop(){topReads++;return this._top;},set scrollTop(v){this._top=v;},get scrollLeft(){return this._left;},set scrollLeft(v){this._left=v;}};
+ body._top=42;
+ const opened={tagName:'DETAILS',open:true,querySelector:sel=>sel==='.activity-body'?body:null,querySelectorAll:()=>[]};
+ const state=ctx.captureChatActivityState(opened);
+ assert.equal(topReads,1);
+ assert.equal(state.open,true);assert.equal(state.top,42);
+ body._top=0;opened.open=false;
+ ctx.restoreChatActivityState(opened,state);
+ assert.equal(opened.open,true);assert.equal(body._top,42);
+});
+
+test('captureChatScrollAnchor ignores sticky locators and collapsed trailing groups during binary search',()=>{
+ const ctx=vm.createContext({window:{},BridgeI18n:{t:s=>s}});
+ vm.runInContext(source('features/chat/activity.js'),ctx);
+ const viewport={scrollTop:1000,getBoundingClientRect:()=>({top:0,bottom:600})};
+ const makeNode=(key,{top,bottom,classes=[],hidden=false}={})=>({
+  hidden,dataset:{key},
+  classList:{contains:cls=>classes.includes(cls)},
+  getBoundingClientRect:()=>({top,bottom}),
+ });
+ const children=[];
+ for(let i=0;i<10;i++)children.push(makeNode('row-'+i,{top:-1000+i*100,bottom:-900+i*100}));
+ // Sticky locator pinned at viewport top=0 would trick naive binary search.
+ children.push(makeNode('turn-completion:t1',{top:0,bottom:32,classes:['chat-turn-completion','chat-turn-locator']}));
+ children.push(makeNode('row-10',{top:-40,bottom:80}));
+ for(let i=11;i<22;i++)children.push(makeNode('row-'+i,{top:80+(i-11)*100,bottom:180+(i-11)*100}));
+ children.push(makeNode('process-group:collapsed',{top:0,bottom:0,classes:['chat-process-group','chat-process-collapsed']}));
+ const anchor=ctx.captureChatScrollAnchor(viewport,{children});
+ assert.equal(anchor?.key,'row-10');
+ assert.equal(anchor?.offset,-40);
+ // Subpixel delta <= 0.5 px must not write scrollTop; collapsed ancestor must fail restore.
+ let writes=0;
+ const trackedViewport={_st:1000,get scrollTop(){return this._st;},set scrollTop(v){writes++;this._st=v;},getBoundingClientRect:()=>({top:0})};
+ const ok=ctx.restoreChatScrollAnchor(trackedViewport,{hidden:false,closest:()=>null,getBoundingClientRect:()=>({top:-40.3})},anchor);
+ assert.equal(ok,true);assert.equal(writes,0);
+ assert.equal(ctx.restoreChatScrollAnchor(trackedViewport,{hidden:false,closest:()=>({})},anchor),false);
+});
+
+test('wide process groups preserve body scroll offset only when custom processHeight > 0',()=>{
+ let customHeight=0,topReads=0;
+ const ctx=vm.createContext({
+  window:{BridgeChatCustomization:{preferences:()=>({processHeight:customHeight})}},
+  BridgeI18n:{t:s=>s},
+ });
+ vm.runInContext(source('features/chat/activity.js'),ctx);
+ const body={_top:55,_left:0,children:[],get scrollTop(){topReads++;return this._top;},set scrollTop(v){this._top=v;},get scrollLeft(){return this._left;},set scrollLeft(v){this._left=v;}};
+ const wideGroup={__body:body,__compact:false,classList:{contains:()=>false}};
+ assert.equal(ctx.captureChatActivityState(wideGroup),null,'default wide group skips scrollTop layout read');
+ assert.equal(topReads,0);
+ customHeight=35;
+ const captured=ctx.captureChatActivityState(wideGroup);
+ assert.equal(topReads,1);
+ assert.equal(captured?.groupTop,55);
+ body._top=0;
+ ctx.restoreChatActivityState(wideGroup,captured);
+ assert.equal(body._top,55);
+});

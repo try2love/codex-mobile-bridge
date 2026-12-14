@@ -609,3 +609,146 @@ test('background status refresh suppresses error toast after clients are known w
  await nav.refresh();
  assert.equal(notices.length,2);
 });
+
+test('repeat ClientNavigation.paint preserves unchanged button textContent to prevent WebKit click drops',()=>{
+ let lang='zh';
+ const preferences=new Map(),elements={
+  app:{hidden:false,classList:{toggle(){}}},
+  'desktop-backend':{hidden:false},
+  'new-chat':{hidden:false,disabled:false},
+ };
+ const trackedNode=(initialText='')=>{
+  let text=initialText,textWrites=0,attrWrites=0,attrRemovals=0;
+  const attrs=new Map();
+  const node={
+   dataset:{},hidden:false,title:'',
+   classList:{toggle(){}},
+   getAttribute:k=>(attrs.has(k)?attrs.get(k):null),
+   hasAttribute:k=>attrs.has(k),
+   setAttribute:(k,v)=>{attrWrites++;attrs.set(k,String(v));},
+   removeAttribute:k=>{attrRemovals++;attrs.delete(k);},
+   counts:()=>({textWrites,attrWrites,attrRemovals}),
+  };
+  Object.defineProperty(node,'textContent',{
+   get:()=>text,
+   set:v=>{textWrites++;text=String(v);},
+  });
+  return node;
+ };
+ const doc={
+  documentElement:{classList:{contains:()=>false}},
+  getElementById:id=>elements[id]||(elements[id]=trackedNode()),
+  createElement:tag=>Object.assign(trackedNode(),{tag,children:[],append(...xs){this.children.push(...xs);},replaceChildren(...xs){this.children=[...xs];}}),
+  createTextNode:value=>({textContent:value}),
+ };
+ const context=vm.createContext({
+  ClientLifecycle:{...require('../web/features/clients/client-lifecycle.js')},
+  ClientIdentity:require('../web/features/clients/client-lifecycle.js').ClientIdentity,
+  BridgeI18n:{t:v=>v,language:()=>lang},
+  BridgeRelayBase:'',
+  document:doc,
+  localStorage:{setItem:(k,v)=>preferences.set(k,v),getItem:k=>preferences.get(k)},
+  window:{},
+  Event:class{},
+ });
+ vm.runInContext(fs.readFileSync('web/hosts/environment.js','utf8'),context);
+ vm.runInContext(fs.readFileSync('web/features/clients/client-navigation.js','utf8'),context);
+ const C=vm.runInContext('ClientNavigation',context),nav=Object.create(C.prototype);
+ const emptyMsg=trackedNode();
+ const sidebar=Object.assign(trackedNode(),{
+  contains:()=>false,prepend(){},append(){},
+  querySelector:sel=>sel==='.no-client-message'?emptyMsg:null,
+ });
+ const viewList=Object.assign(trackedNode(),{contains:()=>false,prepend(){},append(){}});
+ const listToggle=trackedNode(),account=trackedNode(),notifications=trackedNode(),home=trackedNode(),switchToggle=trackedNode(),settingsNotifications=trackedNode();
+ account.setAttribute('data-i18n','账号管理');notifications.setAttribute('data-i18n','第三方通知');
+ Object.assign(nav,{
+  clients:[{id:'zcode',name:'ZCode',enabled:true,configured:true,capabilities:{accounts:true,notifications:true,create:true}}],
+  provider:'zcode',codexEntry:null,revision:0,pending:new Set(),switchNodes:new Map(),
+  accountManagementRenderers:new Set(),
+  view:{provider:'zcode',list:viewList,setClientStates(){}},
+  sidebar,
+  heading:Object.assign(trackedNode(),{parentElement:null,after(){}}),
+  navigation:Object.assign(trackedNode(),{parentElement:null}),
+  badge:Object.assign(trackedNode(),{replaceChildren(){},append(){}}),
+  switcher:{children:[],clientWidth:0,scrollLeft:0,insertBefore(node,before){const old=this.children.indexOf(node);if(old>=0)this.children.splice(old,1);const idx=before?this.children.indexOf(before):-1;if(idx>=0)this.children.splice(idx,0,node);else this.children.push(node);}},
+  switchDock:Object.assign(trackedNode(),{hidden:true,querySelector:()=>trackedNode()}),
+  listToggle,account,notifications,home,manage:trackedNode(),switchToggle,settingsNotifications,
+  settingsActions:Object.assign(trackedNode(),{children:[]}),
+  clientPicker:trackedNode(),
+  renderManager(){},paintClientPicker(){},paintSwitchOverflow(){},
+ });
+ const baseline={...account.counts()};
+ nav.paint();
+ assert.equal(account.textContent,'账号管理');
+ const afterFirst={
+  account:account.counts(),notifications:notifications.counts(),
+  home:home.counts(),listToggle:listToggle.counts(),
+  switchToggle:switchToggle.counts(),settingsNotifications:settingsNotifications.counts(),
+  emptyMsg:emptyMsg.counts(),
+ };
+ assert.equal(afterFirst.account.textWrites,baseline.textWrites+1);
+ assert.equal(afterFirst.account.attrRemovals,baseline.attrRemovals+1);
+ // Repeated paint with unchanged state (e.g., background /api/clients poll during WebKit click) must not rewrite textContent.
+ nav.paint();
+ nav.paint();
+ assert.deepEqual(account.counts(),afterFirst.account);
+ assert.deepEqual(notifications.counts(),afterFirst.notifications);
+ assert.deepEqual(home.counts(),afterFirst.home);
+ assert.deepEqual(listToggle.counts(),afterFirst.listToggle);
+ assert.deepEqual(switchToggle.counts(),afterFirst.switchToggle);
+ assert.deepEqual(settingsNotifications.counts(),afterFirst.settingsNotifications);
+ assert.deepEqual(emptyMsg.counts(),afterFirst.emptyMsg);
+ // Language switch updates textContent once and stabilizes again.
+ lang='en';
+ nav.paint();
+ assert.equal(notifications.textContent,'Push alerts');
+ assert.equal(home.textContent,'Computers');
+ assert.equal(notifications.counts().textWrites,afterFirst.notifications.textWrites+1);
+ assert.equal(home.counts().textWrites,afterFirst.home.textWrites+1);
+ nav.paint();
+ assert.equal(notifications.counts().textWrites,afterFirst.notifications.textWrites+1);
+ assert.equal(home.counts().textWrites,afterFirst.home.textWrites+1);
+});
+
+test('applyClients synchronizes enabledClients from managementClients when Codex is enabled after login',async()=>{
+ const {nav}=fixture();
+ nav.enabledClients=['antigravity'];
+ nav.provider='antigravity';
+ nav.view={provider:'antigravity',choose(id){this.provider=id;return Promise.resolve();},setClientStates(){}};
+ nav.clients=[{id:'codex',enabled:false,configured:true},{id:'antigravity',enabled:true,configured:true}];
+ nav.applyClients({clients:nav.clients});
+ assert.deepEqual(nav.enabledClients,['antigravity']);
+ const wslId='wsl:'+'a'.repeat(32);
+ nav.applyClients({clients:[
+  {id:'codex',enabled:true,configured:true,entries:[{id:'desktop',enabled:false},{id:wslId,enabled:true}]},
+  {id:'antigravity',enabled:true,configured:true},
+ ]});
+ assert.deepEqual(nav.enabledClients,[wslId,'antigravity']);
+ nav.applyClients({clients:[
+  {id:'codex',enabled:true,configured:true},
+  {id:'antigravity',enabled:true,configured:true},
+ ]});
+ assert.deepEqual(nav.enabledClients,['codex','antigravity']);
+ // Verify app.js codexClientEnabled + codexListVisible reflect live clients after login with Codex disabled.
+ const appSrc=fs.readFileSync('web/shell/app.js','utf8');
+ const fnMatch=appSrc.match(/function codexClientEnabled\(\)\{[\s\S]*?\}\nfunction codexListVisible\(\)\{[\s\S]*?\}/);
+ assert.ok(fnMatch,'codexClientEnabled and codexListVisible exist in app.js');
+ const appCtx=vm.createContext({
+  isCodexClient:id=>id==='codex'||/^(?:wsl|codex):[0-9a-f]{32}$/.test(id),
+  clientNavigation:nav,
+  $:id=>id==='app'?{hidden:false}:{getBoundingClientRect:()=>({width:300})},
+ });
+ vm.runInContext(fnMatch[0],appCtx);
+ assert.equal(appCtx.codexClientEnabled(),true);
+ nav.provider='codex';
+ assert.equal(appCtx.codexListVisible(),true);
+ // Even if enabledClients were stale from login while clientsKnown is true, live clients win.
+ nav.enabledClients=['antigravity'];
+ assert.equal(appCtx.codexClientEnabled(),true);
+ assert.equal(appCtx.codexListVisible(),true);
+ // Before clientsKnown, boot enabledClients hint is respected.
+ nav.clientsKnown=false;nav.clients=[];
+ assert.equal(appCtx.codexClientEnabled(),false);
+ assert.equal(appCtx.codexListVisible(),false);
+});

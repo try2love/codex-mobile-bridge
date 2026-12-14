@@ -252,16 +252,17 @@ clientNavigation.onApplicationChange=(previous,provider,{host,loadList:readList=
   $('sessions').replaceChildren();$('host-errors').hidden=true;chatTimeline?.dispose();chatTimeline=null;currentId=null;state=null;renderCodexContext(null);workbench.reset();$('chat').hidden=true;$('welcome').hidden=false;$('app').classList.remove('chat-open');if(!browserNavigation.enabled())history.replaceState(null,'',location.pathname);browserNavigation.sync();
   $('new-chat').hidden=false;refreshEntryAccounts();renderSourceFilter();
   syncListWatch();syncActivity();
-  if(provider==='codex'&&readList&&!$('app').hidden)return loadList(true).catch(e=>toast(e));
+  if(provider==='codex'&&readList&&!$('app').hidden&&codexClientEnabled())return loadList(true).catch(e=>toast(e));
 };
 clientNavigation.onClientStates=clients=>{
   const previousSource=listSource;renderSourceFilter();
-  if(previousSource!==listSource&&clientNavigation.provider==='codex'&&!$('app').hidden)loadList(true).catch(error=>toast(error));
+  const codexClient=clients.find(row=>row.id==='codex');
+  if(previousSource!==listSource&&clientNavigation.provider==='codex'&&!$('app').hidden&&(!codexClient||codexClient.enabled))loadList(true).catch(error=>toast(error));
   if(!currentId||clientNavigation.provider!=='codex')return;
-  const codex=clients.find(row=>row.id==='codex'),entry=isCodexEntry(currentHost)?codexEntries().find(row=>row.id===currentHost):codex?.entries?.find(row=>row.id==='desktop')||codex;
+  const codex=codexClient,entry=isCodexEntry(currentHost)?codexEntries().find(row=>row.id===currentHost):codex?.entries?.find(row=>row.id==='desktop')||codex;
   if(!entry?.enabled)clientNavigation.onApplicationChange('codex','codex');
 };
-desktopSessions.onListEnter=()=>{clientNavigation.listReadDone=false;clientNavigation.listVisit=(clientNavigation.listVisit||0)+1;if(!isCodexClient(clientNavigation.provider))desktopSessions.refresh();};
+desktopSessions.onListEnter=({refresh=true}={})=>{clientNavigation.listReadDone=false;clientNavigation.listVisit=(clientNavigation.listVisit||0)+1;if(refresh&&!isCodexClient(clientNavigation.provider))desktopSessions.refresh();};
 desktopSessions.onListReady=(provider,value)=>{clientNavigation.acknowledgeList(provider,value);window.BridgeSyncPrefetch?.list(provider,value.sessions,row=>({
   scope:window.BridgeChatSyncCache.scope(provider,'local',row.id),provider,title:row.title,url:desktopSessions.path('sync',row.id,provider),request:api
 }));window.BridgeFeatures?.prefetchChat();};
@@ -297,7 +298,11 @@ function renderActivity(){for(const button of $('sessions').querySelectorAll('.s
   button.querySelector('.session-indicator')?.remove();const indicator=sessionActivity.indicator(chatKey(button.dataset.id,button.dataset.host));
   if(indicator){const dot=el('span','session-indicator '+indicator.kind);dot.title=t(indicator.label);dot.setAttribute('aria-label',t(indicator.label));button.querySelector('strong').prepend(dot);}
 }}
-function codexListVisible(){return !$('app').hidden&&isCodexClient(clientNavigation.provider)&&$('sidebar').getBoundingClientRect().width>0;}
+function codexClientEnabled(){
+  if((clientNavigation.clientsKnown||clientNavigation.clients?.length)&&typeof clientNavigation.managementClients==='function')return clientNavigation.managementClients().some(client=>client.enabled&&isCodexClient(client.id));
+  return !Array.isArray(clientNavigation.enabledClients)||clientNavigation.enabledClients.some(id=>isCodexClient(id));
+}
+function codexListVisible(){return !$('app').hidden&&isCodexClient(clientNavigation.provider)&&codexClientEnabled()&&$('sidebar').getBoundingClientRect().width>0;}
 function syncActivity(){
   const hosts=Object.create(null);
   for(const {host,id} of listRows.slice(0,500)){
@@ -381,7 +386,7 @@ for(const id of ['transfer-clear','logged-out-cache'])if($(id)){
 }
 
 async function enter(authInfo,{preview=false}={}){
-  desktopSessions.onListEnter();const chatLink=location.hash;$('desktop-backend').hidden=false;
+  desktopSessions.onListEnter({refresh:false});const chatLink=location.hash;$('desktop-backend').hidden=false;
   if(/(?:^|[?&])open=harness(?:&|$)/.test(location.search||'')){history.replaceState(null,'','/');await openHarness();}
   const verified=authInfo?.authenticated?authInfo:await api('/api/auth');
   if(!verified.authenticated)throw Error(t('登录状态暂不可用'));
@@ -411,7 +416,8 @@ async function enter(authInfo,{preview=false}={}){
   const refresh=()=>{
     if($('app').hidden||listIdentity!==identity||csrf!==session)return Promise.resolve();
     refreshComputer();const clientsReady=clientNavigation.refresh();accountsPanel?.refresh();
-    if(isCodexClient(clientNavigation.provider))loadList(true).catch(async e=>{await clientsReady.catch(()=>{});if(isCodexClient(clientNavigation.provider))toast(e);});
+    const codexEnabled=!Array.isArray(verified.enabledClients)||verified.enabledClients.some(id=>isCodexClient(id));
+    if(codexEnabled&&isCodexClient(clientNavigation.provider))loadList(true).catch(async e=>{await clientsReady.catch(()=>{});if(isCodexClient(clientNavigation.provider))toast(e);});
     return clientsReady;
   };
   if(direct){
@@ -835,7 +841,7 @@ $('session-diagnostics-refresh').onclick=loadSessionDiagnostics;
 $('session-diagnostics-copy').onclick=()=>window.BridgeClipboard.copyWithFeedback(()=>sessionDiagnosticsText,$('session-diagnostics-copy'),toast);
 $('session-diagnostics-export').onclick=event=>{if(BridgeHost.isNativeApp()&&window.BridgeMobileCapabilities?.diagnosticsExport!==true){event.preventDefault();return;}event.currentTarget.href=window.BridgeRelayURL?.(diagnosticsPath)||diagnosticsPath;};
 $('archived').onchange=()=>loadList(true).catch(e=>toast(e));
-const listSync=window.BridgeListSync=new ListSync({root:$('sessions'),status:$('list-sync'),refresh:()=>loadList(true),visible:()=>!$('app').hidden&&$('sidebar').getBoundingClientRect().width>0,ready:()=>!listLoading&&document.activeElement!==$('search')});
+const listSync=window.BridgeListSync=new ListSync({root:$('sessions'),status:$('list-sync'),refresh:()=>loadList(true),visible:()=>codexListVisible(),ready:()=>!listLoading&&document.activeElement!==$('search')});
 const contextCompactions=new Map(),contextCompacting=new Set();
 function codexContextScope(id,host){return JSON.stringify([listIdentity,host,id]);}
 function renderCodexContext(view){
@@ -2277,7 +2283,7 @@ const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='un
     clearCodexProvisionalDrafts();clearQuoteComposer();codexDraftScope=null;codexDraftTouched=false;
   }
   resetModelCatalog();
-},onUpdate:value=>{codexActiveAccountId=value.activeId;const label='账号管理';$('accounts-button').setAttribute('data-i18n',label);$('accounts-button').textContent=t(label);}});
+},onUpdate:value=>{codexActiveAccountId=value.activeId;const text=t('账号管理'),btn=$('accounts-button');if(btn.textContent!==text)btn.textContent=text;}});
 accountsPanel?.attachApiAccess(codexCliAccessPanel,codexCliDetails);
 if(accountsPanel&&$('quota-continue-setting')){accountsPanel.desktopRuntime.after($('quota-continue-setting'));$('quota-continue-setting').hidden=false;}
 function openCurrentAccounts(){

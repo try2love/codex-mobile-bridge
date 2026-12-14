@@ -4,6 +4,7 @@ class DesktopSessionsView {
   constructor({root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences=null,onSessionMenu=null,onOpenSessionMenu=null}) {
     Object.assign(this,{root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences,onSessionMenu,onOpenSessionMenu});this.provider='codex';this.generation=0;this.detailRevision=0;this.modelSelectionRevision=0;this.drafts=new Map();this.provisionalDrafts=new Map();this.accountDrafts=new Map();this.skillSelections=new Map();this.composerDrafts=typeof ComposerDrafts==='function'?new ComposerDrafts():null;this.draftGateway='';this.draftScope=null;this.draftTouched=false;this.restoringDraft=false;this.pending=new Map();this.rows=[];this.messageNodes=new Map();this.providerViews=new Map();this.detailCache=new Map();this.activity=new SessionActivity({key:'bridge-desktop-session-activity'});try{this.collapsedGroups=new Set(JSON.parse(localStorage.getItem('bridge-desktop-session-groups')||'[]'));}catch{this.collapsedGroups=new Set();}
     this.readTasks=new Map();this.readEpoch=0;this.providerReadEpochs=new Map();this.listPrefetchAt=new Map();this.detailCacheSizes=new Map();this.detailCacheBytes=0;this.modelDialog=null;this.pendingWrites=new Set();this.busy=false;this.stopping=false;this.queued=[];this.queuedStamp='';this.statusKey='';this.mermaidScope=window.BridgeMermaidCards?.createScope();
+    this.lastViewportHeight=0;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.userScrollTimer=null;this.deferredScrollWork=new Map();
     this.listCacheIdentity='';this.listCacheHost='';this.modelCatalogs=new Map();this.nativeCommands=new Map();this.nativeCommandsLoading=new Map();
     this.container=this.node('section','desktop-sessions');root.append(this.container);this.container.hidden=true;
     this.list=this.node('aside','ds-list');this.main=this.node('main','ds-main');this.container.append(this.list,this.main);
@@ -22,7 +23,32 @@ class DesktopSessionsView {
     const head=this.node('header','ds-head chat-head');head.append(this.back,this.clientIcon,info,this.status,settings);
     this.messages=this.node('div','ds-messages timeline');this.messages.tabIndex=-1;this.progress=this.node('div','working');this.progress.hidden=true;this.requests=this.node('div','ds-requests');this.notice=this.node('p','notice');this.notice.hidden=true;dismissibleChatNotice(this.notice,()=>this.writeScope());this.resumeButton=this.button('继续会话',()=>this.continueChat());this.resumeButton.hidden=true;
     this.messageList=this.node('div');this.messages.append(this.messageList);
-    this.messages.addEventListener('scroll',()=>this.rememberReading(),{passive:true});
+    this.messages.addEventListener('scroll',()=>{if(this.rememberReading())this.noteUserScroll();},{passive:true});
+    this.messages.addEventListener?.('pointerdown',event=>{
+      if(event?.target===this.messages&&(event.button??0)===0&&typeof event.offsetX==='number'&&event.offsetX>=this.messages.clientWidth)this.scrollbarDragging=true;
+    },{passive:true});
+    const endScrollbarDrag=()=>{if(this.scrollbarDragging){this.scrollbarDragging=false;this.userScrollUntil=0;clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.flushUserScroll();}};
+    const checkScrollbarDrag=event=>{if(this.scrollbarDragging&&event?.buttons===0)endScrollbarDrag();};
+    const hideScrollbarDrag=()=>{if(globalThis.document?.hidden)endScrollbarDrag();};
+    globalThis.window?.addEventListener?.('pointerup',endScrollbarDrag,{passive:true});
+    globalThis.window?.addEventListener?.('pointercancel',endScrollbarDrag,{passive:true});
+    globalThis.window?.addEventListener?.('pointermove',checkScrollbarDrag,{passive:true});
+    globalThis.window?.addEventListener?.('blur',endScrollbarDrag,{passive:true});
+    globalThis.document?.addEventListener?.('visibilitychange',hideScrollbarDrag,{passive:true});
+    this.messages.addEventListener?.('touchstart',event=>{
+      if(!event?.target?.closest?.('.activity-body,.chat-process-group-body')){this.touchDragging=true;this.touchMoved=false;}
+    },{passive:true});
+    this.messages.addEventListener?.('touchmove',()=>{if(this.touchDragging)this.touchMoved=true;},{passive:true});
+    const endTouchDrag=event=>{
+      if(event?.touches?.length>0)return;
+      if(this.touchDragging){
+        this.touchDragging=false;
+        const moved=this.touchMoved;this.touchMoved=false;
+        if(moved)this.noteUserScroll();else this.flushUserScroll();
+      }
+    };
+    this.messages.addEventListener?.('touchend',endTouchDrag,{passive:true});
+    this.messages.addEventListener?.('touchcancel',endTouchDrag,{passive:true});
     this.messages.addEventListener('click',event=>{
       const control=event.target?.closest?.('.chat-turn-completion:not(:disabled)');
       const activity=control||event.target?.closest?.('summary')?.closest?.('.activity');
@@ -30,10 +56,13 @@ class DesktopSessionsView {
       this.reading={top:this.messages.scrollTop,following:false,anchor:{key:activity.dataset.key,offset:activity.getBoundingClientRect().top-this.messages.getBoundingClientRect().top}};
       if(this.workbench.current)this.workbench.current.reading=this.reading;
     },true);
-    this.readingResize=new ResizeObserver(()=>{
-      const compact=(this.conversation.clientWidth||this.messages.clientWidth)<=720;
-      if(this.messages.clientWidth&&compact!==this.compact){this.compact=compact;this.renderMessages(this.lastMessages||[]);this.syncTimeline?.sync.refreshRunning?.();}
-      this.restoreReading();
+    this.readingResize=new ResizeObserver(entries=>{
+      let width=0;
+      for(const entry of entries||[])if(entry.target===this.messages&&entry.contentRect?.width){width=entry.contentRect.width;break;}
+      const compact=(this.conversation.clientWidth||(width||this.messages.clientWidth))<=720;
+      if((width||this.messages.clientWidth)&&compact!==this.compact){this.compact=compact;this.renderMessages(this.lastMessages||[]);this.syncTimeline?.sync.refreshRunning?.();}
+      if(this.scrollbarDragging)this.deferWhileScrolling('resize-restore',()=>this.restoreReading());
+      else this.restoreReading();
       if(this.resumeAttempt&&!this.resumeAttempt.timer&&!this.workbench?.isFileVisible)this.checkResume(this.resumeAttempt);
     });
     this.readingResize.observe(this.messageList);this.readingResize.observe(this.messages);
@@ -318,7 +347,7 @@ class DesktopSessionsView {
     if(provider!==this.provider)return;
     this.rows=[];this.listStamp='';this.lastMessages=[];this.requestStamp='';this.resetMessageRows();this.messageList.replaceChildren();this.requests.replaceChildren();this.showSelection(false);this.renderList();this.updateComposer();await this.refresh();
   }
-  clear(){this.stopSync();this.quotaSnapshot=null;this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingPreview=null;this.queued=[];this.renderQueuedStrip();this.renderSendFeedback();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();}
+  clear(){this.stopSync();clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.deferredScrollWork?.clear();this.lastViewportHeight=0;this.quotaSnapshot=null;this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingPreview=null;this.queued=[];this.renderQueuedStrip();this.renderSendFeedback();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();}
   async refresh(){
     const generation=this.generation,provider=this.provider;if(this.previewOnly||provider==='codex'||document.hidden||this.root.hidden)return;
     if(this.resumeAttempt){if(!this.resumeAttempt.timer&&!this.resumeAttempt.controller)this.checkResume(this.resumeAttempt);return;}
@@ -369,25 +398,62 @@ class DesktopSessionsView {
   }
   resetMessageRows(){this.messageNodes.clear();delete this.messageList.__chatGroups;delete this.messageList.__chatControls;}
   messageNode(key){return this.messageNodes.get(key)?.node||[...this.messageList.children].find(node=>node.dataset.key===key);}
+  isUserScrolling(){return !!(this.scrollbarDragging||this.touchDragging||Date.now()<(this.userScrollUntil||0));}
+  noteUserScroll(){
+    this.userScrollUntil=Date.now()+200;
+    clearTimeout(this.userScrollTimer);
+    this.userScrollTimer=setTimeout(()=>{this.userScrollTimer=null;this.flushUserScroll();},210);
+  }
+  deferWhileScrolling(key,fn){(this.deferredScrollWork||=new Map()).set(key,fn);}
+  flushUserScroll(){
+    if(this.isUserScrolling())return;
+    if(this.deferredScrollWork?.size){
+      const tasks=[...this.deferredScrollWork.values()];
+      this.deferredScrollWork.clear();
+      for(const task of tasks)task();
+    }
+    this.syncTimeline?.sync.flushDeferredProcessPaint?.();
+  }
   rememberReading(){
-    if(!this.isChatOpen||!this.lastMessages?.length||!this.messages.clientHeight||!this.workbench.current)return;
-    const top=this.messages.scrollTop;
-    if(this.reading?.top!==top){
-      const following=top>=(this.reading?.top??top)&&chatFollowsLatest(this.messages);
+    if(!this.isChatOpen||!this.lastMessages?.length||!this.messages.clientHeight||!this.workbench.current)return false;
+    const height=this.messages.clientHeight,resized=this.lastViewportHeight>0&&height!==this.lastViewportHeight;
+    this.lastViewportHeight=height;
+    const top=this.messages.scrollTop,prevTop=this.reading?.top;
+    let moved=false;
+    if(prevTop===undefined||Math.abs(top-prevTop)>0.5){
+      moved=prevTop!==undefined;
+      const upward=prevTop!==undefined&&top<prevTop;
+      const atBottom=chatFollowsLatest(this.messages);
+      const following=resized&&this.reading?.following&&atBottom||!upward&&atBottom;
       this.reading={top,following,anchor:following?null:captureChatScrollAnchor(this.messages,this.messageList)};
     }
     this.workbench.current.reading=this.reading;
+    return moved;
   }
   restoreReading(){
-    if(!this.reading||!this.isChatOpen||!this.lastMessages?.length||!this.messages.clientHeight)return;
+    if(!this.reading||!this.isChatOpen||!this.lastMessages?.length)return;
+    const height=this.messages.clientHeight;if(!height)return;
+    this.lastViewportHeight=height;
     const {following,anchor,top}=this.reading;
-    if(following)this.messages.scrollTop=this.messages.scrollHeight;
-    else if(!restoreChatScrollAnchor(this.messages,this.messageNode(anchor?.key),anchor))this.messages.scrollTop=top;
-    this.reading={following,top:this.messages.scrollTop,anchor:following?null:captureChatScrollAnchor(this.messages,this.messageList)};
+    if(following){
+      const currentTop=this.messages.scrollTop,targetTop=Math.max(0,this.messages.scrollHeight-height);
+      if(Math.abs(currentTop-targetTop)>1)this.messages.scrollTop=targetTop;
+      this.reading={following:true,top:this.messages.scrollTop,anchor:null};
+      if(this.workbench.current)this.workbench.current.reading=this.reading;
+      return;
+    }
+    if(restoreChatScrollAnchor(this.messages,this.messageNode(anchor?.key),anchor)){
+      this.reading={following:false,top:this.messages.scrollTop,anchor};
+      if(this.workbench.current)this.workbench.current.reading=this.reading;
+      return;
+    }
+    if(Math.abs(this.messages.scrollTop-top)>0.5)this.messages.scrollTop=top;
+    this.reading={following:false,top:this.messages.scrollTop,anchor:captureChatScrollAnchor(this.messages,this.messageList)};
+    if(this.workbench.current)this.workbench.current.reading=this.reading;
   }
   prepareChat(sid){
     this.toolbar.setCollapsed(false);
-    this.stopSync();this.resetResume();this.rememberReading();this.detailFailure='';this.resetMermaidScope();
+    this.stopSync();this.resetResume();this.rememberReading();this.deferredScrollWork?.clear();this.lastViewportHeight=0;this.detailFailure='';this.resetMermaidScope();
     this.modelDialog?.close();this.quotaDialog?.close();this.saveDraft();this.sid=sid;this.queued=[];this.notificationRead=null;this.contextOffline=false;this.contextPreview=null;this.contextAccount=null;this.workModes.open(JSON.stringify([this.draftGateway,this.provider,sid]));this.historyPage=null;this.historyMessages=[];this.deferredHistory=null;this.initialHistoryExpanded=false;this.historyBusy=false;this.historyRetry=false;this.draftScope=null;this.draftTouched=false;this.quotes?.reset();this.state=null;this.notificationPolicy=null;this.freshDetail=false;this.detailRevision++;this.modelSelectionRevision++;const row=this.rows.find(r=>r.id===sid);if(row)this.state={...row,readOnly:true,capabilities:{send:false,stop:false}};this.title.textContent=row?.title||BridgeI18n.t('正在读取聊天…');this.setStatus('正在连接…');this.input.value=this.draftGateway&&this.composerDrafts?'':this.drafts.get(this.provider+':'+sid)||'';this.requestStamp='';this.error.textContent='';this.notice.hidden=true;this.messageList.replaceChildren();this.resetMessageRows();this.lastMessages=[];this.requests.replaceChildren();this.showSelection(true);this.attachments.open(JSON.stringify([this.provider,sid]));this.workbench.open(sid,'local');this.reading=this.workbench.current.reading||{top:0,following:true};const cached=this.detailCache.get(JSON.stringify([this.provider,sid]));if(cached&&typeof renderMarkdown==='function'){this.applyDetail(cached,true);}this.activity.read(this.provider+'|'+sid);this.updateComposer();this.renderList();this.resizeInput();this.rememberView();this.onNavigation?.();
     const scope=this.historyCacheScope(),revision=this.detailRevision,token={};this.historyCachePending=token;
     if(!cached&&scope)window.BridgeChatHistoryCache?.read(scope,'timeline-recent-v1').then(value=>{
@@ -445,6 +511,7 @@ class DesktopSessionsView {
     }
   }
   stopSync(){
+    clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.deferredScrollWork?.clear();
     this.readFeedback?.dispose();this.readFeedback=null;
     this.unlistenDetail?.();this.unlistenDetail=null;
     const timeline=this.syncTimeline;if(!timeline)return;
@@ -454,6 +521,7 @@ class DesktopSessionsView {
     const viewport=this.messages,view=this;
     const timeline={abort:new AbortController(),active,syncTarget:target,viewport,readFeedback:this.readFeedback,
       get compact(){return (view.conversation.clientWidth||viewport.clientWidth)<=720;},
+      get scrolling(){return view.isUserScrolling();},
       get following(){return view.reading?.following!==false;},
       set following(value){view.reading={...view.reading,following:value};},
       get before(){return view.historyPage?.before;},
@@ -857,12 +925,20 @@ class DesktopSessionsView {
           await window.BridgeChatReading.complete({row:message,read:offset=>timeline.sync.read('body',{key:message.detailCursor,version:message.version,offset}),current,
             initial:offset?{version:message.version,text,next:offset}:null,
             onPart:(detail,part)=>{
-              this.rememberReading();
               text=detail.text;offset=detail.next;
               for(const file of part.files||[])timeline.sync.files.set(file.id,file);
               this.sessionFiles=Array.from(new Map([...(this.sessionFiles||[]),...(part.files||[])].map(file=>[file.id,file])).values());
-              node.__paintMessageBody(offset===null||text.length>=(message.text||'').length?text:message.text,{...message,...detail});node.__refreshAttachmentLinks?.();this.restoreReading();
-              if(offset===null)node.__completeText=text;
+              const nextText=text,nextOffset=offset,nextDetail=detail;
+              const commit=()=>{
+                if(!current())return;
+                this.rememberReading();
+                node.__paintMessageBody(nextOffset===null||nextText.length>=(message.text||'').length?nextText:message.text,{...message,...nextDetail});
+                node.__refreshAttachmentLinks?.();
+                this.restoreReading();
+                if(nextOffset===null)node.__completeText=nextText;
+              };
+              if(this.isUserScrolling())this.deferWhileScrolling('reply:'+message.id,commit);
+              else commit();
             }});
           return;
         }
@@ -928,20 +1004,55 @@ class DesktopSessionsView {
   }
   renderMessages(messages){
     this.rememberReading();this.lastMessages=messages;this.compact=(this.conversation.clientWidth||this.messages.clientWidth)<=720;const nodes=[],next=new Map();
+    const lang=BridgeI18n.language(),caps=this.state?.capabilities||{},cachedSync=this.syncTimeline?.cached,docData=document.documentElement.dataset;
+    const showToolImages=docData.showToolImages,showReasoning=docData.showReasoning!=='false',showProcess=docData.showProcess!=='false';
+    const canMutate=this.canMutate(),isBusy=!!this.busy;
+    if(this.sessionFilesRef!==this.sessionFiles){this.sessionFilesRef=this.sessionFiles;this.sessionFilesKey=JSON.stringify(this.sessionFiles);}
+    const baseShared=JSON.stringify([lang,this.sessionFilesKey,caps.fork,caps.editMessage,caps.revert,this.freshDetail,false,false,cachedSync,showToolImages]);
+    const mutableShared=JSON.stringify([lang,this.sessionFilesKey,caps.fork,caps.editMessage,caps.revert,this.freshDetail,canMutate,isBusy,cachedSync,showToolImages]);
     for(const [index,message] of messages.entries()){
-      const hasMutableAction=!!(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true||message.role==='user'&&message.editMessageId&&this.state?.capabilities?.editMessage===true||message.role==='user'&&Number.isInteger(message.revertStepIndex)&&this.state?.capabilities?.revert===true);
-      const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,hasMutableAction&&this.canMutate(),hasMutableAction&&!!this.busy,this.syncTimeline?.cached,document.documentElement.dataset.showToolImages]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;
+      const hasMutableAction=!!(message.role==='assistant'&&message.forkMessageId&&caps.fork===true||message.role==='user'&&message.editMessageId&&caps.editMessage===true||message.role==='user'&&Number.isInteger(message.revertStepIndex)&&caps.revert===true);
+      const sharedStamp=hasMutableAction?mutableShared:baseShared;
+      const key=String(message.id??index),prior=this.messageNodes.get(key);
+      let node=prior&&prior.sharedStamp===sharedStamp&&message.version!==undefined&&prior.version===message.version&&
+        prior.text===message.text&&prior.truncated===message.truncated&&prior.offlinePartial===message.offlinePartial&&
+        prior.pageVisible===message.pageVisible&&prior.pageLoading===message.pageLoading&&prior.pageError===message.pageError&&
+        prior.attachments===message.attachments&&prior.fileSummary===message.fileSummary&&prior.agentEvent===message.agentEvent&&
+        prior.forkMessageId===message.forkMessageId&&prior.editMessageId===message.editMessageId&&prior.revertStepIndex===message.revertStepIndex&&
+        prior.revertMessageId===message.revertMessageId&&prior.toolName===message.toolName&&prior.activityType===message.activityType&&
+        prior.commandActions===message.commandActions&&
+        prior.timestamp===message.timestamp&&prior.activityFiles===message.activityFiles&&prior.detailCursor===message.detailCursor&&
+        prior.title===message.title&&prior.kind===message.kind&&prior.role===message.role&&prior.model===message.model&&
+        prior.effort===message.effort&&prior.interaction===message.interaction&&
+        prior.activityInputLength===message.activityInputLength&&prior.activityOutputOffset===message.activityOutputOffset
+        ? prior.node : null;
+      let stamp=node?prior.stamp:null;
+      if(!node){
+        const {order:_o,turnStatus:_ts,turnStartedAt:_tsa,turnCompletedAt:_tca,turnError:_te,turnCompletionKnown:_tck,...renderable}=message;
+        stamp=sharedStamp+'|'+JSON.stringify(renderable);
+        node=prior?.stamp===stamp?prior.node:null;
+      }
       if(!node)node=this.renderMessage(message);
+      else node.__chatMessage=message;
       if(!prior||prior.node!==node)this.bindSyncMessageDetails(node,message);
-      if(!prior||prior.node!==node)renderChatAttachments(node,message.attachments,{offlineTurnId:message.turnId,showToolImages:document.documentElement.dataset.showToolImages!=='false'||message.role==='user',deferOriginals:!!this.syncTimeline?.cached&&!this.syncTimeline.syncTarget.offline,fileUrl:item=>{const file=(this.sessionFiles||[]).find(file=>file.reference===item.path||file.references?.includes(item.path));return file?this.workbench.url(this.workbench.current,'download',file.path):null;},url:item=>{if(message.role==='activity'&&document.documentElement.dataset.showToolImages==='false')return null;if(this.syncTimeline?.syncTarget.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;if(!/^[0-9a-f]{64}$/.test(item.desktopId||''))return null;const source=this.path('images/'+item.desktopId,this.sid,this.provider);return {preview:source,original:source};}});
-      node.dataset.key=key;
-      node.hidden=message.kind==='syncProcessPage'?(!message.pageVisible||document.documentElement.dataset.showReasoning==='false'&&document.documentElement.dataset.showProcess==='false'):message.role==='reasoning'||message.kind==='reasoning'
-        ? document.documentElement.dataset.showReasoning==='false'
-        : (message.role==='activity'||message.phase==='commentary')&&document.documentElement.dataset.showProcess==='false';
-      next.set(key,{stamp,node,version:message.version});nodes.push(node);
+      if(!prior||prior.node!==node)renderChatAttachments(node,message.attachments,{offlineTurnId:message.turnId,showToolImages:showToolImages!=='false'||message.role==='user',deferOriginals:!!cachedSync&&!this.syncTimeline.syncTarget.offline,fileUrl:item=>{const file=(this.sessionFiles||[]).find(file=>file.reference===item.path||file.references?.includes(item.path));return file?this.workbench.url(this.workbench.current,'download',file.path):null;},url:item=>{if(message.role==='activity'&&showToolImages==='false')return null;if(this.syncTimeline?.syncTarget.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;if(!/^[0-9a-f]{64}$/.test(item.desktopId||''))return null;const source=this.path('images/'+item.desktopId,this.sid,this.provider);return {preview:source,original:source};}});
+      if(node.dataset.key!==key)node.dataset.key=key;
+      const hideRow=message.kind==='syncProcessPage'?(!message.pageVisible||!showReasoning&&!showProcess):message.role==='reasoning'||message.kind==='reasoning'
+        ? !showReasoning
+        : (message.role==='activity'||message.phase==='commentary')&&!showProcess;
+      if(node.hidden!==hideRow)node.hidden=hideRow;
+      next.set(key,{sharedStamp,stamp,node,version:message.version,text:message.text,truncated:message.truncated,
+        offlinePartial:message.offlinePartial,pageVisible:message.pageVisible,pageLoading:message.pageLoading,
+        pageError:message.pageError,attachments:message.attachments,fileSummary:message.fileSummary,agentEvent:message.agentEvent,
+        forkMessageId:message.forkMessageId,editMessageId:message.editMessageId,revertStepIndex:message.revertStepIndex,
+        revertMessageId:message.revertMessageId,toolName:message.toolName,activityType:message.activityType,commandActions:message.commandActions,
+        timestamp:message.timestamp,activityFiles:message.activityFiles,detailCursor:message.detailCursor,
+        title:message.title,kind:message.kind,role:message.role,model:message.model,effort:message.effort,
+        interaction:message.interaction,activityInputLength:message.activityInputLength,activityOutputOffset:message.activityOutputOffset});
+      nodes.push(node);
     }
-    nodes.splice(0,nodes.length,...chatNodesWithTurnCompletions(this.messageList,nodes,messages,{viewport:this.messages,responsive:true,compact:this.compact,following:this.reading?.following,live:this.freshDetail&&!window.OfflineChatReader?.enabled,onDisclosure:(id,open)=>this.syncTimeline?.sync.disclosure(id,open)}));
-    if(this.historyPage?.hasMore){const older=this.button(this.historyRetry?'历史加载失败，点击重试':this.historyBusy?'正在读取…':'加载更早内容',()=>this.loadOlderHistory());older.classList.add('plain','ds-history-older');older.disabled=!!this.historyBusy;nodes.unshift(older);}this.messageNodes=next;if(!nodes.length&&this.state)nodes.push(this.translated('p','这条聊天还没有消息','muted ds-history-empty'));nodes.push(this.progress);
+    nodes.splice(0,nodes.length,...chatNodesWithTurnCompletions(this.messageList,nodes,messages,{viewport:this.messages,responsive:true,compact:this.compact,following:this.reading?.following,live:this.freshDetail&&!window.OfflineChatReader?.enabled,onDisclosure:(id,open,meta)=>this.syncTimeline?.sync.disclosure(id,open,meta)}));
+    if(this.historyPage?.hasMore){if(!this.historyOlder){this.historyOlder=this.button('',()=>this.loadOlderHistory());this.historyOlder.classList.add('plain','ds-history-older');}const olderText=BridgeI18n.t(this.historyRetry?'历史加载失败，点击重试':this.historyBusy?'正在读取…':'加载更早内容');if(this.historyOlder.textContent!==olderText)this.historyOlder.textContent=olderText;const olderDisabled=!!this.historyBusy;if(this.historyOlder.disabled!==olderDisabled)this.historyOlder.disabled=olderDisabled;nodes.unshift(this.historyOlder);}this.messageNodes=next;if(!nodes.length&&this.state)nodes.push(this.translated('p','这条聊天还没有消息','muted ds-history-empty'));nodes.push(this.progress);
     const kept=nodes.findLast(node=>node.__chatRetained);
     if(this.deferredHistory||this.syncTimeline?.sync.deferred||this.syncTimeline?.sync.needsRefill||kept){
       if(!this.historyNewer){this.historyNewer=this.button('',()=>{});this.historyNewer.classList.add('ds-history-newer');}
@@ -954,7 +1065,8 @@ class DesktopSessionsView {
       };
       nodes.push(this.historyNewer);
     }
-    syncChatMessageNodes(this.messageList,nodes);this.restoreReading();
+    syncChatMessageNodes(this.messageList,nodes);
+    this.restoreReading();
   }
   revert(message){
     const sid=this.sid,stepIndex=message?.revertStepIndex,messageId=message?.revertMessageId,scope=this.writeScope();
