@@ -1,6 +1,6 @@
 use crate::protocol::ip_packet_protocol::NetPacket;
 use crate::protocol::transmission::TransmissionBytes;
-use crate::tunnel_core::server::transport::config::{ConnectConfig, ProtocolType};
+use crate::tunnel_core::server::transport::config::{ConnectConfig, ProtocolType, progress};
 use crate::tunnel_core::server::transport::quic::QuicTransport;
 use crate::tunnel_core::server::transport::tcp::TlsTcpTransport;
 use crate::tunnel_core::server::transport::wss::WssTransport;
@@ -49,9 +49,21 @@ impl TransportClient {
         config: &ConnectConfig,
         timeout: Duration,
     ) -> anyhow::Result<()> {
-        tokio::time::timeout(timeout, self.connect(config))
-            .await
-            .context("timeout")?
+        progress(
+            "vnt.candidate",
+            if config.server_addr().is_ipv4() {
+                "ipv4"
+            } else {
+                "ipv6"
+            },
+        );
+        let connection = tokio::time::timeout(timeout, self.connect(config)).await;
+        match &connection {
+            Ok(Ok(())) => progress("vnt.candidate", "success"),
+            Ok(Err(_)) => progress("vnt.candidate", "failed"),
+            Err(_) => progress("vnt.candidate", "timeout"),
+        }
+        connection.context("timeout")?
     }
     pub async fn connect(&mut self, config: &ConnectConfig) -> anyhow::Result<()> {
         match self {

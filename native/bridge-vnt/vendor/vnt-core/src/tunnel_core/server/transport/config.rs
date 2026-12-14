@@ -238,6 +238,12 @@ impl ConnectRegConfig {
             {
                 Ok(addrs) => {
                     progress("vnt.dns", if addrs.is_empty() { "empty" } else { "success" });
+                    if addrs.iter().any(|address| address.is_ipv4()) {
+                        progress("vnt.dns", "ipv4");
+                    }
+                    if addrs.iter().any(|address| address.is_ipv6()) {
+                        progress("vnt.dns", "ipv6");
+                    }
                     addrs
                 }
                 Err(error) => {
@@ -256,6 +262,9 @@ impl ConnectRegConfig {
                 default_interface: self.default_interface.clone(),
             }));
         }
+        prefer_ipv4(&mut connect_configs, |candidate| {
+            candidate.server_addr().is_ipv4()
+        });
         if connect_configs.is_empty() {
             bail!(
                 "no server address resolved for {}",
@@ -264,6 +273,9 @@ impl ConnectRegConfig {
         }
         Ok(connect_configs)
     }
+}
+fn prefer_ipv4<T>(candidates: &mut [T], mut is_ipv4: impl FnMut(&T) -> bool) {
+    candidates.sort_by_key(|candidate| !is_ipv4(candidate));
 }
 /// 解析动态 DNS TXT 记录中的协议前缀。
 /// wss:// 映射到 Wss，以使用 WebSocket 握手与帧格式。
@@ -294,7 +306,29 @@ impl ConnectConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn resolved_candidates_keep_ipv4_before_ipv6_without_reordering_families() {
+        let mut addresses = vec![
+            IpAddr::V6("2001:db8::1".parse::<Ipv6Addr>().unwrap()),
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
+            IpAddr::V6("2001:db8::2".parse::<Ipv6Addr>().unwrap()),
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)),
+        ];
+
+        prefer_ipv4(&mut addresses, IpAddr::is_ipv4);
+
+        assert_eq!(
+            addresses,
+            vec![
+                IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
+                IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)),
+                IpAddr::V6("2001:db8::1".parse::<Ipv6Addr>().unwrap()),
+                IpAddr::V6("2001:db8::2".parse::<Ipv6Addr>().unwrap()),
+            ]
+        );
+    }
 
     #[test]
     fn registration_request_reads_latest_shared_ip_and_identity() {

@@ -12,7 +12,7 @@ fn allowed(stage: &str, state: &str) -> bool {
         "api.transport" | "api.bindings" | "api.other" | "business.connect" | "business.authorize"
         | "business.session" | "vnt.settings" | "vnt.local" | "vnt.stream" | "vnt.dns"
         | "vnt.tcp" | "vnt.tls" | "vnt.wss" | "vnt.registration" | "vnt.server"
-        | "vnt.quic" | "vnt.service" | "notice.read" | "notice.snapshot" | "notice.subscribe"
+        | "vnt.quic" | "vnt.service" | "vnt.candidate" | "notice.read" | "notice.snapshot" | "notice.subscribe"
         | "workbench.auth" => &["start", "end", "success", "failed", "timeout", "cancelled", "offline",
             "rejected", "invalid", "http_2xx", "http_401", "http_402", "http_403", "http_429",
             "http_503", "http_5xx", "http_other", "network", "relay", "tls", "forward", "backoff",
@@ -67,6 +67,8 @@ mod tests {
     #[test]
     fn only_fixed_transport_diagnostics_are_admitted() {
         assert!(allowed("vnt.tcp", "ipv6"));
+        assert!(allowed("vnt.candidate", "ipv4"));
+        assert!(allowed("vnt.candidate", "timeout"));
         assert!(allowed("business.connect", "http_403"));
         assert!(allowed("workbench.auth", "forward"));
         assert!(!allowed("vnt.tcp", "198.51.100.7 token=secret"));

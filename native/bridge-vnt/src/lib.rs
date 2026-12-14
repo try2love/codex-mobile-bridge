@@ -4,7 +4,6 @@ pub mod notice;
 mod probe;
 use anyhow::{Context, Result, bail, ensure};
 pub use probe::{PROBE_POLICY, ProbeRole};
-pub use vnt_core::tunnel_core::server::transport::config::observe_connections;
 use serde::{Deserialize, Serialize};
 use std::{
     net::Ipv4Addr,
@@ -21,12 +20,16 @@ use vnt_core::{
     tls::verifier::CertValidationMode,
     tunnel_core::server::transport::config::{ProtocolAddress, SecretHeaders, progress},
 };
+pub use vnt_core::tunnel_core::server::transport::config::observe_connections;
 
 pub const PROTOCOL: &str = "vnt-v1";
 pub const MOBILE_SERVICE: &str = "bridge.mobile.v1";
 pub const WEB_SERVICE: &str = "bridge.web.v1";
 pub const REMOTE_DESKTOP_SERVICE: &str = "bridge.remote-desktop.v1";
 pub type ReliableStream = tokio::io::Join<RecvStream, SendStream>;
+// Allow a stalled first IP family (10s) to fail before the next address-family
+// candidate is cancelled by the waiting application stream.
+const PEER_STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Supplied only by an authenticated Bridge session response. Intentionally no Debug.
 #[derive(Clone, Deserialize, Serialize)]
@@ -338,7 +341,7 @@ impl Runtime {
             .filter(|c| c.close_reason().is_none());
         let conn = match existing {
             Some(c) => c,
-            None => tokio::time::timeout(Duration::from_secs(10), async {
+            None => tokio::time::timeout(PEER_STARTUP_TIMEOUT, async {
                 // Registration may finish before the authenticated peer list.
                 // Starting QUIC early drops its first flight and incurs PTO.
                 while !self.0.api.is_direct(&self.0.peer)
@@ -416,5 +419,16 @@ impl Runtime {
     }
     pub async fn read_datagram(&self) -> Result<bytes::Bytes> {
         bail!("service disabled")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PEER_STARTUP_TIMEOUT;
+    use std::time::Duration;
+
+    #[test]
+    fn peer_startup_budget_covers_two_sequential_address_attempts() {
+        assert!(PEER_STARTUP_TIMEOUT >= Duration::from_secs(25));
     }
 }
