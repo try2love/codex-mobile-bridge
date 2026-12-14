@@ -76,6 +76,8 @@ from bridge.features.sessions.goal import GoalRPC, GoalError, GoalUnavailable, G
 from bridge.features.workspace.uploads import Uploads, image_type
 from bridge.clients.codex.remote import upload_file
 
+DESKTOP_SNAPSHOT_TIMEOUT = 1.5
+
 
 class SubmissionRejected(ValueError):
     """The request was rejected before any submission was recorded or sent."""
@@ -3867,7 +3869,7 @@ class Bridge:
                 pass
         return False
 
-    def _attach(self, session, timeout=1.5):
+    def _attach(self, session, timeout=DESKTOP_SNAPSHOT_TIMEOUT):
         with session.condition:
             probe_sequence = session.owner_probe_sequence
             epoch = session.connection_epoch
@@ -4208,8 +4210,14 @@ class Bridge:
                             session.discovering = True
                         try:
                             if self.ipc.activate(session.id):
-                                if not session.connected:
-                                    raise IPCError('远程桌面快照尚未就绪，请重新连接')
+                                # Hosted follow is asynchronous. A subscription
+                                # alone never confirms the remote writer.
+                                with session.condition:
+                                    session.condition.wait_for(
+                                        lambda: session.connected or not session.discovering or self.closed.is_set(),
+                                        timeout=DESKTOP_SNAPSHOT_TIMEOUT)
+                                    if not session.connected:
+                                        raise IPCError('远程桌面快照尚未就绪，请重新连接')
                                 return session
                         finally:
                             with session.condition:

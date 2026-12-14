@@ -263,6 +263,51 @@ class RemoteDesktopTests(unittest.TestCase):
         old_worker.join(timeout=2)
         self.assertFalse(old_worker.is_alive())
 
+    def test_hosted_follow_pins_the_discovered_owner_before_sending(self):
+        self.ipc.legacy.hosted = True
+        self.ipc.legacy.connect.side_effect = None
+        self.ipc.legacy.owner = Mock(return_value='owner')
+
+        def publish(*args):
+            for sender in ('wrong', 'owner'):
+                self.ipc.legacy.on_event({'method': 'thread-stream-state-changed', 'sourceClientId': sender,
+                                          'params': {'hostId': HOST, 'conversationId': SID}})
+        self.ipc.legacy.follow = Mock(side_effect=publish)
+        self.ipc.activate(SID)
+        self.assertEqual([event['sourceClientId'] for event in self.events], ['owner'])
+        self.ipc.legacy.request = Mock()
+        with self.assertRaises(IPCError):
+            self.ipc.request('thread-follower-stop-turn', {'conversationId': SID}, 'wrong', HOST)
+        self.ipc.legacy.request.assert_not_called()
+
+    def test_remote_explicit_follow_waits_for_the_hosted_snapshot(self):
+        self.ipc.activate(SID)
+        event = {**self.events[-1], 'sourceClientId': 'owner'}
+        with tempfile.TemporaryDirectory(dir='.tmp') as folder:
+            bridge = Bridge(Path(folder), Path(folder)/'bridge', host=HOST, alias='fixture', cli_sessions=Mock())
+            session = bridge.live[SID] = LiveSession(SID)
+            session.saved_cwd = '/original/project'
+            session.saved_provider = 'original-provider'
+            bridge.session = Mock(return_value=session)
+            bridge._attach = Mock()
+            bridge.ipc = Mock(hosted=True)
+            bridge.ipc.endpoint_changed.return_value = False
+            bridge.ipc.activate.return_value = True
+
+            def publish(predicate, timeout):
+                self.assertFalse(predicate())
+                bridge._event(event)
+                return predicate()
+            try:
+                with patch.object(session.condition, 'wait_for', side_effect=publish):
+                    self.assertIs(bridge.activate(SID), session)
+                self.assertTrue(session.connected)
+                self.assertEqual(session.owner, 'owner')
+                bridge.ipc.activate.assert_called_once_with(SID)
+                bridge.cli_sessions.attach.assert_not_called()
+            finally:
+                bridge.close()
+
 
 class RemoteBridgeTests(unittest.TestCase):
     def test_service_accepts_remote_snapshot_after_failed_passive_follow(self):

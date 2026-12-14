@@ -259,7 +259,7 @@ class RemoteDesktopIPC:
         self.host, self.on_event, self.on_disconnect = host, on_event, on_disconnect
         self.lock = threading.RLock()
         self.connect_lock = threading.RLock()
-        self.legacy = DesktopIPC(path, on_event, on_disconnect, codex_home=home)
+        self.legacy = DesktopIPC(path, self._desktop_event, on_disconnect, codex_home=home)
         self.native = RemoteDesktopSessions(home, alias, store, self._state, self._disconnected)
         self.native_mode = False
         self.generation = None
@@ -354,15 +354,36 @@ class RemoteDesktopIPC:
             raise IPCError('no-client-found')
         return self.generation
 
+    def _desktop_event(self, message):
+        if message.get('method') == 'thread-stream-state-changed':
+            params = message.get('params')
+            if not isinstance(params, dict) or params.get('hostId') != self.host:
+                return
+            with self.lock:
+                if self.native_mode:
+                    return
+                if self.legacy.hosted:
+                    thread_id = params.get('conversationId')
+                    if not isinstance(thread_id, str) or not self._owns(thread_id, message.get('sourceClientId')):
+                        return
+        self.on_event(message)
+
+    def _owns(self, thread_id, owner):
+        return bool(owner) and self.thread_owners.get(thread_id) == owner
+
     def follow(self, thread_id, owner, enabled=True, host='local'):
         self._host(host)
         if not self.native_mode:
-            result = self.legacy.follow(thread_id, owner, enabled, host)
-            with self.lock:
-                if enabled and owner:
+            # The first snapshot can arrive before the send returns. Keep
+            # the binding on uncertain delivery until release or reconnect.
+            if enabled and owner:
+                with self.lock:
                     self.thread_owners[thread_id] = owner
-                elif not enabled and self.thread_owners.get(thread_id) == owner:
-                    self.thread_owners.pop(thread_id, None)
+            result = self.legacy.follow(thread_id, owner, enabled, host)
+            if not enabled:
+                with self.lock:
+                    if self._owns(thread_id, owner):
+                        self.thread_owners.pop(thread_id, None)
             return result
         try:
             if not enabled:
@@ -382,9 +403,14 @@ class RemoteDesktopIPC:
 
     def request(self, method, params, target=None, host='local', timeout=15, **kwargs):
         self._host(host)
-        if not self.native_mode:
-            return self.legacy.request(method, params, target, host, timeout, **kwargs)
         thread_id = params.get('conversationId')
+        if not self.native_mode:
+            with self.lock:
+                if self.legacy.hosted and thread_id and not self._owns(thread_id, target):
+                    error = IPCError('远程桌面会话归属已变化，请重新连接')
+                    error.not_sent = True
+                    raise error
+            return self.legacy.request(method, params, target, host, timeout, **kwargs)
         if target != self.generation or thread_id not in self.following:
             error = IPCError('原生桌面 owner 尚未核验')
             error.not_sent = True
