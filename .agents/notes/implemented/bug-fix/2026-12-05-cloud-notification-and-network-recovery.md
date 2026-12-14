@@ -103,7 +103,7 @@ build 147 将整个解析出的连接候选列表稳定排序为 IPv4 优先，�
 
 0506 最终安装包的 app.asar 相对 0504 仅改变 package.json（Test 版本与入口）并新增 Test 入口，网关和 VNT 二进制逐字节一致。两次通过系统普通入口启动并从界面启动 Test 网关后，子进程都继承云域名排除规则；第二次的七个实际云请求均返回 200，耗时 18.4–54.3 ms，包含 notice_changed 和 notice_reply。正式版 8787 实例及安装文件摘要、UI 工作树 HEAD 与干净状态、Test 配置/账号/绑定摘要和系统代理摘要均保持。桌面安装为 0506，安卓沿用 0505；本次不重新构建相同安卓运行时。可复核记录位于本任务 .tmp 的 0506-final-verification.json，真实深度休眠与长期切网验收仍待手机反馈。
 
-build 147 的候选排序测试验证混合 IPv4／IPv6 结果先列 IPv4、并保持各族内部顺序；独立 VNT transport 测试与 25 秒等待预算测试各一项通过。共享 Rust 测试 32 项通过；Windows 上的 `sealed_vault_roundtrip_corruption_and_wrong_key` 因对目录执行 `sync_all()` 返回拒绝访问而单独跳过，这不是本次代码路径。移动 Node 回归 140 项、iOS 发布包边界六项通过。服务器的 `vnt.candidate` 授权上传测试在隔离 PostgreSQL 中通过。MacOS Xcode 构建、最终未签名 IPA 与真机 IPv4／IPv6 回退行为仍以 build 147 CI 和用户安装后的现场日志为准。
+build 147 的候选排序测试验证混合 IPv4／IPv6 结果先列 IPv4、并保持各族内部顺序；独立 VNT transport 测试与 25 秒等待预算测试各一项通过。共享 Rust 测试 32 项通过；Windows 上的 `sealed_vault_roundtrip_corruption_and_wrong_key` 因对目录执行 `sync_all()` 返回拒绝访问而单独跳过，这不是本次代码路径。移动 Node 回归 140 项、iOS 发布包边界六项通过。服务器的 `vnt.candidate` 授权上传测试在隔离 PostgreSQL 中通过。[GitHub Actions 49295098212](https://github.com/mc373906408/codex-mobile-bridge/actions/runs/49295098212) 的完整 macOS Rust 测试、Xcode iPhone 构建、路径隐私检查和上传均成功。build 147 IPA 内主 App、活动扩展和通知扩展都核实为 2.2.3/build 147；未签名 IPA SHA-256 为 `6b403d3e1d362812939132d50b9afd9998f337d8dc3034c081acf35c684821eb`，源码 ZIP SHA-256 为 `283364316a4dca0f4bc43d8560827869297695ee3f96f8b404006e2a4a58ffde`，七个关键源码文件与产品提交 `6d07dbbafac2acb7916be15a69dbe57cb1b3a43c` 逐字节一致。未签名包须用原签名身份安装；真机 IPv4 可达和 IPv6 回退仍待安装后报告验证。
 
 ## Consequences
 
