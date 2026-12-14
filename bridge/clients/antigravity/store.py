@@ -1463,13 +1463,17 @@ class AntigravityStore:
             initial_turn_status=initial_turn_status,
             initial_turn_completion_known=initial_turn_completion_known,
         )
-        return {
+        live_progress = turns[-1].pop('_liveProgress', None) if (session_active and before_index is None and turns) else None
+        result = {
             'messages': messages,
             'turns': turns,
             'history': {'hasMore': has_more, 'before': next_before},
             'contextUsage': usage,
             '_lastStepIndex': last_step_index,
         }
+        if live_progress is not None:
+            result['liveProgress'] = live_progress
+        return result
 
     @staticmethod
     def _extract_image_uri(jsonl_path, target_step, target_media):

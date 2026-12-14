@@ -931,6 +931,8 @@ class Antigravity:
                         )
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
+            if session['status'] == 'active' and not body.get('historyBefore') and isinstance(page.get('liveProgress'), dict):
+                session['liveProgress'] = dict(page['liveProgress'])
             if not background and not session['readOnly'] and not body.get('historyBefore'):
                 try:
                     ctx_meta = self.cli.context_window_metadata(cid, surface=surface, step_count=row.get('stepCount'))

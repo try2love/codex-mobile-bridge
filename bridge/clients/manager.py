@@ -52,6 +52,18 @@ ANTIGRAVITY_MODEL_REFRESH_SECONDS = 60
 
 LIFECYCLE_GATE_WAIT = 2
 
+_SYNC_DETAIL_LOCAL = threading.local()
+
+
+@contextmanager
+def _sync_detail_scope():
+    previous = getattr(_SYNC_DETAIL_LOCAL, 'active', False)
+    _SYNC_DETAIL_LOCAL.active = True
+    try:
+        yield
+    finally:
+        _SYNC_DETAIL_LOCAL.active = previous
+
 
 CLIENT_SETTINGS_UNREADABLE = '网关客户端设置无法读取。请恢复当前用户对 {path} 的读取权限，然后重启网关。'
 CLIENT_SETTINGS_FALLBACK = 'settings.user.json'
@@ -1681,6 +1693,34 @@ class DesktopSessions:
         return result
 
     @staticmethod
+    def _merge_turn_file_changes(turn, changes, basis='recorded'):
+        existing = turn.get('fileChanges')
+        by_path = {row['path']: dict(row) for row in existing} if isinstance(existing, list) else {}
+        order = list(by_path.keys())
+        for item in changes:
+            if not isinstance(item, dict) or not item.get('path'):
+                continue
+            path = item['path']
+            added = int(item.get('added') or 0)
+            removed = int(item.get('removed') or 0)
+            diff = str(item.get('diff') or '')
+            if path not in by_path:
+                by_path[path] = {'path': path, 'added': added, 'removed': removed, 'diff': diff}
+                order.append(path)
+            else:
+                prev = by_path[path]
+                prev['added'] += added
+                prev['removed'] += removed
+                if diff:
+                    joined = f"{prev['diff']}\n{diff}".strip() if prev['diff'] else diff
+                    if len(joined) > 24000:
+                        joined = joined[:24000].rsplit('\n', 1)[0] + '\n\\ ...（补丁过长，已截断）'
+                    prev['diff'] = joined
+        if by_path:
+            turn['fileChanges'] = [by_path[path] for path in order]
+            turn['fileChangesBasis'] = basis or 'recorded'
+
+    @staticmethod
     def _history_turns(messages, session):
         # Native adapters may expose only one loaded window. Do not invent an
         # older source cursor or connect/resume a writer to obtain one.
@@ -1703,8 +1743,13 @@ class DesktopSessions:
                 turns[-1]['status'] = message['turnStatus']
                 turns[-1]['completionKnown'] = (message.get('turnCompletionKnown') is not False and
                                                message['turnStatus'] in ('completed', 'interrupted', 'failed'))
-            normalized = dict(message, kind=message.get('kind') or message.get('type') or message.get('role', 'unknown'))
+            raw_changes = message.get('_turnFileChanges')
+            raw_basis = message.get('_turnFileChangesBasis')
+            normalized = {k: v for k, v in message.items() if k not in ('_turnFileChanges', '_turnFileChangesBasis')}
+            normalized['kind'] = message.get('kind') or message.get('type') or message.get('role', 'unknown')
             turns[-1]['messages'].append(normalized)
+            if isinstance(raw_changes, list) and raw_changes:
+                DesktopSessions._merge_turn_file_changes(turns[-1], raw_changes, raw_basis)
             for source, target in (('turnStartedAt', 'startedAt'), ('turnCompletedAt', 'completedAt')):
                 if message.get(source) is not None:
                     turns[-1][target] = message[source]
@@ -1840,7 +1885,8 @@ class DesktopSessions:
         # A single stable native tail shape lets subsequent process, body or
         # older requests independently revalidate the scan against its source.
         file_revision = DesktopSessions._history_transcript_revision(provider, adapter, sid)
-        newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
+        with _sync_detail_scope():
+            newest = self.call(provider, 'detail', sid, {'historyLimit': 40, **native_options})
         if adapter is None:
             with self.read_lock:
                 constructed = getattr(self, 'adapters', {}).get(provider)
@@ -1896,8 +1942,9 @@ class DesktopSessions:
                     current_signature = tail
                 else:
                     try:
-                        native = self.call(provider, 'detail', sid, {
-                            'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
+                        with _sync_detail_scope():
+                            native = self.call(provider, 'detail', sid, {
+                                'historyLimit': 100, 'historyBefore': native_cursor, **native_options})
                     except ValueError:
                         if scan:
                             return {'pending': True, 'scanReset': True}
@@ -2026,7 +2073,8 @@ class DesktopSessions:
                                  if key[:3] == scope and value.epoch == epoch), None)
         if native_body is None:
             native_body = {key: body[key] for key in ('historyBefore', 'historyLimit') if key in body}
-        value = self.call(provider, 'detail', sid, native_body)
+        with _sync_detail_scope():
+            value = self.call(provider, 'detail', sid, native_body)
         turns = DesktopSessions._history_turns(value.get('messages', []), value.get('session') or {})
         session = value.get('session') or {}
         before = native_body.get('historyBefore')
@@ -2190,6 +2238,19 @@ class DesktopSessions:
             return self._catalog_models(provider, sid, body)
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
+            if action == 'detail' and not getattr(_SYNC_DETAIL_LOCAL, 'active', False) and isinstance(result, dict):
+                if isinstance(result.get('messages'), list):
+                    for message in result['messages']:
+                        if isinstance(message, dict):
+                            message.pop('_turnFileChanges', None)
+                            message.pop('_turnFileChangesBasis', None)
+                if isinstance(result.get('turns'), list):
+                    for turn in result['turns']:
+                        if isinstance(turn, dict) and isinstance(turn.get('messages'), list):
+                            for message in turn['messages']:
+                                if isinstance(message, dict):
+                                    message.pop('_turnFileChanges', None)
+                                    message.pop('_turnFileChangesBasis', None)
             if action == 'list':
                 result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row)
                                       for row in result.get('sessions', [])]
