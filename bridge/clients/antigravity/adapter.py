@@ -17,6 +17,7 @@ from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
 from .hook_ipc import HookIPCServer
 from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id
+from .quota import account_usage
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
 from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
@@ -298,14 +299,65 @@ class Antigravity:
             accounts.append({'id': identifier, 'surface': surface,
                              'name': label+' · '+(user.get('name') or identity),
                              'email': user.get('email') or '', 'kind': 'official',
-                             'saved': False, 'canReadQuota': False})
+                             'saved': False, 'canReadQuota': True})
         return {'accounts': accounts, 'activeIds': [row['id'] for row in accounts],
                 'activeId': accounts[0]['id'] if accounts else None,
                 'current': {'name': ' / '.join(row['name'] for row in accounts)},
                 'readOnly': True, 'canImport': False, 'canSwitch': False,
-                'capabilities': {'addApi': False, 'quota': False},
+                'capabilities': {'addApi': False, 'quota': True},
                 'message': '；'.join(notices),
                 'enrollmentHint': 'APP、CLI、IDE 的登录状态分别读取。请在对应原客户端登录或切换账号，再刷新此页。'}
+
+    def account_quota(self, surface='app', *, refresh=False):
+        """Read current quota snapshot alongside verified native account identity."""
+        if surface not in SURFACE_LABELS:
+            raise ValueError('Antigravity 来源无效')
+        with self._request_scope():
+            if not self._available(surface):
+                return {'surface': surface, 'email': '', 'userId': '', 'snapshot': {'groups': [], 'status': 'unavailable'}}
+            snap = self.cli.quota_snapshot(surface, refresh=refresh)
+            user = {}
+            try:
+                user = self.cli.user_status(surface, refresh=False)
+            except (OSError, ValueError, BridgeUnavailable):
+                user = {}
+        return {
+            'surface': surface,
+            'email': (user.get('email') or '').strip() if isinstance(user, dict) else '',
+            'userId': str(user.get('userId') or '').strip() if isinstance(user, dict) else '',
+            'snapshot': snap,
+        }
+
+    def quota_snapshots(self):
+        """Non-blocking cached quota snapshots across live surfaces for reminder monitoring."""
+        seen = set()
+        results = []
+        with self._request_scope():
+            for surface, label in SURFACE_LABELS.items():
+                if not self._available(surface):
+                    continue
+                try:
+                    user = self.cli.user_status(surface, refresh=False)
+                    identity = user.get('email') or user.get('userId')
+                    if not isinstance(identity, str) or not identity:
+                        continue
+                    acct_hash = hashlib.sha256(identity.encode()).hexdigest()
+                    if acct_hash in seen:
+                        continue
+                    snap = self.cli.quota_snapshot(surface, refresh=False)
+                except (OSError, ValueError, BridgeUnavailable):
+                    continue
+                usage = account_usage(snap)
+                if usage.get('status') != 'ready' or not usage.get('limits'):
+                    continue
+                seen.add(acct_hash)
+                results.append({
+                    'id': f'antigravity:{acct_hash}',
+                    'accountKey': acct_hash,
+                    'label': f'Antigravity ({label})',
+                    'usage': usage,
+                })
+        return results
 
     def project_environments(self):
         return [{'surface': row['key'], 'host': 'local', 'hostLabel': '此电脑', 'name': row['name'],

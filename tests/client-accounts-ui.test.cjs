@@ -357,3 +357,20 @@ test('model quota pools and aligned windows use shared display for every provide
   ui.panel.dispose();
  }
 });
+
+test('antigravity account card shows dual-pool quota and quota-specific refresh copy',async()=>{
+ const ui=fixture({provider:'antigravity'}),usage={status:'ready',source:'native',checkedAt:1000,
+  limits:[{id:'gemini-models',name:'Gemini Models',windows:[{kind:'5h',windowDurationMins:300,remainingPercent:52},{kind:'weekly',windowDurationMins:10080,remainingPercent:88}]},
+   {id:'claude-gpt',name:'Claude and GPT models',windows:[{kind:'5h',windowDurationMins:300,remainingPercent:100}]}]};
+ const listSnap={...snapshot([{...row('current','official',usage),canReadQuota:true}]),capabilities:{addApi:false,quota:true}};
+ ui.setValue(listSnap);
+ await ui.panel.resume();
+ assert.deepEqual(ui.calls.map(c=>c.action),['list','details']);
+ assert.match(ui.text(),/剩余额度/);
+ assert.doesNotMatch(ui.text(),/账户余额|余额查询/);
+ assert.match(ui.text(),/Gemini Models/);
+ assert.match(ui.text(),/Claude and GPT models/);
+ const refreshBtn=ui.all().find(n=>n.tag==='button'&&n.className==='accounts-usage-refresh');
+ assert.equal(refreshBtn.title,'刷新额度');
+ ui.panel.dispose();
+});

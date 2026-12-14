@@ -4247,6 +4247,19 @@ class DesktopSessions:
             if self.gateway_running and self.enabled(provider):
                 self.adapters[provider].reconnect()
 
+    def antigravity_quota_snapshots(self):
+        """Read non-blocking Antigravity quota snapshots across live surfaces for reminder polling."""
+        if not self.gateway_running or self.closed.is_set() or not self.enabled('antigravity'):
+            return []
+        adapter = self.adapters.get('antigravity') if getattr(self, 'adapters', None) else None
+        reader = getattr(adapter, 'quota_snapshots', None)
+        if not callable(reader):
+            return []
+        try:
+            return reader()
+        except (OSError, ValueError, BridgeUnavailable):
+            return []
+
     def client_accounts(self, provider, value):
         operation = value.get('operation', 'list')
         if provider == 'antigravity':
@@ -4254,10 +4267,17 @@ class DesktopSessions:
             adapter = self.adapters[provider]
             key = (provider, str(adapter.home))
             if key not in self.account_stores:
-                self.account_stores[key] = AntigravityAccounts(adapter.directory/'accounts', adapter.home, adapter.accounts)
+                self.account_stores[key] = AntigravityAccounts(
+                    adapter.directory/'accounts',
+                    adapter.home,
+                    adapter.accounts,
+                    quota_reader=lambda surface='app', refresh=False, a=adapter: a.account_quota(surface=surface, refresh=refresh),
+                )
             store = self.account_stores[key]
             if operation == 'list':
                 result = store.public()
+            elif operation == 'details':
+                result = store.details(value.get('id'), refresh=value.get('refresh') is True)
             elif operation == 'edit':
                 return store.edit(value.get('id'))
             elif operation in ('import-current', 'switch', 'rename', 'remove'):
