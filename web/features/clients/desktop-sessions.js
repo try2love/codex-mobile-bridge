@@ -668,9 +668,15 @@ class DesktopSessionsView {
       args:true,
     }));
     const seen=new Set(result.map(row=>row.id));
-    for(const [id,fallbackLabel] of [['plan','计划模式'],['goal','目标模式'],['compact','压缩上下文']]){
+    for(const [id,fallbackLabel] of [['plan','计划模式'],['goal','目标模式']]){
       if(seen.has(id))continue;
       result.push({id,label:fallbackLabel,category:'system',enabled,disabledReason,native:true,args:true});
+    }
+    const compact=result.find(row=>row.id==='compact');
+    if(compact){
+      const action=this.contextUsage.compactAction();
+      if(!action)return result.filter(row=>row!==compact);
+      if(!action.enabled)Object.assign(compact,action);
     }
     return result;
   }
@@ -771,7 +777,7 @@ class DesktopSessionsView {
       capabilities:preview||this.state?.readOnly?undefined:this.state?.capabilities,
       connected:!preview&&this.freshDetail&&this.canMutate()||undefined,
       offline:!!window.OfflineChatReader?.enabled||this.contextOffline===true,
-      preview:!!preview||!this.freshDetail,busy:!!this.busy||this.provider==='antigravity'&&this.state?.status==='active'
+      preview:!!preview||!this.freshDetail,busy:!!this.busy
     }:null);
   }
   contextDetails(){this.contextUsage.open();}

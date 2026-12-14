@@ -401,6 +401,14 @@ class RemoteDesktopIPC:
         except AppServerError as exc:
             raise IPCError(str(exc)) from exc
 
+    def preflight_compact(self, thread_id, target):
+        from bridge.features.sessions.model import codex_compaction_ready
+        if target != self.generation or thread_id not in self.following:
+            raise IPCError('原生桌面 owner 尚未核验')
+        self.native._check_joined_identity(thread_id)
+        if not codex_compaction_ready(self.native.refresh(thread_id)):
+            raise ValueError('请等待当前 Codex 任务结束后再压缩上下文')
+
     def request(self, method, params, target=None, host='local', timeout=15, **kwargs):
         self._host(host)
         thread_id = params.get('conversationId')

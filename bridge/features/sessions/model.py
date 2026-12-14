@@ -381,6 +381,24 @@ def permission_mode(state, *, legacy_reviewer=False):
     return 'custom'
 
 
+def codex_compaction_ready(state):
+    """Only compaction may recover a failed session without treating it as idle."""
+    runtime = state.get('threadRuntimeStatus') or {}
+    turns = ordered_turns(state)
+    if (runtime.get('type') not in ('idle', 'systemError') or runtime.get('activeFlags', []) != []
+            or pending_requests(state) or any(t.get('status') == 'inProgress' or t.get('willRetry') for t in turns)):
+        return False
+    if turns and turns[-1].get('status') not in ('failed', 'interrupted', 'completed'):
+        return False
+    if runtime['type'] == 'idle':
+        return True
+    # An error event can precede the end of the native turn.
+    last = turns[-1] if turns else {}
+    finished = last.get('turnCompletedAtMs', last.get('completedAt'))
+    return bool(isinstance(last.get('turnId'), str) and last['turnId']
+                and type(finished) in (int, float) and finished > 0)
+
+
 def resumable_turn(state):
     """Match the native composer's interrupted/transient-error continuation."""
     turns = ordered_turns(state)

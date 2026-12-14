@@ -52,6 +52,7 @@ from bridge.features.sessions.create import (
 from bridge.features.sessions.archive import ArchiveCommands
 from bridge.features.sessions.deletion import DeleteCommands, deletion_scope, delete_native
 from bridge.features.sessions.compaction import CompactCommands
+from bridge.features.sessions.model import codex_compaction_ready
 from bridge.features.sessions.quota_continue import candidate as quota_candidate, CONTINUE_TEXT, quota_windows, scope_stamp, QuotaDeferred
 from bridge.features.sessions.cli_release import ReleasedSessions
 from bridge.features.sessions.cli_force import CliForce, maintenance_daemon_status
@@ -331,7 +332,10 @@ class LiveSession:
             result["rebuildRecommended"] = self.rebuild_recommended and not self.connected
             result["desktopRestartRecommended"] = self.desktop_restart_recommended and not self.connected
             result["connecting"] = self.connecting
-            result['capabilities'] = {'compact': self.connected and result['status'] == 'idle' and not result['requests']}
+            supported = bool(self.connected and self.owner and not (self.access or {}).get('readOnly'))
+            result['capabilities'] = {'compactSupported': supported,
+                                      'compact': supported and not self.activating and not self.connecting
+                                      and not result['requests'] and codex_compaction_ready(source)}
             result["activating"] = self.activating
             result["loadingHistory"] = self.state is None and self.history_state is None
             if self.access is not None:
@@ -1426,7 +1430,8 @@ class Bridge:
             target.store.poll_results.clear()
 
     def assert_desktop_idle(self, timeout=20, identifiers=None, allow_missing_ipc=False, allow_stopped_app=False,
-                            *, desktop_only=False, desktop_executable=None, validate_state=None, allow_quota_error=False):
+                            *, desktop_only=False, desktop_executable=None, validate_state=None, allow_quota_error=False,
+                            compact_owner=None):
         """Passively check every desktop owner before an application shutdown.
 
         The caller holds the account operation gate until shutdown completes.
@@ -1623,10 +1628,11 @@ class Bridge:
                 if (runtime in ('active', 'running', 'waiting', 'busy') or pending_requests(state)
                         or any(turn.get('status') == 'inProgress' for turn in ordered_turns(state))):
                     raise ValueError(busy)
-                if runtime != 'idle':
-                    # Quota failures are native systemError states, not idle.
-                    # Only the quota continuation preflight may admit this exact
-                    # terminal state, and it must still prove the quota failure.
+                if compact_owner is not None:
+                    if record['owner'] != compact_owner or not codex_compaction_ready(state):
+                        raise TaskStateUnavailable(unknown)
+                elif runtime != 'idle':
+                    # Preserve the stricter general lifecycle and quota checks.
                     eligible_error = (runtime == 'systemError' and allow_quota_error and validate_state is not None
                                       and quota_candidate(SimpleNamespace(connected=True, runtime='desktop', origin='desktop',
                                           owner=record['owner'], state=state)) is not None)
@@ -1676,6 +1682,8 @@ class Bridge:
                                            deadline=min(deadline, time.monotonic() + budget))
                 except IPCError as exc:
                     if str(exc) == 'no-client-found':
+                        if compact_owner is not None:
+                            return True
                         if native is not None and native_connection(host, sid) == native:
                             with condition:
                                 if disconnected or time.monotonic() >= deadline:
@@ -4767,6 +4775,8 @@ class Bridge:
                                for k, v in entries if v["status"] in ("queued", "unknown")
                                and k not in activation_ids]
         resume_turn = resumable_turn(session.state or {})
+        if view['submissions']:
+            view['capabilities']['compact'] = False
         if any(v['status'] in ('queued', 'unknown') or resume_turn is not None and v.get('resumeTurnId') == resume_turn
                for _, v in entries):
             view['capabilities']['resumeTask'] = False
@@ -6441,16 +6451,21 @@ class Bridge:
                         raise ValueError('请先连接原会话后再压缩上下文')
                 if session.runtime == 'cli':
                     self.cli_sessions.refresh(thread_id)
+                elif getattr(getattr(self, 'ipc', None), 'native_mode', False) is True:
+                    self.ipc.preflight_compact(thread_id, identity[1])
                 else:
                     try:
-                        self.assert_desktop_idle(timeout=8, identifiers=[thread_id])
+                        self.assert_desktop_idle(timeout=8, identifiers=[thread_id], compact_owner=identity[1])
                     except ValueError as exc:
                         raise ValueError('原生会话忙碌或状态暂不可确认，请稍后再压缩上下文') from exc
+                with self.submit_lock:
+                    if any(key.startswith(thread_id + ':') and row.get('status') in ('queued', 'unknown')
+                           for key, row in self.submissions.items()):
+                        raise ValueError('请等待当前任务结束并核对原会话连接后再压缩上下文')
                 with session.condition:
                     view = session.view()
                     if (not session.connected or identity != (session.runtime, session.owner) or
-                            view['status'] != 'idle' or view['requests'] or
-                            any(turn.get('status') == 'inProgress' for turn in ordered_turns(session.state))):
+                            not view['capabilities']['compact']):
                         raise ValueError('请等待当前任务结束并核对原会话连接后再压缩上下文')
                 return lambda: self._call(session, 'thread-follower-compact-thread', {})
             return self.compact_commands.perform(thread_id, request_id, prepare)

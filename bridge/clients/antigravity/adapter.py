@@ -440,7 +440,8 @@ class Antigravity:
                 'capabilities': {'send': live, 'stop': live, 'models': live, 'effort': live, 'manualModels': live, 'manualEffort': False,
                                  'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
                                  'queue': hooked, 'steer': hooked, 'skills': live, 'multiSkills': live,
-                                 'slashCommands': live, 'compact': live, 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
+                                 'slashCommands': live, 'compactSupported': live, 'compact': live and not active and not queued_count,
+                                 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
                                  'plan': live, 'goal': live, 'goalPause': False, 'goalResume': False, 'goalEdit': False, 'goalCancel': False,
                                  'archive': live, 'unarchive': live}}
 

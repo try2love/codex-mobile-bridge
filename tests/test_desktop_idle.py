@@ -94,6 +94,23 @@ class DesktopIdle(unittest.TestCase):
             self.bridge.assert_desktop_idle()
         self.assertEqual(self.bridge.live, {})
 
+    def test_compaction_only_accepts_settled_error_on_original_owner(self):
+        self.transform_event = lambda message: {**message, 'version': 13}
+        turn = {'turnId': 'failed', 'status': 'failed', 'items': []}
+        self.states[('local', 'desktop-only')] = {
+            'id': 'desktop-only', 'modelProvider': 'openai', 'cwd': '/project',
+            'threadRuntimeStatus': {'type': 'systemError'}, 'requests': [], 'turns': [turn]}
+        def check(owner):
+            self.bridge.assert_desktop_idle(identifiers=['desktop-only'], compact_owner=owner)
+        with self.assertRaises(TaskStateUnavailable):
+            check('owner')
+        turn['completedAt'] = 100
+        check('owner')
+        with self.assertRaises(TaskStateUnavailable):
+            check('changed')
+        with self.assertRaises(TaskStateUnavailable):
+            self.bridge.assert_desktop_idle(identifiers=['desktop-only'])
+
     def test_system_error_is_not_idle_but_quota_only_preflight_can_verify_it(self):
         def v13(message):
             message['version'] = 13

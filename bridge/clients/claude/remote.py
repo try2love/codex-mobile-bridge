@@ -15,7 +15,7 @@ from bridge.clients.claude import model
 from bridge.clients.claude.context import context_fields
 from bridge.clients.claude.history import merge_live_page
 from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_catalog, _cli_catalog,
-                                                _set_cli_settings, _supports_compact, _compact_cli, _supports_rename, _rename_cli, MODES,
+                                                _set_cli_settings, _compact_capabilities, _compact_cli, _supports_rename, _rename_cli, MODES,
                                                 _verify_creation_settings, PERMISSION_OPTIONS, ResumePreflightBlocked)
 from bridge.clients.codex.remote import ssh_command
 from bridge.clients.errors import BridgeUnavailable
@@ -538,7 +538,7 @@ class RemoteClaudeCli:
                         'notice': notice,
                         'capabilities': {**row.get('capabilities', {}), 'resume': not live and not row.get('archived') and ready, 'send': live and public['connectionState'] == 'ready',
                                          'models': live, 'permissions': live, 'stop': live,
-                                         'compact': live and not owned.active and not owned.pending and _supports_compact(owned.catalog),
+                                         **_compact_capabilities(owned if live else None),
                                          'attachments': True, 'queue': False, 'steer': False, 'skills': live,
                                          'rename': public['capabilities']['rename']}}
             if row.get('archived'):

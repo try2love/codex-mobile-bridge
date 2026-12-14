@@ -66,6 +66,20 @@ class RemoteDesktopTests(unittest.TestCase):
         self.assertFalse(any(m == 'thread/resume' for m, _ in self.client.sent))
         self.assertEqual(self.events, [])
 
+    def test_compact_preflight_reads_the_joined_remote_owner_without_restarting(self):
+        self.assertTrue(self.ipc.activate(SID))
+        self.client.sent.clear()
+        with self.assertRaises(IPCError):
+            self.ipc.preflight_compact(SID, 'stale')
+        self.client.thread['status'] = {'type': 'active'}
+        with self.assertRaises(ValueError):
+            self.ipc.preflight_compact(SID, self.ipc.client_id)
+        self.client.thread['status'] = {'type': 'systemError'}
+        self.client.thread['turns'] = [{'id': 't', 'status': 'failed', 'completedAt': 123}]
+        self.ipc.preflight_compact(SID, self.ipc.client_id)
+        self.assertEqual({m for m, _ in self.client.sent}, {'thread/read'})
+        self.assertEqual([p['threadId'] for _, p in self.client.sent if p.get('includeTurns')], [SID, SID])
+
     def test_explicit_reconnect_preserves_identity_and_desktop_controls(self):
         self.assertTrue(self.ipc.activate(SID))
         snapshot = self.events[-1]

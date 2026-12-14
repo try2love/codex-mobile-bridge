@@ -136,6 +136,7 @@ def project_snapshot(snapshot, workspace, reply_models=None):
     control = _dict(snapshot.get('control'))
     config = _dict(snapshot.get('config'))
     queue_items = _dict(snapshot.get('queue')).get('items')
+    compact_allowed = _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed')
     works = control.get('activeWorks')
     latest_header = next((row for row in reversed(snapshot['rows']['window']) if row['kind'] == 'turnHeader'), None)
     latest_turn = turns[-1]['status'] if turns else None
@@ -201,8 +202,9 @@ def project_snapshot(snapshot, workspace, reply_models=None):
                              'attachments': True, 'uploadFiles': True, 'resume': True, 'models': True, 'effort': True,
                              'projectReferences': project_available,
                              'queue': send_modes['queue'], 'steer': send_modes['steer'], 'skills': True, 'permissions': config.get('mode') in ACCESS,
-                             'tasks': True, 'rename': True, 'fork': True, 'editMessage': True, 'compact': runtime_known and not active and not queue_items and
-                             _dict(_dict(snapshot.get('availability')).get('compact')).get('allowed') is True,
+                             'tasks': True, 'rename': True, 'fork': True, 'editMessage': True,
+                             'compactSupported': runtime_known and isinstance(compact_allowed, bool),
+                             'compact': runtime_known and not active and compact_allowed is True,
                              'plan': True, 'goal': True, 'goalEdit': False, 'create': True}}
     if not project_available:
         value['notice'] = '原项目目录已不可用；文字会话仍可继续，项目文件和 Git 暂不可用。'
@@ -857,7 +859,9 @@ class ZCodePrototype(ZCodeDesktop):
             models = native_reply_models(self.home, sid, workspace, (row.get('entityId') for row in
                 snapshot['rows']['window'] if row['kind'] == 'assistantText' and row.get('visibility') == 'visible'))
             value = project_snapshot(snapshot, workspace, models)
-            value['capabilities'].update(result.get('capabilities', {}))
+            advertised = result.get('capabilities', {})
+            value['capabilities']['compact'] &= advertised.get('compact', True) is True
+            value['capabilities'].update({k: v for k, v in advertised.items() if k not in ('compact', 'compactSupported')})
             if not _project_available(workspace):
                 value['capabilities']['projectReferences'] = False
             if not value['session']['runtimeKnown']:

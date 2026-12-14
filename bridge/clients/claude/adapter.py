@@ -917,8 +917,9 @@ class Claude:
             # 而 None 会直接抛出 TypeError（HTTP 500），而非适配器统一的“不支持的数据结构”错误。
             row['lastPromptContextUsage'] = context_fields(model.rows(raw))['contextUsage']
             capabilities = self.session_capabilities(kind)
-            capabilities['compact'] = (capabilities['compact'] and row['runtimeKnown'] and
-                                       row['status'] == 'idle' and not row['requests'] and not row['archived'])
+            capabilities['compactSupported'] = capabilities['compact'] and not row['archived']
+            capabilities['compact'] = (capabilities['compactSupported'] and row['runtimeKnown'] and
+                                       row['status'] == 'idle' and not row['requests'])
             if row['contextUsage'] is not None:
                 capabilities = {**capabilities, 'contextUsage': True}
             history = detail.get('history', {}) if detail is not None else {}

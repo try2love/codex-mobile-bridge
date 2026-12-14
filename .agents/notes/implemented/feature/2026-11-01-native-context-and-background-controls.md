@@ -16,7 +16,9 @@ Codex 前台同步优先使用原生用量。有连接但缺少实时读数时�
 
 后台状态复用 AgentsPanel 和现有工作台标签。只在面板可见时沿用十秒刷新，停止是独立写请求，复用 DesktopSessions 的幂等回执，不自动重放。ZCode 从原会话 backgroundWorks 取运行状态，停止前核对 workId、running 与 cancellable。DSH 仅读取当前会话拥有的 jobs 和直接子任务目录；不展示无归属或其他会话的任务，不调用会消耗输出游标的 read。子任务未驻留时显示未知，不能推断为已完成。停止分别使用 jobs.kill 的会话权限和 subagents.interrupt 的 user/parentSessionId 权限。
 
-Codex App 经原 owner 的 thread-follower-compact-thread 调用，CLI 与 WSL 经原 daemon 的 thread/compact/start 调用。原生命令可能中断活动回合，因此只允许已连接目标通过新鲜空闲检查后提交；不唤醒历史会话，也不扫描或干预其他聊天。Codex 本机、SSH 和 WSL 复用 CompactCommands 的持久化请求记录，先保存未知状态再发送；相同请求直接返回原回执，未知结果不自动重发。
+压缩按钮和 /compact 共用同一判断。compactSupported 表示有原生入口，只有 compact 才能执行。运行中、待确认和排队期间保留已知入口并禁用，旧客户端仍可仅凭 compact 授权。
+
+Codex App 经原 owner 的 thread-follower-compact-thread 调用，CLI 与 WSL 经原 daemon 的 thread/compact/start 调用。原生命令可能中断活动回合，只允许已连接目标通过新鲜检查后提交。除空闲状态外，systemError 还须有末轮标识、终态和完成时间，且没有活动任务、待处理请求或重试。此例外不适用于退出和切换账号。不会唤醒历史会话或干预其他聊天。Codex 本机、SSH 和 WSL 复用 CompactCommands 的持久化请求记录，先保存未知状态再发送。相同请求直接返回原回执，未知结果不自动重发。
 
 Claude App、CLI、SSH 与 WSL 复用原生命令检查。CLI、SSH 与 WSL 要求已注册的 builtin compact；Claude App 会投影 SDK 命令并丢弃 builtin，因而仅对 App 兼容已核实的 compact 原生描述及参数提示。显式 builtin=false、仅有名称、自定义描述与项目来源后缀均拒绝；未来原生描述变更会关闭此兼容路径，不能退回仅按名称分派。App 通过原会话 sendMessage，CLI 经既有 stream-json 输入；它们都是原生 slash 分派，不用自然语言模拟压缩。命令目录只在显式操作或既有 CLI 初始化时读取，不在被动刷新中启动查询。原生接收只表示已提交，只有 compact_boundary 等原生结束证据才能确认实际压缩完成。
 

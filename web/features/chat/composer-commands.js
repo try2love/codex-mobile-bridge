@@ -11,7 +11,8 @@ class ComposerCommands {
     }
     if(context?.state){
       rows.push({id:'context',label:'上下文使用量',enabled:true,run:()=>context.open()});
-      if(context.state.capabilities?.compact===true)rows.push({id:'compact',label:'压缩上下文',enabled:!!context.state.connected&&!context.state.busy,run:()=>context.open()});
+      const compact=context.compactAction?.();
+      if(compact)rows.push({id:'compact',label:'压缩上下文',...compact,run:()=>context.open()});
     }
     for(const [id,label] of [['default','普通模式'],['plan','计划模式'],['goal','目标模式']]){
       const option=workMode?.querySelector('[value='+id+']');
@@ -78,7 +79,10 @@ class ComposerCommands {
   choose(id,scope,remainder=''){
     if(!scope||scope!==this.scope()){this.close();return false;}
     const action=this.actions().find(row=>row.id===id);
-    if(!action?.enabled)return false;
+    if(!action?.enabled){
+      if(action?.disabledReason)this.onError?.(BridgeI18n.t(action.disabledReason));
+      return false;
+    }
     this.close();
     if(action.native){
       const next='/'+action.id+' '+remainder;

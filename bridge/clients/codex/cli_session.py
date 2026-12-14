@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
-from bridge.features.sessions.model import context_usage, resumable_turn
+from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
@@ -683,8 +683,7 @@ class CliSessions:
         self._check_joined_identity(thread_id)
         if desktop_method == 'thread-follower-compact-thread':
             state = self.refresh(thread_id)
-            if (state.get('threadRuntimeStatus', {}).get('type') != 'idle' or state.get('requests') or
-                    any(turn.get('status') == 'inProgress' for turn in state.get('turns', []))):
+            if not codex_compaction_ready(state):
                 raise AppServerUnavailable('请等待当前 Codex 任务结束后再压缩上下文')
             result = self.client.request('thread/compact/start', {'threadId': thread_id}, timeout=timeout)
             self._queue_refresh(thread_id)
@@ -1097,7 +1096,7 @@ class CliSessions:
 
     @staticmethod
     def _state(thread, requests, metadata):
-        status = thread.get('status') or {'type': 'idle'}
+        status = thread.get('status') or {'type': 'unknown'}
         turns = []
         for turn in thread.get('turns') or []:
             row = {'turnId': turn.get('id'), 'status': turn.get('status'),
@@ -1105,6 +1104,8 @@ class CliSessions:
                           'items': turn.get('items') or [], 'error': turn.get('error')}
             if turn.get('completedAt') is not None:
                 row['turnCompletedAtMs'] = turn['completedAt'] * 1000
+            if turn.get('willRetry'):
+                row['willRetry'] = True
             if turn.get('model'):
                 row['params'] = {'model': turn['model'], 'effort': turn.get('reasoningEffort')}
             turns.append(row)

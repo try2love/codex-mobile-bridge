@@ -86,6 +86,8 @@ test('native context maintenance and tasks do not activate agents or expose anot
    assert.deepEqual(calls[1],['interrupt','child',{kind:'user',parentSessionId:'parent'}]);
    assert.equal((await request('compact')).status,'accepted');assert.deepEqual(calls.at(-1),['command','parent','/compact']);
    row.running=true;assert.equal((await request('compact')).code,400);
+   const caps=(await request('list')).sessions[0].capabilities;
+   assert.equal(caps.compactSupported,true);assert.equal(caps.compact,false);
    child.status='idle';assert.equal((await request('stop-task',{taskId:'child:child'})).code,400);
  }finally{for(const dispose of disposers.reverse())await dispose();await rm(folder,{recursive:true,force:true});}
 });
