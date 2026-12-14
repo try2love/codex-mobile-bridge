@@ -2591,3 +2591,45 @@ test('restoreReading syncs reading.top after anchor adjustment so an async scrol
  assert.equal(view.reading.following,false);
  assert.equal(view.isUserScrolling(),false);
 });
+
+test('DesktopSessionsView scrollbarDragging guards right-click/blur/visibilitychange/pointermove, touch tap avoids deferral, and fast-path tracks activity metadata',async()=>{
+ const ui=await opened(),view=ui.view;
+ // Right-click on scrollbar does not latch scrollbarDragging.
+ view.messages.clientWidth=400;
+ view.messages.onpointerdown({target:view.messages,button:2,offsetX:405});
+ assert.equal(view.isUserScrolling(),false);
+ // Primary button scrollbar drag clears on window blur, visibilitychange(hidden), and pointermove(buttons=0).
+ view.messages.onpointerdown({target:view.messages,button:0,offsetX:405});
+ assert.equal(view.isUserScrolling(),true);
+ ui.run('window.dispatchEvent({type:"blur"})');
+ assert.equal(view.isUserScrolling(),false);
+ view.messages.onpointerdown({target:view.messages,button:0,offsetX:405});
+ ui.document.hidden=true;ui.document.dispatchEvent({type:'visibilitychange'});
+ assert.equal(view.isUserScrolling(),false);
+ ui.document.hidden=false;
+ view.messages.onpointerdown({target:view.messages,button:0,offsetX:405});
+ ui.run('window.dispatchEvent({type:"pointermove",buttons:0})');
+ assert.equal(view.isUserScrolling(),false);
+ // Zero-movement tap on messages flushes immediately without 200ms deferral; inner scroll touch is ignored.
+ view.messages.ontouchstart({target:{closest:sel=>sel.includes('.activity-body')?{}:null},touches:[{clientY:100}]});
+ assert.equal(view.isUserScrolling(),false,'touch inside activity-body does not set touchDragging');
+ view.messages.ontouchstart({target:{closest:()=>null},touches:[{clientY:100}]});
+ assert.equal(view.isUserScrolling(),true);
+ view.messages.ontouchend({touches:[{clientY:100}]});
+ assert.equal(view.isUserScrolling(),true,'multi-touch waits for last finger to lift');
+ view.messages.ontouchend({touches:[]});
+ assert.equal(view.isUserScrolling(),false,'simple tap clears touchDragging without 200ms deferral');
+ // Fast-path detects toolName/activityType/revertMessageId changes even with identical version.
+ const rows=[
+  {id:'t1',role:'activity',kind:'tool',toolName:'read_file',version:'v1',order:1,text:'a'},
+  {id:'u1',role:'user',revertStepIndex:1,revertMessageId:'rev-1',version:'v1',order:2,text:'hi'},
+ ];
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:rows});
+ const toolNode=view.messageNodes.get('t1').node,userNode=view.messageNodes.get('u1').node;
+ view.applyDetail({session:{id:'a',title:'A',status:'idle'},capabilities:{revert:true},messages:[
+  {...rows[0],toolName:'edit_file'},
+  {...rows[1],revertMessageId:'rev-2'},
+ ]});
+ assert.notEqual(view.messageNodes.get('t1').node,toolNode,'toolName change invalidates fast-path node reuse');
+ assert.notEqual(view.messageNodes.get('u1').node,userNode,'revertMessageId change invalidates fast-path node reuse');
+});

@@ -207,7 +207,8 @@ function groupChatProcessNodes(container,nodes,{compact}){
     if(group){
       usedGroups.add(group);
       const closed=group.classList.contains('is-closed')||group.classList.contains('chat-process-collapsed');
-      if(!closed&&group.__compact){top=group.__body.scrollTop;left=group.__body.scrollLeft;}
+      const customHeight=!group.__compact&&!prose&&!group.classList.contains('is-single')&&window.BridgeChatCustomization?.preferences(container)?.processHeight>0;
+      if(!closed&&(group.__compact||customHeight)){top=group.__body.scrollTop;left=group.__body.scrollLeft;}
       if(group.__compact&&!compact)compactScroll=closed?group.__body.scrollTop:top;
     }
     planned.push({key,prose,run,group,top,left,compactScroll});
@@ -285,7 +286,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
     syncChatMessageNodes(group.__body,run);
     if(top||left){group.__body.scrollTop=top;group.__body.scrollLeft=left;}
     group.__paint();
-    if(resized&&compact&&group.__compactScroll)group.__body.scrollTop=group.__compactScroll||0;
+    if(resized&&compact&&group.__compactScroll!==undefined)group.__body.scrollTop=group.__compactScroll||0;
     setChatProcessVisibility([group],control?.__chatOpen??!closed);
     next.set(key,group);result.push(group);
   }

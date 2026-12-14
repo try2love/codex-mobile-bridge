@@ -37,7 +37,7 @@ class ChatTimeline {
     this.mermaidScope=window.BridgeMermaidCards?.createScope();
     this.files=new Map();this.sequence=-1;this.epoch='';this.before=null;this.hasMore=false;
     this.busy=false;this.generation=0;this.windowRevision=0;this.following=true;this.lastTop=0;this.retryCount=0;
-    this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.userScrollTimer=null;this.deferredScrollWork=new Map();
+    this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.userScrollTimer=null;this.deferredScrollWork=new Map();
     this.readFeedback=window.BridgeChatReading?.feedback({viewport:this.viewport,hasContent:()=>this.rows.size>0,retry:()=>this.start()});
     if(syncTarget)this.sync=new ChatTimelineSync({target:syncTarget,initial:initialSync,host:this});
     this.showReasoning=document.documentElement.dataset.showReasoning!=='false';
@@ -58,11 +58,16 @@ class ChatTimeline {
       if(moved)this.noteUserScroll();
     };
     this.viewport.addEventListener('scroll',this.onScroll,{passive:true});
-    this.onPointerDown=event=>{if(event?.target===this.viewport&&typeof event.offsetX==='number'&&event.offsetX>=this.viewport.clientWidth)this.scrollbarDragging=true;};
+    this.onPointerDown=event=>{if(event?.target===this.viewport&&(event.button??0)===0&&typeof event.offsetX==='number'&&event.offsetX>=this.viewport.clientWidth)this.scrollbarDragging=true;};
     this.onPointerEnd=()=>{if(this.scrollbarDragging){this.scrollbarDragging=false;this.userScrollUntil=0;clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.flushUserScroll();}};
+    this.onPointerMove=event=>{if(this.scrollbarDragging&&event?.buttons===0)this.onPointerEnd();};
+    this.onVisibilityChange=()=>{if(globalThis.document?.hidden)this.onPointerEnd();};
     this.viewport.addEventListener?.('pointerdown',this.onPointerDown,{passive:true});
     globalThis.window?.addEventListener?.('pointerup',this.onPointerEnd,{passive:true});
     globalThis.window?.addEventListener?.('pointercancel',this.onPointerEnd,{passive:true});
+    globalThis.window?.addEventListener?.('pointermove',this.onPointerMove,{passive:true});
+    globalThis.window?.addEventListener?.('blur',this.onPointerEnd,{passive:true});
+    globalThis.document?.addEventListener?.('visibilitychange',this.onVisibilityChange,{passive:true});
     this.onActivityClick=event=>{
       const control=event.target?.closest?.('.chat-turn-completion:not(:disabled)');
       const activity=event.target?.closest?.('summary')?.closest?.('.activity');
@@ -78,11 +83,18 @@ class ChatTimeline {
     this.onWheel=event=>{if(event.deltaY<0&&!event.target?.closest?.('.activity-body,.chat-process-group-body')&&this.atHistoryEdge())this.loadOlder(100);};
     this.onTouchStart=event=>{
       const touchInside=event?.target?.closest?.('.activity-body,.chat-process-group-body');
-      if(!touchInside)this.touchDragging=true;
-      this.touchY=event.touches.length===1&&!touchInside?event.touches[0].clientY:null;
+      if(!touchInside){this.touchDragging=true;this.touchMoved=false;}
+      this.touchY=event?.touches?.length===1&&!touchInside?event.touches[0].clientY:null;
     };
-    this.onTouchEnd=()=>{if(this.touchDragging){this.touchDragging=false;this.noteUserScroll();}};
-    this.onTouchMove=event=>{if(this.touchY===null||event.touches.length!==1||event.target?.closest?.('.activity-body,.chat-process-group-body'))return;const y=event.touches[0].clientY;if(y-this.touchY>12&&this.atHistoryEdge()){this.touchY=y;this.loadOlder(100);}};
+    this.onTouchEnd=event=>{
+      if(event?.touches?.length>0)return;
+      if(this.touchDragging){
+        this.touchDragging=false;
+        const moved=this.touchMoved;this.touchMoved=false;
+        if(moved)this.noteUserScroll();else this.flushUserScroll();
+      }
+    };
+    this.onTouchMove=event=>{if(this.touchDragging)this.touchMoved=true;if(this.touchY===null||event?.touches?.length!==1||event.target?.closest?.('.activity-body,.chat-process-group-body'))return;const y=event.touches[0].clientY;if(y-this.touchY>12&&this.atHistoryEdge()){this.touchY=y;this.loadOlder(100);}};
     this.viewport.addEventListener('wheel',this.onWheel,{passive:true});
     this.viewport.addEventListener('touchstart',this.onTouchStart,{passive:true});
     this.viewport.addEventListener('touchmove',this.onTouchMove,{passive:true});
@@ -126,7 +138,7 @@ class ChatTimeline {
     }
     this.sync?.flushDeferredProcessPaint?.();
   }
-  dispose(){clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.deferredScrollWork?.clear();this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.viewport.removeEventListener?.('pointerdown',this.onPointerDown);this.viewport.removeEventListener?.('touchend',this.onTouchEnd);this.viewport.removeEventListener?.('touchcancel',this.onTouchEnd);globalThis.window?.removeEventListener?.('pointerup',this.onPointerEnd);globalThis.window?.removeEventListener?.('pointercancel',this.onPointerEnd);this.newer.hidden=true;}
+  dispose(){clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.deferredScrollWork?.clear();this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.viewport.removeEventListener?.('pointerdown',this.onPointerDown);this.viewport.removeEventListener?.('touchend',this.onTouchEnd);this.viewport.removeEventListener?.('touchcancel',this.onTouchEnd);globalThis.window?.removeEventListener?.('pointerup',this.onPointerEnd);globalThis.window?.removeEventListener?.('pointercancel',this.onPointerEnd);globalThis.window?.removeEventListener?.('pointermove',this.onPointerMove);globalThis.window?.removeEventListener?.('blur',this.onPointerEnd);globalThis.document?.removeEventListener?.('visibilitychange',this.onVisibilityChange);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
   compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}

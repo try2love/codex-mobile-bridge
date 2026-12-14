@@ -51,11 +51,26 @@ class ChatTimelineSync {
       const turns=event.detail?.turnsByScope?.[target.scope];
       if(turns?.length)this.invalidate(turns);
     };
+    this.onVisibility=()=>{
+      if(globalThis.document?.hidden||!this.active())return;
+      if(!this.host.cached||this.target.offline){
+        for(const [key,group] of this.processes){
+          if(!group.open||group.loading||group.filling||group.error)continue;
+          if(group.loadedVersion!==group.version||group.previous||group.next){
+            if(group.manualOpen||this.turns.get(group.turnId)?.status==='inProgress')void this.fillProcess(key);
+            else this.enqueueProcess(key,{fill:true,front:true});
+          }
+        }
+        if(this.processQueue?.length)this.drainProcessQueue();
+      }
+      if(this.processPaintDeferred)this.flushDeferredProcessPaint();
+    };
     window.addEventListener('bridge-cache-cleared',this.onClear);
+    globalThis.document?.addEventListener?.('visibilitychange',this.onVisibility);
   }
   active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
-  dispose(){this.initial?.cancel();if(this.processQueue)this.processQueue.length=0;if(this.processPaintTimer){clearTimeout(this.processPaintTimer);this.processPaintTimer=null;}if(this.processPaintFrame&&typeof cancelAnimationFrame==='function'){cancelAnimationFrame(this.processPaintFrame);this.processPaintFrame=null;}window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){this.initial?.cancel();if(this.processQueue)this.processQueue.length=0;if(this.processPaintTimer){clearTimeout(this.processPaintTimer);this.processPaintTimer=null;}if(this.processPaintFrame&&typeof cancelAnimationFrame==='function'){cancelAnimationFrame(this.processPaintFrame);this.processPaintFrame=null;}window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);if(this.onVisibility)globalThis.document?.removeEventListener?.('visibilitychange',this.onVisibility);}
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;
@@ -143,7 +158,7 @@ class ChatTimelineSync {
     let joined=false,openProcesses;
     if(this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory)){
       // Keep a disclosure made on the cached first screen, never its cursors or rows.
-      openProcesses=new Map([...this.processes].filter(([,group])=>group.open).map(([key,group])=>[key,group.turnId]));
+      openProcesses=new Map([...this.processes].filter(([,group])=>group.open).map(([key,group])=>[key,{turnId:group.turnId,manual:!!group.manualOpen}]));
       this.clearWindow();this.recent=[];this.recentRange=null;
     }
     else if(recent.length&&index.length&&!overlaps(recent,index)&&page.before){
@@ -220,7 +235,8 @@ class ChatTimelineSync {
       for(const descriptor of turn.processes||[]){
         if(!activeKeys.has(descriptor.key))continue;
         const group=this.processes.get(descriptor.key)||{rows:[],turnId:turn.id};
-        if(openProcesses?.get(descriptor.key)===turn.id){group.open=true;group.manualOpen=true;}
+        const keptOpen=openProcesses?.get(descriptor.key);
+        if(keptOpen&&(keptOpen===turn.id||keptOpen.turnId===turn.id)){group.open=true;if(keptOpen===turn.id||keptOpen.manual)group.manualOpen=true;}
         // Range refresh does not supersede a process on the current recent page.
         if(!history||!group.cursor||!this.recent?.some(row=>row.key===descriptor.key)){
           group.cursor=descriptor.processCursor;
@@ -274,13 +290,21 @@ class ChatTimelineSync {
     }
     return rows;
   }
+  queueDeferredPaint(options={}){
+    const next={...(options.cached!==undefined?{cached:!!options.cached}:{}),history:!!options.history,process:!!options.process};
+    const prev=this.deferredPaint;
+    if(!prev)this.deferredPaint=next;
+    else if(next.process)this.deferredPaint=prev;
+    else if(prev.process)this.deferredPaint=next;
+    else{
+      const cached=prev.cached===false||next.cached===false?false:prev.cached===true||next.cached===true?true:undefined;
+      this.deferredPaint={...(cached!==undefined?{cached}:{}),history:!!prev.history&&!!next.history,process:false};
+    }
+    this.processPaintDeferred=true;
+  }
   paint(options={}){
     if(this.hasPainted&&!options.force&&this.host?.scrolling){
-      const prev=this.deferredPaint;
-      this.deferredPaint=prev
-        ? {cached:!!prev.cached&&!!options.cached,history:!!prev.history&&!!options.history,process:!!prev.process&&!!options.process}
-        : {cached:!!options.cached,history:!!options.history,process:!!options.process};
-      this.processPaintDeferred=true;
+      this.queueDeferredPaint(options);
       return;
     }
     if(this.processPaintTimer){clearTimeout(this.processPaintTimer);this.processPaintTimer=null;}
@@ -302,8 +326,7 @@ class ChatTimelineSync {
     if(typeof requestAnimationFrame!=='function'){this.paint({process:true});return;}
     if(this.host?.scrolling){
       if(this.processPaintTimer){clearTimeout(this.processPaintTimer);this.processPaintTimer=null;}
-      this.deferredPaint=this.deferredPaint||{cached:false,history:false,process:true};
-      this.processPaintDeferred=true;
+      this.queueDeferredPaint({process:true});
       return;
     }
     this.processPaintDeferred=false;
@@ -314,6 +337,7 @@ class ChatTimelineSync {
         this.processPaintTimer=setTimeout(()=>{
           this.processPaintTimer=null;
           if(this.active())this.scheduleProcessPaint({immediate:true});
+          else this.queueDeferredPaint({process:true});
         },Math.max(16,450-elapsed));
       }
       return;
@@ -324,6 +348,7 @@ class ChatTimelineSync {
       this.processPaintFrame=null;
       this.lastProcessPaintAt=Date.now();
       if(this.active())this.paint({process:true});
+      else this.queueDeferredPaint({process:true});
     });
   }
   dequeueProcess(key){

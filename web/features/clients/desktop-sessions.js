@@ -4,7 +4,7 @@ class DesktopSessionsView {
   constructor({root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences=null,onSessionMenu=null,onOpenSessionMenu=null}) {
     Object.assign(this,{root,select,request,notify,onSelect,csrf,onUnauthorized,pinPreferences,onSessionMenu,onOpenSessionMenu});this.provider='codex';this.generation=0;this.detailRevision=0;this.modelSelectionRevision=0;this.drafts=new Map();this.provisionalDrafts=new Map();this.accountDrafts=new Map();this.skillSelections=new Map();this.composerDrafts=typeof ComposerDrafts==='function'?new ComposerDrafts():null;this.draftGateway='';this.draftScope=null;this.draftTouched=false;this.restoringDraft=false;this.pending=new Map();this.rows=[];this.messageNodes=new Map();this.providerViews=new Map();this.detailCache=new Map();this.activity=new SessionActivity({key:'bridge-desktop-session-activity'});try{this.collapsedGroups=new Set(JSON.parse(localStorage.getItem('bridge-desktop-session-groups')||'[]'));}catch{this.collapsedGroups=new Set();}
     this.readTasks=new Map();this.readEpoch=0;this.providerReadEpochs=new Map();this.listPrefetchAt=new Map();this.detailCacheSizes=new Map();this.detailCacheBytes=0;this.modelDialog=null;this.pendingWrites=new Set();this.busy=false;this.stopping=false;this.queued=[];this.queuedStamp='';this.statusKey='';this.mermaidScope=window.BridgeMermaidCards?.createScope();
-    this.lastViewportHeight=0;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.userScrollTimer=null;this.deferredScrollWork=new Map();
+    this.lastViewportHeight=0;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.userScrollTimer=null;this.deferredScrollWork=new Map();
     this.listCacheIdentity='';this.listCacheHost='';this.modelCatalogs=new Map();this.nativeCommands=new Map();this.nativeCommandsLoading=new Map();
     this.container=this.node('section','desktop-sessions');root.append(this.container);this.container.hidden=true;
     this.list=this.node('aside','ds-list');this.main=this.node('main','ds-main');this.container.append(this.list,this.main);
@@ -25,13 +25,28 @@ class DesktopSessionsView {
     this.messageList=this.node('div');this.messages.append(this.messageList);
     this.messages.addEventListener('scroll',()=>{if(this.rememberReading())this.noteUserScroll();},{passive:true});
     this.messages.addEventListener?.('pointerdown',event=>{
-      if(event?.target===this.messages&&typeof event.offsetX==='number'&&event.offsetX>=this.messages.clientWidth)this.scrollbarDragging=true;
+      if(event?.target===this.messages&&(event.button??0)===0&&typeof event.offsetX==='number'&&event.offsetX>=this.messages.clientWidth)this.scrollbarDragging=true;
     },{passive:true});
     const endScrollbarDrag=()=>{if(this.scrollbarDragging){this.scrollbarDragging=false;this.userScrollUntil=0;clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.flushUserScroll();}};
+    const checkScrollbarDrag=event=>{if(this.scrollbarDragging&&event?.buttons===0)endScrollbarDrag();};
+    const hideScrollbarDrag=()=>{if(globalThis.document?.hidden)endScrollbarDrag();};
     globalThis.window?.addEventListener?.('pointerup',endScrollbarDrag,{passive:true});
     globalThis.window?.addEventListener?.('pointercancel',endScrollbarDrag,{passive:true});
-    this.messages.addEventListener?.('touchstart',()=>{this.touchDragging=true;},{passive:true});
-    const endTouchDrag=()=>{if(this.touchDragging){this.touchDragging=false;this.noteUserScroll();}};
+    globalThis.window?.addEventListener?.('pointermove',checkScrollbarDrag,{passive:true});
+    globalThis.window?.addEventListener?.('blur',endScrollbarDrag,{passive:true});
+    globalThis.document?.addEventListener?.('visibilitychange',hideScrollbarDrag,{passive:true});
+    this.messages.addEventListener?.('touchstart',event=>{
+      if(!event?.target?.closest?.('.activity-body,.chat-process-group-body')){this.touchDragging=true;this.touchMoved=false;}
+    },{passive:true});
+    this.messages.addEventListener?.('touchmove',()=>{if(this.touchDragging)this.touchMoved=true;},{passive:true});
+    const endTouchDrag=event=>{
+      if(event?.touches?.length>0)return;
+      if(this.touchDragging){
+        this.touchDragging=false;
+        const moved=this.touchMoved;this.touchMoved=false;
+        if(moved)this.noteUserScroll();else this.flushUserScroll();
+      }
+    };
     this.messages.addEventListener?.('touchend',endTouchDrag,{passive:true});
     this.messages.addEventListener?.('touchcancel',endTouchDrag,{passive:true});
     this.messages.addEventListener('click',event=>{
@@ -332,7 +347,7 @@ class DesktopSessionsView {
     if(provider!==this.provider)return;
     this.rows=[];this.listStamp='';this.lastMessages=[];this.requestStamp='';this.resetMessageRows();this.messageList.replaceChildren();this.requests.replaceChildren();this.showSelection(false);this.renderList();this.updateComposer();await this.refresh();
   }
-  clear(){this.stopSync();clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.deferredScrollWork?.clear();this.lastViewportHeight=0;this.quotaSnapshot=null;this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingPreview=null;this.queued=[];this.renderQueuedStrip();this.renderSendFeedback();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();}
+  clear(){this.stopSync();clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.deferredScrollWork?.clear();this.lastViewportHeight=0;this.quotaSnapshot=null;this.modelCatalogs.clear();this.nativeCommands.clear();this.nativeCommandsLoading.clear();this.forgetResumes();this.sendingPreview=null;this.queued=[];this.renderQueuedStrip();this.renderSendFeedback();this.quotes?.reset();this.resetMermaidScope();this.modelDialog?.close();this.quotaDialog?.close();this.listSync.reset();this.readEpoch++;this.readTasks.clear();this.providerReadEpochs.clear();this.listPrefetchAt.clear();this.detailCacheSizes.clear();this.detailCacheBytes=0;this.clientStates=[];this.workbench.reset();this.generation++;this.detailRevision++;this.provider='codex';this.previewOnly=false;this.watchList();this.select.value='codex';this.select.hidden=true;this.container.hidden=true;this.root.classList.remove('desktop-mode');this.sid=null;this.state=null;this.showSelection(false);this.drafts.clear();this.provisionalDrafts.clear();for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('desktop-draft:'))sessionStorage.removeItem(key);}this.accountDrafts.clear();this.skillSelections.clear();this.providerViews.clear();this.listCacheIdentity='';this.listCacheHost='';this.draftGateway='';this.draftScope=null;this.detailCache.clear();this.historyMessages=[];this.historyPage=null;this.historyRetry=false;this.historyBusy=false;this.activity.clear();this.freshDetail=false;this.rows=[];this.listStamp='';this.rowsRoot.replaceChildren();this.lastMessages=[];this.requestStamp='';this.pending.clear();this.attachments.reset();this.messageList.replaceChildren();this.requests.replaceChildren();this.resetMessageRows();}
   async refresh(){
     const generation=this.generation,provider=this.provider;if(this.previewOnly||provider==='codex'||document.hidden||this.root.hidden)return;
     if(this.resumeAttempt){if(!this.resumeAttempt.timer&&!this.resumeAttempt.controller)this.checkResume(this.resumeAttempt);return;}
@@ -496,7 +511,7 @@ class DesktopSessionsView {
     }
   }
   stopSync(){
-    clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.deferredScrollWork?.clear();
+    clearTimeout(this.userScrollTimer);this.userScrollTimer=null;this.userScrollUntil=0;this.scrollbarDragging=false;this.touchDragging=false;this.touchMoved=false;this.deferredScrollWork?.clear();
     this.readFeedback?.dispose();this.readFeedback=null;
     this.unlistenDetail?.();this.unlistenDetail=null;
     const timeline=this.syncTimeline;if(!timeline)return;
@@ -1004,6 +1019,8 @@ class DesktopSessionsView {
         prior.pageVisible===message.pageVisible&&prior.pageLoading===message.pageLoading&&prior.pageError===message.pageError&&
         prior.attachments===message.attachments&&prior.fileSummary===message.fileSummary&&prior.agentEvent===message.agentEvent&&
         prior.forkMessageId===message.forkMessageId&&prior.editMessageId===message.editMessageId&&prior.revertStepIndex===message.revertStepIndex&&
+        prior.revertMessageId===message.revertMessageId&&prior.toolName===message.toolName&&prior.activityType===message.activityType&&
+        prior.commandActions===message.commandActions&&
         prior.timestamp===message.timestamp&&prior.activityFiles===message.activityFiles&&prior.detailCursor===message.detailCursor&&
         prior.title===message.title&&prior.kind===message.kind&&prior.role===message.role&&prior.model===message.model&&
         prior.effort===message.effort&&prior.interaction===message.interaction&&
@@ -1028,6 +1045,7 @@ class DesktopSessionsView {
         offlinePartial:message.offlinePartial,pageVisible:message.pageVisible,pageLoading:message.pageLoading,
         pageError:message.pageError,attachments:message.attachments,fileSummary:message.fileSummary,agentEvent:message.agentEvent,
         forkMessageId:message.forkMessageId,editMessageId:message.editMessageId,revertStepIndex:message.revertStepIndex,
+        revertMessageId:message.revertMessageId,toolName:message.toolName,activityType:message.activityType,commandActions:message.commandActions,
         timestamp:message.timestamp,activityFiles:message.activityFiles,detailCursor:message.detailCursor,
         title:message.title,kind:message.kind,role:message.role,model:message.model,effort:message.effort,
         interaction:message.interaction,activityInputLength:message.activityInputLength,activityOutputOffset:message.activityOutputOffset});

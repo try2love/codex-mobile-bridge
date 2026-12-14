@@ -710,3 +710,45 @@ test('repeat ClientNavigation.paint preserves unchanged button textContent to pr
  assert.equal(notifications.counts().textWrites,afterFirst.notifications.textWrites+1);
  assert.equal(home.counts().textWrites,afterFirst.home.textWrites+1);
 });
+
+test('applyClients synchronizes enabledClients from managementClients when Codex is enabled after login',async()=>{
+ const {nav}=fixture();
+ nav.enabledClients=['antigravity'];
+ nav.provider='antigravity';
+ nav.view={provider:'antigravity',choose(id){this.provider=id;return Promise.resolve();},setClientStates(){}};
+ nav.clients=[{id:'codex',enabled:false,configured:true},{id:'antigravity',enabled:true,configured:true}];
+ nav.applyClients({clients:nav.clients});
+ assert.deepEqual(nav.enabledClients,['antigravity']);
+ const wslId='wsl:'+'a'.repeat(32);
+ nav.applyClients({clients:[
+  {id:'codex',enabled:true,configured:true,entries:[{id:'desktop',enabled:false},{id:wslId,enabled:true}]},
+  {id:'antigravity',enabled:true,configured:true},
+ ]});
+ assert.deepEqual(nav.enabledClients,[wslId,'antigravity']);
+ nav.applyClients({clients:[
+  {id:'codex',enabled:true,configured:true},
+  {id:'antigravity',enabled:true,configured:true},
+ ]});
+ assert.deepEqual(nav.enabledClients,['codex','antigravity']);
+ // Verify app.js codexClientEnabled + codexListVisible reflect live clients after login with Codex disabled.
+ const appSrc=fs.readFileSync('web/shell/app.js','utf8');
+ const fnMatch=appSrc.match(/function codexClientEnabled\(\)\{[\s\S]*?\}\nfunction codexListVisible\(\)\{[\s\S]*?\}/);
+ assert.ok(fnMatch,'codexClientEnabled and codexListVisible exist in app.js');
+ const appCtx=vm.createContext({
+  isCodexClient:id=>id==='codex'||/^(?:wsl|codex):[0-9a-f]{32}$/.test(id),
+  clientNavigation:nav,
+  $:id=>id==='app'?{hidden:false}:{getBoundingClientRect:()=>({width:300})},
+ });
+ vm.runInContext(fnMatch[0],appCtx);
+ assert.equal(appCtx.codexClientEnabled(),true);
+ nav.provider='codex';
+ assert.equal(appCtx.codexListVisible(),true);
+ // Even if enabledClients were stale from login while clientsKnown is true, live clients win.
+ nav.enabledClients=['antigravity'];
+ assert.equal(appCtx.codexClientEnabled(),true);
+ assert.equal(appCtx.codexListVisible(),true);
+ // Before clientsKnown, boot enabledClients hint is respected.
+ nav.clientsKnown=false;nav.clients=[];
+ assert.equal(appCtx.codexClientEnabled(),false);
+ assert.equal(appCtx.codexListVisible(),false);
+});

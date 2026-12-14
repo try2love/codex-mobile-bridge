@@ -91,3 +91,23 @@ test('captureChatScrollAnchor ignores sticky locators and collapsed trailing gro
  assert.equal(ok,true);assert.equal(writes,0);
  assert.equal(ctx.restoreChatScrollAnchor(trackedViewport,{hidden:false,closest:()=>({})},anchor),false);
 });
+
+test('wide process groups preserve body scroll offset only when custom processHeight > 0',()=>{
+ let customHeight=0,topReads=0;
+ const ctx=vm.createContext({
+  window:{BridgeChatCustomization:{preferences:()=>({processHeight:customHeight})}},
+  BridgeI18n:{t:s=>s},
+ });
+ vm.runInContext(source('features/chat/activity.js'),ctx);
+ const body={_top:55,_left:0,children:[],get scrollTop(){topReads++;return this._top;},set scrollTop(v){this._top=v;},get scrollLeft(){return this._left;},set scrollLeft(v){this._left=v;}};
+ const wideGroup={__body:body,__compact:false,classList:{contains:()=>false}};
+ assert.equal(ctx.captureChatActivityState(wideGroup),null,'default wide group skips scrollTop layout read');
+ assert.equal(topReads,0);
+ customHeight=35;
+ const captured=ctx.captureChatActivityState(wideGroup);
+ assert.equal(topReads,1);
+ assert.equal(captured?.groupTop,55);
+ body._top=0;
+ ctx.restoreChatActivityState(wideGroup,captured);
+ assert.equal(body._top,55);
+});

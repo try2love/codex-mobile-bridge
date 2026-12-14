@@ -421,7 +421,8 @@ function restoreChatScrollAnchor(viewport,node,anchor){
 function captureChatActivityState(node){
   if(node?.__body){
     const closed=node.classList?.contains('is-closed')||node.classList?.contains('chat-process-collapsed');
-    const scrollable=!closed&&!!node.__compact&&!node.classList?.contains('is-prose')&&!node.classList?.contains('is-single');
+    const customHeight=!node.__compact&&(typeof window!=='undefined'&&window.BridgeChatCustomization?.preferences(node)?.processHeight>0);
+    const scrollable=!closed&&(!!node.__compact||customHeight)&&!node.classList?.contains('is-prose')&&!node.classList?.contains('is-single');
     const groupTop=scrollable?node.__body.scrollTop||0:0,groupLeft=scrollable?node.__body.scrollLeft||0:0;
     const activities=[];
     for(const child of node.__body.children){
