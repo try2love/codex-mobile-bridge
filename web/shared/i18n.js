@@ -2946,6 +2946,8 @@ const en={
   "正在恢复原接入": "Restoring previous account",
   "已恢复原接入": "Previous account restored",
   "切换未完成": "Switch not completed",
+  "共享服务有任务或任务状态未知，请在原客户端检查后重试": "The shared service has tasks or their status is unknown. Check the original client and retry.",
+  "无法确认 Codex 共享服务可以安全退出，请检查服务状态和版本": "Could not verify a safe shutdown of the shared Codex service. Check its status and version.",
   "需要在桌面端恢复原接入": "Restore the previous account from the desktop app",
   "尚未添加账号。请在电脑端添加官方账号或自定义 API。": "No saved accounts. Add a ChatGPT account or custom API in the desktop app.",
   "当前接入": "Current account",

@@ -240,6 +240,18 @@ class CliSessions:
         if not socket_path.exists() and not any(os.path.lexists(state / name) for name in
                 ('daemon.pid', 'app-server.pid')):
             return 'stopped'
+        if self.running_daemon_report():
+            return 'running'
+        if not socket_path.exists():
+            from bridge.platforms.codex_daemon_env import daemon_process_absent
+            if daemon_process_absent(self.home):
+                return 'stopped'
+        return 'unknown'
+
+    def running_daemon_report(self):
+        """Read the selected local installation's server report without starting it."""
+        if self.alias is not None:
+            return None
         try:
             executable = _local_cli(self.home, self.configured_cli)
             environment = os.environ.copy()
@@ -253,14 +265,10 @@ class CliSessions:
             if result.returncode == 0:
                 report = json.loads(result.stdout)
                 if isinstance(report, dict) and report.get('status') == 'running':
-                    return 'running'
+                    return report
         except (AppServerUnavailable, OSError, subprocess.TimeoutExpired, ValueError):
             pass
-        if not socket_path.exists():
-            from bridge.platforms.codex_daemon_env import daemon_process_absent
-            if daemon_process_absent(self.home):
-                return 'stopped'
-        return 'unknown'
+        return None
 
     def daemon_may_be_running(self):
         """Fail closed on unknown native status before a local account change."""

@@ -37,16 +37,45 @@ def configuration_stamp(home):
     return result
 
 
+_SERVER_VERSION = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9.-]+)?'
+
+
 def daemon_version(info):
-    version = re.match(r'^(?:Codex Desktop|codex_cli_rs|codex|codex-tui|codex_mobile_bridge_wsl|codex-mobile-bridge(?:-(?:cli|target-check|network-check|network-setting|auth-check|final-idle-check|network-verify))?)/((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9.-]+)?)(?:\s|$)', info.get('userAgent', ''))
+    version = re.match(r'^(?:Codex Desktop|codex_cli_rs|codex|codex-tui|codex_mobile_bridge_wsl|'
+                       r'codex-mobile-bridge(?:-(?:cli|target-check|network-check|network-setting|auth-check|final-idle-check|network-verify))?)'
+                       rf'/({_SERVER_VERSION})(?:\s|$)', info.get('userAgent', ''))
     return version.group(1) if version else None
 
 
-def graceful_restart_supported(info, *, platform=None):
+def _local_server_version(info, cli):
+    # A shared daemon may keep a different client's product name in initialize.
+    # Never infer server capabilities from an arbitrary user agent or CLI version.
+    from bridge.clients.codex.cli_session import _managed_cli
+    read = getattr(cli, 'running_daemon_report', None)
+    if not read or cli.alias is not None or Path(info.get('codexHome', '')).resolve() != cli.home.resolve():
+        return None
+    report = read()
+    if not isinstance(report, dict) or report.get('status') != 'running':
+        return None
+    executable = _managed_cli(cli.home)
+    version = report.get('appServerVersion')
+    if not executable or not isinstance(version, str) or not re.fullmatch(_SERVER_VERSION, version):
+        return None
+    if (report.get('socketPath') != str(cli.client.socket_path) or
+            not isinstance(report.get('managedCodexPath'), str) or
+            Path(report['managedCodexPath']).resolve() != executable.resolve() or
+            not re.match(r'^[A-Za-z0-9_.-]+/'+re.escape(version)+r'(?:\s|$)', info.get('userAgent', ''))):
+        return None
+    return version
+
+
+def graceful_restart_supported(info, *, platform=None, local_cli=None):
     # These are protocol introduction points, not a release allowlist. Actual
     # dispatch still verifies the process/home, idle tasks and native transport.
     platform = platform or sys.platform
     version = daemon_version(info)
+    if not version and local_cli is not None:
+        version = _local_server_version(info, local_cli)
     if not version or platform not in ('darwin', 'linux', 'win32'):
         return False
     release, _, prerelease = version.partition('-')

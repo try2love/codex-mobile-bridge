@@ -85,6 +85,44 @@ class LocalCliSyncTests(unittest.TestCase):
         cli.close.assert_called_once_with()
         cli.daemon_status.assert_called_with()
 
+    @patch('bridge.features.accounts.cli_sync.sys', SimpleNamespace(platform='darwin'))
+    def test_other_client_product_requires_matched_native_server_version_before_switch(self):
+        from bridge.clients.codex.cli_session import CliSessions
+        from bridge.clients.codex.daemon_network import graceful_restart_supported
+        cli = self.bridge.cli_sessions
+        cli.home, cli.alias = self.home, None
+        cli.daemon_may_be_running = Mock(return_value=True)
+        cli.daemon_status = Mock(return_value='running')
+        cli.close = Mock()
+        cli.client = Mock()
+        cli.client.socket_path = str(self.home/'app-server-control/app-server-control.sock')
+        info = {'codexHome': str(self.home), 'userAgent': 'another-editor/0.177.4 (Mac OS 15.6.1)'}
+        cli.client.connect.return_value = info
+        cli.client.loaded_threads.return_value = []
+        self.assertFalse(graceful_restart_supported(info))
+        executable = self.root/'codex-bin'
+        report = {'status':'running', 'socketPath':cli.client.socket_path, 'managedCodexPath':str(executable),
+                  'appServerVersion':'0.177.4'}
+        cli.clear_sqlite_home = False
+        cli.configured_cli = str(executable)
+        with patch('bridge.clients.codex.cli_session._managed_cli', return_value=executable), \
+             patch('bridge.clients.codex.cli_session._local_cli', return_value=str(executable)), \
+             patch('bridge.clients.codex.cli_session.subprocess.run') as probe, \
+             patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({}, ['pid', 123])), \
+             patch('bridge.platforms.codex_daemon_env.stop_daemon_gracefully') as stop:
+            cli.running_daemon_report = lambda: CliSessions.running_daemon_report(cli)
+            for edit in ({'socketPath':'/different'}, {'managedCodexPath':'/elsewhere'}, {'status':'stopped'},
+                         {'appServerVersion':'0.163.0'}, {'appServerVersion':None}, {'appServerVersion':'0.177.5'}):
+                probe.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({**report,**edit}))
+                with self.assertRaisesRegex(ValueError, '安全排空能力'):
+                    self.sync.prepare_shared_daemon_switch(confirmed=True)
+            stop.assert_not_called()
+            probe.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(report))
+            cli.daemon_status.side_effect = ['running', 'stopped']
+            self.sync.prepare_shared_daemon_switch(confirmed=True)
+            self.assertEqual(cli.client.loaded_threads.call_count, 2)
+            stop.assert_called_once_with(self.home, executable, ['pid', 123], graceful_only=True)
+
     def test_shared_daemon_switch_rejects_unconfirmed_or_unknown_state_without_stopping(self):
         cli = self.bridge.cli_sessions
         cli.daemon_may_be_running.return_value = True

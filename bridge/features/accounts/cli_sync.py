@@ -137,7 +137,7 @@ class LocalCliSync:
         client = self.bridge.cli_sessions.client
         info = client.connect()
         if (Path(info.get('codexHome', '')).resolve() != accounts.home.resolve()
-                or not graceful_restart_supported(info)):
+                or not graceful_restart_supported(info, local_cli=self.bridge.cli_sessions)):
             raise ValueError('原生服务的配置目录或账号同步协议无法核验')
         executable = _managed_cli(accounts.home)
         if executable is None:
@@ -253,8 +253,8 @@ class LocalCliSync:
         if cli.daemon_status() != 'stopped':
             raise ValueError('此配置的原生服务未确认退出，未切换账号')
 
-    def prepare_shared_daemon_switch(self, *, confirmed=False):
-        """Stop only a confirmed, idle daemon after verifying its home and generation."""
+    def check_shared_daemon_switch(self, *, confirmed=False):
+        """Run before Desktop exit and again immediately before any stop."""
         accounts = self._accounts()
         if accounts.independent:
             return
@@ -273,11 +273,11 @@ class LocalCliSync:
         self._codex_idle(allow_running_daemon=True)
         from bridge.clients.codex.cli_session import _managed_cli
         from bridge.clients.codex.daemon_network import graceful_restart_supported
-        from bridge.platforms.codex_daemon_env import read_daemon_environment, stop_daemon_gracefully
+        from bridge.platforms.codex_daemon_env import read_daemon_environment
         executable = _managed_cli(accounts.home)
         if executable is None:
             raise ValueError('本机 Codex CLI 原生运行组件不可用，未切换账号')
-        if not graceful_restart_supported(cli.client.connect()):
+        if not graceful_restart_supported(cli.client.connect(), local_cli=cli):
             raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常退出后重试')
         identity = read_daemon_environment(accounts.home, executable, (), require_home=True)[1]
         generation = json.loads(json.dumps(identity))
@@ -287,12 +287,23 @@ class LocalCliSync:
         self.check_idle_daemon(cli.client, accounts.home)
         accounts.idle()
         self._codex_idle(allow_running_daemon=True)
+        return executable, identity
+
+    def prepare_shared_daemon_switch(self, *, confirmed=False):
+        """Stop only a confirmed, idle daemon after verifying its home and generation."""
+        from bridge.platforms.codex_daemon_env import read_daemon_environment, stop_daemon_gracefully
+        verified = self.check_shared_daemon_switch(confirmed=confirmed)
+        if verified is None:
+            return
+        executable, identity = verified
+        accounts = self._accounts()
+        cli = self.bridge.cli_sessions
         if self._codex_runtime()[0]:
             raise ValueError('Codex Desktop 正在运行，请重新确认账号切换')
         current = read_daemon_environment(accounts.home, executable, (), require_home=True)[1]
         if current != identity:
             raise ValueError('本机 Codex CLI 后台服务进程已变化，未切换账号')
-        receipt = {'generation': generation}
+        receipt = {'generation': json.loads(json.dumps(identity))}
         private_json(accounts.root/'shared-daemon-stop.json', receipt)
         accounts.shared_daemon_stop = receipt
         accounts.phase(accounts.state.get('phase', 'idle'), sharedDaemonStop=receipt)
