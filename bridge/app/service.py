@@ -1810,7 +1810,7 @@ class Bridge:
         from bridge.clients.codex.cli_session import _managed_cli
         from bridge.clients.codex.daemon_network import (inspect_proxy, configuration_stamp,
             graceful_restart_supported, system_proxy_user_layer, enable_system_proxy_following,
-            native_recovery_target, daemon_version, CliProviderMismatch, file_auth_provider, AUTH_ENV_NAMES,
+            native_recovery_target, CliProviderMismatch, file_auth_provider, AUTH_ENV_NAMES,
             automatic_proxy_update)
         from bridge.features.accounts.cli_sync import LocalCliSync
         from bridge.clients.codex.daemon_lifecycle import maintenance_lock
@@ -2039,8 +2039,12 @@ class Bridge:
                         raise IPCError('当前 CLI 接入变化尚未核验；本次操作未发送。' + str(error)) from error
                     raise
                 provider = before['modelProvider'] if before['modelProvider'] in target['aliases'] else target['provider']
-                if (daemon_version(runtime_info) in ('0.167.0', '0.167.0-alpha.3.2')
-                        and target['provider'] != before['modelProvider']):
+                # Credential rotation cannot authorize moving a thread to another provider.
+                # A cold override also needs an explicit, generation-bound confirmation.
+                route_changed = configuration_changed and (
+                    configuration['config.toml'] != baseline['config.toml'] if baseline is not None
+                    else configuration_after_start(cli.home, generation, files=('config.toml',)))
+                if provider != before['modelProvider'] and (_follow_account or not route_changed):
                     error = CliProviderMismatch(before['modelProvider'], target['provider'])
                     if _follow_account or body is not None:
                         raise error
@@ -2054,8 +2058,6 @@ class Bridge:
                         stamp = hashlib.sha256(json.dumps([stamp, updates], sort_keys=True).encode()).hexdigest()
                 if _follow_account and configuration_changed and provider == before['modelProvider']:
                     try:
-                        route_changed = (configuration['config.toml'] != baseline['config.toml']
-                            if baseline is not None else configuration_after_start(cli.home, generation, files=('config.toml',)))
                         if not route_changed and not target.get('unknownAuthSource'):
                             with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                                         client_name='codex-mobile-bridge-auth-check')) as probe:
@@ -2116,9 +2118,8 @@ class Bridge:
                 message += ('恢复时会在此 CODEX_HOME 的 CLI 用户配置中保存 features.respect_system_proxy=true，'
                             '使使用此配置的其他客户端今后加载的会话也跟随系统代理；不修改系统代理。')
             if _follow_account and body is None:
-                if not graceful_restart_supported(runtime_info):
-                    raise IPCError('当前 CLI 版本的正常重建能力尚未核验；请在原客户端同步账号。')
-                self._check_windows_cli_drain(cli, executable, generation)
+                if not graceful_restart_supported(runtime_info, cli.home, executable, generation):
+                    raise IPCError('当前 CLI 服务的正常重建能力尚未核验，请在原客户端同步账号。')
                 confirmation = {'confirmed': True, 'generation': stamp}
                 message = ('正在等待此配置的任务安全结束，以采用当前系统代理。' if auto_proxy else
                            '正在等待此配置的任务安全结束，以同步当前原生 CLI 接入。')
@@ -2136,9 +2137,8 @@ class Bridge:
                 with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                             client_name='codex-mobile-bridge-network-check')) as probe:
                     info = probe.connect()
-                    if not graceful_restart_supported(info):
-                        raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常重启后继续')
-                    self._check_windows_cli_drain(cli, executable, generation)
+                    if not graceful_restart_supported(info, cli.home, executable, generation):
+                        raise ValueError('当前 CLI 服务尚未核验安全排空能力，请在电脑端正常重启后继续')
                     LocalCliSync.check_idle_daemon(probe, cli.home)
                     if body is not None or follow_system_proxy:
                         snapshot = probe.request('config/read', {'includeLayers': follow_system_proxy}, replay_safe=True)
@@ -2596,15 +2596,6 @@ class Bridge:
         elif sync.current_file_auth_matches(probe, target) is False:
             raise ValueError('新服务尚未使用已核验的原生认证，未接续会话')
 
-    @staticmethod
-    def _check_windows_cli_drain(cli, executable, generation):
-        if sys.platform == 'win32':
-            from bridge.platforms.codex_daemon_env import read_daemon_environment
-            from bridge.platforms.windows.codex_daemon_env import SHUTDOWN_FLAG
-            values, current = read_daemon_environment(cli.home, executable, {SHUTDOWN_FLAG})
-            if current != generation or values.get(SHUTDOWN_FLAG) != '1':
-                raise IPCError('当前 CLI 的正常排空能力或进程身份尚未核验；请在原客户端处理。')
-
     def _drain_cli_daemon(self, cli, executable, generation, configuration, updates, preserved, connections=(), *,
                           follow_system_proxy=False, provider_plan=None, release_operation=None,
                           waiting_operation=None, setting_verified=False, auto_proxy=None):
@@ -2637,8 +2628,8 @@ class Bridge:
                 with closing(CodexAppServer(cli.client.socket_path, cli=executable,
                                             client_name='codex-mobile-bridge-final-idle-check')) as probe:
                     try:
-                        if not graceful_restart_supported(probe.connect()):
-                            raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常重启')
+                        if not graceful_restart_supported(probe.connect(), cli.home, executable, generation):
+                            raise ValueError('当前 CLI 服务尚未核验安全排空能力，请在电脑端正常重启')
                         LocalCliSync.check_idle_daemon(probe, cli.home)
                         if waiting_operation is not None:
                             self._verify_cli_recovery_thread(probe, cli, previous['targetThread'])
@@ -2684,7 +2675,7 @@ class Bridge:
                         self.cli_scope.dispatched.add(record['scopeRequestId'])
             if windows is None:
                 checkpoint()
-                stop_daemon_gracefully(cli.home, executable, generation, graceful_only=True)
+                stop_daemon_gracefully(cli.home, executable, generation)
             else:
                 if observe:
                     if not windows.observe_only:
@@ -2855,6 +2846,7 @@ class Bridge:
             rows.append({'key': ':'.join([self.host, session.id, owner, generation]), 'sessionId': session.id,
                          'provider': 'codex', 'title': session.view().get('title') or session.id,
                          'host': self.host, 'location': self.host_label + ' · VS Code', '_release': release})
+        can_unload = None
         for row in self.cli_sessions.cli_connections():
             callback, sid = row['_release'], row['sessionId']
             release = lambda stop, callback=callback, sid=sid: self._release_cli_connection(sid, callback, stop)
@@ -2863,9 +2855,9 @@ class Bridge:
             if '_check' in row:
                 callbacks['_check'] = lambda callback=row['_check'], sid=sid, key=row['key']: self._check_cli_connection(
                     sid, callback, key=key)
-                from bridge.clients.codex.daemon_network import graceful_restart_supported
-                if (self.cli_sessions.alias is None and sys.platform in ('darwin', 'linux', 'win32') and
-                        graceful_restart_supported(getattr(self.cli_sessions.client, 'server_info', None) or {})):
+                if can_unload is None:
+                    can_unload = self.cli_scope.can_unload_local()
+                if can_unload:
                     callbacks['canUnload'] = True
                     callbacks['_unload'] = lambda operation_id, callback=row['_check'], sid=sid, key=row['key']: self._unload_cli_connection(sid, key, callback, operation_id)
             rows.append({**row, 'host': self.host, '_release': release, **callbacks})
@@ -3095,7 +3087,6 @@ class Bridge:
                 for provider in (config.get('model_providers') or {}):
                     names.update(cli._required_model_environment(config, provider))
                 original, generation = read_daemon_environment(cli.home, executable, names)
-                self._check_windows_cli_drain(cli, executable, generation)
             except Exception as error:
                 raise ReleaseNotSent(error) from error
             self._drain_cli_daemon(cli, executable, generation, configuration_stamp(cli.home), {},

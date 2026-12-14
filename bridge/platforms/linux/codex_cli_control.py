@@ -13,7 +13,7 @@ import struct
 import sys
 import uuid
 
-from bridge.platforms.linux.codex_daemon_env import _identity, read_process_environment
+from bridge.platforms.linux.codex_daemon_env import _identity, catches_hangup, read_process_environment
 
 
 PROC = Path('/proc')
@@ -211,7 +211,7 @@ def inspect(home, executable, socket_path, native_version):
         'nativeVersion': native_version}
     # Protocol eligibility belongs to the client adapter. This worker proves
     # the target generation and the kernel's ability to address it safely.
-    return {'generation': generation, 'canRelease': _capable() and bool(native_version),
+    return {'generation': generation, 'canRelease': _capable() and catches_hangup(pid),
             'canForce': _capable()}
 
 
@@ -374,7 +374,8 @@ def dispatch(home, request_id, mode, expected, *, timeout=0):
             handles.callback(os.close, lock)
             _lock(lock)
             current = inspect(home, expected['executable'], expected['socket'], expected['nativeVersion'])
-            if current['generation'] != expected or mode == 'graceful' and not current['canRelease']:
+            if current['generation'] != expected or mode == 'graceful' and (
+                    not expected['nativeVersion'] or not current['canRelease']):
                 raise ControlError('The target generation or graceful capability changed')
             descriptor = os.pidfd_open(expected['pid'], 0)
             handles.callback(os.close, descriptor)

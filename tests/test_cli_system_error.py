@@ -1,6 +1,5 @@
 """Terminal native errors must not strand account selection or subscriptions."""
 import unittest
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -17,8 +16,7 @@ class SystemErrorTests(unittest.TestCase):
         self.goal = None
         self.loaded = ['failed-a']
         self.client = Mock()
-        self.client.connect.return_value = {'codexHome': str(Path('.tmp').resolve()),
-                                           'userAgent': 'codex-mobile-bridge-cli/' + ('0.167.0-alpha.3.2' if sys.platform == 'win32' else '0.164.0') + ' (fixture)'}
+        self.client.connect.return_value = {'codexHome': str(Path('.tmp').resolve())}
         self.client.loaded_threads.side_effect = lambda: list(self.loaded)
         self.client.request.side_effect = self.request
 
@@ -71,11 +69,15 @@ class SystemErrorTests(unittest.TestCase):
             check_archive_runtime(self.client.request, ['failed-a'])
         self.assert_no_write()
 
-    def test_unverified_native_version_cannot_enable_error_terminal_release_or_switch(self):
-        self.client.connect.return_value['userAgent'] = 'codex-mobile-bridge-cli/0.163.0 (fixture)'
-        with self.assertRaises(ValueError):
+    def test_version_neither_grants_nor_denies_a_readback_of_a_finished_error(self):
+        for product in ('unfamiliar/0.1.0', 'codex/99.0.0'):
+            self.client.connect.return_value['userAgent'] = product
             self.check_idle()
-        with self.assertRaisesRegex(ValueError, '版本'):
+            self.turns[0]['completedAt'] = None
+            with self.assertRaises(ValueError):
+                self.check_idle()
+            self.turns[0]['completedAt'] = 1794332820
+        with self.assertRaisesRegex(ValueError, '错误终态'):
             release_thread(self.client.request, 'failed-a')
         self.assert_no_write()
 

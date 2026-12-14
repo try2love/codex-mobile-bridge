@@ -113,7 +113,7 @@ class AccountsTests(unittest.TestCase):
             account=Account(self.home,self.root,executable=self.root/'runtime'), ipc=Mock(), _disconnected=Mock())
         self.bridge.cli_sessions = SimpleNamespace(lock=threading.RLock(), joined={}, attaching=set(),
             requests={}, client=SimpleNamespace(socket_path=str(self.root/'missing.sock')),
-            daemon_may_be_running=Mock(return_value=False))
+            daemon_may_be_running=Mock(return_value=False), daemon_status=Mock(return_value='stopped'))
         self.manager = Accounts(self.bridge)
         self.bridge.accounts = self.manager
         self.manager.index['desktopExecutable'] = '/fixture/Desktop'

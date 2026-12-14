@@ -22,7 +22,7 @@ class LocalCliSyncTests(unittest.TestCase):
         (self.home/'auth.json').write_text('{"OPENAI_API_KEY":"before"}')
         client = SimpleNamespace(socket_path=str(self.root/'missing.sock'))
         cli = SimpleNamespace(lock=threading.RLock(), joined={}, attaching=set(), requests={}, client=client,
-                              daemon_may_be_running=Mock(return_value=False))
+                              daemon_may_be_running=Mock(return_value=False), daemon_status=Mock(return_value='stopped'))
         self.bridge = SimpleNamespace(codex_home=self.home, data_dir=self.root,
             catalog_reader=SimpleNamespace(executable=self.root/'codex-bin'), remote_bridges={},
             live={}, submissions={}, lock=threading.RLock(), cli_sessions=cli)
@@ -81,14 +81,14 @@ class LocalCliSyncTests(unittest.TestCase):
         idle.assert_called_once_with(cli.client, self.home)
         self.assertEqual(read.call_count, 2)
         self.assertTrue(all(call.kwargs == {'require_home': True} for call in read.call_args_list))
-        stop.assert_called_once_with(self.home, self.root/'codex-bin', generation, graceful_only=True)
+        stop.assert_called_once_with(self.home, self.root/'codex-bin', generation)
         cli.close.assert_called_once_with()
         cli.daemon_status.assert_called_with()
 
     @patch('bridge.features.accounts.cli_sync.sys', SimpleNamespace(platform='darwin'))
+    @patch('bridge.clients.codex.daemon_network.sys', SimpleNamespace(platform='darwin'))
     def test_other_client_product_requires_matched_native_server_version_before_switch(self):
         from bridge.clients.codex.cli_session import CliSessions
-        from bridge.clients.codex.daemon_network import graceful_restart_supported
         cli = self.bridge.cli_sessions
         cli.home, cli.alias = self.home, None
         cli.daemon_may_be_running = Mock(return_value=True)
@@ -99,7 +99,6 @@ class LocalCliSyncTests(unittest.TestCase):
         info = {'codexHome': str(self.home), 'userAgent': 'another-editor/0.177.4 (Mac OS 15.6.1)'}
         cli.client.connect.return_value = info
         cli.client.loaded_threads.return_value = []
-        self.assertFalse(graceful_restart_supported(info))
         executable = self.root/'codex-bin'
         report = {'status':'running', 'socketPath':cli.client.socket_path, 'managedCodexPath':str(executable),
                   'appServerVersion':'0.177.4'}
@@ -108,6 +107,7 @@ class LocalCliSyncTests(unittest.TestCase):
         with patch('bridge.clients.codex.cli_session._managed_cli', return_value=executable), \
              patch('bridge.clients.codex.cli_session._local_cli', return_value=str(executable)), \
              patch('bridge.clients.codex.cli_session.subprocess.run') as probe, \
+             patch('bridge.platforms.codex_daemon_env.posix_drain_supported', return_value=True) as handler, \
              patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({}, ['pid', 123])), \
              patch('bridge.platforms.codex_daemon_env.stop_daemon_gracefully') as stop:
             cli.running_daemon_report = lambda: CliSessions.running_daemon_report(cli)
@@ -118,10 +118,15 @@ class LocalCliSyncTests(unittest.TestCase):
                     self.sync.prepare_shared_daemon_switch(confirmed=True)
             stop.assert_not_called()
             probe.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(report))
+            handler.return_value = False
+            with self.assertRaisesRegex(ValueError, '安全排空能力'):
+                self.sync.prepare_shared_daemon_switch(confirmed=True)
+            stop.assert_not_called()
+            handler.return_value = True
             cli.daemon_status.side_effect = ['running', 'stopped']
             self.sync.prepare_shared_daemon_switch(confirmed=True)
             self.assertEqual(cli.client.loaded_threads.call_count, 2)
-            stop.assert_called_once_with(self.home, executable, ['pid', 123], graceful_only=True)
+            stop.assert_called_once_with(self.home, executable, ['pid', 123])
 
     def test_shared_daemon_switch_rejects_unconfirmed_or_unknown_state_without_stopping(self):
         cli = self.bridge.cli_sessions
@@ -185,6 +190,7 @@ class LocalCliSyncTests(unittest.TestCase):
         cli.client.connect.return_value = {'codexHome': str(self.home), 'userAgent': 'unknown/0.1'}
         with patch('bridge.clients.codex.cli_session._managed_cli', return_value=self.root/'codex-bin'), \
              patch('bridge.clients.codex.daemon_network.graceful_restart_supported', return_value=False), \
+             patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({}, [42, 123])), \
              patch('bridge.platforms.codex_daemon_env.stop_daemon_gracefully') as stop:
             with self.assertRaisesRegex(ValueError, '安全排空能力'):
                 self.sync.prepare_shared_daemon_switch(confirmed=True)
@@ -240,7 +246,7 @@ class LocalCliSyncTests(unittest.TestCase):
              patch.object(self.sync, 'check_idle_daemon'), \
              patch('bridge.platforms.codex_daemon_env.stop_daemon_gracefully') as stop:
             self.sync.prepare_shared_daemon_switch(confirmed=True)
-        stop.assert_called_once_with(self.home, self.root/'codex-bin', generation, graceful_only=True)
+        stop.assert_called_once_with(self.home, self.root/'codex-bin', generation)
         self.assertEqual(json.loads((self.accounts.root/'shared-daemon-stop.json').read_text()),
                          {'generation': [123, [1, 2], [3, 5], '/fixture/runtime']})
 
@@ -266,25 +272,28 @@ class LocalCliSyncTests(unittest.TestCase):
         stop.assert_not_called()
         self.assertEqual(json.loads((self.accounts.root/'shared-daemon-stop.json').read_text()), receipt)
 
-    def test_api_runtime_accepts_newer_protocol_versions_with_verified_identity(self):
-        client = Mock()
-        self.bridge.cli_sessions.client = client
-        with patch('bridge.clients.codex.daemon_network.sys', SimpleNamespace(platform='linux')), \
-             patch('bridge.clients.codex.cli_session._managed_cli', return_value=self.root/'codex-bin'), \
-             patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({}, [42, 123])):
-            for agent, supported in (('codex-tui/0.164.0', True),
-                    ('codex-mobile-bridge-network-verify/0.164.0 (Mac OS)', True),
-                    ('codex-mobile-bridge-network-verify/0.165.0', True),
-                    ('codex-mobile-bridge-network-verify/0.168.0', True),
-                    ('codex-mobile-bridge-network-verify/0.163.0', False),
-                    ('codex-mobile-bridge-unknown/0.164.0', False)):
+    def test_api_runtime_requires_correlated_server_but_not_shutdown_support(self):
+        cli = self.bridge.cli_sessions
+        cli.home, cli.alias = self.home, None
+        client = cli.client = Mock()
+        client.socket_path = str(self.home/'control.sock')
+        executable = self.root/'codex-bin'
+        cli.running_daemon_report = Mock()
+        with patch('bridge.clients.codex.cli_session._managed_cli', return_value=executable), \
+             patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({}, [42, 123])), \
+             patch('bridge.platforms.codex_daemon_env.posix_drain_supported') as shutdown:
+            for agent, version in (('codex-tui', '0.160.0'), ('Codex Desktop', '0.177.4'), ('third-editor', '2.0.0-rc.9')):
                 with self.subTest(agent=agent):
-                    client.connect.return_value = {'codexHome': str(self.home), 'userAgent': agent}
-                    if supported:
-                        self.assertEqual(self.sync._api_runtime(), (client, [42, 123]))
-                    else:
+                    client.connect.return_value = {'codexHome': str(self.home), 'userAgent': agent+'/'+version}
+                    report = {'status': 'running', 'socketPath': client.socket_path,
+                              'managedCodexPath': str(executable), 'appServerVersion': version}
+                    cli.running_daemon_report.return_value = report
+                    self.assertEqual(self.sync._api_runtime(), (client, [42, 123]))
+                    for changed in ({'appServerVersion': '1.2.3'}, {'socketPath': '/other'}, {'status': 'stopped'}):
+                        cli.running_daemon_report.return_value = {**report, **changed}
                         with self.assertRaisesRegex(ValueError, '协议无法核验'):
                             self.sync._api_runtime()
+            shutdown.assert_not_called()
 
     def test_native_idle_check_rejects_active_background_and_unknown_states(self):
         for status, tasks in (('active', []), ('idle', [{'id': 'background'}]), ('unknown', [])):

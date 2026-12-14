@@ -131,17 +131,18 @@ class LocalCliSync:
 
     def _api_runtime(self):
         from bridge.clients.codex.cli_session import _managed_cli
-        from bridge.clients.codex.daemon_network import graceful_restart_supported
+        from bridge.clients.codex.daemon_network import matches_local_daemon
         from bridge.platforms.codex_daemon_env import read_daemon_environment
         accounts = self._accounts()
         client = self.bridge.cli_sessions.client
         info = client.connect()
-        if (Path(info.get('codexHome', '')).resolve() != accounts.home.resolve()
-                or not graceful_restart_supported(info, local_cli=self.bridge.cli_sessions)):
-            raise ValueError('原生服务的配置目录或账号同步协议无法核验')
         executable = _managed_cli(accounts.home)
         if executable is None:
             raise ValueError('找不到此配置的受管原生服务')
+        # In-place auth uses config/read and getAuthStatus, never a shutdown signal.
+        if (self.bridge.cli_sessions.home.resolve() != accounts.home.resolve()
+                or not matches_local_daemon(info, self.bridge.cli_sessions, executable)):
+            raise ValueError('原生服务的配置目录或账号同步协议无法核验')
         generation = read_daemon_environment(accounts.home, executable, ())[1]
         return client, json.loads(json.dumps(generation))
 
@@ -228,39 +229,20 @@ class LocalCliSync:
         return bool(app and app.processes()), app
 
     def prepare_profile_switch(self):
-        """An explicit account switch may close only this idle independent runtime."""
+        """The profile switch is already confirmed, and never owns the default Desktop."""
         accounts = self._accounts()
-        if not accounts.independent:
-            return
-        accounts.idle()
-        cli = self.bridge.cli_sessions
-        status = cli.daemon_status()
-        if status == 'stopped':
-            return
-        if status != 'running':
-            raise ValueError('此配置的原生服务状态未知，未切换账号')
-        from bridge.clients.codex.cli_session import _managed_cli
-        from bridge.platforms.codex_daemon_env import read_daemon_environment, stop_daemon_gracefully
-        executable = _managed_cli(accounts.home)
-        if executable is None:
-            raise ValueError('此配置的原生运行组件不可用，未切换账号')
-        identity = read_daemon_environment(accounts.home, executable, ())[1]
-        self.check_idle_daemon(cli.client, accounts.home)
-        accounts.idle()
-        stop_daemon_gracefully(accounts.home, executable, identity)
-        cli.close()
-        # A native watchdog/restart must not be mistaken for a stopped runtime.
-        if cli.daemon_status() != 'stopped':
-            raise ValueError('此配置的原生服务未确认退出，未切换账号')
+        if accounts.independent:
+            accounts.idle()
+            self._stop_verified_daemon(self._check_daemon_switch(confirmed=True))
 
     def check_shared_daemon_switch(self, *, confirmed=False):
         """Run before Desktop exit and again immediately before any stop."""
+        if not self._accounts().independent:
+            return self._check_daemon_switch(confirmed=confirmed)
+
+    def _check_daemon_switch(self, *, confirmed):
         accounts = self._accounts()
-        if accounts.independent:
-            return
         cli = self.bridge.cli_sessions
-        if not cli.daemon_may_be_running():
-            return
         status = cli.daemon_status()
         if status == 'stopped':
             return
@@ -277,9 +259,9 @@ class LocalCliSync:
         executable = _managed_cli(accounts.home)
         if executable is None:
             raise ValueError('本机 Codex CLI 原生运行组件不可用，未切换账号')
-        if not graceful_restart_supported(cli.client.connect(), local_cli=cli):
-            raise ValueError('当前 CLI 版本尚未核验安全排空能力，请在电脑端正常退出后重试')
         identity = read_daemon_environment(accounts.home, executable, (), require_home=True)[1]
+        if not graceful_restart_supported(cli.client.connect(), accounts.home, executable, identity, local_cli=cli):
+            raise ValueError('当前 CLI 服务尚未核验安全排空能力，请在电脑端正常退出后重试')
         generation = json.loads(json.dumps(identity))
         if accounts.shared_daemon_stop.get('generation') == generation:
             private_json(accounts.root/'shared-daemon-stop.json', accounts.shared_daemon_stop)
@@ -291,8 +273,10 @@ class LocalCliSync:
 
     def prepare_shared_daemon_switch(self, *, confirmed=False):
         """Stop only a confirmed, idle daemon after verifying its home and generation."""
+        self._stop_verified_daemon(self.check_shared_daemon_switch(confirmed=confirmed))
+
+    def _stop_verified_daemon(self, verified):
         from bridge.platforms.codex_daemon_env import read_daemon_environment, stop_daemon_gracefully
-        verified = self.check_shared_daemon_switch(confirmed=confirmed)
         if verified is None:
             return
         executable, identity = verified
@@ -307,7 +291,7 @@ class LocalCliSync:
         private_json(accounts.root/'shared-daemon-stop.json', receipt)
         accounts.shared_daemon_stop = receipt
         accounts.phase(accounts.state.get('phase', 'idle'), sharedDaemonStop=receipt)
-        stop_daemon_gracefully(accounts.home, executable, identity, graceful_only=True)
+        stop_daemon_gracefully(accounts.home, executable, identity)
         cli.close()
         if cli.daemon_status() != 'stopped':
             raise ValueError('本机 Codex CLI 后台服务未确认退出，未切换账号')
@@ -317,7 +301,6 @@ class LocalCliSync:
         from bridge.features.sessions.create import check_archive_runtime
         from bridge.clients.codex.app_server import AppServerError, AppServerUnsupported
         from bridge.clients.codex.release import GOAL_STATUSES
-        from bridge.clients.codex.daemon_network import graceful_restart_supported
         info = client.connect()
         if target_platform == 'linux':
             from pathlib import PurePosixPath
@@ -338,7 +321,8 @@ class LocalCliSync:
             blockers = []
             for identifier in threads:
                 try:
-                    check_archive_runtime(request, [identifier], allow_terminal_error=graceful_restart_supported(info, platform=target_platform))
+                    # A failed turn requires its own terminal timestamp and a second idle read.
+                    check_archive_runtime(request, [identifier], allow_terminal_error=True)
                     tasks = request('thread/backgroundTerminals/list', {'threadId': identifier, 'limit': 1})
                     if not isinstance(tasks.get('data'), list) or tasks['data'] or tasks.get('nextCursor'):
                         raise ValueError('有后台任务或状态未知')

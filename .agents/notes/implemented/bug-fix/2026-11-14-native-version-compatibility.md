@@ -8,6 +8,8 @@ Status: implemented
 
 ## 决策
 
+以下两段的 Codex 版本下限是历史取舍，已由[按当前服务核验能力](2026-12-15-codex-switch-capabilities.md)替代。Claude 和其他客户端的结论保留。
+
 Codex CLI 共用既有 graceful_restart_supported 入口，以已验证契约的引入下限判断候选：POSIX 0.164.0，Windows 0.167.0-alpha.3.2。兼容的新小版本或稳定版不需要重新登记。无法识别的原生握手、过旧版本和不支持的平台仍不获得能力。版本只用于候选判断，不能授权退出：既有 home、映像、进程代次、socket peer、实时任务/审批/后台终端、Windows shutdown 原生标记与通道核验及派发回执全部保留。
 
 Linux 平台 worker 只核验系统身份、内核能力及原生版本元数据是否存在，不再重复维护业务版本表；正常退出的协议资格由共享客户端 LinuxCliControl 判断，实际派发再次校验同一 generation。未知版本仍只保留已经明确授权的强制退出路径，不将其等同于正常排空能力。

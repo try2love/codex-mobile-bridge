@@ -41,7 +41,7 @@ class LinuxCliControlTests(unittest.TestCase):
         self.process = self.proc/str(self.pid)
         self.process.mkdir()
         (self.process/'exe').symlink_to(self.image)
-        (self.process/'status').write_text('Uid:\t' + '\t'.join([str(os.getuid())]*4) + '\n')
+        (self.process/'status').write_text('Uid:\t' + '\t'.join([str(os.getuid())]*4) + '\nSigCgt:\t0000000000000001\n')
         (self.process/'cmdline').write_bytes(b'codex\0app-server\0--managed-daemon\0')
         self.write_birth(self.ticks)
         self.write_environment()
@@ -106,6 +106,15 @@ class LinuxCliControlTests(unittest.TestCase):
         self.assertFalse((self.home/'bridge-cli-maintenance').exists())
         self.send.assert_not_called()
         self.peer.assert_called_with(self.socket, self.pid)
+
+    def test_handler_loss_during_confirmation_prevents_graceful_dispatch(self):
+        self.assertTrue(self.inspect()['canRelease'])
+        status = self.process/'status'
+        status.write_text(status.read_text().split('SigCgt:')[0]+'SigCgt:\t0000000000000000\n')
+        self.assertFalse(self.inspect('99.1.0')['canRelease'])
+        with self.assertRaises(control.ControlError):
+            self.dispatch()
+        self.assertEqual(self.actual_signals(), [])
 
     def test_legacy_record_identity_and_private_socket_layout(self):
         record = self.state/'daemon.pid'

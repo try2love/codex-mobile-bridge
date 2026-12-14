@@ -2,10 +2,27 @@
 
 import ctypes
 import os
+import signal
 import struct
 from pathlib import Path
 
 from bridge.platforms.macos.force_exit import Native
+
+
+def catches_hangup(pid):
+    """Check an installed handler, not a default or ignored signal. Never send a probe."""
+    # Darwin LP64 sys/{sysctl,proc}.h: kinfo_proc.kp_proc.{p_pid,p_sigignore,p_sigcatch}.
+    # An unknown ABI or a vanished process provides no evidence.
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        return False
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+    data = ctypes.create_string_buffer(648)
+    length = ctypes.c_size_t(ctypes.sizeof(data))
+    if (ctypes.CDLL(None).sysctl(mib, 4, data, ctypes.byref(length), None, 0)
+            or length.value != ctypes.sizeof(data) or struct.unpack_from('i', data, 40)[0] != pid):
+        return False
+    ignored, caught = struct.unpack_from('II', data, 232)
+    return bool(caught & ~ignored & (1 << (signal.SIGHUP - 1)))
 
 
 def _launch_data(pid):

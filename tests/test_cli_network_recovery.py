@@ -81,6 +81,7 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
         self.addCleanup(self.patches.close)
         self.patches.enter_context(patch('bridge.clients.codex.desktop_runtime.sys', SimpleNamespace(platform=sys.platform)))
         self.patches.enter_context(patch('sys.platform', 'linux'))
+        self.handler = self.patches.enter_context(patch('bridge.platforms.codex_daemon_env.posix_drain_supported', return_value=True))
         self.patches.enter_context(patch('bridge.clients.codex.cli_session._managed_cli', return_value=self.home / 'codex'))
         self.patches.enter_context(patch('bridge.clients.codex.daemon_network.inspect_proxy',
             side_effect=lambda *_: (self.generation, self.proxy_updates, 'fixture-stamp')))
@@ -260,7 +261,7 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
         self.stop.assert_not_called()
         self.assertTrue(session.connected)
         self.assertTrue(self.confirm()['connected'])
-        self.stop.assert_called_once_with(self.home, self.home / 'codex', self.generation, graceful_only=True)
+        self.stop.assert_called_once_with(self.home, self.home / 'codex', self.generation)
         self.cli.attach.assert_called_once_with(self.thread_id, explicit=True)
         self.assertFalse(any(method in ('turn/start', 'turn/interrupt', 'thread/resume') for method, _ in self.native_calls))
 
@@ -298,7 +299,7 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
         self.assertTrue(status['connected'])
         self.assertNotIn(self.thread_id + ':' + draft_id, self.bridge.submissions)
         self.stop.assert_called_once()
-        self.assertTrue(self.stop.call_args.kwargs['graceful_only'])
+        self.assertEqual(self.stop.call_args.args[2], self.generation)
         self.assertEqual(self.cli._start_daemon.call_args.args[0], {})
         self.assertIsNone(self.cli._start_daemon.call_args.args[1]['CODEX_API_KEY'])
         self.assertFalse(any(method in ('account/login/start', 'config/value/write', 'turn/start') for method, _ in self.native_calls))
@@ -331,7 +332,7 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
         self.stop.assert_called_once()
         self.assertEqual(json.loads(auth.read_text())['OPENAI_API_KEY'], 'fixture-C')
 
-    def test_v167_provider_id_mismatch_is_read_only_before_rebuild(self):
+    def test_provider_id_mismatch_with_unchanged_config_is_read_only_before_rebuild(self):
         self.probe.connect = lambda: {'codexHome': str(self.home), 'userAgent': 'codex_cli_rs/0.167.0'}
         self.current_config.update(model_provider='new-provider', model_providers={'new-provider': {'requires_openai_auth': False}})
         with self.assertRaisesRegex(IPCError, '提供商不同'):
@@ -344,6 +345,14 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
         self.stop.assert_not_called()
         self.cli._start_daemon.assert_not_called()
         self.cli.attach.assert_not_called()
+
+    def test_rotated_auth_alone_does_not_offer_a_different_provider(self):
+        (self.home/'auth.json').write_text('{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-new"}')
+        self.current_config.update(model_provider='other', model_providers={'other': {'requires_openai_auth': False}})
+        view = self.bridge.cli_network(self.thread_id)
+        self.assertFalse(view['canRecover'])
+        self.assertEqual(view['reason'], 'modelProviderMismatch')
+        self.stop.assert_not_called()
 
     def test_actual_native_provider_mismatch_retains_structured_reason(self):
         from bridge.clients.codex.app_server import AppServerError
@@ -472,22 +481,17 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
                 self.bridge.cli_maintenance.worker.join(2)
         self.stop.assert_not_called()
 
-    def test_v164_provider_change_uses_supported_native_cold_override(self):
+    def test_changed_provider_requires_explicit_recovery_on_any_runtime(self):
         self.current_config.update(model_provider='new-provider', model_providers={'new-provider': {'requires_openai_auth': False}})
-        attach = self.cli.attach.side_effect
-        def verify_override(identifier, **options):
-            self.assertEqual(options['target_provider'], 'new-provider')
-            self.assertEqual(options['expected_identity']['modelProvider'], 'openai')
-            self.native_state['modelProvider'] = 'new-provider'
-            return attach(identifier, **options)
-        self.cli.attach.side_effect = verify_override
-        with self.assertRaisesRegex(IPCError, '本次操作未发送'):
+        (self.home/'config.toml').write_text('model_provider="new-provider"\n')
+        with self.assertRaisesRegex(IPCError, '提供商不同'):
             self.bridge.activate(self.thread_id)
-        record = self.bridge._cli_recovery_record()
-        self.bridge.cli_maintenance.worker.join(2)
-        status = self.bridge.cli_network(self.thread_id, {'action': 'status', 'operationId': record['operationId']})
-        self.assertEqual(status['state'], 'complete')
-        self.assertTrue(status['connected'])
+        self.stop.assert_not_called()
+        self.cli.attach.assert_not_called()
+        self.native_state['modelProvider'] = 'new-provider'
+        self.assertTrue(self.confirm()['connected'])
+        self.assertEqual(self.cli.attach.call_args.kwargs['expected_identity']['modelProvider'], 'openai')
+        self.assertEqual(self.cli.attach.call_args.kwargs['target_provider'], 'new-provider')
         self.stop.assert_called_once()
         self.cli.attach.assert_called_once()
 
@@ -605,7 +609,7 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
         result = self.bridge.cli_network(self.thread_id, {'action': 'status', 'operationId': pending['operationId']})
         self.assertEqual(result['state'], 'complete')
         self.assertTrue(result['connected'])
-        self.stop.assert_called_once_with(self.home, self.home / 'codex', self.generation, graceful_only=True)
+        self.stop.assert_called_once_with(self.home, self.home / 'codex', self.generation)
         self.cli._start_daemon.assert_called_once()
         self.cli.attach.assert_called_once_with(self.thread_id, explicit=True,
             expected_identity={'id': self.thread_id, 'cwd': self.native_state['cwd'], 'modelProvider': 'openai'})
@@ -1652,26 +1656,25 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
         self.assertIsNone(self.bridge.cli_maintenance.worker)
         self.stop.assert_not_called()
 
-    def test_graceful_protocol_baseline_accepts_compatible_newer_versions(self):
-        with patch('sys.platform', 'darwin'):
-            self.assertTrue(graceful_restart_supported({'userAgent': 'Codex Desktop/0.164.0 (Mac OS 15.6.1)'}))
-            self.assertTrue(graceful_restart_supported({'userAgent': 'codex-mobile-bridge-network-check/0.167.0 (Mac OS 26.1)'}))
-            self.assertFalse(graceful_restart_supported({'userAgent': 'Unknown (Mac OS 0.164.0)'}))
-            self.assertTrue(graceful_restart_supported({'userAgent': 'Codex Desktop/0.165.0'}))
-            self.assertTrue(graceful_restart_supported({'userAgent':
-                'codex-mobile-bridge-network-verify/0.164.0 (Mac OS 15.6.1; arm64) dumb (codex-tui; 1)'}))
-            self.assertTrue(graceful_restart_supported({'userAgent': 'codex-mobile-bridge-network-verify/0.165.0'}))
-            for version in ('0.163.0', '0.164.0-alpha.1'):
-                self.assertFalse(graceful_restart_supported({'userAgent': 'codex_cli_rs/' + version}))
-            for version in ('0.167.1', '0.168.0', '1.0.0'):
-                self.assertTrue(graceful_restart_supported({'userAgent': 'codex_cli_rs/' + version}))
-            self.assertFalse(graceful_restart_supported({'userAgent': 'codex-mobile-bridge-unverified/0.164.0'}))
-        with patch('sys.platform', 'win32'):
-            for version in ('0.164.0', '0.167.0-alpha.3.1', '0.167.0-alpha.2.10'):
-                self.assertFalse(graceful_restart_supported({'userAgent': 'codex_cli_rs/' + version}))
-            for version in ('0.167.0', '0.167.0-alpha.3.3', '0.167.0-alpha.4', '0.167.0-alpha.10', '0.167.0-beta.1', '0.168.0'):
-                self.assertTrue(graceful_restart_supported({'userAgent': 'codex_cli_rs/' + version}))
-            self.assertTrue(graceful_restart_supported({'userAgent': 'codex_cli_rs/0.167.0-alpha.3.2 (Windows)'}))
+    def test_daemon_drain_depends_on_current_process_and_home_not_release_number(self):
+        def eligible(version):
+            info = {'userAgent': 'custom-product/'+version, 'codexHome': str(self.home)}
+            return graceful_restart_supported(info, self.home, self.home/'codex', self.generation)
+        for version in ('0.160.0', '0.167.0-alpha.1', '88.0.0'):
+            self.handler.return_value = False
+            self.assertFalse(eligible(version))
+            self.handler.return_value = True
+            self.assertTrue(eligible(version))
+        self.assertFalse(graceful_restart_supported({'userAgent':'codex/99.0.0', 'codexHome':'/wrong'},
+                                                    self.home, self.home/'codex', self.generation))
+        from bridge.platforms.windows.codex_daemon_env import SHUTDOWN_FLAG
+        with patch('sys.platform', 'win32'), patch('bridge.platforms.codex_daemon_env.read_daemon_environment') as read:
+            read.return_value = ({}, self.generation)
+            self.assertFalse(eligible('88.0.0'))
+            read.return_value = ({SHUTDOWN_FLAG: '1'}, ('different',))
+            self.assertFalse(eligible('88.0.0'))
+            read.return_value = ({SHUTDOWN_FLAG: '1'}, self.generation)
+            self.assertTrue(eligible('0.160.0'))
 
     def test_windows_maintenance_uses_one_native_socket_request_and_waits_before_start(self):
         from bridge.platforms.windows.codex_daemon_env import SHUTDOWN_FLAG
@@ -1697,12 +1700,14 @@ class CliNetworkRecoveryTests(CliBridgeFixture):
 
     def test_windows_shutdown_admission_error_is_observed_without_replay(self):
         from bridge.clients.codex.app_server import AppServerError
+        from bridge.platforms.windows.codex_daemon_env import SHUTDOWN_FLAG
         drain = Mock(observe_only=False)
         self.probe.connect = lambda: {'codexHome': str(self.home), 'userAgent': 'codex_cli_rs/0.167.0-alpha.3.2'}
         shutting_down = AppServerError('Native drain in progress')
         shutting_down.rpc_error = {'code': -32600, 'data': {'reason': 'serverShuttingDown'}}
         drain.wait.side_effect = OSError('exit is not confirmed')
         with patch('sys.platform', 'win32'), \
+                patch('bridge.platforms.codex_daemon_env.read_daemon_environment', return_value=({SHUTDOWN_FLAG:'1'}, self.generation)), \
                 patch('bridge.platforms.windows.codex_daemon_env.windows_daemon_drain', return_value=nullcontext(drain)), \
                 patch('bridge.features.accounts.cli_sync.LocalCliSync.check_idle_daemon', side_effect=shutting_down), \
                 patch('bridge.clients.codex.daemon_lifecycle.request_windows_shutdown') as request:

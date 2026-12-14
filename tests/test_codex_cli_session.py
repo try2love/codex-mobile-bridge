@@ -243,12 +243,12 @@ class CliSessionTests(unittest.TestCase):
             self.sessions._check_identity('thread-a')
         self.assertNotIn('thread-a', self.sessions.joined)
 
-    def test_terminal_error_release_uses_verified_current_connection_version(self):
+    def test_terminal_error_release_requires_a_final_turn_on_the_same_connection(self):
         self.sessions.attach('thread-a', explicit=True)
         token = self.sessions.metadata['thread-a']['connectionToken']
         self.fake.thread['status'] = {'type': 'systemError'}
         self.fake.server_info['userAgent'] = 'codex-mobile-bridge-cli/0.163.0 (fixture)'
-        with self.assertRaisesRegex(ValueError, '版本'):
+        with self.assertRaisesRegex(ValueError, '尚未确认结束'):
             self.sessions.release_connection('thread-a', token)
         self.assertFalse(any(method == 'thread/unsubscribe' for method, _ in self.fake.sent))
         request = self.fake.request
@@ -257,7 +257,6 @@ class CliSessionTests(unittest.TestCase):
                 return {'data': [{'id': 'failed', 'status': 'failed', 'completedAt': 1794332820}]}
             return request(method, params, **kwargs)
         self.fake.request = completed
-        self.fake.server_info['userAgent'] = 'codex-mobile-bridge-cli/0.168.0 (fixture)'
         self.assertEqual(self.sessions.release_connection('thread-a', token)['status'], 'detached')
         self.assertNotIn('thread-a', self.sessions.joined)
 
