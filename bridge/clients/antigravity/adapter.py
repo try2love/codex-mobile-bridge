@@ -411,7 +411,7 @@ class Antigravity:
             return None
         if row is None:
             return None
-        return self.cli.step_count_for(row['nativeId'], surface=row.get('surface') or 'app')
+        return self.cli.step_count_for(row['nativeId'], surface=row.get('surfaceDirKey') or 'app')
 
     @staticmethod
     def _build_media(body):

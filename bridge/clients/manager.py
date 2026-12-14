@@ -1981,6 +1981,9 @@ class DesktopSessions:
 
         if file_revision and DesktopSessions._history_transcript_revision(provider, adapter, sid) != file_revision:
             return {'pending': True, 'scanReset': True}
+        if (not fast_cached and mode != 'watch' and provider == 'antigravity'
+                and adapter is not None and callable(getattr(adapter, 'live_step_count', None))):
+            live_steps = adapter.live_step_count(sid)
         with self.read_lock:
             if self.binding_epochs[provider] != binding or getattr(self, 'adapters', {}).get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
@@ -1988,11 +1991,19 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端连接已关闭')
             if mode != 'watch':
                 newest_session = newest.get('session') or {}
-                view = cached if cached and timeline is cached['timeline'] else {
-                    'timeline': timeline, 'revision': revision, 'tail': tail,
-                    'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock(),
-                    'cwd': newest_session.get('cwd'), 'active': newest_session.get('status') == 'active',
-                    'live_steps': live_steps}
+                if cached and timeline is cached['timeline']:
+                    view = cached if fast_cached else {
+                        **cached,
+                        'cwd': newest_session.get('cwd'),
+                        'active': newest_session.get('status') == 'active',
+                        'live_steps': live_steps,
+                    }
+                else:
+                    view = {
+                        'timeline': timeline, 'revision': revision, 'tail': tail,
+                        'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock(),
+                        'cwd': newest_session.get('cwd'), 'active': newest_session.get('status') == 'active',
+                        'live_steps': live_steps}
                 self.history_views[identity] = {**view, 'expires': time.monotonic() + 45}
                 self.history_views.move_to_end(identity)
                 while len(self.history_views) > 4:
@@ -2249,6 +2260,7 @@ class DesktopSessions:
                 result['environments'] = [self._public_project(row) for row in environments]
             if action == 'detail' and result.get('session'):
                 if (body.get('background') is True or
+                        getattr(_HISTORY_SYNC_LOCAL, 'metadata_optional', False) is True or
                         result.get('readOnly') is True or result['session'].get('readOnly') is True or
                         provider == 'zcode' and result['session'].get('controlScope') == 'session' and
                         result.get('capabilities', {}).get('models') is False):

@@ -1,4 +1,6 @@
 import copy
+import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -7,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from bridge.clients.antigravity.model import gateway_id
 from bridge.clients.manager import DesktopSessions
 from bridge.features.sessions import sync
 
@@ -215,6 +218,121 @@ class DesktopProjectionReuseTests(unittest.TestCase):
                              key=answer_row['key'], version=answer_row['version'], offset=body['next'])
             manager.call.assert_not_called()
             self.assertTrue(rest['text'])
+
+    def test_antigravity_post_detail_live_steps_refresh_stored_in_history_views(self):
+        self.revision = None
+        Path('.tmp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            compact = Path(area).resolve() / 'transcript.jsonl'
+            compact.write_text('{}\n', encoding='utf8')
+            full = compact.with_name('transcript_full.jsonl')
+            full.write_text('{}\n', encoding='utf8')
+            step_holder = {'count': None}
+            adapter = SimpleNamespace(record_path=lambda sid: str(compact),
+                                      live_step_count=lambda sid: step_holder['count'])
+            manager = self.manager('antigravity', adapter)
+            source = manager.call.side_effect
+
+            def detail_populating_steps(*args):
+                # Simulates cold-start detail populating _step_counts_cache via waiting_state_by_cid.
+                if step_holder['count'] is None:
+                    step_holder['count'] = 10
+                return {**source(*args), 'session': {'status': 'active'}}
+
+            manager.call.side_effect = detail_populating_steps
+            main = self.read(manager, 'recent', provider='antigravity')
+            key = main['turns'][0]['processes'][0]['key']
+            stored = next(iter(manager.history_views.values()))
+            self.assertEqual(stored['live_steps'], 10)
+            manager.call.reset_mock()
+            # Very first process slice hits fast_cached without an avoidable cold miss.
+            first = self.read(manager, 'process', provider='antigravity', key=key)
+            manager.call.assert_not_called()
+            # After step count bumps without file change, miss re-verifies and updates cached live_steps.
+            step_holder['count'] = 11
+            self.read(manager, 'process', provider='antigravity', key=key, ifVersion=first['version'])
+            manager.call.assert_called_once()
+            self.assertEqual(next(iter(manager.history_views.values()))['live_steps'], 11)
+            manager.call.reset_mock()
+            self.read(manager, 'process', provider='antigravity', key=key, ifVersion=first['version'])
+            manager.call.assert_not_called()
+
+    def test_antigravity_live_step_count_resolves_cli_and_ide_surfaces_and_process_miss_skips_account_scope(self):
+        Path('.tmp').mkdir(exist_ok=True)
+        tmp_dir = tempfile.TemporaryDirectory(dir='.tmp')
+        self.addCleanup(tmp_dir.cleanup)
+        root = Path(tmp_dir.name).resolve()
+        home = root / 'home'
+        cid_cli = '11111111-2222-4333-8444-555555555555'
+        cid_ide = '22222222-3333-4444-8555-666666666666'
+
+        def seed_surface(dir_name, cid, title):
+            surf = home / '.gemini' / dir_name
+            surf.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(surf / 'conversation_summaries.db'))
+            try:
+                conn.execute(
+                    '''
+                    CREATE TABLE conversation_summaries (
+                        conversation_id TEXT PRIMARY KEY,
+                        title TEXT, preview TEXT, step_count INTEGER,
+                        last_modified_time TEXT, workspace_uris TEXT,
+                        status TEXT, source TEXT, project_id TEXT,
+                        parent_conversation_id TEXT, nesting_depth INTEGER,
+                        not_fully_idle INTEGER, killed INTEGER, agent_name TEXT
+                    )
+                    '''
+                )
+                conn.execute(
+                    'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    (cid, title, '[]', 2, '2026-12-10T00:00:00Z', '[]',
+                     'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0, ''),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            logs_dir = surf / 'brain' / cid / '.system_generated' / 'logs'
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            steps = [
+                {'step_index': 0, 'type': 'USER_INPUT', 'content': 'hi'},
+                {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'tool_calls': [{'name': 'run_command', 'args': {'CommandLine': '"ls"'}}]},
+                {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': 'done'},
+            ]
+            (logs_dir / 'transcript.jsonl').write_text(
+                '\n'.join(json.dumps(s) for s in steps) + '\n', encoding='utf-8',
+            )
+
+        seed_surface('antigravity-cli', cid_cli, 'CLI Chat')
+        seed_surface('antigravity-ide', cid_ide, 'IDE Chat')
+        settings = root / 'desktop-sessions/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(home), 'enabled': {'antigravity': True}}))
+
+        manager = DesktopSessions(root)
+        self.addCleanup(manager.close)
+        agy = manager.adapters['antigravity']
+        sid_cli = gateway_id('cli', cid_cli)
+        sid_ide = gateway_id('ide', cid_ide)
+        agy.cli._step_counts_cache['cli'] = {cid_cli: 42}
+        agy.cli._step_counts_cache['ide'] = {cid_ide: 17}
+        self.assertEqual(agy.live_step_count(sid_cli), 42)
+        self.assertEqual(agy.live_step_count(sid_ide), 17)
+
+        with patch.object(agy.cli, 'available', return_value=True), \
+                patch.object(agy.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                patch.object(agy.cli, 'annotations_for', return_value={}), \
+                patch.object(agy.cli, 'resolve_model_display', return_value=('', '', '')), \
+                patch.object(agy.cli, 'context_window_metadata', return_value=None), \
+                patch.object(agy.cli, 'current_model_quota', return_value={}), \
+                patch.object(agy, 'account_scope', return_value='acct-hash') as mock_acct:
+            recent = manager.history_sync('antigravity', sid_cli, 'recent', {})
+            self.assertGreaterEqual(mock_acct.call_count, 1)
+            key = recent['turns'][0]['processes'][0]['key']
+            mock_acct.reset_mock()
+            manager.history_views.clear()
+            proc = manager.history_sync('antigravity', sid_cli, 'process', {'key': key})
+            self.assertTrue(proc['rows'])
+            mock_acct.assert_not_called()
 
 
 if __name__ == '__main__':
