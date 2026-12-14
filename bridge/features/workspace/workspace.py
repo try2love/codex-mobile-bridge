@@ -982,6 +982,8 @@ def host_operation(root, action, params, history_path=None):
         return result  # Keep the existing streaming context manager intact.
     absolute = display_absolute_path(str(path)).replace(os.sep, '/')
     result.update(path=absolute, absolutePath=absolute)
+    if action in ('list', 'info'):
+        result['hostReferences'] = True
     try:
         result['projectPath'] = path.relative_to(project).as_posix() if project else None
         if result['projectPath'] == '.': result['projectPath'] = ''

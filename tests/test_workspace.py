@@ -44,6 +44,14 @@ class WorkspaceTests(unittest.TestCase):
         outside = self.root.parent/'outside.txt'
         outside.write_text('not uploaded')
         host_path = outside.as_posix()
+        listing = operate(str(self.root), 'list', {'scope': 'host', 'path': self.root.parent.as_posix()})
+        self.assertIs(listing['hostReferences'], True)
+        info = operate(str(self.root), 'info', {'scope': 'host', 'path': host_path})
+        self.assertIs(info['hostReferences'], True)
+        self.assertIsNone(info['projectPath'])
+        self.assertNotIn('hostReferences', self.work.info('hello.txt'))
+        preview = operate(str(self.root), 'preview', {'scope': 'host', 'path': host_path})
+        self.assertNotIn('hostReferences', preview)
         references = [{'scope': 'host', 'path': host_path, 'absolutePath': host_path},
                       {'path': 'folder', 'absolutePath': str(self.root/'folder')}]
         with patch.object(Path, 'read_bytes', side_effect=AssertionError('no content read')):
