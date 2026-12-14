@@ -304,6 +304,10 @@ jobs:
             raise RuntimeError('Fixture startup timeout')
           try:
             start([str(binary),'--conf',str(work/'vnts.toml')],work,'vnts');wait_port(18880)
+            native_env={**env,'VNT_TEST_SERVER':'wss://127.0.0.1:18880/v1/transport/connect',
+              'VNT_TEST_CERT':'finger:'+hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()}
+            subprocess.run(['cargo','test','--locked','--manifest-path','native/bridge-vnt/Cargo.toml','--test','transport',
+              'scheduled_probe_upgrades_an_established_relay_stream','--','--exact','--ignored'],cwd=root,env=native_env,check=True)
             for project in ('chromium-wide','chromium-narrow','webkit-wide','webkit-narrow'):
               # Fresh synthetic accounts and rate-limit state for each browser; do not relax server limits.
               start([str(work/'server-fixture'),str(work/'fixture.json')],work,project+'-server');wait_port(18879)
