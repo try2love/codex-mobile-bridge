@@ -109,6 +109,13 @@ test('discovery confirms a cached preview only while its provider remains enable
  assert.equal(nav.provider,null);assert.equal(nav.view.provider,'codex');assert.equal(nav.view.previewOnly,false);assert.equal(confirmations,1);
 });
 
+test('live discovery replaces the login hint with individual enabled clients',()=>{
+ const {nav}=fixture(),entry='wsl:'+'a'.repeat(32);
+ nav.enabledClients=['codex'];
+ nav.applyClients({clients:[{id:'codex',enabled:true,entries:[{id:'desktop',enabled:false},{id:entry,enabled:true}]},{id:'claude',enabled:true}]});
+ assert.deepEqual(Array.from(nav.enabledClients),[entry,'claude']);
+});
+
 test('turning the last client off and re-enabling Codex refreshes its list',async()=>{
  const {nav}=fixture(),selected=[];nav.clients=[{id:'codex',enabled:true,configured:true}];nav.provider=nav.view.provider='codex';
  nav.view.onSelect=id=>selected.push(id);

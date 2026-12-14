@@ -63,11 +63,39 @@ class ChatTimelineSync {
       const turns=event.detail?.turnsByScope?.[target.scope];
       if(turns?.length)this.invalidate(turns);
     };
-    window.addEventListener('bridge-cache-cleared',this.onClear);
+    this.listeners=[];
+    const listen=(node,type,handler)=>{
+      if(!node?.addEventListener)return;
+      node.addEventListener(type,handler);
+      this.listeners.push(()=>node.removeEventListener(type,handler));
+    };
+    listen(window,'bridge-cache-cleared',this.onClear);
+    // Only hold incremental process renders during a scrollbar drag. A
+    // touch, a click on a row or an incoming approval must stay responsive.
+    listen(host.viewport,'pointerdown',event=>{
+      if(event.target===host.viewport&&event.isPrimary!==false&&(event.button??0)===0&&event.offsetX>=host.viewport.clientWidth)this.dragging=true;
+    });
+    const release=()=>{
+      if(!this.dragging)return;
+      this.dragging=false;
+      if(this.processDirty)this.paintProcess();
+    };
+    listen(window,'pointerup',release);
+    listen(window,'pointercancel',release);
+    listen(window,'blur',release);
+    listen(window,'pointermove',event=>{if(event.buttons===0)release();});
+    listen(globalThis.document,'visibilitychange',()=>{
+      if(document.hidden){this.dragging=false;this.processFrame=null;}
+      else this.restoreProcesses();
+    });
   }
-  active(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
+  active(){return !this.disposed&&!this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.foreground()&&this.target.authorized?.()!==false;}
   previewActive(){return !this.abort.signal.aborted&&!this.pageHidden&&this.host.active()&&window.BridgeChatSync.visible()&&this.target.authorized?.()!==false;}
-  dispose(){this.processQueue?.clear();this.processFrame=null;this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();window.removeEventListener('bridge-cache-cleared',this.onClear);}
+  dispose(){
+    this.disposed=true;this.processQueue?.clear();this.processFrame=null;
+    for(const remove of this.listeners.splice(0))remove();
+    this.initial?.cancel();window.BridgeSyncPrefetch?.settled(this.target.scope,this.target.focusToken);this.cancelWatch();
+  }
   unavailable(error){return [404,405,501].includes(error.status);}
   invalidate(turnIds){
     this.clearRevision++;
@@ -155,7 +183,8 @@ class ChatTimelineSync {
     let joined=false,openProcesses;
     if(this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory)){
       // Keep a disclosure made on the cached first screen, never its cursors or rows.
-      openProcesses=new Map([...this.processes].filter(([,group])=>group.open).map(([key,group])=>[key,group.turnId]));
+      openProcesses=new Map([...this.processes].filter(([,group])=>group.open)
+        .map(([key,group])=>[key,{turnId:group.turnId,manualOpen:!!group.manualOpen}]));
       this.clearWindow();this.recent=[];this.recentRange=null;
     }
     else if(recent.length&&index.length&&!overlaps(recent,index)&&page.before){
@@ -242,7 +271,8 @@ class ChatTimelineSync {
       for(const descriptor of turn.processes||[]){
         if(!activeKeys.has(descriptor.key))continue;
         const group=this.processes.get(descriptor.key)||{rows:[],turnId:turn.id};
-        if(openProcesses?.get(descriptor.key)===turn.id)group.open=true;
+        const priorOpen=openProcesses?.get(descriptor.key);
+        if(priorOpen&&priorOpen.turnId===turn.id){group.open=true;group.manualOpen=priorOpen.manualOpen;}
         // Range refresh does not supersede a process on the current recent page.
         if(!history||!group.cursor||!this.recent?.some(row=>row.key===descriptor.key)){
           group.cursor=descriptor.processCursor;
@@ -294,17 +324,18 @@ class ChatTimelineSync {
   paintProcess(){
     // A turn can have dozens of separate process cursors. Project their
     // results once per frame; a normal page (including requests) wins now.
+    this.processDirty=true;
+    if(this.processFrame||this.dragging||!this.active())return;
     if(!window.requestAnimationFrame)return this.paint({process:true});
-    if(this.processFrame)return;
     const frame=this.processFrame={};
     window.requestAnimationFrame(()=>{
       if(frame!==this.processFrame)return;
       this.processFrame=null;
-      if(this.active())this.paint({process:true});
+      if(!this.dragging&&this.active())this.paint({process:true});
     });
   }
   paint(options={}){
-    this.processFrame=null;
+    this.processFrame=null;this.processDirty=false;
     this.host.renderSync({rows:this.project(options.cached),files:[...this.files.values()],before:this.before,hasMore:this.hasMore,value:this.value,...options});
   }
   refreshRunning(){
@@ -332,7 +363,17 @@ class ChatTimelineSync {
     (this.processQueue??=new Map()).set(key,group);
     this.drainProcesses();
   }
+  restoreProcesses(){
+    if(!this.active())return;
+    if(this.processDirty)this.paintProcess();
+    if(this.host.cached&&!this.target.offline)return;
+    for(const [key,group] of this.processes){
+      if(group.open&&(group.loadedVersion!==group.version||group.previous||group.next))this.queueProcess(key,group);
+    }
+    this.drainProcesses();
+  }
   drainProcesses(){
+    if(!this.active())return;
     while(this.processQueue?.size&&(this.backgroundReads||0)<2){
       const [key,group]=this.processQueue.entries().next().value;
       this.processQueue.delete(key);
@@ -421,6 +462,7 @@ class ChatTimelineSync {
   }
   cancelWatch(){this.unlisten?.();this.unlisten=null;this.loop=false;}
   resume(){
+    this.restoreProcesses();
     this.needsRefresh=true;
     for(const group of this.processes.values())if(group.open&&group.error){
       group.error=null;group.loadedVersion=null;group.previous=null;group.next=null;group.recoveredAt=null;

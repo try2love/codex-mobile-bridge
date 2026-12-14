@@ -219,6 +219,7 @@ class ClientNavigation {
     if(data.instanceError&&data.instanceError!==this.instanceError)this.notify(data.instanceError);this.instanceError=data.instanceError||'';
     this.clientsKnown=true;
     this.clients=data.clients;this.wslSupported=data.wslSupported??this.wslSupported;this.gatewayRunning=data.gatewayRunning??this.gatewayRunning;
+    this.enabledClients=this.managementClients().filter(client=>client.enabled).map(client=>client.id);
     this.windowsSession=data.windowsSession??this.windowsSession;
     this.syncViewClients();
     this.syncSwitchPreferences();
