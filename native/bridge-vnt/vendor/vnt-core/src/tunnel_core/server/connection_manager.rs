@@ -13,7 +13,7 @@ use crate::tunnel_core::server::outbound::ServerOutbound;
 use crate::tunnel_core::server::rpc::{RpcNotifier, ServerRPC};
 use crate::tunnel_core::server::transport::TransportClient;
 use crate::tunnel_core::server::transport::config::{
-    ConnectConfig, ConnectRegConfig, ProtocolAddress,
+    ConnectConfig, ConnectRegConfig, ProtocolAddress, progress,
 };
 use crate::utils::task_control::{SubTask, TaskGroup};
 use anyhow::bail;
@@ -334,16 +334,19 @@ impl ServerTurnManager {
         self.transport_client
             .connect_timeout(connect_config, Duration::from_secs(10))
             .await?;
+        progress("vnt.registration", "start");
         let reg_msg = self.config.reg_msg_request(self.server_id, mode);
         let subscription_registration = reg_msg.subscription.clone();
         let request_msg = RequestMessage::Reg(reg_msg);
         let encoded = request_msg.encode();
 
-        self.transport_client.send(encoded.freeze()).await?;
+        self.transport_client.send(encoded.freeze()).await
+            .inspect_err(|_| progress("vnt.registration", "failed"))?;
         let buf = self
             .transport_client
             .next_timeout(Duration::from_secs(10))
-            .await?;
+            .await
+            .inspect_err(|_| progress("vnt.registration", "failed"))?;
         let response = ResponseMessage::from_slice(&buf)?;
         if matches!(&response, ResponseMessage::Reg(reg) if !reg.application_channel_supported) {
             self.disconnect();
@@ -432,6 +435,7 @@ impl ServerTurnManager {
                     let msg = match self.connect_and_reg(RegistrationMode::Normal).await {
                         Ok(msg) => msg,
                         Err(e) => {
+                            progress("vnt.server", "failed");
                             log::error!("连接服务器失败:{e:?}");
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                             continue;
@@ -472,11 +476,13 @@ impl ServerTurnManager {
                         ResponseMessage::Error(e) => {
                             // 单台服务器注册失败只影响本服务器的重连，
                             // 退避后重试，不能拖垮整个任务组
+                            progress("vnt.registration", "rejected");
                             log::error!("注册失败 {e:?}，5秒后重试");
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                             continue;
                         }
                         _ => {
+                            progress("vnt.registration", "invalid");
                             log::error!("错误的注册消息，5秒后重试");
                             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                             continue;
@@ -486,6 +492,7 @@ impl ServerTurnManager {
 
                 log::info!("已连接服务器:{}", self.config.server_addr);
                 data_handler.handle_connected();
+                progress("vnt.registration", "connected");
 
                 if let Err(e) = self.data_handle_loop(&mut receiver, &data_handler).await {
                     log::error!("Error on data_handle_loop: {:?}", e);
@@ -494,6 +501,7 @@ impl ServerTurnManager {
                 // the next reconnect iteration leaves a window where cached
                 // clients suppress decentralized discovery.
                 data_handler.handle_disconnected();
+                progress("vnt.server", "disconnected");
                 already_connected = false;
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }

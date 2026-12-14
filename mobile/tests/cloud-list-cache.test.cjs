@@ -47,10 +47,12 @@ function previewPage({delayedNative=false,platform='Android'}={}){
   enter:async(auth,options)=>{events.push(options?.preview?'preview':'live');ui.display=auth;},
  });
  const owner={version:1,gatewayId:'b'.repeat(32),identity:'a'.repeat(64)};
- let resolveAuth,rejectAuth,resolveNative;const auth=new Promise((resolve,reject)=>{resolveAuth=resolve;rejectAuth=reject;});
- ui.api=async(path,body,signal,current,onlineOnly)=>{assert.equal(path,'/api/auth');assert.equal(onlineOnly,true);return auth;};
+ let resolveAuth,rejectAuth,resolveNative,authRequests=0;const auth=new Promise((resolve,reject)=>{resolveAuth=resolve;rejectAuth=reject;});
+ ui.api=async(path,body,signal,current,onlineOnly)=>{assert.equal(path,'/api/auth');assert.equal(onlineOnly,true);authRequests++;return auth;};
+ const diagnosticEvents=[];
  const nativeResult={sessions:[{id:JSON.stringify(['codex','local','saved']),title:'Saved',syncedAt:1}],lang:'zh'};
  ui.CodexBridgeNativeOffline={request:async command=>{
+  if(command.type==='cloudDiagnostic'){assert.deepEqual(Object.keys(command).sort(),['state','type']);diagnosticEvents.push(command.state);return {};}
   assert.equal(command.type,'preview');assert.equal(command.gatewayId,owner.gatewayId);assert.equal(command.identity,owner.identity);
   if(command.action==='list')return delayedNative?new Promise(resolve=>resolveNative=resolve):nativeResult;
   if(command.action==='session')return {id:command.sessionId,turns:[],before:null};
@@ -58,7 +60,7 @@ function previewPage({delayedNative=false,platform='Android'}={}){
  }};
  ui.BridgeLocalStateStorage.setItem('cloud-list-owner-v1',JSON.stringify({owner,name:'Cached computer'}));
  for(const file of ['offline-reader.js','hot-offline.js'])vm.runInContext(fs.readFileSync(path.join(root,'web/features/chat/offline-reader',file),'utf8'),ui);
- return {ui,events,owner,nativeResult,live:(scope=owner)=>resolveAuth({authenticated:true,csrf:'fresh',sessionSync:scope}),reject:()=>rejectAuth(Error('network')),
+ return {ui,events,owner,nativeResult,diagnosticEvents,get authRequests(){return authRequests;},live:(scope=owner)=>resolveAuth({authenticated:true,csrf:'fresh',sessionSync:scope}),reject:()=>rejectAuth(Error('network')),
   attach(){ui.BridgeChatForeground=true;emit({type:'codexbridge-native-offline-state'});},completeNative:()=>resolveNative(nativeResult)};
 }
 const tick=()=>new Promise(setImmediate);
@@ -82,6 +84,38 @@ test('connection failure preserves the local view and does not fabricate online 
  assert.equal(f.ui.csrf,'');assert.equal(f.ui.OfflineChatReader.enabled,true);
  f.ui.document.dispatchEvent({type:'bridge-auth-lost'});
  assert.equal(f.ui.OfflineChatReader.enabled,false);
+});
+test('cloud authentication failures are visible and sent to the native redacted event ring',async()=>{
+ const f=previewPage({platform:'iOS'}),pending=f.ui.BridgeHotOffline.startCloud();await tick();
+ f.ui.dispatchEvent({type:'codexbridge-native-offline-state',detail:{networkAvailable:true}});
+ await f.ui.BridgeHotOffline.reconnect();assert.equal(f.authRequests,1);f.reject();
+ assert.equal(await pending,true);assert.equal(f.ui.BridgeHotOffline.cloudStatus,'failed');
+ assert.deepEqual(f.diagnosticEvents,['start','failed']);assert.equal(f.ui.OfflineChatReader.enabled,true);
+});
+test('manual cloud retries share one in-flight request and wait for slow VNT recovery',async()=>{
+ const f=previewPage(),pending=f.ui.BridgeHotOffline.startCloud();await tick();f.reject();await pending;
+ let requests=0,finish;
+ f.ui.api=()=>{requests++;return new Promise(resolve=>finish=resolve);};
+ const first=f.ui.BridgeHotOffline.reconnect(),second=f.ui.BridgeHotOffline.reconnect();
+ await tick();assert.equal(requests,1);assert.equal(f.ui.BridgeHotOffline.cloudStatus,'retry');
+ assert.equal(f.ui.OfflineChatReader.enabled,true);assert.equal(f.ui.csrf,'');
+ finish({authenticated:true,sessionSync:f.owner,csrf:'fresh'});
+ assert.deepEqual(await Promise.all([first,second]),[true,true]);assert.equal(f.ui.OfflineChatReader.enabled,false);
+ assert.deepEqual(f.events,['preview','live']);assert.equal(f.ui.csrf,'fresh');
+});
+test('a timed out preview retry is reported and the next online event can recover',async()=>{
+ const fixture=previewPage({platform:'iOS'}),{ui,owner}=fixture;
+ const pending=ui.BridgeHotOffline.startCloud();await tick();fixture.reject();await pending;
+ let expire;
+ ui.setTimeout=(callback,delay)=>{if(delay===30000)expire=callback;};
+ ui.api=(_path,_body,signal)=>new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('private connection details'))));
+ const retry=ui.BridgeHotOffline.reconnect();expire();assert.equal(await retry,false);
+ assert.equal(ui.BridgeHotOffline.cloudStatus,'timeout');assert.equal(ui.OfflineChatReader.enabled,true);
+ ui.api=async()=>({authenticated:true,online:false,sessionSync:owner,csrf:'unusable'});
+ assert.equal(await ui.BridgeHotOffline.reconnect(),false);assert.equal(ui.csrf,'');
+ ui.api=async()=>({authenticated:true,sessionSync:owner,csrf:'valid'});
+ ui.dispatchEvent({type:'online'});await tick();assert.equal(ui.csrf,'valid');
+ assert.deepEqual(fixture.diagnosticEvents,['start','failed','retry','timeout','retry','offline','retry','success']);
 });
 test('persisted cloud display metadata contains no live authorization or CSRF token',()=>{
  const f=previewPage();f.ui.BridgeHotOffline.rememberCloud({authenticated:true,csrf:'secret',sessionSync:{...f.owner,extra:'secret'},computer:{name:'Test'},uiLanguage:'zh',password:'secret'});

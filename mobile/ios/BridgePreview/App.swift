@@ -273,6 +273,7 @@ private final class OfflineReaderResources: NSObject, WKURLSchemeHandler {
 
 final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, WKScriptMessageHandler {
     private var cloudConnection: CloudConnection?
+    private var uploadingDiagnostics = false
     private weak var cloudRows: UIStackView?
     private weak var cloudHomeRows: UIStackView?
     private weak var cloudPage: UINavigationController?
@@ -644,7 +645,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var offlineDocument = 0
     private var offlineWiFi = false
     private var cloudNetworkRecovery: DispatchWorkItem?
-    private var transferPath: NWPath?
+    private var transferPath: CloudNetworkPath?
     private var networkEpoch = UUID().uuidString
     private var offlineBinding: (document: Int, cookie: String, legacyLogin: String, account: OfflineArchive.Account)?
     private var offlineAuthorization: (account: Int64, context: LAContext)?
@@ -668,6 +669,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     ]
     private func resetOfflineDocument() { offlineDocument += 1; offlineBinding = nil }
     private func pushOfflineState(foreground: Bool? = nil) {
+        if let foreground { CloudDiagnostics.record("app.lifecycle", foreground ? "foreground" : "background") }
         guard let web, connectionError == nil, let url = web.url, GatewayURL.same(url, documentAddress) else { return }
         let visible = foreground ?? offlineForeground
         var state: [String: Any] = ["foreground": visible, "allowPrefetch": visible && offlineWiFi && webNetworkHint != false,
@@ -736,6 +738,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         func respond(_ value: [String: Any]?) {
             guard current() else { return }
             self.sendOffline(web, ["id": id, "ok": value != nil, "value": value as Any? ?? NSNull()])
+        }
+        if type == "cloudDiagnostic" {
+            guard cloudView, current(), let state = event["state"] as? String, state.utf8.count <= 24 else { respond(nil); return }
+            CloudDiagnostics.record("web.auth", state)
+            respond([:]); return
         }
         func finish(_ account: OfflineArchive.Account, legacyLogin: String, cookie: HTTPCookie?) {
             var legacyScope = ""
@@ -1042,46 +1049,63 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         let monitor = NWPathMonitor()
         channelMonitor = monitor
+        var firstPath = true
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
-            guard let self, self.channelMonitor === monitor else { return }
-            CloudDiagnostics.record("network.path", path.status == .satisfied ? "available" : "unavailable")
-            let changed = self.transferPath != nil && self.transferPath != path
-            if self.transferPath != path {
-                self.transferPath = path
-                self.networkEpoch = UUID().uuidString
-            }
-            if changed {
-                self.cloudNetworkRecovery?.cancel()
-                self.cancelSync()
-                if path.status == .satisfied {
-                    let recovery = DispatchWorkItem { [weak self, weak monitor] in
-                        guard let self, self.channelMonitor === monitor, self.offlineForeground else { return }
-                        self.cloudNetworkRecovery = nil
-                        MobileCloud.networkChanged()
-                        self.retryCloudNotificationSources()
-                        self.notifyWebNetwork(true, repeatHint: true)
-                    }
-                    self.cloudNetworkRecovery = recovery
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: recovery)
-                }
-            }
-            self.offlineWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
-            self.notifyWebNetwork(path.status == .satisfied, repeatHint: true)
-            if !changed && path.status == .satisfied { self.retryCloudNotificationSources() }
-            if let reader = self.offlineReader, self.readerAddress != nil {
-                if path.status != .satisfied { self.readerSawUnavailable = true }
-                else if self.readerSawUnavailable && self.offlineForeground {
-                    self.readerSawUnavailable = false
-                    reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
-                }
-            }
-            let signature=path.availableInterfaces.filter{path.usesInterfaceType($0.type)}.map{$0.name}.sorted().joined(separator:"|")
-            guard signature != self.channelSignature else{return}
-            self.channelSignature=signature
-            self.channelWiFi = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-            if self.web==nil{self.checkComputers()}else{self.checkChannels(failure:false,reason:"network")}
+            guard let self, let monitor, self.channelMonitor === monitor else { return }
+            self.receiveNetworkPath(path, monitor: monitor, first: firstPath)
+            firstPath = false
         }
         monitor.start(queue: .main)
+    }
+    private func receiveNetworkPath(_ path: NWPath, monitor: NWPathMonitor, first: Bool) {
+        guard channelMonitor === monitor else { return }
+        let network = CloudNetworkPath(path)
+        let changed = transferPath != nil && transferPath != network
+        CloudDiagnostics.record("network.path", changed ? "changed" : first ? "initial" : "unchanged")
+        if first || changed {
+            let kind = path.usesInterfaceType(.wifi) ? "wifi" : path.usesInterfaceType(.cellular) ? "cellular" : path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
+            CloudDiagnostics.record("network.type", network.available ? kind : "unavailable")
+            CloudDiagnostics.record("network.ip", network.ipv4 ? (network.ipv6 ? "dual" : "ipv4") : (network.ipv6 ? "ipv6" : "none"))
+            CloudDiagnostics.record("network.dns", network.dns ? "available" : "unavailable")
+        }
+        if transferPath != network {
+            transferPath = network
+            networkEpoch = UUID().uuidString
+        }
+        if changed {
+            cloudNetworkRecovery?.cancel()
+            cloudNetworkRecovery = nil
+            cancelSync()
+            if network.available {
+                let epoch = networkEpoch
+                let recovery = DispatchWorkItem { [weak self, weak monitor] in
+                    guard let self, let monitor, self.channelMonitor === monitor, self.offlineForeground,
+                          self.networkEpoch == epoch else { return }
+                    self.cloudNetworkRecovery = nil
+                    MobileCloud.networkChanged()
+                    self.retryCloudNotificationSources()
+                    self.notifyWebNetwork(true, repeatHint: true)
+                }
+                cloudNetworkRecovery = recovery
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: recovery)
+            }
+        }
+        let previousWiFi = offlineWiFi
+        offlineWiFi = network.available && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
+        notifyWebNetwork(network.available, repeatHint: first || changed || previousWiFi != offlineWiFi)
+        if first && !changed && network.available { retryCloudNotificationSources() }
+        if let reader = offlineReader, readerAddress != nil {
+            if !network.available { readerSawUnavailable = true }
+            else if readerSawUnavailable && offlineForeground {
+                readerSawUnavailable = false
+                reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
+            }
+        }
+        let signature = network.interfaces.joined(separator: "|")
+        guard signature != channelSignature else { return }
+        channelSignature = signature
+        channelWiFi = network.available && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+        if web == nil { checkComputers() } else { checkChannels(failure: false, reason: "network") }
     }
     private func channelRecord(_ address: String) -> [String: Any]? {
         defaults.dictionary(forKey: "channels:" + address)
@@ -1818,6 +1842,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             UIAction(title: MobileStrings.text("结束灵动岛显示"), image: UIImage(systemName: "xmark.circle")) { _ in if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.stop() } } },
             UIAction(title: MobileStrings.text("通知收件箱"), image: UIImage(systemName: "bell")) { [weak self] _ in self?.inbox() },
             UIAction(title: MobileStrings.text("刷新页面"), image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.refresh() },
+            UIAction(title: MobileStrings.text("上传连接日志"), image: UIImage(systemName: "icloud.and.arrow.up")) { [weak self] _ in self?.confirmDiagnostics() },
+            UIAction(title: MobileStrings.text("导出连接日志"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.exportDiagnostics() },
             UIAction(title: MobileStrings.text("外观与显示"), image: UIImage(systemName: "paintpalette")) { [weak self] _ in self?.web?.evaluateJavaScript("document.querySelector('[data-open-appearance]')?.click()") },
             uuMenu(),
             appIconsMenu(),
@@ -3540,11 +3566,79 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         })
         navigation?.present(alert, animated: true)
     }
+    private func diagnosticPresenter(_ action: @escaping (UIViewController) -> Void) {
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController { presenter = next }
+        // The upload can finish while the confirmation alert is still dismissing.
+        if let transition = presenter.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
+               DispatchQueue.main.async { self?.diagnosticPresenter(action) }
+           }) { return }
+        guard presenter.viewIfLoaded?.window != nil else { return }
+        action(presenter)
+    }
+    private func exportDiagnostics(_ report: [String: Any] = CloudDiagnostics.report()) {
+        diagnosticPresenter { [weak self] presenter in self?.shareDiagnostics(report, from: presenter) }
+    }
+    private func shareDiagnostics(_ report: [String: Any], from presenter: UIViewController) {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Codex-Bridge-\(UUID().uuidString).json")
+        do {
+            let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+        } catch { info("无法导出连接日志"); return }
+        let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = presenter.view
+        share.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+        share.completionWithItemsHandler = { [weak self] _, _, _, error in
+            try? FileManager.default.removeItem(at: file)
+            if error != nil { DispatchQueue.main.async { self?.info("无法导出连接日志") } }
+        }
+        presenter.present(share, animated: true)
+    }
+    private func confirmDiagnostics() {
+        guard !uploadingDiagnostics else { info("正在上传连接日志…"); return }
+        guard let cloud = cloudConnection, let destination = cloud.cloudOrigin else {
+            info("请先打开云电脑，或选择导出连接日志。"); return
+        }
+        let alert = UIAlertController(title: MobileStrings.text("上传连接日志"),
+            message: destination + "\n" + MobileStrings.text("发送近期连接阶段、耗时、网络类型和版本信息，不含聊天内容、账号或密钥。"), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: MobileStrings.text("上传"), style: .default) { [weak self] _ in
+            guard let self, !self.uploadingDiagnostics, self.cloudConnection?.authority == cloud.authority else { return }
+            self.uploadingDiagnostics = true
+            let report = CloudDiagnostics.report()
+            MobileCloud.run(["op": "uploadDiagnostics", "profile": cloud.profile, "report": report]) { [weak self] result in
+                guard let self else { return }
+                self.uploadingDiagnostics = false
+                let receipt = (try? result.get())?["receipt"] as? String
+                let title = MobileStrings.text(receipt == nil ? "上传失败，可导出日志文件" : "连接日志已上传")
+                let message = receipt.map { MobileStrings.text("诊断编号") + "\n" + $0 }
+                let reply = UIAlertController(title: title, message: message, preferredStyle: .alert)
+                if let receipt {
+                    reply.addAction(UIAlertAction(title: MobileStrings.text("复制编号"), style: .default) { _ in UIPasteboard.general.string = receipt })
+                } else {
+                    reply.addAction(UIAlertAction(title: MobileStrings.text("导出连接日志"), style: .default) { [weak self] _ in self?.exportDiagnostics(report) })
+                }
+                reply.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .cancel))
+                self.diagnosticPresenter { $0.present(reply, animated: true) }
+            }
+        })
+        present(alert, animated: true)
+    }
     @objc private func settings() {
         let (sheet, content) = sheet(MobileStrings.text("设置"))
         content.addArrangedSubview(card([button(MobileStrings.text("云服务"), symbol: "icloud") { [weak self, weak sheet] in
             sheet?.dismiss(animated: true) { self?.cloudDirectory() }
         }]))
+        var diagnostics = [button(MobileStrings.text("导出连接日志"), symbol: "square.and.arrow.up") { [weak self, weak sheet] in
+            sheet?.dismiss(animated: true) { self?.exportDiagnostics() }
+        }]
+        if cloudView {
+            diagnostics.append(button(MobileStrings.text("上传连接日志"), symbol: "icloud.and.arrow.up") { [weak self, weak sheet] in
+                sheet?.dismiss(animated: true) { self?.confirmDiagnostics() }
+            })
+        }
+        content.addArrangedSubview(card(diagnostics))
         content.addArrangedSubview(card([
             button(MobileStrings.text("保留的离线记录"), symbol: "tray.full") { [weak self, weak sheet] in
                 sheet?.dismiss(animated: true) { self?.offlineRetained() }
@@ -3585,11 +3679,6 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 },
                 button(MobileStrings.text("结束灵动岛显示"), symbol: "xmark.circle") { Task { await LiveActivityController.shared.stop() } }
             ]))
-        }
-        if CloudDiagnostics.enabled {
-            content.addArrangedSubview(button("复制云连接诊断", symbol: "doc.on.doc") { [weak self] in
-                UIPasteboard.general.string = CloudDiagnostics.text(); self?.info("云连接诊断已复制")
-            })
         }
         content.addArrangedSubview(label(MobileStrings.text("当前电脑"), size: 19, weight: .semibold))
         if origin.isEmpty {
@@ -4114,6 +4203,17 @@ enum MobileStrings {
 "请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，不含路径、账号和参数。":"Enter a complete HTTPS gateway address, or a local HTTP address, without a path, credentials or parameters.",
         "通知收件箱": "Notification inbox",
         "手机设置": "Mobile settings",
+        "导出连接日志": "Export connection log",
+        "上传连接日志": "Upload connection log",
+        "上传": "Upload",
+        "无法导出连接日志": "Could not export the connection log",
+        "正在上传连接日志…": "Uploading connection log…",
+        "请先打开云电脑，或选择导出连接日志。": "Open a cloud computer first or export the log to a file.",
+        "发送近期连接阶段、耗时、网络类型和版本信息，不含聊天内容、账号或密钥。": "Share recent connection steps, timings, network types and versions. Chats, accounts and keys are excluded.",
+        "上传失败，可导出日志文件": "Upload failed. You can export the file instead.",
+        "连接日志已上传": "Connection log uploaded",
+        "诊断编号": "Diagnostic ID",
+        "复制编号": "Copy ID",
 "更新提醒": "Update notifications", "更新": "Update", "跳过": "Skip", "安装指引": "Installation guide",
         "应用更新": "App updates",
 "手动检查更新，不会自动安装": "Manual update checks, no automatic installation",

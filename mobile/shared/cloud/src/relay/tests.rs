@@ -1,6 +1,14 @@
 use super::*;
 use std::io::{Read, Write};
 
+#[test]
+fn p2p_activation_requires_a_successful_workbench_auth_body() {
+    assert!(authenticated_workbench_body(br#"{"authenticated":true}"#));
+    assert!(!authenticated_workbench_body(br#"{"authenticated":false}"#));
+    assert!(!authenticated_workbench_body(br#"{"ok":true}"#));
+    assert!(!authenticated_workbench_body(b"not json"));
+}
+
 fn account(origin: &str) -> AccountSecrets {
     AccountSecrets {
         origin: origin.into(), account_id: Uuid::new_v4().to_string(), login: "fixture".into(),

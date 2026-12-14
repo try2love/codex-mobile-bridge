@@ -1,5 +1,5 @@
 use crate::protocol::transmission::TransmissionBytes;
-use crate::tunnel_core::server::transport::config::ConnectConfig;
+use crate::tunnel_core::server::transport::config::{ConnectConfig, progress};
 use anyhow::{Context, bail};
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
@@ -85,13 +85,22 @@ pub async fn connect_wss(config: &ConnectConfig) -> anyhow::Result<WssStream> {
     let server_addr = config.server_addr();
     let server_name = config.server_name().clone();
 
-    let rustls_config = config.cert_mode.create_tls_client_config()?;
+    let rustls_config = config.cert_mode.create_tls_client_config()
+        .inspect_err(|_| progress("vnt.tls", "configuration"))?;
     let connector = TlsConnector::from(Arc::new(rustls_config));
 
+    progress("vnt.tcp", if server_addr.is_ipv6() { "ipv6" } else { "ipv4" });
     let tcp_stream =
         crate::utils::socket::connect_tcp(server_addr, config.default_interface.as_ref())
             .await
+            .inspect_err(|error| progress("vnt.tcp", match error.kind() {
+                std::io::ErrorKind::ConnectionRefused => "refused",
+                std::io::ErrorKind::TimedOut => "timeout",
+                std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::HostUnreachable => "unreachable",
+                _ => "failed",
+            }))
             .context("Failed to establish underlying TCP connection")?;
+    progress("vnt.tcp", "success");
     if let Err(e) = tcp_stream.set_nodelay(true) {
         log::error!("Failed to set TCP_NODELAY: {}", e);
     }
@@ -112,11 +121,15 @@ pub async fn connect_wss(config: &ConnectConfig) -> anyhow::Result<WssStream> {
         .try_into()
         .context("Invalid server name for TLS")?;
 
+    progress("vnt.tls", "start");
     let tls_stream = connector
         .connect(dns_name, tcp_stream)
         .await
+        .inspect_err(|_| progress("vnt.tls", "failed"))
         .context("Failed to perform TLS handshake")?;
 
+    progress("vnt.tls", "success");
+    progress("vnt.wss", "start");
     let (ws_stream, _response) = client_async_with_config(
         request,
         tls_stream,
@@ -127,8 +140,22 @@ pub async fn connect_wss(config: &ConnectConfig) -> anyhow::Result<WssStream> {
         ),
     )
     .await
+    .inspect_err(|error| {
+        let state = match error {
+            tokio_tungstenite::tungstenite::Error::Http(response) => match response.status().as_u16() {
+                401 => "http_401",
+                403 => "http_403",
+                429 => "http_429",
+                500..=599 => "http_5xx",
+                _ => "http_other",
+            },
+            _ => "failed",
+        };
+        progress("vnt.wss", state);
+    })
     .context("Failed to perform WebSocket handshake")?;
 
+    progress("vnt.wss", "success");
     Ok(ws_stream)
 }
 

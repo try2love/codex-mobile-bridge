@@ -46,6 +46,46 @@ for(const provider of ['codex','claude'])for(const rejected of [false,true])test
  }finally{if(!live)release();}
 });
 
+test.describe('iOS cloud connection',()=>{
+ test.use({userAgent:'BridgeMobile/2.2.3-iOS BridgeBuild/146'});
+ test('failed authentication stays read-only until a manual retry succeeds',async({page,context,baseURL})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await context.route('**/*',r=>new URL(r.request().url()).origin===baseURL?r.continue():r.abort());
+  let requests=0,release;
+  const retryReady=new Promise(resolve=>release=resolve);
+  await page.route('**/api/auth',async route=>{
+   if(++requests===1)return route.fulfill({status:503,json:{error:'unavailable'}});
+   await retryReady;
+   return route.fulfill({json:{authenticated:true,csrf:'live',sessionSync:owner,listCacheIdentity:'c'.repeat(64),enabledClients:['codex']}});
+  });
+  await context.addInitScript(owner=>{
+   window.BridgeCloudWorkbench=true;window.BridgeChatForeground=true;window.diagnostics=[];
+   const data=new Map([['cloud-list-owner-v1',JSON.stringify({owner,name:'Native cache',lang:'zh'})],['codex-list-v1:'+owner.identity+':'+JSON.stringify(['',false,'all','recent']),JSON.stringify({rows:[{id:'cached',host:'local',title:'离线列表',projectKey:'local|unassigned'}],sources:['desktop'],hosts:['local']})]]);
+   window.BridgeLocalStateStorage={get length(){return data.size;},key:i=>[...data.keys()][i],getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+   window.CodexBridgeNativeOffline={request:async command=>{
+    if(command.type==='cloudDiagnostic')diagnostics.push(command.state);
+    if(command.type==='preview')return {sessions:[{id:JSON.stringify(['codex','local','cached']),title:'离线列表',syncedAt:1}]};
+    return {foreground:true,allowPrefetch:false,allowTransfer:false,recordPages:1};
+   }};
+  },owner);
+  await page.goto('/?case=session-menu');
+  const status=page.locator('.offline-list-status:visible');
+  await expect(status).toContainText('连接失败 · 只读');
+  await expect(page.locator('#sessions')).toContainText('离线列表');
+  expect(await page.evaluate(async()=>{try{await api('/api/sessions/cached/send',{text:'blocked'});return false;}catch{return true;}})).toBe(true);
+  try{
+   await status.getByRole('button',{name:'重新连接'}).click();
+   await expect(status).toContainText('正在重试连接… · 只读');
+   await expect.poll(()=>requests).toBe(2);
+   expect(await page.evaluate(()=>OfflineChatReader.enabled)).toBe(true);
+  }finally{release();} // Once online, refreshComputer also reads /api/auth.
+  await expect(page.locator('#sessions')).toContainText('页面交互验证');
+  await expect(status).toHaveCount(0);
+  expect(await page.evaluate(()=>diagnostics)).toEqual(['start','http_503','retry','success']);
+  expect(errors).toEqual([]);
+ });
+});
+
 // Exercise the actual injected archive script and transferred main-frame message port.
 test('cloud preview waits for the real native bridge handshake without waiting for online auth',async({page,context,baseURL})=>{
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
