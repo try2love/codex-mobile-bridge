@@ -138,7 +138,9 @@ class AntigravityAccounts:
     def details(self, identifier, refresh=False):
         if not identifier:
             raise ValueError('请指定 Antigravity 账号')
-        snap = self.public()
+        with self.lock:
+            native = self.metadata()
+            snap = self.public(native=native)
         target = next((row for row in snap['accounts'] if row['id'] == identifier), None)
         if target is None:
             raise ValueError('保存的 Antigravity 账号不存在')
@@ -153,7 +155,7 @@ class AntigravityAccounts:
             usage = {'source': 'native', 'status': 'unsupported', 'limits': []}
             with self.lock:
                 self.quota_cache[cache_key] = usage
-            return self.public()
+                return self.public(native=native)
         surface = 'app' if 'app' in surfaces else surfaces[0]
         try:
             res = self.quota_reader(surface=surface, refresh=refresh)
@@ -166,7 +168,7 @@ class AntigravityAccounts:
                     else {'source': 'native', 'status': 'error', 'limits': [], 'error': '额度查询失败，请稍后重试'}
                 )
                 self.quota_cache[cache_key] = usage
-            return self.public()
+                return self.public(native=native)
         res_email = (res.get('email') or '').strip() if isinstance(res, dict) else ''
         if target_email and res_email and res_email != target_email:
             with self.lock:
@@ -176,10 +178,10 @@ class AntigravityAccounts:
         usage = account_usage(raw_snap)
         with self.lock:
             prev = dict(self.quota_cache.get(cache_key) or {})
-            if usage['status'] == 'error' and not usage['limits'] and prev.get('limits'):
+            if usage['status'] in ('error', 'unavailable') and not usage['limits'] and prev.get('limits'):
                 usage = {**prev, 'status': 'error', 'error': usage.get('error') or '额度查询失败，请稍后重试'}
             self.quota_cache[cache_key] = usage
-        return self.public()
+            return self.public(native=native)
 
     def _snapshot(self, vault):
         return {'keyring': vault.read(), 'files': {name: read(self.home/'.gemini'/name) for name in TOKEN_FILES}}
@@ -304,6 +306,7 @@ class AntigravityAccounts:
                     logging.getLogger(__name__).warning('Antigravity login applied; rollback backup retained')
                 # Credential read-back above is the commit point. Cleanup or
                 # presentation failures must not prevent the one safe restart.
+                self.quota_cache.clear()
                 try:
                     result = self.public()
                 except (OSError, ValueError, BridgeUnavailable):

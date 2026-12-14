@@ -208,7 +208,7 @@ class AccountMonitor:
             self.deliver('global', event)
 
     def _scan_desktop_quotas(self):
-        reader = self.desktop_quota_reader
+        reader = getattr(self, 'desktop_quota_reader', None)
         if not callable(reader) or not (self.preferences.get('lowQuota') or self.preferences.get('quotaReset')):
             return
         try:
@@ -216,8 +216,10 @@ class AccountMonitor:
         except Exception:
             return
         for item in snapshots:
-            if self.closed.is_set() or not isinstance(item, dict):
+            if self.closed.is_set():
                 return
+            if not isinstance(item, dict):
+                continue
             identity = str(item.get('id') or '').strip()
             usage = item.get('usage')
             if not identity or not isinstance(usage, dict) or usage.get('status') != 'ready':
@@ -228,14 +230,24 @@ class AccountMonitor:
     def scan(self):
         if self.closed.is_set() or not any(self.preferences.values()):
             return
-        if not getattr(self.manager.bridge, 'observation_enabled', lambda: True)():
+        codex_enabled = bool(getattr(self.manager.bridge, 'observation_enabled', lambda: True)())
+        desktop_quota_enabled = bool(
+            callable(getattr(self, 'desktop_quota_reader', None))
+            and (self.preferences.get('lowQuota') or self.preferences.get('quotaReset'))
+        )
+        if not codex_enabled and not desktop_quota_enabled:
             return
-        try:
-            self.continuation.scan()
-        except Exception:
-            self.continuation.error = '额度自动继续检查暂不可用，将在下一次检查时重试。'
+        if codex_enabled:
+            try:
+                self.continuation.scan()
+            except Exception:
+                self.continuation.error = '额度自动继续检查暂不可用，将在下一次检查时重试。'
         # Reminder polling needs a channel; quota continuation above is independent.
         if not channels(settings(self.notification_data_dir)):
+            return
+        if desktop_quota_enabled:
+            self._scan_desktop_quotas()
+        if not codex_enabled:
             return
         if any(self.preferences[k] for k in GLOBAL_REMINDERS):
             self.scan_global_reset()
@@ -247,7 +259,6 @@ class AccountMonitor:
                                         '官方更新渠道发布了新版本，请在客户端管理的 Codex 版本与更新中查看。'))
         if not any(self.preferences[k] for k in DEFAULTS if k not in (*GLOBAL_REMINDERS, 'desktopUpdate', 'autoContinue')):
             return
-        self._scan_desktop_quotas()
         with self.manager.lock:
             self.manager.check_ready()
             rows = [dict(row) for row in self.manager.index['accounts'] if row['kind'] == 'chatgpt']

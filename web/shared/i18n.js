@@ -4898,7 +4898,11 @@ const en={
 "已检查布局、键盘操作和阅读位置，未发现阻塞问题。":"Checked the layout, keyboard navigation, and reading position. No blocking issues found.",
 "回复…":"Reply…",
 "优先检查哪一种布局？":"Which layout should be checked first?",
-"等待回复":"Awaiting reply"
+"等待回复":"Awaiting reply",
+"额度查询失败，请稍后重试":"Could not load quota. Try again later.",
+"Antigravity 登录正在变化，请刷新账号后重试":"Antigravity sign-in is changing. Refresh accounts and try again.",
+"请指定 Antigravity 账号":"Select an Antigravity account.",
+"Antigravity 来源无效":"Invalid Antigravity source."
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}

@@ -4249,6 +4249,8 @@ class DesktopSessions:
 
     def antigravity_quota_snapshots(self):
         """Read non-blocking Antigravity quota snapshots across live surfaces for reminder polling."""
+        if not self.gateway_running or self.closed.is_set() or not self.enabled('antigravity'):
+            return []
         adapter = self.adapters.get('antigravity') if getattr(self, 'adapters', None) else None
         reader = getattr(adapter, 'quota_snapshots', None)
         if not callable(reader):
