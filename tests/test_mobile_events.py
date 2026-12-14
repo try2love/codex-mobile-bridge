@@ -281,6 +281,72 @@ class LongPollTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(result[0]['events'], [])
 
+    def test_background_receipt_is_single_use_and_never_reads_the_inbox(self):
+        server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test',
+            **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
+        server.notifications = manager = self.manager()
+        token, _ = server.auth.new_session('127.0.0.1')
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        def request(endpoint, key, signed=False):
+            headers = {'Host': 'gateway.example', 'X-Bridge-Inbox-Receipt': key}
+            if signed:
+                headers['Cookie'] = 'codex_mobile_session=' + token
+            connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            connection.request('GET', '/api/mobile/' + endpoint, headers=headers)
+            response = connection.getresponse()
+            value = response.status, json.loads(response.read())
+            connection.close()
+            return value
+        try:
+            self.assertEqual(request('events', 'request')[0], 401)
+            first = request('events', 'request', True)[1]['inboxReceipt']
+            second = request('events', 'request', True)[1]['inboxReceipt']
+            self.assertEqual(request('inbox-receipt', first)[0], 403)
+            self.assertEqual(request('events', second)[0], 401)
+            manager.mobile.append(['a'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', False)
+            self.assertEqual(request('inbox-receipt', second), (200, {'ok': True}))
+            self.assertEqual(request('inbox-receipt', second)[0], 403)
+            last = request('events', 'request', True)[1]['inboxReceipt']
+            server.auth.logout(token)
+            self.assertEqual(request('inbox-receipt', last)[0], 403)
+        finally:
+            manager.close()
+            server.shutdown()
+            worker.join()
+            server.server_close()
+
+    def test_interrupted_receipt_releases_the_waiter_and_cannot_be_replayed(self):
+        feed = self.manager().mobile
+        key = feed.issue_receipt('owner', 'host', feed.checkpoint())
+        def disconnected():
+            raise BrokenPipeError()
+        with self.assertRaises(BrokenPipeError):
+            feed.wait_receipt(key, 'host', lambda _: True, disconnected)
+        self.assertFalse(feed.waiting_receipts)
+        self.assertFalse(feed.wait_receipt(key, 'host', lambda _: True, disconnected))
+
+    def test_receipt_wait_ignores_state_only_and_rechecks_login(self):
+        feed = self.manager().mobile
+        key = feed.issue_receipt('owner', 'host', feed.checkpoint())
+        self.assertFalse(feed.wait_receipt(key, 'wrong-host', lambda _: True, lambda: None))
+        entered = threading.Event()
+        results = []
+        def valid(owner):
+            was_valid = not entered.is_set()
+            entered.set()
+            return was_valid
+        worker = threading.Thread(target=lambda: results.append(feed.wait_receipt(key, 'host', valid, lambda: None)))
+        worker.start()
+        self.addCleanup(worker.join, 1)
+        self.assertTrue(entered.wait(1))
+        feed.changed()
+        worker.join(.05)
+        self.assertTrue(worker.is_alive())
+        feed.append(['wake'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', False)
+        worker.join(1)
+        self.assertEqual(results, [False])
+
     def test_http_validates_wait_and_rechecks_revocation_after_wait(self):
         server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test',
             **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')

@@ -441,9 +441,15 @@ spin { standby.defaults.integer(forKey: key) == 401 && app.ended == priorGrants 
 precondition(notices.delivered.count == priorNotices + 1 && notices.titles.last == "任务提醒")
 _ = control(first, "cursor=402"); idle()
 precondition(control(first).count == idleReads + 1 && control(first, streams: true).count == idleStreams, "Idle handoff must not restart SSE or poll again")
-standby.defaults.set(true, forKey: "notificationsMuted:" + first)
 standby.foreground()
 spin { standby.defaults.integer(forKey: key) == 402 && !standby.loading }
+precondition(notices.delivered.count == priorNotices + 2, "A missed background request must survive foreground banners being off")
+_ = control(first, "cursor=403")
+spin { standby.defaults.integer(forKey: key) == 403 && !standby.loading }
+precondition(notices.delivered.count == priorNotices + 2, "New foreground messages must still be silent")
+standby.defaults.set(true, forKey: "notificationsMuted:" + first)
+_ = control(first, "cursor=404")
+spin { standby.defaults.integer(forKey: key) == 404 && !standby.loading }
 let mutedReads = control(first).count
 standby.background(); idle()
 precondition(control(first).count == mutedReads && app.granted == priorGrants + 1, "Muted source must not start a wait")
@@ -504,3 +510,34 @@ notices.onSubmit = nil
 precondition(accepted == false && handoff.defaults.integer(forKey: key) == 514 && notices.delivered.count == priorHandoff + 10,
              "An individual login retired during notification submission must stop the batch and preserve its cursor")
 print("PASS iOS background handoff across in-flight and state-only changes, latest pending per chat, private previews, partial delivery retry and bounded catch-up")
+
+let resting = BridgeController()
+resting.defaults.set([first], forKey:"origins")
+resting.defaults.set(true, forKey:"backgroundAlerts")
+resting.defaults.set(true, forKey:"foregroundAlerts")
+_ = control(first, "cursor=600&stream=handoff&longPoll=0")
+resting.foreground()
+spin { resting.defaults.integer(forKey:key) == 600 && !resting.loading }
+notices.rejectNext = true
+_ = control(first, "cursor=601")
+spin { !notices.rejectNext && !resting.loading }
+precondition(resting.defaults.integer(forKey:key) == 600, "A rejected foreground submission cannot consume the event")
+resting.background()
+precondition(resting.inboxTransfer.started == [first])
+// A brief activation during lock must not abandon the system download
+// before a replacement foreground snapshot is available.
+resting.foreground()
+resting.background()
+precondition(resting.inboxTransfer.started == [first])
+_ = control(first, "cursor=602")
+let beforeWake = notices.delivered.count
+var wakes = 0
+resting.finishInboxTransfer(first) { wakes += 1 }
+spin { wakes == 1 }
+precondition(resting.defaults.integer(forKey:key) == 602 && notices.delivered.count == beforeWake + 2)
+precondition(notices.titles.last == "Chat 602" && !notices.bodies.last!.contains("Private answer"))
+resting.retireLogin(first)
+let afterWake = control(first).count
+resting.finishInboxTransfer(first) { wakes += 1 }
+precondition(wakes == 2 && resting.inboxTransfer.started.isEmpty && control(first).count == afterWake)
+print("PASS iOS one-shot inbox receipt, failed foreground post recovery and revoked wake rejection")

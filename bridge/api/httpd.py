@@ -488,6 +488,42 @@ class Handler(BaseHTTPRequestHandler):
             raise PermissionError("登录验证已失效，请刷新页面")
         return session
 
+    def inbox_receipt(self):
+        # This download follows redirects and never receives a browser login.
+        # JSON whitespace lets the OS observe transfer progress and lets us
+        # detect disconnects, without returning any inbox data or cursor.
+        manager = self.server.notifications
+        keys = self.headers.get_all('X-Bridge-Inbox-Receipt', [])
+        started = False
+        host = self.headers['Host']
+        ip = self.client()['ip']
+        def valid(owner):
+            return (host in self.server.hosts and self.server.auth.permitted(ip)
+                    and self.server.auth.session_active(owner))
+        def progress():
+            nonlocal started
+            if not started:
+                self.close_connection = True
+                self.send_response(200)
+                self.headers_common()
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('X-Accel-Buffering', 'no')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                started = True
+            self.wfile.write(b'\n')
+            self.wfile.flush()
+        try:
+            ok = (manager and len(keys) == 1 and re.fullmatch('[a-f0-9]{64}', keys[0])
+                  and manager.mobile.wait_receipt(keys[0], host, valid, progress))
+            if not started:
+                return self.output(403, {'ok': False})
+            self.wfile.write(b'{"ok":true}' if ok else b'{"ok":false}')
+            self.wfile.flush()
+            self._transport_status, self._transport_written = 200, True
+        except OSError:
+            self.close_connection = True
+
     def resolve_desktop_send(self, manager, uploads, provider, sid, body, detail=None):
         if 'attachments' not in body:
             return
@@ -634,6 +670,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, discovery.prove(query.get('id', [''])[0], query.get('challenge', [''])[0], target, query.get('device', [None])[0]))
             if not self.server.auth.permitted(self.client()['ip']) and path != '/api/login':
                 raise PermissionError('此 IP 已被访问规则禁止')
+            if not write and path == '/api/mobile/inbox-receipt':
+                return self.inbox_receipt()
             if write and path == "/api/login":
                 body = self.read_json()
                 username, password = body.get("username", ""), body.get("password", "")
@@ -1021,6 +1059,9 @@ class Handler(BaseHTTPRequestHandler):
                         or (revision is not None and not re.fullmatch('[a-f0-9]{32}', revision))):
                     raise ValueError('通知等待参数无效')
                 result = manager.mobile_snapshot(int(value), wait=int(wait), stream=stream, revision=revision)
+                if result['enabled'] and self.headers.get('X-Bridge-Inbox-Receipt') == 'request':
+                    result['inboxReceipt'] = manager.mobile.issue_receipt(
+                        self.server.auth.key(self.token()), self.headers['Host'], result)
                 if query.get('appUpdates') == ['1'] and self.server.mobile_updates is not None:
                     result['appUpdate'] = self.server.mobile_updates.announcements.snapshot(
                         manager.mobile.changed, auth.get('clientInfo', {}))

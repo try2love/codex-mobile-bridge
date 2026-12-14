@@ -299,6 +299,12 @@ class Auth:
             self.persist()
             return token, session
 
+    def session_active(self, key):
+        """Check a previously authenticated device without renewing its login."""
+        with self.lock:
+            session = self.sessions.get(key)
+            return bool(session and self.valid(session))
+
     def get(self, token, client=None, user_agent=''):
         with self.lock:
             session = self.sessions.get(self.key(token))

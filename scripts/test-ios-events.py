@@ -91,6 +91,8 @@ class Handler(BaseHTTPRequestHandler):
                 event.update(ageMs=state.get('age', 0), unread=not state.get('seen'))
         summary = [{'provider': 'claude', 'kind': 'request' if state['cursor'] % 2 == 0 else 'completion', 'sequence': state['cursor']}]
         value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
+        if self.headers.get('X-Bridge-Inbox-Receipt') == 'request':
+            value['inboxReceipt'] = 'a' * 64
         if state.get('longPoll'):
             value.update(longPoll=60, revision=f"{state['revision']:032x}" if state['longPoll'] == 2 else 'f' * 32)
         if state.get('appUpdate') and query.get('appUpdates') == ['1']:
@@ -170,6 +172,12 @@ final class CookieStore {
     func flush() { delay = false; let callbacks = pending; pending = []; callbacks.forEach { $0() } }
 }
 final class WKWebsiteDataStore { static let instance = WKWebsiteDataStore(); let httpCookieStore = CookieStore(); static func `default`() -> WKWebsiteDataStore { instance } }
+final class InboxTransfer {
+    var started = [String]()
+    func start(_ address: String, receipt: String) { started.append(address) }
+    func cancelAll() { started = [] }
+    func cancel(_ address: String) { started.removeAll { $0 == address } }
+}
 final class MemoryDefaults {
     private var values: [String: Any] = [:]
     func set(_ value: Any?, forKey key: String) { values[key] = value }
