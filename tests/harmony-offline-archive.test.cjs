@@ -19,6 +19,24 @@ async function fixture(){
 }
 const message=(key,text,order,extra={})=>({key,version:'v1',role:extra.role||'assistant',text,order,row:{role:'assistant',order,...extra}});
 
+test('listed titles survive without a body and never restore cleared turns',async()=>{
+ const f=await fixture();
+ try{
+  const listing={clearRevision:f.account.revision,sessions:[{id:f.session,title:'Listed'}]};
+  await f.archive.catalog(f.account,listing);
+  await f.archive.catalog(f.account,listing);
+  assert.equal((await f.archive.available()).length,1);
+  assert.equal((await f.archive.list(f.account)).sessions.length,1);
+  assert.equal((await f.archive.page(f.account,f.session,{})).gaps,true);
+  await f.merge({turns:[{id:'one',questionTime:25,messages:[message('key','read this',1)]}]});
+  await f.archive.clear(f.account,10,30);
+  const account=await f.archive.account(f.account.id);
+  await assert.rejects(f.archive.catalog(account,listing));
+  await f.archive.catalog(account,{...listing,clearRevision:account.revision});
+  assert.equal((await f.archive.list(account)).sessions.length,0);
+ }finally{f.close();}
+});
+
 test('retained history reports channel and quantities and stays readable without a linked route',async()=>{
  const f=await fixture();
  try{

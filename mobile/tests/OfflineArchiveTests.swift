@@ -89,6 +89,16 @@ struct OfflineArchiveTests {
     static func main() throws {
         let testURL = URL(fileURLWithPath: CommandLine.arguments[1])
         let archive = OfflineArchive(url: testURL)
+        let catalogOwner = try archive.bind(address:"https://catalog.example",name:"Catalog",gateway:"catalog",identity:"owner")
+        let listing: [String: Any] = ["clearRevision":catalogOwner.clearRevision, "sessions":[["id":"listed","title":"Unread"]]]
+        try archive.catalog(catalogOwner, event: listing)
+        try archive.catalog(catalogOwner, event: listing)
+        check(try archive.hasContent(catalogOwner) && archive.sessions(catalogOwner).map(\.title) == ["Unread"], "a listed session is available once even without prefetch")
+        let empty = try archive.recordPage(catalogOwner,session:"listed",event:[:])
+        check(empty?["gaps"] as? Bool == true && (empty?["rows"] as? [[String:Any]])?.isEmpty == true, "title alone cannot invent a saved conversation")
+        try archive.clearTurns([catalogOwner.id],from:.min,before:.max)
+        check(try archive.sessions(catalogOwner).isEmpty,"clearing the whole archive also removes titles")
+        do { try archive.catalog(catalogOwner, event:listing);fatalError("stale titles restored") } catch OfflineArchive.Failure.invalidContent {}
         let route = "https://one.example", alternate = "https://two.example"
         var account = try archive.bind(address: route, name: "One", gateway: "gateway", identity: "login")
         try archive.linkRoute(from: route, to: alternate)

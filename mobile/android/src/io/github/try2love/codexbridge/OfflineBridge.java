@@ -131,7 +131,7 @@ final class OfflineBridge {
  private JSONObject state(OfflineArchive.Account account,String session)throws Exception {
   JSONObject result=new JSONObject().put("recordPages",1).put("foreground",foreground).put("allowPrefetch",eligible&&foreground).put("networkAvailable",networkAvailable).put("allowTransfer",transferAllowed).put("networkEpoch",networkEpoch);
   if(account!=null){
-   result.put("clearRevision",Long.toString(account.clearRevision)).put("tombstones",archive.tombstones(account,session));
+   result.put("sessionCatalog",1).put("clearRevision",Long.toString(account.clearRevision)).put("tombstones",archive.tombstones(account,session));
    if(!session.isEmpty())result.put("hasCachedSession",archive.hasCachedSession(account,session));
   }
   return result;
@@ -167,7 +167,7 @@ final class OfflineBridge {
     local.verifiedCookie="";local.account=null;result=state(null,"");
    }else{
     if(gateway.isEmpty()||identity.isEmpty()||gateway.length()>256||identity.length()>256)throw new IllegalArgumentException();
-    if(!TRANSFER_COMMANDS.contains(type)&&!OfflineArchive.composerAction(type)&&!"auth".equals(type)&&!"state".equals(type)&&!"merge".equals(type)&&!"read".equals(type)&&!"list".equals(type)&&!"session".equals(type)&&!"appearance".equals(type))throw new IllegalArgumentException();
+    if(!TRANSFER_COMMANDS.contains(type)&&!OfflineArchive.composerAction(type)&&!"auth".equals(type)&&!"state".equals(type)&&!"merge".equals(type)&&!"catalog".equals(type)&&!"read".equals(type)&&!"list".equals(type)&&!"session".equals(type)&&!"appearance".equals(type))throw new IllegalArgumentException();
     OfflineArchive.Account account=preview?previewAccount(local,gateway,identity):authorize(local,gateway,identity,"auth".equals(type));
     if(link!=local||!foreground)return;
     if(account==null)throw new IllegalStateException("Login required");
@@ -197,6 +197,7 @@ final class OfflineBridge {
      archive.merge(account,command,"manual".equals(source),legacyScope(local,command));
     }
     if(TRANSFER_COMMANDS.contains(type))result=transferResult(account,type,command);
+    else if("catalog".equals(type)){archive.catalog(account,command);result=new JSONObject().put("saved",true);}
     else if("appearance".equals(type))result=new JSONObject().put("saved",true);
     else if("list".equals(type)){
     org.json.JSONArray sessions=new org.json.JSONArray();

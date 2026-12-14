@@ -209,7 +209,15 @@ class ChatTimeline {
     }catch(e){if(this.abort.signal.aborted)return;if(!window.BridgePageLifecycle?.cancelled(e)){this.readFeedback?.fail();this.status(e.message);}this.updates();}
     finally{this.starting=false;}
   }
-  historyStatus(){this.older.hidden=!this.hasMore||!!this.cached;this.older.disabled=this.busy;this.older.textContent=this.busy?timelineText('正在读取更早内容…'):this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');}
+  historyStatus(){
+    const offline=this.syncTarget?.offline||window.OfflineChatReader?.enabled;
+    const gap=offline&&!this.busy&&(this.retryCount||!this.hasMore&&(this.offlineGaps||this.meta?.offlineGaps));
+    this.older.hidden=(!this.hasMore&&!gap)||!!this.cached;
+    this.older.disabled=!!(this.busy||gap);
+    this.older.textContent=this.busy?timelineText('正在读取更早内容…'):gap
+      ?timelineText(this.rows.size?'本机仅保存了部分历史记录':'此会话尚未保存到本机')
+      :this.retryCount?timelineText('历史加载失败，点击重试'):timelineText('查看更早内容');
+  }
   async loadOlder(count){
     if(this.cached||this.busy||!this.hasMore||this.abort.signal.aborted)return;
     this.busy=true;this.retryCount=0;this.historyStatus();
@@ -238,7 +246,13 @@ class ChatTimeline {
         if(result.error||result.stalled)this.retryCount=count;
         return;
       }
-    }catch(e){if(this.abort.signal.aborted)return;this.retryCount=count;}
+    }catch(e){
+      if(this.abort.signal.aborted)return;
+      if(this.syncTarget?.offline||window.OfflineChatReader?.enabled){
+        this.before=null;this.hasMore=false;this.offlineGaps=true;
+        if(this.sync){this.sync.before=null;this.sync.hasMore=false;}
+      }else this.retryCount=count;
+    }
     finally{this.busy=false;if(!this.abort.signal.aborted)this.historyStatus();}
   }
   apply(page,reset=false,history=false,cached=false){

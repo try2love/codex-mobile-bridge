@@ -73,7 +73,26 @@
   const pageKey=(mode,p)=>JSON.stringify([mode,...Object.entries(p||{}).filter(([key])=>!['version','ifVersion','known','omitTurn','turnLimit'].includes(key)).sort()]);
   const native=()=>window.CodexBridgeNativeOffline;
   const isPhone=()=>!!(native()||typeof BridgeHost!=='undefined'&&BridgeHost.isNativeApp());
+  // Native bridges bound each message, in bytes on iOS. Large history pages
+  // can include many messages from the same turn, so split within a turn too.
+  function* nativeBatches(turns){
+    const encoder=new TextEncoder();
+    let batch=[],bytes=0;
+    for(const {id,questionTime,messages} of turns){
+      let part;
+      for(const message of messages){
+        const size=encoder.encode(JSON.stringify(message)).length+id.length*4+96;
+        if(batch.length&&bytes+size>1500000){yield batch;batch=[];bytes=0;part=null;}
+        if(!part){part={id,questionTime,messages:[]};batch.push(part);}
+        part.messages.push(message);bytes+=size;
+      }
+    }
+    if(batch.length)yield batch;
+  }
   class SessionCache {
+    deferred=new Map();
+    titles=new Map();
+    catalogQueue=new Map();
     constructor(disk){
       this.disk=disk;this.epoch=0;
       if(typeof BroadcastChannel==='function'){
@@ -111,6 +130,7 @@
       const tag=auth?.listCacheIdentity||'';
       if(this.owner?.gatewayId===sync?.gatewayId&&this.owner?.identity===sync?.identity&&tag===this.login&&valid)return;
       this.generation++;this.verified.clear();this.seeded.clear();this.scopes.clear();this.resident.clear();
+      this.deferred.clear();this.titles.clear();this.catalogQueue.clear();this.nativeReady=null;
       this.owner=valid?{gatewayId:sync.gatewayId,identity:sync.identity}:null;this.login=tag;this.name=auth?.computer?.name||'';
       window.BridgeSyncPrefetch?.reset();
       if(this.owner){this.lastOwner=this.owner;this.nativeState=null;
@@ -127,10 +147,44 @@
     async suspend(status){
       const owner=this.owner||this.lastOwner||(()=>{try{return JSON.parse(sessionStorage.getItem('bridge-last-cache-owner'));}catch{return null;}})();
       this.generation++;this.requireValidation();this.seeded.clear();this.scopes.clear();this.resident.clear();this.owner=null;this.nativeState=null;
+      this.deferred.clear();this.titles.clear();this.catalogQueue.clear();this.nativeReady=null;
       window.BridgeSyncPrefetch?.reset();
       if(owner&&native())await native().request({type:'auth',...owner,status}).catch(()=>{});
     }
     event(type,extra={}){return native().request({type,...this.owner,...extra});}
+    updateNativeState(state){
+      const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
+      if(changed){this.deferred.clear();this.titles.clear();this.catalogQueue.clear();}
+      this.nativeState=state;
+      return changed;
+    }
+    async catalog(provider,rows){
+      if(!this.owner||!native()||rows&&window.OfflineChatReader?.enabled)return;
+      if(this.nativeState&&this.nativeState.sessionCatalog!==1)return;
+      for(const row of rows||[]){
+        if(!row.id)continue;
+        const id=JSON.stringify([provider,provider==='codex'?row.host||'local':'local',row.id]);
+        const title=String(row.title||'').slice(0,512).replace(/[\uD800-\uDBFF]$/,'');
+        if(id.length<=4096&&this.titles.get(id)!==title)this.catalogQueue.set(id,title);
+      }
+      const owner=this.owner,state=this.nativeState||await this.nativeReady;
+      if(state?.sessionCatalog!==1||state.clearRevision===undefined)return;
+      const current=()=>owner===this.owner&&state.clearRevision===this.nativeState?.clearRevision;
+      while(this.catalogQueue.size&&current()){
+        const sessions=[];
+        for(const [id,title] of this.catalogQueue){
+          sessions.push({id,title});this.catalogQueue.delete(id);
+          if(sessions.length===100)break;
+        }
+        try{
+          await this.event('catalog',{sessions,clearRevision:state.clearRevision});
+          if(current())for(const {id,title} of sessions)this.titles.set(id,title);
+        }catch{
+          if(current())for(const {id,title} of sessions)if(!this.catalogQueue.has(id))this.catalogQueue.set(id,title);
+          break;
+        }
+      }
+    }
     active(scope){return !!this.owner&&this.scopes.has(scope);}
     memory(scope){
       let memory=this.resident.get(scope);
@@ -246,8 +300,7 @@
       try{
         const state=await this.event('state',{sessionId:this.scopes.get(scope).sessionId});
         if(!state||!this.active(scope))return null;
-        const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
-        this.nativeState=state;
+        const changed=this.updateNativeState(state);
         await this.applyNativeClear(scope,state,changed);
         return state;
       }catch{return null;}
@@ -299,8 +352,12 @@
       this.nativeReady=ready.catch(()=>null);
       const state=await ready;
       if(!state||this.owner!==owner)return;
-      const changed=this.nativeState?.clearRevision!==undefined&&this.nativeState.clearRevision!==state.clearRevision;
-      this.nativeState=state;
+      const changed=this.updateNativeState(state);
+      if(!changed){
+        if(this.catalogQueue.size)void this.catalog();
+        const queued=[...this.deferred.values()];this.deferred.clear();
+        for(const retry of queued)retry();
+      }
       if(!Object.values(state.tombstones||{}).some(ids=>ids.length))return;
       const catalogs=await this.disk.list('catalog');
       for(const {scope} of catalogs){
@@ -555,16 +612,29 @@
       this.verified.add(scope);
       return {...wire,index,rows};
     }
-    async commit(scope,mode,params,wire,{validation,source='manual',title}){
+    async commit(scope,mode,params,wire,{validation,source='manual',title,displayed=false}){
       const discard={discarded:true,index:[],rows:[],items:[],files:[],turns:[],meta:{}};
-      if(!this.active(scope)||validation&&(validation.generation!==this.generation||validation.epoch!==this.epoch))return discard;
+      const current=()=>this.active(scope)&&(!validation||validation.generation===this.generation&&(displayed||validation.epoch===this.epoch));
+      if(!current())return discard;
+      const retryKey=JSON.stringify([scope,pageKey(mode,params)]);
+      const defer=()=>{
+        if(displayed&&current()){
+          this.deferred.set(retryKey,()=>this.write(scope,mode,params,wire,{validation,source,title,displayed}).catch(()=>{}));
+          if(this.deferred.size>32)this.deferred.delete(this.deferred.keys().next().value);
+        }
+        return discard;
+      };
       if(validation?.network&&isPhone()&&validation.clearRevision===undefined){
-        const binding=await validation.nativeBinding;
-        if(binding?.clearRevision===undefined)return discard;
+        const initial=await validation.nativeBinding,binding=initial||this.nativeState;
+        if(binding?.clearRevision===undefined)return defer();
+        // A page painted before the port opened cannot restore a cleared turn.
+        if(!initial&&source==='manual')source='live';
         validation={...validation,clearRevision:binding.clearRevision};
       }
-      if(!this.active(scope)||validation&&(validation.generation!==this.generation||validation.epoch!==this.epoch))return discard;
+      if(!current())return discard;
       const gen=this.generation,key=pageKey(mode,params),state=await this.state(scope);
+      if(!current())return discard;
+      if(displayed&&!state)return defer();
       const [revision,removed]=await this.disk.get(scope,'local',['revision','removed']),rev=revision||0;
       if(validation&&(validation.network?validation.revision!==this.memory(scope).revision:validation.revision!==rev))return discard;
       if(validation&&isPhone()&&(validation.clearRevision===undefined||validation.clearRevision!==state?.clearRevision))return discard;
@@ -581,9 +651,9 @@
         const ops=[record(scope,'chunk',pageKey(mode,{...params,offset:wire.offset}),data,owner.turnId,wire.key)];
         if(owner.version===wire.version&&Object.keys(boundaries).length){Object.assign(owner,boundaries);ops.push(record(scope,'row',wire.key,owner,owner.turnId));}
         if(!await this.disk.change(scope,ops,rev))return discard;
-        if(native()&&gen===this.generation&&this.active(scope))await this.event('merge',{...options,syncedAt:Date.now(),complete:false,
+        if(native()&&current())await this.event('merge',{...options,syncedAt:Date.now(),complete:false,
           turns:[{id:owner.turnId,questionTime:0,messages:[{key:wire.key,version:wire.version,role:owner.role,text:owner.text||'',
-            order:owner.order||0,row:safeRow(owner),bodyPart:fields(wire,['offset','text','next'])}]}],deletedKeys:[]}).catch(()=>{});
+            order:owner.order||0,row:safeRow(owner),bodyPart:fields(wire,['offset','text','next'])}]}],deletedKeys:[]}).then(()=>this.deferred.delete(retryKey),defer);
         return wire;
       }
       if(!Array.isArray(wire.index))return wire;
@@ -614,8 +684,8 @@
         if(!row.turnId)continue;
         const t=turns.get(row.turnId)||{id:row.turnId,questionTime:time.get(row.turnId)||0,messages:[]};
         if(row.role==='user'&&row.originalQuestion!==false&&row.interaction!=='response'&&!t.question){t.question=row.text;t.questionTime=dateOf(row.timestamp)||t.questionTime||dateOf(row.turnStartedAt);}
-        if(row.role==='assistant'&&row.phase!=='commentary')t.answer=row.text;
-        t.messages.push({key:row.key,version:row.version,role:row.role,text:row.text||'',order:row.order||0,row:safeRow(row)});
+        const metadata=safeRow(row);delete metadata.text;
+        t.messages.push({key:row.key,version:row.version,role:row.role,text:row.text||'',order:row.order||0,row:metadata});
         turns.set(row.turnId,t);
       }
       for(const turn of turns.values())ops.push(record(scope,'turn',turn.id,{questionTime:turn.questionTime,day:dayOf(turn.questionTime)},turn.id));
@@ -649,10 +719,19 @@
         saved=false;
         try{sessionStorage.removeItem('bridge-cache-access:'+scope);}catch{}
       }
-      if(native()){
+      if(native()&&current()){
         // An empty authenticated response also confirms access to this one session.
-        await this.event('merge',{...options,syncedAt:Date.now(),complete:mode==='recent'&&!wire.hasMore,
-          turns:[...turns.values()],deletedKeys:[...deleted]}).catch(()=>{});
+        const batches=[...nativeBatches(turns.values())],syncedAt=Date.now();
+        if(!batches.length)batches.push([]);
+        try{
+          for(const [i,part] of batches.entries()){
+            if(!current())return discard;
+            const last=i===batches.length-1;
+            await this.event('merge',{...options,syncedAt,complete:last&&mode==='recent'&&!wire.hasMore,
+              turns:part,deletedKeys:last?[...deleted]:[]});
+          }
+          this.deferred.delete(retryKey);
+        }catch{defer();}
       }
       if(gen!==this.generation||!this.active(scope))return discard;
       if(mode==='recent')delete this.scopes.get(scope).held;

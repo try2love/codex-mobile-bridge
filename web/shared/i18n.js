@@ -3463,6 +3463,8 @@ const en={
   "加载更早内容": "Load earlier messages",
   "加载更多": "Load more",
   "历史加载失败，点击重试": "Could not load history. Click to retry",
+  "本机仅保存了部分历史记录": "Only part of this history is saved on this device",
+  "此会话尚未保存到本机": "No messages saved on this device yet",
   "历史记录": "Saved history",
   "发送 ↑": "Send ↑",
   "立即发送": "Send now",

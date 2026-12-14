@@ -86,12 +86,16 @@
           target.offline=true;
           // Prime offline pagination without replacing the messages already on screen.
           const page=await reader.request(query(sessionPath(selected),{mode:'recent'})).catch(()=>null);
-          if(stillHere(v)&&view===timeline(route())&&page){
-            v.original={view,before:view.before,hasMore:view.hasMore,offlineBefore:page.before};
+          if(stillHere(v)&&view===timeline(route())){
+            const before=page?.before||null,hasMore=!!before;
+            v.original={view,before:view.before,hasMore:view.hasMore,offlineBefore:before};
             const anchor=view.capture(),following=view.following&&view.atBottom();
-            view.before=page.before;view.hasMore=page.hasMore;view.historyStatus();
+            view.before=before;view.hasMore=hasMore;view.retryCount=0;
+            view.offlineGaps=!page||!!page.meta?.offlineGaps;
+            if(view.sync){view.sync.before=before;view.sync.hasMore=hasMore;}
+            view.historyStatus();
             view.following=following;view.restore(anchor,following);
-            syncedAt=page.meta?.offlineSync;
+            syncedAt=page?.meta?.offlineSync;
           }
         }
         if(!stillHere(v))return false;
@@ -158,6 +162,7 @@
         finished();
         if(view&&view===timeline(route())&&view.syncTarget){
           view.syncTarget.offline=false;
+          view.offlineGaps=false;view.retryCount=0;
           const fresh=await view.syncRead('recent',{},'manual');
           if(visit||window.BridgeChatSyncCache.owner!==v.owner)return false;
           if(fresh&&!view.abort.signal.aborted&&view===timeline(route())){

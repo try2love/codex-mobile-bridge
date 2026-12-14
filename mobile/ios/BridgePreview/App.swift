@@ -848,6 +848,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         try archive.saveAppearance(entry, appearance)
                     }
                     if type == "appearance" { DispatchQueue.main.async { respond(["saved": true]) }; return }
+                    if type == "catalog" {
+                        try archive.catalog(entry, event: event)
+                        DispatchQueue.main.async { respond(["saved": true]) }
+                        return
+                    }
                     if type == "merge" {
                         let source = event["source"] as? String
                         guard source == "manual" || source == "live" || (source == "prefetch" && prefetch) else { DispatchQueue.main.async { respond(nil) }; return }
@@ -877,7 +882,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     let tombstones = try archive.tombstones(entry, session: session)
                     let hasCache = session.isEmpty ? nil : try archive.hasCachedSession(entry, session: session)
                     DispatchQueue.main.async {
-                        var state: [String: Any] = ["recordPages": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
+                        var state: [String: Any] = ["recordPages": 1, "sessionCatalog": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
                                                     "allowTransfer": self.allowHistoryTransfer, "networkEpoch": self.networkEpoch,
                                                     "clearRevision": entry.clearRevision, "tombstones": tombstones]
                         if let hasCache { state["hasCachedSession"] = hasCache }
@@ -938,7 +943,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             return
         }
-        guard Self.transferCommands.contains(type) || OfflineArchive.composerActions.contains(type) || ["state", "auth", "merge", "read", "list", "session", "appearance"].contains(type), (1...256).contains(gateway.utf8.count), (1...256).contains(identity.utf8.count) else { respond(nil); return }
+        guard Self.transferCommands.contains(type) || OfflineArchive.composerActions.contains(type) || ["state", "auth", "merge", "catalog", "read", "list", "session", "appearance"].contains(type), (1...256).contains(gateway.utf8.count), (1...256).contains(identity.utf8.count) else { respond(nil); return }
         binding(address) { cookie in
             guard current() else { respond(nil); return }
             if type != "auth", let binding = self.offlineBinding, document == binding.document, cookie?.value == binding.cookie,

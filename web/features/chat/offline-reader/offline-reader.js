@@ -147,7 +147,7 @@
       }
     }
     const meta=state?.meta||{title:payload.title,readOnly:true,connected:false,requests:[],offlineSync:payload.syncedAt,offlineGaps:payload.gaps===true};
-    return {...payload,rows,index:rows,turns,files:[],readOnly:true,connected:false,meta,session:meta};
+    return {...payload,hasMore:!!payload.before,rows,index:rows,turns,files:[],readOnly:true,connected:false,meta,session:meta};
   }
   async function firstPage(archiveId){
     for(let attempt=0;attempt<30;attempt++){
@@ -172,8 +172,13 @@
     const state=reads.get(item.archiveId);
     if(!state)throw Error('Offline session changed');
     if(mode==='older'){
-      const payload=await host('session',{sessionId:item.archiveId,before:params.get('before')});
+      // A gateway read may have failed halfway through switching to the
+      // archive. Only the archive can issue the next local cursor.
+      const before=state.before;
+      if(!before)return {rows:[],index:[],turns:[],files:[],meta:state.meta,before:null,hasMore:false};
+      const payload=await host('session',{sessionId:item.archiveId,before});
       if(payload.id!==item.archiveId)throw Error('Offline session mismatch');
+      if(payload.before===before)throw Error('Offline cursor did not advance');
       state.before=payload.before;
       if(payload.recordPage===1)return projectPage(payload,state,true);
       return present(state,appendTurns(state,payload.turns),true);

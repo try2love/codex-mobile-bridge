@@ -78,7 +78,11 @@ test('message pages keep first screen bounded and fetch process/body pages on de
  await f.request('process',{key:'online.group',after:process.next});
  assert.equal(calls.at(-1).after,'next');
  const body=await f.request('body',{key:'epoch.answer',version:'v',offset:0});assert.equal(body.text,'Full answer');
- const older=await f.request('older',{before:'older'});assert(older.rows[0].order<page.rows[0].order);
+ const older=await f.request('older',{before:'stale-online-cursor'});assert(older.rows[0].order<page.rows[0].order);
+ assert.equal(calls.at(-1).before,'older');assert.equal(older.hasMore,false);
+ const count=calls.length;
+ assert.equal((await f.request('older',{before:'stale-online-cursor'})).hasMore,false);
+ assert.equal(calls.length,count,'no retries after the last archive page');
 });
 
 for(const eol of ['\n','\r\n'])test(`offlineReader.capture handles Codex and sync timelines with ${eol==='\n'?'LF':'CRLF'} checkout`,()=>{
