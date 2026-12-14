@@ -84,7 +84,7 @@ async def main():
         parser.error('request delay must be between 0 and 2000 ms')
     FixtureHandler.delay = args.request_delay_ms / 1000
     settings = json.loads(args.settings.read_text())
-    tls = ssl.create_default_context(cafile=os.environ['BRIDGE_VNT_FIXTURE_CERT'])
+    tls = ssl.create_default_context(cafile=os.environ.get('BRIDGE_VNT_FIXTURE_CA', os.environ['BRIDGE_VNT_FIXTURE_CERT']))
     executable = Path(os.environ['BRIDGE_VNT_FIXTURE_HELPER']).resolve(strict=True)
     servers, tasks = [], []
     with patch('bridge.features.network.cloud_transport.helper_path', return_value=executable):

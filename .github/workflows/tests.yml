@@ -273,21 +273,39 @@ jobs:
           urllib.request.urlretrieve('https://github.com/vnt-dev/vnts/releases/download/v'+pin['version']+'/vnts2-x86_64-unknown-linux-musl-v'+pin['version'],binary)
           assert hashlib.sha256(binary.read_bytes()).hexdigest()==pin['sha256']['x86_64-unknown-linux-musl']
           binary.chmod(0o700)
+          ca_key=ec.generate_private_key(ec.SECP256R1())
+          ca_name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Bridge isolated fixture root')])
+          now=datetime.datetime.now(datetime.timezone.utc)
+          ca=(x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=1))
+            .not_valid_after(now+datetime.timedelta(hours=1))
+            .add_extension(x509.BasicConstraints(ca=True,path_length=0),critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=False,content_commitment=False,key_encipherment=False,
+              data_encipherment=False,key_agreement=False,key_cert_sign=True,crl_sign=True,encipher_only=False,decipher_only=False),critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),critical=False)
+            .sign(ca_key,hashes.SHA256()))
           key=ec.generate_private_key(ec.SECP256R1())
           name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Bridge loopback fixture')])
-          now=datetime.datetime.now(datetime.timezone.utc)
-          cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+          cert=(x509.CertificateBuilder().subject_name(name).issuer_name(ca_name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=1))
             .not_valid_after(now+datetime.timedelta(hours=1)).add_extension(x509.SubjectAlternativeName(
             [x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),critical=False)
-            .add_extension(x509.BasicConstraints(ca=True,path_length=None),critical=True).sign(key,hashes.SHA256()))
+            .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=True,content_commitment=False,key_encipherment=True,
+              data_encipherment=False,key_agreement=False,key_cert_sign=False,crl_sign=False,encipher_only=False,decipher_only=False),critical=True)
+            .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()),critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),critical=False)
+            .sign(ca_key,hashes.SHA256()))
+          (work/'ca.pem').write_bytes(ca.public_bytes(serialization.Encoding.PEM))
           (work/'cert.pem').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
           (work/'key.pem').write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
           (work/'key.pem').chmod(0o600)
           (work/'vnts.toml').write_text('ws_bind = "127.0.0.1:18880"\nnetwork = "10.26.0.0/24"\nlease_duration = 3600\nwhite_list = []\nusername = "fixture"\npassword = "unused-local-fixture"\npersistence = false\ncert = "cert.pem"\nkey = "key.pem"\n')
           env={**os.environ,'BRIDGE_VNT_FIXTURE_CERT':str(work/'cert.pem'),'BRIDGE_VNT_FIXTURE_KEY':str(work/'key.pem'),
+            'BRIDGE_VNT_FIXTURE_CA':str(work/'ca.pem'),
             'BRIDGE_WEB_FIXTURE_CERT':str(work/'cert.pem'),'BRIDGE_WEB_FIXTURE_KEY':str(work/'key.pem'),
-            'BRIDGE_VNT_FIXTURE_TARGET':'wss://127.0.0.1:18880','BRIDGE_VNT_FIXTURE_UPSTREAM_CA':str(work/'cert.pem'),
+            'BRIDGE_VNT_FIXTURE_TARGET':'wss://127.0.0.1:18880','BRIDGE_VNT_FIXTURE_UPSTREAM_CA':str(work/'ca.pem'),
             'BRIDGE_VNT_FIXTURE_HELPER':str(work/'target/debug/bridge-vnt'),
             'BRIDGE_VNT_TEST_CERT_SHA256':hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest(),
             'CMB_CLOUD_WEB_TLS':'1'}
@@ -333,7 +351,7 @@ jobs:
               try:p.wait(timeout=10)
               except subprocess.TimeoutExpired:p.kill();p.wait()
             for log in logs:log.close()
-            for name in ('key.pem','cert.pem','vnts.toml','fixture.json'):(work/name).unlink(missing_ok=True)
+            for name in ('key.pem','cert.pem','ca.pem','vnts.toml','fixture.json'):(work/name).unlink(missing_ok=True)
           PYCODE
       - uses: actions/upload-artifact@v4
         if: always()
