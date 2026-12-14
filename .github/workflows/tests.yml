@@ -279,7 +279,8 @@ jobs:
           cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=1))
             .not_valid_after(now+datetime.timedelta(hours=1)).add_extension(x509.SubjectAlternativeName(
-            [x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),critical=False).sign(key,hashes.SHA256()))
+            [x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]),critical=False)
+            .add_extension(x509.BasicConstraints(ca=True,path_length=None),critical=True).sign(key,hashes.SHA256()))
           (work/'cert.pem').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
           (work/'key.pem').write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
           (work/'key.pem').chmod(0o600)
@@ -307,7 +308,7 @@ jobs:
             native_env={**env,'VNT_TEST_SERVER':'wss://127.0.0.1:18880/v1/transport/connect',
               'VNT_TEST_CERT':'finger:'+hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()}
             subprocess.run(['cargo','test','--locked','--manifest-path','native/bridge-vnt/Cargo.toml','--test','transport',
-              'scheduled_probe_upgrades_an_established_relay_stream','--','--exact','--ignored'],cwd=root,env=native_env,check=True)
+              'scheduled_probe_upgrades_an_established_relay_stream','--','--ignored'],cwd=root,env=native_env,check=True)
             for project in ('chromium-wide','chromium-narrow','webkit-wide','webkit-narrow'):
               # Fresh synthetic accounts and rate-limit state for each browser; do not relax server limits.
               start([str(work/'server-fixture'),str(work/'fixture.json')],work,project+'-server');wait_port(18879)
