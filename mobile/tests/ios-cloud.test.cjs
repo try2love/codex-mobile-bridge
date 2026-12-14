@@ -37,16 +37,30 @@ test('iOS settings opens the independent cloud page and pairing is an explicit d
   assert.match(pairing, /"op": "requestPairing"/);
   assert.match(pairing, /"op": "pair"/);
   assert.match(pairing, /scan\(result: pair\)/);
-  assert.match(pairing, /"binding": binding, "code": code/);
+  assert.match(pairing, /let trimmed = code\.trimmingCharacters[\s\S]*guard !trimmed\.isEmpty/);
+  assert.match(pairing, /"binding": binding, "code": trimmed/);
+  assert.match(pairing, /draft: trimmed, error: reason/);
+  assert.equal(pairing.match(/"op": "pair"/g).length, 1);
 });
 
-test('iOS home cloud entry shares the scan button theme and keeps a single label and connection order', () => {
+test('iOS home presents cloud and direct choices with all direct routes', () => {
   const connections = method('private func homeConnections()', 'private func computerManagement(');
-  assert.match(connections, /button\(MobileStrings\.text\("云服务"\), symbol: "icloud", primary: true\)/);
-  assert.match(connections, /button\(MobileStrings\.text\("扫码连接电脑"\), symbol: "qrcode\.viewfinder", primary: true\)/);
-  assert.doesNotMatch(connections, /subtitle|systemTeal|background\.backgroundColor\s*=|contentHorizontalAlignment|UIGraphicsImageRenderer|cloud\.configuration\?\.contentInsets/);
-  assert.match(connections, /let connections = card\(\[cloud, scan, secondary\]\)[\s\S]*cloud\.heightAnchor\.constraint\(equalTo: scan\.heightAnchor\)\.isActive = true[\s\S]*return connections/);
-  assert.match(connections, /arrangedSubviews: \[address, dsh\]/);
+  assert.match(connections, /option\("云端", "icloud"[\s\S]*option\("直连", "link"[\s\S]*connections.distribution = .fillEqually/);
+  assert.match(connections, /self\.addCloud\(\).*self\.cloudDirectory\(\)/);
+  assert.match(connections, /direct\.showsMenuAsPrimaryAction = true/);
+  for (const route of ['scan', 'manualAddress', 'manualDsh']) assert.ok(connections.includes(`self?.${route}()`));
+  assert.match(app, /preferredContentSizeCategory.isAccessibilityCategory \? .vertical : .horizontal/);
+});
+
+test('notification routing reuses only the active verified gateway root, including prefixed origins', () => {
+  const connect = method('private func connect(', 'let pendingRecent =');
+  for (const check of ['origin == address', 'saved.contains(address)', 'pageReady', 'connectionError == nil',
+    'GatewayURL.same(current, documentAddress)', 'GatewayURL.apiPath(current, documentAddress) == "/"',
+    'GatewayURL.same(url, address)', 'GatewayURL.apiPath(url, address) == "/"', 'url.query == nil',
+    'fragment.contains("~")', '!removingOfflineRoutes.contains(address)', 'selectPrimary(.chats)']) {
+    assert.ok(connect.includes(check), check);
+  }
+  assert.match(connect, /callAsyncJavaScript\("location.hash = fragment", arguments: \["fragment": fragment\]/);
 });
 
 test('a verified cloud loopback view keeps direct gateway settings and uses a private WebView', () => {

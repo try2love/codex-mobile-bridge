@@ -49,9 +49,12 @@ test('native app-bar menu reads the shared toggle without creating one for old o
  const script=scripts.find(value=>value.includes("button.getAttribute('aria-expanded')"));assert.ok(script);
  const swift=fs.readFileSync(path.join(root,'mobile/ios/BridgePreview/App.swift'),'utf8');
  const match=[...swift.matchAll(/evaluateJavaScript\("((?:\\.|[^"\\])*)"\)/g)].find(value=>value[1].includes("button.getAttribute('aria-expanded')"));
- assert.ok(match);assert.equal(JSON.parse('"'+match[1]+'"'),script);
+ assert.ok(match);const ios=JSON.parse('"'+match[1]+'"');
  for(const [app,button,expected] of [[{hidden:false},{hidden:false,getAttribute:()=> 'true'},false],[{hidden:false},{hidden:false,getAttribute:()=> 'false'},true],[{hidden:false},{hidden:true},null],[{hidden:true},{hidden:false},null],[{hidden:false},null,null],[null,null,null]]){
-  assert.equal(vm.runInNewContext(script,{document:{getElementById:id=>id==='app'?app:button}}),expected);
+  const document={getElementById:id=>id==='app'?app:button,querySelector:()=>null};
+  for(const source of [script,ios])assert.equal(vm.runInNewContext(source,{document}),expected);
+  document.querySelector=selector=>selector==='.bridge-primary-tabs .client-picker'?{}:null;
+  assert.equal(vm.runInNewContext(ios,{document}),null);
  }
 });
 
