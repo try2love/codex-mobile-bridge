@@ -1,5 +1,6 @@
 """Normalize Antigravity transcript.jsonl steps into Bridge timeline messages."""
 from datetime import datetime
+import difflib
 import hashlib
 import json
 from pathlib import Path
@@ -178,23 +179,82 @@ def _pos_int(value):
 
 
 def _diff_hunk(target, replacement, *, start_line=None, max_lines=160):
-    """Build a patch hunk compatible with ChatTurnReview plus exact (added, removed) counts."""
+    """Build a unified-diff hunk compatible with ChatTurnReview plus minimal (added, removed) counts."""
     old_lines = target.splitlines() if isinstance(target, str) and target else []
     new_lines = replacement.splitlines() if isinstance(replacement, str) and replacement else []
-    removed, added = len(old_lines), len(new_lines)
-    if not removed and not added:
+    if old_lines == new_lines:
         return 0, 0, ''
+    matcher = difflib.SequenceMatcher(
+        None, old_lines, new_lines, autojunk=(len(old_lines) + len(new_lines) > 400),
+    )
+    groups = list(matcher.get_grouped_opcodes(n=3))
+    added = 0
+    removed = 0
+    total_body_lines = 0
+    for group in groups:
+        for tag, i1, i2, j1, j2 in group:
+            if tag == 'equal':
+                total_body_lines += i2 - i1
+            elif tag == 'delete':
+                removed += i2 - i1
+                total_body_lines += i2 - i1
+            elif tag == 'insert':
+                added += j2 - j1
+                total_body_lines += j2 - j1
+            elif tag == 'replace':
+                removed += i2 - i1
+                added += j2 - j1
+                total_body_lines += (i2 - i1) + (j2 - j1)
+    if not added and not removed:
+        return 0, 0, ''
+    max_total = max_lines * 2
     lines = []
-    if start_line is not None:
-        lines.append(f'@@ -{start_line},{removed} +{start_line},{added} @@')
-    for line in old_lines[:max_lines]:
-        lines.append('- ' + line)
-    if removed > max_lines:
-        lines.append(f' ...（已省略其余 {removed - max_lines} 行删减）')
-    for line in new_lines[:max_lines]:
-        lines.append('+ ' + line)
-    if added > max_lines:
-        lines.append(f' ...（已省略其余 {added - max_lines} 行新增）')
+    emitted = 0
+    accounted = 0
+    for group_idx, group in enumerate(groups):
+        if emitted >= max_total:
+            break
+        first, last = group[0], group[-1]
+        old_count = last[2] - first[1]
+        new_count = last[4] - first[3]
+        if start_line is not None:
+            old_start = 0 if (old_count == 0 and not old_lines and start_line == 1) else (start_line + first[1])
+            new_start = start_line + first[3]
+            lines.append(f'@@ -{old_start},{old_count} +{new_start},{new_count} @@')
+        elif group_idx > 0:
+            lines.append('\\ ...')
+        for tag, i1, i2, j1, j2 in group:
+            if emitted >= max_total:
+                break
+            if tag == 'equal':
+                chunk = old_lines[i1:i2]
+                take = min(len(chunk), max_lines, max_total - emitted)
+                for line in chunk[:take]:
+                    lines.append(' ' + line)
+                emitted += take
+                accounted += len(chunk)
+                if take < len(chunk):
+                    lines.append(f'\\ ...（已省略其余 {len(chunk) - take} 行上下文）')
+            if tag in ('replace', 'delete'):
+                chunk = old_lines[i1:i2]
+                take = min(len(chunk), max_lines, max_total - emitted)
+                for line in chunk[:take]:
+                    lines.append('-' + line)
+                emitted += take
+                accounted += len(chunk)
+                if take < len(chunk):
+                    lines.append(f'\\ ...（已省略其余 {len(chunk) - take} 行删减）')
+            if tag in ('replace', 'insert'):
+                chunk = new_lines[j1:j2]
+                take = min(len(chunk), max_lines, max_total - emitted)
+                for line in chunk[:take]:
+                    lines.append('+' + line)
+                emitted += take
+                accounted += len(chunk)
+                if take < len(chunk):
+                    lines.append(f'\\ ...（已省略其余 {len(chunk) - take} 行新增）')
+    if total_body_lines > accounted:
+        lines.append(f'\\ ...（已省略其余 {total_body_lines - accounted} 行）')
     return added, removed, '\n'.join(lines)
 
 
@@ -213,20 +273,17 @@ def _tool_file_changes(tool_call):
     total_added = 0
     total_removed = 0
     if name in ('edit_file', 'replace_file_content'):
-        edits = _parse_structured_arg(args.get('Edits'))
-        if isinstance(edits, list) and edits:
-            for chunk in edits[:20]:
-                if not isinstance(chunk, dict):
-                    continue
-                added, removed, hunk = _diff_hunk(chunk.get('Target', ''), chunk.get('Replacement', ''))
-                if hunk:
-                    total_added += added
-                    total_removed += removed
-                    hunks.append(hunk)
-        elif isinstance(args.get('Edits'), str) and args['Edits'].strip():
-            raw_lines = args['Edits'].strip().splitlines()
-            total_added = len(raw_lines)
-            hunks.append('\n'.join('+ ' + line for line in raw_lines[:160]))
+        if args.get('Edits') not in (None, ''):
+            edits = _parse_structured_arg(args.get('Edits'))
+            if isinstance(edits, list):
+                for chunk in edits[:20]:
+                    if not isinstance(chunk, dict):
+                        continue
+                    added, removed, hunk = _diff_hunk(chunk.get('Target', ''), chunk.get('Replacement', ''))
+                    if hunk:
+                        total_added += added
+                        total_removed += removed
+                        hunks.append(hunk)
         else:
             start = _pos_int(args.get('StartLine'))
             added, removed, hunk = _diff_hunk(
@@ -252,10 +309,6 @@ def _tool_file_changes(tool_call):
                     total_added += added
                     total_removed += removed
                     hunks.append(hunk)
-        elif isinstance(chunks, str) and chunks.strip():
-            raw_lines = chunks.strip().splitlines()
-            total_added = len(raw_lines)
-            hunks.append('\n'.join('+ ' + line for line in raw_lines[:160]))
     else:
         content = args.get('Content') if args.get('Content') is not None else args.get('CodeContent')
         if isinstance(content, str) and content:
@@ -266,7 +319,7 @@ def _tool_file_changes(tool_call):
                 hunks.append(hunk)
     diff = '\n'.join(hunks)
     if len(diff) > 24000:
-        diff = diff[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
+        diff = diff[:24000].rsplit('\n', 1)[0] + '\n\\ ...（补丁过长，已截断）'
     if not total_added and not total_removed and not diff:
         return []
     return [{'path': path, 'added': total_added, 'removed': total_removed, 'diff': diff}]
@@ -744,6 +797,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
     current_turn = None
     last_usage = None
     pending_tool_msgs = []
+    pending_tool_changes = []
     prev_ts = None
     fork_points = (
         dict(turn_fork_points)
@@ -763,8 +817,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             turns.append(current_turn)
         return current_turn
 
-    def append_turn_file_changes(turn, tc):
-        changes = _tool_file_changes(tc)
+    def append_turn_file_changes(turn, changes):
         if not changes:
             return
         bucket = turn.setdefault('_fileChanges', {})
@@ -778,8 +831,13 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 existing['removed'] += item['removed']
                 joined = f"{existing['diff']}\n{item['diff']}".strip()
                 if len(joined) > 24000:
-                    joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
+                    joined = joined[:24000].rsplit('\n', 1)[0] + '\n\\ ...（补丁过长，已截断）'
                 existing['diff'] = joined
+
+    def flush_pending_tool_changes():
+        while pending_tool_changes:
+            tc_turn, tc_changes = pending_tool_changes.pop(0)
+            append_turn_file_changes(tc_turn, tc_changes)
 
     def track_turn_progress(turn, tc):
         if not isinstance(tc, dict):
@@ -820,6 +878,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         if step.get('_statusOnly') is True:
             if step_type == 'USER_INPUT':
+                flush_pending_tool_changes()
                 pending_tool_msgs.clear()
                 current_turn = {'turnId': f'turn-{step_index}', 'status': 'completed',
                                 'messages': [], '_startStep': step_index, 'completionKnown': False,
@@ -833,6 +892,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
         if step_type == 'USER_INPUT' or followup_text is not None:
+            flush_pending_tool_changes()
             pending_tool_msgs.clear()
             is_native_user = step_type == 'USER_INPUT'
             text = extract_user_text(step.get('content') or '') if is_native_user else followup_text
@@ -856,6 +916,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         turn['completionKnown'] = advance_turn_completion_known(turn['completionKnown'], turn['status'], step)
 
         if step_type == 'PLANNER_RESPONSE':
+            flush_pending_tool_changes()
             pending_tool_msgs.clear()
             in_tok = step.get('input_tokens')
             cache_tok = step.get('cache_read_tokens') or 0
@@ -889,7 +950,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             tool_calls = step.get('tool_calls')
             if isinstance(tool_calls, list):
                 for tc_idx, tc in enumerate(tool_calls):
-                    append_turn_file_changes(turn, tc)
+                    pending_tool_changes.append((turn, _tool_file_changes(tc)))
                     track_turn_progress(turn, tc)
                     msg = {
                         'id': f'step-{step_index}-tool-{tc_idx}',
@@ -927,6 +988,10 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 turn['messages'].append(msg)
 
         elif step_type in ('GENERIC', 'TOOL_RESPONSE'):
+            if pending_tool_changes:
+                tc_turn, tc_changes = pending_tool_changes.pop(0)
+                if step_status not in ('ERROR', 'FAILED', 'CANCELED', 'CANCELLED'):
+                    append_turn_file_changes(tc_turn, tc_changes)
             content = step.get('content')
             preview = content.strip() if isinstance(content, str) and content.strip() else ''
             if not preview and step_status in ('ERROR', 'FAILED'):
@@ -999,6 +1064,8 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         if step_ts is not None:
             prev_ts = step_ts
+
+    flush_pending_tool_changes()
 
     if session_active and turns:
         turns[-1]['status'] = 'inProgress'

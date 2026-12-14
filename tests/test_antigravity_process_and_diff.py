@@ -5,7 +5,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from bridge.clients.antigravity.model import format_tool_call, normalize_steps, summarize_tool_title
+from bridge.clients.antigravity.model import (
+    _diff_hunk,
+    _tool_file_changes,
+    format_tool_call,
+    normalize_steps,
+    summarize_tool_title,
+)
 from bridge.clients.manager import DesktopSessions
 from test_antigravity_adapter import CID, ROOT, _create_surface_db, _write_transcript, gateway_id
 
@@ -119,12 +125,17 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
         self.addCleanup(manager.close)
         sid = gateway_id('app', CID)
 
-        # Direct detail never leaks internal _turnFileChanges markers.
+        # Direct detail never leaks internal _turnFileChanges markers in messages or turns (cold or cached).
         with mock.patch.object(manager.adapters['antigravity'].cli, 'available', return_value=False):
-            raw_detail = manager.call('antigravity', 'detail', sid, {})
-            for msg in raw_detail['messages']:
-                self.assertNotIn('_turnFileChanges', msg)
-                self.assertNotIn('_turnFileChangesBasis', msg)
+            for _ in range(2):
+                raw_detail = manager.call('antigravity', 'detail', sid, {})
+                for msg in raw_detail['messages']:
+                    self.assertNotIn('_turnFileChanges', msg)
+                    self.assertNotIn('_turnFileChangesBasis', msg)
+                for turn in raw_detail['turns']:
+                    for msg in turn.get('messages') or []:
+                        self.assertNotIn('_turnFileChanges', msg)
+                        self.assertNotIn('_turnFileChangesBasis', msg)
 
             synced = manager.history_sync('antigravity', sid, 'recent', {})
             file_row = next((r for r in synced['rows'] if r.get('fileSummary')), None)
@@ -140,15 +151,19 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
                 'version': file_row['version'],
                 'fileIndex': 0,
             })
-            self.assertIn('- old_a()', patch_app['text'])
-            self.assertIn('+ new_a()', patch_app['text'])
+            self.assertIn('-old_a()', patch_app['text'])
+            self.assertIn('+new_a()', patch_app['text'])
+            self.assertNotIn('- old_a()', patch_app['text'])
+            self.assertNotIn('+ new_a()', patch_app['text'])
             self.assertIn('@@ -30,1 +30,2 @@', patch_app['text'])
             patch_note = manager.history_sync('antigravity', sid, 'body', {
                 'key': file_row['detailCursor'],
                 'version': file_row['version'],
                 'fileIndex': 1,
             })
-            self.assertIn('+ line 1', patch_note['text'])
+            self.assertIn('@@ -0,0 +1,2 @@', patch_note['text'])
+            self.assertIn('+line 1', patch_note['text'])
+            self.assertNotIn('+ line 1', patch_note['text'])
 
         # Active turn exposes liveProgress (focus + latest steps), omitted once idle.
         active_steps = [
@@ -191,6 +206,64 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
             conn.close()
             idle_detail = manager.call('antigravity', 'detail', sid, {})
             self.assertNotIn('liveProgress', idle_detail['session'])
+
+    def test_diff_hunk_computes_minimal_unified_diff_and_clean_truncation(self):
+        old_block = 'line1\nline2\nold_mid\nline4\nline5'
+        new_block = 'line1\nline2\nnew_mid\nline4\nline5'
+        added, removed, hunk = _diff_hunk(old_block, new_block, start_line=10)
+        self.assertEqual((added, removed), (1, 1))
+        self.assertEqual(
+            hunk,
+            '@@ -10,5 +10,5 @@\n line1\n line2\n-old_mid\n+new_mid\n line4\n line5',
+        )
+
+        # Identical target and replacement produces no diff.
+        self.assertEqual(_diff_hunk(old_block, old_block, start_line=10), (0, 0, ''))
+
+        # Truncation keeps exact counts and uses meta-line prefix so ChatTurnReview does not count it as context.
+        many_lines = '\n'.join(f'row_{i}' for i in range(180))
+        added_t, removed_t, hunk_t = _diff_hunk('', many_lines, start_line=1, max_lines=160)
+        self.assertEqual((added_t, removed_t), (180, 0))
+        self.assertIn('@@ -0,0 +1,180 @@\n+row_0', hunk_t)
+        self.assertIn('\n\\ ...（已省略其余 20 行新增）', hunk_t)
+
+    def test_tool_file_changes_ignores_empty_or_malformed_edits_json(self):
+        for tc in (
+            {'name': 'edit_file', 'args': {'Path': '"/repo/a.py"', 'Edits': '"[]"'}},
+            {'name': 'edit_file', 'args': {'Path': '"/repo/a.py"', 'Edits': '[{"Target":"a","Replacement":"b' }},
+            {'name': 'replace_file_content', 'args': {'TargetFile': '"/repo/a.py"', 'Edits': '"[]"'}},
+            {'name': 'multi_replace_file_content', 'args': {'TargetFile': '"/repo/a.py"', 'ReplacementChunks': '"[]"'}},
+            {'name': 'multi_replace_file_content', 'args': {'TargetFile': '"/repo/a.py"', 'ReplacementChunks': '[{"TargetContent":"x' }},
+        ):
+            with self.subTest(tc=tc):
+                self.assertEqual(_tool_file_changes(tc), [])
+
+    def test_failed_or_canceled_edit_tool_responses_are_excluded_from_file_changes(self):
+        steps = [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'Apply edits'},
+            {
+                'step_index': 1,
+                'type': 'PLANNER_RESPONSE',
+                'tool_calls': [
+                    {'name': 'update_focus', 'args': {'focus': '"Editing files"'}},
+                    {'name': 'edit_file', 'args': {'Path': '"/repo/ok.py"', 'Target': '"a = 1"', 'Replacement': '"a = 2"'}},
+                    {'name': 'edit_file', 'args': {'Path': '"/repo/bad.py"', 'Target': '"x = 1"', 'Replacement': '"x = 2"'}},
+                    {'name': 'write_file', 'args': {'Path': '"/repo/denied.py"', 'Content': '"secret"'}},
+                ],
+            },
+            # Empty-output GENERIC for update_focus must still advance FIFO alignment.
+            {'step_index': 2, 'type': 'GENERIC', 'status': 'DONE', 'content': ''},
+            {'step_index': 3, 'type': 'TOOL_RESPONSE', 'status': 'DONE', 'content': 'ok'},
+            {'step_index': 4, 'type': 'TOOL_RESPONSE', 'status': 'ERROR', 'content': 'Target not found'},
+            {'step_index': 5, 'type': 'TOOL_RESPONSE', 'status': 'CANCELLED', 'content': 'Denied'},
+            {'step_index': 6, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'content': 'Only ok.py changed.'},
+        ]
+        _, turns, _ = normalize_steps(steps)
+        self.assertEqual(len(turns), 1)
+        changes = turns[0].get('fileChanges') or []
+        self.assertEqual([c['path'] for c in changes], ['/repo/ok.py'])
+        self.assertEqual((changes[0]['added'], changes[0]['removed']), (1, 1))
+        self.assertEqual(changes[0]['diff'], '-a = 1\n+a = 2')
 
 
 if __name__ == '__main__':

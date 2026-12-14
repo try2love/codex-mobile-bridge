@@ -1714,7 +1714,7 @@ class DesktopSessions:
                 if diff:
                     joined = f"{prev['diff']}\n{diff}".strip() if prev['diff'] else diff
                     if len(joined) > 24000:
-                        joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
+                        joined = joined[:24000].rsplit('\n', 1)[0] + '\n\\ ...（补丁过长，已截断）'
                     prev['diff'] = joined
         if by_path:
             turn['fileChanges'] = [by_path[path] for path in order]
@@ -2238,11 +2238,19 @@ class DesktopSessions:
             return self._catalog_models(provider, sid, body)
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
-            if action == 'detail' and not getattr(_SYNC_DETAIL_LOCAL, 'active', False) and isinstance(result.get('messages'), list):
-                for message in result['messages']:
-                    if isinstance(message, dict):
-                        message.pop('_turnFileChanges', None)
-                        message.pop('_turnFileChangesBasis', None)
+            if action == 'detail' and not getattr(_SYNC_DETAIL_LOCAL, 'active', False) and isinstance(result, dict):
+                if isinstance(result.get('messages'), list):
+                    for message in result['messages']:
+                        if isinstance(message, dict):
+                            message.pop('_turnFileChanges', None)
+                            message.pop('_turnFileChangesBasis', None)
+                if isinstance(result.get('turns'), list):
+                    for turn in result['turns']:
+                        if isinstance(turn, dict) and isinstance(turn.get('messages'), list):
+                            for message in turn['messages']:
+                                if isinstance(message, dict):
+                                    message.pop('_turnFileChanges', None)
+                                    message.pop('_turnFileChangesBasis', None)
             if action == 'list':
                 result['sessions'] = [self.display_metadata.decorate(self._display_scope(provider, row), row)
                                       for row in result.get('sessions', [])]
