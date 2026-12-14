@@ -2024,19 +2024,28 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
             if getattr(self, 'closed', None) is not None and self.closed.is_set():
                 raise BridgeUnavailable('客户端连接已关闭')
+            current = self.history_views.get(identity)
+            if reuse_slice and current is not cached:
+                # A watch or eviction may have retired the view during disk checks.
+                return {'pending': True, 'scanReset': True}
+            session = newest.get('session') or {}
+            idle = session.get('status') == 'idle' and not session.get('requests') and not session.get('loadingHistory')
             if mode != 'watch':
                 view = cached if cached and timeline is cached['timeline'] else {
                     'timeline': timeline, 'revision': revision, 'tail': tail,
                     'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock()}
-                if not reuse_slice:
-                    session = newest.get('session') or {}
-                    self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
-                                                    'cwd': session.get('cwd'),
-                                                    'idle': session.get('status', 'idle') == 'idle' and not session.get('requests')}
-                self.history_views.move_to_end(identity)
-                while len(self.history_views) > 4:
-                    self.history_views.popitem(last=False)
+                # Do not republish a concurrent reader's invalidated projection.
+                if current is cached:
+                    if not reuse_slice:
+                        self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
+                                                        'cwd': session.get('cwd'), 'idle': idle}
+                    self.history_views.move_to_end(identity)
+                    while len(self.history_views) > 4:
+                        self.history_views.popitem(last=False)
             else:
+                # Live status and approvals can change before the next log write.
+                if current and current['idle'] and (not idle or current['tail'] != tail or current['revision'] != revision):
+                    self.history_views.pop(identity)
                 view = None
         if view:
             with view['lock']:
@@ -2047,6 +2056,8 @@ class DesktopSessions:
         with self.read_lock:
             if self.binding_epochs[provider] != binding or getattr(self, 'adapters', {}).get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
+            if reuse_slice and self.history_views.get(identity) is not cached:
+                return {'pending': True, 'scanReset': True}
         if mode == 'recent':
             result['sourceVersion'] = watch_version
         if transfer_attachments:
