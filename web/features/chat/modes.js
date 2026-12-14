@@ -12,7 +12,11 @@ class WorkModes {
     this.selection=['default','plan','goal'].includes(saved)?saved:null;
     this.view=null;this.cancelBusy=false;this.statusBusy=null;this.sending=false;this.editing=false;this.editText='';this.actionError='';this.render();
   }
-  value(sendMode) {return sendMode==='steer'?null:this.select.value;}
+  value(sendMode) {
+    if(sendMode==='steer')return null;
+    if(!this.selection&&this.select.value==='plan'&&this.view?.collaborationMode!=='plan'&&this.view?.planExecute===true)return 'default';
+    return this.select.value;
+  }
   submitted(key,mode) {
     if(mode!=='goal')return;
     this.storage.setItem('work-mode:'+key,'default');
@@ -43,7 +47,7 @@ class WorkModes {
       ?view.goalRuntimeAvailable!==false&&view.access?.canUseGoal!==false
       :view.goalRuntimeAvailable===true&&view.access?.canUseGoal===true);
     const goalUnavailableReason=caps?.goal===false?'当前客户端未提供原生目标模式':view?.host!=='local'&&view?.access?.runtime==='desktop'?'目标模式暂不支持 SSH 主机':view?.access?.source==='cli'?'当前 Codex 会话暂不支持目标模式':view?.host!=='local'?'目标模式暂不支持 SSH 主机':'未找到桌面 App 的 Codex 运行时';
-    this.select.value=this.selection||(view?.collaborationMode==='plan'?'plan':'default');
+    this.select.value=this.selection||(view?.collaborationMode==='plan'||view?.planExecute===true?'plan':'default');
     const pendingCapabilities=view?.readOnly===true||view?.connectionState==='detached'||view?.runtimeKnown===false;
     if(!goalSupported&&!(pendingCapabilities&&view?.composerCapabilities?.goal===true)&&this.select.value==='goal')this.select.value='default';
     const planOption=this.select.querySelector('[value=plan]');if(planOption)planOption.disabled=caps?.plan===false;
@@ -81,18 +85,20 @@ class WorkModes {
     if(this.actionError)this.goalRoot.append(node('p',this.actionError,'error'));
     if(goal&&goalSupported){
       const actions=node('div','','goal-actions');
-      this.goalRoot.append(actions);
       if(caps?.goalPause!==false&&['active','blocked','usageLimited','budgetLimited'].includes(goal.status)){
         actions.append(button(this.statusBusy==='paused'?t('正在暂停目标…'):t('暂停目标'),'goal-status secondary',()=>this.setStatus('paused'),this.busy()));
       }
-      if(goal.status==='paused'||caps?.goalResume===true){
+      if(caps?.goalResume===true||(goal.status==='paused'&&caps?.goalResume!==false)){
         actions.append(button(this.statusBusy==='active'?t('正在恢复目标…'):t('恢复目标'),'goal-status primary',()=>this.setStatus('active'),this.busy()));
       }
       if(goal.status==='paused'&&caps?.goalEdit!==false)actions.append(button(t('修改目标'),'goal-edit secondary',()=>{this.editing=true;this.editText=goal.objective;this.render();this.goalRoot.querySelector('.goal-editor')?.focus();},this.busy()));
-      actions.append(button(this.cancelBusy?t('正在关闭目标…'):t('关闭目标'),'goal-cancel secondary',()=>this.cancel(),this.busy()));
-      this.goalRoot.append(node('p',t(caps?.goalPauseStops?'暂停目标会停止当前目标任务。':'暂停或关闭目标不会停止当前回复；如需立即停止，请点击“停止”。'),'muted'));
-      if(goal.status==='active')this.goalRoot.append(node('p',t('修改目标前请先暂停。'),'muted'));
-      if(this.editing&&goal.status==='paused'){
+      if(caps?.goalCancel!==false)actions.append(button(this.cancelBusy?t('正在关闭目标…'):t('关闭目标'),'goal-cancel secondary',()=>this.cancel(),this.busy()));
+      if(actions.children.length){
+        this.goalRoot.append(actions);
+        this.goalRoot.append(node('p',t(caps?.goalPauseStops?'暂停目标会停止当前目标任务。':'暂停或关闭目标不会停止当前回复；如需立即停止，请点击“停止”。'),'muted'));
+        if(goal.status==='active'&&caps?.goalEdit!==false)this.goalRoot.append(node('p',t('修改目标前请先暂停。'),'muted'));
+      }
+      if(this.editing&&goal.status==='paused'&&caps?.goalEdit!==false){
         const input=node('textarea','', 'goal-editor');input.value=this.editText;input.maxLength=4000;input.rows=3;input.disabled=this.busy();input.setAttribute('aria-label',t('目标内容'));input.oninput=()=>{this.editText=input.value;};
         this.goalRoot.append(input,node('p',t(typeof caps?.goal==='boolean'?'保存后保持暂停。':'修改目标内容会重置用量统计，保存后保持暂停。'),'muted'));
         this.goalRoot.append(button(t('保存目标'),'goal-save primary',()=>this.saveEdit(),this.busy()),button(t('放弃修改'),'secondary',()=>{this.editing=false;this.render();},this.busy()));

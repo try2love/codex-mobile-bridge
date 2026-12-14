@@ -4898,7 +4898,10 @@ const en={
 "已检查布局、键盘操作和阅读位置，未发现阻塞问题。":"Checked the layout, keyboard navigation, and reading position. No blocking issues found.",
 "回复…":"Reply…",
 "优先检查哪一种布局？":"Which layout should be checked first?",
-"等待回复":"Awaiting reply"
+"等待回复":"Awaiting reply",
+"子任务 ({count})":"Subtasks ({count})",
+"查看运行中的子代理和后台任务":"View running subagents and background tasks",
+"正在刷新模型与额度…":"Refreshing models and quota…"
 };
 let lang='zh';
 try{lang=localStorage.getItem('bridge-language')==='en'?'en':'zh';}catch{}

@@ -172,3 +172,38 @@ test('native agent capabilities reuse goal controls without claiming unsupported
  ui.panel.render(view,'send',false);assert.match(ui.text(),/恢复目标/);assert.doesNotMatch(ui.text(),/修改目标/);
  const details=ui.goalRoot.firstElementChild;ui.panel.render(view,'send',false);assert.equal(ui.goalRoot.firstElementChild,details,'unchanged polling preserves reading position');
 });
+
+test('planExecute syncs Plan indicator without mutating send workMode, and goal action flags preserve DeepSeek resume',()=>{
+ const ui=fixture();ui.panel.open('agy|chat');
+ ui.panel.render({...idle,collaborationMode:'default',planExecute:true,capabilities:{plan:true,goal:true}},'send',false);
+ assert.equal(ui.select.value,'plan');
+ assert.match(ui.hint.textContent,/计划/);
+ assert.equal(ui.panel.value('send'),'default');
+ ui.select.value='default';ui.select.onchange();
+ ui.panel.render({...idle,collaborationMode:'default',planExecute:true,capabilities:{plan:true,goal:true}},'send',false);
+ assert.equal(ui.select.value,'default');
+ assert.equal(ui.panel.value('send'),'default');
+ ui.select.value='plan';ui.select.onchange();
+ assert.equal(ui.panel.value('send'),'plan');
+
+ ui.panel.open('agy|explicit-plan');
+ ui.panel.render({...idle,collaborationMode:'plan',planExecute:true,capabilities:{plan:true,goal:true}},'send',false);
+ assert.equal(ui.select.value,'plan');
+ assert.equal(ui.panel.value('send'),'plan');
+
+ ui.panel.open('agy|goal');
+ ui.panel.render({...idle,capabilities:{plan:true,goal:true,goalPause:false,goalResume:false,goalEdit:false,goalCancel:false},goal:{createdAt:1,objective:'Keep shipping',status:'active'}},'send',false);
+ assert.match(ui.text(),/Keep shipping/);
+ assert.equal(ui.find(n=>(n.className||'').includes('goal-actions')),undefined);
+ assert.doesNotMatch(ui.text(),/关闭目标|暂停目标|恢复目标|修改目标|停止/);
+ ui.panel.render({...idle,capabilities:{plan:true,goal:true,goalPause:false,goalResume:false,goalEdit:false,goalCancel:false},goal:{createdAt:1,objective:'Keep shipping',status:'paused'}},'send',false);
+ assert.equal(ui.find(n=>(n.className||'').includes('goal-actions')),undefined);
+ assert.doesNotMatch(ui.text(),/恢复目标/);
+
+ for(const status of ['paused','blocked']){
+  ui.panel.open('deepseek|'+status);
+  ui.panel.render({...idle,capabilities:{plan:true,goal:true,goalPause:false,goalResume:true,goalEdit:true,goalPauseStops:true},goal:{createdAt:2,objective:'Resume DeepSeek',status}},'send',false);
+  assert.ok(ui.find(n=>n.type==='button'&&n.textContent==='恢复目标'));
+  assert.equal(ui.find(n=>n.type==='button'&&n.textContent==='暂停目标'),undefined);
+ }
+});

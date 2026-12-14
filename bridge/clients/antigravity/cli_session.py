@@ -636,6 +636,7 @@ class AntigravityCli:
         self._trajectories_cache = {}
         self._annotations_cache = {}
         self._step_counts_cache = {}
+        self._active_tasks_cache = {}
         self._tail_errors_cache = {}
         self._context_window_cache = {}
         self._waiting_cache = {}
@@ -753,6 +754,7 @@ class AntigravityCli:
                 self._trajectories_cache.clear()
                 self._annotations_cache.clear()
                 self._step_counts_cache.clear()
+                self._active_tasks_cache.clear()
                 self._tail_errors_cache.clear()
                 self._context_window_cache.clear()
                 self._waiting_cache.clear()
@@ -765,6 +767,7 @@ class AntigravityCli:
                 self._trajectories_cache.pop(surface, None)
                 self._annotations_cache.pop(surface, None)
                 self._step_counts_cache.pop(surface, None)
+                self._active_tasks_cache.pop(surface, None)
                 for key in [k for k in self._tail_errors_cache if k[0] == surface]:
                     self._tail_errors_cache.pop(key, None)
                 self._variant_cache.pop(surface, None)
@@ -802,31 +805,42 @@ class AntigravityCli:
             return int(value.strip())
         return None
 
-    def _cache_context_window(self, cache_key, step_count, value, *, sticky=False):
+    def _cache_context_window(self, cache_key, step_count, value, *, sticky=False, model_hint=''):
         with self._cache_lock:
             self._context_window_cache[cache_key] = (
                 time.monotonic(),
                 step_count,
                 dict(value) if value else None,
                 bool(sticky),
+                str(model_hint or ''),
             )
             if len(self._context_window_cache) > 128:
                 for stale in list(self._context_window_cache.keys())[:-64]:
                     if stale != cache_key:
                         self._context_window_cache.pop(stale, None)
 
-    def context_window_metadata(self, conversation_id, *, surface='app', step_count=None, max_age=15.0):
+    def context_window_metadata(self, conversation_id, *, surface='app', step_count=None, max_age=15.0,
+                                has_transcript_usage=False, model_hint=''):
         """Read latest native context window size (and estimated tokens) from generator metadata."""
         if not isinstance(conversation_id, str) or not conversation_id.strip():
             return None
         cache_key = (surface, conversation_id)
         now = time.monotonic()
+        hint = str(model_hint or '')
         with self._cache_lock:
             cached = self._context_window_cache.get(cache_key)
-            if max_age > 0 and cached and cached[1] == step_count:
+            if max_age > 0 and cached:
+                cached_step = cached[1]
+                cached_value = cached[2]
                 is_sticky = bool(cached[3]) if len(cached) > 3 else False
-                if (is_sticky and step_count is not None) or (now - cached[0]) < max_age:
-                    return dict(cached[2]) if isinstance(cached[2], dict) else None
+                cached_model = cached[4] if len(cached) > 4 else ''
+                age = now - cached[0]
+                if cached_step == step_count and ((is_sticky and step_count is not None) or age < max_age):
+                    return dict(cached_value) if isinstance(cached_value, dict) else None
+                if (has_transcript_usage and step_count is not None and isinstance(cached_value, dict)
+                        and cached_value.get('contextWindow') and cached_model == hint
+                        and 0 <= age < 120.0):
+                    return dict(cached_value)
         try:
             res = self.call_ls_rpc(
                 'GetCascadeTrajectoryGeneratorMetadata',
@@ -837,6 +851,7 @@ class AntigravityCli:
             self._cache_context_window(
                 cache_key, step_count, None,
                 sticky=bool(getattr(exc, '_sticky_for_step', False)),
+                model_hint=hint,
             )
             raise
         entries = res.get('generatorMetadata') or res.get('generator_metadata')
@@ -862,7 +877,11 @@ class AntigravityCli:
                 if used is not None:
                     found['estimatedTokensUsed'] = used
                 break
-        self._cache_context_window(cache_key, step_count, found, sticky=(step_count is not None and found is not None))
+        self._cache_context_window(
+            cache_key, step_count, found,
+            sticky=(step_count is not None and found is not None),
+            model_hint=hint,
+        )
         return found
 
     def waiting_state_by_cid(self, *, surface='app', max_age=2.0, expected_identity=None):
@@ -885,6 +904,9 @@ class AntigravityCli:
             active_cids = set()
             annotations_by_cid = {}
             step_counts_by_cid = {}
+            active_children_by_owner = {}
+            bg_counts_by_owner = {}
+            own_active_flag = set()
             fresh_cache = {}
             for traj_cid, summary in summaries.items():
                 if not isinstance(summary, dict):
@@ -912,11 +934,24 @@ class AntigravityCli:
                 for ancestor in (root_cid, parent_cid):
                     if ancestor and ancestor not in target_cids:
                         target_cids.append(ancestor)
-                if (status in _ACTIVE_RUN_STATUSES
-                        or any(summary.get(k) is True for k in ('notFullyIdle', 'hasActiveChildren', 'hasRunningSubagents'))
-                        or (isinstance(summary.get('backgroundTaskCount'), (int, float)) and summary['backgroundTaskCount'] > 0)
-                        or any(isinstance(summary.get(k), list) and summary.get(k) for k in ('waitingSteps', 'subagentWaitingSteps'))):
+                bg_raw = summary.get('backgroundTaskCount')
+                bg_count = int(bg_raw) if isinstance(bg_raw, (int, float)) and not isinstance(bg_raw, bool) and bg_raw > 0 else 0
+                is_summary_active = (
+                    status in _ACTIVE_RUN_STATUSES
+                    or any(summary.get(k) is True for k in ('notFullyIdle', 'hasActiveChildren', 'hasRunningSubagents'))
+                    or bg_count > 0
+                    or any(isinstance(summary.get(k), list) and summary.get(k) for k in ('waitingSteps', 'subagentWaitingSteps'))
+                )
+                if is_summary_active:
                     active_cids.update(target_cids)
+                    for ancestor in (root_cid, parent_cid):
+                        if ancestor and ancestor != traj_cid:
+                            active_children_by_owner.setdefault(ancestor, set()).add(traj_cid)
+                    if summary.get('hasRunningSubagents') is True or summary.get('hasActiveChildren') is True:
+                        own_active_flag.add(traj_cid)
+                if bg_count > 0:
+                    owner = root_cid or traj_cid
+                    bg_counts_by_owner[owner] = bg_counts_by_owner.get(owner, 0) + bg_count
 
                 sources = []
                 for entry in (summary.get('waitingSteps') or []):
@@ -926,6 +961,10 @@ class AntigravityCli:
                     if isinstance(entry, dict):
                         sub_cid = str(entry.get('subagentCascadeId') or entry.get('subagentConversationId') or '').strip()
                         sources.append((entry, sub_cid, entry.get('subagentTrajectoryId'), entry.get('stepIndex')))
+                        if sub_cid:
+                            for ancestor in (root_cid or traj_cid, parent_cid):
+                                if ancestor and ancestor != sub_cid:
+                                    active_children_by_owner.setdefault(ancestor, set()).add(sub_cid)
 
                 for entry, cascade_id, trajectory_id, explicit_step_idx in sources:
                     step = entry.get('step') if isinstance(entry.get('step'), dict) else {}
@@ -957,11 +996,20 @@ class AntigravityCli:
                         if not any(item['id'] == req_id for item in requests):
                             requests.append(dict(public))
 
+            active_tasks_by_cid = {}
+            for cid_key in set(active_children_by_owner) | set(bg_counts_by_owner) | own_active_flag:
+                total = len(active_children_by_owner.get(cid_key, ())) + bg_counts_by_owner.get(cid_key, 0)
+                if total == 0 and cid_key in own_active_flag:
+                    total = 1
+                if total > 0:
+                    active_tasks_by_cid[cid_key] = total
+
             with self._cache_lock:
                 if self._cache_generation == cache_gen:
                     self._trajectories_cache[surface] = (time.monotonic(), {k: [dict(r) for r in v] for k, v in waiting_by_cid.items()}, set(active_cids))
                     self._annotations_cache[surface] = {k: dict(v) for k, v in annotations_by_cid.items()}
                     self._step_counts_cache[surface] = step_counts_by_cid
+                    self._active_tasks_cache[surface] = active_tasks_by_cid
                     self._waiting_cache = {key: value for key, value in self._waiting_cache.items() if value.get('surface') != surface}
                     self._waiting_cache.update(fresh_cache)
                     if len(self._waiting_cache) > 256:
@@ -987,6 +1035,14 @@ class AntigravityCli:
         with self._cache_lock:
             val = (self._step_counts_cache.get(surface) or {}).get(conversation_id)
         return val if isinstance(val, int) and val >= 0 else None
+
+    def active_task_count(self, conversation_id, *, surface='app'):
+        """Return cached count of running child/background tasks for a conversation."""
+        if not conversation_id:
+            return 0
+        with self._cache_lock:
+            val = (self._active_tasks_cache.get(surface) or {}).get(conversation_id)
+        return val if isinstance(val, int) and val > 0 else 0
 
     @staticmethod
     def _normalize_ls_tail_step(raw_step, fallback_index):
@@ -1202,6 +1258,8 @@ class AntigravityCli:
             cached_value = copy.deepcopy(status) if copy_result else status
             with self._cache_lock:
                 self._user_status_cache[surface] = (identity, time.monotonic(), cached_value)
+                self._variant_cache.pop(surface, None)
+                self._base_cache.pop(surface, None)
                 self._native_model_cache.pop(surface, None)
         return status
 
@@ -1213,13 +1271,16 @@ class AntigravityCli:
             return self.user_status(surface)
         return self._read_user_status(surface, copy_result=False)
 
-    def _read_quota_snapshot(self, surface='app', *, refresh=False, copy_result=True):
+    def _read_quota_snapshot(self, surface='app', *, refresh=False, copy_result=True, pre_user_status=None):
         """Bounded, account/process-scoped display reads; never used to authorize writes."""
-        def scope(*, fresh_user=False):
+        def scope(*, fresh_user=False, cached_user=None):
             identity = self.source_identity(surface)
-            if fresh_user:
-                self.invalidate_user_status_cache(surface)
-            user = self._internal_user_status(surface)
+            if isinstance(cached_user, dict):
+                user = cached_user
+            else:
+                if fresh_user:
+                    self.invalidate_user_status_cache(surface)
+                user = self._internal_user_status(surface)
             account = user.get('email') or user.get('userId')
             if not isinstance(account, str) or not account:
                 raise BridgeUnavailable('Antigravity 账号状态暂不可用')
@@ -1227,7 +1288,7 @@ class AntigravityCli:
 
         with self._quota_lock:
             try:
-                identity = scope(fresh_user=refresh)
+                identity = scope(fresh_user=refresh, cached_user=pre_user_status)
             except (OSError, ValueError, BridgeUnavailable):
                 with self._cache_lock:
                     self._quota_cache.pop(surface, None)
@@ -1262,10 +1323,12 @@ class AntigravityCli:
     def quota_snapshot(self, surface='app', *, refresh=False):
         return self._read_quota_snapshot(surface, refresh=refresh, copy_result=True)
 
-    def _internal_quota_snapshot(self, surface='app', *, refresh=False):
+    def _internal_quota_snapshot(self, surface='app', *, refresh=False, pre_user_status=None):
         if 'quota_snapshot' in self.__dict__ or type(self).quota_snapshot is not AntigravityCli.quota_snapshot:
             return self.quota_snapshot(surface, refresh=refresh)
-        return self._read_quota_snapshot(surface, refresh=refresh, copy_result=False)
+        return self._read_quota_snapshot(
+            surface, refresh=refresh, copy_result=False, pre_user_status=pre_user_status,
+        )
 
 
     def current_model_quota(self, surface, model_id, model_name=''):
@@ -1461,6 +1524,8 @@ class AntigravityCli:
                 efforts = sorted(variants.keys(), key=lambda item: _EFFORT_RANK.get(item, len(_EFFORT_ORDER)))
                 ordered_variants = {eff: variants[eff] for eff in efforts}
                 group_info = grouped_models.get(bucket['id'])
+                raw_display = group_info.get('displayName') if isinstance(group_info, dict) else None
+                bucket_name = raw_display.strip() if isinstance(raw_display, str) and raw_display.strip() else bucket['name']
                 declared_default = group_info.get('defaultThinkingSuffix') if isinstance(group_info, dict) else None
                 default_effort = next(
                     (eff for eff in efforts if ordered_variants[eff]['nativeModel'] == default_override_enum),
@@ -1469,7 +1534,7 @@ class AntigravityCli:
                 )
                 entry = {
                     'id': bucket['id'],
-                    'name': bucket['name'],
+                    'name': bucket_name,
                     'efforts': efforts,
                     'supportsEffort': True,
                     'defaultEffort': default_effort,
@@ -1477,13 +1542,13 @@ class AntigravityCli:
                     'variants': ordered_variants,
                 }
                 for eff, variant in ordered_variants.items():
-                    variant_cache[variant['id']] = (bucket['id'], eff, bucket['name'])
+                    variant_cache[variant['id']] = (bucket['id'], eff, bucket_name)
                     self._record_native_model(
                         native_cache, ambiguous_native, variant['nativeModel'],
-                        (bucket['id'], eff, bucket['name']),
+                        (bucket['id'], eff, bucket_name),
                     )
                 base_cache[bucket['id']] = {
-                    'name': bucket['name'],
+                    'name': bucket_name,
                     'efforts': efforts,
                     'defaultEffort': default_effort,
                 }
@@ -1503,10 +1568,10 @@ class AntigravityCli:
 
             # This category is presentation only. Native IDs/enums above remain
             # the sole source of selection and send configuration.
-            is_orchestrator, planner_label = _orchestrator_target(bucket['id'], bucket['name'])
+            is_orchestrator, planner_label = _orchestrator_target(bucket['id'], entry['name'])
             if is_orchestrator:
                 entry['orchestrator'] = True
-                entry['plannerName'] = planner_label or bucket['name']
+                entry['plannerName'] = planner_label or entry['name']
 
             if bucket['quotas']:
                 _, quota = min(bucket['quotas'], key=lambda pair: pair[0])
@@ -1697,6 +1762,77 @@ class AntigravityCli:
             return model, effort, bases[model]['name']
         return model, effort, ''
 
+    def _ensure_display_index(self, surface, *, refresh_if_unknown=False):
+        with self._cache_lock:
+            has_index = (
+                surface in self._base_cache
+                and surface in self._variant_cache
+                and surface in self._native_model_cache
+            )
+            variants = dict(self._variant_cache.get(surface, {}))
+            bases = dict(self._base_cache.get(surface, {}))
+            native_models = dict(self._native_model_cache.get(surface, {}))
+        if has_index:
+            return variants, bases, native_models, False
+        cached_status = self._fresh_cached_user_status(surface)
+        if cached_status is not None:
+            self._build_catalog_from_status(cached_status, surface=surface)
+            refreshed = True
+        elif refresh_if_unknown:
+            if self.model_catalog is not None:
+                self._index_catalog_display(surface, self.model_catalog(surface))
+            else:
+                self._build_catalog_from_status(self._internal_user_status(surface), surface=surface)
+            refreshed = True
+        else:
+            refreshed = False
+        with self._cache_lock:
+            return (
+                dict(self._variant_cache.get(surface, {})),
+                dict(self._base_cache.get(surface, {})),
+                dict(self._native_model_cache.get(surface, {})),
+                refreshed,
+            )
+
+    def resolve_recorded_model(self, surface, recorded_models, *, refresh_if_unknown=False):
+        """Resolve newest-first transcript planner models against verified catalog entries only."""
+        candidates = [m.strip() for m in (recorded_models or ()) if isinstance(m, str) and m.strip()]
+        if not candidates:
+            return '', '', ''
+        variants, bases, native_models, loaded_live = self._ensure_display_index(
+            surface, refresh_if_unknown=refresh_if_unknown,
+        )
+
+        def match_candidate():
+            for raw_id in candidates:
+                explicit = _explicit_native_model(raw_id)
+                if explicit:
+                    if explicit in native_models:
+                        return native_models[explicit]
+                    continue
+                if raw_id in variants:
+                    return variants[raw_id]
+                if raw_id in bases:
+                    return raw_id, '', bases[raw_id]['name']
+            return None
+
+        hit = match_candidate()
+        if hit is not None:
+            return hit
+        if refresh_if_unknown and not loaded_live and self._fresh_cached_user_status(surface) is None:
+            if self.model_catalog is not None:
+                self._index_catalog_display(surface, self.model_catalog(surface))
+            else:
+                self._build_catalog_from_status(self._internal_user_status(surface), surface=surface)
+            with self._cache_lock:
+                variants = dict(self._variant_cache.get(surface, {}))
+                bases = dict(self._base_cache.get(surface, {}))
+                native_models = dict(self._native_model_cache.get(surface, {}))
+            hit = match_candidate()
+            if hit is not None:
+                return hit
+        return '', '', ''
+
 
     def canonicalize_model_selection(self, model, effort=None, *, surface='app', require_effort=False):
         if model is None:
@@ -1737,7 +1873,10 @@ class AntigravityCli:
         if not catalog['models']:
             return catalog
         user_status = catalog.pop('userStatus', {})
-        overlaid = overlay_quota(catalog, self._internal_quota_snapshot(surface, refresh=refresh))
+        overlaid = overlay_quota(
+            catalog,
+            self._internal_quota_snapshot(surface, refresh=refresh, pre_user_status=user_status),
+        )
         overlaid['userStatus'] = dict(user_status) if isinstance(user_status, dict) else user_status
         return overlaid
 

@@ -1,5 +1,6 @@
 """Antigravity history, original-server writes and explicitly enabled hooks."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -354,9 +355,15 @@ class Antigravity:
                 archived = ann['archived']
             if isinstance(ann.get('planExecute'), bool):
                 plan_execute = ann['planExecute']
+        active_task_count = 0
+        if live:
+            active_reader = getattr(self.cli, 'active_task_count', None)
+            if callable(active_reader):
+                active_task_count = active_reader(cid, surface=surface)
         return {**row, 'title': title, 'archived': archived, 'planExecute': plan_execute,
                 'status': 'active' if active else 'idle', 'requests': requests,
                 'queuedCount': queued_count,
+                'activeTaskCount': active_task_count,
                 'model': proj_model, 'effort': proj_effort,
                 **({'modelDisplayName': display_name} if display_name else {}),
                 'collaborationMode': collaboration_mode,
@@ -368,7 +375,8 @@ class Antigravity:
                                  'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
                                  'queue': hooked, 'steer': hooked, 'skills': live, 'multiSkills': live,
                                  'slashCommands': live, 'compact': live, 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
-                                 'plan': live, 'goal': live, 'archive': live, 'unarchive': live}}
+                                 'plan': live, 'goal': live, 'goalPause': False, 'goalResume': False, 'goalEdit': False, 'goalCancel': False,
+                                 'archive': live, 'unarchive': live}}
 
     def management(self):
         """Inspect each native source and existing per-session settings without starting it."""
@@ -929,11 +937,36 @@ class Antigravity:
                             session_active=session['status'] == 'active',
                             extra_tail_steps=tail_errors,
                         )
+            if not background and not session.get('model'):
+                recorded_models = page.get('_recordedModels') or []
+                resolver = getattr(self.cli, 'resolve_recorded_model', None)
+                if recorded_models and callable(resolver):
+                    try:
+                        rec_model, rec_effort, rec_display = resolver(
+                            surface, recorded_models, refresh_if_unknown=not session['readOnly'],
+                        )
+                        if rec_model:
+                            session['model'] = rec_model
+                            session['effort'] = rec_effort
+                            if rec_display:
+                                session['modelDisplayName'] = rec_display
+                    except (OSError, ValueError, BridgeUnavailable):
+                        pass
             if page.get('contextUsage'):
                 session['contextUsage'] = dict(page['contextUsage'])
             if not background and not session['readOnly'] and not body.get('historyBefore'):
+                has_transcript_usage = (
+                    isinstance(session.get('contextUsage'), dict)
+                    and session['contextUsage'].get('usedTokens') is not None
+                )
                 try:
-                    ctx_meta = self.cli.context_window_metadata(cid, surface=surface, step_count=row.get('stepCount'))
+                    ctx_meta = self.cli.context_window_metadata(
+                        cid,
+                        surface=surface,
+                        step_count=row.get('stepCount'),
+                        has_transcript_usage=has_transcript_usage,
+                        model_hint=session.get('model') or '',
+                    )
                 except (OSError, ValueError, BridgeUnavailable):
                     ctx_meta = None
                 if isinstance(ctx_meta, dict) and ctx_meta.get('contextWindow'):
@@ -956,29 +989,54 @@ class Antigravity:
         if action == 'catalog':
             section = str(body.get('section') or 'all')
             refresh = body.get('refresh') is True
+
+            def resolve_catalog_current():
+                cur_model, cur_effort = session['model'], session['effort']
+                if cur_model:
+                    return cur_model, cur_effort
+                recorded_reader = getattr(self.store, 'read_recorded_models', None)
+                resolver = getattr(self.cli, 'resolve_recorded_model', None)
+                if callable(recorded_reader) and callable(resolver):
+                    try:
+                        recorded = recorded_reader(row['surfaceRoot'], cid)
+                        if recorded:
+                            rec_model, rec_effort, _ = resolver(surface, recorded, refresh_if_unknown=False)
+                            if rec_model:
+                                return rec_model, rec_effort
+                    except (OSError, ValueError, BridgeUnavailable):
+                        pass
+                return cur_model, cur_effort
+
             if section == 'models':
                 account_data = self._account(surface, refresh)
+                cur_model, cur_effort = resolve_catalog_current()
                 merged_caps = {
                     **session['capabilities'],
                     'effort': bool(account_data.get('capabilities', {}).get('effort')),
                 }
-                return {**account_data, 'currentModel': session['model'], 'currentEffort': session['effort'],
+                return {**account_data, 'currentModel': cur_model, 'currentEffort': cur_effort,
                         'capabilities': merged_caps, 'skills': []}
             if section == 'commands':
                 slash_data = self._slash_catalog(
                     surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
-                return {'currentModel': session['model'], 'currentEffort': session['effort'], 'capabilities': session['capabilities'], **slash_data}
-            account_data = self._account(surface, refresh)
-            slash_data = self._slash_catalog(
-                surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
-            )
+                cur_model, cur_effort = resolve_catalog_current()
+                return {'currentModel': cur_model, 'currentEffort': cur_effort, 'capabilities': session['capabilities'], **slash_data}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                account_future = pool.submit(self._account, surface, refresh)
+                slash_future = pool.submit(
+                    self._slash_catalog,
+                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                )
+                account_data = account_future.result()
+                slash_data = slash_future.result()
+            cur_model, cur_effort = resolve_catalog_current()
             merged_caps = {
                 **account_data.get('capabilities', {}),
                 **session['capabilities'],
                 'effort': bool(account_data.get('capabilities', {}).get('effort')),
             }
-            return {**account_data, 'currentModel': session['model'], 'currentEffort': session['effort'], 'capabilities': merged_caps, **slash_data}
+            return {**account_data, 'currentModel': cur_model, 'currentEffort': cur_effort, 'capabilities': merged_caps, **slash_data}
         if action == 'tasks':
             child_tasks = self.store.list_tasks(row['surfaceRoot'], cid, live=False)
             bg_tasks = []

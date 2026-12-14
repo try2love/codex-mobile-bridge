@@ -20,4 +20,6 @@
 .ds-model-group-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;padding:3px 10px 4px;font-size:11px;line-height:1.3}
 .ds-model-group-title{font-weight:650;letter-spacing:.02em;color:var(--muted)}
 .ds-model-group-subtitle{padding:1px 6px;border:1px solid var(--line);border-radius:999px;background:var(--raised);color:var(--muted);font-size:10px;font-weight:500;white-space:nowrap}
+.chat-head>.ds-active-tasks{font-size:12px;padding:3px 9px;border-radius:999px;white-space:nowrap;flex:none}
+.chat-head>.ds-active-tasks[hidden]{display:none}
 @media(max-height:700px){:is(#model-dialog,.ds-model-dialog) .model-options.is-grouped{max-height:min(210px,30dvh)}}
