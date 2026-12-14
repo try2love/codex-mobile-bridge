@@ -389,6 +389,10 @@ function chatActivityKind(row){
   if(row.role==='reasoning'||row.kind==='reasoning')return 'reasoning';
   return row.role==='activity'?'tool':'';
 }
+function chatHasReasoning(row){
+  // A deferred body can still be read even when the preview is empty.
+  return !!(row.truncated||row.text?.trim()||row.attachments?.length);
+}
 function chatActivityLabel(row){
   const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
   if(row.interaction==='response')return t('已回答问题');

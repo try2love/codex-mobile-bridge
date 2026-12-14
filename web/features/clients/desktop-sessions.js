@@ -937,7 +937,7 @@ class DesktopSessionsView {
       if(!prior||prior.node!==node)renderChatAttachments(node,message.attachments,{offlineTurnId:message.turnId,showToolImages:document.documentElement.dataset.showToolImages!=='false'||message.role==='user',deferOriginals:!!this.syncTimeline?.cached&&!this.syncTimeline.syncTarget.offline,fileUrl:item=>{const file=(this.sessionFiles||[]).find(file=>file.reference===item.path||file.references?.includes(item.path));return file?this.workbench.url(this.workbench.current,'download',file.path):null;},url:item=>{if(message.role==='activity'&&document.documentElement.dataset.showToolImages==='false')return null;if(this.syncTimeline?.syncTarget.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;if(!/^[0-9a-f]{64}$/.test(item.desktopId||''))return null;const source=this.path('images/'+item.desktopId,this.sid,this.provider);return {preview:source,original:source};}});
       node.dataset.key=key;
       node.hidden=message.kind==='syncProcessPage'?(!message.pageVisible||document.documentElement.dataset.showReasoning==='false'&&document.documentElement.dataset.showProcess==='false'):message.role==='reasoning'||message.kind==='reasoning'
-        ? document.documentElement.dataset.showReasoning==='false'
+        ? document.documentElement.dataset.showReasoning==='false'||!chatHasReasoning(message)
         : (message.role==='activity'||message.phase==='commentary')&&document.documentElement.dataset.showProcess==='false';
       next.set(key,{stamp,node,version:message.version});nodes.push(node);
     }

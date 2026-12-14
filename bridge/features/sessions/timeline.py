@@ -9,6 +9,7 @@ import uuid
 from collections import OrderedDict
 
 from bridge.clients.codex.ipc_json import StoredString
+from bridge.features.sessions.model import reasoning_parts
 
 PAGE_BYTES = 192 * 1024
 TEXT_PREVIEW = 8000
@@ -425,10 +426,7 @@ class Timeline:
                 text = self.details.get(key, '')
                 sources = self.detail_sources.get(key)
                 if sources and row.get('kind') == 'reasoning':
-                    item = sources[0]
-                    summary = item.get('summary') or item.get('content') or ()
-                    if isinstance(summary, list):
-                        text = '\n'.join(part for part in summary if isinstance(part, str))
+                    text = '\n'.join(reasoning_parts(sources[0]))
                 elif sources and row.get('kind') == 'commandExecution':
                     text = sources[0].get('command') or ''
                 plain = row['role'] in ('assistant', 'reasoning', 'user') or row.get('kind') in ('step', 'reasoning', 'todo/write', 'plan')

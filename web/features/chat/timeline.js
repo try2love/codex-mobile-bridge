@@ -107,7 +107,7 @@ class ChatTimeline {
     if(row.kind==='imageGeneration'&&row.attachments?.length)return this.showToolImages;
     if(row.role==='user')return row.interaction!=='response'||this.showProcess;
     if(row.role==='error')return true;
-    if(chatActivityKind(row)==='reasoning')return this.showReasoning;
+    if(chatActivityKind(row)==='reasoning')return this.showReasoning&&chatHasReasoning(row);
     if(row.role==='activity'||row.phase==='commentary')return this.showProcess;
     return true;
   }
