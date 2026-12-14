@@ -465,13 +465,20 @@ class DeepSeekAccounts:
         finally:
             lock_path.unlink(missing_ok=True)
 
+    def _switch_target(self, identifier):
+        row = self._row(identifier)
+        if row['kind'] == 'api' and self.inherit_environment and os.environ.get(API_REF):
+            raise ValueError('Harness API 由启动环境指定，无法切换本地凭据')
+        return row, self._snapshot(row)
+
+    def validate_saved(self, identifier):
+        with self.lock:
+            self._switch_target(identifier)
+
     def restore(self, identifier):
         """Called only after the manager proves idle and fully quits the desktop."""
         with self.lock, self._writer():
-            row = self._row(identifier)
-            if row['kind'] == 'api' and self.inherit_environment and os.environ.get(API_REF):
-                raise ValueError('Harness API 由启动环境指定，无法切换本地凭据')
-            value = self._snapshot(row)
+            row, value = self._switch_target(identifier)
             before = _read(self.path)
             after = _replace(before, row['kind'], value)
             transaction = uuid.uuid4().hex

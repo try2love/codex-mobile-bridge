@@ -370,6 +370,18 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.state['phase'],'restored',recovery_errors[-1] if recovery_errors else 'no recovery exception captured')
         self.assertEqual(self.manager.snapshot_files(),self.original)
 
+    def test_broken_saved_api_cannot_stop_profile_or_shared_runtime(self):
+        row = self.api()
+        (self.manager.directory(row['id'])/'api.json').unlink()
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_profile_switch') as profile, \
+             patch('bridge.features.accounts.cli_sync.LocalCliSync.preflight') as shared:
+            with self.assertRaisesRegex(ValueError, 'API Key'):
+                self.switch(row, sharedDaemonConfirmed=True)
+        profile.assert_not_called()
+        shared.assert_not_called()
+        self.app.stop.assert_not_called()
+        self.assertEqual(self.original, self.manager.snapshot_files())
+
     def test_stopped_desktop_unified_switch_verifies_cli_without_discovery(self):
         row = self.api()
         with patch('bridge.features.accounts.cli_sync.LocalCliSync.preflight', return_value={'desktopRunning': False}), \
@@ -596,6 +608,17 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.state['phase'],'failed')
         self.app.stop.assert_not_called()
         self.assertEqual(self.manager.snapshot_files(),self.original)
+
+    def test_changed_official_snapshot_fails_before_runtime_or_switch(self):
+        identifier = uuid.uuid4().hex
+        row = {'id': identifier, 'kind': 'chatgpt', 'accountId': 'original', 'email': 'fixture@example.test'}
+        self.manager.index['accounts'].append(row)
+        private_bytes(self.manager.directory(identifier)/'auth.json', b'{"tokens":{"account_id":"other"}}')
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_profile_switch') as prepare:
+            with self.assertRaisesRegex(ValueError, '重新登录'):
+                self.switch(row)
+        prepare.assert_not_called()
+        self.app.stop.assert_not_called()
 
     def test_official_preparation_keeps_saved_api_chats_on_official_auth(self):
         row={'id':uuid.uuid4().hex,'kind':'chatgpt','email':'fixture@example.test'}

@@ -171,7 +171,7 @@ class LocalCliSync:
                 raise ValueError('接入定义已变化，账号写入结果仍待核验，请勿重复切换')
             return False
         config_hash = hashlib.sha256((accounts.home/'config.toml').read_bytes()).hexdigest()
-        key = json.loads((accounts.directory(row['id'])/'api.json').read_text(encoding='utf-8'))['key']
+        _, key = accounts.api_credentials(row)
         saved = (accounts.directory(row['id'])/'api.json').stat()
         key_version = [saved.st_dev, saved.st_ino, saved.st_mtime_ns, saved.st_size]
         if reconcile:

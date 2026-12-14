@@ -4458,6 +4458,10 @@ class DesktopSessions:
                 raise ValueError('请先停用 ZCode 手机接入并退出原 App，再切换已保存账号')
             if state['running'] and not self.gateway_running:
                 raise ValueError('请先退出客户端，再保存或切换账号；也可启动网关后操作')
+            if operation == 'switch':
+                # A missing or damaged target must not take down a working login.
+                # Each store verifies the snapshot again under its write lock.
+                store.validate_saved(value.get('id'))
             # Stop only after all tasks and requests are confirmed idle.
             self._stop_client(provider, descriptor, state)
             self.account_operations.add(provider)
