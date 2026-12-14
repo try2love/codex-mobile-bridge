@@ -1275,7 +1275,8 @@ impl Relay {
         if body.len() > MAX_FILE {
             return Err(BridgeError::TooLarge);
         }
-        let mut channel = self.session().await?.open(method != Method::GET).await?;
+        let session = self.session().await?;
+        let mut channel = session.open(method != Method::GET).await?;
         if body.len() > 1024 * 1024
             || ["/files/", "/upload", "/download"]
                 .iter()
@@ -1351,7 +1352,8 @@ impl Relay {
         let (tx, rx) =
             tokio::sync::mpsc::channel::<std::result::Result<Vec<u8>, std::io::Error>>(4);
         channel.send(json!({"kind":"credit","count":4})).await?;
-        tokio::spawn(receive_response_body(channel, tx, sse));
+        let auth = method == Method::GET && path == "/api/auth" && !sse && (200..300).contains(&status);
+        tokio::spawn(receive_response_body(channel, tx, sse, auth.then_some(session)));
         let stream = futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|part| (part, rx))
         });
@@ -1363,12 +1365,21 @@ impl Relay {
 
 }
 
+const MAX_AUTH_RESPONSE: usize = 64 * 1024;
+
+fn authenticated_workbench_body(body: &[u8]) -> bool {
+    body.len() <= MAX_AUTH_RESPONSE && serde_json::from_slice::<Value>(body)
+        .is_ok_and(|value| value["authenticated"] == true)
+}
+
 async fn receive_response_body(
     mut channel: session::Substream,
     tx: tokio::sync::mpsc::Sender<std::result::Result<Vec<u8>, std::io::Error>>,
     sse: bool,
+    auth_session: Option<Arc<session::Session>>,
 ) {
     let mut total = 0usize;
+    let mut auth_body = Vec::new();
     let mut credit_writable = true;
     let result: Result<()> = async {
         loop {
@@ -1378,6 +1389,10 @@ async fn receive_response_body(
                 total = total.saturating_add(data.len() - 1);
                 if !sse && total > MAX_FILE {
                     return Err(BridgeError::TooLarge);
+                }
+                // Observe a bounded copy without changing credits or delaying the response.
+                if auth_session.is_some() && total <= MAX_AUTH_RESPONSE {
+                    auth_body.extend_from_slice(&data[1..]);
                 }
                 if tx.send(Ok(data[1..].to_vec())).await.is_err() {
                     return Ok(());
@@ -1394,6 +1409,11 @@ async fn receive_response_body(
             } else if data.first() == Some(&0)
                 && serde_json::from_slice::<Value>(&data[1..])? == json!({"kind":"response_end"})
             {
+                if let Some(session) = &auth_session
+                    && total <= MAX_AUTH_RESPONSE && authenticated_workbench_body(&auth_body)
+                {
+                    session.authorize_probes();
+                }
                 channel.finish().await;
                 return Ok(());
             } else {
