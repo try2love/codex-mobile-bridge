@@ -75,29 +75,36 @@ class MobileEvents:
         with self.condition:
             self.condition.wait_for(lambda: self.closed or self.generation != version, timeout)
 
-    def issue_receipt(self, owner, host, snapshot):
-        """Single-use signal for a system download. Never store a cookie or return inbox data."""
+    def issue_receipts(self, owner, host, snapshot, *, followup=False):
+        """At most two single-use signals. A new snapshot replaces this login's entire set."""
         with self.condition:
             now = time.monotonic()
             self.receipts = {key: row for key, row in self.receipts.items()
                              if row[0] != owner and row[2] > now}
-            if self.waiting_receipts.pop(owner, None):
+            stale = [key for key, login in self.waiting_receipts.items() if login == owner]
+            for key in stale:
+                del self.waiting_receipts[key]
+            if stale:
                 self.condition.notify_all()
-            if self.closed or len(self.receipts) >= 128:
-                return None
-            key = secrets.token_hex(32)
-            self.receipts[key] = (owner, host, now + 900, snapshot['streamId'], snapshot['cursor'])
-            return key
+            result = {}
+            names = ('inboxReceipt', 'inboxFollowupReceipt') if followup else ('inboxReceipt',)
+            for offset, name in enumerate(names, 1):
+                if self.closed or len(self.receipts) >= 128:
+                    break
+                key = secrets.token_hex(32)
+                self.receipts[key] = (owner, host, now + 900, snapshot['streamId'], snapshot['cursor'] + offset)
+                result[name] = key
+            return result
 
     def wait_receipt(self, key, host, valid, progress):
         with self.condition:
             row = self.receipts.get(key)
             if not row or row[1] != host or self.closed or len(self.waiting_receipts) >= 8:
                 return False
-            owner, _, expires, stream, cursor = self.receipts.pop(key)
+            owner, _, expires, stream, target = self.receipts.pop(key)
             if expires <= time.monotonic():
                 return False
-            self.waiting_receipts[owner] = key
+            self.waiting_receipts[key] = owner
         try:
             deadline = time.monotonic() + 300
             while valid(owner):
@@ -106,10 +113,10 @@ class MobileEvents:
                 with self.condition:
                     # Read marks and settings changes must not consume the transfer.
                     remaining = deadline - time.monotonic()
-                    changed = self.condition.wait_for(lambda: self.closed or self.waiting_receipts.get(owner) != key
-                                                      or stream != self.value['streamId'] or cursor != self.value['cursor'],
+                    changed = self.condition.wait_for(lambda: self.closed or key not in self.waiting_receipts
+                                                      or stream != self.value['streamId'] or self.value['cursor'] >= target,
                                                       min(30, remaining))
-                    if self.closed or self.waiting_receipts.get(owner) != key:
+                    if self.closed or key not in self.waiting_receipts:
                         return False
                     if changed or time.monotonic() >= deadline:
                         break
@@ -118,8 +125,7 @@ class MobileEvents:
             return valid(owner)
         finally:
             with self.condition:
-                if self.waiting_receipts.get(owner) == key:
-                    del self.waiting_receipts[owner]
+                self.waiting_receipts.pop(key, None)
 
     def close(self):
         with self.condition:

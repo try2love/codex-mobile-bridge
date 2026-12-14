@@ -524,6 +524,7 @@ spin { !notices.rejectNext && !resting.loading }
 precondition(resting.defaults.integer(forKey:key) == 600, "A rejected foreground submission cannot consume the event")
 resting.background()
 precondition(resting.inboxTransfer.started == [first])
+precondition(resting.inboxTransfer.receipts == [String(repeating: "a", count: 64), String(repeating: "b", count: 64)])
 // A brief activation during lock must not abandon the system download
 // before a replacement foreground snapshot is available.
 resting.foreground()
@@ -536,8 +537,23 @@ resting.finishInboxTransfer(first) { wakes += 1 }
 spin { wakes == 1 }
 precondition(resting.defaults.integer(forKey:key) == 602 && notices.delivered.count == beforeWake + 2)
 precondition(notices.titles.last == "Chat 602" && !notices.bodies.last!.contains("Private answer"))
+let beforeOverlap = control(first, "cursor=603").count
+notices.onSubmit = {
+    notices.onSubmit = nil
+    resting.finishInboxTransfer(first) { wakes += 1 }
+}
+resting.finishInboxTransfer(first) { wakes += 1 }
+spin { wakes == 3 }
+let afterOverlap = control(first)
+precondition(afterOverlap.count == beforeOverlap + 2 && (afterOverlap.last?["target"] as? String)?.contains("after=603") == true)
+precondition(resting.defaults.integer(forKey:key) == 603 && notices.delivered.count == beforeWake + 3,
+             "A follow-up during submission must read from the committed cursor without a duplicate")
+_ = control(first, "cursor=604")
+resting.finishInboxTransfer(first) { wakes += 1 }
+spin { wakes == 4 }
+precondition(notices.titles.suffix(2) == ["Chat 603", "Chat 604"])
 resting.retireLogin(first)
 let afterWake = control(first).count
 resting.finishInboxTransfer(first) { wakes += 1 }
-precondition(wakes == 2 && resting.inboxTransfer.started.isEmpty && control(first).count == afterWake)
-print("PASS iOS one-shot inbox receipt, failed foreground post recovery and revoked wake rejection")
+precondition(wakes == 5 && resting.inboxTransfer.started.isEmpty && control(first).count == afterWake)
+print("PASS iOS paired signals, overlapping submissions, failed foreground post recovery and revoked wake rejection")

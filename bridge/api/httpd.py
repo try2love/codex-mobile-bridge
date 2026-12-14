@@ -1060,8 +1060,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('通知等待参数无效')
                 result = manager.mobile_snapshot(int(value), wait=int(wait), stream=stream, revision=revision)
                 if result['enabled'] and self.headers.get('X-Bridge-Inbox-Receipt') == 'request':
-                    result['inboxReceipt'] = manager.mobile.issue_receipt(
-                        self.server.auth.key(self.token()), self.headers['Host'], result)
+                    result.update(manager.mobile.issue_receipts(
+                        self.server.auth.key(self.token()), self.headers['Host'], result,
+                        followup=self.headers.get('X-Bridge-Inbox-Followup') == '1'))
                 if query.get('appUpdates') == ['1'] and self.server.mobile_updates is not None:
                     result['appUpdate'] = self.server.mobile_updates.announcements.snapshot(
                         manager.mobile.changed, auth.get('clientInfo', {}))

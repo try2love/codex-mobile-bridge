@@ -93,6 +93,8 @@ class Handler(BaseHTTPRequestHandler):
         value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
         if self.headers.get('X-Bridge-Inbox-Receipt') == 'request':
             value['inboxReceipt'] = 'a' * 64
+            if self.headers.get('X-Bridge-Inbox-Followup') == '1':
+                value['inboxFollowupReceipt'] = 'b' * 64
         if state.get('longPoll'):
             value.update(longPoll=60, revision=f"{state['revision']:032x}" if state['longPoll'] == 2 else 'f' * 32)
         if state.get('appUpdate') and query.get('appUpdates') == ['1']:
@@ -174,7 +176,8 @@ final class CookieStore {
 final class WKWebsiteDataStore { static let instance = WKWebsiteDataStore(); let httpCookieStore = CookieStore(); static func `default`() -> WKWebsiteDataStore { instance } }
 final class InboxTransfer {
     var started = [String]()
-    func start(_ address: String, receipt: String) { started.append(address) }
+    var receipts = [String]()
+    func start(_ address: String, receipts: [String]) { started.append(address); self.receipts = receipts }
     func cancelAll() { started = [] }
     func cancel(_ address: String) { started.removeAll { $0 == address } }
 }

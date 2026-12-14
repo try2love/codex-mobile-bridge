@@ -288,8 +288,10 @@ class LongPollTests(unittest.TestCase):
         token, _ = server.auth.new_session('127.0.0.1')
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
-        def request(endpoint, key, signed=False):
+        def request(endpoint, key, signed=False, followup=False):
             headers = {'Host': 'gateway.example', 'X-Bridge-Inbox-Receipt': key}
+            if followup:
+                headers['X-Bridge-Inbox-Followup'] = '1'
             if signed:
                 headers['Cookie'] = 'codex_mobile_session=' + token
             connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
@@ -300,9 +302,12 @@ class LongPollTests(unittest.TestCase):
             return value
         try:
             self.assertEqual(request('events', 'request')[0], 401)
-            first = request('events', 'request', True)[1]['inboxReceipt']
+            pair = request('events', 'request', True, followup=True)[1]
+            first = pair['inboxReceipt']
+            self.assertNotEqual(first, pair['inboxFollowupReceipt'])
             second = request('events', 'request', True)[1]['inboxReceipt']
             self.assertEqual(request('inbox-receipt', first)[0], 403)
+            self.assertEqual(request('inbox-receipt', pair['inboxFollowupReceipt'])[0], 403)
             self.assertEqual(request('events', second)[0], 401)
             manager.mobile.append(['a'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', False)
             self.assertEqual(request('inbox-receipt', second), (200, {'ok': True}))
@@ -316,9 +321,39 @@ class LongPollTests(unittest.TestCase):
             worker.join()
             server.server_close()
 
+    def test_followup_waits_for_another_event_and_both_waiters_are_revocable(self):
+        feed = self.manager().mobile
+        pair = feed.issue_receipts('owner', 'host', feed.checkpoint(), followup=True)
+        feed.append(['first'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', False)
+        self.assertTrue(feed.wait_receipt(pair['inboxReceipt'], 'host', lambda _: True, lambda: None))
+        def start(key):
+            entered, results = threading.Event(), []
+            thread = threading.Thread(target=lambda: results.append(
+                feed.wait_receipt(key, 'host', lambda _: True, entered.set)))
+            thread.start()
+            self.addCleanup(thread.join, 1)
+            self.assertTrue(entered.wait(1))
+            return thread, results
+        self.addCleanup(feed.close)
+        worker, results = start(pair['inboxFollowupReceipt'])
+        feed.changed()
+        worker.join(.05)
+        self.assertTrue(worker.is_alive())
+        feed.append(['second'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', True)
+        worker.join(1)
+        self.assertEqual(results, [True])
+        pair = feed.issue_receipts('owner', 'host', feed.checkpoint(), followup=True)
+        waits = [start(key) for key in pair.values()]
+        next_issue = feed.issue_receipts('owner', 'host', feed.checkpoint())
+        self.assertEqual(list(next_issue), ['inboxReceipt'])
+        for worker, results in waits:
+            worker.join(1)
+            self.assertEqual(results, [False])
+        self.assertFalse(feed.waiting_receipts)
+
     def test_interrupted_receipt_releases_the_waiter_and_cannot_be_replayed(self):
         feed = self.manager().mobile
-        key = feed.issue_receipt('owner', 'host', feed.checkpoint())
+        key = feed.issue_receipts('owner', 'host', feed.checkpoint())['inboxReceipt']
         def disconnected():
             raise BrokenPipeError()
         with self.assertRaises(BrokenPipeError):
@@ -328,7 +363,7 @@ class LongPollTests(unittest.TestCase):
 
     def test_receipt_wait_ignores_state_only_and_rechecks_login(self):
         feed = self.manager().mobile
-        key = feed.issue_receipt('owner', 'host', feed.checkpoint())
+        key = feed.issue_receipts('owner', 'host', feed.checkpoint())['inboxReceipt']
         self.assertFalse(feed.wait_receipt(key, 'wrong-host', lambda _: True, lambda: None))
         entered = threading.Event()
         results = []
