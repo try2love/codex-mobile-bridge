@@ -378,6 +378,30 @@ for(const stalled of [false,true])test('browser conditional page '+(stalled?'fal
  assert.equal(page?.rows[0]?.text,f.row.text);assert.equal(requests,stalled?2:1);
 });
 
+test('native process steps and body updates retain the position of their own conversation group',async()=>{
+ const f=await fixture(),saved=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(...event.turns.flatMap(t=>t.messages));
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const row=(key,order,extra={})=>({key,order,role:'activity',version:'v',turnId:'t',text:key,...extra});
+ const write=(mode,params,rows,turns=[])=>f.cache.write(f.scope,mode,params,{version:'v',rows,index:rows,turns});
+ const headers=[row('q',-101,{role:'user'}),row('process-one',-100,{kind:'processPage'}),
+  row('notice',-98,{role:'error'}),row('process-two',-97,{kind:'processPage'}),row('a',-96,{role:'assistant',phase:'final_answer'})];
+ await write('recent',{},headers,[{id:'t',status:'completed',startedAt:1000,completedAt:2579000}]);
+ const result=await write('process',{key:'epoch.process-one'},[row('step-0',0),row('step-1',1)]);
+ await write('process',{key:'process-two'},[row('step-2',0,{truncated:true})]);
+ await f.cache.write(f.scope,'body',{key:'step-2',offset:0},{key:'step-2',version:'v',offset:0,text:'body',next:null});
+ assert.deepEqual(Array.from(result.rows,r=>r.order),[0,1]);
+ const [first,second,third,body]=saved.slice(-4);
+ assert(first.order>-100&&second.order>first.order&&second.order<-98);
+ assert(third.order>-97&&third.order<-96);
+ assert.equal(body.order,third.order);
+ assert.equal(saved[4].row.turnStatus,'completed');
+ assert.equal(saved[4].row.turnCompletedAt,2579000);
+});
+
 test('resident process hints exclude messages and other process groups',async()=>{
  const f=await fixture();
  f.cache.onlinePage(f.scope,'recent',{},f.page,f.cache.onlineKnown(f.scope,'recent'));

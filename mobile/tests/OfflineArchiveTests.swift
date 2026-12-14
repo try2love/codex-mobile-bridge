@@ -85,6 +85,17 @@ struct OfflineArchiveTests {
         var update = event;update["syncedAt"] = Int64(101);update["turns"] = []
         update["deletedKeys"] = ["record-1998"];try archive.merge(account, event: update, manual: false)
         check(try archive.seed(account, event: ["sessionId": "records", "keys": ["record-1998"]]).isEmpty, "incremental deletion removes the indexed record")
+        func save(_ key: String, _ role: String, _ order: Int, _ kind: String) throws {
+            let item:[String:Any] = ["key":key,"version":"v","role":role,"order":order,"text":key,"row":["kind":kind]]
+            let turn:[String:Any] = ["id":"legacy-position","questionTime":Int64(100),"messages":[item]]
+            try archive.merge(account, event:["sessionId":"records","clearRevision":account.clearRevision,
+                "syncedAt":Int64(102),"turns":[turn]],manual:true)
+        }
+        try save("process-saved","activity",-10,"processPage")
+        try save("saved-step","activity",0,"commandExecution")
+        try save("late-final","assistant",-1,"message")
+        let old = try archive.recordPage(account,session:"records",event:["mode":"process","key":"process-saved"])!
+        check((old["rows"] as! [[String:Any]]).map { $0["key"] as! String } == ["saved-step"], "late final answer cannot hide earlier saved steps")
     }
     static func main() throws {
         let testURL = URL(fileURLWithPath: CommandLine.arguments[1])

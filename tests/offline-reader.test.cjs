@@ -28,6 +28,24 @@ function fixture({withGeneratedImage=false}={}){
   const request=(mode,params={})=>reader.request('/api/sessions/saved/sync?'+new URLSearchParams({mode,...params}));
   return {reader,request,calls,long,archiveId};
 }
+test('old native process headers cannot override an explicit finished answer or sit beyond it',()=>{
+  const {reader}=fixture();
+  for(const status of ['completed','interrupted','failed']){
+    const page=reader.projectPage({recordPage:1,rows:[
+      {key:'q',role:'user',turnId:'t',order:0},
+      {key:'a',role:'assistant',phase:'final_answer',turnId:'t',turnStatus:status,turnStartedAt:1000,turnCompletedAt:2579000,turnCompletionKnown:true,order:2,text:'Answer'}
+    ],turns:[{id:'t',status:'inProgress',processes:[
+      {key:'group',order:1},{key:'offline-process:t:a',order:3}
+    ]}]});
+    assert.equal(page.turns[0].status,status);
+    assert.equal(page.turns[0].completedAt,2579000);
+    assert(page.turns[0].processes.every(p=>p.order>0&&p.order<2));
+  }
+  const unknown=reader.projectPage({recordPage:1,rows:[{key:'a',turnId:'t',role:'assistant',phase:'final_answer',
+    turnCompletionKnown:false,turnStatus:'completed',text:'Partial',order:1}],turns:[{id:'t',status:'inProgress'}]});
+  assert.equal(unknown.turns[0].status,'inProgress');
+});
+
 test('transferred process can be read using an earlier online timeline epoch without network',async()=>{
   const f=fixture();const page=await f.request('recent');
   assert.equal(page.hasMore,false);

@@ -304,8 +304,10 @@ final class OfflineArchive extends SQLiteOpenHelper {
     if(!row.moveToFirst())return null;turn=row.getString(0);position=row.getDouble(1);
    }
    double end=Double.MAX_VALUE;
-   try(Cursor row=db.rawQuery("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1",new String[]{""+account.id,session,turn,""+position})){if(row.moveToFirst())end=row.getDouble(0);}
-   filter=" AND r.turn=? AND r.visible=0 AND r.position>? AND r.position<?";sort="r.position,r.key";values.add(turn);values.add(""+position);values.add(""+end);
+   // Older clients saved group-relative positions, sometimes beyond a late
+   // answer. Only the next process marker ends this group of hidden steps.
+   try(Cursor row=db.rawQuery("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1",new String[]{""+account.id,session,turn,""+position})){if(row.moveToFirst())end=row.getDouble(0);}
+   filter=" AND r.turn=? AND r.visible=0 AND r.position>=? AND r.position<?";sort="r.position,r.key";values.add(turn);values.add(""+position);values.add(""+end);
   }
   String cursor=event.optString(mode.equals("process")?"after":"before","");
   if(!cursor.isEmpty()&&!cursor.equals("null")){

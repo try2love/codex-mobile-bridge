@@ -489,9 +489,10 @@ final class OfflineArchive {
         if mode=="process" {
             guard let key=event["key"] as? String,let header=try rows("SELECT turn,position FROM archive_records WHERE account=? AND session=? AND key=? AND visible=1",
                 [account.id,session,key],{ (text($0,0),sqlite3_column_double($0,1)) }).first else { return nil }
-            let end=try rows("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1",
+            // Old group-relative positions can coincide with the marker or follow the final answer.
+            let end=try rows("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1",
                 [account.id,session,header.0,header.1],{sqlite3_column_double($0,0)}).first ?? Double.greatestFiniteMagnitude
-            filter=" AND r.turn=? AND r.visible=0 AND r.position>? AND r.position<?"
+            filter=" AND r.turn=? AND r.visible=0 AND r.position>=? AND r.position<?"
             values += [header.0,header.1,end];sort="r.position,r.key"
         } else { filter=" AND r.visible=1" }
         if let cursor=event[mode=="process" ? "after" : "before"] as? String {

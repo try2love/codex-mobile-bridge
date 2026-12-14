@@ -322,8 +322,9 @@ export class OfflineArchive {
     if (mode === 'process') {
       const header = await this.db.rows('SELECT turn,position FROM records WHERE account=? AND session=? AND key=? AND visible=1', [current.id, session, event['key'] as string]);
       if (!header.length) { return null; }
-      const end = await this.db.rows('SELECT position FROM records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1', [current.id, session, header[0][0], header[0][1]]);
-      filter = ' AND visible=0 AND turn=? AND position>? AND position<?'; values.push(header[0][0], header[0][1], end.length ? end[0][0] : Number.MAX_VALUE); sort = 'position,key';
+      // Old group-relative positions can coincide with the marker or follow the final answer.
+      const end = await this.db.rows("SELECT position FROM records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1", [current.id, session, header[0][0], header[0][1]]);
+      filter = ' AND visible=0 AND turn=? AND position>=? AND position<?'; values.push(header[0][0], header[0][1], end.length ? end[0][0] : Number.MAX_VALUE); sort = 'position,key';
     }
     const cursor = event[mode === 'process' ? 'after' : 'before'] as string;
     if (cursor) {

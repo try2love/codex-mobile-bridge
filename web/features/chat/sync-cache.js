@@ -660,7 +660,12 @@
       const updated=new Map((wire.rows||wire.items||[]).map(row=>[row.key,row]));
       const keys=wire.index.map(item=>item.key);
       const ops=[],rows=[],turns=new Map(),turnIds=[...new Set(wire.index.map(row=>row.turnId).filter(Boolean))];
-      const [old,[previous],oldTurns]=await Promise.all([this.disk.get(scope,'row',keys),this.disk.get(scope,'local',['hot']),this.disk.get(scope,'turn',turnIds)]);
+      const cursor=mode==='process'?params.key:null;
+      const groupKey=cursor?.slice(cursor.indexOf('.')+1);
+      const [old,[previous],oldTurns,[group]]=await Promise.all([this.disk.get(scope,'row',keys),
+        this.disk.get(scope,'local',['hot']),this.disk.get(scope,'turn',turnIds),
+        groupKey?this.disk.get(scope,'row',[groupKey]):[]]);
+      const states=new Map((wire.turns||[]).map(turn=>[turn.id,turn]));
       const time=new Map(turnIds.map((t,i)=>[t,oldTurns[i]?.questionTime||0]));
       for(const turn of wire.turns||[]){
         if(dateOf(turn.questionTime))time.set(turn.id,dateOf(turn.questionTime));
@@ -679,13 +684,24 @@
         if(cached&&cached.version!==row.version)ops.push({field:'parent',value:row.key});
         rows.push(row);
         const body=safeRow(row);
-        if(fresh||!cached||['model','effort','timestamp','turnStartedAt','turnCompletedAt','turnCompletionKnown','turnError','turnStatus'].some(field=>cached[field]!==body[field]))
+        const state=states.get(row.turnId);
+        if(state){
+          for(const [from,to] of [['status','turnStatus'],['startedAt','turnStartedAt'],['completedAt','turnCompletedAt'],['completionKnown','turnCompletionKnown']]){
+            if(state[from]!=null)body[to]=state[from];
+          }
+        }
+        // Process pages count from zero. The archive uses conversation positions
+        // and an exclusive interval after the header, including on body updates.
+        // Leave the wire index and the displayed process page group-relative.
+        if(group?.kind==='processPage'&&group.turnId===row.turnId&&Number.isFinite(group.order)&&Number.isFinite(row.order))
+          body.order=group.order+row.order+0.25;
+        if(fresh||!cached||['order','model','effort','timestamp','turnStartedAt','turnCompletedAt','turnCompletionKnown','turnError','turnStatus'].some(field=>cached[field]!==body[field]))
           ops.push(record(scope,'row',row.key,body,row.turnId));
         if(!row.turnId)continue;
         const t=turns.get(row.turnId)||{id:row.turnId,questionTime:time.get(row.turnId)||0,messages:[]};
         if(row.role==='user'&&row.originalQuestion!==false&&row.interaction!=='response'&&!t.question){t.question=row.text;t.questionTime=dateOf(row.timestamp)||t.questionTime||dateOf(row.turnStartedAt);}
-        const metadata=safeRow(row);delete metadata.text;
-        t.messages.push({key:row.key,version:row.version,role:row.role,text:row.text||'',order:row.order||0,row:metadata});
+        const metadata={...body};delete metadata.text;
+        t.messages.push({key:row.key,version:row.version,role:row.role,text:row.text||'',order:body.order||0,row:metadata});
         turns.set(row.turnId,t);
       }
       for(const turn of turns.values())ops.push(record(scope,'turn',turn.id,{questionTime:turn.questionTime,day:dayOf(turn.questionTime)},turn.id));

@@ -276,6 +276,36 @@ for(const listed of [true,false])test('offline history ends locally without offe
  expect(network).toEqual([]);
 });
 
+test('offline reopening a completed turn reads displaced local steps without a floating live clock',async({page})=>{
+ await page.goto('/?case=session-menu');await page.waitForFunction(()=>document.getElementById('app')?.hidden===false);
+ await page.evaluate(()=>BridgeFeatures.load('chat'));
+ await page.evaluate(async()=>{
+  const id=JSON.stringify(['codex','local','old-order']),start=Date.parse('2026-12-14T01:31:00+08:00');
+  const row=(key,role,order,text,fields={})=>({key,role,order,text,version:'v',turnId:'t',turnStatus:'completed',
+    turnStartedAt:start,turnCompletedAt:start+2578000,turnCompletionKnown:true,...fields});
+  const group=(key,order)=>({key,order,version:'v',processCursor:key});
+  OfflineChatReader.enableHot(async(action,input)=>{
+   if(action==='list')return {sessions:[{id,title:'Offline clock fixture'}]};
+   if(input.mode==='process')return {recordPage:1,id,rows:input.key==='process-one'?[]:[
+    row('saved-step','assistant',0,'Previously opened process',{phase:'commentary',turnStatus:'inProgress'})],hasMore:false};
+   return {recordPage:1,id,rows:[row('q','user',0,'Question',{originalQuestion:true}),row('a','assistant',2,'Saved answer',{phase:'final_answer',timestamp:start+2578000})],
+    turns:[{id:'t',status:'inProgress',startedAt:start,processes:[group('process-one',1),group('offline-process:t:a',3)]}]};
+  });
+  await loadList(true);
+ });
+ const network=[];await page.route('**/api/**',route=>{network.push(route.request().url());return route.abort();});
+ await page.locator('#sessions .session').filter({hasText:'Offline clock fixture'}).click();
+ const messages=page.locator('#messages'),label=messages.locator('.chat-turn-completion');
+ await expect(label).toHaveText(/已完成，用时\s*42\s*分钟\s*58\s*秒/);
+ await expect(messages.locator('.chat-turn-locator')).toHaveCount(0);
+ if(await label.getAttribute('aria-expanded')==='false')await label.click();
+ const step=messages.getByText('Previously opened process',{exact:true});
+ await expect(step).toBeVisible();
+ await label.click();await expect(step).toBeHidden();
+ await expect(label).toContainText('已完成');
+ expect(network).toEqual([]);
+});
+
 test('normalized offline pages render process pagination and body pieces without full-turn JSON',async({page},info)=>{
  await page.goto('/?case=session-menu');await page.waitForFunction(()=>document.getElementById('app')?.hidden===false);
  await page.evaluate(()=>BridgeFeatures.load('chat'));
