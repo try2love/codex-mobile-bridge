@@ -58,6 +58,24 @@ class AntigravityAccountTests(unittest.TestCase):
         self.assertTrue(value['canSwitch'])
         self.assertIn('APP、CLI、IDE', value['switchConfirmation'])
 
+    def test_switch_retires_quota_even_if_previous_refresh_finishes_late(self):
+        identifier = self.store.import_current('first')['accounts'][0]['id']
+        email = 'first@example.invalid'
+        self.native['accounts'] = [{'id': 'cli:current', 'email': email, 'surface': 'cli'}]
+        self.store.quota_cache[email] = {'source': 'native', 'status': 'ready', 'limits': [{'old': True}]}
+        self.secret = token(email, 'new-session')
+
+        def late_response(**kwargs):
+            # An older request completes only after the credential transaction commits.
+            self.store.restore(identifier)
+            raise TimeoutError('previous login')
+
+        self.store.quota_reader = late_response
+        result = self.store.details(identifier, refresh=True)
+        self.assertEqual(self.secret, token(email))
+        self.assertEqual(self.store.quota_cache, {})
+        self.assertNotIn('usage', result['accounts'][0])
+
     def test_account_poll_and_switch_complete_without_lock_inversion(self):
         identifier = self.store.import_current('first')['accounts'][0]['id']
         cli_lock = threading.RLock()
@@ -252,8 +270,10 @@ class AntigravityAccountTests(unittest.TestCase):
                 raise OSError('write acknowledgement lost')
             # Do not acknowledge a restoration solely because this call returns.
         self.vault.write.side_effect = unreliable
+        self.store.quota_cache['second@example.invalid'] = {'status': 'ready'}
         with self.assertRaisesRegex(ValueError, '恢复备份已保留'):
             self.store.restore(identifier)
+        self.assertEqual(self.store.quota_cache, {})
         self.assertEqual(len(list(self.store.directory.glob('rollback-*.json'))), 1)
 
     def test_wif_and_gcp_do_not_enter_default_consumer_snapshot(self):
