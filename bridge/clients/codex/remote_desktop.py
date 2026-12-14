@@ -12,7 +12,7 @@ from bridge.clients.codex.app_server import (CodexAppServer, AppServerError,
     AppServerUnavailable, AppServerUnknownResult, AppServerRequestNotSent)
 from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex.desktop_host import HostedSessions, _NativeClient, HISTORY_TURN_LIMIT
-from bridge.clients.codex.ipc import DesktopIPC, IPCError, validate_stream_state
+from bridge.clients.codex.ipc import DesktopIPC, DesktopUnavailable, IPCError, validate_stream_state
 from bridge.clients.codex.remote import ssh_command
 from bridge.resources import source_text
 
@@ -251,22 +251,29 @@ class RemoteDesktopSessions(HostedSessions):
 
 class RemoteDesktopIPC:
     """Keep the public host identity while translating one verified native route."""
-    hosted = False
     hosted_generation = None
     codex_home = None
-    legacy_owners = frozenset()
 
     def __init__(self, path, home, host, alias, store, on_event, on_disconnect):
         self.path = self.original_path = str(path)
         self.host, self.on_event, self.on_disconnect = host, on_event, on_disconnect
         self.lock = threading.RLock()
         self.connect_lock = threading.RLock()
-        self.legacy = DesktopIPC(path, on_event, on_disconnect)
+        self.legacy = DesktopIPC(path, on_event, on_disconnect, codex_home=home)
         self.native = RemoteDesktopSessions(home, alias, store, self._state, self._disconnected)
         self.native_mode = False
         self.generation = None
         self.revision = 0
         self.following = set()
+        self.thread_owners = {}
+
+    @property
+    def hosted(self):
+        return not self.native_mode and self.legacy.hosted
+
+    @property
+    def legacy_owners(self):
+        return self.legacy.legacy_owners
 
     @property
     def client_id(self):
@@ -281,7 +288,9 @@ class RemoteDesktopIPC:
             if not self.native_mode:
                 try:
                     return self.legacy.connect(deadline=deadline)
-                except IPCError:
+                except DesktopUnavailable:
+                    if self.thread_owners:
+                        raise
                     self.legacy.close()
                     self.native_mode = True
             try:
@@ -290,7 +299,9 @@ class RemoteDesktopIPC:
                 if old is not self.native.client.process or self.generation is None:
                     self.generation = 'remote-desktop:' + uuid.uuid4().hex
             except (AppServerError, OSError, ValueError) as exc:
-                raise IPCError('远程 Codex 原生连接不可用，请检查电脑中的远程连接') from exc
+                message = ('未能确认此 SSH 会话的归属，请在电脑端 Codex 中检查原会话。' if self.legacy.hosted else
+                           '远程 Codex 原生连接不可用，请检查电脑中的远程连接')
+                raise IPCError(message) from exc
 
     def endpoint_changed(self):
         return False if self.native_mode else self.legacy.endpoint_changed()
@@ -298,12 +309,30 @@ class RemoteDesktopIPC:
     def reconnect(self):
         with self.connect_lock:
             self.close()
+            self.native_mode = False
+            self.thread_owners.clear()
             self.connect()
 
     def activate(self, thread_id):
-        self.connect()
+        if self.native_mode and not self.native.joined and not (self.following - {thread_id}):
+            self.reconnect()
+        else:
+            self.connect()
         if not self.native_mode:
-            return False
+            if not self.legacy.hosted:
+                return False
+            try:
+                owner = self.legacy.owner(thread_id, host=self.host, legacy_discovery=True)
+            except IPCError as exc:
+                if not isinstance(exc, DesktopUnavailable) and str(exc) != 'no-client-found':
+                    raise
+                if self.thread_owners:
+                    raise IPCError('原桌面连接仍有会话，未切换执行端') from exc
+                self.native_mode = True
+            else:
+                self.follow(thread_id, owner, host=self.host)
+                return True
+        self.connect()
         try:
             with self.lock:
                 self.following.add(thread_id)
@@ -328,7 +357,13 @@ class RemoteDesktopIPC:
     def follow(self, thread_id, owner, enabled=True, host='local'):
         self._host(host)
         if not self.native_mode:
-            return self.legacy.follow(thread_id, owner, enabled, host)
+            result = self.legacy.follow(thread_id, owner, enabled, host)
+            with self.lock:
+                if enabled and owner:
+                    self.thread_owners[thread_id] = owner
+                elif not enabled and self.thread_owners.get(thread_id) == owner:
+                    self.thread_owners.pop(thread_id, None)
+            return result
         try:
             if not enabled:
                 with self.lock:
@@ -385,10 +420,13 @@ class RemoteDesktopIPC:
         self.on_event(message)
 
     def _disconnected(self, thread_id=None):
-        owner = self.generation
-        if thread_id is None:
-            with self.lock:
+        with self.lock:
+            owner = self.generation
+            if thread_id is None:
+                self.following.clear()
                 self.generation = None
+            else:
+                self.following.discard(thread_id)
         # Native unsubscribe can emit a close event before its RPC response.
         # Never block the protocol reader on Bridge's session/retirement locks.
         def notify():
@@ -402,5 +440,6 @@ class RemoteDesktopIPC:
         self.legacy.close()
         self.native.close()
         with self.lock:
+            self.thread_owners.clear()
             self.following.clear()
             self.generation = None

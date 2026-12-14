@@ -572,6 +572,39 @@ class AppHosts:
                 and isinstance(h.get('alias'), str) and h['alias']
                 and not h['alias'].startswith('-') and not any(c.isspace() for c in h['alias'])}
 
+    def thread_belongs_to_host(self, thread_id, host_id, cwd):
+        if not isinstance(thread_id, str) or not thread_id or not isinstance(cwd, str) or not cwd:
+            return False
+        state = self.state()
+        connections = state.get('codex-managed-remote-connections')
+        if not isinstance(connections, list):
+            return False
+        if not isinstance(host_id, str) or host_id not in self._enabled_hosts(state):
+            return False
+        assignments = state.get('thread-project-assignments')
+        membership_hosts = state.get('thread-project-membership-host-ids')
+        assigned = assignments.get(thread_id) if isinstance(assignments, dict) else None
+        if assigned is not None and not isinstance(assigned, dict):
+            return False
+        assigned = assigned or {}
+        membership_host = membership_hosts.get(thread_id) if isinstance(membership_hosts, dict) else None
+        assigned_host = assigned.get('hostId')
+        if membership_host is not None and membership_host != host_id:
+            return False
+        if assigned_host is not None and assigned_host != host_id:
+            return False
+        projects = state.get('remote-projects')
+        projects = projects if isinstance(projects, list) else []
+        if assigned.get('projectId'):
+            matches = [p for p in projects if isinstance(p, dict) and p.get('id') == assigned['projectId']]
+            return len(matches) == 1 and matches[0].get('hostId') == host_id and matches[0].get('remotePath') == cwd
+        if membership_host == host_id or assigned_host == host_id:
+            return True
+        matching_hosts = {project.get('hostId') for project in projects
+                          if isinstance(project, dict) and project.get('remotePath') == cwd and
+                          isinstance(project.get('hostId'), str)}
+        return matching_hosts == {host_id}
+
     def _signature(self):
         database = self.home / '.codex-global-state.sqlite'
         paths = (database, database.with_name(database.name + '-wal')) if database.exists() else (

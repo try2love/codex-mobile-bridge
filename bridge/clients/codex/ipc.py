@@ -86,6 +86,10 @@ class IPCError(Exception):
     pass
 
 
+class DesktopUnavailable(IPCError):
+    """The endpoint is absent. A timeout or failed identity check never qualifies."""
+
+
 class DesktopIPC:
     # The native protocol has an unsigned 32-bit little-endian frame length.
     MAX_FRAME = (1 << 32) - 1
@@ -186,7 +190,8 @@ class DesktopIPC:
                         sock.close()
                         raise IPCError('原生桌面连接对端身份无法核验，请查看网关诊断。') from exc
             except OSError as exc:
-                raise IPCError("桌面 App 未连接，请打开 Codex App。") from exc
+                kind = DesktopUnavailable if isinstance(exc, (FileNotFoundError, ConnectionRefusedError)) else IPCError
+                raise kind("桌面 App 未连接，请打开 Codex App。") from exc
             with self.lock:
                 if generation != self.generation or deadline is not None and time.monotonic() >= deadline:
                     sock.close()
@@ -226,7 +231,7 @@ class DesktopIPC:
     def request(self, method, params, target=None, host="local", timeout=15, *, deadline=None, legacy_discovery=False):
         if method not in self.VERSIONS:
             raise IPCError("不支持的桌面操作")
-        if self.hosted and (target in self.legacy_owners or host != 'local'):
+        if self.hosted and target in self.legacy_owners:
             return self._legacy_request(method, params, target, host, timeout, deadline)
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
@@ -291,7 +296,7 @@ class DesktopIPC:
         return response["handledByClientId"]
 
     def follow(self, session_id, owner, enabled=True, host="local"):
-        if self.hosted and (owner in self.legacy_owners or host != 'local'):
+        if self.hosted and owner in self.legacy_owners:
             if enabled:
                 client = self._legacy_connection()
             else:

@@ -18,9 +18,33 @@ from bridge.clients.codex.desktop_stdio import DesktopStdio
 from bridge.clients.codex.app_server import AppServerRequestNotSent, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.desktop_host import HostedSessions, CONTROL_METHODS, _Follower, MetadataClient
 from bridge.clients.codex.ipc import DesktopIPC, IPCError, validate_stream_state
+from bridge.clients.codex.remote import AppHosts
 
 
 class HostedOwnerTests(unittest.TestCase):
+    def test_remote_thread_host_requires_explicit_or_unambiguous_app_ownership(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            state = {'codex-managed-remote-connections': [
+                {'hostId': 'host-a', 'alias': 'ssh-a'}, {'hostId': 'host-b', 'alias': 'ssh-b'}],
+                'remote-projects': [{'id': 'project-a', 'hostId': 'host-a', 'remotePath': '/work'},
+                                    {'id': 'project-b', 'hostId': 'host-b', 'remotePath': '/work'}]}
+            path = home / '.codex-global-state.json'
+            path.write_text(json.dumps(state), encoding='utf-8')
+            hosts = AppHosts(home)
+            self.assertFalse(hosts.thread_belongs_to_host('thread-a', 'host-a', '/work'))
+            state['thread-project-membership-host-ids'] = {'thread-a': 'host-a'}
+            path.write_text(json.dumps(state), encoding='utf-8')
+            self.assertTrue(hosts.thread_belongs_to_host('thread-a', 'host-a', '/work'))
+            self.assertFalse(hosts.thread_belongs_to_host('thread-a', 'host-b', '/work'))
+            state['thread-project-assignments'] = {'thread-a': {'hostId': 'host-a', 'projectId': 'project-a'}}
+            path.write_text(json.dumps(state), encoding='utf-8')
+            self.assertTrue(hosts.thread_belongs_to_host('thread-a', 'host-a', '/work'))
+            self.assertFalse(hosts.thread_belongs_to_host('thread-a', 'host-a', '/other'))
+            state['remote-connection-auto-connect-by-host-id'] = {'host-a': False, 'host-b': True}
+            path.write_text(json.dumps(state), encoding='utf-8')
+            self.assertFalse(hosts.thread_belongs_to_host('thread-a', 'host-a', '/work'))
+
     def test_desktop_readiness_uses_native_endpoint_or_real_desktop_snapshot(self):
         from bridge.app.service import Bridge
         bridge = SimpleNamespace(local=True, observation_enabled=lambda:True, codex_home=Path('/fixture'),
@@ -597,7 +621,7 @@ class HostedSessionTests(unittest.TestCase):
             follower.handle({**request, 'params': {**request['params'], 'conversationId': 'cold'}})
         self.assertFalse(follower.closed)
         self.assertIn('t', self.sessions.joined)
-        self.assertEqual(follower.following, {'t'})
+        self.assertEqual(follower.following, {'t': 'local'})
 
     def test_streamed_new_turn_keeps_previously_observed_history(self):
         self.sessions.attach('t')
@@ -673,6 +697,11 @@ class HostedSessionTests(unittest.TestCase):
         left, right = socket.socketpair()
         self.addCleanup(left.close); self.addCleanup(right.close)
         token, generation, owner = 'a' * 64, 'fixture-generation', 'desktop-runtime:fixture-generation'
+        remote_host = 'remote-ssh-discovered:fixture'
+        Path(self.temp.name, '.codex-global-state.json').write_text(json.dumps({
+            'codex-managed-remote-connections': [{'hostId': remote_host, 'alias': 'fixture'}],
+            'remote-projects': [{'id': 'project', 'hostId': remote_host, 'remotePath': self.thread['cwd']}],
+            'thread-project-membership-host-ids': {'t': remote_host}}), encoding='utf-8')
         follower = _Follower(right, owner, token, generation, self.sessions)
         self.addCleanup(follower.close)
         self.sessions.on_state = follower.snapshot
@@ -693,6 +722,16 @@ class HostedSessionTests(unittest.TestCase):
             self.assertTrue(delivered.wait(2))
             self.assertEqual(snapshots[-1]['params']['change']['conversationState']['id'], 't')
             ipc.follow('t', owner, False)
+            self.assertEqual(ipc.owner('t', host=remote_host), owner)
+            delivered.clear()
+            ipc.follow('t', owner, host=remote_host)
+            self.assertTrue(delivered.wait(2))
+            self.assertEqual(snapshots[-1]['params']['hostId'], remote_host)
+            ipc.follow('t', owner, False, host=remote_host)
+            with patch.object(ipc, '_legacy_connection') as old:
+                with self.assertRaisesRegex(IPCError, 'SSH 主机归属无法核验'):
+                    ipc.owner('t', host='unregistered-host')
+                old.assert_not_called()
             with patch.object(ipc, '_legacy_connection') as old:
                 with self.assertRaisesRegex(IPCError, 'no-client-found'):
                     ipc.request('thread-owner-discovery', {'hostId': 'local', 'conversationId': 'cold'})

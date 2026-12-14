@@ -8,6 +8,10 @@ Windows Codex 不再提供旧公开 IPC 时，Bridge 的 SSH Desktop 会话仍�
 
 ## Decision
 
+按 [@mc373906408 的 #321](https://github.com/try2love/codex-mobile-bridge/pull/321) 支持当前桌面应用承载的 SSH 会话。按原配置发现桌面端，沿用账号范围内已启用主机列表，已加载线程还须有明确主机归属或唯一项目匹配。订阅与控制都绑定主机，远程快照要与保存的目录、提供商和线程一致。窗口显示已连接不代表可对其中任一会话写入。
+
+端点明确不存在或原生明确报告未加载，才可在原入口显式尝试远端原会话。身份冲突、超时、权限错误、已加载但主机不明不触发回退。仍在跟随其他桌面会话时保留当前执行端。确认没有加入远端会话后，显式重连会重新检查桌面持有者。被动跟随不启动新执行端，不重发控制请求。
+
 远程 Bridge 固定使用原公开 IPC 入口，不复制父实例已经选中的 hosted 管道。保留有效的旧 Desktop IPC；入口不可用时通过 SSH 连接目标 Linux 已存在的 managed daemon。目标侧复用已有 PID、进程代次、home、socket 权限与 SO_PEERCRED 核验，字节通道绑定核验过的 socket，不启动或重启 daemon。
 
 保存历史与后台跟随不执行 thread/resume。显式重连在确认聊天由 Desktop 创建、已在该运行时加载且 ID/provider/cwd 与保存记录一致后，使用不带配置覆盖的 thread/resume 加入同一聊天。复用原生事件、审批和桌面操作转换；对外继续保留 Desktop 来源和远程 host。断线撤销本连接控制权，未知写入或未知订阅结果不自动重放。取消跟随只取消本连接订阅，不停止原任务。
@@ -29,6 +33,8 @@ Windows Codex 不再提供旧公开 IPC 时，Bridge 的 SSH Desktop 会话仍�
 - 重启远端服务或不断延长等待：可消除部分临时断线，但不能补齐已移除 IPC，且会干扰原任务。
 
 ## Testing
+
+隔离的路由、IPC、桥接和生命周期测试覆盖同目录多主机、按账号关闭的主机、未登记主机、失效证据、重选持有者和未知结果。回环测试不能证明特定 Windows 安装已暴露其 SSH 线程。本轮未连接实际 SSH 主机或真实聊天。
 
 本地回归使用隔离会话，覆盖被动观察、断开与重连、接收首帧、身份变化、撤销订阅和结果未知的请求。运行 `test_remote_desktop`、`test_hosted_desktop`、`test_resource_layout`、`test_disabled_observers`。Windows 到 Linux 的实机记录来自 [原贡献 #321](https://github.com/try2love/codex-mobile-bridge/pull/321)，不代表其他平台或当前集成版本的实机结果。
 

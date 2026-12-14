@@ -23,7 +23,7 @@ class RecoveryTests(unittest.TestCase):
         old.touched = time.monotonic() - 301
         follower = _Follower(Mock(), 'owner', 'token', 'generation', Mock())
         follower.authenticated = True
-        follower.following.add(THREAD)
+        follower.following[THREAD] = 'local'
         releasing, resume_release, opening = threading.Event(), threading.Event(), threading.Event()
         follow = self.bridge.ipc.follow
 
