@@ -117,7 +117,7 @@ test('iOS missing resources stop connection visibly before replacing the current
   for (const script of ['WebScripts.fixedViewport', 'appearanceScript', 'clipboardScript', 'systemBarsScript', 'offlineScript']) {
     assert.match(connect, new RegExp(`addUserScript\\(WKUserScript\\(source: ${script.replace('.', '\\.')}\\, injectionTime: \\.atDocumentEnd, forMainFrameOnly: true\\)\\)`));
   }
-  assert.match(connect, /addUserScript\(WKUserScript\(source: "window\.BridgeMobileCapabilities = Object\.freeze\(\{ diagnosticsExport: true, fileDownload: true \}\);", injectionTime: \.atDocumentEnd, forMainFrameOnly: true\)\)/);
+  assert.match(connect, /addUserScript\(WKUserScript\(source: "window\.BridgeMobileCapabilities = Object\.freeze\(\{ diagnosticsExport: true, fileDownload: true, primaryTabs: true \}\);", injectionTime: \.atDocumentEnd, forMainFrameOnly: true\)\)/);
   assert.match(connect, /\(scripts\.route\+"\\n"\+scripts\.appearance\)\.replacingOccurrences\(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken\)/);
   assert.match(connect, /scripts\.clipboard\.replacingOccurrences\(of: "__BRIDGE_CLIPBOARD_TOKEN__", with: clipboardToken\)/);
   assert.doesNotMatch(app, /private static let web(Appearance|Clipboard) =/);

@@ -271,7 +271,7 @@ private final class OfflineReaderResources: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }
 
-final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, WKScriptMessageHandler {
+final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate, UIDocumentInteractionControllerDelegate, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, WKScriptMessageHandler, UITabBarDelegate {
     private var cloudConnection: CloudConnection?
     private weak var cloudRows: UIStackView?
     private weak var cloudHomeRows: UIStackView?
@@ -577,22 +577,27 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.pairCloudCode(profile, binding: pending, name: name)
         }
     }
-    private func pairCloudCode(_ profile: String, binding: String, name: String) {
-        let choice = UIAlertController(title: MobileStrings.text("扫码配对"), message: MobileStrings.text("在电脑云服务页面生成配对二维码。"), preferredStyle: .alert)
+    private func pairCloudCode(_ profile: String, binding: String, name: String, draft: String = "", error: String? = nil) {
+        let choice = UIAlertController(title: name, message: error ?? MobileStrings.text("在电脑云服务页面生成配对二维码。"), preferredStyle: .alert)
+        choice.addTextField { field in
+            field.text = draft; field.placeholder = MobileStrings.text("配对码"); field.autocorrectionType = .no; field.autocapitalizationType = .none
+        }
         func pair(_ code: String) {
-            self.cloudAction(["op": "pair", "profile": profile, "binding": binding, "code": code, "name": "iOS Codex Bridge"]) { value in
+            let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                self.pairCloudCode(profile, binding: binding, name: name, error: MobileStrings.text("粘贴电脑上的完整配对码")); return
+            }
+            self.cloudAction(["op": "pair", "profile": profile, "binding": binding, "code": trimmed, "name": "iOS Codex Bridge"], failed: { [weak self] reason in
+                self?.pairCloudCode(profile, binding: binding, name: name, draft: trimmed, error: reason)
+            }) { value in
                 self.cloudLastDirectory = nil
                 if value["status"] as? String == "pending" { self.cloudNotice = "配对已提交，请刷新云电脑状态。" }
                 self.cloudDirectory()
             }
         }
         choice.addAction(UIAlertAction(title: MobileStrings.text("扫码配对"), style: .default) { [weak self] _ in self?.scan(result: pair) })
-        choice.addAction(UIAlertAction(title: MobileStrings.text("粘贴配对码"), style: .default) { [weak self] _ in
-            let input = UIAlertController(title: name, message: MobileStrings.text("粘贴电脑上的完整配对码"), preferredStyle: .alert)
-            input.addTextField { $0.placeholder = MobileStrings.text("配对码"); $0.autocorrectionType = .no; $0.autocapitalizationType = .none }
-            input.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
-            input.addAction(UIAlertAction(title: MobileStrings.text("配对"), style: .default) { [weak input] _ in if let code = input?.textFields?.first?.text { pair(code) } })
-            self?.present(input, animated: true)
+        choice.addAction(UIAlertAction(title: MobileStrings.text("配对"), style: .default) { [weak choice] _ in
+            if let code = choice?.textFields?.first?.text { pair(code) }
         })
         choice.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel)); present(choice, animated: true)
     }
@@ -600,6 +605,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard !cloudOpening else { return }
         if let connection = cloudConnection, connection.profile == profile, connection.binding == binding,
            let web, connectionError == nil, web.url.map({ GatewayURL.same($0, connection.origin) && GatewayURL.apiPath($0, connection.origin) == "/" }) == true {
+            selectPrimary(.chats)
+            if thread == nil && provider == nil { return }
             do {
                 let target = try connection.target(thread: thread, host: host, provider: provider)
                 let fragment = thread == nil ? "" : URLComponents(url: try GatewayURL.chat(connection.origin, thread: thread!, host: host), resolvingAgainstBaseURL: false)!.percentEncodedFragment!
@@ -658,7 +665,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var webNetworkHint: Bool?
     private var removingOfflineRoutes = Set<String>()
     private var offlineForeground: Bool { UIApplication.shared.applicationState == .active }
-    private var offlinePrefetch: Bool { offlineForeground && offlineWiFi && webNetworkHint != false }
+    private var offlinePrefetch: Bool { primarySelection == .chats && offlineForeground && offlineWiFi && webNetworkHint != false }
     private var allowHistoryTransfer: Bool { offlineWiFi && webNetworkHint != false }
     private var historyTransferActive = false
     private static let transferCommands: Set<String> = [
@@ -669,7 +676,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func resetOfflineDocument() { offlineDocument += 1; offlineBinding = nil }
     private func pushOfflineState(foreground: Bool? = nil) {
         guard let web, connectionError == nil, let url = web.url, GatewayURL.same(url, documentAddress) else { return }
-        let visible = foreground ?? offlineForeground
+        let visible = (foreground ?? offlineForeground) && primarySelection == .chats
         var state: [String: Any] = ["foreground": visible, "allowPrefetch": visible && offlineWiFi && webNetworkHint != false,
                                     "allowTransfer": allowHistoryTransfer, "networkEpoch": networkEpoch]
         if let webNetworkHint { state["networkAvailable"] = webNetworkHint }
@@ -731,7 +738,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let gateway = sourceGateway.isEmpty ? "" : offlineGateway(sourceGateway, address: address)
         func current() -> Bool {
             self.web === web && document == self.offlineDocument && self.connectionError == nil &&
-            self.offlineForeground && !self.removingOfflineRoutes.contains(address) && web.url.map { GatewayURL.same($0, sourceAddress) && GatewayURL.apiPath($0, sourceAddress) == "/" } == true
+            self.offlineForeground && self.primarySelection == .chats && !self.removingOfflineRoutes.contains(address) && web.url.map { GatewayURL.same($0, sourceAddress) && GatewayURL.apiPath($0, sourceAddress) == "/" } == true
         }
         func respond(_ value: [String: Any]?) {
             guard current() else { return }
@@ -1079,7 +1086,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard signature != self.channelSignature else{return}
             self.channelSignature=signature
             self.channelWiFi = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-            if self.web==nil{self.checkComputers()}else{self.checkChannels(failure:false,reason:"network")}
+            if self.primarySelection == .computers { self.checkComputers() }
+            if self.web != nil { self.checkChannels(failure: false, reason: "network") }
         }
         monitor.start(queue: .main)
     }
@@ -1181,7 +1189,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let remove=button(MobileStrings.text("移除此电脑")){[weak self,weak sheet] in sheet?.dismiss(animated:true){self?.confirmRemove(address)}}
         remove.configuration?.baseForegroundColor = .systemRed
         let save=button(MobileStrings.text("保存"),primary:true){[weak self,weak sheet] in
-            self?.cancelSync();self?.defaults.set(Array(disabled),forKey:key);self?.paintAddresses(address);self?.checkComputers();self?.sync();sheet?.dismiss(animated:true)
+            guard let self else { return }
+            self.cancelSync(); self.defaults.set(Array(disabled), forKey: key)
+            if address == self.origin && !self.channelEnabled(address) {
+                self.home()
+            } else {
+                self.paintAddresses(address); self.checkComputers(); self.sync()
+            }
+            sheet?.dismiss(animated:true)
         }
         for control in [remove,save]{control.configuration?.contentInsets=NSDirectionalEdgeInsets(top:6,leading:14,bottom:6,trailing:14)}
         controller.toolbarItems=[UIBarButtonItem(customView:remove),UIBarButtonItem.flexibleSpace(),UIBarButtonItem(customView:save)];sheet.setToolbarHidden(false,animated:false)
@@ -1320,8 +1335,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         return true
     }
     private func openComputer(_ address:String,_ url:URL,userInitiated:Bool=true){
-        if cloudView || cloudOpening { retireCloud(); cloudOpening = false; cloudRevision += 1 }
         guard !addresses(address).isEmpty else{manageComputer(address);return}
+        if primarySelection == .computers, web != nil, pageReady, connectionError == nil,
+           origin == address, channelEnabled(address), url.absoluteString == address + "/" {
+            selectPrimary(.chats); return
+        }
+        if cloudView || cloudOpening { retireCloud(); cloudOpening = false; cloudRevision += 1 }
         guard let d=channelRecord(address) else{connect(url,address:address,userInitiated:userInitiated);return}
         clear();navigation(home:false);origin=address;documentAddress=address;requestedRoute=url;subtitle.isHidden=false
         if userInitiated { pendingRecentConnection = recentComputerIdentity(address) }
@@ -1553,6 +1572,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         return cookie.name == cookieName(address) || (discover && cookie.name.range(of: #"^codex_mobile_session_[a-f0-9]{24}$"#, options: .regularExpression) != nil)
     }
     private let page = UIStackView()
+    private enum PrimaryTab: Int { case computers, chats, settings }
+    private enum GatewayPage: String { case login, list, detail }
+    private let primaryTabs = UITabBar()
+    private let primaryPanel = UIView()
+    private var primarySelection = PrimaryTab.computers
+    private var gatewayPage = GatewayPage.login
+    private var gatewayModal = false
+    private var gatewayColors: (top: UIColor, bottom: UIColor)?
+    private var homeChoices: UIStackView?
+    private weak var cloudEntryButton: UIButton?
+    private weak var foregroundAlertsButton: UIButton?
     private let topBackground = UIView()
     private var pageStatusBarStyle: UIStatusBarStyle = .default
     override var preferredStatusBarStyle: UIStatusBarStyle { pageStatusBarStyle }
@@ -1598,6 +1628,23 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         NSLayoutConstraint.activate([topBackground.topAnchor.constraint(equalTo: view.topAnchor), topBackground.bottomAnchor.constraint(equalTo: page.topAnchor), topBackground.leadingAnchor.constraint(equalTo: view.leadingAnchor), topBackground.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         pageBottom = page.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         NSLayoutConstraint.activate([page.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), pageBottom!, page.leadingAnchor.constraint(equalTo: view.leadingAnchor), page.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
+        primaryPanel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(primaryPanel)
+        primaryTabs.translatesAutoresizingMaskIntoConstraints = false
+        primaryTabs.delegate = self
+        primaryTabs.tintColor = .systemBlue
+        primaryTabs.items = [
+            UITabBarItem(title: MobileStrings.text("我的电脑"), image: UIImage(systemName: "desktopcomputer"), tag: PrimaryTab.computers.rawValue),
+            UITabBarItem(title: MobileStrings.text("聊天"), image: UIImage(systemName: "bubble.left.and.bubble.right"), tag: PrimaryTab.chats.rawValue),
+            UITabBarItem(title: MobileStrings.text("设置"), image: UIImage(systemName: "gearshape"), tag: PrimaryTab.settings.rawValue)
+        ]
+        view.addSubview(primaryTabs)
+        NSLayoutConstraint.activate([
+            primaryPanel.topAnchor.constraint(equalTo: page.topAnchor), primaryPanel.bottomAnchor.constraint(equalTo: page.bottomAnchor),
+            primaryPanel.leadingAnchor.constraint(equalTo: page.leadingAnchor), primaryPanel.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            primaryTabs.leadingAnchor.constraint(equalTo: view.leadingAnchor), primaryTabs.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            primaryTabs.heightAnchor.constraint(equalToConstant: 54), primaryTabs.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+        ])
         subtitle.font = .preferredFont(forTextStyle: .caption1); subtitle.textColor = .secondaryLabel; subtitle.textAlignment = .center; subtitle.numberOfLines = 2; page.addArrangedSubview(subtitle)
         var menuStyle = UIButton.Configuration.plain(); menuStyle.image = UIImage(systemName: "ellipsis")
         menuStyle.baseForegroundColor = .label; menuStyle.baseBackgroundColor = .secondarySystemBackground; menuStyle.cornerStyle = .capsule
@@ -1675,9 +1722,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if !intersection.isNull, intersection.maxY >= view.bounds.maxY - 1 { overlap = intersection.height }
         }
         // Use actual occlusion, not keyboardLayoutGuide's stale post-dismissal height.
-        pageBottom.constant = -overlap
-        downloadBottom?.constant = -(overlap > 0 ? 12 : max(12, view.safeAreaInsets.bottom + 8))
+        let inChat = primarySelection == .chats
+        let showTabs = overlap == 0 && (!inChat || (gatewayPage != .detail && !gatewayModal && offlineReader == nil && connectionError == nil))
+        primaryTabs.isHidden = !showTabs
+        pageBottom.constant = showTabs ? -(view.safeAreaInsets.bottom + 54) : -overlap
+        downloadBottom?.constant = -(showTabs || overlap > 0 ? 12 : max(12, view.safeAreaInsets.bottom + 8))
         gatewayMenuTop?.constant = 4
+        let axis: NSLayoutConstraint.Axis = view.bounds.width < 320 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        if homeChoices?.axis != axis { homeChoices?.axis = axis }
     }
     @objc private func keyboardChanged(_ notification: Notification) {
         guard let screen = (notification.object as? UIScreen) ?? view.window?.screen,
@@ -1722,14 +1774,35 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         label.attributedText = text; label.textColor = UIColor.label.withAlphaComponent(0.72); label.accessibilityLabel = state
     }
     private func homeConnections() -> UIStackView {
-        let cloud = button(MobileStrings.text("云服务"), symbol: "icloud", primary: true) { [weak self] in self?.cloudDirectory() }
-        let scan = button(MobileStrings.text("扫码连接电脑"), symbol: "qrcode.viewfinder", primary: true) { [weak self] in self?.scan() }
-        let address = button(MobileStrings.text("输入网关地址"), symbol: "link") { [weak self] in self?.manualAddress() }
-        let dsh = button("DSH Mobile", symbol: "link") { [weak self] in self?.manualDsh() }
-        for item in [cloud, scan, address, dsh] { item.configuration?.titleLineBreakMode = .byWordWrapping; item.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
-        let secondary = UIStackView(arrangedSubviews: [address, dsh]); secondary.axis = .horizontal; secondary.spacing = 8; secondary.distribution = .fillEqually
-        let connections = card([cloud, scan, secondary])
-        cloud.heightAnchor.constraint(equalTo: scan.heightAnchor).isActive = true
+        let cloud = button(MobileStrings.text("进入云端"), primary: true) { [weak self] in
+            guard let self else { return }
+            if self.cloudProfiles.isEmpty && self.cloudLastDirectory != nil { self.addCloud() } else { self.cloudDirectory() }
+        }
+        cloudEntryButton = cloud
+        let direct = button(MobileStrings.text("添加直连")) {}
+        direct.showsMenuAsPrimaryAction = true
+        direct.menu = UIMenu(children: [
+            UIAction(title: MobileStrings.text("扫码连接电脑"), image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in self?.scan() },
+            UIAction(title: MobileStrings.text("输入网关地址"), image: UIImage(systemName: "link")) { [weak self] _ in self?.manualAddress() },
+            UIAction(title: "DSH Mobile", image: UIImage(systemName: "link")) { [weak self] _ in self?.manualDsh() }
+        ])
+        func option(_ title: String, _ icon: String, _ detail: String, _ action: UIButton) -> UIView {
+            let symbol = UIImageView(image: UIImage(systemName: icon)); symbol.contentMode = .left; symbol.tintColor = .systemBlue
+            let caption = label(MobileStrings.text(detail), size: 13, secondary: true)
+            caption.setContentHuggingPriority(.defaultLow, for: .vertical)
+            action.configuration?.titleLineBreakMode = .byWordWrapping
+            action.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 6, bottom: 10, trailing: 6)
+            action.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            let panel = card([symbol, label(MobileStrings.text(title), size: 17, weight: .semibold), caption, action])
+            panel.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16)
+            return panel
+        }
+        let connections = UIStackView(arrangedSubviews: [
+            option("云端", "icloud", "跨网络访问\n端到端加密", cloud),
+            option("直连", "link", "局域网 / VPN / HTTPS\n无需云账号", direct)
+        ])
+        connections.spacing = 12; connections.distribution = .fillEqually
+        homeChoices = connections
         return connections
     }
     private func computerManagement(_ name: String, actions: [UIMenuElement]) -> UIButton {
@@ -1776,8 +1849,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func appIconsMenu() -> UIDeferredMenuElement {
         UIDeferredMenuElement.uncached { [weak self] completion in
             guard let self, let web = self.web, let url = web.url, GatewayURL.same(url, self.documentAddress) else { completion([]); return }
-            let ticket = self.generation, address = self.origin
-            web.evaluateJavaScript("(()=>{const button=document.getElementById('client-switch-toggle');return document.getElementById('app')?.hidden===false&&button&&!button.hidden?button.getAttribute('aria-expanded')==='false':null;})()") { [weak self, weak web] value, _ in
+            let ticket = self.generation
+            web.evaluateJavaScript("(()=>{const button=document.getElementById('client-switch-toggle');return document.getElementById('app')?.hidden===false&&button&&!button.hidden&&!document.querySelector('.bridge-primary-tabs .client-picker')?button.getAttribute('aria-expanded')==='false':null;})()") { [weak self, weak web] value, _ in
                 guard let self, let web, self.web === web, self.generation == ticket, let url = web.url, GatewayURL.same(url, documentAddress), let collapsed = value as? Bool else { completion([]); return }
                 let action = UIAction(title: MobileStrings.text(collapsed ? "显示底部 APP 图标" : "隐藏底部 APP 图标"), image: UIImage(systemName: "square.grid.3x1.below.line.grid.1x2")) { [weak self, weak web] _ in
                     guard let self, let web, self.web === web, self.generation == ticket, let url = web.url, GatewayURL.same(url, documentAddress) else { return }
@@ -1812,7 +1885,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func updateGatewayMenu() {
         gatewayMenu.accessibilityLabel = MobileStrings.text("电脑与通知")
         gatewayMenu.menu = UIMenu(children: [
-            UIAction(title: MobileStrings.text("返回电脑列表"), image: UIImage(systemName: "desktopcomputer")) { [weak self] _ in self?.home() },
+            UIAction(title: MobileStrings.text("返回电脑列表"), image: UIImage(systemName: "desktopcomputer")) { [weak self] _ in self?.selectPrimary(.computers) },
             UIAction(title: MobileStrings.text("账号与接入"), image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in self?.openAccounts() },
             UIAction(title: MobileStrings.text("在灵动岛显示此聊天"), image: UIImage(systemName: "capsule")) { [weak self] _ in self?.startLiveActivity() },
             UIAction(title: MobileStrings.text("结束灵动岛显示"), image: UIImage(systemName: "xmark.circle")) { _ in if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.stop() } } },
@@ -1824,41 +1897,101 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             UIAction(title: MobileStrings.text("手机设置"), image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.settings() }
         ])
     }
+    func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+        guard tabBar === primaryTabs, let target = PrimaryTab(rawValue: item.tag) else { return }
+        selectPrimary(target)
+    }
+    private func selectPrimary(_ target: PrimaryTab) {
+        guard target != primarySelection else { return }
+        if target != .chats && (cloudOpening || pendingEntry != nil || (web != nil && !pageReady)) {
+            home()
+            if target == .computers { return }
+        }
+        view.endEditing(true)
+        if target == .computers {
+            showComputers()
+        } else {
+            displayPrimary(target)
+            if target == .settings {
+                let content = scrollContent(in: primaryPanel)
+                content.addArrangedSubview(label(MobileStrings.text("设置"), size: 30, weight: .bold))
+                populateSettings(content, sheet: nil)
+            } else if web == nil {
+                let content = scrollContent(in: primaryPanel)
+                let symbol = UIImageView(image: UIImage(systemName: "bubble.left.and.bubble.right"))
+                symbol.tintColor = .systemBlue; symbol.contentMode = .scaleAspectFit
+                symbol.heightAnchor.constraint(equalToConstant: 48).isActive = true
+                content.addArrangedSubview(symbol)
+                for title in ["你的聊天，随时继续。", "选择一台电脑，继续你的工作。"] {
+                    let text = label(MobileStrings.text(title), size: content.arrangedSubviews.count == 1 ? 22 : 15)
+                    text.textAlignment = .center; content.addArrangedSubview(text)
+                }
+                content.addArrangedSubview(button(MobileStrings.text("选择电脑"), primary: true) { [weak self] in self?.selectPrimary(.computers) })
+            }
+        }
+        pushOfflineState()
+    }
+    private func displayPrimary(_ target: PrimaryTab) {
+        if target != .chats { finishUpload(nil) }
+        stopComputerChecks(); addressLists.removeAll(); computerStates.removeAll(); computerNotifications.removeAll()
+        if cloudRows === cloudHomeRows { cloudRows = nil }
+        primaryPanel.subviews.forEach { $0.removeFromSuperview() }
+        homeChoices = nil; cloudHomeRows = nil
+        primarySelection = target
+        primaryTabs.selectedItem = primaryTabs.items?.first { $0.tag == target.rawValue }
+        let chat = target == .chats
+        page.isHidden = !chat
+        primaryPanel.isHidden = chat && (web != nil || cloudOpening || pendingEntry != nil)
+        gatewayMenu.isHidden = !chat || web == nil || gatewayModal || connectionError != nil
+        gatewayMenu.isEnabled = !gatewayModal
+        navigationController?.setNavigationBarHidden(true, animated: false)
+        if chat, connectionError == nil, let colors = gatewayColors { updateSystemBars(top: colors.top, bottom: colors.bottom) }
+        else { updateSystemBars(reset: true) }
+        updatePageBottom()
+    }
     private func navigation(home: Bool) {
-        navigationController?.setNavigationBarHidden(!home, animated: false)
+        gatewayPage = .login; gatewayModal = false; gatewayColors = nil
+        displayPrimary(home ? .computers : .chats)
+        primaryPanel.isHidden = !home
         gatewayMenu.isHidden = home
         gatewayMenu.isEnabled = true
-        title = ""; navigationItem.largeTitleDisplayMode = .never
-        let logo = UIImageView(image: UIImage(named: "AppIcon60x60@2x.png")); logo.contentMode = .scaleAspectFit
-        logo.widthAnchor.constraint(equalToConstant: 30).isActive = true; logo.heightAnchor.constraint(equalToConstant: 30).isActive = true; logo.layer.cornerRadius = 7; logo.clipsToBounds = true
-        let brand = UIStackView(arrangedSubviews: [logo, label("Codex Bridge", size: 18, weight: .semibold)]); brand.axis = .horizontal; brand.spacing = 8; brand.alignment = .center
-        navigationItem.leftBarButtonItem = UIBarButtonItem(customView: brand)
-        let settings = UIBarButtonItem(image: UIImage(systemName: "gearshape"), style: .plain, target: self, action: #selector(self.settings)); settings.accessibilityLabel = MobileStrings.text("设置")
-        let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
-        navigationItem.rightBarButtonItems = [settings, inbox]
     }
     private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
         cloudOpening = false
-        clear(); navigation(home: true); subtitle.isHidden = true
-        let container = UIView(); page.addArrangedSubview(container); let content = scrollContent(in: container)
-        let hasComputers = !saved.isEmpty || !DshMobileStore.ids.isEmpty || !cloudProfiles.isEmpty || !cloudArchives.isEmpty
-        let visual = UIImageView(image: UIImage(systemName: "desktopcomputer")); visual.tintColor = .label; visual.contentMode = .scaleAspectFit; visual.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let hero = column(spacing: 10); hero.addArrangedSubview(visual)
-        let heading = label(MobileStrings.text("电脑上的工作，\n带在身边。"), size: 26, weight: .semibold); heading.textAlignment = .center; hero.addArrangedSubview(heading)
-        let hint = label(MobileStrings.text("继续聊天、查看结果，让电脑替你运行。"), size: 14, secondary: true); hint.textAlignment = .center; hero.addArrangedSubview(hint)
-        hero.setCustomSpacing(16, after: visual); content.addArrangedSubview(hero)
+        clear(); subtitle.isHidden = true
+        gatewayPage = .login; gatewayModal = false; gatewayColors = nil
+        showComputers()
+    }
+    private func showComputers() {
+        displayPrimary(.computers)
+        let content = scrollContent(in: primaryPanel)
+        let heading = label(MobileStrings.text("我的电脑"), size: 30, weight: .bold)
+        let inbox = homeTextButton("", symbol: "tray") { [weak self] in self?.inbox() }
+        inbox.accessibilityLabel = MobileStrings.text("收件箱")
+        inbox.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        inbox.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        let header = UIStackView(arrangedSubviews: [heading, inbox]); header.alignment = .center
+        content.addArrangedSubview(header); content.setCustomSpacing(4, after: header)
+        content.addArrangedSubview(label(MobileStrings.text("连接你的电脑"), size: 15, secondary: true))
         content.addArrangedSubview(homeConnections())
-        let computersHeading = UIStackView(arrangedSubviews: [label(MobileStrings.text("我的电脑"), size: 19, weight: .semibold), homeTextButton(MobileStrings.text("刷新状态"), symbol: "arrow.clockwise") { [weak self] in self?.checkComputers(); self?.sync(); self?.refreshCloud() }])
+        let refresh: () -> Void = { [weak self] in self?.checkComputers(); self?.sync(); self?.refreshCloud() }
+        if let scroll = content.superview as? UIScrollView {
+            let control = UIRefreshControl(); scroll.refreshControl = control
+            control.addAction(UIAction { [weak control] _ in
+                refresh(); control?.endRefreshing()
+            }, for: .valueChanged)
+        }
+        let refreshButton = homeTextButton("", symbol: "arrow.clockwise", action: refresh)
+        refreshButton.accessibilityLabel = MobileStrings.text("刷新状态")
+        let computersHeading = UIStackView(arrangedSubviews: [label(MobileStrings.text("已保存的电脑"), size: 19, weight: .semibold), refreshButton])
         computersHeading.axis = .horizontal; computersHeading.alignment = .center; computersHeading.spacing = 8; content.addArrangedSubview(computersHeading)
         let computerList = column(spacing: 12); cloudRows = computerList; cloudHomeRows = computerList; content.addArrangedSubview(computerList)
         renderHomeComputers()
-        let foot = label(MobileStrings.text("外出使用 HTTPS 地址；局域网地址需要连接同一网络。"), size: 13, secondary: true); foot.textAlignment = .center; content.addArrangedSubview(foot)
         cloudAction(["op": "profiles"], failed: { [weak self, weak computerList] reason in guard let self, let computerList, self.cloudRows === computerList else { return }; computerList.addArrangedSubview(self.label(reason, size: 14, secondary: true)) }) { [weak self, weak computerList] value in
             guard let self, let computerList, self.cloudRows === computerList else { return }; self.cloudProfiles = value["profiles"] as? [[String: Any]] ?? []
-            if !hasComputers && !self.cloudProfiles.isEmpty { self.home(); return }
             self.renderCloud(self.cloudLastDirectory ?? ["profiles": self.cloudProfiles]); self.refreshCloud()
         }
         checkComputers(); sync(); showPendingAppUpdate()
@@ -1900,6 +2033,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func renderHomeComputers() {
         guard let rows = cloudHomeRows else { return }
+        cloudEntryButton?.configuration?.title = MobileStrings.text(cloudProfiles.isEmpty && cloudLastDirectory != nil ? "登录" : "进入云端")
         stopComputerChecks(); addressLists.removeAll(); computerStates.removeAll(); computerTitles.removeAll(); computerNotifications.removeAll()
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let cloud = homeCloudDevices
@@ -1923,7 +2057,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             rows.addArrangedSubview(item); updateComputerNotifications(computerSnapshots[address], address: address)
         }
         if rows.arrangedSubviews.isEmpty {
-            rows.addArrangedSubview(card([label(MobileStrings.text("还没有连接的电脑"), size: 17, weight: .medium), label(MobileStrings.text("在电脑网关中展开“扫码登录”，然后用上方按钮扫描。"), secondary: true)]))
+            rows.addArrangedSubview(card([label(MobileStrings.text("还没有添加电脑"), size: 17, weight: .medium), label(MobileStrings.text("登录后自动发现云端电脑，也可添加直连。"), secondary: true)]))
         }
         for error in cloudLastDirectory?["errors"] as? [String] ?? [] { rows.addArrangedSubview(label(MobileStrings.text(error), size: 14, secondary: true)) }
         checkComputers()
@@ -1936,7 +2070,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let remove = button(MobileStrings.text("移除这台电脑"), symbol: "trash") { [weak self] in
             let alert = UIAlertController(title: MobileStrings.text("移除这台电脑") + "？", message: nil, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
-            alert.addAction(UIAlertAction(title: MobileStrings.text("移除"), style: .destructive) { _ in DshMobileStore.remove(id); self?.defaults.removeObject(forKey: "last-opened:dsh:" + id); self?.defaults.removeObject(forKey: "recent-connected:dsh:" + id); self?.home() }); self?.present(alert, animated: true)
+            alert.addAction(UIAlertAction(title: MobileStrings.text("移除"), style: .destructive) { _ in DshMobileStore.remove(id); self?.defaults.removeObject(forKey: "last-opened:dsh:" + id); self?.defaults.removeObject(forKey: "recent-connected:dsh:" + id); self?.renderHomeComputers() }); self?.present(alert, animated: true)
         }
         remove.configuration?.baseForegroundColor = .systemRed
         let actions = UIStackView(arrangedSubviews: [open, remove]); actions.axis = .horizontal; actions.distribution = .fillEqually; actions.spacing = 8
@@ -1957,7 +2091,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             let name = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard name.count <= 80 else { self.info(MobileStrings.text("名称最多 80 个字符")); return }
             let id=self.channelRecord(address)?["deviceId"] as? String ?? address;self.defaults.removeObject(forKey:"name:"+address);if name.isEmpty {self.defaults.removeObject(forKey:"name:"+id)} else {self.defaults.set(name,forKey:"name:"+id)}
-            self.home()
+            self.renderHomeComputers()
         })
         present(alert, animated: true)
     }
@@ -1991,18 +2125,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func checkComputers() {
         stopComputerChecks()
-        guard web == nil, UIApplication.shared.applicationState == .active, !addressLists.isEmpty else { return }
+        guard primarySelection == .computers, UIApplication.shared.applicationState == .active, !addressLists.isEmpty else { return }
         let revision = computerRevision
         for address in addressLists.keys {
             if let d=channelRecord(address){
-                sweep(address,d,targets:addresses(address),current:{self.computerRevision==revision && self.web==nil},sample:{_,_,_ in self.paintAddresses(address)},exhausted:{})
+                sweep(address,d,targets:addresses(address),current:{self.computerRevision==revision && self.primarySelection == .computers},sample:{_,_,_ in self.paintAddresses(address)},exhausted:{})
             }
         }
         for (address, label) in computerStates {
             paintComputerState(label, online: nil)
             let probe = GatewayReachability(); computerProbes.append(probe)
             probe.start(address) { [weak self, weak label] online in
-                guard let self, self.computerRevision == revision, self.web == nil else { return }
+                guard let self, self.computerRevision == revision, self.primarySelection == .computers else { return }
                 if let label { self.paintComputerState(label, online: online) }
             }
         }
@@ -2236,6 +2370,16 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func connect(_ url: URL, address: String, cloud: CloudConnection? = nil, userInitiated: Bool = false) {
         if cloud == nil, CloudConnection.isArchiveOrigin(address) || cloudArchives[address] != nil { openSaved(address, userInitiated: userInitiated); return }
         if cloud == nil,saved.contains(address),!channelEnabled(address){openComputer(address,url,userInitiated:userInitiated);return}
+        if cloud == nil, !cloudView, userInitiated, origin == address, saved.contains(address),
+           pageReady, connectionError == nil, let web, let current = web.url,
+           GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
+           GatewayURL.same(url, address), GatewayURL.apiPath(url, address) == "/", url.query == nil,
+           let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment,
+           fragment.contains("~"), !removingOfflineRoutes.contains(address) {
+            selectPrimary(.chats)
+            web.callAsyncJavaScript("location.hash = fragment", arguments: ["fragment": fragment], in: nil, in: .page, completionHandler: nil)
+            return
+        }
         let pendingRecent = userInitiated ? recentComputerIdentity(address) : pendingRecentConnection
         routeAttempted = false; requestedRoute = url
         let scripts: WebScripts
@@ -2251,7 +2395,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         configuration.preferences.javaScriptCanOpenWindowsAutomatically=true
         configuration.ignoresViewportScaleLimits = false
         configuration.userContentController.addUserScript(WKUserScript(source: WebScripts.fixedViewport, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        configuration.userContentController.addUserScript(WKUserScript(source: "window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true, fileDownload: true });", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        configuration.userContentController.addUserScript(WKUserScript(source: "window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true, fileDownload: true, primaryTabs: true });", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         clipboardToken = UUID().uuidString
         let connectionName = String(decoding: (try? JSONEncoder().encode(computerName(address))) ?? Data("null".utf8), as: UTF8.self)
         let nativeLanguage = (defaults.string(forKey: "bridge-language") ?? Locale.preferredLanguages.first ?? "zh").hasPrefix("en") ? "en" : "zh"
@@ -2316,7 +2460,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         } else if !action.sourceFrame.isMainFrame { decisionHandler(.cancel); return }
         if isIsolatedShell(url) { decisionHandler(.cancel); return }
-        if url.absoluteString == "codexbridge://home", action.sourceFrame.isMainFrame, action.navigationType == .linkActivated, let source = webView.url, GatewayURL.same(source, documentAddress) { decisionHandler(.cancel); home(); return }
+        if action.navigationType == .linkActivated && (webView !== web || primarySelection != .chats) { decisionHandler(.cancel); return }
+        if url.absoluteString == "codexbridge://home", action.sourceFrame.isMainFrame, action.navigationType == .linkActivated, let source = webView.url, GatewayURL.same(source, documentAddress) { decisionHandler(.cancel); selectPrimary(.computers); return }
         if webView === web, action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
            let source = webView.url, GatewayURL.same(source, documentAddress), isArtifact(url) {
             decisionHandler(.cancel); downloadArtifact(action.request); return
@@ -2337,6 +2482,9 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }
         channelTicket+=1;rollbackPeer()
+        gatewayPage = .login; gatewayModal = false; gatewayColors = nil
+        gatewayMenu.isHidden = primarySelection != .chats; gatewayMenu.isEnabled = true
+        updatePageBottom()
         connectionDeadline?.cancel(); connectionDeadline = nil; hideEntryProgress();subtitle.isHidden = true
         syncWebTheme()
     }
@@ -2374,7 +2522,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         pendingEntry=nil;connectionDeadline?.cancel(); connectionDeadline = nil
         hideEntryProgress();let address = origin, ticket = generation
         updateSystemBars(reset: true); web?.isHidden = true; subtitle.isHidden = true; gatewayMenu.isHidden = true
-        let container = UIView(); page.addArrangedSubview(container); connectionError = container; let content = scrollContent(in: container)
+        let container = UIView(); page.addArrangedSubview(container); connectionError = container; updatePageBottom(); let content = scrollContent(in: container)
         let visual = UIImageView(image: UIImage(systemName: "wifi.exclamationmark")); visual.tintColor = .secondaryLabel; visual.contentMode = .scaleAspectFit; visual.heightAnchor.constraint(equalToConstant: 48).isActive = true
         let heading = label(MobileStrings.text("暂时无法连接电脑"), size: 22, weight: .semibold); heading.textAlignment = .center
         let hint = label(MobileStrings.text("网关暂时无法访问。请检查电脑和网络后重试，或返回电脑列表。"), secondary: true); hint.textAlignment = .center
@@ -2389,18 +2537,25 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }, button(MobileStrings.text("管理这台电脑"),symbol:"slider.horizontal.3"){[weak self] in
             if self?.cloudView == true { self?.cloudDirectory() } else { self?.manageComputer(address) }
         }, button(MobileStrings.text("返回电脑列表"), symbol: "desktopcomputer") { [weak self] in self?.home() }]))
-        if knownConnection(address) { offlineList(address, automatic: true) }
+        if primarySelection == .chats && knownConnection(address) { offlineList(address, automatic: true) }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === offlineReader, let id = readerAccount?.id { closeOfflineReader(id) }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if nativeMainNavigation?.web === webView { nativeMainNavigation = nil }; guard webView === web else { return }; recoverConnection() }
-    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) { guard frame.isMainFrame else { completionHandler(); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .default) { _ in completionHandler() }); present(a, animated: true) }
-    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { guard frame.isMainFrame else { completionHandler(false); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel) { _ in completionHandler(false) }); a.addAction(UIAlertAction(title: MobileStrings.text("确认"), style: .default) { _ in completionHandler(true) }); present(a, animated: true) }
+    private func canPresentDialog(_ webView: WKWebView, _ frame: WKFrameInfo) -> Bool {
+        guard webView === web, primarySelection == .chats, connectionError == nil, presentedViewController == nil,
+              UIApplication.shared.applicationState == .active, frame.isMainFrame,
+              let source = frame.request.url, GatewayURL.same(source, documentAddress),
+              let current = webView.url, GatewayURL.same(current, documentAddress) else { return false }
+        return true
+    }
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) { guard canPresentDialog(webView, frame) else { completionHandler(); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("好"), style: .default) { _ in completionHandler() }); present(a, animated: true) }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) { guard canPresentDialog(webView, frame) else { completionHandler(false); return }; let a = UIAlertController(title: nil, message: message, preferredStyle: .alert); a.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel) { _ in completionHandler(false) }); a.addAction(UIAlertAction(title: MobileStrings.text("确认"), style: .default) { _ in completionHandler(true) }); present(a, animated: true) }
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         guard webView===web else{completionHandler(nil);return}
         if prompt == "codexbridge-offline:" + clipboardToken {
-            guard connectionError == nil, offlineForeground, frame.isMainFrame,
+            guard primarySelection == .chats, connectionError == nil, offlineForeground, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
                   let current = webView.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
                   let value = defaultText, value.utf8.count <= 2_000_000,
@@ -2412,7 +2567,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             return
         }
         if prompt == "codexbridge-display:" + clipboardToken {
-            guard connectionError == nil, UIApplication.shared.applicationState == .active, frame.isMainFrame,
+            guard primarySelection == .chats, connectionError == nil, UIApplication.shared.applicationState == .active, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress),
                   let value = defaultText, let data = value.data(using: .utf8),
@@ -2442,7 +2597,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }; return
         }
         if prompt == "codexbridge-upload-source:" + clipboardToken {
-            guard webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
+            guard primarySelection == .chats, webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
                   frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress), presentedViewController == nil,
                   let value = defaultText, ["photos", "files", "photos-images"].contains(value) else { completionHandler(nil); return }
@@ -2457,13 +2612,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 completionHandler(uuContext() ? uu.settings("read") : "{\"supported\":false,\"availability\":\"" + uuAvailability + "\"}")
                 return
             }
-            guard uuContext(), UIApplication.shared.applicationState == .active, frame.isMainFrame,
+            guard primarySelection == .chats, uuContext(), UIApplication.shared.applicationState == .active, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let command = defaultText, ["enable","disable","forget"].contains(command) else { completionHandler(nil); return }
             completionHandler(uu.settings(command)); return
         }
         if prompt == "codexbridge-theme:" + clipboardToken {
-            guard webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
+            guard primarySelection == .chats, webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
                   frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress),
                   let value = defaultText, ["system", "light", "dark"].contains(value) else { completionHandler(nil); return }
@@ -2476,19 +2631,32 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let text = defaultText, text.utf16.count < 100, let data = text.data(using: .utf8),
                   let colors = try? JSONSerialization.jsonObject(with: data) as? [String: String],
                   let top = Self.barColor(colors["top"]), let bottom = Self.barColor(colors["bottom"]) else { completionHandler(nil); return }
-            updateSystemBars(top: top, bottom: bottom); completionHandler("saved"); return
+            gatewayColors = (top, bottom)
+            if primarySelection == .chats && connectionError == nil { updateSystemBars(top: top, bottom: bottom) }
+            completionHandler("saved"); return
+        }
+        if prompt == "codexbridge-page:" + clipboardToken {
+            guard webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
+                  frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
+                  let current = webView.url, GatewayURL.same(current, documentAddress),
+                  let value = defaultText, value.utf8.count <= 6, let page = GatewayPage(rawValue: value) else { completionHandler(nil); return }
+            gatewayPage = page; updatePageBottom()
+            completionHandler("saved"); return
         }
         if prompt == "codexbridge-modal:" + clipboardToken {
             guard webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
                   frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress),
                   let state = defaultText, ["open", "closed"].contains(state) else { completionHandler(nil); return }
-            gatewayMenu.isHidden = state == "open"; gatewayMenu.isEnabled = state == "closed"
+            gatewayModal = state == "open"
+            gatewayMenu.isHidden = gatewayModal || primarySelection != .chats; gatewayMenu.isEnabled = !gatewayModal
+            updatePageBottom()
             completionHandler("saved"); return
         }
         if prompt == "codexbridge-channels:" + clipboardToken {
             guard web === webView,frame.isMainFrame,UIApplication.shared.applicationState == .active,
                   let src=frame.request.url,GatewayURL.same(src, documentAddress),let page=webView.url,GatewayURL.same(page, documentAddress) else{completionHandler(nil);return}
+            if primarySelection != .chats, let command = defaultText, command.hasPrefix("mode:") || command.hasPrefix("pick:") { completionHandler(nil); return }
             if let peer=pendingPeer,defaultText=="ready:"+peer.nonce {
                 let token=clipboardToken,screen=generation,address=documentAddress
                 commitPeer(peer,eligible:{self.web===webView && self.generation==screen && self.clipboardToken==token &&
@@ -2534,11 +2702,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             rememberConnection(); completionHandler("saved"); return
         }
         if prompt == "codexbridge-language:" + clipboardToken {
-            guard webView === web, frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
+            guard primarySelection == .chats, webView === web, UIApplication.shared.applicationState == .active, frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress), let language = defaultText, ["zh", "en"].contains(language) else { completionHandler(nil); return }
-            defaults.set(language, forKey: "bridge-language");updateGatewayMenu();completionHandler("saved");return
+            defaults.set(language, forKey: "bridge-language"); updateGatewayMenu()
+            for (item, key) in zip(primaryTabs.items ?? [], ["我的电脑", "聊天", "设置"]) { item.title = MobileStrings.text(key) }
+            completionHandler("saved"); return
         }
-        guard prompt == "codexbridge-copy:" + clipboardToken, webView === web,
+        guard prompt == "codexbridge-copy:" + clipboardToken, webView === web, primarySelection == .chats,
               UIApplication.shared.applicationState == .active, frame.isMainFrame,
               let source = frame.request.url, GatewayURL.same(source, documentAddress),
               let current = webView.url, GatewayURL.same(current, documentAddress),
@@ -2623,8 +2793,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     #if compiler(>=6.1)
     @available(iOS 18.4, *)
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
-        guard webView === web, frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
-              let current = webView.url, GatewayURL.same(current, documentAddress), presentedViewController == nil else { completionHandler(nil); return }
+        guard canPresentDialog(webView, frame) else { completionHandler(nil); return }
         let uploadKind = uploadSource.flatMap { Date().timeIntervalSince($0.at) < 2 ? $0.name : nil }
         finishUpload(nil)
         uploadCompletion = completionHandler; uploadGeneration = generation
@@ -3094,11 +3263,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func requestForegroundAlerts(showDeniedMessage: Bool) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { allowed, _ in
-            DispatchQueue.main.async { self.defaults.set(allowed, forKey: "foregroundAlerts"); self.foregroundBaselines.removeAll(); if allowed { self.sync() } else if showDeniedMessage { self.info(MobileStrings.text("请在系统设置中允许通知。")) } }
+            DispatchQueue.main.async { self.defaults.set(allowed, forKey: "foregroundAlerts"); self.updateForegroundAlertsButton(); self.foregroundBaselines.removeAll(); if allowed { self.sync() } else if showDeniedMessage { self.info(MobileStrings.text("请在系统设置中允许通知。")) } }
         }
     }
+    private func updateForegroundAlertsButton() {
+        foregroundAlertsButton?.configuration?.title = MobileStrings.text(defaults.bool(forKey: "foregroundAlerts") ? "关闭任务通知" : "开启任务通知")
+    }
     private func toggleForegroundAlerts() {
-        if defaults.bool(forKey: "foregroundAlerts") { defaults.set(false, forKey: "foregroundAlerts"); return }
+        if defaults.bool(forKey: "foregroundAlerts") { defaults.set(false, forKey: "foregroundAlerts"); updateForegroundAlertsButton(); return }
         requestForegroundAlerts(showDeniedMessage: true)
     }
     private func currentTask(_ completion: @escaping ([String: String]?) -> Void) {
@@ -3250,7 +3422,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         readerAddress = address
         readerAuthenticated = authenticated
         readerSawUnavailable = channelMonitor?.currentPath.status == .unsatisfied
-        offlineReader = reader
+        offlineReader = reader; updatePageBottom()
         page.addArrangedSubview(reader)
         watchChannels()
         reader.load(URLRequest(url: OfflineReaderResources.document))
@@ -3542,15 +3714,29 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     @objc private func settings() {
         let (sheet, content) = sheet(MobileStrings.text("设置"))
+        populateSettings(content, sheet: sheet)
+    }
+    private func withSettingsClosed(_ sheet: UIViewController?, action: @escaping () -> Void) {
+        if let sheet { sheet.dismiss(animated: true, completion: action) }
+        else if primarySelection == .settings { action() }
+    }
+    private func openChatLayout() {
+        guard let web, pageReady, connectionError == nil, gatewayPage != .login,
+              UIApplication.shared.applicationState == .active, let url = web.url,
+              GatewayURL.same(url, documentAddress), GatewayURL.apiPath(url, documentAddress) == "/" else { return }
+        selectPrimary(.chats)
+        web.evaluateJavaScript("(()=>{if(typeof window.BridgeChatCustomization?.open==='function'){window.BridgeChatCustomization.open();return true;}document.querySelector('[data-open-appearance]')?.click();return false;})()")
+    }
+    private func populateSettings(_ content: UIStackView, sheet: UIViewController?) {
         content.addArrangedSubview(card([button(MobileStrings.text("云服务"), symbol: "icloud") { [weak self, weak sheet] in
-            sheet?.dismiss(animated: true) { self?.cloudDirectory() }
+            self?.withSettingsClosed(sheet) { self?.cloudDirectory() }
         }]))
         content.addArrangedSubview(card([
             button(MobileStrings.text("保留的离线记录"), symbol: "tray.full") { [weak self, weak sheet] in
-                sheet?.dismiss(animated: true) { self?.offlineRetained() }
+                self?.withSettingsClosed(sheet) { self?.offlineRetained() }
             },
             button(MobileStrings.text("清除离线缓存"), symbol: "trash") { [weak self, weak sheet] in
-                sheet?.dismiss(animated: true) { self?.offlineClearSelection() }
+                self?.withSettingsClosed(sheet) { self?.offlineClearSelection() }
             }
         ]))
         content.addArrangedSubview(label(MobileStrings.text("外观与显示"), size: 19, weight: .semibold))
@@ -3563,13 +3749,20 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.defaults.set(themes[index], forKey: "settingsTheme"); self.applyTheme()
         }, for: .valueChanged)
         content.addArrangedSubview(card([label(MobileStrings.text("主题"), size: 17, weight: .semibold), choice]))
+        if web != nil, pageReady, connectionError == nil, gatewayPage != .login {
+            content.addArrangedSubview(button(MobileStrings.text("自定义界面"), symbol: "slider.horizontal.3") { [weak self, weak sheet] in
+                self?.withSettingsClosed(sheet) { self?.openChatLayout() }
+            })
+        }
         content.addArrangedSubview(label(MobileStrings.text("通知"), size: 19, weight: .semibold))
+        let alertsButton = button("", symbol: "bell") { [weak self, weak sheet] in self?.withSettingsClosed(sheet) { self?.toggleForegroundAlerts() } }
+        foregroundAlertsButton = alertsButton; updateForegroundAlertsButton()
         content.addArrangedSubview(card([
             label(MobileStrings.text("前台任务提醒"), size: 17, weight: .semibold),
-            button(defaults.bool(forKey: "foregroundAlerts") ? MobileStrings.text("关闭任务通知") : MobileStrings.text("开启任务通知"), symbol: "bell") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.toggleForegroundAlerts() } },
+            alertsButton,
             label(MobileStrings.text("App 打开时提醒已连接电脑的新任务消息。离开 App 或锁屏后不保证通知；可在电脑端配置 Bark 或 ntfy。"), secondary: true),
-            button(MobileStrings.text("通知来源"), symbol: "bell") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.notificationSources() } },
-            button(MobileStrings.text("测试本机通知"), symbol: "bell.badge") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.testNotification() } },
+            button(MobileStrings.text("通知来源"), symbol: "bell") { [weak self, weak sheet] in self?.withSettingsClosed(sheet) { self?.notificationSources() } },
+            button(MobileStrings.text("测试本机通知"), symbol: "bell.badge") { [weak self, weak sheet] in self?.withSettingsClosed(sheet) { self?.testNotification() } },
             label(MobileStrings.text("10 秒后显示，用于检查手机的通知权限。"), size: 13, secondary: true)
         ]))
         if #available(iOS 16.2, *) {
@@ -3578,7 +3771,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 label(MobileStrings.text("跟踪当前聊天"), size: 17, weight: .semibold),
                 label(MobileStrings.text("从电脑菜单选择聊天跟踪。后台显示可能不是最新状态，打开 App 可继续同步。"), secondary: true),
                 button(MobileStrings.text("预览灵动岛"), symbol: "capsule") { [weak self, weak sheet] in
-                    sheet?.dismiss(animated: true) {
+                    self?.withSettingsClosed(sheet) {
                         Task { do { try await LiveActivityController.shared.start(origin: "", thread: "", host: "local", phase: "running", demo: true) }
                             catch { self?.info(error.localizedDescription) } }
                     }
@@ -3596,19 +3789,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             content.addArrangedSubview(card([label(MobileStrings.text("尚未选择电脑"), size: 17), label(MobileStrings.text("返回首页扫码或输入网关地址。"), secondary: true)]))
         } else if cloudView {
             content.addArrangedSubview(card([label(computerName(origin), size: 17, weight: .semibold),
-                button(MobileStrings.text("管理云服务"), symbol: "icloud") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.cloudDirectory() } }]))
+                button(MobileStrings.text("管理云服务"), symbol: "icloud") { [weak self, weak sheet] in self?.withSettingsClosed(sheet) { self?.cloudDirectory() } }]))
         } else {
             content.addArrangedSubview(card([
                 label(computerName(origin), size: 17, weight: .semibold), label(origin, size: 13, secondary: true),
-                button(MobileStrings.text("移除这台电脑"), symbol: "trash") { [weak self, weak sheet] in sheet?.dismiss(animated: true) { self?.confirmRemove() } }
+                button(MobileStrings.text("移除这台电脑"), symbol: "trash") { [weak self, weak sheet] in self?.withSettingsClosed(sheet) { self?.confirmRemove() } }
             ]))
         }
         let current = Bundle.main.object(forInfoDictionaryKey: "BridgeReleaseVersion") as? String ?? "2.0.0"
         let updateStatus = label("", size: 13, secondary: true)
         let check = button(MobileStrings.text("检查更新"), symbol: "arrow.down.circle") {}
         check.addAction(UIAction { [weak self, weak sheet, weak check, weak updateStatus] _ in
-            guard let self, let sheet, let check, let updateStatus else { return }
-            self.checkUpdate(current: current, sheet: sheet, check: check, status: updateStatus)
+            guard let self, let check, let updateStatus else { return }
+            self.checkUpdate(current: current, sheet: sheet ?? self, check: check, status: updateStatus)
         }, for: .touchUpInside)
         content.addArrangedSubview(card([label(MobileStrings.text("应用更新"), size: 19, weight: .semibold), label("Codex Mobile Bridge " + current, size: 14), sourceSwitch(label(MobileStrings.text("更新提醒")), name: MobileStrings.text("更新提醒"), on: appUpdates.enabled) { [weak self] enabled in
             self?.appUpdates.enabled = enabled
@@ -3630,11 +3823,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 candidate = try MobileRelease.select(data, current: current)
             } catch { failed = true }
             DispatchQueue.main.async {
-                guard let self, let sheet, sheet.presentingViewController != nil, let check, let status else { return }
+                guard let self, let sheet, let check, let status, check.window != nil,
+                      (sheet === self ? self.primarySelection == .settings : sheet.presentingViewController != nil) else { return }
                 check.isEnabled = true
                 let url = candidate?.page ?? URL(string: MobileRelease.repository + "/releases")!
                 if !failed && candidate == nil { status.text = MobileStrings.text("当前已是此通道最新版本。"); return }
                 status.text = MobileStrings.text(failed ? "检查失败，请检查网络后重试。也可以打开版本页面。" : "发现新版本") + (candidate.map { " " + $0.version } ?? "")
+                guard sheet.presentedViewController == nil else { return }
                 if let candidate { self.showAppUpdate(candidate, from: sheet); return }
                 let alert = UIAlertController(title: status.text, message: nil, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: MobileStrings.text("取消"), style: .cancel))
@@ -3811,8 +4006,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     if removedLogin || self.cookieMatches(cookie, address: target) { WKWebsiteDataStore.default().httpCookieStore.delete(cookie) }
                 }
             }
-            if self.origin == target { self.origin = "" }
-            if self.generation == revision { self.home() }
+            if self.origin == target {
+                self.origin = ""; self.home()
+            } else if self.generation == revision && self.primarySelection == .computers {
+                self.renderHomeComputers()
+            }
             self.removingOfflineRoutes.subtract(offlineAddresses)
         }
     }
@@ -3924,6 +4122,22 @@ enum ComputerNotificationSummary {
 
 enum MobileStrings {
     static let values: [String: String] = [
+        "聊天": "Chats",
+        "自定义界面": "Customize layout",
+        "收件箱": "Inbox",
+        "进入云端": "Open cloud",
+        "云端": "Cloud",
+        "直连": "Direct",
+        "连接你的电脑": "Connect your computer",
+        "已保存的电脑": "Saved computers",
+        "还没有添加电脑": "No computers yet",
+        "登录后自动发现云端电脑，也可添加直连。": "Sign in to discover cloud computers or add a direct connection.",
+        "添加直连": "Add direct",
+        "跨网络访问\n端到端加密": "Across networks\nEnd-to-end encrypted",
+        "局域网 / VPN / HTTPS\n无需云账号": "LAN / VPN / HTTPS\nNo cloud account needed",
+        "你的聊天，随时继续。": "Pick up your chats anytime.",
+        "选择一台电脑，继续你的工作。": "Select a computer to keep working.",
+        "选择电脑": "Select computer",
         "云服务": "Cloud service",
         "国内直连最佳": "Best for direct access in China",
         "更多选项": "More options",

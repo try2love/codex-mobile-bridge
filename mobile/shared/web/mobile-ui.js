@@ -10,6 +10,8 @@
   document.documentElement.classList.add('bridge-mobile');
   // Reuse a same-origin sheet: the gateway intentionally disallows inline styles.
   const layoutRules = [
+    '.bridge-mobile.bridge-primary-tabs .bridge-home { display: none !important; }',
+    '.bridge-mobile.bridge-primary-tabs.bridge-client-picker :is(.client-switch-dock, #client-switch-toggle) { display: none !important; }',
     '.bridge-mobile .phone-header { min-height: 56px; padding: 4px 64px 4px 16px; }',
     '.bridge-mobile.bridge-authenticated .phone-header { display: none !important; }',
     '.bridge-mobile aside { padding-top: 0; }',
@@ -117,6 +119,27 @@
   const sync = () => document.documentElement.classList.toggle('bridge-authenticated', !app.hidden);
   sync();
   new MutationObserver(sync).observe(app, { attributes: true, attributeFilter: ['hidden'] });
+  if (window === window.top && window.BridgeMobileCapabilities?.primaryTabs === true) {
+    let lastPage;
+    const syncPicker = () => {
+      document.documentElement.classList.toggle('bridge-client-picker', !!app.querySelector('.client-picker'));
+    };
+    const syncPage = () => {
+      const page = app.hidden ? 'login' : app.classList.contains('chat-open') ? 'detail' : 'list';
+      if (page === lastPage || document.hidden) return;
+      if (window.prompt('codexbridge-page:__BRIDGE_CLIPBOARD_TOKEN__', page) !== 'saved') return;
+      lastPage = page;
+      document.documentElement.classList.add('bridge-primary-tabs');
+      syncPicker();
+    };
+    const restorePage = () => { lastPage = undefined; syncPage(); };
+    new MutationObserver(syncPage).observe(app, {attributes: true, attributeFilter: ['hidden', 'class']});
+    new MutationObserver(syncPicker).observe(app.querySelector('aside') || app, {childList: true, subtree: true});
+    window.addEventListener('focus', restorePage);
+    document.addEventListener('visibilitychange', restorePage);
+    window.addEventListener('bridge-chat-foreground', event => { if (event.detail?.foreground) restorePage(); });
+    syncPage();
+  }
   let modalOpen;
   const syncModal = () => {
     const open = !!document.querySelector('dialog[open]');

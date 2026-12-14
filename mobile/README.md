@@ -2,6 +2,12 @@
 
 手机扫描网关二维码后连接 Codex、Claude Desktop 和 DeepSeek Harness，电脑继续执行任务。手机 App 保存多台电脑，提供原生扫码、剪贴板、文件下载和通知；浏览器入口同时保留。
 
+## iOS 主导航与接入
+
+Swift 版在「我的电脑」并排提供云端和直连。直连菜单支持扫码、输入地址和 DSH Mobile。云端配对可扫码或粘贴配对码。已连接时可在「我的电脑」「聊天」「设置」之间切换，返回同一台电脑时保留原来的聊天页面。具体聊天、工作台、键盘和弹窗让出底部空间。聊天详情的右上角菜单仍能返回电脑列表。
+
+聊天和工作台沿用网关页面。主导航、通知、离线记录、设备接入和文件选择由 iOS 管理。发行前检查及两端对齐范围见[原生主导航记录](../.agents/notes/implemented/feature/2026-12-13-ios-primary-navigation.md)。
+
 **[v2.2.1 发布页](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.1)** · [完整更新说明](../RELEASE_NOTES.md) · [桌面客户端接入](../docs/deepseek-harness.md)
 
 ## v2.2.3-preview.2
