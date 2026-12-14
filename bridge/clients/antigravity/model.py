@@ -1,5 +1,6 @@
 """Normalize Antigravity transcript.jsonl steps into Bridge timeline messages."""
 from datetime import datetime
+import difflib
 import hashlib
 import json
 from pathlib import Path
@@ -178,23 +179,46 @@ def _pos_int(value):
 
 
 def _diff_hunk(target, replacement, *, start_line=None, max_lines=160):
-    """Build a patch hunk compatible with ChatTurnReview plus exact (added, removed) counts."""
-    old_lines = target.splitlines() if isinstance(target, str) and target else []
-    new_lines = replacement.splitlines() if isinstance(replacement, str) and replacement else []
-    removed, added = len(old_lines), len(new_lines)
-    if not removed and not added:
+    """Count changes independently from the size of the display preview."""
+    old = target.splitlines() if isinstance(target, str) else []
+    new = replacement.splitlines() if isinstance(replacement, str) else []
+    if old == new:
         return 0, 0, ''
+    # Anchor repeated boilerplate before the matcher suppresses frequent lines.
+    # Keep three lines on either side for the unified context.
+    first = tail = 0
+    common = min(len(old), len(new))
+    while first < common and old[first] == new[first]:
+        first += 1
+    while tail < common - first and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    skip = max(0, first - 3)
+    trim = max(0, tail - 3)
+    old, new = old[skip:len(old) - trim], new[skip:len(new) - trim]
+    offset = (start_line or 1) - 1 + skip
+
+    def span(start, end):
+        # An empty unified range points to the line *before* an insertion.
+        return f'{offset + start + int(end > start)},{end - start}'
+
+    added = removed = 0
     lines = []
-    if start_line is not None:
-        lines.append(f'@@ -{start_line},{removed} +{start_line},{added} @@')
-    for line in old_lines[:max_lines]:
-        lines.append('- ' + line)
-    if removed > max_lines:
-        lines.append(f' ...（已省略其余 {removed - max_lines} 行删减）')
-    for line in new_lines[:max_lines]:
-        lines.append('+ ' + line)
-    if added > max_lines:
-        lines.append(f' ...（已省略其余 {added - max_lines} 行新增）')
+    limit = 2 * max_lines
+    truncated = False
+    for group in difflib.SequenceMatcher(None, old, new).get_grouped_opcodes(3):
+        if len(lines) < limit:
+            lines.append(f'@@ -{span(group[0][1], group[-1][2])} +{span(group[0][3], group[-1][4])} @@')
+        for tag, a, b, c, d in group:
+            if tag != 'equal':
+                added += d - c
+                removed += b - a
+            ranges = [(' ', old, a, b)] if tag == 'equal' else [('-', old, a, b), ('+', new, c, d)]
+            for prefix, source, start, end in ranges:
+                take = min(end - start, max_lines, limit - len(lines))
+                lines.extend(prefix + source[i] for i in range(start, start + take))
+                truncated |= take < end - start
+    if truncated:
+        lines.append('\\ ...（补丁过长，已省略部分内容）')
     return added, removed, '\n'.join(lines)
 
 
@@ -218,7 +242,7 @@ def _confirmed_edits(steps):
         elif kind == 'PLANNER_RESPONSE':
             pending = []
             calls = step.get('tool_calls')
-            if not isinstance(calls, list) or status(step) in ('FAILED', 'ERROR', 'CANCELLED', 'DENIED'):
+            if not isinstance(calls, list) or status(step) in ('FAILED', 'ERROR', 'CANCELLED', 'CANCELED', 'DENIED'):
                 continue
             for call in calls:
                 if not isinstance(call, dict):
@@ -817,7 +841,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             else:
                 existing['added'] += item['added']
                 existing['removed'] += item['removed']
-                joined = f"{existing['diff']}\n{item['diff']}".strip()
+                joined = f"{existing['diff']}\n{item['diff']}"
                 if len(joined) > 24000:
                     joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
                 existing['diff'] = joined

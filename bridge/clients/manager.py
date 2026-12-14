@@ -632,10 +632,6 @@ class DesktopSessions:
                                                value.get('session', {}).get('cwd'))
                     self.history_images.bind(provider, sid, value.get('messages', []))
                     if not skip_files:
-                        if provider == 'antigravity':
-                            for message in value.get('messages', []):
-                                message.pop('_turnFileChanges', None)
-                                message.pop('_turnFileChangesBasis', None)
                         from bridge.features.workspace.files import workspace_references
                         value['files'] = workspace_references(value.get('messages', []), value.get('session', {}).get('cwd'), host_files=True)
                     # A truncated tail or any older page can start or end in
@@ -655,6 +651,13 @@ class DesktopSessions:
         # Copy before the last generation check so a slow copy cannot publish
         # a response from an account that was switched in the meantime.
         result = _copy_read(future.result())
+        if action == 'detail' and not skip_files and isinstance(result, dict):
+            # Keep private projection inputs in the read cache. Public details can
+            # contain independent copies of the same message under each turn.
+            for group in [result, *(result.get('turns') or [])]:
+                for message in group.get('messages') or []:
+                    message.pop('_turnFileChanges', None)
+                    message.pop('_turnFileChangesBasis', None)
         with self.read_lock:
             if self.closed.is_set() or self.binding_epochs[provider] != binding or self.adapters.get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
@@ -1715,7 +1718,7 @@ class DesktopSessions:
                 prev['added'] += added
                 prev['removed'] += removed
                 if diff:
-                    joined = f"{prev['diff']}\n{diff}".strip() if prev['diff'] else diff
+                    joined = f"{prev['diff']}\n{diff}" if prev['diff'] else diff
                     if len(joined) > 24000:
                         joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
                     prev['diff'] = joined

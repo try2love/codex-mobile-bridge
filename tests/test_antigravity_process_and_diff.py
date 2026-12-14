@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from bridge.clients.antigravity.model import format_tool_call, normalize_steps, summarize_tool_title
+from bridge.clients.antigravity.model import _diff_hunk, format_tool_call, normalize_steps, summarize_tool_title
 from bridge.clients.manager import DesktopSessions
 from test_antigravity_adapter import CID, ROOT, _create_surface_db, _write_transcript, gateway_id
 
@@ -68,6 +68,22 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
         self.assertEqual(sys_msg['title'], '系统消息')
         self.assertEqual(sys_msg['text'], '[swarm] worker finished')
         self.assertNotIn('not actually sent by the user', sys_msg['text'])
+
+    def test_context_is_not_churn_and_counts_survive_preview_limits(self):
+        before = 'one\ntwo\nold\nfour\n  five  '
+        self.assertEqual(_diff_hunk(before, before), (0, 0, ''))
+        self.assertEqual(_diff_hunk(before, before.replace('old', 'new'), start_line=10),
+                         (1, 1, '@@ -10,5 +10,5 @@\n one\n two\n-old\n+new\n four\n   five  '))
+        added, removed, text = _diff_hunk('', '\n'.join(map(str, range(180))), start_line=1)
+        self.assertEqual((added, removed), (180, 0))
+        self.assertTrue(text.startswith('@@ -0,0 +1,180 @@\n+0\n'))
+        self.assertEqual(sum(line.startswith('+') for line in text.splitlines()), 160)
+        self.assertIn('省略', text)
+        self.assertEqual(_diff_hunk('a', '', start_line=7), (0, 1, '@@ -7,1 +6,0 @@\n-a'))
+        repeated = 'same\n' * 250
+        added, removed, text = _diff_hunk(repeated+'old\n'+repeated, repeated+'new\n'+repeated)
+        self.assertEqual((added, removed), (1, 1))
+        self.assertTrue(text.startswith('@@ -248,7 +248,7 @@'))
 
     def test_only_verified_results_create_recorded_changes(self):
         edit = {'id': 'a', 'name': 'edit_file', 'args': {'Path': '/app', 'Target': 'a', 'Replacement': 'b'}}
@@ -141,10 +157,12 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
 
         # Direct detail never leaks internal _turnFileChanges markers.
         with mock.patch.object(manager.adapters['antigravity'].cli, 'available', return_value=False):
-            raw_detail = manager.call('antigravity', 'detail', sid, {})
-            for msg in raw_detail['messages']:
-                self.assertNotIn('_turnFileChanges', msg)
-                self.assertNotIn('_turnFileChangesBasis', msg)
+            for _ in range(2):
+                raw_detail = manager.call('antigravity', 'detail', sid, {})
+                for group in [raw_detail, *raw_detail['turns']]:
+                    for msg in group['messages']:
+                        self.assertNotIn('_turnFileChanges', msg)
+                        self.assertNotIn('_turnFileChangesBasis', msg)
 
             synced = manager.history_sync('antigravity', sid, 'recent', {})
             file_row = next((r for r in synced['rows'] if r.get('fileSummary')), None)
@@ -160,15 +178,15 @@ class AntigravityProcessAndDiffTests(unittest.TestCase):
                 'version': file_row['version'],
                 'fileIndex': 0,
             })
-            self.assertIn('- old_a()', patch_app['text'])
-            self.assertIn('+ new_a()', patch_app['text'])
+            self.assertIn('-old_a()', patch_app['text'])
+            self.assertIn('+new_a()', patch_app['text'])
             self.assertIn('@@ -30,1 +30,2 @@', patch_app['text'])
             patch_note = manager.history_sync('antigravity', sid, 'body', {
                 'key': file_row['detailCursor'],
                 'version': file_row['version'],
                 'fileIndex': 1,
             })
-            self.assertIn('+ line 1', patch_note['text'])
+            self.assertIn('+line 1', patch_note['text'])
 
         # Active turn exposes liveProgress (focus + latest steps), omitted once idle.
         active_steps = [
