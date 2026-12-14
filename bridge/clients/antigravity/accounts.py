@@ -141,7 +141,8 @@ class AntigravityAccounts:
         # A login change replaces the cache while the native quota request is in flight.
         # Keep its result attached to the snapshot that started the request.
         with self.lock:
-            snap = self.public()
+            native = self.metadata()
+            snap = self.public(native=native)
             cache = self.quota_cache
         target = next((row for row in snap['accounts'] if row['id'] == identifier), None)
         if target is None:
@@ -182,10 +183,12 @@ class AntigravityAccounts:
         usage = account_usage(raw_snap)
         with self.lock:
             prev = dict(cache.get(cache_key) or {})
-            if usage['status'] == 'error' and not usage['limits'] and prev.get('limits'):
+            if usage['status'] in ('error', 'unavailable') and not usage['limits'] and prev.get('limits'):
                 usage = {**prev, 'status': 'error', 'error': usage.get('error') or '额度查询失败，请稍后重试'}
             cache[cache_key] = usage
-        return self.public()
+            # Only reuse metadata after checking the returned identity. An
+            # intervening restore retires both the cache and the original owner.
+            return self.public(native=native if cache is self.quota_cache else None)
 
     def _snapshot(self, vault):
         return {'keyring': vault.read(), 'files': {name: read(self.home/'.gemini'/name) for name in TOKEN_FILES}}

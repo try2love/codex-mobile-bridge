@@ -227,8 +227,10 @@ class AccountMonitor:
         except Exception:
             return
         for item in snapshots:
-            if self.closed.is_set() or not isinstance(item, dict):
+            if self.closed.is_set():
                 return
+            if not isinstance(item, dict):
+                continue
             identity = str(item.get('id') or '').strip()
             usage = item.get('usage')
             if not identity or not isinstance(usage, dict) or usage.get('status') != 'ready':

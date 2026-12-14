@@ -4341,14 +4341,14 @@ class DesktopSessions:
         # get() only sees initialized adapters. An enabled installation may
         # not have had a foreground visitor since the gateway last restarted.
         provider = 'antigravity'
-        if self.closed.is_set() or not self.enabled(provider) or provider not in self.adapters:
+        if not self.gateway_running or self.closed.is_set() or not self.enabled(provider) or provider not in self.adapters:
             return []
         try:
             adapter = self.adapters[provider]
             usage = adapter.quota_snapshots()
         except (OSError, ValueError, KeyError, BridgeUnavailable):
             return []
-        return usage if (not self.closed.is_set() and self.enabled(provider)
+        return usage if (self.gateway_running and not self.closed.is_set() and self.enabled(provider)
                          and self.adapters.get(provider) is adapter) else []
 
     def client_accounts(self, provider, value):

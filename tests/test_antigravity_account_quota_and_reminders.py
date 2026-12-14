@@ -197,6 +197,25 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
                 self.assertEqual(out['provider'], 'antigravity')
                 self.assertEqual(out['accounts'][0]['usage']['limits'][0]['windows'][0]['remainingPercent'], 42.0)
 
+    def test_temporary_unavailability_preserves_known_quota_but_never_reports_it_as_fresh(self):
+        email = 'test@example.invalid'
+        metadata = mock.Mock(return_value={'accounts': [{'email': email, 'surface': 'app', 'id': 'app:fixture'}]})
+        unavailable = {'email': email, 'snapshot': {'status': 'unavailable'}}
+        ready = {'email': email, 'snapshot': {'status': 'ready', 'checkedAt': 1000,
+            'groups': [{'name': 'A', 'windows': [{'kind': '5h', 'remainingPercent': 41}]}]}}
+        store = AntigravityAccounts(self.root / 'cold', self.home, metadata,
+                                    quota_reader=mock.Mock(side_effect=[unavailable, ready, unavailable]))
+        def read():
+            return store.details('app:fixture', True)['accounts'][0]['usage']
+        self.assertEqual(read()['status'], 'unavailable')
+        previous = read()
+        self.assertEqual(previous['status'], 'ready')
+        failed = read()
+        self.assertEqual(failed['status'], 'error')
+        self.assertEqual(failed['limits'], previous['limits'])
+        self.assertEqual(failed['checkedAt'], 1000)
+        self.assertEqual(metadata.call_count, 3)
+
     def test_mobile_only_low_quota_with_disabled_codex_and_cold_adapter(self):
         from bridge.features.notifications.channels import Notifications
         from bridge.clients.manager import ClientAdapters, DesktopSessions
@@ -208,9 +227,9 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
         monitor.configure({'lowQuota': True})
         adapters = ClientAdapters()
         active = set()
-        sessions = SimpleNamespace(adapters=adapters, enabled=lambda key: key in active,
+        sessions = SimpleNamespace(adapters=adapters, gateway_running=False, enabled=lambda key: key in active,
                                    closed=monitor.closed, client_cache=(0, {'clients': []}))
-        reader = mock.Mock(return_value=[{'id': 'antigravity:test', 'usage': {
+        reader = mock.Mock(return_value=[None, {'id': 'antigravity:test', 'usage': {
             'status': 'ready', 'updatedAt': time.time(), 'limits': [{'id': 'pool', 'name': 'Gemini',
                 'windows': [{'kind': '5h', 'remainingPercent': 4, 'resetsAt': int(time.time()) + 600}]}]}}])
         adapters.defer('antigravity', lambda: SimpleNamespace(quota_snapshots=reader))
@@ -221,6 +240,9 @@ class AntigravityAccountQuotaTests(unittest.TestCase):
         monitor.scan()
         reader.assert_not_called()
         active.add('antigravity')
+        monitor.scan()
+        reader.assert_not_called()
+        sessions.gateway_running = True
         monitor.scan()
         monitor.scan()
         events = manager.mobile_snapshot()['events']

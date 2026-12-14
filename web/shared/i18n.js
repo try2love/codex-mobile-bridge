@@ -4945,6 +4945,10 @@ const en={
 "回复…":"Reply…",
 "优先检查哪一种布局？":"Which layout should be checked first?",
 "等待回复":"Awaiting reply",
+"额度查询失败，请稍后重试":"Could not load quota. Try again later.",
+"Antigravity 登录正在变化，请刷新账号后重试":"Antigravity sign-in is changing. Refresh accounts and try again.",
+"请指定 Antigravity 账号":"Select an Antigravity account.",
+"Antigravity 来源无效":"Invalid Antigravity source.",
 "子任务 ({count})":"Subtasks ({count})",
 "查看运行中的子代理和后台任务":"View running subagents and background tasks",
 "正在刷新模型与额度…":"Refreshing models and quota…"
