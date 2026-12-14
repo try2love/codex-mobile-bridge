@@ -26,7 +26,7 @@ Status: implemented
 
 ## Testing
 
-Go/PostgreSQL 的竞态夹具推进持久截止时间，覆盖所有档位、连续两轮一小时、重开服务、重新授权、并发只准一轮和重复或越序帧拒绝。WSS 夹具验证无授权的打洞帧不阻塞业务。真实 VNTS v2.0.9 的 5 项隔离测试通过；新增夹具只使用回环候选地址，验证未激活的手机不申请、退避期间同一条流持续可读写、获准后无需重连便切到直连。共享云集成夹具验证工作台缓存预热不启用探测，只有鉴权成功响应触发授权事件；云传输 CI 中 `scheduled_probe_upgrades_an_established_relay_stream` 在固定证书 VNTS 上通过（日志显示 1 passed）。同一作业其后的 Chromium 浏览器账户夹具在工作台入口等待 `#app` 超时，页面收到 `gateway_request_failed`；加入独立根 CA 并只注入合成 Python 桌面的客户端上下文后仍复现，尚未证明这些浏览器 TLS 失败与本次 P2P 修改有关。另一个服务版本矩阵在下载 `golang.org/x/text` 时遇到 `proxy.golang.org` HTTP/2 错误，未运行后续测试。此工作流尚未全绿。工作流为回环 HTTPS 建立独立根 CA 与服务器叶证书，分别使用 IP SAN、CA 限制、serverAuth 和对应私钥；合成 Python 桌面只对自己连接云服务夹具的 SSL context 加载此根证书，浏览器使用同一测试 CA 并验证 HTTP/2，正式客户端 TLS 校验不变。VNTS 客户端仍单独固定叶证书指纹。桌面 Python 云用例和模块边界检查通过。
+Go/PostgreSQL 的竞态夹具推进持久截止时间，覆盖所有档位、连续两轮一小时、重开服务、重新授权、并发只准一轮和重复或越序帧拒绝。WSS 夹具验证无授权的打洞帧不阻塞业务。真实 VNTS v2.0.9 的 5 项隔离测试通过；新增夹具只使用回环候选地址，验证未激活的手机不申请、退避期间同一条流持续可读写、获准后无需重连便切到直连。共享云集成夹具验证工作台缓存预热不启用探测，只有鉴权成功响应触发授权事件；最近三次可执行该测试的云传输 CI 作业中，`scheduled_probe_upgrades_an_established_relay_stream` 均在固定证书 VNTS 上报告 1 passed。其后的 Chromium 浏览器账户夹具在工作台入口等待 `#app` 超时，页面收到 `gateway_request_failed`；为合成桌面 HTTP 客户端注入独立 CA 后仍复现，服务器侧仍记录测试证书校验失败，故该浏览器路径尚未验收，且未证明与本次 P2P 修改有关。对应矩阵的另一服务版本在下载 `golang.org/x/text` 时遇到 `proxy.golang.org` HTTP/2 错误，未运行后续测试。此工作流尚未全绿。工作流为回环 HTTPS 建立独立根 CA 与服务器叶证书，分别使用 IP SAN、CA 限制、serverAuth 和对应私钥；合成 Python 桌面只对自己连接云服务夹具的 SSL context 加载此根证书，浏览器使用同一测试 CA 并验证 HTTP/2，正式客户端 TLS 校验不变。VNTS 客户端仍单独固定叶证书指纹。桌面 Python 云用例和模块边界检查通过。
 
 ## 独立 Test 验收
 
