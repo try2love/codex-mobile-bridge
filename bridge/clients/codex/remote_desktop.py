@@ -251,22 +251,29 @@ class RemoteDesktopSessions(HostedSessions):
 
 class RemoteDesktopIPC:
     """Keep the public host identity while translating one verified native route."""
-    hosted = False
     hosted_generation = None
     codex_home = None
-    legacy_owners = frozenset()
 
     def __init__(self, path, home, host, alias, store, on_event, on_disconnect):
         self.path = self.original_path = str(path)
         self.host, self.on_event, self.on_disconnect = host, on_event, on_disconnect
         self.lock = threading.RLock()
         self.connect_lock = threading.RLock()
-        self.legacy = DesktopIPC(path, on_event, on_disconnect)
+        self.legacy = DesktopIPC(path, on_event, on_disconnect, codex_home=home)
         self.native = RemoteDesktopSessions(home, alias, store, self._state, self._disconnected)
         self.native_mode = False
         self.generation = None
         self.revision = 0
         self.following = set()
+        self.thread_owners = {}
+
+    @property
+    def hosted(self):
+        return not self.native_mode and self.legacy.hosted
+
+    @property
+    def legacy_owners(self):
+        return self.legacy.legacy_owners
 
     @property
     def client_id(self):
@@ -290,7 +297,10 @@ class RemoteDesktopIPC:
                 if old is not self.native.client.process or self.generation is None:
                     self.generation = 'remote-desktop:' + uuid.uuid4().hex
             except (AppServerError, OSError, ValueError) as exc:
-                raise IPCError('远程 Codex 原生连接不可用，请检查电脑中的远程连接') from exc
+                message = ('已发现 Windows Codex hosted 接入，但未能确认目标 SSH 聊天的原生 owner。'
+                           '请确认该聊天仍由电脑端 Codex 打开。' if self.legacy.hosted else
+                           '远程 Codex 原生连接不可用，请检查电脑中的远程连接')
+                raise IPCError(message) from exc
 
     def endpoint_changed(self):
         return False if self.native_mode else self.legacy.endpoint_changed()
@@ -298,12 +308,30 @@ class RemoteDesktopIPC:
     def reconnect(self):
         with self.connect_lock:
             self.close()
+            self.native_mode = False
+            self.thread_owners.clear()
             self.connect()
 
     def activate(self, thread_id):
-        self.connect()
+        if self.native_mode and not self.native.joined and not (self.following - {thread_id}):
+            self.reconnect()
+        else:
+            self.connect()
         if not self.native_mode:
-            return False
+            if not self.legacy.hosted:
+                return False
+            try:
+                owner = self.legacy.owner(thread_id, host=self.host, legacy_discovery=True)
+            except IPCError as exc:
+                if str(exc) not in ('no-client-found', '桌面 App 未连接，请打开 Codex App。'):
+                    raise
+                self.thread_owners.pop(thread_id, None)
+                self.native_mode = True
+            else:
+                self.thread_owners[thread_id] = (owner, owner in self.legacy.legacy_owners)
+                self.legacy.follow(thread_id, owner, host=self.host)
+                return True
+        self.connect()
         try:
             with self.lock:
                 self.following.add(thread_id)
@@ -318,7 +346,9 @@ class RemoteDesktopIPC:
     def owner(self, thread_id, host='local', **kwargs):
         self._host(host)
         if not self.native_mode:
-            return self.legacy.owner(thread_id, host, **kwargs)
+            owner = self.legacy.owner(thread_id, host, **kwargs)
+            self.thread_owners[thread_id] = (owner, owner in self.legacy.legacy_owners)
+            return owner
         if thread_id not in self.native.joined:
             # IDE owner probing must retain its explicit CLI recovery path.
             # Desktop passive following does not call owner on this adapter.
@@ -386,9 +416,13 @@ class RemoteDesktopIPC:
 
     def _disconnected(self, thread_id=None):
         owner = self.generation
-        if thread_id is None:
-            with self.lock:
-                self.generation = None
+        with self.lock:
+            if self.generation == owner:
+                if thread_id is None:
+                    self.following.clear()
+                    self.generation = None
+                else:
+                    self.following.discard(thread_id)
         # Native unsubscribe can emit a close event before its RPC response.
         # Never block the protocol reader on Bridge's session/retirement locks.
         def notify():

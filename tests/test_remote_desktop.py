@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from bridge.clients.codex.app_server import AppServerUnknownResult, AppServerRequestNotSent
 from bridge.clients.codex.ipc import IPCError
+from bridge.clients.codex.remote import RemoteStore
 from bridge.clients.codex.remote_desktop import RemoteDesktopIPC, RemoteDesktopSessions, _RemoteClient
 from test_codex_cli_session import FakeClient
 from bridge.app.service import Bridge, LiveSession
@@ -31,6 +32,11 @@ class Native(FakeClient):
         self.thread['model'] = 'original-model'
         self.pending = {}
         self.lock = threading.RLock()
+
+    def connect(self, timeout=5):
+        if self.process is None:
+            self.process = object()
+        return self.server_info
 
 
 class RemoteDesktopTests(unittest.TestCase):
@@ -113,6 +119,39 @@ class RemoteDesktopTests(unittest.TestCase):
         self.ipc.follow(SID, 'legacy-owner', host=HOST)
         self.ipc.legacy.follow.assert_called_once_with(SID, 'legacy-owner', True, HOST)
 
+    def test_verified_windows_owner_is_not_switched_to_remote_executor(self):
+        self.ipc.legacy.hosted = True
+        self.ipc.legacy.connect.side_effect = None
+        self.ipc.legacy.owner = Mock(return_value='windows-hosted-owner')
+        self.ipc.legacy.follow = Mock()
+        self.ipc.thread_owners[SID] = ('windows-hosted-owner', False)
+        self.assertTrue(self.ipc.activate(SID))
+        self.ipc.legacy.follow.assert_called_once_with(SID, 'windows-hosted-owner', host=HOST)
+        self.assertFalse(any(method == 'thread/resume' for method, _ in self.client.sent))
+
+    def test_explicit_retry_reselects_windows_route_after_remote_fallback(self):
+        self.ipc.native_mode = True
+        self.ipc.close = Mock()
+        self.ipc.legacy.hosted = True
+        self.ipc.legacy.connect = Mock()
+        self.ipc.legacy.owner = Mock(return_value='windows-hosted-owner')
+        self.ipc.legacy.follow = Mock()
+        self.assertTrue(self.ipc.activate(SID))
+        self.assertFalse(self.ipc.native_mode)
+        self.ipc.legacy.owner.assert_called_once_with(SID, host=HOST, legacy_discovery=True)
+        self.ipc.legacy.follow.assert_called_once_with(SID, 'windows-hosted-owner', host=HOST)
+        self.assertFalse(any(method == 'thread/resume' for method, _ in self.client.sent))
+
+    def test_explicit_reconnect_reselects_the_windows_desktop_route(self):
+        self.ipc.native_mode = True
+        self.ipc.thread_owners[SID] = ('old-owner', False)
+        self.ipc.close = Mock()
+        self.ipc.legacy.connect = Mock()
+        self.ipc.reconnect()
+        self.assertFalse(self.ipc.native_mode)
+        self.assertEqual(self.ipc.thread_owners, {})
+        self.ipc.legacy.connect.assert_called_once_with(deadline=None)
+
     def test_consumed_approval_is_not_sent_twice(self):
         self.ipc.activate(SID)
         self.ipc.native._server_request({'id': 42, 'method': 'item/commandExecution/requestApproval',
@@ -141,6 +180,12 @@ class RemoteDesktopTests(unittest.TestCase):
         self.assertIn('python3', self.client.command[-1])
         self.assertIn('CODEX_HOME=', self.client.command[-1])
         self.assertNotIn('command -v codex', self.client.command[-1])
+
+    def test_hosted_windows_failure_names_the_unverified_ssh_thread(self):
+        self.ipc.legacy.hosted = True
+        self.ipc.native._connect_explicit = Mock(side_effect=AppServerUnknownResult('unavailable'))
+        with self.assertRaisesRegex(IPCError, '已发现 Windows Codex hosted 接入'):
+            self.ipc.connect()
 
     def test_changed_native_session_is_rejected_and_unsubscribed(self):
         self.client.thread['sessionId'] = 'original-writer'
@@ -208,9 +253,9 @@ class RemoteBridgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             bridge = Bridge(Path(folder), Path(folder)/'bridge', host=HOST, alias='fixture',
                             cli_sessions=Mock())
-            bridge.store = Mock()
-            bridge.store.get.return_value = {'id': SID, 'origin': 'desktop', 'cwd': '/original/project',
-                                             'model_provider': 'original-provider'}
+            bridge.store = RemoteStore('fixture')
+            bridge.store.get = Mock(return_value={'id': SID, 'origin': 'desktop', 'cwd': '/original/project',
+                                                  'model_provider': 'original-provider'})
             session = LiveSession(SID)
             bridge.live[SID] = session
             bridge._load_session_origin(session)
@@ -233,6 +278,14 @@ class RemoteBridgeTests(unittest.TestCase):
                 self.assertEqual(session.state['modelProvider'], 'original-provider')
                 navigate.assert_not_called()
                 bridge.cli_sessions.attach.assert_not_called()
+                mismatched = copy.deepcopy(session.state)
+                mismatched['cwd'] = '/different/project'
+                with session.condition:
+                    session.connected = False
+                bridge._event({'method': 'thread-stream-state-changed', 'version': 13,
+                    'sourceClientId': session.owner, 'params': {'hostId': HOST, 'conversationId': SID,
+                    'change': {'type': 'snapshot', 'revision': 99, 'conversationState': mismatched}}})
+                self.assertFalse(session.connected)
             finally:
                 bridge.close()
 

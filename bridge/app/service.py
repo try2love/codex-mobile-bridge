@@ -3943,8 +3943,9 @@ class Bridge:
                 if not self.observation_enabled():
                     self.suspend_observation()
                     return
-                owner = (self.ipc.owner(session.id, host=self.native_host, legacy_discovery=False)
-                         if self.ipc.hosted and self.native_host == 'local' else None)
+                host_route = self.local or getattr(self.ipc, 'host', None) == self.native_host
+                owner = (self.ipc.owner(session.id, host=self.native_host,
+                    legacy_discovery=not self.local) if self.ipc.hosted and host_route else None)
                 with session.condition:
                     session.owner = owner
                     session.revision = None
@@ -4332,13 +4333,19 @@ class Bridge:
                     raise ValueError("Session mismatch")
                 validate_stream_state(message.get('version'), state)
                 previous_cwd = session.state.get('cwd') if session.connected and session.state else None
-                if session.origin in ('cli', 'ide') and (state.get('hostId', self.native_host) != self.native_host or
-                        not session.saved_cwd or not session.saved_provider or
-                        state.get('modelProvider') != session.saved_provider or
-                        not (previous_cwd and previous_cwd == state.get('cwd') or
-                             same_cwd(session.saved_cwd, state.get('cwd'), self.local and sys.platform == 'win32'))):
+                remote_desktop_mismatch = (isinstance(self.store, RemoteStore) and session.origin == 'desktop' and (
+                    not session.saved_cwd or not session.saved_provider or
+                    state.get('cwd') != session.saved_cwd or
+                    state.get('modelProvider') != session.saved_provider))
+                cli_identity_mismatch = (session.origin in ('cli', 'ide') and (
+                    state.get('hostId', self.native_host) != self.native_host or
+                    not session.saved_cwd or not session.saved_provider or
+                    state.get('modelProvider') != session.saved_provider or
+                    not (previous_cwd and previous_cwd == state.get('cwd') or
+                         same_cwd(session.saved_cwd, state.get('cwd'), self.local and sys.platform == 'win32'))))
+                if remote_desktop_mismatch or cli_identity_mismatch:
                     reason = 'owner_identity_mismatch'
-                    raise ValueError("CLI owner identity mismatch")
+                    raise ValueError("Desktop owner identity mismatch")
                 newly_connected = not session.connected or session.runtime != 'desktop'
                 session.state = state
                 session.revision = change["revision"]

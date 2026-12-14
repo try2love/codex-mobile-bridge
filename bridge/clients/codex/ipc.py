@@ -226,7 +226,7 @@ class DesktopIPC:
     def request(self, method, params, target=None, host="local", timeout=15, *, deadline=None, legacy_discovery=False):
         if method not in self.VERSIONS:
             raise IPCError("不支持的桌面操作")
-        if self.hosted and (target in self.legacy_owners or host != 'local'):
+        if self.hosted and target in self.legacy_owners:
             return self._legacy_request(method, params, target, host, timeout, deadline)
         if deadline is not None:
             timeout = min(timeout, max(0, deadline - time.monotonic()))
@@ -291,7 +291,7 @@ class DesktopIPC:
         return response["handledByClientId"]
 
     def follow(self, session_id, owner, enabled=True, host="local"):
-        if self.hosted and (owner in self.legacy_owners or host != 'local'):
+        if self.hosted and owner in self.legacy_owners:
             if enabled:
                 client = self._legacy_connection()
             else:

@@ -45,6 +45,8 @@ Windows 旧入口 `\\.\pipe\codex-ipc` 的系统核验返回 error 2；通过生
 
 本次确认的故障层是远程 Desktop 会话的 Bridge 控制接入，不能从页面文案反推 SSH 或远端 Codex 持续重启。仅能读取历史或完成 initialize 不足以验收；反复重试、延长等待、重启远端服务或改为独立 CLI 执行者都不能替代同进程、会话身份、事件与审批归属核验。此处保留只读调查证据；后续针对 Linux 已有 daemon 的实现、显式接续及验证边界见[SSH 桌面原生重连修复](../../implemented/bug-fix/2026-12-12-ssh-desktop-native-reconnect.md)，不代表本篇跨平台旁路接入提案整体完成。
 
+Windows hosted SSH 会话的已加载 owner 复用与 host 归属核验见[Windows Codex SSH hosted 路由](../../implemented/bug-fix/2026-12-14-windows-hosted-ssh-thread-routing.md)。该实现只接入已加载且能从 App 状态证明 host 的线程；它没有完成这里的跨平台旁路接入验收，也没有放宽同 writer 和原生进程归属约束。
+
 本节补充现有提案的 Windows 与同一 daemon 接入证据，不改变方案决定。[本机连接恢复](../../implemented/bug-fix/2026-11-21-desktop-connection-recovery.md)与[显式 IPC 重建](../../implemented/bug-fix/2026-10-30-desktop-ipc-rebuild-and-send-receipts.md)部分重叠，继续保留本机恢复与未知写入不重放规则；[SSH 离线隔离](../../implemented/bug-fix/2026-10-30-ssh-offline-isolation-and-backoff.md)和[元数据读取重试](../../implemented/bug-fix/2026-11-16-passive-metadata-retry.md)处理不同故障，本次没有相应离线或维护线程退出证据，不替代这些决定。没有新增、删除或归档其他笔记。
 
 ### 隔离二进制实验

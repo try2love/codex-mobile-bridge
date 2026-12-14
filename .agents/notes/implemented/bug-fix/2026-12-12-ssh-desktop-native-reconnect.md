@@ -19,6 +19,7 @@ Windows Codex 不再提供旧公开 IPC 时，Bridge 的 SSH Desktop 会话仍�
 ## 历史核对
 
 - [旁路接入调查](../../proposed/architecture/2026-11-29-codex-unmodified-native-attachment.md)部分重叠：沿用原 writer 证明和现场事实；本篇只实现 SSH 已存在 Linux daemon 的恢复，不宣称完成跨平台未接管 App 提案。
+- [Windows Codex SSH hosted 路由](2026-12-14-windows-hosted-ssh-thread-routing.md)部分重叠：当 Windows App 的 hosted stdio 已加载并能证明 SSH host 时，Bridge 优先跟随该 writer；本篇的 Linux managed daemon 只保留给显式接续在 Windows 路由明确无 owner 后使用。两种路径都保留原 host 与线程身份核验。
 - [本机连接恢复](../../implemented/bug-fix/2026-11-21-desktop-connection-recovery.md)及[显式 IPC 重建](../../implemented/bug-fix/2026-10-30-desktop-ipc-rebuild-and-send-receipts.md)部分重叠，原本机恢复与未知写入规则保留。
 - [SSH 离线隔离](../../implemented/bug-fix/2026-10-30-ssh-offline-isolation-and-backoff.md)与[元数据重试](../../implemented/bug-fix/2026-11-16-passive-metadata-retry.md)处理其他故障，保持原决定。没有完全吸收或过时而需删除的记录。
 
@@ -33,7 +34,6 @@ Windows Codex 不再提供旧公开 IPC 时，Bridge 的 SSH Desktop 会话仍�
 - `test_remote_desktop.py` 15 项通过，覆盖旧 IPC、被动读取零 resume、身份不匹配、未知结果不重放、隔离取消、断线换代、服务接受首帧及旧发布线程退出。
 - 既有 hosted Desktop 48 项、资源 5 项、CLI 集成 54 项、平台架构 4 项、桌面空闲检查 38 项通过；CLI session 执行 82 项，其中 81 项通过、1 项跳过。模块边界检查通过，未增加例外。
 - Bridge 138 项回归有两处首页超时，属于同一测试；单独重跑该测试通过。首次资源摘要生成实测源码约 6 秒、成品目录约 10 秒，超过原 3–5 秒时限，缓存后约 60 毫秒。该次整组结果保留为未全绿，未修改静态资源行为。
-- 提交 PR 前在独立的上游 main 工作树重跑上述八组共 384 项，383 项通过、1 项 POSIX shell 夹具因 Windows 环境跳过，无失败或错误；包括此前超时的首页用例。该结果是本次 PR 分支的验证，早期超时记录仍保留。
 - `scripts/smoke-ssh-desktop.py` 在 Linux 0.174.0 自有原生进程和 loopback 合成模型上 7 项通过：同进程加入、原 owner 看到发送完成、双方收到审批且禁止重复回复、中断、独立重连及断开保留原任务与配置。
 - Windows 冻结成品健康检查、密码登录、首页 nonce 和脚本加载通过。最终成品首次首页约 2.8 秒，再次约 46 毫秒。
 - 真实目标原聊天通过源码适配器显式接续耗时 0.766 秒，状态 idle、身份保持，未发送模型输入；仅取消本次验证订阅。脱敏结果在 `.local/investigations/20261212-ssh-reconnect/live-recovery.json`。
