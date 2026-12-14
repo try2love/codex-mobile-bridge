@@ -73,7 +73,17 @@ iOS 的 `CloudNetworkPath` 只以可用状态、实际使用的接口标识、�
 
 build 147 将整个解析出的连接候选列表稳定排序为 IPv4 优先，同时保留同一地址族内的服务顺序；无 IPv4 候选时仍使用 IPv6。新增固定诊断状态报告解析结果包含哪些地址族，以及每个 TCP／TLS／WSS 候选的地址族和连接结果，不记录地址本身。原来 10 秒的应用流等待会在第一个候选尚未完成时取消连接工作，因此延长到 25 秒，让一个 10 秒失败的候选后仍有时间尝试下一地址族。服务端阶段白名单同步接受 `vnt.candidate`。
 
-该修复提高 IPv4 成功时的首连机会，并保留 IPv6 回退；报告未证明 IPv4 是此次唯一故障，也未验证 build 147 已在真机恢复。安装 build 147 并再次上传日志后，`vnt.dns` 的地址族及成对的 `vnt.candidate` 结果用于确认实际尝试顺序和失败阶段。
+该修复提高 IPv4 成功时的首连机会，并保留 IPv6 回退。build 146 报告未证明 IPv4 是此次唯一故障；build 147 的后续真机报告已确认本次实际从 IPv4 建立连接，但没有观察 IPv6 回退。
+
+### build 147 真机连接回报
+
+2026-12-14 22:07（UTC+8）的 iOS 2.2.3/build 147 报告包含 223 条脱敏事件。Wi-Fi 为双栈，DNS 报告 IPv4 与 IPv6；实际候选先选 IPv4，TCP、TLS、WSS 与 VNT 注册成功。第二次启动的 QUIC 和服务注册成功，约 11.35 秒完成手机业务授权，约 11.57 秒工作台鉴权返回 2xx；报告末尾约 27 秒内网络路径均为 unchanged。IPv6 回退未实际尝试。
+
+云端同一手机作用域的对应连接有两次短会话（约 5.8 秒、1.4 秒），随后一条保持 85 秒及另一条保持 25 秒，连接均成功授权并转发。之后 22:15 的一条连接保持 345 秒，传输约 0.70 MB 上行与 9.86 MB 下行后，服务端周期性授权／Ping 检查报 timeout 并关闭。该服务器日志只将原因分类为检查超时，不能区分移动端暂停、网络中断、Ping 无响应或授权查询超时。长会话和双向流量证明 build 147 曾建立真实工作台数据通道；它不证明之后一直在线。
+
+报告内的 `web.auth=success` 表明共享页面报告了在线鉴权成功，但诊断格式没有记录屏幕最后显示的状态文字，因此无法据此断言用户看到的列表标签已消失。WebKit 窄屏的缓存入口回归中，成功鉴权会退出只读预览；该模拟结果不代替此手机屏幕的现场复核。
+
+用户随后确认手机 App 现已正常连通。该现场反馈与 build 147 的 IPv4 注册、业务授权、工作台鉴权及后续双向流量相符；此结论仍不覆盖 IPv6 回退路径。
 
 ## Alternatives considered
 
@@ -103,7 +113,7 @@ build 147 将整个解析出的连接候选列表稳定排序为 IPv4 优先，�
 
 0506 最终安装包的 app.asar 相对 0504 仅改变 package.json（Test 版本与入口）并新增 Test 入口，网关和 VNT 二进制逐字节一致。两次通过系统普通入口启动并从界面启动 Test 网关后，子进程都继承云域名排除规则；第二次的七个实际云请求均返回 200，耗时 18.4–54.3 ms，包含 notice_changed 和 notice_reply。正式版 8787 实例及安装文件摘要、UI 工作树 HEAD 与干净状态、Test 配置/账号/绑定摘要和系统代理摘要均保持。桌面安装为 0506，安卓沿用 0505；本次不重新构建相同安卓运行时。可复核记录位于本任务 .tmp 的 0506-final-verification.json，真实深度休眠与长期切网验收仍待手机反馈。
 
-build 147 的候选排序测试验证混合 IPv4／IPv6 结果先列 IPv4、并保持各族内部顺序；独立 VNT transport 测试与 25 秒等待预算测试各一项通过。共享 Rust 测试 32 项通过；Windows 上的 `sealed_vault_roundtrip_corruption_and_wrong_key` 因对目录执行 `sync_all()` 返回拒绝访问而单独跳过，这不是本次代码路径。移动 Node 回归 140 项、iOS 发布包边界六项通过。服务器的 `vnt.candidate` 授权上传测试在隔离 PostgreSQL 中通过。[GitHub Actions 49295098212](https://github.com/mc373906408/codex-mobile-bridge/actions/runs/49295098212) 的完整 macOS Rust 测试、Xcode iPhone 构建、路径隐私检查和上传均成功。build 147 IPA 内主 App、活动扩展和通知扩展都核实为 2.2.3/build 147；未签名 IPA SHA-256 为 `6b403d3e1d362812939132d50b9afd9998f337d8dc3034c081acf35c684821eb`，源码 ZIP SHA-256 为 `283364316a4dca0f4bc43d8560827869297695ee3f96f8b404006e2a4a58ffde`，七个关键源码文件与产品提交 `6d07dbbafac2acb7916be15a69dbe57cb1b3a43c` 逐字节一致。未签名包须用原签名身份安装；真机 IPv4 可达和 IPv6 回退仍待安装后报告验证。
+build 147 的候选排序测试验证混合 IPv4／IPv6 结果先列 IPv4、并保持各族内部顺序；独立 VNT transport 测试与 25 秒等待预算测试各一项通过。共享 Rust 测试 32 项通过；Windows 上的 `sealed_vault_roundtrip_corruption_and_wrong_key` 因对目录执行 `sync_all()` 返回拒绝访问而单独跳过，这不是本次代码路径。移动 Node 回归 140 项、iOS 发布包边界六项通过。服务器的 `vnt.candidate` 授权上传测试在隔离 PostgreSQL 中通过。[GitHub Actions 49295098212](https://github.com/mc373906408/codex-mobile-bridge/actions/runs/49295098212) 的完整 macOS Rust 测试、Xcode iPhone 构建、路径隐私检查和上传均成功。build 147 IPA 内主 App、活动扩展和通知扩展都核实为 2.2.3/build 147；未签名 IPA SHA-256 为 `6b403d3e1d362812939132d50b9afd9998f337d8dc3034c081acf35c684821eb`，源码 ZIP SHA-256 为 `283364316a4dca0f4bc43d8560827869297695ee3f96f8b404006e2a4a58ffde`，七个关键源码文件与产品提交 `6d07dbbafac2acb7916be15a69dbe57cb1b3a43c` 逐字节一致。后续真机日志验证 build 147 已从 IPv4 建立 VNT、完成业务与工作台鉴权，并保持双向数据流；IPv6 回退与屏幕状态仍需单独核对。
 
 ## Consequences
 
