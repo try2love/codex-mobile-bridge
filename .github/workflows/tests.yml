@@ -305,6 +305,7 @@ jobs:
           env={**os.environ,'BRIDGE_VNT_FIXTURE_CERT':str(work/'cert.pem'),'BRIDGE_VNT_FIXTURE_KEY':str(work/'key.pem'),
             'BRIDGE_VNT_FIXTURE_CA':str(work/'ca.pem'),
             'BRIDGE_WEB_FIXTURE_CERT':str(work/'cert.pem'),'BRIDGE_WEB_FIXTURE_KEY':str(work/'key.pem'),
+            'BRIDGE_WEB_FIXTURE_CA':str(work/'ca.pem'),
             'BRIDGE_VNT_FIXTURE_TARGET':'wss://127.0.0.1:18880','BRIDGE_VNT_FIXTURE_UPSTREAM_CA':str(work/'ca.pem'),
             'BRIDGE_VNT_FIXTURE_HELPER':str(work/'target/debug/bridge-vnt'),
             'BRIDGE_VNT_TEST_CERT_SHA256':hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest(),
