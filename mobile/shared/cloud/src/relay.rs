@@ -751,6 +751,14 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 trait BusinessWire: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> BusinessWire for T {}
 type BusinessSocket = WebSocketStream<Box<dyn BusinessWire>>;
+const MAX_AUTH_RESPONSE: usize = 64 * 1024;
+
+fn authenticated_workbench_body(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .is_some_and(|value| value["authenticated"] == true)
+}
+
 struct Channel {
     socket: BusinessSocket,
     _runtime: Option<bridge_vnt::Runtime>,
@@ -1292,7 +1300,8 @@ impl Relay {
         if body.len() > MAX_FILE {
             return Err(BridgeError::TooLarge);
         }
-        let mut channel = self.session().await?.open(method != Method::GET).await?;
+        let session = self.session().await?;
+        let mut channel = session.open(method != Method::GET).await?;
         if body.len() > 1024 * 1024
             || ["/files/", "/upload", "/download"]
                 .iter()
@@ -1368,7 +1377,16 @@ impl Relay {
         let (tx, rx) =
             tokio::sync::mpsc::channel::<std::result::Result<Vec<u8>, std::io::Error>>(4);
         channel.send(json!({"kind":"credit","count":4})).await?;
-        tokio::spawn(receive_response_body(channel, tx, sse));
+        // Keep the first workbench response on VNTS; inspect only its bounded auth JSON.
+        let inspect_auth = method == Method::GET
+            && path == "/api/auth"
+            && (200..300).contains(&status);
+        tokio::spawn(receive_response_body(
+            channel,
+            tx,
+            sse,
+            inspect_auth.then_some(session),
+        ));
         let stream = futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|part| (part, rx))
         });
@@ -1384,9 +1402,12 @@ async fn receive_response_body(
     mut channel: session::Substream,
     tx: tokio::sync::mpsc::Sender<std::result::Result<Vec<u8>, std::io::Error>>,
     sse: bool,
+    auth_session: Option<Arc<session::Session>>,
 ) {
     let mut total = 0usize;
     let mut credit_writable = true;
+    let mut auth_body = Vec::new();
+    let mut inspect_auth = auth_session.is_some();
     let result: Result<()> = async {
         loop {
             let data =
@@ -1396,8 +1417,21 @@ async fn receive_response_body(
                 if !sse && total > MAX_FILE {
                     return Err(BridgeError::TooLarge);
                 }
-                if tx.send(Ok(data[1..].to_vec())).await.is_err() {
-                    return Ok(());
+                let chunk = &data[1..];
+                if inspect_auth && auth_body.len().saturating_add(chunk.len()) <= MAX_AUTH_RESPONSE {
+                    auth_body.extend_from_slice(chunk);
+                } else {
+                    if inspect_auth {
+                        inspect_auth = false;
+                        if !auth_body.is_empty()
+                            && tx.send(Ok(std::mem::take(&mut auth_body))).await.is_err()
+                        {
+                            return Ok(());
+                        }
+                    }
+                    if tx.send(Ok(chunk.to_vec())).await.is_err() {
+                        return Ok(());
+                    }
                 }
                 if credit_writable {
                     // The desktop can finish and close after sending its last
@@ -1411,6 +1445,19 @@ async fn receive_response_body(
             } else if data.first() == Some(&0)
                 && serde_json::from_slice::<Value>(&data[1..])? == json!({"kind":"response_end"})
             {
+                if inspect_auth {
+                    if authenticated_workbench_body(&auth_body) {
+                        if let Some(session) = &auth_session {
+                            session.authorize_probes();
+                            diagnostics::record("vnt.probe", "authorized", 0);
+                        }
+                    }
+                    if !auth_body.is_empty()
+                        && tx.send(Ok(std::mem::take(&mut auth_body))).await.is_err()
+                    {
+                        return Ok(());
+                    }
+                }
                 channel.finish().await;
                 return Ok(());
             } else {

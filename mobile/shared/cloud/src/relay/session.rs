@@ -28,6 +28,7 @@ pub(super) struct Session {
     cancel: mpsc::Sender<u64>,
     large: Arc<Semaphore>,
     pub quiesce: CancellationToken,
+    probe_authorization: CancellationToken,
     writes: Arc<AtomicUsize>,
 }
 
@@ -122,8 +123,22 @@ impl Session {
         let (tx, rx) = mpsc::channel(8);
         let (cancel, cancelled) = mpsc::channel(16);
         let quiesce = CancellationToken::new();
-        if let Some(runtime) = &channel._runtime {
-            runtime.enable_probes(quiesce.clone());
+        let probe_authorization = CancellationToken::new();
+        if let Some(runtime) = channel._runtime.clone() {
+            let authorization = probe_authorization.clone();
+            let activity = quiesce.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = activity.cancelled() => {},
+                    _ = authorization.cancelled() => {
+                        if !activity.is_cancelled() {
+                            crate::diagnostics::record("vnt.probe", "enabled", 0);
+                            runtime.enable_probes(activity);
+                        }
+                    }
+                }
+            });
         }
         let writes = Arc::new(AtomicUsize::new(0));
         let session = Arc::new(Self {
@@ -134,6 +149,7 @@ impl Session {
             cancel,
             large: Arc::new(Semaphore::new(1)),
             quiesce: quiesce.clone(),
+            probe_authorization,
             writes: writes.clone(),
         });
         let closed = session.closed.clone();
@@ -157,6 +173,12 @@ impl Session {
             closed.cancel();
         });
         session
+    }
+    /// Release the mobile initiator only after the live workbench auth succeeds.
+    pub fn authorize_probes(&self) {
+        if !self.closed.is_cancelled() {
+            self.probe_authorization.cancel();
+        }
     }
     pub async fn open(&self, write: bool) -> Result<Substream> {
         if self.quiesce.is_cancelled() {
