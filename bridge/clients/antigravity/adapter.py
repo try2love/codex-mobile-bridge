@@ -375,7 +375,7 @@ class Antigravity:
                                  'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
                                  'queue': hooked, 'steer': hooked, 'skills': live, 'multiSkills': live,
                                  'slashCommands': live, 'compact': live, 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
-                                 'plan': live, 'goal': live, 'goalPause': False, 'goalEdit': False, 'goalCancel': False,
+                                 'plan': live, 'goal': live, 'goalPause': False, 'goalResume': False, 'goalEdit': False, 'goalCancel': False,
                                  'archive': live, 'unarchive': live}}
 
     def management(self):

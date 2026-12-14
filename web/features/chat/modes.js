@@ -12,7 +12,11 @@ class WorkModes {
     this.selection=['default','plan','goal'].includes(saved)?saved:null;
     this.view=null;this.cancelBusy=false;this.statusBusy=null;this.sending=false;this.editing=false;this.editText='';this.actionError='';this.render();
   }
-  value(sendMode) {return sendMode==='steer'?null:this.select.value;}
+  value(sendMode) {
+    if(sendMode==='steer')return null;
+    if(!this.selection&&this.select.value==='plan'&&this.view?.collaborationMode!=='plan'&&this.view?.planExecute===true)return 'default';
+    return this.select.value;
+  }
   submitted(key,mode) {
     if(mode!=='goal')return;
     this.storage.setItem('work-mode:'+key,'default');
@@ -84,7 +88,7 @@ class WorkModes {
       if(caps?.goalPause!==false&&['active','blocked','usageLimited','budgetLimited'].includes(goal.status)){
         actions.append(button(this.statusBusy==='paused'?t('正在暂停目标…'):t('暂停目标'),'goal-status secondary',()=>this.setStatus('paused'),this.busy()));
       }
-      if((goal.status==='paused'||caps?.goalResume===true)&&caps?.goalPause!==false){
+      if(caps?.goalResume===true||(goal.status==='paused'&&caps?.goalResume!==false)){
         actions.append(button(this.statusBusy==='active'?t('正在恢复目标…'):t('恢复目标'),'goal-status primary',()=>this.setStatus('active'),this.busy()));
       }
       if(goal.status==='paused'&&caps?.goalEdit!==false)actions.append(button(t('修改目标'),'goal-edit secondary',()=>{this.editing=true;this.editText=goal.objective;this.render();this.goalRoot.querySelector('.goal-editor')?.focus();},this.busy()));
