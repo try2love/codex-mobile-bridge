@@ -10,7 +10,9 @@ Windows Test 8788 的固定 SSH 样本在继续时返回 409，等待 15044ms；
 
 ## 决策
 
-只在显式接续、尚未发送 thread/resume 的首次 loaded 检查发生 AppServerReadTimeout 时，替换一次当前代理。关闭按进程代次核对；旧订阅清理与新 connect 由已有 connect_lock 串行。重连仅调用 client.connect，不走启动 daemon 的 fallback。新 initialize 必须再次匹配既定 CODEX_HOME，然后重新读取 loaded 和原生会话身份，最后允许发送一次 resume。
+用户显式继续或从列表加入已加载的 SSH 会话时，只有发送 thread/resume 前首次 loaded 查询超时才允许换一次代理。列表接续复用现有代理时，首次查询等两秒。新代理沿用正常查询时限。
+
+关闭前在锁内检查进程代次、已加入和正在加入的会话、待响应请求。任一占用都保留原连接。旧订阅清理与新 connect 由 connect_lock 串行。重连只调用 client.connect。新 initialize 必须匹配既定 CODEX_HOME，列表接续还须复核加载状态、原生身份和用户释放状态，全部通过才能发送一次 resume。
 
 底层读取、被动观察、账号空闲核验、模型目录不透明换连接。写入等待失败仍为 AppServerUnknownResult，不重放；第二次 loaded 超时结束当前接续。关闭的是网关自己的字节代理，不是共享原生服务或原任务。
 

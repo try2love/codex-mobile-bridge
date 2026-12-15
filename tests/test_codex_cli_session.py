@@ -36,7 +36,7 @@ class FakeClient:
     def connect(self):
         return self.server_info
 
-    def is_loaded(self, thread_id):
+    def is_loaded(self, thread_id, *, timeout=15):
         return self.loaded
 
     def request(self, method, params, **kwargs):

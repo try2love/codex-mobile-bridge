@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bridge.clients.codex.app_server import AppServerReadTimeout, AppServerUnavailable
+from bridge.clients.codex.app_server import AppServerReadTimeout, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.cli_session import CliSessions
 from test_codex_app_server import FixtureProcess
 
@@ -18,6 +18,7 @@ class CliProxyRecoveryTests(unittest.TestCase):
             process = FixtureProcess(*args, **kwargs)
             def thread(params):
                 return {'id': params['threadId'], 'cwd': '/project', 'modelProvider': 'original',
+                        'path': '/fixture/.codex/sessions/record.jsonl',
                         'status': {'type': 'idle'}, 'turns': []}
             process.results.update({
                 'thread/read': lambda params: {'thread': thread(params)},
@@ -46,6 +47,56 @@ class CliProxyRecoveryTests(unittest.TestCase):
         self.bounded.stop()
         self.client.close()
         self.temp.cleanup()
+
+    def loaded_join(self):
+        self.sessions.store.cli_identity = Mock(return_value={
+            'id': 'thread-a', 'origin': 'cli', 'originator': 'Codex Desktop', 'thread_source': 'cli',
+            'source': 'vscode', 'home': '/fixture/.codex', 'rollout_path': '/fixture/.codex/sessions/record.jsonl',
+            'cwd': '/project', 'model_provider': 'original'})
+        return self.sessions.attach('thread-a', explicit=True, loaded_guard=lambda: None)
+
+    def test_list_selection_recovers_stalled_probe_and_checks_loading_again_before_single_join(self):
+        state = self.loaded_join()
+        self.assertEqual(state['id'], 'thread-a')
+        self.assertEqual(len(self.processes), 2)
+        self.assertTrue(self.processes[0].ended)
+        methods = [m['method'] for m in self.processes[1].seen]
+        self.assertEqual(methods.count('thread/resume'), 1)
+        self.assertGreaterEqual(methods[:methods.index('thread/resume')].count('thread/loaded/list'), 2)
+        self.sessions.store.cli_identity.assert_called_once_with('thread-a')
+        self.sessions._start_daemon.assert_not_called()
+
+    def test_list_selection_never_cold_resumes_when_new_proxy_lacks_thread(self):
+        factory = self.client.process_factory
+        def unloaded(*args, **kwargs):
+            process = factory(*args, **kwargs)
+            process.results['thread/loaded/list'] = {'data': []}
+            return process
+        self.client.process_factory = unloaded
+        self.assertIsNone(self.loaded_join())
+        self.assertEqual(len(self.processes), 2)
+        self.assertFalse(any(m['method'] == 'thread/resume' for p in self.processes for m in p.seen))
+        self.sessions._start_daemon.assert_not_called()
+
+    def test_neither_automatic_nor_manual_join_recycles_a_busy_proxy(self):
+        process = self.client.process
+        for protected in (self.sessions.joined, self.client.pending):
+            with self.subTest(protected=type(protected).__name__), patch.dict(protected, {'other': process}):
+                with self.assertRaises(AppServerReadTimeout):
+                    self.loaded_join()
+                with self.assertRaises(AppServerReadTimeout):
+                    self.sessions.attach('thread-a', explicit=True)
+                self.assertIs(self.client.process, process)
+                self.assertFalse(process.ended)
+        self.assertEqual(self.disconnects, [])
+
+    def test_list_selection_never_replays_a_lost_resume(self):
+        self.processes[0].drop = {'thread/resume'}
+        with self.assertRaises(AppServerUnknownResult):
+            self.loaded_join()
+        self.assertEqual(len(self.processes), 1)
+        self.assertEqual(sum(m['method']=='thread/resume' for m in self.processes[0].seen), 1)
+        self.assertTrue(self.sessions.metadata['thread-a']['cleanupOnly'])
 
     def test_resume_replaces_only_stalled_proxy_and_retains_native_identity(self):
         state = self.sessions.attach('thread-a', explicit=True)

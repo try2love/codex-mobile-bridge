@@ -1810,7 +1810,12 @@ class Handler(BaseHTTPRequestHandler):
                     if (body.get('sshLoadedCli') is not True or set(body) != {'sshLoadedCli'} or
                             not hasattr(bridge, 'reconnect_session')):
                         raise ValueError('远程会话连接请求无效')
+                    trace = getattr(self, '_transport_trace', None)
+                    if trace:
+                        LOG.info('SSH reconnect id=%s mode=loaded_cli', trace['id'])
                     session = bridge.reconnect_session(thread_id, ssh_loaded_cli=True)
+                    if trace:
+                        LOG.info('SSH reconnect id=%s connected=%s', trace['id'], session.connected)
                     result = {'ok': True, 'connected': session.connected}
                 elif 'sshDesktop' in body:
                     if (body.get('sshDesktop') is not True or body.get('activate') is not True or

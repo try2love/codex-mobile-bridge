@@ -90,9 +90,10 @@ test('SSH list re-entry only joins the already loaded CLI and never falls back t
   await page.locator('#sessions .session').filter({hasText:'Mixed source SSH'}).click();
   await page.evaluate(()=>document.querySelector('#sessions .session').click());
   expect(await page.evaluate(()=>__rejoins)).toEqual([{sshLoadedCli:true}]);
-  await expect(page.locator('#reconnect')).toBeHidden();
+  await expect(page.locator('#reconnect')).toBeVisible();
+  await expect(page.locator('#reconnect')).toBeDisabled();
   await page.evaluate(()=>__finishJoin({connected:false}));
-  await expect(page.locator('#reconnect')).not.toHaveAttribute('hidden','');
+  await expect(page.locator('#reconnect')).toBeEnabled();
   await page.evaluate(async()=>{
     await openChat(currentId,currentHost);
     state.access.canJoinLoadedCli=false;
@@ -100,6 +101,35 @@ test('SSH list re-entry only joins the already loaded CLI and never falls back t
   });
   expect(await page.evaluate(()=>[__rejoins.length,__changes])).toEqual([1,0]);
   await expect(page.locator('#message')).toHaveValue('保留草稿与光标');
+});
+
+test('SSH list timeout restores manual continuation and a slow refresh cannot hide it',async({page})=>{
+  await page.evaluate(()=>{
+    currentId='00000000-0000-4000-a000-000000000284';currentHost='remote-ssh-discovered:fixture';
+    clientNavigation.provider='codex';
+    state={id:currentId,host:currentHost,connected:false,access:{source:'cli',readOnly:true,canReconnect:true,canJoinLoadedCli:true}};
+    window.__calls=[];window.__aborted=false;window.__reads=0;
+    api=async(url,body,signal)=>{
+      if(!String(url).includes('/reconnect'))throw Error('Unexpected request');
+      __calls.push(body);
+      if(__calls.length>1)return {connected:true};
+      return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>{__aborted=true;reject(Error('aborted'));}));
+    };
+    chatTimeline={abort:new AbortController(),meta:state,active:()=>true,sync:{readChange:()=>{__reads++;return new Promise(()=>{});}}};
+    const original=setTimeout;
+    window.setTimeout=(fn,ms,...args)=>original(fn,ms>=20000?30:ms,...args);
+    void connectOpenedChat(chatTimeline,currentId,currentHost,true);
+    window.setTimeout=original;
+  });
+  const button=page.locator('#reconnect');
+  await expect(button).toBeVisible();
+  await expect(button).toBeEnabled();
+  expect(await page.evaluate(()=>[__calls,__aborted])).toEqual([[{sshLoadedCli:true}],true]);
+  await button.click();
+  await expect(button).toBeEnabled();
+  await page.evaluate(()=>{void connectOpenedChat(chatTimeline,currentId,currentHost,true);});
+  await expect(button).toBeEnabled();
+  expect(await page.evaluate(()=>[__calls,__reads])).toEqual([[{sshLoadedCli:true},{activate:true},{sshLoadedCli:true}],2]);
 });
 
 test('native continuation uses the empty composer without clearing a later draft', async ({ page }) => {

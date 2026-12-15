@@ -1270,19 +1270,22 @@ $('work-mode').addEventListener('change',()=>{codexDraftTouched=true;saveDraft()
 let catalogStarted=false;
 let chatOpenGeneration=0,chatOpenPending=null;
 async function connectOpenedChat(timeline,id,host,loadedCli=false){
-  if(timeline.openingConnection||timeline.abort.signal.aborted||!timeline.active())return;
+  if(timeline.openingConnection||timeline.manualReconnect||timeline.abort.signal.aborted||!timeline.active())return;
   timeline.openingConnection=true;
   if(loadedCli){
     reconnectFailure=null;
     timeline.joiningLoadedCli=true;
-    $('reconnect').hidden=true;
+    $('notice').hidden=false;
+    renderReconnectButton(state,currentAccess());
     $('notice-text').textContent=t('正在连接原 SSH 会话…');
   }
   try{
     const body=loadedCli?{sshLoadedCli:true}:ClientIdentity.codexSsh(host)?{activate:true,sshDesktop:true}:{activate:true};
-    const result=await api(sessionUrl(id,'reconnect',host),body,timeline.abort.signal);
+    const connect=signal=>api(sessionUrl(id,'reconnect',host),body,signal);
+    const result=loadedCli?await ClientLifecycle.request(connect,{timeout:25000,signal:timeline.abort.signal})
+      :await connect(timeline.abort.signal);
     if((body.sshDesktop||loadedCli)&&result?.connected&&timeline.active()&&!timeline.abort.signal.aborted&&state?.connected!==true)
-      await timeline.sync?.readChange?.();
+      void timeline.sync?.readChange?.();
   }catch(error){
     if(!timeline.abort.signal.aborted&&timeline.active()){
       if(loadedCli){if(!state?.connected)reconnectFailure=error.message;}
@@ -1292,10 +1295,10 @@ async function connectOpenedChat(timeline,id,host,loadedCli=false){
     timeline.openingConnection=false;
     if(loadedCli){
       timeline.joiningLoadedCli=false;
-      if(timeline.active()&&!timeline.abort.signal.aborted&&state?.connected===false&&
-         state.access?.source==='cli'&&!window.OfflineChatReader?.enabled){
-        $('notice-text').textContent=cliNotice(state,currentAccess());
-        $('reconnect').hidden=!currentAccess().canReconnect;
+      if(timeline===chatTimeline&&!timeline.abort.signal.aborted&&!window.OfflineChatReader?.enabled){
+        const access=currentAccess();
+        renderReconnectButton(state,access);
+        if(!state?.connected&&access.source==='cli')$('notice-text').textContent=cliNotice(state||{},access);
       }
     }
   }
@@ -1489,6 +1492,12 @@ function cliNotice(view,access){
   if(chatTimeline?.joiningLoadedCli)return t('正在连接原 SSH 会话…');
   return t(reconnectFailure||view.connectionError)||t(access.canReconnect?'可先阅读聊天历史；继续时将连接或恢复原 CLI 会话。':access.reason||'CLI 聊天历史可阅读；当前无法继续此会话。');
 }
+function renderReconnectButton(view,access){
+  const button=$('reconnect'),joining=chatTimeline?.joiningLoadedCli&&access.source==='cli';
+  button.hidden=(!!view?.access||!!window.OfflineChatReader?.enabled||!!joining)&&!access.canReconnect;
+  button.disabled=!window.OfflineChatReader?.enabled&&!!(joining||chatTimeline?.manualReconnect);
+  button.textContent=t(joining?'正在连接…':access.source==='cli'?'继续会话':view?.rebuildRecommended||view?.desktopRestartRecommended?'重建连接':'重新连接');
+}
 function renderState(view){
   applyEntryCapabilities(view);
   const reader=globalThis.window?.OfflineChatReader;
@@ -1518,8 +1527,7 @@ function renderState(view){
   $('status').classList.toggle('offline',!view.connected);
   $('notice').hidden=view.connected;
   $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?cliNotice(view,access):limited&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
-  $('reconnect').hidden=!!chatTimeline?.joiningLoadedCli||limited&&!access.canReconnect;
-  $('reconnect').textContent=t(access.source==='cli'?'继续会话':view.rebuildRecommended||view.desktopRestartRecommended?'重建连接':'重新连接');
+  renderReconnectButton(view,access);
   if(window.OfflineChatReader?.enabled){
     OfflineChatReader.showStatus(view.offlineSync,view.offlineGaps);$('reconnect').hidden=false;
   }
@@ -1843,11 +1851,18 @@ desktopSessions.commandActions=()=>[...chatCommandActions({...desktopSessions.st
 $('stop').onclick=async()=>{if(!currentAccess().canInterrupt)return;try{await api(sessionUrl(currentId,'stop'),{});toast('已请求停止');}catch(e){toast(e.message);}};
 $('reconnect').onclick=async()=>{
   const access=currentAccess();if(!access.canReconnect||$('reconnect').disabled)return;
-  const id=currentId,host=currentHost,rebuild=state?.rebuildRecommended||state?.desktopRestartRecommended;
+  const id=currentId,host=currentHost,timeline=chatTimeline,rebuild=state?.rebuildRecommended||state?.desktopRestartRecommended;
+  if(timeline)timeline.manualReconnect=true;
   $('reconnect').disabled=true;reconnectFailure=null;
-  try{await api(sessionUrl(id,'reconnect',host),{activate:true,...(rebuild?{rebuild:true}:{})});}
-  catch(e){if(id===currentId&&host===currentHost){reconnectFailure=e.message;$('notice').hidden=false;$('notice-text').textContent=t(e.message);}toast(e.message);}
-  finally{$('reconnect').disabled=false;}
+  try{
+    const result=await api(sessionUrl(id,'reconnect',host),{activate:true,...(rebuild?{rebuild:true}:{})});
+    if(result?.connected&&timeline===chatTimeline&&!state?.connected)void timeline?.sync?.readChange?.();
+  }
+  catch(e){if(id===currentId&&host===currentHost&&timeline===chatTimeline){reconnectFailure=e.message;$('notice').hidden=false;$('notice-text').textContent=t(e.message);toast(e.message);}}
+  finally{
+    if(timeline)timeline.manualReconnect=false;
+    if(timeline===chatTimeline)$('reconnect').disabled=false;
+  }
 };
 $('reconnect-manager').onclick=()=>clientNavigation.openManager();
 $('initialize-codex').onclick=async()=>{

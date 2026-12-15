@@ -498,6 +498,7 @@ class CliSessions:
 
     def _attach_explicit(self, thread_id, *, target_provider=None, expected_identity=None, before_resume=None,
                          loaded_guard=None):
+        previous = self.client.process
         info = self._connect_explicit(allow_start=before_resume is None and loaded_guard is None)
         self._runtime_home(info)
         with self.lock:
@@ -508,16 +509,24 @@ class CliSessions:
                 return copy.deepcopy(self.states[thread_id])
         process = self.client.process
         try:
-            loaded = self.client.is_loaded(thread_id)
+            # A cached initialize response does not prove the SSH proxy is still answering.
+            if loaded_guard is not None and previous is process and process is not None:
+                loaded = self.client.is_loaded(thread_id, timeout=2)
+            else:
+                loaded = self.client.is_loaded(thread_id)
         except AppServerReadTimeout:
-            if loaded_guard is not None:
-                raise
             # Nothing has been resumed yet. Retire only the stalled proxy;
             # serialize old subscription cleanup before any new connection.
+            if loaded_guard is not None:
+                loaded_guard()
             with self.client.connect_lock:
-                if self.client.close(expected_process=process):
-                    self._disconnect()
+                with self.lock:
+                    if (process is None or self.joined or self.attaching or
+                            not self.client.close(expected_process=process, only_idle=True)):
+                        raise
+                self._disconnect()
             self._runtime_home(self.client.connect())
+            process = self.client.process
             loaded = self.client.is_loaded(thread_id)
         if loaded_guard is not None and (not loaded or process is None or self.client.process is not process):
             return None

@@ -57,12 +57,14 @@ const ClientLifecycle=(()=>{
     const payload={provider:client.kind==='wsl-claude-cli'?'claude':'codex',entry:client.id,action:'connect'};
     return request(signal=>operation(payload,signal),options);
   }
-  function request(operation,{timeout=45000,uncertain=true,message='操作结果尚未确认，请刷新状态后再重试。'}={}){
+  function request(operation,{timeout=45000,uncertain=true,message='操作结果尚未确认，请刷新状态后再重试。',signal}={}){
     const controller=typeof AbortController!=='undefined'?new AbortController():null;let timer;
+    const abort=()=>controller?.abort();
+    if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
     return new Promise((resolve,reject)=>{
       timer=setTimeout(()=>{reject(Object.assign(Error(message),{uncertain}));controller?.abort();},timeout);
       try{Promise.resolve(operation(controller?.signal)).then(resolve,reject);}catch(error){reject(error);}
-    }).finally(()=>clearTimeout(timer));
+    }).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);});
   }
   async function toggleRequest(client,payload,operation,options){
     const supported=client?.id==='codex'&&client.quitConfirmationSupported===true&&payload.enabled===false&&payload.quitDesktop===true&&!payload.forceDesktop;
