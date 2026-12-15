@@ -29,8 +29,8 @@ button{font-size:12px;padding:8px 12px;color:#444;border-color:#dedede;border-ra
 [data-unsaved="true"]{outline:2px solid #b56a14;outline-offset:2px}
 
 /* Follow the OS without rebuilding the shell or resetting edited settings. */
-@media (prefers-color-scheme:dark){
-  :root{color-scheme:dark;--page:#171a21;--raised:#222731;--soft:#2b3240;--text:#edf0f5;--line:#424b5b;--border:var(--line);--muted:#b2bbcb;--accent:#91b8ff;--accent-ink:#102340;--success:#8cddb0;--green:var(--success);--error:#ffb4ad;--warning:#efc57e;color:var(--text);background:var(--page)}
+:root:where([data-theme="dark"]){color-scheme:dark;--page:#171a21;--raised:#222731;--soft:#2b3240;--text:#edf0f5;--line:#424b5b;--border:var(--line);--muted:#b2bbcb;--accent:#91b8ff;--accent-ink:#102340;--success:#8cddb0;--green:var(--success);--error:#ffb4ad;--warning:#efc57e;color:var(--text);background:var(--page)}
+:where(:root[data-theme="dark"]) {
   body>aside{background:#1c212a}
   aside nav button,.nav-group,.module-description,.client-config-back,.module-setting>summary:after,body .account-muted{color:var(--muted)}
   aside nav button.active{background:#2a3b5a;color:#c1d7ff}

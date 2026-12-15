@@ -21,12 +21,24 @@ if(quotaContinuationToggle){
 }
 let appearanceRevision=0,appearanceTheme='system';
 const appearanceButtons=[...document.querySelectorAll('[data-set-theme]')];
+const systemAppearance=window.matchMedia?.('(prefers-color-scheme: dark)');
+function applyAppearance(){
+  const theme=appearanceTheme==='system'?(systemAppearance?.matches?'dark':'light'):appearanceTheme;
+  document.documentElement.dataset.theme=theme;
+}
+if(systemAppearance){
+  applyAppearance();
+  systemAppearance.addEventListener('change',()=>{if(appearanceTheme==='system')applyAppearance();});
+}
 async function updateAppearance(theme){
   if(typeof api.appearance!=='function')return;
   const revision=++appearanceRevision,directory=snapshot?.dataDir;
   try{
     const value=await api.appearance(theme);
-    if(revision===appearanceRevision&&directory===snapshot?.dataDir)appearanceTheme=value.theme;
+    if(revision===appearanceRevision&&directory===snapshot?.dataDir){
+      appearanceTheme=value.theme;
+      applyAppearance();
+    }
   }catch(error){
     if(revision===appearanceRevision)feedback(error.message,true);
   }finally{

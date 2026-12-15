@@ -35,7 +35,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
       notificationStatus: {}, origins: [], urls: [local, lan, remote, tailscale], notificationUrls: [remote, tailscale],
       dataDir: '/fixture',
     };
-    let publish, completeStart, theme = 'light';
+    let publish, completeStart, theme = 'system';
     const calls = {open: [], copy: [], pairing: [], clients: [], network: [], quota: [], themes: [], accounts: [], account: [],
       devices: [], passwords: [], logins: [], cloudStatus: [], cloud: [], credentials: [], unsubscribed: 0};
     const clients = [
@@ -221,6 +221,37 @@ async function openOverview(page, browserName, {populated = false} = {}) {
 async function expectNoOverflow(locator) {
   expect(await locator.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
 }
+
+test('manual appearance overrides the system across pages and automatic mode follows it again', async ({page, browserName}, info) => {
+  const verify = await openOverview(page, browserName);
+  const root = page.locator('html');
+  const set = async theme => {
+    await page.locator('[data-set-theme=' + theme + ']').click();
+    await expect(page.locator('[data-set-theme=' + theme + ']')).toHaveAttribute('aria-pressed','true');
+  };
+  await expect(root).toHaveCSS('background-color','rgb(245, 245, 247)');
+  await set('dark');
+  await expect(root).toHaveCSS('background-color','rgb(16, 16, 18)');
+  await expect(page.locator('.brand-mark')).toHaveAttribute('src','assets/icon-dark.png');
+  for (const name of ['devices','notifications','advanced','accounts','overview']) {
+    const tab = page.locator('[data-tab=' + name + ']');
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-current','page');
+    await expect(tab).toHaveCSS('box-shadow','none');
+    await expect(root).toHaveCSS('color-scheme','dark');
+    await expectNoOverflow(root);
+  }
+  await page.screenshot({path:info.outputPath('forced-dark.png')});
+  await page.emulateMedia({colorScheme:'dark'});
+  await set('light');
+  await expect(root).toHaveCSS('background-color','rgb(245, 245, 247)');
+  await expect(page.locator('.brand-mark')).toHaveAttribute('src','assets/icon.png');
+  await set('system');
+  await expect(root).toHaveCSS('color-scheme','dark');
+  await page.emulateMedia({colorScheme:'light'});
+  await expect(root).toHaveCSS('color-scheme','light');
+  await verify();
+});
 
 test('leaving the desktop document releases its subscription once without treating visibility as departure', async ({page, browserName}) => {
   const check = await openOverview(page, browserName);
