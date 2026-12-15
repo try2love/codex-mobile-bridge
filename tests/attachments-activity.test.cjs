@@ -30,6 +30,31 @@ test('all read only consumes current client badges, even beyond the displayed pa
  assert.equal(restored.readAll('codex:another'),1);
  assert.equal(restored.readAll('claude'),0);
 });
+test('acknowledging offline dots survives polling and reload without hiding new work or live requests',()=>{
+ const saved=storage(),a=new SessionActivity({storage:saved});
+ const old=status('done','ssh','idle'),active=status('running','ssh','active'),other=status('other','codex:second','active');
+ const offline=[old,active,other].map(row=>({...row,connected:false}));
+ a.update([old,active,other]);
+ a.update(offline);
+ assert.equal(a.indicator('ssh|done').kind,'unknown');
+ assert.equal(a.readAll('codex'),2);
+ const b=new SessionActivity({storage:saved});
+ b.update(offline);
+ assert.equal(b.readAll('codex'),0);
+ assert.equal(b.indicator('ssh|done'),null);
+ assert.equal(b.indicator('ssh|running',true),null);
+ assert.equal(b.indicator('codex:second|other').kind,'unknown');
+ b.read('codex:second|other');
+ assert.equal(b.indicator('codex:second|other'),null);
+ b.update([old,active]);
+ assert.equal(b.indicator('ssh|running',true).kind,'awaiting');
+ assert.equal(b.indicator('ssh|running').kind,'running');
+ b.update(offline);
+ assert.equal(b.indicator('ssh|done'),null);
+ b.update([status('running','ssh','idle'),status('done','ssh','idle','next','failed')]);
+ assert.equal(b.indicator('ssh|running').kind,'completed');
+ assert.equal(b.indicator('ssh|done').kind,'ended');
+});
 test('initial history does not flood unread; offline is unknown and stopped/failed are not successes',()=>{
  const a=new SessionActivity({storage:storage()});
  a.update([status('a','local','idle')]);assert.equal(a.indicator('local|a'),null);

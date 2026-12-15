@@ -67,20 +67,42 @@ test('native continuation uses the empty composer without clearing a later draft
   expect(call.body.turnId).toBe('interrupted-turn');
 });
 
-test('mark all as read in list settings preserves running and next turn badges',async({page})=>{
+test('mark all as read directly on the list clears offline dots and preserves running and next turn badges',async({page})=>{
   await page.evaluate(()=>{
     document.getElementById('app').classList.remove('chat-open');
     clientNavigation.provider='codex';clientNavigation.codexEntry=null;
     clientNavigation.request=async(url,body)=>{window.__markRead={url,body};};
     const running={host:'local',id:'running',status:'active',turnId:'r',turnStatus:'inProgress',connected:true};
-    sessionActivity.update([running,{...running,id:'done'}]);
-    sessionActivity.update([{...running,id:'done',status:'idle',turnStatus:'completed'}]);
+    sessionActivity.update([running,{...running,id:'done'},{...running,id:'offline'}]);
+    sessionActivity.update([{...running,id:'done',status:'idle',turnStatus:'completed'},{...running,id:'offline',connected:false}]);
+    listRows=['running','done','offline'].map(id=>({id,title:id,host:'local'}));
+    document.getElementById('list-mode').value='recent';
+    renderList();
     window.__markRead=null;
     clientNavigation.acknowledgeList('codex',{notificationRead:{streamId:'stream',cursor:9}});
     clientNavigation.acknowledgeList('codex',{notificationRead:{streamId:'stream',cursor:12}});
   });
-  await page.locator('.list-more').click();
-  await page.locator('#mark-all-read').click();
+  const read=page.locator('.list-heading #mark-all-read');
+  await expect(read).toBeVisible({timeout:2000});
+  await expect(read).toHaveAccessibleName(/全部已读|Mark all as read/);
+  await page.evaluate(()=>{
+    document.documentElement.classList.add('bridge-mobile');
+    document.getElementById('computer-name').textContent='A long computer name';
+  });
+  const viewport=page.viewportSize();
+  if(viewport.width<500)await page.setViewportSize({...viewport,width:320});
+  const bounds=await read.evaluate(button=>{
+    const heading=button.closest('.list-heading').getBoundingClientRect();
+    const read=button.getBoundingClientRect(),create=document.getElementById('new-chat').getBoundingClientRect();
+    return [read.left>=heading.left,read.height>=44,read.right<=create.left,create.right<=heading.right-47];
+  });
+  expect(bounds).toEqual([true,true,true,true]);
+  await page.setViewportSize(viewport);
+  await page.evaluate(()=>document.documentElement.classList.remove('bridge-mobile'));
+  await expect(page.locator('#sessions .session-indicator.unknown')).toHaveCount(1);
+  await read.click();
+  await expect(page.locator('#sessions .session-indicator.unknown')).toHaveCount(0);
+  await expect(page.locator('#sessions .session-indicator.running')).toHaveCount(1);
   expect(await page.evaluate(()=>[sessionActivity.indicator('local|done'),sessionActivity.indicator('local|running')?.kind,
     window.__markRead?.body])).toEqual([null,'running',{provider:'codex',entry:'codex',through:12,streamId:'stream'}]);
   expect(await page.evaluate(()=>{

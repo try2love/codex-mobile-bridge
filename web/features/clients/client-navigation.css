@@ -28,6 +28,7 @@
 
 /* The shared client shell preserves item nodes and scroll across provider changes. */
 .list-heading h2{min-width:0;max-width:min(54vw,280px)}
+.list-heading #mark-all-read{min-height:44px;padding:6px 4px;font-size:12px;white-space:nowrap;flex:none}
 .client-picker{display:flex;align-items:center;gap:7px;min-width:0;padding:0;color:inherit;font:inherit;font-weight:inherit;text-align:left}
 .client-picker:disabled{opacity:1;cursor:default}
 .client-picker:not(:disabled):after{content:'⌄';font-size:12px;color:var(--muted);flex:none}
