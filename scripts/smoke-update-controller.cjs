@@ -200,7 +200,7 @@ async function runScenario(gatewayRunning){
       return managementReady(value)?value:null;
     },'initial client discovery settled',180000);
     console.log('Initial client management',JSON.stringify(management));
-    await cdp.call('Runtime.evaluate',{expression:`document.querySelector('[data-tab="advanced"]').click();document.querySelector('[data-maintenance-tab="updates"]').click()`});
+    await cdp.call('Runtime.evaluate',{expression:`document.querySelector('[data-tab="advanced"]').click();document.querySelector('.maintenance [data-jump="updates"]').click()`});
     await cdp.call('Runtime.evaluate',{expression:"document.getElementById('check-update').click()"});
     const checked=await until(async()=>{const value=await windowBridgeSnapshot(cdp);return value.update?.state==='available'?value.update:null;},'fixture update check',30000);
     assert.ok(checked.candidateId,'production check must bind the candidate identity');

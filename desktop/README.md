@@ -8,7 +8,9 @@
 | `features/accounts/` | 预览环境的已有账号导入。账号界面复用 `web/features/accounts/`。 |
 | `features/clients/` | 本机客户端发现、接入设置及 Harness 官方 Web 入口。 |
 | `features/connections/` | 网络接口、访问入口、Cloudflare、共享中继与手机配对。 |
-| `features/notifications/` | 会话通知订阅管理。 |
+| `features/devices/` | 登录方式、登录记录、设备累计传输、IP 规则与改密确认。 |
+| `features/notifications/` | 通知通道、通知设置及已关注聊天。通道弹窗和列表开关独立保存。 |
+| `features/maintenance/` | 启动、传输限制、资料目录、更新与日志页面。 |
 | `features/updates/` | 下载、校验与安装更新；可信公钥与更新器一起维护。 |
 | `shared/` | Python 控制器通信、语言同步、原生翻译和敏感字段组件。 |
 | `assets/` | 桌面图标。 |

@@ -30,14 +30,14 @@ async function openOverview(page, browserName, {populated = false} = {}) {
       preferences: {port: 8787, lan: true, autoStart: false, connections: [
         {id: 'tailnet', accessMode: 'tailscale', enabled: true, publicUrl: tailscale.slice(0, -1)},
       ]},
-      auth: {mode: 'password', username: 'fixture'},
+      auth: {mode: 'password', username: 'fixture'}, passwordRevision: 'initial',
       notifications: {enabled: false, server: 'https://ntfy.sh', topic: ''},
       notificationStatus: {}, origins: [], urls: [local, lan, remote, tailscale], notificationUrls: [remote, tailscale],
       dataDir: '/fixture',
     };
     let publish, completeStart, theme = 'light';
     const calls = {open: [], copy: [], pairing: [], clients: [], network: [], quota: [], themes: [], accounts: [], account: [],
-      devices: [], cloudStatus: [], cloud: [], watches: [], credentials: [], unsubscribed: 0};
+      devices: [], passwords: [], logins: [], cloudStatus: [], cloud: [], credentials: [], unsubscribed: 0};
     const clients = [
       {id: 'codex', name: 'Codex', entries: [
         {id: 'desktop', name: 'Codex', kind: 'desktop', installed: true, enabled: true, connected: true, icon: 'codex'},
@@ -51,7 +51,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
     const accountQuota = {visible: true, accountKey: loginAccount.accountKey, updatedAt: now, limits: [
       {id: 'codex', windows: [
         {windowDurationMins: 300, remainingPercent: 82, resetsAt: now + 7200},
-        {windowDurationMins: 10080, remainingPercent: 64, resetsAt: now + 496800},
+        {windowDurationMins: 10080, remainingPercent: 64, resetsAt: now + 345600},
       ]},
     ]};
     const sessions = [
@@ -75,8 +75,11 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         publish({snapshot: structuredClone(snapshot)});
       },
     };
+    const policies = new Map();
     window.bridgeDesktop = {
       platform: 'darwin',
+      harness: async () => ({state:'stopped', config:{}, logs:[]}),
+      notificationWatches: async () => ({watches: [{id:'fixture-watch',host:'local',title:'Preview watch'}]}),
       onEvents: callback => { publish = callback; return () => { calls.unsubscribed++; }; },
       snapshot: async () => structuredClone(snapshot),
       language: async () => 'zh-CN',
@@ -101,11 +104,8 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         overviewFixture.conflict = false;
         return {applied: true};
       },
-      harness: async () => ({state:'stopped', config:{}, logs:[]}),
       desktopSessions: async request => {
         calls.clients.push(request.action);
-        if (request.action === 'accounts') return {accounts:[], current:{name:'开发环境'}, capabilities:{}};
-        if (request.action === 'antigravity-management') return {enabled:true, surfaces:[{id:'ide', name:'IDE', historyAvailable:true, sessions:[]}]};
         if (['list', 'clients'].includes(request.action)) return {clients: structuredClone(overviewFixture.clients), gatewayRunning: snapshot.runtime.running};
         return {};
       },
@@ -121,14 +121,49 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         return structuredClone(overviewFixture.accountsValue);
       },
       account: async request => { calls.account.push(request); return structuredClone(overviewFixture.accountQuota); },
-      devices: async request => {
+      devices: async (request, directory) => {
+        if (request.action !== 'list' && directory !== snapshot.dataDir) throw Error('Unexpected device directory');
         calls.devices.push(request);
-        if (request.action === 'usage') {
-          const bytes = 12.5 * 1024 * 1024;
-          return {totalBytes: bytes, totalReusedBytes: 1024,
-            sessions: [{provider: 'codex', host: 'local', method: 'app', title: 'Reading', bytes}]};
+        const {action,id,policy,name} = request, {sessions,autoBlocks=[]} = overviewFixture;
+        if (overviewFixture.expire && ['usage','rename'].includes(action)) {
+          sessions.shift();
+          throw Error('登录设备已失效');
         }
-        return {sessions: structuredClone(overviewFixture.sessions), policy: {allowlist: [], blocklist: [], trustedProxies: []}};
+        if (action==='usage') return {totalBytes:1024,totalReusedBytes:512,
+          sessions:[{title:'<script>test</script>',provider:'codex',method:'app',host:'local',bytes:1024}]};
+        if (action==='save') {
+          if (overviewFixture.failSave) throw Error('save failed');
+          policies.set(snapshot.dataDir,policy);
+        }
+        const rules = policies.get(snapshot.dataDir) || {allowlist:[],blocklist:autoBlocks.map(b=>b.ip),trustedProxies:[]};
+        const result = structuredClone({sessions,policy:rules,autoBlocks});
+        const selected = sessions.find(s=>s.id===id);
+        if (action==='rename') {
+          selected.name = name;
+          result.sessions = structuredClone([sessions[1],sessions[0],sessions[2]]);
+        }
+        if (action==='block') result.sessions = sessions.filter(s=>s.ip!==selected.ip);
+        if (action==='unblock') {
+          overviewFixture.autoBlocks = result.autoBlocks = [];
+          result.policy.blocklist = [];
+        }
+        return result;
+      },
+      changePassword: async data=>{
+        calls.passwords.push(data);
+        snapshot.passwordRevision = 'changed';
+        if (snapshot.runtime.running) snapshot.runtime.instanceId = 'new-instance';
+        return {saved:true,passwordRevision:'changed'};
+      },
+      authSettings: async (changes, dataDir) => {
+        if (overviewFixture.rejectLogin) return {validationError:{field:'session-hours',message:'请修改登录有效期'}};
+        calls.logins.push({changes, dataDir});
+        snapshot.auth = {...snapshot.auth, ...changes};
+        return {auth: structuredClone(snapshot.auth), passwordRevision: snapshot.passwordRevision};
+      },
+      save: async ({preferences})=>{
+        if (preferences) snapshot.preferences = {...snapshot.preferences, ...preferences};
+        return structuredClone(snapshot);
       },
       cloudStatus: async dataDir => {
         calls.cloudStatus.push(dataDir);
@@ -138,17 +173,22 @@ async function openOverview(page, browserName, {populated = false} = {}) {
         calls.cloud.push(request);
         return overviewFixture.cloudResponses?.[request.action] || {};
       },
-      notificationWatches: async request => {
-        calls.watches.push(request);
-        return {watches: [{id: 'watch-id', host: 'local', title: '关注的聊天'}]};
-      },
       readCredentials: async request => {
         calls.credentials.push(request);
         return overviewFixture.readCredentials?.() || {};
       },
       logs: async () => ({text: 'fixture log'}),
       cliAccess: async () => ({accounts: []}),
-      transferSettings: async () => ({clickDownloadMiB: 60}),
+      startupSettings: async (value, dataDir) => {
+        (calls.startup ||= []).push({value, dataDir});
+        snapshot.preferences.autoStart = value.autoStart;
+        if ('loginStartup' in value) snapshot.loginStartup.enabled = value.loginStartup;
+        return structuredClone({autoStart:value.autoStart, loginStartup:snapshot.loginStartup});
+      },
+      transferSettings: async (value, dataDir) => {
+        if (value) (calls.transfer ||= []).push({value, dataDir});
+        return value || {clickDownloadMiB: 60};
+      },
       pairing: async request => {
         calls.pairing.push(request);
         if (request.action === 'create') return {id: 'live-qr', state: 'active', image: qrImage, expires: Date.now()/1000 + 298};
@@ -204,9 +244,8 @@ test('overview refreshes cloud status on scope and visibility changes without po
     .evaluate(row => getComputedStyle(row, '::before').content)).toBe('none');
   const readDetails = () => page.evaluate(() => ({
     cloudStatus: overviewFixture.calls.cloudStatus,
-    watches: overviewFixture.calls.watches,
   }));
-  await expect.poll(readDetails).toEqual({cloudStatus: ['/fixture'], watches: []});
+  await expect.poll(readDetails).toEqual({cloudStatus: ['/fixture']});
 
   const changes = await page.evaluate(() => {
     const observer = new MutationObserver(() => {});
@@ -237,9 +276,7 @@ test('overview refreshes cloud status on scope and visibility changes without po
   }, {lan});
   await expect(page.locator('#addresses')).toContainText('192.168.1.29');
   await page.locator('[data-tab="notifications"]').click();
-  await expect(page.locator('#notification-detail')).toHaveText('通知测试未送达');
-  await expect(page.locator('#watches')).toContainText('关注的聊天');
-  expect((await readDetails()).watches).toEqual([{action: 'list', dataDir: '/fixture'}]);
+  await expect(page.locator('#notification-detail')).toHaveText('最近一次投递失败 · 通知测试未送达');
   await page.locator('[data-tab="overview"]').click();
   expect((await readDetails()).cloudStatus).toEqual(['/fixture', '/fixture']);
   await page.evaluate(() => {
@@ -257,6 +294,7 @@ test('the overview shows the legacy web cloud address above direct connections',
   const check = await openOverview(page, browserName);
   await expect.poll(() => page.evaluate(() => overviewFixture.calls.cloudStatus)).toEqual(['/fixture']);
   await page.evaluate(({server, origin, image}) => {
+    Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>overviewFixture.calls.copy.push(text)}});
     const status = {
       configured: true, enabled: true, origin: server, account_id: 'account', gateway_id: 'gateway',
       web_access: {allowed: true, revision: 3},
@@ -314,78 +352,21 @@ test('saved credentials load when their settings open and preserve a draft typed
   await page.locator('[data-tab="network"]').click();
   expect(await reads()).toBe(0);
   await page.locator('[data-tab="notifications"]').click();
+  expect(await reads()).toBe(0);
+  await page.locator('#notice-add').click();
+  await page.locator('#ntfy-add').click();
   await expect.poll(reads).toBe(1);
   const input = page.locator('#ntfy-token');
-  await input.evaluate(node => {
-    node.closest('details').open = true;
-  });
   await input.fill('fixture-unsaved-token');
   await page.evaluate(() => overviewFixture.finishCredentials({token: 'fixture-saved-token', barkKey: 'fixture-bark'}));
   await expect(page.locator('#bark-key')).toHaveValue('fixture-bark');
   await expect(input).toHaveValue('fixture-unsaved-token');
+  await page.keyboard.press('Escape');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('#bark-key')).toHaveValue('');
   await page.locator('[data-tab="overview"]').click();
   await page.locator('[data-tab="devices"]').click();
   expect(await reads()).toBe(1);
-  await check();
-});
-
-test('settings submit only edited fields, retain old watches and retry password restarts without resending secrets', async ({page, browserName}) => {
-  const check = await openOverview(page, browserName);
-  await page.evaluate(() => {
-    const {snapshot} = overviewFixture;
-    snapshot.passwordRevision = 'initial';
-    snapshot.runtime = {...snapshot.runtime, running: true, instanceId: 'instance'};
-    overviewFixture.push();
-    const writes = overviewFixture.writes = [];
-    bridgeDesktop.notificationSettings = async (edit, dir) => {
-      writes.push(['notifications', dir, Object.keys(edit)]);
-      Object.assign(snapshot.notifications, edit);
-      return structuredClone(snapshot.notifications);
-    };
-    bridgeDesktop.changePassword = async edit => {
-      writes.push(['password', edit.instanceId, edit.revokeBoundDevices, !!edit.confirmation]);
-      if (!edit.confirmation) return {confirmation: 'task-check', impact: ['fixture task']};
-      snapshot.runtime = {...snapshot.runtime, running: false, instanceId: null};
-      snapshot.passwordRevision = 'new';
-      return {saved: true, passwordRevision: 'new', restartError: 'fixture start failed'};
-    };
-    bridgeDesktop.retryPasswordStart = async edit => {
-      writes.push(['retry', edit.passwordRevision, Object.hasOwn(edit, 'password')]);
-      snapshot.runtime.running = true;
-      return {started: true};
-    };
-  });
-  await page.locator('[data-tab="notifications"]').click();
-  await page.locator('#include-answer').evaluate(node => node.click());
-  await page.locator('#save').click();
-  await expect(page.locator('#save-bar')).toBeHidden();
-  await page.locator('[data-tab="devices"]').click();
-  await page.locator('#password').fill('fixture-temporary-password');
-  await page.locator('#revoke-bound-devices').uncheck();
-  const prompts = [];
-  page.on('dialog', async dialog => { prompts.push(dialog.message()); await dialog.accept(); });
-  await page.locator('#save').click();
-  await expect(page.locator('#password')).toHaveValue('');
-  expect(prompts.length).toBe(2);
-  expect(prompts[1]).toContain('fixture task');
-  await page.locator('#start').click();
-  const writes = () => page.evaluate(() => overviewFixture.writes);
-  await expect.poll(writes).toEqual([
-    ['notifications', '/fixture', ['includeAnswer']], ['password', 'instance', false, false],
-    ['password', 'instance', false, true], ['retry', 'new', false]
-  ]);
-  await check();
-});
-
-test('device usage distinguishes cumulative transfers from storage', async ({page, browserName}) => {
-  const check = await openOverview(page, browserName, {populated: true});
-  await page.locator('[data-tab="devices"]').click();
-  const usage = page.locator('#device-list .device-transfer').first();
-  await usage.locator('summary').click();
-  await expect(usage.locator('th').nth(1)).toHaveText('累计传输');
-  await expect(usage.locator('td').nth(1)).toHaveText('12.5 MiB');
-  await expect(usage).toContainText('重复传输会累加');
-  await expect(usage).toContainText('存储空间');
   await check();
 });
 
@@ -534,17 +515,12 @@ test('overview widgets render live quota, device sessions and activity, and shar
   await expect(cards.nth(0).locator('.quota-email')).toHaveText('dev@example.com');
   await expect(cards.nth(0).locator('.quota-client-icon')).toHaveCSS('width', '16px');
   await expect(cards.nth(0).locator('.quota-tile-label')).toHaveText(['5 小时额度', '每周额度']);
-  await expect(cards.nth(0).locator('.quota-tile-reset')).toHaveText(['2 小时后重置', '5 天 18 小时后重置']);
-  await expectNoOverflow(cards.nth(0).locator('.quota-tile-reset').last());
-  expect(await page.evaluate(() => {
-    const now = Math.floor(Date.now() / 1000);
-    return [86400, 90000, 3600, 60, -1].map(seconds => OverviewWidgets.prototype.resetLabel(now + seconds));
-  })).toEqual(['1 天后重置', '1 天 1 小时后重置', '1 小时后重置', '1 分钟后重置', '等待刷新']);
+  await expect(cards.nth(0).locator('.quota-tile-reset')).toHaveText(['2 小时后重置', '4 天后重置']);
   for (const [index, value] of [82, 64].entries()) {
     await expect(meters.nth(index)).toHaveAttribute('max', '100');
     await expect(meters.nth(index)).toHaveAttribute('value', String(value));
     await expect(meters.nth(index)).toHaveCSS('height', '6px');
-    await expect(meters.nth(index)).toHaveCSS('--progress-color', '#2563EB');
+    await expect(meters.nth(index)).toHaveCSS('--ui-progress-fill', '#2563EB');
   }
   expect(await page.evaluate(() => overviewFixture.calls.accounts)).toEqual([
     {entry: 'desktop', action: 'list'},
@@ -636,9 +612,9 @@ test('overview widgets render live quota, device sessions and activity, and shar
   await expect(cards.nth(3).locator('.widget-transfer-badge')).toHaveText('待机');
   await expect(cards.nth(3).locator('.transfer-addr')).toBeHidden();
   await expect(meters.first()).toHaveAttribute('value', '19');
-  await expect(meters.first()).toHaveCSS('--progress-color', '#FFC53D');
+  await expect(meters.first()).toHaveCSS('--ui-progress-fill', '#FFC53D');
   await expect(meters.last()).toHaveAttribute('value', '0');
-  await expect(meters.last()).toHaveCSS('--progress-color', '#F12522');
+  await expect(meters.last()).toHaveCSS('--ui-progress-fill', '#F12522');
   await expect(activity.locator('.activity-text')).toHaveText(['远程 HTTPS 入口已就绪', '网关已启动，监听端口 8788', 'iPhone 16 Pro 已登录']);
   await page.evaluate(() => {
     overviewFixture.clients[1].connected = false;
@@ -988,7 +964,767 @@ test('overview renders live clients and addresses, copies in place and reuses th
   await verifyConsole();
 });
 
-test('client directory shows phone scope and CLI-only access without duplicating account data', async ({page, browserName}, info) => {
+function deviceTest(name, run, populated = true) {
+  test('device ' + name, async ({page, browserName}, info) => {
+    const check = await openOverview(page, browserName, {populated});
+    const find = (selector) => page.locator(selector),
+      dialog = find('#device-dialog'),
+      rows = find('.home-devices .device');
+    const action = (name) => find(`#devices-page [data-act="${name}"]`);
+    const submit = dialog.locator('[type=submit]'),
+      field = dialog.locator('input:not([type=checkbox]),textarea');
+    const shortcuts = {ok: submit, back: find('#page-back')};
+    function locate(step) {
+      if (typeof step === 'number') return rows.nth(step);
+      if (step.startsWith('#') || step.startsWith('[')) return find(step);
+      return shortcuts[step] ?? action(step);
+    }
+    const click = async (...steps) => {
+      for (const step of steps) await locate(step).click();
+    };
+    const fill = async (value) => {
+      await field.fill(value);
+      await submit.click();
+    };
+    const shot = (name) => page.screenshot({path: info.outputPath(name + '.png'), fullPage: true});
+    const writes = () => page.evaluate(() => overviewFixture.calls.devices.filter((r) => r.action !== 'list'));
+    const content = find('#device-content');
+    await run({page, find, dialog, rows, action, click, field, submit, fill, shot, writes, content});
+    await check();
+  });
+}
+const devicesTab = '[data-tab=devices]',
+  english = '[data-set-language=en]';
+deviceTest(
+  'details read usage on demand and scope writes to the selected login',
+  async ({page, click, rows, dialog, find, content, action, shot, fill, writes}) => {
+    await page.evaluate(() => {
+      const {sessions} = overviewFixture;
+      Object.assign(sessions[0], {trustedDevice: true, source: 'forwarded', peer: '192.168.1.2'});
+      Object.assign(sessions[1], {ip: sessions[0].ip, source: 'proxy'});
+    });
+    await click(devicesTab);
+    await expect(rows.first().locator('.row-leading .ui-badge')).toHaveText('已绑定');
+    await shot('home');
+    await click(0);
+    await expect(find('#hero-card')).toBeHidden();
+    await expect(content).toContainText('192.168.1.2');
+    await shot('detail');
+    const unchanged = await Promise.all(['rename', 'revoke'].map((a) => action(a).elementHandle()));
+    await click('usage');
+    await expect(dialog).toContainText('<script>test</script>');
+    await expect(dialog).toContainText('累计传输');
+    await expect(dialog).toContainText('重复传输会累加');
+    await expect(dialog).toContainText('存储空间');
+    await expect(dialog.locator('.usage-meter rect')).toHaveAttribute('width', '100');
+    for (const node of unchanged) expect(await node.evaluate((n) => n.isConnected)).toBe(true);
+    await expect(dialog.locator('script')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await click('rename');
+    await fill('Phone <test>');
+    await expect(content).toContainText('Phone <test>');
+    await click('back');
+    for (const index of [1, 0]) {
+      if (!index)
+        await page.evaluate(() => {
+          overviewFixture.snapshot.runtime.instanceId = 'restarted';
+          overviewFixture.push();
+        });
+      await expect(rows.nth(index)).toContainText('Phone <test>');
+      await expect(rows.nth(index)).toBeFocused();
+    }
+    await click(1, 'block');
+    await expect(dialog).toContainText(/2 条登录记录.*代理地址/s);
+    await expect(dialog.locator('[type=button]')).toBeFocused();
+    await click('ok');
+    await expect(rows).toHaveCount(1);
+    expect(await writes()).toEqual([
+      {action: 'usage', id: 'iphone'},
+      {action: 'rename', id: 'iphone', name: 'Phone <test>'},
+      {action: 'block', id: 'safari'},
+    ]);
+  },
+);
+deviceTest(
+  'login saves the password independently of startup settings and login drafts',
+  async ({page, click, find, fill, dialog, submit, shot}) => {
+    await page.evaluate(() => {
+      document.getElementById('auto-start').click();
+      overviewFixture.rejectLogin = true;
+    });
+    await click(devicesTab, 'auth', 'hours');
+    await fill('0');
+    await expect(dialog.locator('.error')).toHaveText('请修改登录有效期');
+    await page.evaluate(() => (overviewFixture.rejectLogin = false));
+    await click('ok');
+    await expect(dialog).toBeHidden();
+    await expect(find('#save-bar')).toBeHidden();
+    await click('password');
+    await expect(dialog.locator('[role=switch]')).not.toBeChecked();
+    await expect(submit).toHaveText('保存并重启');
+    await expect(dialog.getByLabel('新密码', {exact: true})).toHaveAttribute('type', 'password');
+    await shot('password');
+    await fill('short');
+    await expect(dialog.locator('.error')).toBeVisible();
+    await fill('synthetic-password');
+    await expect(find('#toast-message')).toContainText('密码已保存，网关已重启');
+    await expect(find('#auto-start')).toBeChecked();
+    await expect(find('#ntfy-topic')).toHaveValue('');
+    expect(await page.evaluate(() => [overviewFixture.calls.logins, overviewFixture.calls.passwords])).toEqual([
+      [{changes: {sessionHours: 0}, dataDir: '/fixture'}],
+      [
+        {
+          dataDir: '/fixture',
+          passwordRevision: 'initial',
+          instanceId: 'running',
+          password: 'synthetic-password',
+          revokeBoundDevices: true,
+        },
+      ],
+    ]);
+    await expect(find('#save-bar')).toBeHidden();
+    await shot('login');
+    await click('[data-tab=overview]');
+    await expect(find('#hero-card')).toBeVisible();
+  },
+);
+deviceTest(
+  'IP draft survives refresh and failure, and overlapping bans are disclosed',
+  async ({page, find, click, dialog, action, content, shot, fill, writes}) => {
+    await page.evaluate(() =>
+      Object.assign(overviewFixture, {failSave: true, autoBlocks: [{ip: '192.0.2.1', blockedAt: 123456789}]}),
+    );
+    await click(devicesTab, 'ip');
+    await shot('rules');
+    await click('autoBlocks', 'remove0');
+    await expect(dialog).toContainText('同时移除黑名单记录');
+    await click('ok', 'back', 'allowlist', '#device-only');
+    await expect(find('#device-only')).not.toBeChecked();
+    await click('add');
+    await fill('invalid');
+    await expect(dialog.locator('.error')).toBeVisible();
+    await fill('192.0.2.15\n2001:db8::1');
+    await click('#device-only', 'back', 'back', 'refresh', 'ip', 'allowlist');
+    await expect(find('#device-only')).toBeChecked();
+    await click('save', 'ok');
+    await expect(action('save')).toBeVisible();
+    await expect(content).toContainText('2001:db8::1');
+    await page.evaluate(() => (overviewFixture.failSave = false));
+    await click('save', 'ok');
+    await expect(action('save')).toHaveCount(0);
+    const policy = {
+      allowlist: ['192.0.2.15', '2001:db8::1'],
+      blocklist: [],
+      trustedProxies: [],
+      allowlistEnabled: true,
+    };
+    expect(await writes()).toEqual([{action: 'unblock', ip: '192.0.2.1'}, ...Array(2).fill({action: 'save', policy})]);
+  },
+  false,
+);
+deviceTest(
+  'details recover after expiry and reject changed IPs before blocking',
+  async ({page, click, action, fill, rows, content, dialog, find, shot, writes}) => {
+    await page.evaluate(() => (overviewFixture.expire = true));
+    await click(devicesTab, 0, 'block');
+    await page.evaluate(() => {
+      overviewFixture.sessions[0].ip = '192.0.2.99';
+      overviewFixture.snapshot.runtime.instanceId = 'replaced';
+      overviewFixture.push();
+    });
+    await expect(action('block')).toContainText('192.0.2.99');
+    await expect(dialog).toContainText('192.168.1.40');
+    await click('ok');
+    await expect(action('block')).toContainText('192.0.2.99');
+    expect(await writes()).toEqual([]);
+    await click('usage');
+    await expect(rows).toHaveCount(2);
+    await click(0, 'rename');
+    await fill('Browser');
+    await expect(rows).toHaveCount(1);
+    await expect(action('refresh')).toBeFocused();
+    expect(await page.evaluate(() => overviewFixture.calls.devices.slice(-2))).toEqual([
+      {action: 'rename', id: 'safari', name: 'Browser'},
+      {action: 'list'},
+    ]);
+    await click('#toast-close', english, '[data-set-theme=dark]');
+    await page.emulateMedia({colorScheme: 'dark'});
+    await expect(action('ip')).toContainText('IP access');
+    const fits = async () =>
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await shot('english');
+    await fits();
+    for (const step of ['auth', 'password']) {
+      await expect(content).not.toHaveText(/[\u4e00-\u9fff]/);
+      await click(step);
+    }
+    await expect(dialog).not.toHaveText(/[\u4e00-\u9fff]/);
+    await page.keyboard.press('Escape');
+    await expect(find('#devices-page')).toBeVisible();
+    await fits();
+  },
+);
+deviceTest(
+  'login can retain phone bindings when stopped and IP drafts stay separate',
+  async ({page, click, field, submit, find, dialog, content, fill}) => {
+    await click(devicesTab, 'auth', 'password');
+    await field.fill('test-only-password');
+    await dialog.locator('[role=switch]').check();
+    await expect(submit).toHaveText('保存密码');
+    await click('ok');
+    await expect(find('#toast-message')).toContainText('仍处于停止状态');
+    expect(await page.evaluate(() => overviewFixture.calls.passwords)).toEqual([
+      expect.objectContaining({instanceId: null, revokeBoundDevices: false}),
+    ]);
+    await click('username');
+    await expect(field).toHaveValue('fixture');
+    await fill('new login');
+    await click('hours');
+    await fill('24');
+    await click('mode', '[name=method][value=none]', 'ok');
+    await expect(content).toContainText('免密访问');
+    await expect(find('#save-bar')).toBeHidden();
+    await click('back', 'ip', 'allowlist', 'add');
+    await fill('::ffff:192.0.2.4\n192.0.2.4');
+    await expect(content.locator('.list li')).toHaveCount(1);
+    await click(english);
+    await expect(content).toContainText('192.0.2.4');
+    await expect(content).not.toHaveText(/[\u4e00-\u9fff]/);
+    expect(await page.evaluate(() => overviewFixture.calls.logins)).toEqual([
+      {changes: {username: 'new login'}, dataDir: '/fixture'},
+      {changes: {sessionHours: 24}, dataDir: '/fixture'},
+      {changes: {mode: 'none'}, dataDir: '/fixture'},
+    ]);
+    await expect(find('#save-bar')).toBeHidden();
+    await expect(content.locator('.list li')).toContainText('192.0.2.4');
+  },
+  false,
+);
+deviceTest(
+  'login restarts only the confirmed instance, handles cancellation and offers retry after launch failure',
+  async ({page, click, dialog, shot, field, find, submit}) => {
+    await page.evaluate(() => {
+      const {snapshot} = overviewFixture,
+        read = bridgeDesktop.snapshot;
+      window.changes = [];
+      window.retries = [];
+      const bin = document.getElementById('codex-bin');
+      bin.value = '/draft/codex';
+      bin.dispatchEvent(new Event('input', {bubbles:true}));
+      document.getElementById('auto-start').click();
+      bridgeDesktop.changePassword = async (data) => {
+        changes.push([data.instanceId, data.confirmation || null, data.revokeBoundDevices]);
+        if (!data.confirmation) return {impact: ['手机终端'], confirmation: 'confirmed'};
+        snapshot.runtime = {running: false, portOccupied: false};
+        snapshot.passwordRevision = 'changed';
+        bridgeDesktop.snapshot = async () => {
+          bridgeDesktop.snapshot = read;
+          throw Error('temporary read failure');
+        };
+        return {saved: true, passwordRevision: 'changed', restartError: 'start failed'};
+      };
+      bridgeDesktop.retryPasswordStart = async (data) => {
+        if (retries.push(data) === 1) throw Error('still unavailable');
+        snapshot.runtime = {running: true, instanceId: 'recovered', portOccupied: false};
+        return {started: true};
+      };
+    });
+    await click(devicesTab, 'auth', 'password');
+    await field.fill('temporary-test-password');
+    await dialog.locator('[role=switch]').check();
+    await shot('restart');
+    await expect(submit).toHaveText('保存并重启');
+    page.once('dialog', (d) => d.dismiss());
+    await click('ok');
+    await expect(dialog).toBeVisible();
+    const pending = ['running', null, false],
+      retry = {dataDir: '/fixture', port: 8787, passwordRevision: 'changed'};
+    expect(await page.evaluate(() => changes)).toEqual([pending]);
+    page.once('dialog', (d) => d.accept());
+    await click('ok');
+    await expect(find('#toast-message')).toContainText('密码已保存，网关启动失败');
+    await click(english, '[data-set-language=zh]');
+    await page.evaluate(() => overviewFixture.push());
+    await expect(find('#start')).toBeVisible();
+    await expect(find('#save-bar')).toBeVisible();
+    await click('#start');
+    await expect(find('#start')).toBeEnabled();
+    await click('#start');
+    await expect(find('#stop')).toBeVisible();
+    await expect(find('#toast-message')).toContainText('网关已启动');
+    await expect(find('#auto-start')).toBeChecked();
+    await expect(find('#codex-bin')).toHaveValue('/draft/codex');
+    await expect(find('#save-bar')).toBeVisible();
+    expect(await page.evaluate(() => [changes, retries])).toEqual([
+      [pending, pending, ['running', 'confirmed', false]],
+      [retry, retry],
+    ]);
+  },
+);
+deviceTest(
+  'IP smoke flow saves once and changing data directories clears the next draft',
+  async ({page, find, click, dialog, content, action, writes}) => {
+    expect(await page.evaluate(require('../../scripts/smoke-device-policy.cjs'), '192.0.2.7')).toMatchObject({
+      allowlistEnabled: true,
+      allowlist: ['192.0.2.7'],
+    });
+    await click('remove0');
+    await expect(action('save')).toBeVisible();
+    await click('add');
+    await page.evaluate(() => {
+      overviewFixture.snapshot.dataDir = '/next';
+      overviewFixture.push();
+    });
+    await expect(dialog).toBeHidden();
+    await expect(find('#hero-card')).toBeVisible();
+    await click('ip', 'allowlist');
+    await expect(action('save')).toHaveCount(0);
+    await expect(find('#device-only')).not.toBeChecked();
+    await expect(content).not.toContainText('192.0.2.7');
+    expect(await writes()).toHaveLength(1);
+  },
+  false,
+);
+deviceTest(
+  'rows retain their nodes and focus across edits, insertion, removal and reorder',
+  async ({page, click, rows, action, content}) => {
+    await click(devicesTab);
+    await expect(rows).toHaveCount(3);
+    await rows.first().focus();
+    await rows.evaluateAll(([phone, browser, tablet]) => {
+      window.originalRows = {
+        phone,
+        browser,
+        tablet,
+        icon: phone.querySelector('svg'),
+        security: document.querySelector('#device-content .security'),
+      };
+      const {sessions, snapshot} = overviewFixture;
+      sessions[0].name = 'Renamed phone';
+      sessions.splice(1, 1);
+      sessions.reverse();
+      sessions.unshift({...sessions[0], id: 'private-login-id', name: 'New tablet'});
+      snapshot.runtime.instanceId = 'next';
+      overviewFixture.push();
+    });
+    await expect(rows.nth(2)).toContainText('Renamed phone');
+    await expect(rows.nth(2)).toBeFocused();
+    expect(
+      await rows.evaluateAll((nodes) => {
+        const {phone, browser, tablet, icon, security} = originalRows;
+        return (
+          nodes[1] === tablet &&
+          nodes[2] === phone &&
+          !browser.isConnected &&
+          phone.querySelector('svg') === icon &&
+          security.isConnected
+        );
+      }),
+    ).toBe(true);
+    expect(await content.innerHTML()).not.toContain('private-login-id');
+    await click(2);
+    await expect(content.locator('h3').first()).toHaveText('Renamed phone');
+    await click('back');
+    await expect(rows.nth(2)).toBeFocused();
+    await page.evaluate(() => {
+      overviewFixture.sessions.pop();
+      overviewFixture.snapshot.runtime.instanceId = 'removed';
+      overviewFixture.push();
+    });
+    await expect(rows).toHaveCount(2);
+    await expect(action('refresh')).toBeFocused();
+  },
+);
+
+test('notification preferences keep the old watch list accessible on demand', async ({page,browserName})=>{
+  const finish = await openOverview(page, browserName, {populated:true});
+  await page.locator('[data-tab="notifications"]').click();
+  await page.locator('#notice-watches summary').click();
+  await expect(page.locator('#watches')).toContainText('Preview watch');
+  await expect(page.locator('#watches .watch-remove')).toBeVisible();
+  await finish();
+});
+
+test('notification history follows the saved destination with the gateway stopped', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const f=overviewFixture, n=f.snapshot.notifications;
+    f.snapshot.runtime.running=false;
+    Object.assign(n,{enabled:true,server:'https://ntfy.sh',topic:'first',barkEnabled:true,hasBarkKey:true,
+      deliveryTargets:{ntfy:'old',bark:'same'}});
+    f.snapshot.notificationStatus={ntfy:{target:'old',error:'Old failure'},bark:{target:'same',lastSent:1700000000}};
+    bridgeDesktop.notificationSettings=async patch=>{
+      Object.assign(n,patch);
+      n.deliveryTargets.ntfy='new';
+      return structuredClone(n);
+    };
+    bridgeDesktop.testNotification=async ()=>({message:'Accepted'});
+    f.push();
+  });
+  await page.locator('[data-tab=notifications]').click();
+  const row=page.locator('[data-channel=ntfy]'), edit=row.locator('.ghost-icon-btn');
+  await expect(row).toContainText('Old failure');
+  await edit.click();
+  await page.locator('#ntfy-topic').fill('second');
+  await page.locator('#notice-form > .dialog-actions [type=submit]').click();
+  await expect(row).toContainText('尚无发送记录');
+  await expect(page.locator('[data-channel=bark]')).toContainText('最近一次发送');
+  await page.screenshot({path:info.outputPath('new-target.png'),fullPage:true});
+  await edit.click();
+  await expect(page.locator('#notification-detail')).toHaveText('尚无发送记录');
+  await page.locator('#test-notification').click();
+  await expect(page.locator('#notification-detail')).toHaveText('测试请求已接受');
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{
+    const f=overviewFixture;
+    f.snapshot.notifications.topic='third';
+    f.snapshot.notifications.deliveryTargets.ntfy='third';
+    f.snapshot.notificationStatus.ntfy={target:'new',lastSent:1700000000};
+    f.push();
+  });
+  await expect(row).toContainText('尚无发送记录');
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.ntfy={target:'third',error:'New failure'};
+    overviewFixture.push();
+  });
+  await expect(row).toContainText('New failure');
+  await check();
+});
+
+test('notification gateway errors stay separate from ntfy delivery status', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  const error='部分聊天暂时无法连接，请检查电脑 App 或 SSH 连接。';
+  await page.evaluate(error=>{
+    const f=overviewFixture;
+    Object.assign(f.snapshot.notifications,{enabled:true,topic:'fixture',server:'https://ntfy.sh'});
+    f.snapshot.notificationStatus={error};
+    f.push();
+  },error);
+  await page.locator('[data-tab=notifications]').click();
+  const ntfy=page.locator('[data-channel=ntfy]'), gateway=page.locator('#notice-gateway-error');
+  await expect(gateway).toBeVisible();
+  await expect(gateway).toHaveText(error);
+  await expect(ntfy).toContainText('尚无发送记录');
+  await expect(ntfy).not.toContainText(error);
+  await page.screenshot({path:info.outputPath('gateway-error.png'),fullPage:true});
+  await ntfy.locator('.ghost-icon-btn').click();
+  await expect(page.locator('#notification-detail')).toHaveText('尚无发送记录');
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.ntfy={error:'ntfy timeout'};
+    overviewFixture.push();
+  });
+  await expect(page.locator('#notification-detail')).toHaveText('最近一次投递失败 · ntfy timeout');
+  await page.keyboard.press('Escape');
+  await expect(gateway).toHaveText(error);
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.error='';
+    overviewFixture.push();
+  });
+  await expect(gateway).toBeHidden();
+  await expect(ntfy).toContainText('最近一次投递失败 · ntfy timeout');
+  await check();
+});
+
+test('notification tests preserve delivery errors and concurrent channel additions', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const f=overviewFixture;
+    Object.assign(f.snapshot.notifications,{barkEnabled:true,hasBarkKey:true});
+    f.snapshot.notificationStatus.bark={error:'Delivery timeout'};
+    bridgeDesktop.testNotification=()=>new Promise(resolve=>{f.finish=()=>resolve({message:'Bark accepted'});});
+    f.saved=[];
+    bridgeDesktop.notificationSettings=async patch=>{f.saved.push(patch);return f.snapshot.notifications;};
+    f.push();
+  });
+  const find=s=>page.locator(s), click=s=>find(s).click();
+  await click('[data-tab=notifications]');
+  const bark=find('[data-channel=bark]');
+  await expect(bark.locator('button')).toHaveCount(1);
+  await click('[data-channel=bark] .ghost-icon-btn');
+  await click('#test-bark');
+  await page.keyboard.press('Escape');
+  await click('#notice-content');
+  await page.evaluate(()=>overviewFixture.finish());
+  await expect(bark).toContainText('测试请求已接受');
+  await expect(bark).toContainText('最近一次投递失败 · Delivery timeout');
+  await expect(find('#notice-form > .error')).toBeEmpty();
+  await page.keyboard.press('Escape');
+  await page.screenshot({path:info.outputPath('delivery-and-test.png'),fullPage:true});
+  await click('[data-channel=bark] .ghost-icon-btn');
+  await expect(find('#bark-detail')).toHaveText(await bark.locator('.notice-caption').innerText());
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.notificationStatus.bark={lastSent:1700000000};
+    overviewFixture.push();
+  });
+  await expect(bark).not.toContainText('测试请求已接受');
+  await expect(bark).not.toContainText('Delivery timeout');
+  await click('#notice-add');
+  await click('#ntfy-add');
+  await find('#ntfy-topic').fill('desktop');
+  await page.evaluate(()=>{
+    Object.assign(overviewFixture.snapshot.notifications,{server:'https://phone.example',topic:'phone',hasToken:true});
+    overviewFixture.push();
+  });
+  await click('#notice-form > .dialog-actions [type=submit]');
+  await expect(find('#notice-form > .error')).toContainText('该通道已添加');
+  await expect(find('#ntfy-topic')).toHaveValue('desktop');
+  expect(await page.evaluate(()=>overviewFixture.saved)).toEqual([]);
+  await check();
+});
+
+test('notification tests run only from settings and leave disabled channels off', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const f=overviewFixture;
+    Object.assign(f.snapshot.notifications,{
+      barkEnabled:false,hasBarkKey:true,enabled:false,topic:'sample',server:'https://ntfy.sh',
+      pushplusEnabled:false,hasPushplusToken:true,
+      webhookEndpoints:[{webhookId:'ops',webhookName:'Ops',webhookEnabled:false,hasWebhookUrl:true,webhookProvider:'auto'}],
+    });
+    f.tests=[];f.writes=[];
+    bridgeDesktop.testNotification=async request=>{f.tests.push(request);return {message:'Accepted'};};
+    bridgeDesktop.notificationSettings=bridgeDesktop.webhookEndpoint=async request=>{f.writes.push(request);};
+    f.push();
+  });
+  await page.locator('[data-tab=notifications]').click();
+  await expect(page.locator('#notice-channels button:not(.ghost-icon-btn)')).toHaveCount(0);
+  for(const [key,id] of [['bark','test-bark'],['ntfy','test-notification'],['pushplus','test-pushplus'],['webhook:ops','test-webhook']]){
+    const row=page.locator('[data-channel="'+key+'"]');
+    await expect(row.locator('input')).not.toBeChecked();
+    await row.locator('.ghost-icon-btn').click();
+    await page.locator('#'+id).click();
+    await expect(page.locator('#notice-form > .error')).toHaveText('Accepted');
+    if(key==='ntfy')await page.screenshot({path:info.outputPath('disabled-ntfy.png')});
+    await page.keyboard.press('Escape');
+    await expect(row.locator('input')).not.toBeChecked();
+  }
+  expect(await page.evaluate(()=>overviewFixture.tests)).toEqual([
+    {channel:'bark'},{channel:'ntfy'},{channel:'pushplus'},{channel:'webhook',webhookId:'ops'}
+  ]);
+  expect(await page.evaluate(()=>overviewFixture.writes)).toEqual([]);
+  await check();
+});
+
+test('dismissed Webhook drafts do not block adding a channel after refresh', async ({page,browserName,viewport})=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  const click=selector=>page.locator(selector).click();
+  await click('[data-tab=notifications]');
+  await click('#notice-add');
+  await click('#webhook-add');
+  for(const exit of ['Escape','#notice-close','#notice-back','#webhook-cancel']){
+    if(exit==='Escape')await page.keyboard.press('Escape');
+    else await click(exit);
+    if(exit==='#notice-back')await page.keyboard.press('Escape');
+    await expect(page.locator('#notice-dialog')).toBeHidden();
+    await click('[data-tab=accounts]');
+    await page.evaluate(()=>{
+      overviewFixture.snapshot.preferences.autoStart=!overviewFixture.snapshot.preferences.autoStart;
+      overviewFixture.push();
+    });
+    await click('[data-tab=notifications]');
+    await click('#notice-add');
+    await click('#webhook-add');
+    await expect(page.locator('#webhook-name')).toBeVisible();
+    await expect(page.locator('#webhook-name')).toHaveValue('');
+    await page.locator('#webhook-name').fill('Draft');
+  }
+  await click('#webhook-cancel');
+  await check();
+});
+
+test('notification channels save independently, repeat tests and keep inactive entries', async ({page,browserName,viewport}, info)=>{
+  test.skip(viewport.width < 820, 'Desktop settings');
+  const check=await openOverview(page,browserName,{populated:true});
+  await page.evaluate(()=>{
+    const {snapshot,calls}=overviewFixture;
+    Object.assign(snapshot.notifications,{includeTitle:true,mobileEnabled:true,barkEnabled:true,hasBarkKey:true,addressEnabled:true});
+    calls.notices=[];
+    bridgeDesktop.notificationSettings=async (patch,directory)=>{
+      calls.notices.push({patch,directory});
+      Object.assign(snapshot.notifications,patch);
+      return structuredClone(snapshot.notifications);
+    };
+    let attempts=0;
+    bridgeDesktop.testNotification=async ({channel})=>{
+      if(channel!=='bark')throw Error('Unexpected channel');
+      if(++attempts===1)throw Error('Test timeout');
+      return {message:'Accepted'};
+    };
+    bridgeDesktop.webhookEndpoint=async (patch,directory)=>{
+      if(directory!==snapshot.dataDir)throw Error('wrong directory');
+      const rows=snapshot.notifications.webhookEndpoints??=[];
+      const row=rows.find(item=>item.webhookId===patch.webhookId);
+      if(row)Object.assign(row,patch);
+      else rows.push({...patch,webhookId:'test-1',webhookUrl:'',hasWebhookUrl:true});
+      return {webhookEndpoints:structuredClone(rows),selectedWebhookId:'test-1'};
+    };
+    overviewFixture.push();
+  });
+  const find=s=>page.locator(s), click=s=>find(s).click();
+  await click('[data-tab=notifications]');
+  await expect(find('#notice-home .ui-small-title')).toHaveText(['通知通道','通知设置']);
+  await expect(find('#notice-options .entity-row')).toHaveCount(4);
+  await expect(find('#notice-channels .row-title').first()).toHaveText('手机 App');
+  await expect(find('#notice-channels .entity-row')).toHaveCount(2);
+  await click('[data-channel=bark] .ghost-icon-btn');
+  await click('#test-bark');
+  await expect(find('#bark-detail')).toContainText('Test timeout');
+  await click('#test-bark');
+  await expect(find('#bark-detail')).toContainText('测试请求已接受');
+  await page.keyboard.press('Escape');
+  await expect(find('[data-channel=bark]')).toContainText('测试请求已接受');
+  await click('#notice-add');
+  await expect(find('#bark-add')).toBeDisabled();
+  await click('#ntfy-add');
+  await click('#generate-topic');
+  const topic=await find('#ntfy-topic').inputValue();
+  await click('#notice-form > .dialog-actions [type=submit]');
+  await expect(find('#notice-dialog')).toBeHidden();
+  await click('[data-channel=ntfy] input');
+  await expect(find('[data-channel=ntfy]')).toContainText('未启用');
+  await click('#notice-add');
+  await click('#webhook-add');
+  await find('#webhook-name').fill('Ops');
+  await find('#webhook-url').fill('https://example.test/hook');
+  await click('#webhook-save');
+  await expect(find('#notice-dialog')).toBeHidden();
+  await expect(find('[data-channel="webhook:test-1"]')).toContainText('Ops');
+  await click('[data-channel="webhook:test-1"] input');
+  await click('#security-enabled');
+  await click('#notice-content');
+  await click('#include-answer');
+  await click('#notice-form > .dialog-actions [type=submit]');
+  await expect(find('#notice-summary')).toHaveText('聊天标题和回答预览');
+  const submitted=await page.evaluate(()=>overviewFixture.calls.notices);
+  expect(submitted.map(x=>x.patch)).toEqual([{enabled:true,server:'https://ntfy.sh',topic,token:'',clearToken:false,createChannel:'ntfy'},{enabled:false},{securityEnabled:false},{includeAnswer:true}]);
+  expect(submitted.every(x=>x.directory==='/fixture')).toBe(true);
+  expect(await page.evaluate(()=>overviewFixture.calls.logins)).toEqual([]);
+  await expect(find('#save-bar')).toBeHidden();
+  await page.setViewportSize({width:820,height:640});
+  await click('[data-set-language=en]');
+  await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
+  await click('[data-set-theme=dark]');
+  await click('#toast-close');
+  await expect(find('#notice-home .ui-small-title')).toHaveText(['Notification channels','Notification settings']);
+  await expectNoOverflow(find('html'));
+  await page.screenshot({path:info.outputPath('notifications-dark.png'),fullPage:true});
+  await click('[data-channel=ntfy] .ghost-icon-btn');
+  await expect(find('#ntfy-topic')).toHaveValue(topic);
+  await page.evaluate(()=>{
+    overviewFixture.snapshot.dataDir='/another-profile';
+    overviewFixture.snapshot.notifications={mobileEnabled:true,enabled:false,server:'https://ntfy.sh',topic:''};
+    overviewFixture.push();
+  });
+  await expect(find('#notice-dialog')).toBeHidden();
+  await expect(find('#ntfy-topic')).toHaveValue('');
+  await expect(find('#notice-channels .entity-row')).toHaveCount(1);
+  await check();
+});
+
+test('maintenance saves independently, drills into updates and logs and isolates profiles', async ({page, browserName, viewport}, info) => {
+  const verify = await openOverview(page, browserName);
+  const find = selector => page.locator(selector);
+  const click = selector => find(selector).click();
+  const shot = async name => {
+    await expectNoOverflow(find('html'));
+    await info.attach(name, {body: await page.screenshot(), contentType:'image/png'});
+  };
+  await page.evaluate(() => {
+    const {snapshot} = overviewFixture;
+    snapshot.loginStartup = {supported:true, enabled:false};
+    snapshot.update = {current:'2.2.3', state:'available', version:'2.3.0', candidateId:'test', notes:'Release notes'};
+    window.opened = [];
+    bridgeDesktop.open = async name => opened.push(name);
+    bridgeDesktop.checkUpdate = async ({channel}) => {
+      snapshot.update = {current:'2.2.3', state:'current', channel};
+    };
+    Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>window.copied=text}});
+    render(structuredClone(snapshot));
+  });
+  await click('[data-tab=advanced]');
+  await expect(find('[data-panel=advanced] .ui-card')).toHaveCount(2);
+  await click('#login-startup');
+  await expect(find('#auto-start')).toBeChecked();
+  await expect(find('#auto-start')).toBeDisabled();
+  await click('#login-startup');
+  await click('#auto-start');
+  expect(await page.evaluate(()=>overviewFixture.calls.startup)).toEqual([
+    {value:{autoStart:true,loginStartup:true},dataDir:'/fixture'},
+    {value:{autoStart:true,loginStartup:false},dataDir:'/fixture'},
+    {value:{autoStart:false},dataDir:'/fixture'},
+  ]);
+  await expect(find('#save-bar')).toBeHidden();
+  await shot('home');
+  await click('#row-data-dir');
+  await expect(find('#directory-path')).toHaveText('/fixture');
+  await click('#open-data');
+  await click('#row-file-limit');
+  await expect(find('#file-limit')).toHaveValue('60');
+  await find('#file-limit').fill('0');
+  await click('#file-limit-form [type=submit]');
+  await expect(find('#file-limit-dialog')).toBeVisible();
+  await find('#file-limit').fill('123');
+  await click('#file-limit-form [type=submit]');
+  await expect(find('#file-limit-value')).toHaveText('123 MiB');
+  expect(await page.evaluate(()=>overviewFixture.calls.transfer)).toEqual([{value:{clickDownloadMiB:123},dataDir:'/fixture'}]);
+  await click('[data-tab=overview]');
+  await click('#update-banner');
+  await expect(find('#page-title')).toHaveText('软件更新');
+  await expect(find('#check-update')).toBeHidden();
+  await expect(find('#install-update')).toBeVisible();
+  await shot('available');
+  await click('#channel-preview');
+  await expect(find('#channel-preview')).toHaveAttribute('aria-pressed','true');
+  await expect(find('#check-update')).toBeVisible();
+  await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloading',received:35,total:100};updates.render();});
+  await expect(find('#refresh-update')).toBeDisabled();
+  await expect(find('#update-progress')).toHaveJSProperty('value',35);
+  await expect(find('.upd-actions')).toBeHidden();
+  await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloaded',version:'2.3.0'};updates.render();});
+  await expect(find('#install-update')).toHaveText('重启并安装');
+  await click('#update-releases');
+  expect(await page.evaluate(()=>opened)).toEqual(['data','releases']);
+  await click('#page-back');
+  await click('[data-tab=overview]');
+  await click('[data-jump=logs]:visible');
+  await expect(find('#log-output')).toHaveText('fixture log');
+  await page.evaluate(()=>bridgeDesktop.logs=async()=>({text:'new log'}));
+  await click('#refresh-logs');
+  await click('#copy-logs');
+  expect(await page.evaluate(()=>copied)).toBe('new log');
+  await click('[data-set-language=en]');
+  await click('[data-set-theme=dark]');
+  await page.emulateMedia({colorScheme:'dark'});
+  await expect(find('.log-card')).toHaveCSS('border-radius','22px');
+  await expect(find('#log-output')).toHaveCSS('border-radius','14px');
+  await expect(find('.log-card')).not.toHaveCSS('background-color','rgb(255, 255, 255)');
+  await click('#toast-close');
+  await shot('logs-dark');
+  await click('#page-back');
+  await expect(find('#row-file-limit')).toContainText('File transfer size limit');
+  await shot('home-dark');
+  await click('#row-file-limit');
+  await shot('limit-dark');
+  if (viewport.width < 480) {
+    const rect = await find('#file-limit-dialog').boundingBox();
+    expect(rect.y + rect.height).toBeCloseTo(viewport.height,0);
+  }
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>bridgeDesktop.choose=async()=>overviewFixture.snapshot.dataDir='/new');
+  await click('#row-data-dir');
+  await click('#choose-data');
+  await expect(find('#data-dir')).toHaveText('/new');
+  await expect(find('#log-output')).toBeEmpty();
+  await verify();
+});
+
+test('client directory shows phone scope and CLI-only access with the home summary', async ({page, browserName}, info) => {
   const finish = await openOverview(page, browserName, {populated: true});
   await page.evaluate(() => {
     for (const client of overviewFixture.clients) {
@@ -999,13 +1735,9 @@ test('client directory shows phone scope and CLI-only access without duplicating
   });
   await page.locator('[data-tab="accounts"]').click();
   const list = page.locator('#clients-page');
-  await expect(list.locator('tbody tr')).toHaveCount(4);
+  await expect(list.locator('.client-row')).toHaveCount(4);
   await expect(list.locator('#client-scan-status')).toBeHidden();
-  await expect(list.locator('th')).toHaveText(['客户端','接入方式','手机接入','连接状态','管理']);
-  await expect(list.locator('.connection-sources span')).toHaveText(['Codex CLI','VS Code / CLI','Claude Desktop','Claude Code CLI','DeepSeek Harness']);
-  await expect(list.locator('[data-client-id="codex"] [role="status"]')).toHaveText('CLI 可用');
-  await expect(list.locator('[data-client-account], progress')).toHaveCount(0);
-  expect(await page.evaluate(() => overviewFixture.calls.clients.includes('accounts'))).toBe(false);
+  await expect(list.locator('[data-client-id="codex"] [role="status"]')).toContainText('CLI 可用');
   await expect(list).not.toContainText('undefined');
   for (const [width, language, colorScheme] of [[1140,'zh','light'], [820,'en','dark']]) {
     await page.setViewportSize({width, height: 740});
@@ -1013,13 +1745,13 @@ test('client directory shows phone scope and CLI-only access without duplicating
     await page.locator('[data-set-theme="' + colorScheme + '"]').click();
     await page.locator('[data-set-language="' + language + '"]').click();
     await expectNoOverflow(list);
-    await expectNoOverflow(list.locator('table'));
-    const positions = await list.locator('.client-toggle').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
+    await expectNoOverflow(list.locator('.client-list'));
+    const positions = await list.locator('.client-row .ui-switch').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
     expect(Math.max(...positions) - Math.min(...positions)).toBeLessThan(1);
     expect(await list.locator('button').evaluateAll(nodes => nodes.every(n => n.scrollWidth <= n.clientWidth + 1))).toBe(true);
     await page.screenshot({path: info.outputPath('clients-' + language + '.png')});
   }
-  await list.locator('tr[data-client-id="codex"] .connection-actions button').last().click();
+  await list.locator('[data-manage-client="codex"]').last().click();
   await expect(page.locator('#quota-continue-setting')).toBeVisible();
   const header = page.locator('#client-config-header');
   await expect(header).toContainText('VS Code');

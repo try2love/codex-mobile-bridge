@@ -1,4 +1,5 @@
 'use strict';
+const savedSecretValues=new Map();
 let credentialDirectory='',credentialLoad,credentialRevision=0;
 function secretControl(input){
   const wrap=document.createElement('div');wrap.className='secret-control';
@@ -8,26 +9,22 @@ function secretControl(input){
   function label(){eye.setAttribute('aria-label',t(input.type==='password'?'显示凭据':'隐藏凭据'));eye.setAttribute('aria-pressed',String(input.type!=='password'));eye.title=t(input.type==='password'?'显示凭据':'隐藏凭据');}
   eye.onclick=()=>{input.type=input.type==='password'?'text':'password';label();};label();wrap.append(eye);
 }
-function loadVisibleSecrets(){
-  if(activeTab==='notifications'||activeTab==='devices')void loadSavedSecrets();
-}
-async function loadSavedSecrets(force=false){
+function submittedSecret(id){return $(id).value===savedSecretValues.get(id)?'':$(id).value;}
+async function loadSavedSecrets(){
   if(!api.readCredentials||!snapshot)return;
-  if(credentialDirectory===snapshot.dataDir&&!force)return credentialLoad;
+  if(credentialDirectory===snapshot.dataDir)return credentialLoad;
   const directory=snapshot.dataDir,revision=++credentialRevision;credentialDirectory=directory;
   const ids={'ntfy-token':'token','bark-key':'barkKey','pushplus-token':'pushplusToken'};
-  const before=Object.fromEntries(Object.keys(ids).map(id=>[id,savedFields[id]]));
+  const before=Object.fromEntries(Object.keys(ids).map(id=>[id,$(id).value]));
   credentialLoad=(async()=>{
     try{
       const values=await api.readCredentials({});
       if(revision!==credentialRevision||snapshot.dataDir!==directory)return;
       for(const [id,key] of Object.entries(ids)){
         const value=values[key]||'';
+        savedSecretValues.set(id,value);
         if($(id).value===before[id])$(id).value=value;
-        savedFields[id]=value;
       }
-      if(!$('password').value){$('password').placeholder=t('已设置；旧密码无法查看，可填写新密码');$('password').setAttribute('data-i18n-placeholder','已设置；旧密码无法查看，可填写新密码');}
-      updateDirty();
     }catch(error){
       if(revision!==credentialRevision||snapshot.dataDir!==directory)return;
       credentialDirectory='';
@@ -35,8 +32,13 @@ async function loadSavedSecrets(force=false){
     }
   })();return credentialLoad;
 }
-function resetSecretFields(){
+function clearNotificationSecrets(){
   credentialRevision++;credentialDirectory='';credentialLoad=undefined;
-  connectionSecretDraft.clear();connectionSetupState.clear();
-  for(const id of ['password','ntfy-token','bark-key','pushplus-token']){$(id).value='';$(id).type='password';}
+  savedSecretValues.clear();
+  for(const id of ['ntfy-token','bark-key','pushplus-token']){$(id).value='';$(id).type='password';}
+}
+function resetSecretFields(){
+  clearNotificationSecrets();
+  connectionSecretDraft.clear();
+  connectionSetupState.clear();
 }

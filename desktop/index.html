@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'"><title data-i18n="Codex 手机网关">Codex 手机网关</title><link rel="stylesheet" href="shell/style.css"><link rel="stylesheet" href="shared/language.css"><link rel="stylesheet" href="shell/layout.css"><link rel="stylesheet" href="shared/controls.css"><link rel="stylesheet" href="features/connections/network.css"><link rel="stylesheet" href="../web/features/accounts/account.css"><link rel="stylesheet" href="../web/features/accounts/quota-display.css"><link rel="stylesheet" href="../web/features/clients/client-lifecycle.css"><link rel="stylesheet" href="shared/tokens.css"><link rel="stylesheet" href="shared/ui.css"><link rel="stylesheet" href="shell/shell.css"><link rel="stylesheet" href="features/overview/overview.css">
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'"><title data-i18n="Codex 手机网关">Codex 手机网关</title><link rel="stylesheet" href="shell/style.css"><link rel="stylesheet" href="shared/language.css"><link rel="stylesheet" href="shell/layout.css"><link rel="stylesheet" href="shared/controls.css"><link rel="stylesheet" href="features/connections/network.css"><link rel="stylesheet" href="../web/features/accounts/account.css"><link rel="stylesheet" href="../web/features/accounts/quota-display.css"><link rel="stylesheet" href="../web/features/clients/client-lifecycle.css"><link rel="stylesheet" href="shared/tokens.css"><link rel="stylesheet" href="shared/ui.css"><link rel="stylesheet" href="features/clients/clients.css"><link rel="stylesheet" href="shell/shell.css"><link rel="stylesheet" href="features/overview/overview.css"><link rel="stylesheet" href="features/devices/devices.css"><link rel="stylesheet" href="features/notifications/notifications.css"><link rel="stylesheet" href="features/maintenance/maintenance.css">
 <script defer src="../web/shared/brand-icons.js"></script>
 <script defer src="../web/shared/i18n.js"></script>
 <script defer src="../web/shared/dialog-dismiss.js"></script>
@@ -14,6 +14,7 @@
 <script defer src="../web/features/accounts/quota-display.js"></script>
 <script defer src="../web/features/accounts/account.js"></script>
 <script defer src="features/notifications/watches.js"></script>
+<script defer src="features/notifications/notifications.js"></script>
 <script defer src="../web/features/accounts/api-editor.js"></script>
 <script defer src="../web/features/accounts/accounts.js"></script>
 <script defer src="../web/features/accounts/client-accounts.js"></script>
@@ -26,11 +27,18 @@
 <script defer src="../web/shared/quota-continuation.js"></script>
 <script defer src="features/overview/widgets.js"></script>
 <script defer src="features/overview/overview.js"></script>
+<script defer src="features/devices/device-state.js"></script>
+<script defer src="features/devices/devices.js"></script>
+<script defer src="features/maintenance/updates.js"></script>
+<script defer src="features/maintenance/maintenance.js"></script>
 <script defer src="shell/renderer.js"></script>
-<script defer src="../web/features/workspace/file-actions.js"></script>
-<script defer src="features/files/settings.js"></script>
+
 </head>
 <body data-active-tab="overview">
+<svg aria-hidden="true" width="0" height="0" hidden>
+  <symbol id="ui-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></symbol>
+  <symbol id="ui-pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v4m-4 0h8"/></symbol>
+</svg>
 <aside class="nav-rail ui-scope" aria-label="主导航" data-i18n-aria-label="主导航">
 <div class="brand">
   <img class="brand-mark" src="assets/icon.png" data-icon-light="assets/icon.png" data-icon-dark="assets/icon-dark.png" alt="" width="40" height="40">
@@ -79,6 +87,7 @@
   </aside>
 <main>
 <header class="top-bar ui-scope">
+    <button id="page-back" class="ghost-icon-btn" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-7 7 7 7M5 12h15"/></svg></button>
     <h1 class="page-title" id="page-title" data-i18n="概览">概览</h1>
     <div class="top-tools">
       <div class="ui-segment" role="group" aria-label="外观" data-i18n-aria-label="外观">
@@ -303,40 +312,121 @@
       </div>
     </details>
   </div>
-</details></div><article><h2><span data-i18n="登录验证">登录验证</span></h2><div class="two fields"><label><span data-i18n="登录方式">登录方式</span><select id="auth-mode"><option value="password" data-i18n="账号密码">账号密码</option><option value="none" data-i18n="免密访问">免密访问</option></select></label><label><span data-i18n="账号">账号</span><input id="username" autocomplete="off" required></label></div><label><span data-i18n="登录有效期（小时）">登录有效期（小时）</span><input id="session-hours" type="number" min="0" max="87600" step="1" required></label><p class="hint" data-i18n="普通网页登录默认 12 小时；0 表示不自动过期。网页记住登录后，使用时自动续期，闲置 7 天后过期。手机 App 登录或扫码后持续信任。修改账号或登录方式会使登录失效；修改密码时可选择是否保留已绑定手机。">普通网页登录默认 12 小时；0 表示不自动过期。网页记住登录后，使用时自动续期，闲置 7 天后过期。手机 App 登录或扫码后持续信任。修改账号或登录方式会使登录失效；修改密码时可选择是否保留已绑定手机。</p><p class="hint"><span data-i18n="浏览器可能清理长期未使用的登录凭据；“不自动过期”表示网关不设到期时间。">浏览器可能清理长期未使用的登录凭据；“不自动过期”表示网关不设到期时间。</span></p><label><span data-i18n="设置新密码">设置新密码</span><input id="password" type="password" minlength="12" autocomplete="new-password" placeholder="留空保留原密码；至少 12 个字符" data-i18n-placeholder="留空保留原密码；至少 12 个字符"></label><label class="check" id="revoke-bound-devices-option" hidden><input id="revoke-bound-devices" type="checkbox" checked><span data-i18n="同时撤销所有已绑定手机">同时撤销所有已绑定手机</span></label><p class="hint"><span data-i18n="登录设置在下次启动时生效。修改密码会重启正在运行的网关。">登录设置在下次启动时生效。修改密码会重启正在运行的网关。</span></p><button type="button" id="credentials"><span data-i18n="查看首次登录凭据">查看首次登录凭据</span></button></article></section>
-<section data-panel="notifications" hidden>
-<article><h2 data-i18n="登录安全通知">登录安全通知</h2><label class="check"><input id="security-enabled" type="checkbox"><span data-i18n="IP 因连续输错密码被封禁时通知手机">IP 因连续输错密码被封禁时通知手机</span></label><p class="hint" data-i18n="默认开启，使用已启用的通知通道。关闭通知不影响自动封禁；仅可在电脑 App 的登录设备中解除封禁。">默认开启，使用已启用的通知通道。关闭通知不影响自动封禁；仅可在电脑 App 的登录设备中解除封禁。</p><p id="security-notification-state" class="hint" role="status"></p></article>
-<article><h2 data-i18n="网关启动与入口通知">网关启动与入口通知</h2><label class="check"><input id="address-enabled" type="checkbox"><span data-i18n="每次启动网关及入口变化时发送地址">每次启动网关及入口变化时发送地址</span></label><label><span data-i18n="网关名称（可选）">网关名称（可选）</span><input id="address-name" maxlength="80" placeholder="例如：家中电脑" data-i18n-placeholder="例如：家中电脑"></label><p class="hint" data-i18n="向已启用的 PushPlus、Bark、ntfy 发送访问链接，不包含密码或登录令牌，与聊天提醒开关无关。">向已启用的 PushPlus、Bark、ntfy 发送访问链接，不包含密码或登录令牌，与聊天提醒开关无关。</p><p id="address-notification-state" class="hint" role="status"></p><button id="test-address" type="button" data-i18n="发送当前入口测试通知">发送当前入口测试通知</button><p class="hint" data-i18n="请先保存设置并启动网关，再测试手机接收。通知包含已启用的局域网、固定域名和已就绪的临时入口；局域网地址需在同一网络访问。">请先保存设置并启动网关，再测试手机接收。通知包含已启用的局域网、固定域名和已就绪的临时入口；局域网地址需在同一网络访问。</p></article>
-<article class="notification-guide"><details open><summary><span data-i18n="首次接入与测试">首次接入与测试</span></summary><p id="notification-readiness" class="hint"></p>
-<ol class="setup-steps">
-<li><strong><span data-i18n="选择手机推送方式">选择手机推送方式</span></strong><p><span data-i18n="iPhone 推荐安装 Bark，Android 可使用 ntfy。允许系统通知和锁屏显示；两个通道可以同时开启。">iPhone 推荐安装 Bark，Android 可使用 ntfy。允许系统通知和锁屏显示；两个通道可以同时开启。</span></p></li>
-<li><strong><span data-i18n="填写接收信息">填写接收信息</span></strong><p><span data-i18n="Bark：填写手机 App 首页推送地址中的服务地址与 Device Key。ntfy：生成随机主题，并在手机订阅相同服务与主题。">Bark：填写手机 App 首页推送地址中的服务地址与 Device Key。ntfy：生成随机主题，并在手机订阅相同服务与主题。</span></p></li>
-<li><strong><span data-i18n="保存，再发送测试通知">保存，再发送测试通知</span></strong><p><span data-i18n="开启需要的通道，点击底部“保存配置”，再分别发送测试通知。请在手机确认收到；服务接受不等于手机已收到。">开启需要的通道，点击底部“保存配置”，再分别发送测试通知。请在手机确认收到；服务接受不等于手机已收到。</span></p></li>
-<li><strong><span data-i18n="开启聊天提醒">开启聊天提醒</span></strong><p><span data-i18n="启动网关，在手机浏览器刷新并打开聊天，点击“提醒”，勾选“开启聊天提醒”并保存。随后让 Codex 提出一次选择，锁屏检查是否收到待确认通知。">启动网关，在手机浏览器刷新并打开聊天，点击“提醒”，勾选“开启聊天提醒”并保存。随后让 Codex 提出一次选择，锁屏检查是否收到待确认通知。</span></p></li>
-</ol></details>
-<details class="guide-more"><summary><span data-i18n="聊天提醒的测试提示词">聊天提醒的测试提示词</span></summary><p class="mono"><span data-i18n="请用提问工具让我选择“继续测试”或“结束测试”，等待我的回答，不执行任何命令或文件操作。">请用提问工具让我选择“继续测试”或“结束测试”，等待我的回答，不执行任何命令或文件操作。</span></p><p class="hint"><span data-i18n="测试通知只检查手机接收；聊天提醒还需要电脑、网关、原 Codex App 及相关 SSH 连接在线。">测试通知只检查手机接收；聊天提醒还需要电脑、网关、原 Codex App 及相关 SSH 连接在线。</span></p></details>
-<details class="guide-more"><summary><span data-i18n="收不到通知或打不开聊天？">收不到通知或打不开聊天？</span></summary><ul class="guide-checks"><li><span data-i18n="先核对 Bark 服务地址与 Device Key，或 ntfy 服务地址、主题和 Token；自建 Bark 的设备需在该服务注册。">先核对 Bark 服务地址与 Device Key，或 ntfy 服务地址、主题和 Token；自建 Bark 的设备需在该服务注册。</span></li><li><span data-i18n="服务已接受但手机没提示：检查系统通知权限、专注模式和手机网络。Android 还需允许 ntfy 在后台运行。">服务已接受但手机没提示：检查系统通知权限、专注模式和手机网络。Android 还需允许 ntfy 在后台运行。</span></li><li><span data-i18n="通知能收到但聊天打不开：保持网关在线。局域网链接需要手机在同一网络；外网访问需要手机可达的 HTTPS 入口。">通知能收到但聊天打不开：保持网关在线。局域网链接需要手机在同一网络；外网访问需要手机可达的 HTTPS 入口。</span></li></ul></details></article>
-<article><h2><span data-i18n="Bark 推送 · iPhone">Bark 推送 · iPhone</span></h2><label class="check"><input id="bark-enabled" type="checkbox"><span data-i18n="启用 Bark">启用 Bark</span></label>
-<label><span data-i18n="Bark 服务地址">Bark 服务地址</span><input id="bark-server" type="url" placeholder="https://api.day.app"></label>
-<label><span data-i18n="Device Key">Device Key</span><input id="bark-key" type="password" autocomplete="new-password" maxlength="2000"></label><label class="check"><input id="clear-bark-key" type="checkbox"><span data-i18n="清除已保存的 Device Key">清除已保存的 Device Key</span></label>
-<p class="hint"><span data-i18n="例如推送地址 https://api.day.app/你的密钥，服务地址填 https://api.day.app，Device Key 只填你的密钥。支持官方和自建服务；请勿分享密钥。">例如推送地址 https://api.day.app/你的密钥，服务地址填 https://api.day.app，Device Key 只填你的密钥。支持官方和自建服务；请勿分享密钥。</span></p>
-<div class="actions"><button id="test-bark" type="button"><span data-i18n="发送 Bark 测试通知">发送 Bark 测试通知</span></button><button id="bark-help" type="button"><span data-i18n="Bark 安装与使用说明 ↗">Bark 安装与使用说明 ↗</span></button></div><p id="bark-detail" class="hint" role="status"></p></article>
-<article><h2>PushPlus</h2><p class="hint" data-i18n="使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。">使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。</p><p class="hint" data-i18n="PushPlus 需付费实名认证，最低 3.9 元；认证后可使用基础额度，无需另购会员。费用以官方页面为准。">PushPlus 需付费实名认证，最低 3.9 元；认证后可使用基础额度，无需另购会员。费用以官方页面为准。</p><p class="hint" data-i18n="微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。">微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。</p><div class="actions"><button id="pushplus-home" type="button" data-i18n="PushPlus 官网与 Token ↗">PushPlus 官网与 Token ↗</button><button id="pushplus-verify" type="button" data-i18n="实名认证与费用 ↗">实名认证与费用 ↗</button><button id="pushplus-limits" type="button" data-i18n="额度与频率限制 ↗">额度与频率限制 ↗</button></div><label class="check"><input id="pushplus-enabled" type="checkbox"><span data-i18n="启用 PushPlus">启用 PushPlus</span></label><label>Token<input id="pushplus-token" type="password" autocomplete="new-password" maxlength="2000"></label><label class="check"><input id="clear-pushplus-token" type="checkbox"><span data-i18n="清除已保存的 Token">清除已保存的 Token</span></label><button id="test-pushplus" type="button" data-i18n="发送 PushPlus 测试通知">发送 PushPlus 测试通知</button><p id="pushplus-detail" class="hint" role="status"></p></article>
-<article><h2>Webhook</h2><div class="webhook-endpoints"><div id="webhook-endpoint-list" class="webhook-endpoint-list"></div><button id="webhook-add" type="button" data-i18n="添加 Webhook">添加 Webhook</button></div><div id="webhook-editor"><label><span data-i18n="配置名称">配置名称</span><input id="webhook-name" maxlength="80" autocomplete="off"></label><label class="check"><input id="webhook-enabled" type="checkbox"><span data-i18n="启用 Webhook">启用 Webhook</span></label><p class="hint" data-i18n="向 HTTPS Webhook 服务发送通知。">向 HTTPS Webhook 服务发送通知。</p><div class="webhook-provider-field"><div class="webhook-provider-title"><label for="webhook-provider" data-i18n="服务类型">服务类型</label><button id="webhook-use-template" type="button" data-i18n="使用所选模板">使用所选模板</button></div><select id="webhook-provider"><option value="auto" data-i18n="自动识别">自动识别</option><option value="generic" data-i18n="自定义 Webhook">自定义 Webhook</option><option value="feishu" data-i18n="飞书群机器人">飞书群机器人</option><option value="dingtalk" data-i18n="钉钉群机器人">钉钉群机器人</option><option value="discord">Discord</option><option value="telegram">Telegram</option></select></div><p id="webhook-provider-hint" class="hint"></p><label><span data-i18n="接收地址">接收地址</span><div class="webhook-url-row"><input id="webhook-url" type="password" autocomplete="off" maxlength="4096" placeholder="输入 HTTPS 地址" data-i18n-placeholder="输入 HTTPS 地址"><button id="webhook-url-eye" class="plain" type="button" aria-label="显示地址" data-i18n-aria-label="显示地址" data-i18n="显示地址">显示地址</button></div></label><p id="webhook-url-saved" class="hint"></p><label class="check"><input id="clear-webhook-url" type="checkbox"><span data-i18n="清除已保存的地址">清除已保存的地址</span></label><label class="check"><input id="webhook-sign-enabled" type="checkbox"><span data-i18n="启用签名校验">启用签名校验</span></label><p class="hint" data-i18n="签名仅适用于飞书和钉钉机器人。">签名仅适用于飞书和钉钉机器人。</p><label><span data-i18n="签名密钥">签名密钥</span><input id="webhook-sign-secret" type="password" autocomplete="new-password" spellcheck="false"></label><p id="webhook-sign-saved" class="hint"></p><label class="check"><input id="clear-webhook-sign-secret" type="checkbox"><span data-i18n="清除已保存的签名密钥">清除已保存的签名密钥</span></label><details><summary data-i18n="高级设置">高级设置</summary><label><span data-i18n="请求头 JSON（可选）">请求头 JSON（可选）</span><textarea id="webhook-headers" rows="3" spellcheck="false" autocomplete="off" placeholder='{"Authorization":"Bearer …"}'></textarea></label><p id="webhook-headers-saved" class="hint"></p><label class="check"><input id="clear-webhook-headers" type="checkbox"><span data-i18n="清除已保存的请求头">清除已保存的请求头</span></label><label><span data-i18n="JSON 正文模板">JSON 正文模板</span><textarea id="webhook-body-template" rows="6" spellcheck="false"></textarea></label><details><summary data-i18n="可用变量">可用变量</summary><p data-i18n="变量仅用于 JSON 字符串值。">变量仅用于 JSON 字符串值。</p><dl class="webhook-fields"><dt>{{event}}</dt><dd data-i18n="事件类型">事件类型</dd><dt>{{event_id}}</dt><dd data-i18n="事件编号">事件编号</dd><dt>{{title}}</dt><dd data-i18n="聊天标题（可能包含私人信息）">聊天标题（可能包含私人信息）</dd><dt>{{body}}</dt><dd data-i18n="通知正文">通知正文</dd><dt>{{session_name}}</dt><dd data-i18n="会话名称">会话名称</dd><dt>{{url}}</dt><dd data-i18n="访问链接">访问链接</dd><dt>{{client}}</dt><dd data-i18n="客户端">客户端</dd><dt>{{host}}</dt><dd data-i18n="主机">主机</dd><dt>{{count}}</dt><dd data-i18n="数量">数量</dd></dl></details></details><p class="hint" data-i18n="测试只使用已保存配置；HTTP 接受请求不代表下游已收到通知。">测试只使用已保存配置；HTTP 接受请求不代表下游已收到通知。</p><p id="webhook-detail" class="hint" role="status"></p><div class="webhook-actions"><button id="webhook-save" type="button" data-i18n="保存此 Webhook">保存此 Webhook</button><button id="test-webhook" type="button" data-i18n="发送 Webhook 测试请求">发送 Webhook 测试请求</button><button id="webhook-cancel" type="button" data-i18n="取消编辑">取消编辑</button><button id="webhook-delete" type="button" data-i18n="删除配置">删除配置</button></div></div></article>
-<article><h2><span data-i18n="ntfy 推送 · Android">ntfy 推送 · Android</span></h2><label class="check"><input id="ntfy-enabled" type="checkbox"><span data-i18n="启用 ntfy">启用 ntfy</span></label>
-<p><span data-i18n="在手机 ntfy 订阅相同服务与主题。公共匿名主题的 Token 留空；受保护主题按服务要求填写。">在手机 ntfy 订阅相同服务与主题。公共匿名主题的 Token 留空；受保护主题按服务要求填写。</span></p><label><span data-i18n="ntfy 服务地址">ntfy 服务地址</span><input id="ntfy-server" type="url" placeholder="https://ntfy.sh"></label>
-<label><span data-i18n="接收主题">接收主题</span><div class="path"><input id="ntfy-topic" placeholder="点击生成随机主题" maxlength="64" data-i18n-placeholder="点击生成随机主题"><button id="generate-topic" type="button"><span data-i18n="生成随机主题">生成随机主题</span></button></div></label>
-<label><span data-i18n="访问 Token">访问 Token</span><input id="ntfy-token" type="password" autocomplete="new-password"></label><label class="check"><input id="clear-token" type="checkbox"><span data-i18n="清除已保存的 Token">清除已保存的 Token</span></label>
-<p class="hint"><span data-i18n="公共匿名主题没有访问控制，知道主题名的人可读写。请使用随机长名称，首测保留“显示聊天标题”为关闭；正式使用可选择受保护主题。">公共匿名主题没有访问控制，知道主题名的人可读写。请使用随机长名称，首测保留“显示聊天标题”为关闭；正式使用可选择受保护主题。</span></p>
-<div class="actions"><button id="test-notification" type="button"><span data-i18n="发送 ntfy 测试通知">发送 ntfy 测试通知</span></button><button id="ntfy-help" type="button"><span data-i18n="ntfy 手机安装说明 ↗">ntfy 手机安装说明 ↗</span></button></div><p id="notification-detail" class="hint" role="status"></p></article>
-<article><h2 data-i18n="手机 App 接力">手机 App 接力</h2><label class="check"><input id="mobile-enabled" type="checkbox"><span data-i18n="开启手机 App 通知收件箱">开启手机 App 通知收件箱</span></label><p class="hint" data-i18n="保存后，手机 App 可同步最近的任务提醒；聊天的提醒开关继续生效。">保存后，手机 App 可同步最近的任务提醒；聊天的提醒开关继续生效。</p><label class="check"><input id="mobile-app-links" type="checkbox"><span data-i18n="通知链接优先打开手机 App">通知链接优先打开手机 App</span></label><p class="hint" data-i18n="请先在手机 App 保存对应网关。Bark 等通道可跳转到 App；未安装 App 时请关闭此选项，继续使用网页链接。">请先在手机 App 保存对应网关。Bark 等通道可跳转到 App；未安装 App 时请关闭此选项，继续使用网页链接。</p></article>
-<article><h2><span data-i18n="通知内容与跳转">通知内容与跳转</span></h2><p class="hint"><span data-i18n="两个通道共用聊天订阅与完成通知开关，分别发送和重试。通知默认显示聊天标题，可在下方关闭；不包含聊天正文。">两个通道共用聊天订阅与完成通知开关，分别发送和重试。通知默认显示聊天标题，可在下方关闭；不包含聊天正文。</span></p>
-<label><span data-i18n="通知点击后的网关地址">通知点击后的网关地址</span><input id="click-base" type="url" placeholder="留空优先使用固定 HTTPS，再选择临时 HTTPS 或局域网" data-i18n-placeholder="留空优先使用固定 HTTPS，再选择临时 HTTPS 或局域网"></label><label class="check"><input id="include-title" type="checkbox"><span data-i18n="在通知中显示聊天标题">在通知中显示聊天标题</span></label><label class="check"><input id="include-answer" type="checkbox"><span data-i18n="完成通知显示回答预览（可能出现在锁屏）">完成通知显示回答预览（可能出现在锁屏）</span></label>
-<p class="hint"><span data-i18n="手动填写的跳转地址优先；留空自动选择网关入口。局域网链接需要手机在同一网络。临时域名变化后，旧通知的链接可能失效。">手动填写的跳转地址优先；留空自动选择网关入口。局域网链接需要手机在同一网络。临时域名变化后，旧通知的链接可能失效。</span></p></article>
-<article><h2><span data-i18n="已关注聊天">已关注聊天</span></h2><div id="watches" class="watch-list"></div><p class="hint"><span data-i18n="在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。">在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。</span></p></article>
+</details></div></section>
+<section id="notifications-page" class="ui-scope" data-panel="notifications" hidden>
+  <div id="notice-home" class="ui-stack">
+    <div class="ui-small-title-row">
+      <h2 class="ui-small-title" data-i18n="通知通道">通知通道</h2>
+      <div class="ui-small-title-actions">
+        <button type="button" id="notice-help" class="btn is-pill is-surface" data-i18n="接入指南">接入指南</button>
+        <button type="button" id="notice-add" class="btn is-pill is-soft"><span aria-hidden="true">＋</span><span data-i18n="添加通道">添加通道</span></button>
+      </div>
+    </div>
+    <div id="notice-channels" class="ui-card squircle"></div>
+    <p id="notice-gateway-error" class="notice-caption is-failed" role="status" hidden></p>
+    <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="通知设置">通知设置</h2></div>
+    <div class="ui-card squircle" id="notice-options">
+      <label class="entity-row">
+        <span class="row-text"><span class="row-title" data-i18n="登录安全">登录安全</span>
+          <span class="notice-caption" data-i18n="连续输错密码导致 IP 被封禁时通知">连续输错密码导致 IP 被封禁时通知</span>
+          <span id="security-notification-state" class="notice-caption"></span>
+        </span>
+        <input id="security-enabled" class="ui-switch" role="switch" type="checkbox">
+      </label>
+      <div class="entity-row">
+        <label for="address-enabled" class="row-text"><span class="row-title" data-i18n="网关入口通知">网关入口通知</span>
+          <span class="notice-caption" data-i18n="网关启动或入口变化时发送访问地址">网关启动或入口变化时发送访问地址</span>
+          <span class="notice-caption" id="notice-address-error"></span>
+        </label>
+        <button type="button" id="notice-address" class="ghost-icon-btn" aria-label="网关名称与测试" data-i18n-aria-label="网关名称与测试"></button>
+        <input id="address-enabled" type="checkbox" class="ui-switch" role="switch">
+      </div>
+      <button type="button" class="entity-row" id="notice-content"><span class="row-title" data-i18n="通知内容">通知内容</span><span class="notice-caption" id="notice-summary"></span></button>
+      <button type="button" class="entity-row" id="notice-links"><span class="row-title" data-i18n="通知跳转">通知跳转</span><span class="notice-caption" id="notice-target"></span></button>
+    </div>
+  </div>
+  <details class="ui-card notice-watches" id="notice-watches">
+    <summary class="row-title" data-i18n="已关注聊天">已关注聊天</summary>
+    <div class="watch-list" id="watches"></div>
+    <p class="notice-caption" data-i18n="在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。">在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。</p>
+  </details>
 </section>
-<section data-panel="advanced" hidden><article><h2><span data-i18n="启动与数据目录">启动与数据目录</span></h2><label id="login-startup-setting" class="check" hidden><input id="login-startup" type="checkbox"><span data-i18n="登录电脑后自动启动">登录电脑后自动启动</span></label><p id="login-startup-hint" class="hint" hidden data-i18n="开启后，登录电脑时自动启动网关。">开启后，登录电脑时自动启动网关。</p><label class="check"><input id="auto-start" type="checkbox"><span data-i18n="打开 App 时自动启动网关">打开 App 时自动启动网关</span></label><p id="data-dir" class="mono"></p><div class="actions"><button id="open-data" type="button"><span data-i18n="打开目录">打开目录</span></button><button id="choose-data" type="button"><span data-i18n="选择已有网关目录">选择已有网关目录</span></button></div><p class="hint"><span data-i18n="目录内保存网关配置、通知 Token、登录凭据和运行日志。">目录内保存网关配置、通知 Token、登录凭据和运行日志。</span></p></article><article><details class="runtime-paths"><summary><span data-i18n="高级路径设置（通常无需修改）">高级路径设置（通常无需修改）</span></summary><p class="hint"><span data-i18n="Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。">Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。</span></p><label><span data-i18n="Codex 数据目录">Codex 数据目录</span><div class="path"><input id="codex-home"><button type="button" data-pick="codex-home" data-kind="folder"><span data-i18n="选择">选择</span></button></div></label><label><span data-i18n="桌面 IPC 地址">桌面 IPC 地址</span><input id="ipc-path" placeholder="留空自动发现；Windows 可填写命名管道" data-i18n-placeholder="留空自动发现；Windows 可填写命名管道"></label><label><span data-i18n="Codex 可执行文件">Codex 可执行文件</span><div class="path"><input id="codex-bin" placeholder="留空自动发现" data-i18n-placeholder="留空自动发现"><button type="button" data-pick="codex-bin" data-kind="file"><span data-i18n="选择">选择</span></button></div></label><p class="hint"><span data-i18n="网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。">网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。</span></p></details></article></section><div id="save-bar" class="save-bar" hidden><details id="dirty-details"><summary class="dirty-status"><span id="dirty-dot" class="dirty-dot" hidden aria-hidden="true"></span><span id="dirty-label" aria-live="polite"><span data-i18n="配置已保存">配置已保存</span></span></summary><div id="dirty-fields"></div></details><button id="save" class="primary" type="submit"><span data-i18n="保存配置">保存配置</span></button></div></form>
-<section data-panel="devices" hidden><article><div class="section-head"><h2><span data-i18n="登录设备">登录设备</span></h2><button id="refresh-devices" type="button"><span data-i18n="刷新设备列表">刷新设备列表</span></button></div><p class="hint"><span data-i18n="每条记录代表一次浏览器登录。撤销登录会要求重新验证；封禁 IP 会同时阻止使用该 IP 的所有设备，包括重新登录。">每条记录代表一次浏览器登录。撤销登录会要求重新验证；封禁 IP 会同时阻止使用该 IP 的所有设备，包括重新登录。</span></p><div id="device-list" class="device-list"></div><h3 data-i18n="自动封禁 IP">自动封禁 IP</h3><p class="hint" data-i18n="同一 IP 连续输错密码 5 次后永久封禁，重启不会清除。解除后恢复 5 次尝试；白名单不会绕过自动封禁。">同一 IP 连续输错密码 5 次后永久封禁，重启不会清除。解除后恢复 5 次尝试；白名单不会绕过自动封禁。</p><div id="auto-blocks" class="device-list"></div><p class="hint"><span data-i18n="网页无法读取网卡 MAC。手机可能使用私有 MAC，IP 也会随网络变化；共用公网 IP 的设备会一起受到 IP 规则影响。">网页无法读取网卡 MAC。手机可能使用私有 MAC，IP 也会随网络变化；共用公网 IP 的设备会一起受到 IP 规则影响。</span></p></article><article><h2><span data-i18n="IP 访问规则">IP 访问规则</span></h2><form id="device-policy"><label class="check"><input id="allowlist-enabled" type="checkbox"><span data-i18n="仅允许白名单中的 IP">仅允许白名单中的 IP</span></label><div class="two fields"><label><span data-i18n="白名单 · 每行一个 IP">白名单 · 每行一个 IP</span><textarea id="ip-allowlist" rows="4" placeholder="192.168.1.20&#10;2001:db8::1"></textarea></label><label><span data-i18n="黑名单 · 每行一个 IP">黑名单 · 每行一个 IP</span><textarea id="ip-blocklist" rows="4" placeholder="192.168.1.20&#10;2001:db8::1"></textarea></label></div><p class="hint"><span data-i18n="黑名单优先。规则保存后立即生效，被排除的登录会被撤销。规则不影响电脑端管理，可在这里解除限制。">黑名单优先。规则保存后立即生效，被排除的登录会被撤销。规则不影响电脑端管理，可在这里解除限制。</span></p><details><summary><span data-i18n="代理 IP 设置（高级）">代理 IP 设置（高级）</span></summary><label><span data-i18n="可信代理 IP · 每行一个">可信代理 IP · 每行一个</span><textarea id="trusted-proxies" rows="2"></textarea></label><p class="hint"><span data-i18n="仅在使用 NAS 等 HTTPS 反向代理时填写直连网关的代理 IP。代理必须覆盖或追加 X-Forwarded-For；本机 HTTPS 隧道自动受信任。未正确转发时显示代理 IP，封禁它会影响所有经该代理访问的设备。">仅在使用 NAS 等 HTTPS 反向代理时填写直连网关的代理 IP。代理必须覆盖或追加 X-Forwarded-For；本机 HTTPS 隧道自动受信任。未正确转发时显示代理 IP，封禁它会影响所有经该代理访问的设备。</span></p></details><p id="device-feedback" class="hint" role="status"></p><button id="save-device-policy" class="primary" type="submit"><span data-i18n="保存 IP 规则">保存 IP 规则</span></button></form></article></section>
+<section data-panel="advanced" class="maintenance ui-scope ui-stack" hidden>
+    <div class="ui-group">
+      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="常规">常规</h2></div>
+      <div class="ui-card squircle">
+        <label class="entity-row" id="login-startup-setting" hidden>
+          <span class="row-text">
+            <span class="row-title" data-i18n="登录电脑后自动启动网关">登录电脑后自动启动网关</span>
+            <span class="row-caption" id="login-startup-hint"></span>
+          </span>
+          <input id="login-startup" aria-describedby="login-startup-hint" class="ui-switch" type="checkbox" role="switch">
+        </label>
+
+        <label class="entity-row">
+          <span class="row-text">
+            <span class="row-title" data-i18n="打开应用时自动启动网关">打开应用时自动启动网关</span>
+            </span>
+          <input id="auto-start" class="ui-switch" type="checkbox" role="switch" checked>
+        </label>
+
+        <button type="button" class="entity-row" id="row-data-dir" aria-haspopup="dialog" aria-controls="data-dir-dialog">
+          <span class="row-text">
+            <span class="row-title" data-i18n="网关数据目录">网关数据目录</span>
+            <span class="row-caption is-mono" id="data-dir"></span>
+          </span>
+          <span class="row-end"><span class="chevron" aria-hidden="true">›</span></span>
+        </button>
+
+        <button type="button" class="entity-row" id="row-file-limit" aria-haspopup="dialog" aria-controls="file-limit-dialog">
+          <span class="row-text">
+            <span class="row-title" data-i18n="文件传输大小阈值">文件传输大小阈值</span>
+            <span class="row-caption" data-i18n="目录上传与点击下载上限">目录上传与点击下载上限</span>
+          </span>
+          <span class="row-end">
+            <span class="row-value tabular" id="file-limit-value"></span>
+            <span class="chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div class="ui-group">
+      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="维护">维护</h2></div>
+      <div class="ui-card squircle">
+        <button type="button" class="entity-row" data-jump="updates">
+          <span class="row-text">
+            <span class="row-title-line">
+              <span class="row-title" data-i18n="软件更新">软件更新</span>
+              <span class="ui-badge is-blue" id="home-upd-badge" hidden></span>
+            </span>
+            <span class="row-caption tabular" id="home-upd-caption"></span>
+          </span>
+          <span class="row-end">
+            <span class="row-value tabular" id="home-upd-value"></span>
+            <span class="chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
+
+        <button type="button" class="entity-row" data-jump="logs">
+          <span class="row-text">
+            <span class="row-title" data-i18n="网关运行日志">网关运行日志</span>
+          </span>
+          <span class="row-end"><span class="chevron" aria-hidden="true">›</span></span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+<section id="codex-paths" data-panel="accounts" data-client-config="codex" hidden>
+<article><details class="runtime-paths" id="codex-home-container"><summary><span data-i18n="高级路径设置（通常无需修改）">高级路径设置（通常无需修改）</span></summary><p class="hint"><span data-i18n="Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。">Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。</span></p><label><span data-i18n="Codex 数据目录">Codex 数据目录</span><div class="path"><input id="codex-home"><button type="button" data-pick="codex-home" data-kind="folder"><span data-i18n="选择">选择</span></button></div></label><label><span data-i18n="桌面 IPC 地址">桌面 IPC 地址</span><input id="ipc-path" placeholder="留空自动发现；Windows 可填写命名管道" data-i18n-placeholder="留空自动发现；Windows 可填写命名管道"></label><label><span data-i18n="Codex 可执行文件">Codex 可执行文件</span><div class="path"><input id="codex-bin" placeholder="留空自动发现" data-i18n-placeholder="留空自动发现"><button type="button" data-pick="codex-bin" data-kind="file"><span data-i18n="选择">选择</span></button></div></label><p class="hint"><span data-i18n="网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。">网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。</span></p></details></article>
+</section>
+<div id="save-bar" class="save-bar" hidden><details id="dirty-details"><summary class="dirty-status"><span id="dirty-dot" class="dirty-dot" hidden aria-hidden="true"></span><span id="dirty-label" aria-live="polite"><span data-i18n="配置已保存">配置已保存</span></span></summary><div id="dirty-fields"></div></details><button id="save" class="primary" type="submit"><span data-i18n="保存配置">保存配置</span></button></div></form>
+<section data-panel="devices" id="devices-page" class="ui-scope" hidden>
+  <div id="device-progress" role="status"></div>
+  <div id="device-content"></div>
+  <dialog id="device-dialog" class="ui-dialog ui-form-dialog squircle" aria-labelledby="device-question"></dialog>
+</section>
 <section data-panel="accounts" hidden><article id="accounts-content"></article><section id="quota-continue-setting" class="accounts-quota-continuation" hidden><label class="check"><input id="quota-continue-enabled" type="checkbox" role="switch" disabled aria-describedby="quota-continue-hint"><span data-i18n="额度恢复后自动继续">额度恢复后自动继续</span></label><p id="quota-continue-hint" class="hint" data-i18n="默认关闭。适用于本机默认 Codex 桌面账号的额度中断任务；可排除具体聊天。">默认关闭。适用于本机默认 Codex 桌面账号的额度中断任务；可排除具体聊天。</p><p id="quota-continue-status" class="account-muted hint" role="status" aria-live="polite"></p><p id="quota-continue-error" class="error" role="status"></p><div id="quota-continue-tasks" hidden></div></section></section>
 
 <section data-panel="desktop-sessions" id="desktop-connections" hidden>
@@ -355,10 +445,84 @@
 <button type="submit" data-i18n="保存 Harness 配置">保存 Harness 配置</button></form>
 <p class="hint" data-i18n="停止 Harness 或网关会中断 Harness 中正在运行的任务。">停止 Harness 或网关会中断 Harness 中正在运行的任务。</p><details><summary data-i18n="运行日志">运行日志</summary><pre></pre></details>
 </article></section>
-<section data-panel="updates" hidden><article><h2 data-i18n="应用更新">应用更新</h2><p id="update-version" class="mono"></p><label><span data-i18n="查看更新渠道">查看更新渠道</span><select id="update-channel"><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label><p class="hint" data-i18n="选择渠道只检查版本；点击安装后才会替换应用。后台检查始终使用当前应用的渠道。">选择渠道只检查版本；点击安装后才会替换应用。后台检查始终使用当前应用的渠道。</p><p id="update-state" role="status"></p><progress id="update-progress" max="100" hidden></progress><div class="actions"><button id="check-update" data-i18n="检查更新">检查更新</button><button id="skip-update" data-i18n="跳过此版本" hidden>跳过此版本</button><button id="install-update" class="primary" data-i18n="更新并重启" hidden>更新并重启</button><button id="update-releases" data-i18n="版本发布记录 ↗">版本发布记录 ↗</button></div><p class="hint" data-i18n="更新会短暂断开手机连接，随后恢复网关。登录、网络配置和关注聊天会保留。">更新会短暂断开手机连接，随后恢复网关。登录、网络配置和关注聊天会保留。</p><p class="hint" data-i18n="临时 HTTPS 地址会随网关重启变化，请重新打开最新地址。">临时 HTTPS 地址会随网关重启变化，请重新打开最新地址。</p><p id="update-address-state" class="hint" role="status"></p><button type="button" data-jump="notifications" data-i18n="配置并测试入口通知">配置并测试入口通知</button><pre id="update-notes" hidden></pre><p id="update-result" role="status" hidden></p></article>
-<article id="update-versions"><div class="section-head"><h2 data-i18n="历史版本与安装包">历史版本与安装包</h2><button id="update-versions-refresh" type="button" data-i18n="刷新">刷新</button></div><p id="update-versions-platform" class="hint"></p><p class="hint" data-i18n="选择版本只查看安装包。下载会保留缓存，安装需单独确认。">选择版本只查看安装包。下载会保留缓存，安装需单独确认。</p><div class="update-version-fields"><label><span data-i18n="发布渠道">发布渠道</span><select id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label><label><span data-i18n="版本">版本</span><select id="update-versions-version" disabled></select></label><label><span data-i18n="安装包格式">安装包格式</span><select id="update-versions-asset" disabled></select></label></div><p id="update-versions-state" class="hint" role="status" aria-live="polite"></p><p id="update-versions-package" class="mono"></p><div class="actions"><button id="update-versions-download" type="button" data-i18n="下载所选安装包" disabled>下载所选安装包</button><button id="update-versions-install" type="button" class="primary" data-i18n="切换版本并重启" disabled>切换版本并重启</button></div></article>
-<article id="update-cache"><h2 data-i18n="下载缓存">下载缓存</h2><p class="hint" data-i18n="安装后的更新包会保留在此，可按需删除以释放空间。">安装后的更新包会保留在此，可按需删除以释放空间。</p><div class="update-cache-toolbar"><label class="check"><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label><span id="update-cache-summary" class="hint"></span><div class="actions"><button id="update-cache-refresh" type="button" data-i18n="刷新">刷新</button><button id="update-cache-delete" type="button" data-i18n="删除所选" disabled>删除所选</button></div></div><p id="update-cache-state" class="hint" role="status" aria-live="polite"></p><div id="update-cache-list" class="update-cache-list"></div></article></section>
-<section data-panel="logs" hidden><div class="section-head"><div><h2><span data-i18n="网关运行日志">网关运行日志</span></h2><p class="hint"><span data-i18n="各日志来源内最新记录在最上方，同一错误的详细堆栈保持原顺序。">各日志来源内最新记录在最上方，同一错误的详细堆栈保持原顺序。</span></p></div><button id="refresh-logs"><span data-i18n="刷新日志">刷新日志</span></button></div><pre id="log-output"><span data-i18n="暂无日志">暂无日志</span></pre></section>
+<section data-panel="updates" class="maintenance ui-scope ui-stack" hidden>
+    <div class="ui-card squircle">
+      <div class="upd-panel">
+        <div class="upd-head">
+          <div class="row-text">
+            <div class="row-title-line">
+              <span class="upd-ver tabular" id="update-version"></span>
+              <span class="ui-badge is-jade" id="update-status" role="status"></span>
+            </div>
+            <span class="row-caption" id="update-state" role="status"></span>
+          </div>
+
+          <div class="upd-head-tools">
+            <button type="button" class="ghost-icon-btn" id="refresh-update" aria-label="重新检查更新" data-i18n-aria-label="重新检查更新" data-i18n-title="重新检查更新">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
+            </button>
+            <div class="ui-segment" role="group" aria-label="更新渠道" data-i18n-aria-label="更新渠道" id="update-channel">
+              <button type="button" id="channel-stable" aria-pressed="true" data-i18n="稳定版">稳定版</button>
+              <button type="button" id="channel-preview" aria-pressed="false" data-i18n="预览版">预览版</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="update-result" class="upd-banner" hidden></div>
+        <div class="upd-progress-block" id="update-download" hidden>
+          <span class="row-caption tabular" id="update-progress-label"></span>
+          <progress id="update-progress" aria-labelledby="update-progress-label" class="ui-progress" max="100"></progress>
+        </div>
+        <pre class="upd-notes" id="update-notes" hidden></pre>
+        <div class="upd-actions">
+          <button type="button" class="btn is-primary squircle" id="install-update" hidden></button>
+          <button type="button" class="btn is-soft squircle" id="check-update" data-i18n="检查更新">检查更新</button>
+          <button type="button" class="btn is-secondary squircle" id="skip-update" hidden data-i18n="跳过此版本">跳过此版本</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="ui-card squircle">
+      <button type="button" class="entity-row" id="row-versions" aria-haspopup="dialog" aria-controls="update-versions">
+        <span class="row-text">
+          <span class="row-title" data-i18n="历史版本与安装包">历史版本与安装包</span>
+        </span>
+        <span class="row-end">
+          <span class="row-value" id="update-versions-platform"></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </span>
+      </button>
+
+      <button type="button" class="entity-row" id="row-cache" aria-haspopup="dialog" aria-controls="update-cache">
+        <span class="row-text">
+          <span class="row-title" data-i18n="下载缓存">下载缓存</span>
+        </span>
+        <span class="row-end">
+          <span class="row-value tabular" id="cache-summary"></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </span>
+      </button>
+
+      <button type="button" class="entity-row" id="update-releases">
+        <span class="row-text">
+          <span class="row-title" data-i18n="更新发布页">更新发布页</span>
+          <span class="row-caption" data-i18n="提供最新版本与历史版本的查看与下载">提供最新版本与历史版本的查看与下载</span>
+        </span>
+        <span class="row-end"><span class="row-value">↗</span></span>
+      </button>
+    </div>
+
+  </section>
+<section data-panel="logs" class="maintenance ui-scope ui-stack" hidden>
+    <div class="logs-toolbar">
+      <button type="button" class="btn is-pill is-surface" id="copy-logs" disabled data-i18n="复制">复制</button>
+      <button type="button" class="btn is-pill is-soft" id="refresh-logs" data-i18n="刷新日志">刷新日志</button>
+    </div>
+    <div class="ui-card squircle log-card">
+      <pre id="log-output" class="log-viewport" tabindex="0"></pre>
+    </div>
+  </section>
+
 <dialog class="network-dialog ui-dialog" id="port-dialog" aria-labelledby="port-dialog-title"><h2 id="port-dialog-title"><span data-i18n="网关端口">网关端口</span></h2><label><span data-i18n="监听端口">监听端口</span><input id="port" type="number" min="1" max="65535" required></label><div class="actions"><button class="gateway-button" type="button" data-network-close data-i18n="取消">取消</button><button type="button" class="gateway-button primary" data-network-save="port" data-i18n="保存">保存</button></div></dialog>
 <dialog class="network-dialog network-pairing ui-dialog squircle" id="network-pairing" aria-labelledby="network-pairing-title">
   <div class="dialog-head">
@@ -373,11 +537,74 @@
   </div>
   <p class="dialog-note" id="network-pairing-note" data-i18n="使用 Bridge App 或手机相机扫码登录">使用 Bridge App 或手机相机扫码登录</p>
   <div class="dialog-actions">
-    <button type="button" id="pairing-download" class="btn btn-secondary squircle" data-i18n="下载 App">下载 App</button>
-    <button type="button" id="pairing-copy" class="btn btn-primary squircle" data-i18n="复制地址">复制地址</button>
+    <button type="button" id="pairing-download" class="btn is-secondary squircle" data-i18n="下载 App">下载 App</button>
+    <button type="button" id="pairing-copy" class="btn is-primary squircle" data-i18n="复制地址">复制地址</button>
   </div>
 </dialog>
 </main>
+<dialog id="notice-dialog" class="ui-dialog ui-form-dialog ui-scope squircle" aria-labelledby="notice-heading">
+  <form id="notice-form" novalidate>
+    <div class="dialog-head">
+      <button type="button" id="notice-back" class="ghost-icon-btn" aria-label="返回" data-i18n-aria-label="返回" hidden>‹</button>
+      <h2 id="notice-heading"></h2>
+      <button type="button" id="notice-close" class="dialog-close" aria-label="关闭" data-i18n-aria-label="关闭">×</button>
+    </div>
+    <div id="notice-picker" class="ui-card squircle" hidden>
+      <button type="button" class="entity-row" id="bark-add">Bark</button>
+      <button type="button" class="entity-row" id="ntfy-add">ntfy</button>
+      <button type="button" class="entity-row" id="pushplus-add">PushPlus</button>
+      <button type="button" class="entity-row" id="webhook-add">Webhook</button>
+    </div>
+<div class="notice-block" data-editor="guide" hidden>
+<details open><summary><span data-i18n="首次接入与测试">首次接入与测试</span></summary><p id="notification-readiness" class="hint"></p>
+<ol class="setup-steps">
+<li><strong><span data-i18n="选择手机推送方式">选择手机推送方式</span></strong><p><span data-i18n="iPhone 推荐安装 Bark，Android 可使用 ntfy。允许系统通知和锁屏显示；多个通道可以同时开启。">iPhone 推荐安装 Bark，Android 可使用 ntfy。允许系统通知和锁屏显示；多个通道可以同时开启。</span></p></li>
+<li><strong><span data-i18n="填写接收信息">填写接收信息</span></strong><p><span data-i18n="Bark：填写手机 App 首页推送地址中的服务地址与 Device Key。ntfy：生成随机主题，并在手机订阅相同服务与主题。">Bark：填写手机 App 首页推送地址中的服务地址与 Device Key。ntfy：生成随机主题，并在手机订阅相同服务与主题。</span></p></li>
+<li><strong><span data-i18n="保存，再发送测试通知">保存，再发送测试通知</span></strong><p><span data-i18n="保存后，点通道右侧的齿轮发送测试通知。通道关闭时也能测试。请在手机上确认是否收到。">保存后，点通道右侧的齿轮发送测试通知。通道关闭时也能测试。请在手机上确认是否收到。</span></p></li>
+<li><strong><span data-i18n="开启聊天提醒">开启聊天提醒</span></strong><p><span data-i18n="启动网关，在手机上打开聊天菜单，点“聊天通知设置”，选择请求处理通知和运行完毕通知。全会话通知可以在设置中调整。">启动网关，在手机上打开聊天菜单，点“聊天通知设置”，选择请求处理通知和运行完毕通知。全会话通知可以在设置中调整。</span></p></li>
+</ol></details>
+<details class="guide-more"><summary><span data-i18n="聊天提醒的测试提示词">聊天提醒的测试提示词</span></summary><p class="mono"><span data-i18n="请用提问工具让我选择“继续测试”或“结束测试”，等待我的回答，不执行任何命令或文件操作。">请用提问工具让我选择“继续测试”或“结束测试”，等待我的回答，不执行任何命令或文件操作。</span></p><p class="hint"><span data-i18n="测试通知只检查手机接收；聊天提醒还需要电脑、网关、原 Codex App 及相关 SSH 连接在线。">测试通知只检查手机接收；聊天提醒还需要电脑、网关、原 Codex App 及相关 SSH 连接在线。</span></p></details>
+<details class="guide-more"><summary><span data-i18n="收不到通知或打不开聊天？">收不到通知或打不开聊天？</span></summary><ul class="guide-checks"><li><span data-i18n="先核对 Bark 服务地址与 Device Key，或 ntfy 服务地址、主题和 Token；自建 Bark 的设备需在该服务注册。">先核对 Bark 服务地址与 Device Key，或 ntfy 服务地址、主题和 Token；自建 Bark 的设备需在该服务注册。</span></li><li><span data-i18n="服务已接受但手机没提示：检查系统通知权限、专注模式和手机网络。Android 还需允许 ntfy 在后台运行。">服务已接受但手机没提示：检查系统通知权限、专注模式和手机网络。Android 还需允许 ntfy 在后台运行。</span></li><li><span data-i18n="通知能收到但聊天打不开：保持网关在线。局域网链接需要手机在同一网络；外网访问需要手机可达的 HTTPS 入口。">通知能收到但聊天打不开：保持网关在线。局域网链接需要手机在同一网络；外网访问需要手机可达的 HTTPS 入口。</span></li></ul></details>
+</div>
+<div class="notice-block" data-editor="address" hidden>
+<label class="ui-field-block"><span data-i18n="网关名称（可选）">网关名称（可选）</span><input class="ui-textfield squircle" id="address-name" maxlength="80" placeholder="例如：家中电脑" data-i18n-placeholder="例如：家中电脑"></label><p class="hint" data-i18n="通过已启用的推送通道发送访问链接，不包含密码或登录令牌。">通过已启用的推送通道发送访问链接，不包含密码或登录令牌。</p><p id="address-notification-state" class="hint" role="status"></p><button class="btn is-soft is-pill" id="test-address" type="button" data-i18n="发送当前入口测试通知">发送当前入口测试通知</button><p class="hint" data-i18n="请先保存设置并启动网关，再测试手机接收。通知包含已启用的局域网、固定域名和已就绪的临时入口；局域网地址需在同一网络访问。">请先保存设置并启动网关，再测试手机接收。通知包含已启用的局域网、固定域名和已就绪的临时入口；局域网地址需在同一网络访问。</p>
+</div>
+<div class="notice-block" data-editor="mobile" hidden>
+<h2 data-i18n="手机 App 接力">手机 App 接力</h2><label class="check"><input class="ui-switch" role="switch" id="mobile-enabled" type="checkbox"><span data-i18n="开启手机 App 通知收件箱">开启手机 App 通知收件箱</span></label><p class="hint" data-i18n="保存后，手机 App 可同步最近的任务提醒；聊天的提醒开关继续生效。">保存后，手机 App 可同步最近的任务提醒；聊天的提醒开关继续生效。</p><label class="check"><input class="ui-switch" role="switch" id="mobile-app-links" type="checkbox"><span data-i18n="通知链接优先打开手机 App">通知链接优先打开手机 App</span></label><p class="hint" data-i18n="请先在手机 App 保存对应网关。Bark 等通道可跳转到 App；未安装 App 时请关闭此选项，继续使用网页链接。">请先在手机 App 保存对应网关。Bark 等通道可跳转到 App；未安装 App 时请关闭此选项，继续使用网页链接。</p>
+</div>
+<div class="notice-block" data-editor="content" hidden>
+<label class="check"><input class="ui-switch" role="switch" id="include-title" type="checkbox"><span data-i18n="在通知中显示聊天标题">在通知中显示聊天标题</span></label><label class="check"><input class="ui-switch" role="switch" id="include-answer" type="checkbox"><span data-i18n="完成通知显示回答预览（可能出现在锁屏）">完成通知显示回答预览（可能出现在锁屏）</span></label>
+</div>
+<div class="notice-block" data-editor="links" hidden>
+<label class="check"><input class="ui-switch" role="switch" type="checkbox" id="notice-open-app"><span data-i18n="通知链接优先打开手机 App">通知链接优先打开手机 App</span></label>
+<label class="ui-field-block"><span data-i18n="通知点击后的网关地址">通知点击后的网关地址</span><input class="ui-textfield squircle" id="click-base" type="url" placeholder="留空优先使用固定 HTTPS，再选择临时 HTTPS 或局域网" data-i18n-placeholder="留空优先使用固定 HTTPS，再选择临时 HTTPS 或局域网"></label>
+<p class="hint"><span data-i18n="手动填写的跳转地址优先；留空自动选择网关入口。局域网链接需要手机在同一网络。临时域名变化后，旧通知的链接可能失效。">手动填写的跳转地址优先；留空自动选择网关入口。局域网链接需要手机在同一网络。临时域名变化后，旧通知的链接可能失效。</span></p>
+</div>
+<div class="notice-block" data-editor="bark" hidden>
+<label class="check"><input class="ui-switch" role="switch" id="bark-enabled" type="checkbox"><span data-i18n="启用 Bark">启用 Bark</span></label>
+<label class="ui-field-block"><span data-i18n="Bark 服务地址">Bark 服务地址</span><input class="ui-textfield squircle" id="bark-server" type="url" placeholder="https://api.day.app"></label>
+<label class="ui-field-block"><span data-i18n="Device Key">Device Key</span><input class="ui-textfield squircle" id="bark-key" type="password" autocomplete="new-password" maxlength="2000"></label><label class="check"><input class="ui-switch" role="switch" id="clear-bark-key" type="checkbox"><span data-i18n="清除已保存的 Device Key">清除已保存的 Device Key</span></label>
+<p class="hint"><span data-i18n="例如推送地址 https://api.day.app/你的密钥，服务地址填 https://api.day.app，Device Key 只填你的密钥。支持官方和自建服务；请勿分享密钥。">例如推送地址 https://api.day.app/你的密钥，服务地址填 https://api.day.app，Device Key 只填你的密钥。支持官方和自建服务；请勿分享密钥。</span></p>
+<div class="actions"><button class="btn is-soft is-pill" id="test-bark" type="button"><span data-i18n="发送 Bark 测试通知">发送 Bark 测试通知</span></button><button class="btn is-soft is-pill" id="bark-help" type="button"><span data-i18n="Bark 安装与使用说明 ↗">Bark 安装与使用说明 ↗</span></button></div><p id="bark-detail" class="hint" role="status"></p>
+</div>
+<div class="notice-block" data-editor="ntfy" hidden>
+<label class="check"><input class="ui-switch" role="switch" id="ntfy-enabled" type="checkbox"><span data-i18n="启用 ntfy">启用 ntfy</span></label>
+<p><span data-i18n="在手机 ntfy 订阅相同服务与主题。公共匿名主题的 Token 留空；受保护主题按服务要求填写。">在手机 ntfy 订阅相同服务与主题。公共匿名主题的 Token 留空；受保护主题按服务要求填写。</span></p><label class="ui-field-block"><span data-i18n="ntfy 服务地址">ntfy 服务地址</span><input class="ui-textfield squircle" id="ntfy-server" type="url" placeholder="https://ntfy.sh"></label>
+<label class="ui-field-block"><span data-i18n="接收主题">接收主题</span><div class="path"><input class="ui-textfield squircle" id="ntfy-topic" placeholder="点击生成随机主题" maxlength="64" data-i18n-placeholder="点击生成随机主题"><button class="btn is-soft is-pill" id="generate-topic" type="button"><span data-i18n="生成随机主题">生成随机主题</span></button></div></label>
+<label class="ui-field-block"><span data-i18n="访问 Token">访问 Token</span><input class="ui-textfield squircle" id="ntfy-token" type="password" autocomplete="new-password"></label><label class="check"><input class="ui-switch" role="switch" id="clear-token" type="checkbox"><span data-i18n="清除已保存的 Token">清除已保存的 Token</span></label>
+<p class="hint"><span data-i18n="公共匿名主题没有访问控制，知道主题名的人可读写。请使用随机长名称，首测保留“显示聊天标题”为关闭；正式使用可选择受保护主题。">公共匿名主题没有访问控制，知道主题名的人可读写。请使用随机长名称，首测保留“显示聊天标题”为关闭；正式使用可选择受保护主题。</span></p>
+<div class="actions"><button class="btn is-soft is-pill" id="test-notification" type="button"><span data-i18n="发送 ntfy 测试通知">发送 ntfy 测试通知</span></button><button class="btn is-soft is-pill" id="ntfy-help" type="button"><span data-i18n="ntfy 手机安装说明 ↗">ntfy 手机安装说明 ↗</span></button></div><p id="notification-detail" class="hint" role="status"></p>
+</div>
+<div class="notice-block" data-editor="pushplus" hidden>
+<label class="check"><input class="ui-switch" role="switch" id="pushplus-enabled" type="checkbox"><span data-i18n="启用 PushPlus">启用 PushPlus</span></label><label class="ui-field-block">Token<input class="ui-textfield squircle" id="pushplus-token" type="password" autocomplete="new-password" maxlength="2000"></label><label class="check"><input class="ui-switch" role="switch" id="clear-pushplus-token" type="checkbox"><span data-i18n="清除已保存的 Token">清除已保存的 Token</span></label><button class="btn is-soft is-pill" id="test-pushplus" type="button" data-i18n="发送 PushPlus 测试通知">发送 PushPlus 测试通知</button><p id="pushplus-detail" class="hint" role="status"></p><details><summary data-i18n="接入指南">接入指南</summary><p class="hint" data-i18n="使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。">使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。</p><p class="hint" data-i18n="PushPlus 需付费实名认证，最低 3.9 元；认证后可使用基础额度，无需另购会员。费用以官方页面为准。">PushPlus 需付费实名认证，最低 3.9 元；认证后可使用基础额度，无需另购会员。费用以官方页面为准。</p><p class="hint" data-i18n="微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。">微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。</p><div class="actions"><button class="btn is-soft is-pill" id="pushplus-home" type="button" data-i18n="PushPlus 官网与 Token ↗">PushPlus 官网与 Token ↗</button><button class="btn is-soft is-pill" id="pushplus-verify" type="button" data-i18n="实名认证与费用 ↗">实名认证与费用 ↗</button><button class="btn is-soft is-pill" id="pushplus-limits" type="button" data-i18n="额度与频率限制 ↗">额度与频率限制 ↗</button></div></details>
+</div>
+<div class="notice-block" data-editor="webhook" hidden>
+<div id="webhook-editor"><label class="ui-field-block"><span data-i18n="配置名称">配置名称</span><input class="ui-textfield squircle" id="webhook-name" maxlength="80" autocomplete="off"></label><label class="check"><input class="ui-switch" role="switch" id="webhook-enabled" type="checkbox"><span data-i18n="启用 Webhook">启用 Webhook</span></label><p class="hint" data-i18n="向 HTTPS Webhook 服务发送通知。">向 HTTPS Webhook 服务发送通知。</p><div class="webhook-provider-field"><div class="webhook-provider-title"><label for="webhook-provider" data-i18n="服务类型">服务类型</label><button class="btn is-soft is-pill" id="webhook-use-template" type="button" data-i18n="使用所选模板">使用所选模板</button></div><select class="ui-textfield squircle" id="webhook-provider"><option value="auto" data-i18n="自动识别">自动识别</option><option value="generic" data-i18n="自定义 Webhook">自定义 Webhook</option><option value="feishu" data-i18n="飞书群机器人">飞书群机器人</option><option value="dingtalk" data-i18n="钉钉群机器人">钉钉群机器人</option><option value="discord">Discord</option><option value="telegram">Telegram</option></select></div><p id="webhook-provider-hint" class="hint"></p><label class="ui-field-block"><span data-i18n="接收地址">接收地址</span><div class="webhook-url-row"><input class="ui-textfield squircle" id="webhook-url" type="password" autocomplete="off" maxlength="4096" placeholder="输入 HTTPS 地址" data-i18n-placeholder="输入 HTTPS 地址"><button class="btn is-soft is-pill" id="webhook-url-eye" type="button" aria-label="显示地址" data-i18n-aria-label="显示地址" data-i18n="显示地址">显示地址</button></div></label><p id="webhook-url-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-url" type="checkbox"><span data-i18n="清除已保存的地址">清除已保存的地址</span></label><label class="check"><input class="ui-switch" role="switch" id="webhook-sign-enabled" type="checkbox"><span data-i18n="启用签名校验">启用签名校验</span></label><p class="hint" data-i18n="签名仅适用于飞书和钉钉机器人。">签名仅适用于飞书和钉钉机器人。</p><label class="ui-field-block"><span data-i18n="签名密钥">签名密钥</span><input class="ui-textfield squircle" id="webhook-sign-secret" type="password" autocomplete="new-password" spellcheck="false"></label><p id="webhook-sign-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-sign-secret" type="checkbox"><span data-i18n="清除已保存的签名密钥">清除已保存的签名密钥</span></label><details><summary data-i18n="高级设置">高级设置</summary><label class="ui-field-block"><span data-i18n="请求头 JSON（可选）">请求头 JSON（可选）</span><textarea class="ui-textfield squircle" id="webhook-headers" rows="3" spellcheck="false" autocomplete="off" placeholder='{"Authorization":"Bearer …"}'></textarea></label><p id="webhook-headers-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-headers" type="checkbox"><span data-i18n="清除已保存的请求头">清除已保存的请求头</span></label><label class="ui-field-block"><span data-i18n="JSON 正文模板">JSON 正文模板</span><textarea class="ui-textfield squircle" id="webhook-body-template" rows="6" spellcheck="false"></textarea></label><details><summary data-i18n="可用变量">可用变量</summary><p data-i18n="变量仅用于 JSON 字符串值。">变量仅用于 JSON 字符串值。</p><dl class="webhook-fields"><dt>{{event}}</dt><dd data-i18n="事件类型">事件类型</dd><dt>{{event_id}}</dt><dd data-i18n="事件编号">事件编号</dd><dt>{{title}}</dt><dd data-i18n="聊天标题（可能包含私人信息）">聊天标题（可能包含私人信息）</dd><dt>{{body}}</dt><dd data-i18n="通知正文">通知正文</dd><dt>{{session_name}}</dt><dd data-i18n="会话名称">会话名称</dd><dt>{{url}}</dt><dd data-i18n="访问链接">访问链接</dd><dt>{{client}}</dt><dd data-i18n="客户端">客户端</dd><dt>{{host}}</dt><dd data-i18n="主机">主机</dd><dt>{{count}}</dt><dd data-i18n="数量">数量</dd></dl></details></details><p class="hint" data-i18n="测试只使用已保存配置；HTTP 接受请求不代表下游已收到通知。">测试只使用已保存配置；HTTP 接受请求不代表下游已收到通知。</p><p id="webhook-detail" class="hint" role="status"></p><div class="dialog-actions webhook-actions"><button class="btn is-primary" id="webhook-save" type="button" data-i18n="保存此 Webhook">保存此 Webhook</button><button class="btn is-soft is-pill" id="test-webhook" type="button" data-i18n="发送 Webhook 测试请求">发送 Webhook 测试请求</button><button class="btn is-soft is-pill" id="webhook-cancel" type="button" data-i18n="取消">取消</button><button class="btn is-danger" id="webhook-delete" type="button" data-i18n="删除配置">删除配置</button></div></div>
+</div>
+    <button type="button" class="btn is-danger" id="notice-remove" data-i18n="移除通道" hidden>移除通道</button>
+  </form>
+</dialog>
+
 <template id="overview-address-row">
 <div class="entity-row">
     <div class="row-leading">
@@ -391,7 +618,7 @@
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9a15 15 0 0 1 18 0M6 13a9 9 0 0 1 12 0m-9 4a4.5 4.5 0 0 1 6 0m-3 3h.01"/></svg>
       </div>
       <div class="icon-tile tile-local squircle">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v4m-4 0h8"/></svg>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#ui-pc"/></svg>
       </div>
       <div class="row-text">
         <div class="row-title"></div>
@@ -424,15 +651,72 @@
       <span class="quota-tile-pct"></span>
       <span class="quota-tile-reset"></span>
     </div>
-    <progress class="quota-track" max="100"></progress>
+    <progress class="ui-progress quota-track" max="100"></progress>
   </div>
 </template>
 <template id="overview-device-pill">
   <button type="button" class="device-pill">
-    <svg viewBox="0 0 24 24" class="device-phone" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
-    <svg viewBox="0 0 24 24" class="device-desktop" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v4m-4 0h8"/></svg>
+    <svg viewBox="0 0 24 24" class="device-phone" aria-hidden="true"><use href="#ui-phone"/></svg>
+    <svg viewBox="0 0 24 24" class="device-desktop" aria-hidden="true"><use href="#ui-pc"/></svg>
     <span class="device-pill-name"></span>
     <span class="device-pill-dot" aria-hidden="true"></span>
   </button>
 </template>
-<div id="toast" class="toast" hidden><p id="toast-message" role="status" aria-live="polite"></p><button id="toast-close" type="button" aria-label="关闭通知">×</button><div id="toast-progress" class="toast-progress"></div></div></body></html>
+<div id="toast" class="toast" hidden><p id="toast-message" role="status" aria-live="polite"></p><button id="toast-close" type="button" aria-label="关闭通知">×</button><div id="toast-progress" class="toast-progress"></div></div>
+<dialog id="data-dir-dialog" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="data-dir-dialog-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="data-dir-dialog-title" data-i18n="网关数据目录">网关数据目录</h2>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
+    <div id="directory-path" class="upd-notes"></div>
+    <p class="ui-field-help" data-i18n="保存网关配置、凭据与运行日志。切换目录不影响原网关进程。">保存网关配置、凭据与运行日志。切换目录不影响原网关进程。</p>
+    <div class="dialog-actions">
+      <button type="button" class="btn is-surface squircle" id="choose-data" data-i18n="切换目录">切换目录</button>
+      <button type="button" class="btn is-primary squircle" id="open-data" data-i18n="打开目录">打开目录</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="file-limit-dialog" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="file-limit-dialog-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="file-limit-dialog-title" data-i18n="文件传输大小阈值">文件传输大小阈值</h2>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
+    <form id="file-limit-form" class="ui-stack"></form>
+  </div>
+</dialog>
+<dialog id="update-versions" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-versions-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="update-versions-title" data-i18n="历史版本与安装包">历史版本与安装包</h2>
+      <button type="button" id="update-versions-refresh" class="ghost-icon-btn" aria-label="刷新" data-i18n-aria-label="刷新" data-i18n-title="刷新">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
+      </button>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="update-version-fields">
+      <label class="ui-field-block"><span class="ui-field-label" data-i18n="发布渠道">发布渠道</span><select class="ui-textfield squircle" id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label>
+      <label class="ui-field-block"><span class="ui-field-label" data-i18n="版本">版本</span><select class="ui-textfield squircle" id="update-versions-version" disabled></select></label>
+      <label class="ui-field-block"><span class="ui-field-label" data-i18n="安装包格式">安装包格式</span><select class="ui-textfield squircle" id="update-versions-asset" disabled></select></label>
+    </div>
+    <p id="update-versions-state" class="ui-field-help" role="status"></p>
+    <p id="update-versions-package" class="ui-field-help is-mono"></p>
+    <div class="dialog-actions">
+      <button id="update-versions-download" type="button" class="btn is-surface squircle" disabled data-i18n="下载到缓存">下载到缓存</button>
+      <button id="update-versions-install" type="button" class="btn is-primary squircle" disabled></button>
+    </div>
+  </div>
+</dialog>
+<dialog id="update-cache" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-cache-title">
+  <div class="ui-stack">
+    <div class="dialog-head"><h2 class="ui-form-title" id="update-cache-title" data-i18n="下载缓存">下载缓存</h2>
+      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
+    <div class="update-cache-toolbar">
+      <label><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label>
+      <button id="update-cache-refresh" class="btn is-soft is-pill" type="button" data-i18n="刷新">刷新</button>
+    </div>
+    <div id="update-cache-list" class="update-cache-list"></div>
+    <p id="update-cache-state" class="ui-field-help" role="status"></p>
+    <div class="update-cache-toolbar">
+      <span id="update-cache-summary" class="ui-field-help"></span>
+      <button id="update-cache-delete" type="button" class="btn is-danger squircle" disabled data-i18n="删除所选">删除所选</button>
+    </div>
+  </div>
+</dialog>
+</body></html>
