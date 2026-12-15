@@ -165,14 +165,49 @@ test('mark all as read directly on the list clears offline dots and preserves ru
   await page.evaluate(()=>document.documentElement.classList.remove('bridge-mobile'));
   await expect(page.locator('#sessions .session-indicator.unknown')).toHaveCount(1);
   await read.click();
+  await expect(read).toBeHidden();
   await expect(page.locator('#sessions .session-indicator.unknown')).toHaveCount(0);
   await expect(page.locator('#sessions .session-indicator.running')).toHaveCount(1);
   expect(await page.evaluate(()=>[sessionActivity.indicator('local|done'),sessionActivity.indicator('local|running')?.kind,
     window.__markRead?.body])).toEqual([null,'running',{provider:'codex',entry:'codex',through:12,streamId:'stream'}]);
   expect(await page.evaluate(()=>{
     sessionActivity.update([{host:'local',id:'done',status:'idle',turnId:'next',turnStatus:'completed',connected:true}]);
+    renderActivity();
     return sessionActivity.indicator('local|done')?.kind;
   })).toBe('completed');
+  await expect(read).toBeVisible();
+  await page.evaluate(()=>{sessionActivity.read('local|done');renderActivity();});
+  await expect(read).toBeHidden();
+});
+
+test('mark all as read follows the selected list and ignores live approvals and running tasks',async({page})=>{
+  const read=page.locator('#mark-all-read');
+  await page.evaluate(()=>{
+    document.getElementById('app').classList.remove('chat-open');
+    clientNavigation.provider='codex';clientNavigation.codexEntry=null;
+    const running={host:'local',id:'only',title:'Only task',status:'active',turnId:'r',turnStatus:'inProgress',connected:true};
+    const other={...running,host:'codex:'+'a'.repeat(32)};
+    sessionActivity.update([running,other]);
+    sessionActivity.update([{...other,connected:false}]);
+    document.getElementById('list-mode').value='recent';
+    listRows=[running];renderList();
+    window.__testOther=other;
+  });
+  await expect(read).toBeHidden();
+  await page.evaluate(()=>{clientNavigation.codexEntry=__testOther.host;listRows=[__testOther];renderList();});
+  await expect(read).toBeVisible();
+  await page.evaluate(()=>{
+    clientNavigation.provider=desktopSessions.provider='claude';
+    desktopSessions.rows=[{id:'task',title:'Task',status:'active',requests:[{}]}];
+    desktopSessions.updateActivity(desktopSessions.rows);
+    desktopSessions.renderList();
+  });
+  await expect(read).toBeHidden();
+  await page.evaluate(()=>{desktopSessions.updateActivity(desktopSessions.rows,false);desktopSessions.renderIndicators();});
+  await expect(read).toBeVisible();
+  await read.click();
+  await expect(read).toBeHidden();
+  expect(await page.evaluate(()=>sessionActivity.indicator(__testOther.host+'|only')?.kind)).toBe('unknown');
 });
 
 test.beforeEach(async ({ page, context, baseURL }) => {

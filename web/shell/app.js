@@ -257,7 +257,7 @@ clientNavigation.onApplicationChange=(previous,provider,{host,loadList:readList=
   if(host?.startsWith('wsl:')){preferredWslEntry=host;listSource='wsl';localStorage.setItem('codex-source-filter',listSource);}
   listGeneration++;saveDraft();if(host==='local'||isCodexEntry(host))currentHost=host;listRows=[];availableSources=[];listOffset=0;listHasMore=true;listComplete=false;listReadFinished=false;listFilterKey='';listRenderStamp='';sourceFilterStamp='';
   $('sessions').replaceChildren();$('host-errors').hidden=true;chatTimeline?.dispose();chatTimeline=null;currentId=null;state=null;renderCodexContext(null);workbench.reset();$('chat').hidden=true;$('welcome').hidden=false;$('app').classList.remove('chat-open');if(!browserNavigation.enabled())history.replaceState(null,'',location.pathname);browserNavigation.sync();
-  $('new-chat').hidden=false;refreshEntryAccounts();renderSourceFilter();
+  $('new-chat').hidden=false;refreshEntryAccounts();renderSourceFilter();clientNavigation.syncReadAction?.();
   syncListWatch();syncActivity();
   if(provider==='codex'&&readList&&!$('app').hidden)return loadList(true).catch(e=>toast(e));
 };
@@ -300,10 +300,13 @@ function reportVisibleChat(){
 desktopSessions.onDetailReady=reportVisibleChat;
 window.addEventListener('focus',reportVisibleChat);
 document.addEventListener('visibilitychange',reportVisibleChat);
-function renderActivity(){for(const button of $('sessions').querySelectorAll('.session')){
-  button.querySelector('.session-indicator')?.remove();const indicator=sessionActivity.indicator(chatKey(button.dataset.id,button.dataset.host));
-  if(indicator){const dot=el('span','session-indicator '+indicator.kind);dot.title=t(indicator.label);dot.setAttribute('aria-label',t(indicator.label));button.querySelector('strong').prepend(dot);}
-}}
+function renderActivity(){
+  for(const button of $('sessions').querySelectorAll('.session')){
+    button.querySelector('.session-indicator')?.remove();const indicator=sessionActivity.indicator(chatKey(button.dataset.id,button.dataset.host));
+    if(indicator){const dot=el('span','session-indicator '+indicator.kind);dot.title=t(indicator.label);dot.setAttribute('aria-label',t(indicator.label));button.querySelector('strong').prepend(dot);}
+  }
+  clientNavigation.syncReadAction?.();
+}
 function codexListEnabled(){
   if(clientNavigation.clientsKnown)return clientNavigation.managementClients().some(row=>row.enabled&&isCodexClient(row.id));
   return !Array.isArray(clientNavigation.enabledClients)||clientNavigation.enabledClients.some(isCodexClient);

@@ -76,7 +76,8 @@ class ClientNavigation {
       markRead.disabled=true;
       try{await this.markAllRead();}finally{markRead.disabled=false;}
     });
-    markRead.id='mark-all-read';this.heading.querySelector('.list-actions').prepend(markRead);
+    markRead.id='mark-all-read';markRead.hidden=true;this.heading.querySelector('.list-actions').prepend(markRead);
+    this.view.onIndicatorsChanged=()=>this.syncReadAction();
     if(!oldMessageRow.children.length)oldMessageRow.remove();
     this.account=document.getElementById('accounts-button');this.notifications=document.getElementById('pushplus-settings');
     // Older native shells move these controls after page load. Keep the new
@@ -287,6 +288,11 @@ class ClientNavigation {
     this.listReadDone=true;
     this.request('/api/mobile/events/read',body).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
   }
+  syncReadAction(){
+    const rows=isCodexClient(this.provider)?document.getElementById('sessions'):this.view.rowsRoot;
+    document.getElementById('mark-all-read').hidden=!this.provider||!rows.querySelector(
+      '.session-indicator.completed,.session-indicator.ended,.session-indicator.unknown');
+  }
   async markAllRead(){
     const client=this.activeClient(),bookmark=this.listBookmark,visit=this.listVisit;
     const count=this.readIndicators(client);
@@ -297,7 +303,10 @@ class ClientNavigation {
       await this.request('/api/mobile/events/read',bookmark.body);
       if(client===this.activeClient()&&visit===this.listVisit)this.notify('当前客户端已全部标为已读');
     }catch{
-      if(client===this.activeClient()&&visit===this.listVisit)this.notify('已清除本机未读标记，通知同步失败，请重试');
+      if(client===this.activeClient()&&visit===this.listVisit){
+        this.listReadDone=false;
+        this.notify('本机未读标记已清除，刷新列表可重试通知同步');
+      }
     }
   }
   acknowledgeChat(host,threadId,read){
@@ -425,7 +434,7 @@ class ClientNavigation {
     visible.forEach((client,index)=>{let button=this.switchNodes.get(client.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.clientId=client.id;button.onclick=()=>this.choose(client.id).catch(e=>this.notify(e.message));this.switchNodes.set(client.id,button);}if(button.dataset.name!==client.name){button.replaceChildren(this.icon(client.id),document.createTextNode(client.name));button.dataset.name=client.name;switchChanged=true;}button.classList.toggle('selected',client.id===this.activeClient());button.setAttribute('aria-pressed',String(client.id===this.activeClient()));if(this.switcher.children[index]!==button){this.switcher.insertBefore(button,this.switcher.children[index]||null);switchChanged=true;}});
     if(switchChanged)this.restoreSwitchPosition();else this.paintSwitchOverflow();this.paintClientPicker();
     document.getElementById('desktop-backend').hidden=true;
-    document.getElementById('mark-all-read').hidden=!provider;
+    this.syncReadAction();
     document.getElementById('new-chat').disabled=!provider||row?.capabilities?.create===false||this.view.previewOnly===true;document.getElementById('new-chat').hidden=false;
     this.sidebar.classList.toggle('no-client',!provider);document.getElementById('app').classList.toggle('no-enabled-client',!provider);
     let empty=this.sidebar.querySelector('.no-client-message');if(!empty){empty=document.createElement('p');empty.className='no-client-message muted';empty.dataset.i18n='尚未启用应用，请打开应用管理。';this.heading.after(empty);}empty.textContent=BridgeI18n.t(empty.dataset.i18n||'尚未启用应用，请打开应用管理。');empty.hidden=!!provider;this.renderManager();

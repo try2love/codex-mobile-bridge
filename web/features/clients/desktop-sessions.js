@@ -359,6 +359,7 @@ class DesktopSessionsView {
       const indicator=this.activity.indicator(this.provider+'|'+button.dataset.id,!!row?.requests?.length);
       if(indicator){const dot=this.node('span','session-indicator '+indicator.kind);dot.title=BridgeI18n.t(indicator.label);dot.setAttribute('aria-label',BridgeI18n.t(indicator.label));button.querySelector('strong')?.prepend(dot);}
     }
+    this.onIndicatorsChanged?.();
   }
   renderList(){
     const family=ClientIdentity.family(this.provider),labels=family==='claude'?{code:'Code',cowork:'Cowork',cli:'CLI'}:family==='antigravity'?{app:'APP',cli:'CLI',ide:'IDE'}:{},types=new Set((this.rows||[]).map(row=>row.backend).filter(kind=>Object.hasOwn(labels,kind))),showTypes=types.size>1,selected=showTypes&&types.has(this.surfaceSelection)?this.surfaceSelection:'all';this.surfaceSelection=selected;const optionStamp=JSON.stringify([BridgeI18n.language(),family,...Object.keys(labels).filter(kind=>types.has(kind))]);if(optionStamp!==this.surfaceOptionsStamp){this.surface.replaceChildren(new Option(BridgeI18n.t('全部会话'),'all'),...Object.keys(labels).filter(kind=>types.has(kind)).map(kind=>new Option(labels[kind],kind)));this.surfaceOptionsStamp=optionStamp;}if(this.surface.value!==selected)this.surface.value=selected;this.surface.hidden=!showTypes;
@@ -405,7 +406,7 @@ class DesktopSessionsView {
   async open(sid,{continueSelected=false}={}){
     if(this.previewOnly)return;
     const generation=this.generation;
-    if(this.sid===sid&&this.isChatOpen){if(this.workbench.current?.active!=='chat')this.workbench.select('chat');this.activity.read(this.provider+'|'+sid);this.onNavigation?.();}
+    if(this.sid===sid&&this.isChatOpen){if(this.workbench.current?.active!=='chat')this.workbench.select('chat');this.activity.read(this.provider+'|'+sid);this.renderIndicators();this.onNavigation?.();}
     else this.prepareChat(sid);
     if(this.resumeAttempt)return;
     if(continueSelected)this.resumeSelected=sid;

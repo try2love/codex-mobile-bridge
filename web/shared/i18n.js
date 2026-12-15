@@ -4569,7 +4569,7 @@ const en={
   "暂无未读标记": "No unread chats",
   "已清除本机未读标记": "Unread badges cleared on this device",
   "当前客户端已全部标为已读": "All chats in this client marked as read",
-  "已清除本机未读标记，通知同步失败，请重试": "Local badges cleared. Could not sync notifications. Try again.",
+  "本机未读标记已清除，刷新列表可重试通知同步": "Local badges cleared. Refresh the list to retry notification sync.",
   "显示连接电脑": "Show connected computer",
   "聊天列表": "Chat list",
   "切换应用": "Switch app",
