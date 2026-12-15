@@ -28,6 +28,35 @@ test.beforeEach(async({context,baseURL})=>{
   await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
 });
 
+test('Antigravity keeps its steps above the composer and yields to an approval',async({page})=>{
+  await openAgent(page,'antigravity');
+  await page.evaluate(()=>{
+    const f=agentFixture,detail=f.detail();
+    Object.assign(detail.session,{status:'active',activeTaskCount:2,liveProgress:{
+      focus:'检查文件变更',steps:[{title:'读取目录',status:'done'},{title:'执行检查',status:'in_progress'}],
+    }});
+    detail.capabilities.tasks=true;
+    f.detail=()=>detail;
+    f.view.applyDetail(detail);
+  });
+  const preview=page.locator('[data-agent-fixture]');
+  const strip=preview.locator('.ds-live-progress');
+  await expect(strip).toBeVisible();
+  await expect(strip).toContainText('1/2');
+  await strip.locator('summary').click();
+  await expect(strip.locator('li')).toHaveCount(2);
+  await expect(preview.locator('.ds-active-tasks')).toContainText('2');
+  const bounds=await strip.boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x+bounds.width).toBeLessThanOrEqual(page.viewportSize().width+1);
+  await page.evaluate(()=>{
+    const f=agentFixture,detail=f.detail();
+    detail.session.requests=[{id:'approval',tool:'Confirm',input:{}}];
+    f.view.applyDetail(detail);
+  });
+  await expect(strip).toBeHidden();
+});
+
 for(const provider of ['claude','deepseek','zcode','antigravity']){
   test(provider+' completed groups honor shared folding settings and preserve manual reading',async({page})=>{
     await openAgent(page,provider,{completed:true});
