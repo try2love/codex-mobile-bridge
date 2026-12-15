@@ -163,6 +163,22 @@ class MobileEvents:
             self.value = updated
             self.changed()
 
+    def acknowledge_marker(self, marker):
+        # Direct HTTP and the encrypted inbox must accept exactly the same scopes.
+        required = {'provider', 'streamId', 'through'}
+        if not isinstance(marker, dict) or set(marker) not in (required, required | {'entry'}, required | {'host', 'threadId'}):
+            raise ValueError('通知已读参数无效')
+        scope = {}
+        if 'entry' in marker:
+            if not isinstance(marker['entry'], str):
+                raise ValueError('通知已读参数无效')
+            scope = {'entry': marker['entry']}
+        if 'host' in marker:
+            if not isinstance(marker['host'], str) or not isinstance(marker['threadId'], str):
+                raise ValueError('通知已读会话无效')
+            scope = {'host': marker['host'], 'thread_id': marker['threadId']}
+        self.acknowledge(marker['provider'], marker['streamId'], marker['through'], **scope)
+
     def acknowledge(self, provider, stream, through, *, host=None, thread_id=None, entry=None):
         if (provider not in (*self.PROVIDERS, 'all') and not desktop_client('desktop:' + str(provider))) or type(through) is not int or through < 0:
             raise ValueError('通知已读参数无效')

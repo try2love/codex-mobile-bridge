@@ -504,6 +504,32 @@ class ServerUnreadTests(unittest.TestCase):
             self.assertEqual(other_phone['events'], [])
             self.assertEqual(other_phone['unread']['codex'], 1)
 
+            # The explicit action may follow an activity-only repaint. Capture
+            # the current boundary without fetching notification contents.
+            def computer():
+                c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                c.request('GET', '/api/mobile/events?after=9007199254740991',
+                          headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+other})
+                response = c.getresponse()
+                self.assertEqual(response.status, 200)
+                snapshot = json.loads(response.read())
+                c.close()
+                self.assertEqual(snapshot['events'], [])
+                return snapshot, next(row['unread'] for row in snapshot['clients'] if row['id']=='codex')
+
+            checkpoint, count = computer()
+            self.assertEqual(count, 1)
+            body.update(entry='codex', through=checkpoint['cursor'])
+            self.assertEqual(request(session['csrf'])[0], 200)
+            self.assertEqual(computer()[1], 0)
+            feed.append(['after-click'], {'id': THREAD, 'host': 'local'}, 'Next', '', False)
+            self.assertEqual(request(session['csrf'])[0], 200)
+            self.assertEqual(computer()[1], 1)
+            body.pop('entry')
+            body.update(host=None, threadId=None, through=3)
+            self.assertEqual(request(session['csrf'])[0], 400)
+            self.assertEqual(computer()[1], 1)
+
         finally:
             server.shutdown();worker.join();server.server_close()
 

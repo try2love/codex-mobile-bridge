@@ -524,6 +524,38 @@ test('list entry acknowledges only the displayed provider snapshot, once per vis
  await nav.choose('deepseek');nav.acknowledgeList('deepseek',value);assert.equal(calls.length,2);
 });
 
+test('manual read uses a fresh inbox boundary even while a remote list is incomplete',async()=>{
+ for(const [provider,entry] of [['codex','codex'],['codex','codex:'+'b'.repeat(32)],['claude'],['claude:'+'a'.repeat(32)],['antigravity'],['zcode'],['deepseek']]){
+  const {nav}=fixture(),calls=[],local=[];
+  Object.assign(nav,{provider,codexEntry:entry,readIndicators:id=>local.push(id),listVisit:4,listReadDone:true});
+  nav.request=async(path,body)=>{
+   if(!body){assert.match(path,/^\/api\/mobile\/events\?after=\d+$/);return {streamId:'stream',cursor:19};}
+   assert.equal(path,'/api/mobile/events/read');calls.push({...body});return {streamId:'stream',cursor:20};
+  };
+  if(provider==='codex')nav.acknowledgeList(provider,{notificationRead:{streamId:'stream',cursor:12}});
+  await nav.markAllRead();
+  assert.deepEqual(local,[entry||provider]);
+  assert.deepEqual(calls,[{provider,...(entry?{entry}:{}),streamId:'stream',through:19}]);
+ }
+});
+test('manual read refuses a replaced stream, a different list, and offline or invalid snapshots',async()=>{
+ for(const mode of ['stream','list','offline','bad','hidden','failure']){
+  const {nav,document,window}=fixture(),calls=[];
+  Object.assign(nav,{listVisit:2,listReadDone:true,readIndicators:()=>1});
+  nav.acknowledgeList('claude',{notificationRead:{streamId:'original',cursor:3}});
+  window.OfflineChatReader={enabled:mode==='offline'};
+  nav.request=async(path,body)=>{
+   if(body||mode==='offline')calls.push({path,body});
+   if(mode==='list')nav.listVisit++;
+   if(mode==='hidden')document.hidden=true;
+   if(mode==='failure')throw Error('offline');
+   return {streamId:mode==='stream'?'replaced':'original',cursor:mode==='bad'?-1:7};
+  };
+  await nav.markAllRead();
+  assert.deepEqual(calls,[],mode);
+ }
+});
+
 test('Claude WSL entries stay under Claude and can be enabled independently of native access',()=>{
  const {nav}=fixture(),id='wsl-claude:'+'a'.repeat(32);
  nav.clients=[{id:'claude',name:'Claude',enabled:true,nativeEnabled:false,entries:[{id,enabled:true,kind:'wsl-claude-cli',name:'WSL Claude Code'}]}];

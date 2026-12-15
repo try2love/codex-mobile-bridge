@@ -165,7 +165,10 @@ test('mark all as read directly on the list clears offline dots and preserves ru
   await page.evaluate(()=>{
     document.getElementById('app').classList.remove('chat-open');
     clientNavigation.provider='codex';clientNavigation.codexEntry=null;
-    clientNavigation.request=async(url,body)=>{window.__markRead={url,body};};
+    clientNavigation.request=async(url,body)=>{
+      if(!body)return {streamId:'stream',cursor:15};
+      window.__markRead={url,body};
+    };
     const running={host:'local',id:'running',status:'active',turnId:'r',turnStatus:'inProgress',connected:true};
     sessionActivity.update([running,{...running,id:'done'},{...running,id:'offline'}]);
     sessionActivity.update([{...running,id:'done',status:'idle',turnStatus:'completed'},{...running,id:'offline',connected:false}]);
@@ -199,7 +202,7 @@ test('mark all as read directly on the list clears offline dots and preserves ru
   await expect(page.locator('#sessions .session-indicator.unknown')).toHaveCount(0);
   await expect(page.locator('#sessions .session-indicator.running')).toHaveCount(1);
   expect(await page.evaluate(()=>[sessionActivity.indicator('local|done'),sessionActivity.indicator('local|running')?.kind,
-    window.__markRead?.body])).toEqual([null,'running',{provider:'codex',entry:'codex',through:12,streamId:'stream'}]);
+    window.__markRead?.body])).toEqual([null,'running',{provider:'codex',entry:'codex',through:15,streamId:'stream'}]);
   expect(await page.evaluate(()=>{
     sessionActivity.update([{host:'local',id:'done',status:'idle',turnId:'next',turnStatus:'completed',connected:true}]);
     renderActivity();

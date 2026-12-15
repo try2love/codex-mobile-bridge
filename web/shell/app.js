@@ -94,6 +94,8 @@ function renderHostErrors(hosts){
 }
 function clearListSnapshot(){
   clientNavigation.listBookmark=null;
+  clientNavigation.listVisit=(clientNavigation.listVisit||0)+1;
+  clientNavigation.listReadDone=false;
   activityWatch?.();activityWatch=null;activityScope='';
   browserNavigation.invalidate();
   for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('codex-list-v1:')||key?.startsWith('desktop-list-v1:'))sessionStorage.removeItem(key);}

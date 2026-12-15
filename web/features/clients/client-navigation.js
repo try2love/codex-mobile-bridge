@@ -294,16 +294,25 @@ class ClientNavigation {
       '.session-indicator.completed,.session-indicator.ended,.session-indicator.unknown');
   }
   async markAllRead(){
-    const client=this.activeClient(),bookmark=this.listBookmark,visit=this.listVisit;
+    const client=this.activeClient(),provider=this.provider,visit=this.listVisit,bookmark=this.listBookmark;
+    const current=()=>client===this.activeClient()&&visit===this.listVisit&&!document.hidden&&!document.getElementById('app').hidden;
+    if(!client||!current())return;
     const count=this.readIndicators(client);
-    if(bookmark?.client!==client||bookmark.visit!==visit){
+    if(window.OfflineChatReader?.enabled||window.OfflineChatReader?.cold){
       this.notify(count?'已清除本机未读标记':'暂无未读标记');return;
     }
     try{
-      await this.request('/api/mobile/events/read',bookmark.body);
-      if(client===this.activeClient()&&visit===this.listVisit)this.notify('当前客户端已全部标为已读');
+      // A completion can repaint the dots without a complete list reload. For
+      // an explicit click take a fresh cursor, without requesting event bodies.
+      const {streamId,cursor}=await this.request('/api/mobile/events?after='+Number.MAX_SAFE_INTEGER);
+      if(!current())return;
+      const previous=bookmark?.client===client&&bookmark.visit===visit?bookmark.body:null;
+      if(!streamId||typeof streamId!=='string'||!Number.isSafeInteger(cursor)||cursor<0||
+         previous&&(streamId!==previous.streamId||cursor<previous.through))throw Error('Invalid inbox checkpoint');
+      await this.request('/api/mobile/events/read',{provider,streamId,through:cursor,...(provider==='codex'?{entry:client}:{})});
+      if(current())this.notify('当前客户端已全部标为已读');
     }catch{
-      if(client===this.activeClient()&&visit===this.listVisit){
+      if(current()){
         this.listReadDone=false;
         this.notify('本机未读标记已清除，刷新列表可重试通知同步');
       }
