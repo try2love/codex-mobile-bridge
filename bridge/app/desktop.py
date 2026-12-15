@@ -7,6 +7,7 @@ import os
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -782,8 +783,37 @@ class Desktop:
         path.chmod(0o600)
         return {'path': str(path)}
 
+    def _initial_password(self, value):
+        unavailable = '当前密码未保留，无法查看。可设置新密码。'
+        if set(value) != {'channel', 'dataDir', 'passwordRevision'}:
+            raise ValueError(unavailable)
+        with session_file_lock(self.config_path):
+            config, _ = self._password_context(value)
+            auth = config['auth']
+            if auth.get('mode') != 'password' or not auth.get('hash'):
+                raise ValueError(unavailable)
+            path = self.data_dir/'首次登录.txt'
+            try:
+                before = path.lstat()
+                if not stat.S_ISREG(before.st_mode) or before.st_size > 4096:
+                    raise ValueError(unavailable)
+                if os.name != 'nt' and before.st_mode & 0o077:
+                    raise ValueError(unavailable)
+                with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | getattr(os, 'O_NOFOLLOW', 0))) as file:
+                    if not os.path.samestat(before, os.fstat(file.fileno())):
+                        raise ValueError(unavailable)
+                    lines = file.read(4097).decode('utf-8').splitlines()
+            except (OSError, UnicodeError):
+                raise ValueError(unavailable) from None
+            candidates = [line[3:] for line in lines if line.startswith('密码：')]
+            if len(candidates) != 1 or not password_matches(auth, candidates[0]):
+                raise ValueError(unavailable)
+            return {'password': candidates[0]}
+
     def read_credentials(self, value):
         # Explicit private IPC only. Never include plaintext in polled snapshots.
+        if isinstance(value, dict) and value.get('channel') == 'login':
+            return self._initial_password(value)
         if isinstance(value, dict) and value.get('channel') == 'webhook':
             if set(value) - {'channel', 'webhookId'}:
                 raise ValueError('Webhook 地址读取请求格式不正确')

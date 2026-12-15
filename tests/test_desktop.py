@@ -477,6 +477,44 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '19021'):
                 self.desktop.test_notification({'channel': 'webhook'})
 
+    def test_only_current_initial_password_can_be_viewed_in_the_local_dialog(self):
+        state = self.value()
+        path = self.directory/'首次登录.txt'
+        request = {'channel': 'login', 'dataDir': state['dataDir'], 'passwordRevision': state['passwordRevision']}
+        password = path.read_text(encoding='utf-8').split('密码：')[1].strip()
+        self.assertNotIn(password, json.dumps(state))
+        self.assertNotIn('password', self.desktop.read_credentials({}))
+        self.assertEqual(self.desktop.read_credentials(request), {'password': password})
+        if os.name != 'nt':
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                self.desktop.read_credentials(request)
+            path.chmod(0o600)
+            original = path.rename(self.directory/'original')
+            path.symlink_to(original)
+            with self.assertRaises(ValueError):
+                self.desktop.read_credentials(request)
+            path.unlink()
+            original.rename(path)
+        for changes in ({'dataDir': 'elsewhere'}, {'passwordRevision': 'old'}, {'id': 'connection'}):
+            with self.assertRaises(ValueError):
+                self.desktop.read_credentials({**request, **changes})
+        path.write_text('密码：wrong-candidate\n', encoding='utf-8')
+        with self.assertRaises(ValueError) as error:
+            self.desktop.read_credentials(request)
+        self.assertNotIn('wrong-candidate', str(error.exception))
+        path.unlink()
+        with self.assertRaises(ValueError):
+            self.desktop.read_credentials(request)
+        path.write_text('密码：' + password + '\n', encoding='utf-8')
+        path.chmod(0o600)
+        state['auth']['password'] = 'test-only-new-password'
+        self.desktop.save(state)
+        path.write_text('密码：' + password + '\n', encoding='utf-8')
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            self.desktop.read_credentials({**request, 'passwordRevision': self.value()['passwordRevision']})
+
     def test_webhook_url_reveal_requires_explicit_private_credentials_request(self):
         from bridge.features.notifications.channels import save_settings
         url = 'https://discord.com/api/webhooks/123/private-token'

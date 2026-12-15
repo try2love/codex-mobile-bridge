@@ -848,7 +848,7 @@ const devicePage =
               $('save').disabled = saving || busyActions.size > 0;
             }
           },
-          credentials: () => api.open('credentials'),
+          credentials: ({dataDir, passwordRevision}) => api.readCredentials({channel: 'login', dataDir, passwordRevision}),
           changePassword,
         },
       });

@@ -1027,6 +1027,51 @@ function deviceTest(name, run, populated = true) {
 const devicesTab = '[data-tab=devices]',
   english = '[data-set-language=en]';
 deviceTest(
+  'initial password is disclosed on demand and cleared on blur, change or dismissal',
+  async ({page, click, action, dialog, field, content}) => {
+    await page.evaluate(() => {
+      overviewFixture.snapshot.credentialsAvailable = true;
+      overviewFixture.readCredentials = () => ({password: 'fixture-only-password'});
+      overviewFixture.push();
+    });
+    await click(devicesTab, 'auth');
+    await expect(action('creds')).toContainText('查看密码');
+    expect(await page.evaluate(() => overviewFixture.calls.credentials)).toEqual([]);
+    await click('creds');
+    await expect(field).toHaveValue('fixture-only-password');
+    await expect(field).toHaveJSProperty('readOnly', true);
+    expect(await page.evaluate(() => overviewFixture.calls.credentials)).toEqual([
+      {channel: 'login', dataDir: '/fixture', passwordRevision: 'initial'},
+    ]);
+    expect(await dialog.innerHTML()).not.toContain('fixture-only-password');
+    const input = await field.elementHandle();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(dialog).toBeHidden();
+    expect(await input.evaluate((node) => node.value)).toBe('');
+    await page.evaluate(() => {
+      overviewFixture.readCredentials = () => new Promise(resolve => { overviewFixture.finishReveal = resolve; });
+    });
+    await click('creds');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await click('password');
+    await page.evaluate(() => overviewFixture.finishReveal({password: 'late-password'}));
+    await expect(field).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await click('creds');
+    await page.evaluate(() => {
+      Object.assign(overviewFixture.snapshot, {credentialsAvailable: false, passwordRevision: 'new'});
+      overviewFixture.push();
+      overviewFixture.finishReveal({password: 'invalidated'});
+    });
+    await expect(dialog).toBeHidden();
+    await expect(action('creds')).toHaveCount(0);
+    await expect(content).toContainText('当前密码未保留');
+    await expect(action('password')).toBeVisible();
+    expect(await page.evaluate(() => overviewFixture.calls.passwords)).toEqual([]);
+  },
+);
+deviceTest(
   'overview opens the precise binding or browser login and skips expired records',
   async ({page, click, rows, dialog, find, content, action, shot, writes}) => {
     await page.evaluate(() => {

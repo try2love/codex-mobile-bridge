@@ -280,8 +280,10 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       group(
         '登录设置',
         row('mode', '登录方式', 'lock', t(none ? '免密访问' : '账号密码'), funnel ? funnelNote : '') +
-          (none ? '' : row('username', '账号', 'user', username) + row('password', '设置新密码', 'key')) +
-          (saved.credentialsAvailable ? row('creds', '查看首次登录凭据', 'file') : ''),
+          (none ? '' :
+            row('username', '账号', 'user', username) +
+            (saved.credentialsAvailable ? row('creds', '查看密码', 'key') : '') +
+            row('password', '设置新密码', 'lock', '', saved.credentialsAvailable ? '' : '当前密码未保留，无法查看。可设置新密码。')),
         (none ? t('能访问网关的人无需密码即可登录。') + ' ' : '') +
           t('登录方式、账号和有效期保存后，在下次启动网关时生效。'),
       ),
@@ -393,7 +395,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     restore(focus);
   }
   const signature = ({saved, saving, ...draft}) =>
-    JSON.stringify([draft, saved?.auth, saved?.credentialsAvailable, BridgeI18n.language()]);
+    JSON.stringify([draft, saved?.auth, saved?.credentialsAvailable, saved?.passwordRevision, BridgeI18n.language()]);
   function go(screen, id, focus = screen) {
     current = {screen, id, parent: current, focus, y: window.scrollY};
     draw();
@@ -418,6 +420,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function clearDialog() {
     devices.cancelUsage();
+    clearRevealedPassword();
     modal.replaceChildren();
     modal.onclose = null;
   }
@@ -495,11 +498,46 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     input.focus();
     input.select();
   }
+  let reveal;
+  function clearRevealedPassword() {
+    if (!reveal) return;
+    reveal.input.value = '';
+    reveal = null;
+  }
+  function hidePassword() {
+    if (!reveal) return;
+    clearRevealedPassword();
+    modal.close();
+  }
+  window.addEventListener('blur', hidePassword);
+  function stillCurrent(saved) {
+    const current = login.read().saved;
+    return current?.dataDir === saved.dataDir && current.passwordRevision === saved.passwordRevision &&
+      current.credentialsAvailable && current.auth.mode === 'password';
+  }
+  async function viewPassword(saved) {
+    const form = ask('查看密码', field('initial', '密码', {
+      readOnly: true, autocomplete: 'off', spellcheck: false, placeholder: t('正在读取…'),
+    }));
+    const input = form.elements.initial;
+    reveal = {saved, input};
+    try {
+      const {password} = await login.credentials(saved);
+      if (!password) throw Error();
+      if (reveal?.input !== input || !modal.open) return;
+      if (!stillCurrent(saved)) return hidePassword();
+      input.value = password;
+      input.select();
+    } catch {
+      if (reveal?.input !== input || !modal.open) return;
+      hidePassword();
+      feedback('无法读取当前密码，请刷新登录设置后重试。', true);
+    }
+  }
   function authAction(action) {
     const {saving, saved, funnel} = login.read();
     if (saving || !saved) return;
-    if (action === 'creds' && saved.credentialsAvailable)
-      return login.credentials().catch((e) => feedback(e.message, true));
+    if (action === 'creds' && saved.credentialsAvailable && saved.auth.mode === 'password') return viewPassword(saved);
     if (action === 'username' || action === 'hours') return editLogin(action, saved);
     if (action === 'mode') {
       const mode = saved.auth.mode;
@@ -720,6 +758,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     hasDraft: () => devices.state().dirty,
     home: clearNavigation,
     sync() {
+      if (reveal && !stillCurrent(reveal.saved)) hidePassword();
       if (visible && signature(login.read()) !== lastSignature) draw();
     },
     enter(deviceId) {

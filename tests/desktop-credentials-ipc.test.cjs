@@ -22,6 +22,17 @@ test('explicit credential migration traverses the real registered IPC and clears
  await assert.rejects(write(event,{id:'missing',migrate:true}),/先保存/);
  await assert.rejects(write(event,{id:'saved',migrate:true,secrets:{password:'bad'}}),/迁移格式/);
 });
+test('login reveal needs the local sender, active directory and an exact credential request',async()=>{
+ const {scope,handlers,calls,event}=boot(),read=handlers['bridge:read-credentials'];
+ vm.runInContext("dataDir='/fixture'",scope);
+ const payload={channel:'login',dataDir:'/fixture',passwordRevision:'current'};
+ await assert.rejects(read({...event,senderFrame:{}},payload),/不允许的界面来源/);
+ await assert.rejects(read(event,{...payload,id:'saved'}));
+ await assert.rejects(read(event,{...payload,dataDir:'/stale'}));
+ assert.equal(calls.length,0);
+ assert.equal((await read(event,payload)).password,'stored');
+ assert.deepEqual(calls,[{action:'read-credentials',payload}]);
+});
 test('a late migration response cannot erase a newer in-memory credential',async()=>{
  const {scope,handlers,event}=boot(),original=scope.worker;let finish;
  scope.worker=async(action,payload)=>action==='connection-credentials'&&payload.migrate?new Promise(resolve=>finish=resolve):original(action,payload);

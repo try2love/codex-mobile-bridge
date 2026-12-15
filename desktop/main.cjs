@@ -485,6 +485,14 @@ function register(){
   });
   ipcMain.handle('bridge:read-credentials',async(event,value={})=>{
     authorize(event);
+    if(value.channel==='login'){
+      const revision=profileRevision;
+      if(value.dataDir!==dataDir||!value.passwordRevision||Object.keys(value).length!==3)
+        throw Error('设置已变化，请关闭后重新打开。');
+      const result=await worker('read-credentials',value);
+      if(revision!==profileRevision)throw Error('设置已变化，请关闭后重新打开。');
+      return result;
+    }
     if(value.id&&connectionSecrets[value.id])return {...connectionSecrets[value.id]};
     return worker('read-credentials',value);
   });
@@ -596,7 +604,6 @@ function register(){
     if(target==='project-issues')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/issues');
     if(target==='project-pulls')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/pulls');
     if(target==='cloud-server-source')return shell.openExternal('https://github.com/mc373906408/codex-mobile-bridge-server');
-    if(target==='credentials')return shell.openPath(path.join(dataDir,'首次登录.txt'));
     if(target==='data')return shell.openPath(dataDir);
     if(target==='tailscale-download')return shell.openExternal('https://tailscale.com/download');
     if(target==='tailscale-help')return shell.openExternal('https://tailscale.com/docs/how-to/quickstart');
