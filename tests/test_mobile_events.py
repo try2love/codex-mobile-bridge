@@ -40,6 +40,21 @@ class MobileEventTests(unittest.TestCase):
         with self.assertRaises(ValueError): loaded.read(-1)
         with self.assertRaises(ValueError): loaded.read(True)
 
+    def test_codex_list_read_separates_independent_homes_and_preserves_later_events(self):
+        feed = MobileEvents(self.path)
+        entry = 'codex:' + 'a' * 32
+        for host in ('local', 'ssh', entry, 'desktop:claude', 'local'):
+            feed.append([str(feed.checkpoint()['cursor'])], {'id': THREAD, 'host': host}, 'Title', 'Body', False)
+        stream = feed.checkpoint()['streamId']
+        feed.acknowledge('codex', stream, 4, entry='codex')
+        feed = MobileEvents(self.path)
+        self.assertEqual([e['unread'] for e in feed.read()['events']], [False, False, True, True, True])
+        feed.acknowledge('codex', stream, 5, entry=entry)
+        self.assertEqual([e['unread'] for e in feed.read()['events']], [False, False, False, True, True])
+        for provider, bad in [('claude', 'codex'), ('codex', ''), ('codex', 'ssh')]:
+            with self.assertRaises(ValueError):
+                feed.acknowledge(provider, stream, 5, entry=bad)
+
     def test_notification_defaults_preserve_existing_opt_outs(self):
         initial = settings(self.path)
         self.assertTrue(initial['mobileEnabled'])

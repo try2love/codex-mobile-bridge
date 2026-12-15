@@ -3,6 +3,7 @@ from bridge.features.notifications.providers import PROVIDERS, desktop_provider,
 
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -42,8 +43,15 @@ class MobileEvents:
     def session_key(host, thread_id):
         return json.dumps([host, thread_id], separators=(',', ':'))
 
+    @staticmethod
+    def codex_entry(host):
+        if desktop_client(host):
+            return None
+        return host if host.startswith('codex:') else 'codex'
+
     def seen(self, event):
         return max(self.value.get('seen', {}).get(self.client(event), 0),
+                   self.value.get('entrySeen', {}).get(self.codex_entry(event['host']), 0),
                    self.value.get('sessionSeen', {}).get(self.session_key(event['host'], event['threadId']), 0))
 
     @staticmethod
@@ -155,10 +163,13 @@ class MobileEvents:
             self.value = updated
             self.changed()
 
-    def acknowledge(self, provider, stream, through, *, host=None, thread_id=None):
+    def acknowledge(self, provider, stream, through, *, host=None, thread_id=None, entry=None):
         if (provider not in (*self.PROVIDERS, 'all') and not desktop_client('desktop:' + str(provider))) or type(through) is not int or through < 0:
             raise ValueError('通知已读参数无效')
         scoped = host is not None or thread_id is not None
+        if entry is not None and (scoped or provider != 'codex' or not isinstance(entry, str)
+                                  or not re.fullmatch(r'codex(?::[0-9a-f]{32})?', entry)):
+            raise ValueError('通知已读参数无效')
         if scoped and (not isinstance(host, str) or not 1 <= len(host) <= 256
                        or not isinstance(thread_id, str) or not 1 <= len(thread_id) <= 512
                        or any(ord(c) < 32 for c in host + thread_id)
@@ -169,6 +180,20 @@ class MobileEvents:
                 raise ValueError('通知状态已变化，请刷新后重试')
             seen = dict(self.value.get('seen', {}))
             session_seen = dict(self.value.get('sessionSeen', {}))
+            if entry is not None:
+                # The main list includes SSH and WSL. Independent homes have their own list.
+                pending = [event for event in self.value['pending'] if event['sequence'] > through
+                           or self.codex_entry(event['host']) != entry]
+                if len(pending) == len(self.value['pending']):
+                    return
+                session_seen = {key: cursor for key, cursor in session_seen.items()
+                                if cursor > through or self.codex_entry(json.loads(key)[0]) != entry}
+                updated = {**self.value, 'sessionSeen': session_seen, 'pending': pending,
+                           'entrySeen': {**self.value.get('entrySeen', {}), entry: through}}
+                write_json(self.path, updated)
+                self.value = updated
+                self.changed()
+                return
             if scoped:
                 key = self.session_key(host, thread_id)
                 if through <= max(seen.get(provider, 0), session_seen.get(key, 0)):

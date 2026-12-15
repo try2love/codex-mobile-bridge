@@ -489,6 +489,17 @@ class SessionActivity {
     this.save();
   }
   read(key){if(this.rows[key]){this.rows[key].pending=null;this.save();}}
+  readAll(client){
+    let count=0;
+    for(const [key,row] of Object.entries(this.rows)){
+      const host=key.split('|',1)[0];
+      if(row?.pending&&(client==='codex'?!host.startsWith('codex:'):host===client)){
+        row.pending=null;count++;
+      }
+    }
+    if(count)this.save();
+    return count;
+  }
   indicator(key){
     const row=this.rows[key];if(!row)return null;
     if(row.offline)return {kind:'unknown',label:'运行状态暂不可用'};

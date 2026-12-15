@@ -71,6 +71,12 @@ class ClientNavigation {
     const applications=make('应用管理',()=>{settings.close();this.openManager();});applications.dataset.i18nAriaLabel='应用管理';applications.setAttribute('aria-label',BridgeI18n.t('应用管理'));this.settingsNotifications=make('第三方通知',()=>{if(BridgeHost.isLegacySharedRelay())return;settings.close();this.notifications.click();});this.settingsNotifications.removeAttribute('data-i18n');this.settingsNotifications.dataset.i18nAriaLabel='第三方通知';this.settingsNotifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));this.settingsActions.append(applications,this.settingsNotifications,document.getElementById('open-session-diagnostics'));
     const messageAction=document.getElementById('open-message-management'),oldMessageRow=messageAction.parentElement;
     this.settingsActions.append(...['cli-connections-button','history-transfer-open','transfer-usage','open-message-management'].map(id=>document.getElementById(id)));
+    const markRead=make('全部已读',async()=>{
+      if(!this.provider||markRead.disabled)return;
+      markRead.disabled=true;
+      try{await this.markAllRead();}finally{markRead.disabled=false;}
+    });
+    markRead.id='mark-all-read';this.settingsActions.prepend(markRead);
     if(!oldMessageRow.children.length)oldMessageRow.remove();
     this.account=document.getElementById('accounts-button');this.notifications=document.getElementById('pushplus-settings');
     // Older native shells move these controls after page load. Keep the new
@@ -271,11 +277,28 @@ class ClientNavigation {
     await this.onApplicationChange?.(previous,id,{activate,loadList,...(id==='codex'?{host:host||'local'}:{})});await ready;
   }
   acknowledgeList(provider,value){
-    if(provider?.startsWith('wsl:')||this.listReadDone||provider!==this.provider||document.hidden||document.getElementById('app').hidden||value.connected===false||value.complete===false||value.unavailableHosts?.length)return;
+    if(provider?.startsWith('wsl:')||provider!==this.provider||document.hidden||document.getElementById('app').hidden||value.connected===false||value.complete===false||value.unavailableHosts?.length)return;
     const list=isCodexClient(provider)?this.sidebar:this.view.list;if(list?.getBoundingClientRect().width===0)return;
     const visit=this.listVisit;const read=value.notificationRead;if(!read||!Number.isSafeInteger(read.cursor))return;
+    const client=this.activeClient();
+    const body={provider,streamId:read.streamId,through:read.cursor,...(provider==='codex'?{entry:client}:{})};
+    this.listBookmark={client,visit,body};
+    if(this.listReadDone)return;
     this.listReadDone=true;
-    this.request('/api/mobile/events/read',{provider,streamId:read.streamId,through:read.cursor}).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
+    this.request('/api/mobile/events/read',body).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
+  }
+  async markAllRead(){
+    const client=this.activeClient(),bookmark=this.listBookmark,visit=this.listVisit;
+    const count=this.readIndicators(client);
+    if(bookmark?.client!==client||bookmark.visit!==visit){
+      this.notify(count?'已清除本机未读标记':'暂无未读标记');return;
+    }
+    try{
+      await this.request('/api/mobile/events/read',bookmark.body);
+      if(client===this.activeClient()&&visit===this.listVisit)this.notify('当前客户端已全部标为已读');
+    }catch{
+      if(client===this.activeClient()&&visit===this.listVisit)this.notify('已清除本机未读标记，通知同步失败，请重试');
+    }
   }
   acknowledgeChat(host,threadId,read){
     if(document.hidden||document.getElementById('app').hidden||!read||read.host!==host||read.threadId!==threadId||

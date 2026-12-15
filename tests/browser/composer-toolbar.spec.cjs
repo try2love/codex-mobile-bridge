@@ -30,6 +30,28 @@ test('native continuation uses the empty composer without clearing a later draft
   expect(call.body.turnId).toBe('interrupted-turn');
 });
 
+test('mark all as read in list settings preserves running and next turn badges',async({page})=>{
+  await page.evaluate(()=>{
+    document.getElementById('app').classList.remove('chat-open');
+    clientNavigation.provider='codex';clientNavigation.codexEntry=null;
+    clientNavigation.request=async(url,body)=>{window.__markRead={url,body};};
+    const running={host:'local',id:'running',status:'active',turnId:'r',turnStatus:'inProgress',connected:true};
+    sessionActivity.update([running,{...running,id:'done'}]);
+    sessionActivity.update([{...running,id:'done',status:'idle',turnStatus:'completed'}]);
+    window.__markRead=null;
+    clientNavigation.acknowledgeList('codex',{notificationRead:{streamId:'stream',cursor:9}});
+    clientNavigation.acknowledgeList('codex',{notificationRead:{streamId:'stream',cursor:12}});
+  });
+  await page.locator('.list-more').click();
+  await page.locator('#mark-all-read').click();
+  expect(await page.evaluate(()=>[sessionActivity.indicator('local|done'),sessionActivity.indicator('local|running')?.kind,
+    window.__markRead?.body])).toEqual([null,'running',{provider:'codex',entry:'codex',through:12,streamId:'stream'}]);
+  expect(await page.evaluate(()=>{
+    sessionActivity.update([{host:'local',id:'done',status:'idle',turnId:'next',turnStatus:'completed',connected:true}]);
+    return sessionActivity.indicator('local|done')?.kind;
+  })).toBe('completed');
+});
+
 test.beforeEach(async ({ page, context, baseURL }) => {
   await context.route('**/*', (route) =>
     new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort(),

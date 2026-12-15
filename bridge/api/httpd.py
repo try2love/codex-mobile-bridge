@@ -1036,10 +1036,13 @@ class Handler(BaseHTTPRequestHandler):
                 if manager is None:
                     return self.output(503, {'error': '手机通知暂不可用'})
                 body = self.read_json()
-                if set(body) not in ({'provider', 'streamId', 'through'},
+                if set(body) not in ({'provider', 'streamId', 'through'}, {'provider', 'streamId', 'through', 'entry'},
                                      {'provider', 'streamId', 'through', 'host', 'threadId'}):
                     raise ValueError('通知已读参数无效')
+                if 'entry' in body and not isinstance(body['entry'], str):
+                    raise ValueError('通知已读参数无效')
                 manager.mobile.acknowledge(body['provider'], body['streamId'], body['through'],
+                                           entry=body.get('entry'),
                                            **({'host': body['host'], 'thread_id': body['threadId']}
                                               if 'host' in body else {}))
                 return self.output(200, manager.mobile_snapshot(manager.mobile.checkpoint()['cursor']))

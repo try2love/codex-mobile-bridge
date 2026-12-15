@@ -93,6 +93,7 @@ function renderHostErrors(hosts){
   root.hidden=!root.childElementCount;
 }
 function clearListSnapshot(){
+  clientNavigation.listBookmark=null;
   activityWatch?.();activityWatch=null;activityScope='';
   browserNavigation.invalidate();
   for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('codex-list-v1:')||key?.startsWith('desktop-list-v1:'))sessionStorage.removeItem(key);}
@@ -210,6 +211,12 @@ const desktopSessions=new DesktopSessionsView({root:$('app'),pinPreferences:sess
   sharedSessionMenu?.close();if(provider!=='codex'){saveDraft();chatTimeline?.dispose();chatTimeline=null;currentId=null;state=null;renderCodexContext(null);workbench.reset();$('chat').hidden=true;$('welcome').hidden=false;$('app').classList.remove('chat-open');if(!browserNavigation.enabled())history.replaceState(null,'',location.pathname);}
 }});
 const clientNavigation=new ClientNavigation({view:desktopSessions,request:api,notify:toast});
+clientNavigation.readIndicators=client=>{
+  const codex=isCodexClient(client);
+  const count=(codex?sessionActivity:desktopSessions.activity).readAll(client);
+  if(codex)renderActivity();else desktopSessions.renderIndicators();
+  return count;
+};
 const browserNavigation=new BrowserNavigation({
   read:()=>isCodexClient(clientNavigation.provider)?($('app').classList.contains('chat-open')&&currentId?{provider:'codex',id:currentId,host:currentHost}:null):(desktopSessions.isChatOpen?{provider:desktopSessions.provider,id:desktopSessions.sid,host:'local'}:null),
   restore:async(route,isCurrent=()=>true)=>{
