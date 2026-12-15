@@ -344,9 +344,14 @@ class LiveSession:
                 result['cliRecovery'] = dict(self.cli_recovery)
                 if self.cli_recovery.get('reason') == 'modelProviderMismatch' and 'access' in result:
                     result['access'].update(readOnly=True, canSend=False)
-            result['capabilities']['resumeTask'] = bool(self.connected and not self.activating and not self.connecting and
-                not result['loadingHistory'] and self.runtime in ('desktop', 'cli') and resumable_turn(source) and
-                (self.access is None or result.get('access', {}).get('canSend')))
+            resume_turn = None
+            if (self.connected and not self.activating and not self.connecting and not result['loadingHistory']
+                    and self.runtime in ('desktop', 'cli') and (self.access is None or result.get('access', {}).get('canSend'))):
+                resume_turn = resumable_turn(source)
+            result['capabilities']['resumeTask'] = bool(resume_turn)
+            if resume_turn:
+                # Timeline pages omit turns. Bind the action to this exact snapshot.
+                result['resumeTurnId'] = resume_turn
             self.tool_images = {
                 attachment['desktopId']: dict(attachment)
                 for turn in result['turns'] for message in turn['messages']
@@ -4584,8 +4589,8 @@ class Bridge:
                 return self.cli_sessions.call(session.id, method, params, timeout=timeout)
             except AppServerError as exc:
                 raise IPCError(str(exc)) from exc
-        if 'resumeTurnId' in params and not (self.ipc.hosted and self.native_host == 'local' and
-                                             session.owner not in self.ipc.legacy_owners):
+        if ('resumeTurnId' in params and getattr(self.ipc, 'native_mode', False) is not True
+                and not (self.ipc.hosted and self.native_host == 'local' and session.owner not in self.ipc.legacy_owners)):
             # This preflight target belongs to Bridge's native adapter only.
             # Official Desktop IPC retains its original start-turn shape.
             params = {key: value for key, value in params.items() if key != 'resumeTurnId'}
@@ -4780,6 +4785,7 @@ class Bridge:
         if any(v['status'] in ('queued', 'unknown') or resume_turn is not None and v.get('resumeTurnId') == resume_turn
                for _, v in entries):
             view['capabilities']['resumeTask'] = False
+            view.pop('resumeTurnId', None)
         view["goalSubmission"] = None
         goal = view.get('goal')
         goal_commands = [(k.split(':',2)[-1], copy.deepcopy(v)) for k, v in self.goal_commands.items()

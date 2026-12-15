@@ -37,6 +37,25 @@ class NativeContinueTests(unittest.TestCase):
         self.assertTrue(hasattr(self.bridge, 'resume_task'), 'Bridge exposes explicit native continuation')
         return self.bridge.resume_task(support.THREAD, identifier or str(uuid.uuid4()), turn)
 
+    def test_recent_page_exposes_only_the_current_resumable_target(self):
+        self.terminal()
+        meta = self.bridge.timeline_read(support.THREAD, 'sync', sync_mode='recent')['meta']
+        self.assertNotIn('turns', meta)
+        self.assertTrue(meta['capabilities']['resumeTask'])
+        self.assertEqual(meta.get('resumeTurnId'), 'interrupted-turn')
+        self.resume()
+        after = self.bridge.timeline_read(support.THREAD, 'sync', sync_mode='recent')['meta']
+        self.assertFalse(after['capabilities']['resumeTask'])
+        self.assertNotIn('resumeTurnId', after)
+
+    def test_remote_native_adapter_receives_preflight_target(self):
+        session = self.terminal()
+        with patch.object(self.bridge.ipc, 'native_mode', True, create=True), \
+                patch.object(type(self.bridge), 'native_host', 'ssh-fixture'), \
+                patch.object(self.bridge.ipc, 'request', return_value={'result': {}}) as call:
+            self.bridge._call(session, 'thread-follower-start-turn', {'resumeTurnId': 'interrupted-turn'})
+        self.assertEqual(call.call_args.args[1].get('resumeTurnId'), 'interrupted-turn')
+
     def test_native_empty_turn_preserves_identity_mode_and_deduplicates(self):
         session = self.terminal()
         before = {key: session.state[key] for key in ('id', 'cwd', 'modelProvider', 'latestModel')}

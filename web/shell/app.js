@@ -1646,8 +1646,12 @@ async function resumeCodexTask(){
   if(sending||!currentId||composerToolbar.localCompose||!currentAccess().canSend||!state?.connected||
      !['idle','systemError'].includes(state.status)||state.capabilities?.resumeTask!==true||
      $('message').value.trim()||attachments.rows.length||codexQuotes?.quotes.length)return;
-  const target=currentId,targetHost=currentHost,turnId=state.turns?.at(-1)?.id;
-  if(!turnId)return;
+  const target=currentId,targetHost=currentHost,turnId=state.resumeTurnId||state.turns?.at(-1)?.id;
+  if(!turnId){
+    $('send-error').textContent=t('原生任务已变化或正在等待确认，请刷新后再继续');
+    window.BridgePresentation?.showError();
+    return;
+  }
   const key='resume-task:'+JSON.stringify([draftGateway,targetHost,target,state.provider,state.draftAccountIdentity,turnId]);
   let id;try{id=sessionStorage.getItem(key);}catch{}
   if(!id){id=uuid();try{sessionStorage.setItem(key,id);}catch{}}

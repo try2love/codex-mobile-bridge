@@ -5,7 +5,7 @@ test('native continuation uses the empty composer without clearing a later draft
   await page.evaluate(() => {
     currentId='00000000-0000-4000-a000-000000000281';currentHost='local';
     state={id:currentId,connected:true,status:'idle',provider:'fixture',draftAccountIdentity:'synthetic',
-      access:{canSend:true},capabilities:{resumeTask:true},turns:[{id:'interrupted-turn'}]};
+      access:{canSend:true},capabilities:{resumeTask:true},resumeTurnId:'interrupted-turn'};
     window.__nativeResumeCalls=[];
     api=async(url,body)=>{
       if(!String(url).includes('/continue-task'))throw Error('Unexpected synthetic continuation request');

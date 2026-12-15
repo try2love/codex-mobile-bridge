@@ -418,6 +418,8 @@ class RemoteDesktopIPC:
                     error = IPCError('远程桌面会话归属已变化，请重新连接')
                     error.not_sent = True
                     raise error
+            if 'resumeTurnId' in params:
+                params = {key: value for key, value in params.items() if key != 'resumeTurnId'}
             return self.legacy.request(method, params, target, host, timeout, **kwargs)
         if target != self.generation or thread_id not in self.following:
             error = IPCError('原生桌面 owner 尚未核验')
