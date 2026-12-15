@@ -355,18 +355,22 @@ class CliSessions:
             return delete_native(request, snapshot, recheck)
         return call
 
-    def attach(self, thread_id, explicit=False, *, target_provider=None, expected_identity=None, before_resume=None):
+    def attach(self, thread_id, explicit=False, *, target_provider=None, expected_identity=None, before_resume=None,
+               loaded_guard=None):
         """Passive inspection never starts or resumes a runtime."""
         if not explicit:
             return None
+        if loaded_guard is not None and (self.alias is None or target_provider is not None or
+                                         expected_identity is not None or before_resume is not None):
+            raise AppServerUnsupported('此入口仅可连接已加载的 SSH 会话')
         if not self.available():
             raise AppServerUnavailable('Codex CLI daemon and installed package are unavailable')
         with self.lock:
             attach_lock = self.attach_locks.setdefault(thread_id, threading.Lock())
         with attach_lock:
-            result = self._attach_explicit(thread_id, target_provider=target_provider,
+            result = self._attach_explicit(thread_id, target_provider=target_provider, loaded_guard=loaded_guard,
                                            expected_identity=expected_identity, before_resume=before_resume)
-        if self.lifecycle is not None:
+        if result is not None and self.lifecycle is not None:
             self.lifecycle.refresh()
         return result
 
@@ -476,8 +480,25 @@ class CliSessions:
         if self.alias is None and Path(report.get('socketPath', '')) != Path(self.client.socket_path):
             raise AppServerUnavailable('Codex daemon started in another home')
 
-    def _attach_explicit(self, thread_id, *, target_provider=None, expected_identity=None, before_resume=None):
-        info = self._connect_explicit(allow_start=before_resume is None)
+    def _verify_loaded_ssh(self, thread, process, guard):
+        saved = self.store.cli_identity(thread['id'])
+        if (not RemoteStore.desktop_cli(saved) or saved.get('id') != thread['id']
+                or saved.get('home') != str(self.remote_home)
+                or not saved.get('model_provider') or saved['model_provider'] != thread.get('modelProvider')
+                or not saved.get('cwd') or saved['cwd'] != thread.get('cwd')
+                or not saved.get('rollout_path') or saved['rollout_path'] != thread.get('path')
+                or (thread.get('status') or {}).get('type') not in ('idle', 'active', 'systemError')
+                or thread.get('canAcceptDirectInput') is False):
+            raise AppServerUnsupported('无法核实原 SSH 会话，已保留聊天历史')
+        # The store check crosses SSH. Recheck liveness after that round trip.
+        if self.client.process is not process or not self.client.is_loaded(thread['id']):
+            return False
+        guard()
+        return self.client.process is process
+
+    def _attach_explicit(self, thread_id, *, target_provider=None, expected_identity=None, before_resume=None,
+                         loaded_guard=None):
+        info = self._connect_explicit(allow_start=before_resume is None and loaded_guard is None)
         self._runtime_home(info)
         with self.lock:
             if thread_id in self.joined:
@@ -489,6 +510,8 @@ class CliSessions:
         try:
             loaded = self.client.is_loaded(thread_id)
         except AppServerReadTimeout:
+            if loaded_guard is not None:
+                raise
             # Nothing has been resumed yet. Retire only the stalled proxy;
             # serialize old subscription cleanup before any new connection.
             with self.client.connect_lock:
@@ -496,10 +519,14 @@ class CliSessions:
                     self._disconnect()
             self._runtime_home(self.client.connect())
             loaded = self.client.is_loaded(thread_id)
+        if loaded_guard is not None and (not loaded or process is None or self.client.process is not process):
+            return None
         before = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False},
                                      replay_safe=True)['thread']
         if before.get('id') != thread_id:
             raise AppServerUnavailable('CLI thread is unavailable in this runtime')
+        if loaded_guard is not None and not self._verify_loaded_ssh(before, process, loaded_guard):
+            return None
         retained = None
         if not loaded or before.get('status', {}).get('type') == 'notLoaded' or expected_identity is not None:
             retained = self.persisted_identity(before)['modelProvider']
@@ -521,11 +548,13 @@ class CliSessions:
         params = {'threadId': thread_id, 'excludeTurns': True}
         if target_provider is not None:
             params['modelProvider'] = target_provider
-        process = self.client.process
+        if loaded_guard is None:
+            process = self.client.process
         try:
             if before_resume:
                 before_resume()
-            resumed = self.client.request('thread/resume', params)
+            bound = {'expected_process': process} if loaded_guard is not None else {}
+            resumed = self.client.request('thread/resume', params, **bound)
         except Exception as error:
             with self.lock:
                 self.attaching.discard(thread_id)
@@ -546,13 +575,18 @@ class CliSessions:
                 expected_provider = self.persisted_identity(before)['modelProvider']
             except AppServerError:
                 pass
-        if (after.get('id') != thread_id or not same_cwd(before.get('cwd'), after.get('cwd'), self.alias is None and os.name == 'nt') or
+        changed = loaded_guard is not None and (
+            process is not self.client.process or
+            any(after.get(key) != before.get(key) for key in ('cwd', 'modelProvider', 'path', 'sessionId')) or
+            resumed.get('cwd') != before.get('cwd') or after.get('canAcceptDirectInput') is False)
+        if (changed or after.get('id') != thread_id or
+                not same_cwd(before.get('cwd'), after.get('cwd'), self.alias is None and os.name == 'nt') or
                 resumed.get('modelProvider') != expected_provider):
             self._cleanup_failed_join(thread_id, before, process)
             raise AppServerUnsupported('CLI thread identity changed during join')
         try:
             goal = normalize_goal_result(self.client.request(
-                'thread/goal/get', {'threadId': thread_id}, replay_safe=True))
+                'thread/goal/get', {'threadId': thread_id}, replay_safe=True, **bound))
         except AppServerUnsupported:
             goal = None
         except (AppServerUnavailable, AppServerUnknownResult):
@@ -563,6 +597,9 @@ class CliSessions:
             # joining the thread for turns, models and Skills.
             goal = None
         with self.lock:
+            if loaded_guard is not None and process is not self.client.process:
+                self.attaching.discard(thread_id)
+                raise AppServerUnavailable('原生连接已变化，未授予控制权')
             self.joined[thread_id] = self.client.process
             self.attaching.discard(thread_id)
             self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'model': resumed.get('model'),

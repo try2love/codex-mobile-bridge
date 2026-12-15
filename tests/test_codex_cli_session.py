@@ -447,6 +447,66 @@ class CliSessionTests(unittest.TestCase):
         self.assertEqual([method for method, _ in self.fake.sent[before:]], ['thread/read'])
         self.assertFalse(self.sessions.cli_connections())
 
+    def ssh_loaded_fixture(self):
+        self.sessions.alias = 'fixture'
+        self.sessions._start_daemon = Mock(side_effect=AssertionError('must not launch a daemon'))
+        self.fake.server_info.update(codexHome='/remote/.codex')
+        path = '/remote/.codex/sessions/original.jsonl'
+        self.fake.thread.update(path=path, sessionId='original')
+        self.saved = dict(id='thread-a', origin='cli', originator='Codex Desktop', source='vscode',
+                          thread_source='cli', cwd='/original/project', model_provider='original-provider',
+                          rollout_path=path, home='/remote/.codex')
+        self.sessions.store = SimpleNamespace(cli_identity=Mock(return_value=self.saved))
+
+    def test_ssh_foreground_join_reuses_only_the_loaded_thread(self):
+        self.ssh_loaded_fixture()
+        guard = Mock()
+        state = self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.assertEqual(state['id'], 'thread-a')
+        guard.assert_called_once_with()
+        self.assertEqual([params for method, params in self.fake.sent if method == 'thread/resume'],
+                         [{'threadId': 'thread-a', 'excludeTurns': True}])
+        self.assertEqual(len(self.sessions.cli_connections()), 1)
+        self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.assertEqual([m for m, _ in self.fake.sent].count('thread/resume'), 1)
+
+    def test_ssh_foreground_join_never_starts_cold_or_uses_a_changed_identity(self):
+        self.ssh_loaded_fixture()
+        guard = Mock()
+        self.fake.loaded = False
+        self.assertIsNone(self.sessions.attach('thread-a', explicit=True, loaded_guard=guard))
+        self.assertFalse(self.fake.sent)
+        self.fake.loaded = True
+        for field, changed in [('home','/other'),('origin','ide'),('originator','codex-tui'),('archived',1),
+                               ('model_provider','changed'),('cwd','/elsewhere'),('rollout_path','/other')]:
+            with self.subTest(field=field), patch.dict(self.saved, {field:changed}), self.assertRaises(AppServerError):
+                self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        for field, changed in [('canAcceptDirectInput',False),('status',{'type':'notLoaded'}),('path',None)]:
+            with self.subTest(field=field), patch.dict(self.fake.thread, {field:changed}), self.assertRaises(AppServerError):
+                self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.fake.is_loaded = Mock(side_effect=[True,False])
+        self.assertIsNone(self.sessions.attach('thread-a', explicit=True, loaded_guard=guard))
+        self.fake.connect = Mock(side_effect=AppServerUnavailable('closed'))
+        with self.assertRaises(AppServerUnavailable):
+            self.sessions.attach('thread-a', explicit=True, loaded_guard=guard)
+        self.assertTrue(all(m == 'thread/read' for m,_ in self.fake.sent))
+        self.assertFalse(self.sessions.joined)
+
+    def test_ssh_foreground_join_checks_response_before_publishing(self):
+        self.ssh_loaded_fixture()
+        request = self.fake.request
+        def changed(method, params, **kw):
+            result = request(method, params, **kw)
+            if method == 'thread/resume':
+                result['thread']['sessionId'] = 'other'
+            return result
+        self.fake.request = changed
+        with self.assertRaises(AppServerError):
+            self.sessions.attach('thread-a', explicit=True, loaded_guard=lambda: None)
+        self.assertFalse(self.sessions.joined)
+        self.assertFalse(self.states)
+        self.assertEqual(self.fake.sent[-1][0], 'thread/unsubscribe')
+
     def test_loaded_thread_preserves_identity(self):
         state = self.sessions.attach('thread-a', explicit=True)
         self.assertEqual(state['modelProvider'], 'original-provider')

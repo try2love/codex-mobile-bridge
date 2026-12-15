@@ -2483,6 +2483,14 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(self.request('POST', path, body, headers)[0], 200)
         self.assertEqual(calls, [(THREAD, {'ssh_desktop': True})])
+        loaded = {'sshLoadedCli': True}
+        self.assertEqual(self.request('POST', path, loaded, {'Cookie': headers['Cookie']})[0], 403)
+        for invalid in ({**loaded, 'activate': True}, {**loaded, 'sshLoadedCli': 1}, {**loaded, 'sshDesktop': True},
+                        {**loaded, 'rebuild': True}, {**loaded, 'progressive': True}):
+            self.assertEqual(self.request('POST', path, invalid, headers)[0], 400)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.request('POST', path, loaded, headers)[0], 200)
+        self.assertEqual(calls[-1], (THREAD, {'ssh_loaded_cli': True}))
 
     def test_database_read_failure_has_actionable_http_error(self):
         from bridge.features.sessions.store import StoreUnavailable

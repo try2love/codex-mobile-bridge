@@ -8,7 +8,11 @@ Status: implemented
 
 ## 决策
 
-Codex 使用已保存原生记录的来源选择执行通路。APP 来源继续使用原 App owner；CLI 来源仅使用所选主机及 CODEX_HOME 的原生 CLI daemon，不探测或复用 App owner。CLI 的继续能力只取决于该配置的 CLI 可用性，已有 App owner 不能授予此能力。显式继续才允许原生接入与冷恢复；被动历史读取不连接 App、不恢复 CLI、不导航桌面。
+Codex 使用已保存原生记录的来源选择执行通路。APP 来源继续使用原 App owner；CLI 来源仅使用所选主机及 CODEX_HOME 的原生 CLI 代理，不探测或复用 App owner。已有 App owner 不能授予 CLI 控制能力。冷恢复仍需显式继续。被动历史读取不连接 App、不恢复 CLI、不导航桌面。
+
+SSH 上存在桌面创建、来源为 vscode、原生 thread_source 为 cli 的记录。用户从列表点开时可以通过原 CLI 代理加入已加载的同一会话，保留 CLI 标签和释放能力。请求只带 sshLoadedCli，避免旧网关按普通继续处理。前后核验主机、配置目录、来源、已加载状态、原记录路径、工作目录、提供商和连接代次。代理无法识别原会话、手动释放、主机关闭或会话未加载时保留历史，不启动服务，不迁移接入，不重放未知结果。
+
+列表刷新、通知、预取、离线和浏览器历史恢复不会发起这条请求。原生协议的加载检查与订阅是两次操作，仍有极短的卸载竞态。通过订阅前再查、发送时绑定代理和回执复核来缩小影响。
 
 原生 0.167.0 的 `codex exec` 实际记录使用 `originator=codex_exec`、`source=exec`、`thread_source=user`。共享来源分类和 SQL 可见清单明确接受这个已核验的 CLI 标识，使全部/CLI 列表、直接读取及继续采用相同归属。不会仅凭 `source=exec` 或未知/近似 originator 授予接入；原生子代理标记仍先排除。目录、原 ID、provider 和原生记录不改写。
 

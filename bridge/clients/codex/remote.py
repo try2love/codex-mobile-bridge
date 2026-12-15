@@ -277,6 +277,16 @@ class RemoteStore:
     def get(self, thread_id):
         return self.call('get', {'thread_id': thread_id})
 
+    @staticmethod
+    def desktop_cli(row):
+        # A desktop-created CLI record keeps its CLI source and release controls.
+        return (row.get('origin') == 'cli' and row.get('thread_source') == 'cli'
+                and row.get('originator') in ('Codex Desktop', 'codex_work_desktop')
+                and row.get('source') == 'vscode' and not row.get('archived'))
+
+    def cli_identity(self, thread_id):
+        return self.call('cli_identity', {'thread_id': thread_id})
+
     def history_revision(self, thread_id):
         return self.call('history_revision', {'thread_id': thread_id})
 

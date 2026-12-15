@@ -737,6 +737,16 @@ class SessionStore:
             result['origin'] = origin
             return result
 
+    def cli_identity(self, thread_id):
+        """Keep SSH identity checks tied to the selected store, without exporting the whole row."""
+        row = self.get(thread_id)
+        path = Path(row.get('rollout_path') or '')
+        if not path.is_absolute() or not self._rollout_in_home(path.resolve()) or not path.is_file():
+            return {}
+        return dict({key: row.get(key) for key in ('id', 'origin', 'originator', 'source', 'thread_source',
+                                                  'archived', 'model_provider', 'cwd', 'rollout_path')},
+                    home=str(self.home))
+
     def _rollout_in_home(self, resolved):
         for base in (self.home / 'sessions', self.home / 'archived_sessions'):
             root = base.resolve()

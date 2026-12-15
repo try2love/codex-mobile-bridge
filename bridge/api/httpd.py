@@ -1805,7 +1805,14 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "reconnect":
                 if 'rebuild' in body and (body.get('rebuild') is not True or body.get('activate') is not True or set(body) != {'activate', 'rebuild'}):
                     raise ValueError('重建连接请求无效')
-                if 'sshDesktop' in body:
+                if 'sshLoadedCli' in body:
+                    # No activate flag: an older gateway must never fall back to cold resume.
+                    if (body.get('sshLoadedCli') is not True or set(body) != {'sshLoadedCli'} or
+                            not hasattr(bridge, 'reconnect_session')):
+                        raise ValueError('远程会话连接请求无效')
+                    session = bridge.reconnect_session(thread_id, ssh_loaded_cli=True)
+                    result = {'ok': True, 'connected': session.connected}
+                elif 'sshDesktop' in body:
                     if (body.get('sshDesktop') is not True or body.get('activate') is not True or
                             set(body) != {'activate', 'sshDesktop'} or not hasattr(bridge, 'reconnect_session')):
                         raise ValueError('远程桌面连接请求无效')

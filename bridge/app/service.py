@@ -29,7 +29,7 @@ from bridge.features.sessions import linux_permissions
 from bridge.clients.codex.ipc import (DesktopIPC, IPCError, StreamCompatibilityError,
                                      KNOWN_STREAM_VERSIONS, validate_stream_version, validate_stream_state)
 from bridge.clients.errors import TaskStateUnavailable, TaskAuditIncomplete
-from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable
+from bridge.clients.codex.app_server import AppServerError, AppServerUnavailable, AppServerUnknownResult
 from bridge.clients.codex.cli_session import CliSessions
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
@@ -91,6 +91,7 @@ class LiveSession:
         self.owner = None
         self.origin = "desktop"
         self.origin_verified = False
+        self.ssh_desktop_cli = False
         self.origin_lock = threading.Lock()
         self.runtime = "desktop"
         self.saved_cwd = None
@@ -1809,6 +1810,9 @@ class Bridge:
                 'canUseGoal': (desktop and self.host == 'local') or cli_controls and goal,
                 'canUseSideChat': desktop_controls, 'canEditMessages': desktop_controls,
                 'reason': None if reconnect else '未找到可用的 Codex CLI 后台服务或已安装的服务包；请先在电脑上安装或更新 Codex CLI，并运行一次。'}
+        if (origin == 'cli' and session and session.ssh_desktop_cli and not connected
+                and reconnect and not self.released_cli.contains(session.id)):
+            access['canJoinLoadedCli'] = True
         if session and session.desktop_stream_error:
             access.update({key: False for key in access if key.startswith('can')})
             access.update(readOnly=True, reason=session.desktop_stream_error)
@@ -3246,6 +3250,10 @@ class Bridge:
                         row['bridgePinned'] = row['id'] in pins
                         row['connected'] = bool(session and session.connected)
                         row['access'] = bridge._access(row.get('origin', 'desktop'), session)
+                        if (isinstance(bridge.store, RemoteStore) and RemoteStore.desktop_cli(row)
+                                and not row['connected'] and row['access']['canReconnect']
+                                and not bridge.released_cli.contains(row['id'])):
+                            row['access']['canJoinLoadedCli'] = True
                         row['title'] = row.get('name') or row.get('title') or '未命名聊天'
                         if session is not None:
                             live_titles.append((session, row))
@@ -3739,6 +3747,7 @@ class Bridge:
         parent = self.store.attached_parent(session.id) if self.local and hasattr(self.store, 'attached_parent') else None
         with session.condition:
             session.origin = metadata.get("origin", "desktop")
+            session.ssh_desktop_cli = isinstance(self.store, RemoteStore) and RemoteStore.desktop_cli(metadata)
             session.saved_cwd = metadata.get('cwd')
             session.saved_provider = metadata.get('model_provider')
             session.attached_parent = dict(parent, host=self.host) if parent else None
@@ -4042,10 +4051,10 @@ class Bridge:
             return any(session.desktop_restart_recommended and not session.connected
                        for session in self.live.values())
 
-    def reconnect_session(self, thread_id, *, rebuild=False, ssh_desktop=False):
+    def reconnect_session(self, thread_id, *, rebuild=False, ssh_desktop=False, ssh_loaded_cli=False):
         # Join duplicate phone reconnects before they queue behind the host gate.
         # Only connection reads are shared; writes keep their existing receipts.
-        key = (thread_id, rebuild, ssh_desktop)
+        key = (thread_id, rebuild, ssh_desktop, ssh_loaded_cli)
         with self.lock:
             pending = self.reconnect_pending.get(key)
             if pending is None:
@@ -4056,7 +4065,9 @@ class Bridge:
         if not leader:
             return pending.result()
         try:
-            if ssh_desktop:
+            if ssh_loaded_cli:
+                result = self._join_loaded_ssh_cli(thread_id)
+            elif ssh_desktop:
                 result = self.activate(thread_id, _ssh_desktop=True)
             else:
                 result = self.rebuild_connection(thread_id) if rebuild else self.activate(thread_id)
@@ -4068,6 +4079,39 @@ class Bridge:
         finally:
             with self.lock:
                 self.reconnect_pending.pop(key, None)
+
+    @operation
+    def _join_loaded_ssh_cli(self, thread_id):
+        """Foreground selection can rejoin an existing SSH writer, never start one."""
+        def check_host():
+            if (not isinstance(self.store, RemoteStore) or not self._ssh_enabled()
+                    or self.cli_sessions.alias != self.store.alias or self.closed.is_set()
+                    or not self.observation_enabled()):
+                raise IPCError('远程接入不可用')
+        check_host()
+        session = self.session(thread_id, background=True, attach=False)
+        with session.activation_lock, session.attach_lock:
+            if (not session.ssh_desktop_cli or session.origin != 'cli' or session.desktop_stream_error
+                    or session.cli_recovery):
+                raise IPCError('会话来源已变化，请刷新列表')
+            if session.connected or self.released_cli.contains(thread_id):
+                return session
+            with session.condition:
+                session.activating = session.native_attaching = True
+                session.changed()
+            try:
+                state = self.cli_sessions.attach(thread_id, explicit=True, loaded_guard=check_host)
+                if state is not None:
+                    self._cli_state(thread_id, state)
+                return session
+            except AppServerUnknownResult as exc:
+                raise IPCError('原 SSH 会话连接结果未确认，请先检查 CLI 连接。') from exc
+            except (AppServerError, RemoteUnavailable, StoreUnavailable, KeyError, OSError, ValueError) as exc:
+                raise IPCError('暂时无法连接原 SSH 会话，可先阅读历史。') from exc
+            finally:
+                with session.condition:
+                    session.activating = session.native_attaching = False
+                    session.changed()
 
     def _rebuild_desktop_transport(self):
         # Caller holds the host operation gate: wait for writes before replacing

@@ -1266,29 +1266,49 @@ $('work-mode').addEventListener('change',()=>{codexDraftTouched=true;saveDraft()
 
 let catalogStarted=false;
 let chatOpenGeneration=0,chatOpenPending=null;
-async function connectOpenedChat(timeline,id,host){
+async function connectOpenedChat(timeline,id,host,loadedCli=false){
   if(timeline.openingConnection||timeline.abort.signal.aborted||!timeline.active())return;
   timeline.openingConnection=true;
+  if(loadedCli){
+    reconnectFailure=null;
+    timeline.joiningLoadedCli=true;
+    $('reconnect').hidden=true;
+    $('notice-text').textContent=t('正在连接原 SSH 会话…');
+  }
   try{
-    const body=ClientIdentity.codexSsh(host)?{activate:true,sshDesktop:true}:{activate:true};
+    const body=loadedCli?{sshLoadedCli:true}:ClientIdentity.codexSsh(host)?{activate:true,sshDesktop:true}:{activate:true};
     const result=await api(sessionUrl(id,'reconnect',host),body,timeline.abort.signal);
-    if(body.sshDesktop&&result?.connected&&timeline.active()&&!timeline.abort.signal.aborted&&state?.connected!==true)
+    if((body.sshDesktop||loadedCli)&&result?.connected&&timeline.active()&&!timeline.abort.signal.aborted&&state?.connected!==true)
       await timeline.sync?.readChange?.();
-  }catch(error){if(!timeline.abort.signal.aborted&&timeline.active())toast(error.message);}
-  finally{timeline.openingConnection=false;}
+  }catch(error){
+    if(!timeline.abort.signal.aborted&&timeline.active()){
+      if(loadedCli){if(!state?.connected)reconnectFailure=error.message;}
+      else toast(error.message);
+    }
+  }finally{
+    timeline.openingConnection=false;
+    if(loadedCli){
+      timeline.joiningLoadedCli=false;
+      if(timeline.active()&&!timeline.abort.signal.aborted&&state?.connected===false&&
+         state.access?.source==='cli'&&!window.OfflineChatReader?.enabled){
+        $('notice-text').textContent=cliNotice(state,currentAccess());
+        $('reconnect').hidden=!currentAccess().canReconnect;
+      }
+    }
+  }
 }
 async function openListedChat({id,host}){
-  // Only a deliberate list selection may rejoin a retained SSH desktop.
+  // Only a deliberate list selection may rejoin an existing SSH CLI writer.
   // History navigation and background refreshes remain passive.
   const same=currentId===id&&currentHost===host&&chatTimeline,access=state?.access;
   const rejoin=same&&ClientIdentity.codexSsh(host)&&!window.OfflineChatReader?.enabled&&state?.connected===false&&
-    access?.source==='desktop'&&access.canReconnect&&!access.readOnly;
-  await openChat(id,host);
+    access?.canReconnect&&(access.source==='desktop'&&!access.readOnly||access.source==='cli'&&access.canJoinLoadedCli===true);
+  await openChat(id,host,{fromList:true});
   if(!rejoin||same!==chatTimeline||!visibleChat()||messageActions.pending||window.OfflineChatReader?.enabled||
      state?.connected!==false||state.connecting||state.activating||state.access!==access)return;
-  await connectOpenedChat(same,id,host);
+  await connectOpenedChat(same,id,host,access.source==='cli');
 }
-async function openChat(id,host="local"){
+async function openChat(id,host="local",{fromList=false}={}){
   sharedSessionMenu?.close();
   if(messageActions.pending&&messageActions.dialog.open)return;
   if(chatOpenPending?.id===id&&chatOpenPending.host===host&&chatOpenPending.generation===chatOpenGeneration)return;
@@ -1355,6 +1375,9 @@ timeline=chatTimeline=new ChatTimeline({cacheKey,active,syncTarget,initialSync,u
   const reading=timeline.start();
   if(offline){void window.BridgeOfflineReads?.load(codexOfflineReadRoute());return reading;}
   const openingAccess=sessionAccess(known?.access||routeAccess);
+  if(fromList&&visibleChat()&&ClientIdentity.codexSsh(host)&&openingAccess.source==='cli'&&
+     openingAccess.canJoinLoadedCli===true&&openingAccess.canReconnect&&state?.connected!==true)
+    void connectOpenedChat(timeline,id,host,true);
   if(openingAccess.source==='desktop'&&openingAccess.canReconnect&&!openingAccess.readOnly&&
      (!ClientIdentity.codexSsh(host)||(known?.access||routeAccess)?.source==='desktop'))void connectOpenedChat(timeline,id,host);
   await reading;
@@ -1459,6 +1482,10 @@ function renderCodexWorkModes(view=state,mode=composerToolbar?.actionMode()||'se
   workModes.render(modesView,mode,sending);
   if(view?.access&&!access.canUseModes){$('work-mode').disabled=true;$('work-mode').value='default';}
 }
+function cliNotice(view,access){
+  if(chatTimeline?.joiningLoadedCli)return t('正在连接原 SSH 会话…');
+  return t(reconnectFailure||view.connectionError)||t(access.canReconnect?'可先阅读聊天历史；继续时将连接或恢复原 CLI 会话。':access.reason||'CLI 聊天历史可阅读；当前无法继续此会话。');
+}
 function renderState(view){
   applyEntryCapabilities(view);
   const reader=globalThis.window?.OfflineChatReader;
@@ -1487,8 +1514,8 @@ function renderState(view){
   $('status').textContent=!view.connected?(view.loadingHistory?t('读取历史中'):view.activating?t('正在恢复会话…'):access.source==='cli'?t('历史记录'):view.connecting?t('连接桌面中'):t('历史记录')):view.requests.length?t('等待回应'):view.status==='active'?t('运行中'):t('已连接');
   $('status').classList.toggle('offline',!view.connected);
   $('notice').hidden=view.connected;
-  $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?(t(reconnectFailure||view.connectionError)||t(access.canReconnect?'可先阅读聊天历史；继续时将连接或恢复原 CLI 会话。':access.reason||'CLI 聊天历史可阅读；当前无法继续此会话。')):limited&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
-  $('reconnect').hidden=limited&&!access.canReconnect;
+  $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?cliNotice(view,access):limited&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
+  $('reconnect').hidden=!!chatTimeline?.joiningLoadedCli||limited&&!access.canReconnect;
   $('reconnect').textContent=t(access.source==='cli'?'继续会话':view.rebuildRecommended||view.desktopRestartRecommended?'重建连接':'重新连接');
   if(window.OfflineChatReader?.enabled){
     OfflineChatReader.showStatus(view.offlineSync,view.offlineGaps);$('reconnect').hidden=false;

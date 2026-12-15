@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bridge.app.service import Bridge, LiveSession
+from bridge.clients.codex.app_server import AppServerUnknownResult
 from bridge.clients.codex.ipc import IPCError
 from bridge.features.network import retry as retry_module
 from bridge.clients.codex.remote import RemoteStore, RemoteUnavailable, ssh_read, ssh_connection, retry_ssh
@@ -21,6 +22,82 @@ from bridge.features.sessions.store import SessionStore
 
 
 class SshIsolationTests(unittest.TestCase):
+    def test_ssh_list_offers_loaded_join_only_to_unreleased_mixed_origin(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.store, bridge.host = RemoteStore('fixture'), 'remote-ssh-discovered:fixture'
+        bridge.hosts = SimpleNamespace(decorate=lambda rows,*a:[dict(r,host=bridge.host,recency=0) for r in rows])
+        bridge.lock,bridge.origins,bridge.listed,bridge.live = threading.RLock(),{},set(),{}
+        bridge.session_pins,bridge.organization_commands,bridge.cli_sessions = Mock(),Mock(),Mock()
+        bridge.cli_sessions.available.return_value = True
+        bridge.session_pins.identifiers.return_value = ()
+        bridge._ssh_enabled = Mock(return_value=True)
+        bridge.released_cli = SimpleNamespace(contains=lambda tid:tid=='released')
+        mixed = dict(origin='cli',thread_source='cli',source='vscode',originator='Codex Desktop')
+        bridge.store.list = Mock(return_value=[dict(mixed,id='live'),dict(mixed,id='released'),
+                                              dict(mixed,id='tui',originator='codex-tui')])
+        rows = bridge.list(host_label='SSH')
+        self.assertEqual([r['id'] for r in rows if r['access'].get('canJoinLoadedCli')], ['live'])
+        self.assertTrue(all(r['access']['readOnly'] and r['access']['source']=='cli' for r in rows))
+        bridge.cli_sessions.attach.assert_not_called()
+
+    def test_ssh_desktop_cli_can_rejoin_only_on_selection_and_respects_release(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.store, bridge.host = RemoteStore('fixture'), 'remote-ssh-discovered:fixture'
+        bridge.lock, bridge.reconnect_pending = threading.RLock(), {}
+        bridge.closed = threading.Event()
+        bridge._ssh_enabled = Mock(return_value=True)
+        bridge.released_cli = Mock()
+        bridge.released_cli.contains.return_value = False
+        bridge.cli_sessions = Mock(alias='fixture')
+        bridge.cli_sessions.available.return_value = True
+        bridge.notification_dirty, bridge.notification_event = set(), threading.Event()
+        session = LiveSession('target')
+        bridge.live = {'target': session}
+        bridge.session = Mock(return_value=session)
+        metadata = dict(id='target', origin='cli', source='vscode', originator='Codex Desktop', thread_source='cli')
+        bridge.store.get = Mock(return_value=metadata)
+        bridge._load_session_origin(session)
+        self.assertTrue(session.access['canJoinLoadedCli'])
+        self.assertTrue(session.access['readOnly'])
+        self.assertFalse(session.access['canSend'])
+        bridge._attach(session)
+        bridge.cli_sessions.attach.assert_not_called()
+        for changed in ({'archived':1},{'source':'cli'},{'origin':'ide'},{'originator':'codex-tui'},
+                        {'thread_source':'user'},{'originator':'codex_mobile_bridge'}):
+            with self.subTest(change=changed), patch.dict(metadata, changed):
+                bridge._read_session_origin(session)
+                self.assertFalse(session.access.get('canJoinLoadedCli'))
+                with self.assertRaises(IPCError):
+                    bridge.reconnect_session('target', ssh_loaded_cli=True)
+        bridge._read_session_origin(session)
+        bridge._ssh_enabled.return_value = False
+        with self.assertRaises(IPCError):
+            bridge.reconnect_session('target', ssh_loaded_cli=True)
+        bridge._ssh_enabled.return_value = True
+        bridge.released_cli.contains.return_value = True
+        self.assertFalse(bridge.reconnect_session('target', ssh_loaded_cli=True).connected)
+        bridge.cli_sessions.attach.assert_not_called()
+        bridge.released_cli.set.assert_not_called()
+        bridge.released_cli.contains.return_value = False
+        bridge.cli_sessions.attach.return_value = None
+        self.assertFalse(bridge.reconnect_session('target', ssh_loaded_cli=True).connected)
+        bridge.cli_sessions.attach.side_effect = AppServerUnknownResult('lost reply')
+        with self.assertRaisesRegex(IPCError, '结果未确认'):
+            bridge.reconnect_session('target', ssh_loaded_cli=True)
+        self.assertEqual(bridge.cli_sessions.attach.call_count, 2)
+        self.assertFalse(session.connected or session.native_attaching or session.activating)
+        def join(tid, *, explicit, loaded_guard):
+            self.assertTrue(explicit)
+            loaded_guard()
+            return {'id': tid, 'modelProvider':'fixture'}
+        bridge.cli_sessions.attach.side_effect = join
+        self.assertTrue(bridge.reconnect_session('target', ssh_loaded_cli=True).connected)
+        self.assertEqual((session.origin,session.runtime), ('cli','cli'))
+        self.assertTrue(session.access['canSend'])
+        self.assertFalse(session.native_attaching or session.activating)
+        self.assertFalse(bridge.reconnect_pending)
+        bridge.released_cli.set.assert_not_called()
+
     def test_remote_list_reentry_only_joins_the_enabled_desktop(self):
         bridge = Bridge.__new__(Bridge)
         bridge.store, bridge.host = RemoteStore('fixture'), 'remote:fixture'

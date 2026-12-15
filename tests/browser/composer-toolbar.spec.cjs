@@ -38,6 +38,70 @@ test('SSH list re-entry joins a disconnected desktop once and keeps the visible 
   expect(await page.evaluate(()=>__rejoins.length)).toBe(1);
 });
 
+test('SSH list first open reads history while joining a loaded CLI with the same id',async({page})=>{
+  await page.evaluate(async()=>{
+    await window.BridgeFeatures?.load('chat');
+    clientNavigation.provider='codex';
+    const id='00000000-0000-4000-a000-000000000284',host='remote-ssh-discovered:fixture';
+    const access={source:'cli',readOnly:true,canReconnect:true,canJoinLoadedCli:true};
+    listRows=[{id,host,access,title:'First SSH',hostLabel:'SSH'}];
+    window.__rejoins=[];window.__changes=0;window.__history=false;
+    window.BridgeChatSync=undefined;
+    ChatTimeline=class {
+      constructor(options){this.active=options.active;this.abort=new AbortController();this.sync={readChange:()=>__changes++};}
+      start(){window.__history=true;return new Promise(()=>{});}
+    };
+    api=async(url,body)=>{
+      if(String(url).includes('/reconnect'))__rejoins.push({url,body});
+      return {connected:true};
+    };
+    document.getElementById('list-mode').value='recent';
+    document.getElementById('app').classList.remove('chat-open');
+    renderList();
+  });
+  await page.locator('#sessions .session').filter({hasText:'First SSH'}).click();
+  await expect.poll(()=>page.evaluate(()=>__changes),{timeout:3000}).toBe(1);
+  expect(await page.evaluate(()=>__history)).toBe(true);
+  const calls=await page.evaluate(()=>__rejoins);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].url).toContain('00000000-0000-4000-a000-000000000284');
+  expect(calls[0].url).toContain('remote-ssh-discovered%3Afixture');
+  expect(calls[0].body).toEqual({sshLoadedCli:true});
+});
+
+test('SSH list re-entry only joins the already loaded CLI and never falls back to activation',async({page})=>{
+  await page.evaluate(()=>{
+    currentId='00000000-0000-4000-a000-000000000283';currentHost='remote-ssh-discovered:fixture';
+    clientNavigation.provider='codex';
+    state={id:currentId,host:currentHost,connected:false,access:{source:'cli',readOnly:true,canReconnect:true,canJoinLoadedCli:true}};
+    listRows=[{...state,title:'Mixed source SSH',hostLabel:'SSH'}];
+    document.getElementById('list-mode').value='recent';
+    document.getElementById('app').classList.remove('chat-open');
+    window.__rejoins=[];window.__changes=0;
+    api=async(url,body)=>{
+      if(!String(url).includes('/reconnect'))throw Error('Unexpected request');
+      __rejoins.push(body);
+      return new Promise(resolve=>{window.__finishJoin=resolve;});
+    };
+    workbench.select=()=>{};
+    chatTimeline={abort:new AbortController(),meta:state,active:()=>true,sync:{readChange:()=>__changes++}};
+    renderList();
+  });
+  await page.locator('#sessions .session').filter({hasText:'Mixed source SSH'}).click();
+  await page.evaluate(()=>document.querySelector('#sessions .session').click());
+  expect(await page.evaluate(()=>__rejoins)).toEqual([{sshLoadedCli:true}]);
+  await expect(page.locator('#reconnect')).toBeHidden();
+  await page.evaluate(()=>__finishJoin({connected:false}));
+  await expect(page.locator('#reconnect')).not.toHaveAttribute('hidden','');
+  await page.evaluate(async()=>{
+    await openChat(currentId,currentHost);
+    state.access.canJoinLoadedCli=false;
+    await openListedChat(state);
+  });
+  expect(await page.evaluate(()=>[__rejoins.length,__changes])).toEqual([1,0]);
+  await expect(page.locator('#message')).toHaveValue('保留草稿与光标');
+});
+
 test('native continuation uses the empty composer without clearing a later draft', async ({ page }) => {
   await page.evaluate(() => {
     currentId='00000000-0000-4000-a000-000000000281';currentHost='local';
