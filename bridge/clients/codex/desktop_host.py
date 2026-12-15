@@ -28,6 +28,7 @@ from .cli_session import CliSessions
 from .desktop_stdio import DesktopStdio, MAX_LINE, METADATA_METHODS
 from .ipc_json import FrameReader, JsonLine, iter_wire_json
 from .ipc import DesktopIPC, IPCError, validate_stream_state
+from .remote import AppHosts
 from . import desktop_runtime as runtime
 
 
@@ -72,7 +73,7 @@ class _NativeClient:
         value = self.request('thread/read', {**params, 'includeTurns': False}, timeout)
         thread = value.get('thread') or {}
         if thread.get('historyMode') != 'paginated':
-            return response_result('thread/read', params, self.router.request_packet('thread/read', params, timeout))
+            return self.read_complete_history(params, timeout)
         if thread.get('path') is None and thread.get('ephemeral') is False:
             # A newly created durable thread has no stored turns before input.
             return value
@@ -100,6 +101,9 @@ class _NativeClient:
             turns = [{**turn, 'items': items, '_itemsComplete': not page.get('nextCursor')}]
         return {**value, 'thread': {**thread, 'turns': turns, '_historyHeaders': headers,
             'turnsPagination': {'hasLoadedOldest': not more}}}
+
+    def read_complete_history(self, params, timeout):
+        return response_result('thread/read', params, self.router.request_packet('thread/read', params, timeout))
 
     def is_loaded(self, thread_id):
         cursor, seen = None, set()
@@ -131,8 +135,10 @@ class HostedSessions(CliSessions):
         self.publish_state = on_state
         self.client = _NativeClient(router)
         self.router = router
+        self.app_hosts = AppHosts(home)
         self.app_metadata = {}
         self.subscribers = {}
+        self.thread_hosts = {}
         self.editing = set()
         self.event_condition = threading.Condition()
         self.dirty = set()
@@ -142,39 +148,62 @@ class HostedSessions(CliSessions):
                                              name='desktop-observation')
         self.event_worker.start()
 
-    def retain(self, thread_id, subscriber):
+    def retain(self, thread_id, subscriber, host='local'):
         with self.lock:
+            current_host = self.thread_hosts.get(thread_id)
+            if current_host is not None and current_host != host:
+                raise AppServerRequestNotSent('原生聊天主机归属已变化')
+            self.thread_hosts[thread_id] = host
             subscribers = self.subscribers.setdefault(thread_id, set())
             subscribers.add(subscriber)
         try:
-            return self.attach(thread_id, _subscribers=subscribers)
+            return self.attach(thread_id, host=host, _subscribers=subscribers)
         except Exception:
-            self.release(thread_id, subscriber)
+            self.release(thread_id, subscriber, host)
             raise
 
-    def release(self, thread_id, subscriber):
+    def release(self, thread_id, subscriber, host=None):
         with self.lock:
+            current_host = self.thread_hosts.get(thread_id)
+            if host is not None and current_host is not None and current_host != host:
+                raise AppServerRequestNotSent('原生聊天主机归属已变化')
             subscribers = self.subscribers.get(thread_id, set())
             subscribers.discard(subscriber)
             if not subscribers:
                 self.subscribers.pop(thread_id, None)
+                self.thread_hosts.pop(thread_id, None)
                 # Local observation cleanup is not a native disconnect. In
                 # particular a failed cold-chat follow shares its socket with
                 # already connected chats and must not close that transport.
                 self._invalidate(thread_id, notify=False)
 
-    def attach(self, thread_id, *, _subscribers=None):
+    def verify_owner(self, thread_id, host='local'):
         # Reading saved history never grants control of a non-loaded thread.
         if not self.client.is_loaded(thread_id):
             raise AppServerRequestNotSent('no-client-found')
+        if host == 'local':
+            return None
         value = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False})
         thread = value.get('thread') or {}
+        if not self.app_hosts.thread_belongs_to_host(thread_id, host, thread.get('cwd')):
+            raise AppServerRequestNotSent('no-client-found')
+        return thread
+
+    def attach(self, thread_id, *, host='local', _subscribers=None):
+        thread = self.verify_owner(thread_id, host)
+        if thread is None:
+            value = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False})
+            thread = value.get('thread') or {}
         if (thread.get('id') != thread_id or not thread.get('cwd') or not thread.get('modelProvider') or
                 (thread.get('status') or {}).get('type') not in ('idle', 'active', 'systemError')):
             raise AppServerUnavailable('无法核验原桌面聊天的配置和运行状态')
         with self.router.lock, self.lock:
             if _subscribers is not None and self.subscribers.get(thread_id) is not _subscribers:
                 raise AppServerRequestNotSent('原生聊天订阅已关闭')
+            current_host = self.thread_hosts.get(thread_id)
+            if current_host is not None and current_host != host:
+                raise AppServerRequestNotSent('原生聊天主机归属已变化')
+            self.thread_hosts[thread_id] = host
             metadata = self.app_metadata.get(thread_id, {})
             metadata = {**metadata, 'cwd': thread['cwd'], 'modelProvider': thread['modelProvider'],
                         'model': thread.get('model') or metadata.get('model')}
@@ -224,6 +253,12 @@ class HostedSessions(CliSessions):
         super()._check_joined_identity(thread_id)
         with self.lock:
             try:
+                host = getattr(self, 'thread_hosts', {}).get(thread_id, 'local')
+                state = self.states[thread_id]
+                app_hosts = getattr(self, 'app_hosts', None)
+                if (host != 'local' and (app_hosts is None or not app_hosts.thread_belongs_to_host(
+                        thread_id, host, state.get('cwd')))):
+                    raise AppServerRequestNotSent('原生聊天 SSH 主机归属已变化')
                 validate_stream_state(13, self.states[thread_id])
             except (ValueError, KeyError, TypeError) as exc:
                 raise AppServerRequestNotSent('原生聊天控制格式已变化，操作未发送，请更新 Bridge') from exc
@@ -399,7 +434,7 @@ class _Follower:
         self.generation, self.sessions = generation, sessions
         self.verify = verify
         self.client_id = 'bridge:' + uuid.uuid4().hex
-        self.following = set()
+        self.following = {}
         self.pending = {}
         self.condition = threading.Condition()
         self.write_lock = threading.Lock()
@@ -436,18 +471,19 @@ class _Follower:
                         return
                     thread_id = next(iter(self.pending))
                     state = self.pending.pop(thread_id)
+                    host_id = self.following[thread_id]
                     self.revision += 1
                 # This is Bridge's normalized snapshot contract, independent of
                 # the App version or the retired upstream desktop stream number.
                 if state is None:
                     self.send({'type': 'broadcast', 'method': 'client-status-changed', 'version': 0,
                         'sourceClientId': self.owner, 'targetClientIds': [self.client_id],
-                        'params': {'hostId': 'local', 'conversationId': thread_id,
+                        'params': {'hostId': host_id, 'conversationId': thread_id,
                                    'clientId': self.owner, 'status': 'disconnected'}})
                     continue
                 self.send({'type': 'broadcast', 'method': 'thread-stream-state-changed', 'version': 13,
                     'sourceClientId': self.owner, 'targetClientIds': [self.client_id],
-                    'params': {'hostId': 'local', 'conversationId': thread_id,
+                    'params': {'hostId': host_id, 'conversationId': thread_id,
                         'change': {'type': 'snapshot', 'revision': self.revision, 'conversationState': state}}})
         except (OSError, ValueError, EOFError):
             self.close()
@@ -463,9 +499,16 @@ class _Follower:
                 raise ValueError('原生桌面接入身份无效')
             self.authenticated = True
             return {'clientId': self.client_id}
-        if (message.get('sourceClientId') != self.client_id or message.get('hostId', 'local') != 'local'):
+        if message.get('sourceClientId') != self.client_id:
             raise AppServerRequestNotSent('原生桌面接入归属不匹配')
+        message_host = message.get('hostId')
+        params_host = params.get('hostId')
+        if message_host is not None and params_host is not None and message_host != params_host:
+            raise AppServerRequestNotSent('原生桌面主机归属不匹配')
+        host_id = message_host or params_host or 'local'
         if method == 'native-metadata':
+            if host_id != 'local':
+                raise AppServerRequestNotSent('原生元数据仅支持本地主机')
             native_method = params.get('method')
             if native_method not in METADATA_METHODS:
                 raise AppServerRequestNotSent('原生元数据操作不受支持')
@@ -475,31 +518,33 @@ class _Follower:
         if not isinstance(thread_id, str) or not thread_id:
             raise AppServerRequestNotSent('缺少原生聊天身份')
         if method == 'thread-owner-discovery':
-            if not self.sessions.client.is_loaded(thread_id):
-                raise AppServerRequestNotSent('no-client-found')
+            self.sessions.verify_owner(thread_id, host_id)
             return {}
         if method == 'thread-stream-following-changed':
-            if params.get('hostId') != 'local':
-                raise AppServerRequestNotSent('原生桌面接入不属于此主机')
             if params.get('following') is False:
                 with self.condition:
-                    self.following.discard(thread_id)
+                    if self.following.get(thread_id) != host_id:
+                        raise AppServerRequestNotSent('原生桌面订阅主机归属不匹配')
+                    self.following.pop(thread_id, None)
                     self.pending.pop(thread_id, None)
-                self.sessions.release(thread_id, self.client_id)
+                self.sessions.release(thread_id, self.client_id, host_id)
                 return {}
             targets = message.get('targetClientIds')
             if targets and targets != [self.owner]:
                 raise AppServerRequestNotSent('原生桌面 owner 已变化')
             with self.condition:
-                self.following.add(thread_id)
+                current_host = self.following.get(thread_id)
+                if current_host is not None and current_host != host_id:
+                    raise AppServerRequestNotSent('原生桌面订阅主机归属已变化')
+                self.following[thread_id] = host_id
             try:
-                self.sessions.retain(thread_id, self.client_id)
+                self.sessions.retain(thread_id, self.client_id, host_id)
             except Exception:
                 with self.condition:
-                    self.following.discard(thread_id)
+                    self.following.pop(thread_id, None)
                 raise
             return {}
-        if message.get('targetClientId') != self.owner or thread_id not in self.following:
+        if (message.get('targetClientId') != self.owner or self.following.get(thread_id) != host_id):
             raise AppServerRequestNotSent('原生桌面 owner 尚未核验')
         timeout = min(90, max(.01, message.get('timeoutMs', 30000) / 1000))
         if method == 'thread-follower-load-complete-history':
@@ -538,12 +583,12 @@ class _Follower:
             if self.closed:
                 return
             self.closed = True
-            following = list(self.following)
+            following = dict(self.following)
             self.following.clear()
             self.pending.clear()
             self.condition.notify_all()
-        for thread_id in following:
-            self.sessions.release(thread_id, self.client_id)
+        for thread_id, host_id in following.items():
+            self.sessions.release(thread_id, self.client_id, host_id)
         try:
             self.stream.shutdown(socket.SHUT_RDWR)
         except (OSError, AttributeError):
