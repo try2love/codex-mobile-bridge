@@ -231,7 +231,9 @@ final class LiveActivityController {
     var pushAvailable = false
     var onPushToken: ((ActivitySource, String) -> Void)?
     func recoverPushTokens() {}
-    func pause() async {}
+    func disconnect(_ address: String) {}
+    func allowTitles(_ allowed: Bool, origin: String) -> Bool { false }
+    func receive(origin: String, events: [[String: Any]]) {}
 }
 enum MobileCloud {
     static var sources: [[String: Any]] = []
@@ -290,7 +292,7 @@ var routeAttempted = false
     var loading: Bool { !polling.isEmpty }
     var polling = Set<String>()
     var inboxStreams: [String: Task<Void, Never>] = [:]
-    var activityTimer: Timer?
+
     let downloads = Downloads()
     var offlineWiFi = false
     func resumeOfflineReader() {}
@@ -346,7 +348,8 @@ if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
 """ + methods + '\n@MainActor func runFixtures() {\n' + runner + '\n}\nMainActor.assumeIsolated { runFixtures() }\n')
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
-                    str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
+                    str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(ROOT / 'mobile/ios/BridgePreview/TaskActivity.swift'),
+                    str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
     subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=60)
     for server in servers:
         assert all(row['agent'] == 'BridgeMobile/2.2.3-preview.4-iOS' and row['origin'] == f'http://127.0.0.1:{server.server_port}' for row in server.state['requests'])

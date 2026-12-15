@@ -740,7 +740,7 @@ class Notifications:
             policy = effective[key]
             return policy['notifyOnCompletion' if event['kind'] == 'completion' else 'notifyOnRequest']
         snapshot = self.mobile.read(after, allowed, include_title=config['includeTitle'] is True)
-        return {**snapshot, 'enabled': enabled, 'clients': [
+        return {**snapshot, 'enabled': enabled, 'includeTitle': config['includeTitle'] is True, 'clients': [
             {**row, 'unread': snapshot['unread'].get(row['id'], 0)} for row in clients]}
 
     def start(self):

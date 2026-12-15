@@ -1,4 +1,29 @@
 let first = CommandLine.arguments[1], second = CommandLine.arguments[2]
+do {
+    typealias State = TaskActivity.ContentState
+    let now = Date(timeIntervalSince1970: 1800000000)
+    var task = ["phase":"running", "title":" Design\nreview ", "turn":"A", "start":"1799999981000"]
+    let start = State.snapshot(task, previous:nil, showTitle:true, now:now)!
+    precondition(start.title == "Designreview" && start.startedAt == now.addingTimeInterval(-19))
+    precondition(start.staleDate == now.addingTimeInterval(300))
+    task["start"] = ""
+    let waiting = start.applying(["kind":"request","ageMs":1000], now:now.addingTimeInterval(3))!
+    precondition(waiting.phase == "waiting" && waiting.startedAt == start.startedAt)
+    precondition(waiting.applying(["kind":"completion","ageMs":3000], now:now.addingTimeInterval(4)) == nil)
+    precondition(waiting.applying(["kind":"lowQuota","ageMs":0], now:now.addingTimeInterval(4)) == nil)
+    let end = waiting.applying(["kind":"completion","ageMs":0], now:now.addingTimeInterval(4))!
+    precondition(end.phase == "ended" && end.staleDate == nil)
+    let same = State.snapshot(task, previous:waiting, showTitle:false, now:now)!
+    precondition(same.title == nil && same.startedAt == start.startedAt)
+    task["turn"] = "B"; task["start"] = "1800000010000"
+    precondition(State.snapshot(task, previous:start, showTitle:true, now:now)?.startedAt == nil)
+    task["phase"] = "unknown"
+    precondition(State.snapshot(task, previous:nil, showTitle:true, now:now) == nil)
+    let oldPayload = Data(#"{"phase":"waiting","updatedAt":2000}"#.utf8)
+    let decoded = try! JSONDecoder().decode(State.self, from: oldPayload)
+    precondition(decoded.phase == "waiting" && decoded.title == nil && decoded.startedAt == nil)
+    print("PASS iOS Live Activity privacy, timing, and notification transitions")
+}
 func spin(line: UInt = #line, _ done: () -> Bool) {
     let deadline = Date(timeIntervalSinceNow: 5)
     while !done() && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005)) }
