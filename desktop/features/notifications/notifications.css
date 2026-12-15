@@ -6,7 +6,18 @@
 .notice-watches summary { cursor: pointer; }
 .notice-watches .watch-row, .notice-watches .watch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .notice-watches .watch-row { justify-content: space-between; border-top: 1px solid var(--ui-hairline); padding: 16px 0; }
-.notice-watches .watch-info { display: grid; min-width: 0; gap: 4px; overflow-wrap: anywhere; }
+.notice-watches .watch-info { display: grid; min-width: 0; flex: 1 1 190px; gap: 4px; overflow-wrap: anywhere; }
+.notice-watches .watch-actions { gap: 8px 16px; margin-inline-start: auto; }
+.notice-watches .watch-actions :is(label, button) {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  min-height: 36px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.notice-watches .watch-actions button { padding-inline: 6px; }
+.notice-watches .watch-actions button:hover { background: var(--ui-surface-inset); }
 .notice-watches .watch-info small { color: var(--ui-ink-summary); }
 .notice-watches .watch-remove { color: var(--ui-error); }
 #notice-gateway-error + .ui-small-title-row { margin-top: 12px; }
@@ -82,7 +93,13 @@
 #notice-dialog summary { cursor: pointer; color: var(--ui-on-primary-soft); padding: 6px 0; }
 #notice-dialog details[open] > :not(summary) { margin-top: 10px; }
 #notice-dialog .setup-steps, #notice-dialog .guide-checks { padding-inline-start: 20px; }
-#notice-dialog .setup-steps li { margin: 10px 0; }
+#notice-dialog [data-editor="guide"] { gap: 0; }
+#notice-dialog .guide-more { margin: 0; padding: 0; border-color: var(--ui-hairline); }
+#notice-dialog [data-editor="guide"] summary { line-height: 20px; padding: 9px 0; }
+#notice-dialog [data-editor="guide"] details[open] > :not(summary) { margin: 4px 0 10px; }
+#notice-dialog .setup-steps { grid-template-columns: 1fr; gap: 10px; }
+#notice-dialog .setup-steps li { margin: 0; }
+#notice-dialog .setup-steps p { line-height: 1.45; }
 #notifications-page .entity-row label, #notifications-page label.entity-row { margin: 0; }
 #notice-form > .dialog-actions:has(.btn[hidden] + .btn[hidden]) { display: none; }
 #notice-dialog .dialog-actions.webhook-actions:has(#webhook-delete[hidden]) #webhook-save { order: 1; }

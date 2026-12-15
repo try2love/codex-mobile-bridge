@@ -1373,6 +1373,27 @@ test('notification preferences keep the old watch list accessible on demand', as
   await page.locator('#notice-watches summary').click();
   await expect(page.locator('#watches')).toContainText('Preview watch');
   await expect(page.locator('#watches .watch-remove')).toBeVisible();
+  const actions = page.locator('#watches .watch-actions');
+  const centers = await actions.locator('label, button').evaluateAll(items => items.map(item => {
+    const box = item.getBoundingClientRect();
+    return box.top + box.height / 2;
+  }));
+  expect(Math.abs(centers[0]-centers[1])).toBeLessThan(1);
+  await expectNoOverflow(page.locator('#watches'));
+  await page.locator('#notice-help').click();
+  const guide = page.locator('#notice-dialog [data-editor=guide]');
+  await guide.locator('summary').first().click();
+  const rows = await guide.locator('summary').evaluateAll(items => items.map(item => {
+    const box = item.getBoundingClientRect();
+    return [box.top, box.bottom];
+  }));
+  for (let i=1; i<rows.length; i++) {
+    expect(rows[i][0]-rows[i-1][1]).toBeLessThanOrEqual(2);
+    expect(rows[i][1]-rows[i][0]).toBeGreaterThanOrEqual(32);
+  }
+  await guide.locator('summary').last().click();
+  await expect(guide.locator('.guide-checks')).toBeVisible();
+  await expectNoOverflow(guide);
   await finish();
 });
 
