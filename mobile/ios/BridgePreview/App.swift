@@ -644,7 +644,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var offlineDocument = 0
     private var offlineWiFi = false
     private var cloudNetworkRecovery: DispatchWorkItem?
-    private var transferPath: NWPath?
+    private var transferPath: CloudNetworkPath?
     private var networkEpoch = UUID().uuidString
     private var offlineBinding: (document: Int, cookie: String, legacyLogin: String, account: OfflineArchive.Account)?
     private var offlineAuthorization: (account: Int64, context: LAContext)?
@@ -1042,46 +1042,57 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         let monitor = NWPathMonitor()
         channelMonitor = monitor
+        var firstPath = true
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
-            guard let self, self.channelMonitor === monitor else { return }
-            CloudDiagnostics.record("network.path", path.status == .satisfied ? "available" : "unavailable")
-            let changed = self.transferPath != nil && self.transferPath != path
-            if self.transferPath != path {
-                self.transferPath = path
-                self.networkEpoch = UUID().uuidString
-            }
-            if changed {
-                self.cloudNetworkRecovery?.cancel()
-                self.cancelSync()
-                if path.status == .satisfied {
-                    let recovery = DispatchWorkItem { [weak self, weak monitor] in
-                        guard let self, self.channelMonitor === monitor, self.offlineForeground else { return }
-                        self.cloudNetworkRecovery = nil
-                        MobileCloud.networkChanged()
-                        self.retryCloudNotificationSources()
-                        self.notifyWebNetwork(true, repeatHint: true)
-                    }
-                    self.cloudNetworkRecovery = recovery
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: recovery)
-                }
-            }
-            self.offlineWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
-            self.notifyWebNetwork(path.status == .satisfied, repeatHint: true)
-            if !changed && path.status == .satisfied { self.retryCloudNotificationSources() }
-            if let reader = self.offlineReader, self.readerAddress != nil {
-                if path.status != .satisfied { self.readerSawUnavailable = true }
-                else if self.readerSawUnavailable && self.offlineForeground {
-                    self.readerSawUnavailable = false
-                    reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
-                }
-            }
-            let signature=path.availableInterfaces.filter{path.usesInterfaceType($0.type)}.map{$0.name}.sorted().joined(separator:"|")
-            guard signature != self.channelSignature else{return}
-            self.channelSignature=signature
-            self.channelWiFi = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-            if self.web==nil{self.checkComputers()}else{self.checkChannels(failure:false,reason:"network")}
+            guard let self, let monitor, self.channelMonitor === monitor else { return }
+            self.receiveNetworkPath(path, monitor: monitor, first: firstPath)
+            firstPath = false
         }
         monitor.start(queue: .main)
+    }
+    private func receiveNetworkPath(_ path: NWPath, monitor: NWPathMonitor, first: Bool) {
+        guard channelMonitor === monitor else { return }
+        let network = CloudNetworkPath(path)
+        let changed = transferPath != nil && transferPath != network
+        CloudDiagnostics.record("network.path", changed ? "changed" : "unchanged")
+        if transferPath != network {
+            transferPath = network
+            networkEpoch = UUID().uuidString
+        }
+        if changed {
+            cloudNetworkRecovery?.cancel()
+            cloudNetworkRecovery = nil
+            cancelSync()
+            if network.available {
+                let epoch = networkEpoch
+                let recovery = DispatchWorkItem { [weak self, weak monitor] in
+                    guard let self, let monitor, self.channelMonitor === monitor, self.offlineForeground,
+                          self.networkEpoch == epoch else { return }
+                    self.cloudNetworkRecovery = nil
+                    MobileCloud.networkChanged()
+                    self.retryCloudNotificationSources()
+                    self.notifyWebNetwork(true, repeatHint: true)
+                }
+                cloudNetworkRecovery = recovery
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: recovery)
+            }
+        }
+        let previousWiFi = offlineWiFi
+        offlineWiFi = network.available && path.usesInterfaceType(.wifi) && !path.isExpensive && !path.isConstrained
+        notifyWebNetwork(network.available, repeatHint: first || changed || previousWiFi != offlineWiFi)
+        if first && !changed && network.available { retryCloudNotificationSources() }
+        if let reader = offlineReader, readerAddress != nil {
+            if !network.available { readerSawUnavailable = true }
+            else if readerSawUnavailable && offlineForeground {
+                readerSawUnavailable = false
+                reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
+            }
+        }
+        let signature = network.interfaces.joined(separator: "|")
+        guard signature != channelSignature else { return }
+        channelSignature = signature
+        channelWiFi = network.available && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+        if web == nil { checkComputers() } else { checkChannels(failure: false, reason: "network") }
     }
     private func channelRecord(_ address: String) -> [String: Any]? {
         defaults.dictionary(forKey: "channels:" + address)

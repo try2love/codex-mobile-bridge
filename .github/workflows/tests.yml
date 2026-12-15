@@ -69,6 +69,7 @@ jobs:
       - run: python3 scripts/test-mobile-downloads.py
       - run: python3 scripts/test-ios-downloads.py
       - run: python3 scripts/test-ios-events.py
+      - run: python3 scripts/test-ios-cloud-network.py
       - run: python3 scripts/test-ios-notification-routing.py
       - run: python3 scripts/test-ios-notification-source.py
       - run: python3 scripts/test-ios-notification-sources.py
