@@ -92,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
         summary = [{'provider': 'claude', 'kind': 'request' if state['cursor'] % 2 == 0 else 'completion', 'sequence': state['cursor']}]
         value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
         if self.headers.get('X-Bridge-Inbox-Receipt') == 'request':
-            value['inboxReceipt'] = 'a' * 64
+            value['inboxReceipt'] = ('c' if state['cursor'] == 301 else 'a') * 64
             if self.headers.get('X-Bridge-Inbox-Followup') == '1':
                 value['inboxFollowupReceipt'] = 'b' * 64
         if state.get('longPoll'):

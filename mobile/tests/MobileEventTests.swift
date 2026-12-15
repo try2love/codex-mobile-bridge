@@ -397,6 +397,8 @@ _ = control(first, "release=1")
 spin { app.ended == previousGrants + 1 && isolated.defaults.integer(forKey: key) == 301 }
 precondition(notices.delivered.count == directCount + 1 && notices.titles.last == "任务提醒", "In-flight response should post only a generic background reminder")
 let previousExpiry = app.expire
+precondition(isolated.inboxTransfer.receipts.first == String(repeating: "c", count: 64),
+             "The foreground response that lands after Home must replace invalidated receipts")
 let expiredReads = control(first, "hold=1&cursor=302").count
 var expired: [Bool] = []
 let refreshTicket = isolated.runInboxRefresh { expired.append($0) }!
@@ -557,3 +559,28 @@ let afterWake = control(first).count
 resting.finishInboxTransfer(first) { wakes += 1 }
 precondition(wakes == 5 && resting.inboxTransfer.started.isEmpty && control(first).count == afterWake)
 print("PASS iOS paired signals, overlapping submissions, failed foreground post recovery and revoked wake rejection")
+
+let returning = BridgeController()
+returning.defaults.set([first], forKey: "origins")
+returning.defaults.set(true, forKey: "backgroundAlerts")
+_ = control(first, "cursor=501&stream=handoff&longPoll=0")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 501 && !returning.loading }
+returning.background()
+let priorReturn = notices.delivered.count
+_ = control(first, "cursor=506")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 506 && !returning.loading }
+precondition(notices.delivered.count == priorReturn + 1 && notices.bodies.last!.contains("1")
+             && notices.delivered.last!.hasSuffix("event-504"), "Return should summarize pending chats once")
+returning.background()
+_ = control(first, "cursor=507&stream=aged&age=0")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 507 && !returning.loading }
+returning.background()
+_ = control(first, "cursor=509&age=120000&seen=0")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 509 && !returning.loading }
+precondition(notices.delivered.count == priorReturn + 1, "Old completions should stay in the inbox on return")
+returning.background()
+print("PASS iOS foreground recovery coalesces outstanding actions without replaying old completions")

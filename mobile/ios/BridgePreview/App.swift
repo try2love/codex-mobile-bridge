@@ -3531,7 +3531,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     // Only the newest event in a chat can represent a pending action. A later completion
     // in another chat must not hide it. Bound simultaneous banners after a long absence.
-    private func catchUpEvents(_ events: [[String: Any]]) -> (events: [[String: Any]], extra: Int) {
+    private func catchUpEvents(_ events: [[String: Any]], returning: Bool) -> (events: [[String: Any]], extra: Int) {
         var seen = Set<[String]>()
         let latest = events.reversed().filter { event in
             let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
@@ -3541,6 +3541,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
         }
         let waiting = latest.filter(needsAction)
+        if returning {
+            // The foreground snapshot already refreshed the inbox. Surface one
+            // outstanding action, or a single recent completion, without replaying history.
+            if let action = waiting.first { return ([action], waiting.count - 1) }
+            guard let event = latest.first, (event["ageMs"] as? Int ?? 0) < 30_000 else { return ([], 0) }
+            return ([event], 0)
+        }
         // Fill spare slots without displacing requests. Submit in cursor order so a
         // failed system post never commits a later sequence ahead of an earlier one.
         let spare = max(0, 3 - waiting.count)
@@ -3658,14 +3665,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                        stream.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil {
                         self.inboxWaits[address] = (stream, revision)
                     }
-                    if !inBackground, self.backgroundAlerts, self.notificationSourceEnabled(address) {
-                        // Locking can briefly activate the scene again. Keep the
-                        // previous handoff until a real foreground snapshot lands.
-                        self.inboxTransfer.cancel(address)
-                        self.inboxReceipts[address] = (data["inboxReceipt"] as? String).map { receipt in
-                            var receipts = [receipt]
-                            if let next = data["inboxFollowupReceipt"] as? String, next != receipt { receipts.append(next) }
-                            return receipts
+                    if self.backgroundAlerts, self.notificationSourceEnabled(address), self.saved.contains(address),
+                       self.registeredPush?.address != address, self.notificationCloud(address) == nil,
+                       let receipt = data["inboxReceipt"] as? String {
+                        // Issuing a pair retires the previous one at the gateway. A
+                        // foreground fetch may finish after the Home transition.
+                        var receipts = [receipt]
+                        if let next = data["inboxFollowupReceipt"] as? String, next != receipt { receipts.append(next) }
+                        if inBackground {
+                            self.inboxReceipts.removeValue(forKey: address)
+                            self.inboxTransfer.start(address, receipts: receipts)
+                        } else {
+                            self.inboxTransfer.cancel(address)
+                            self.inboxReceipts[address] = receipts
                         }
                     }
                     let continuing = self.backgroundAlerts && self.backgroundSources.contains(address)
@@ -3678,7 +3690,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             let sequence = event["sequence"] as? Int ?? 0
                             return sequence > max(previous, cleared) && sequence <= cursor
                         }
-                        let batch = catchingUp ? self.catchUpEvents(fresh) : (events: fresh.filter { $0["unread"] as? Bool != false }, extra: 0)
+                        let batch = catchingUp ? self.catchUpEvents(fresh, returning: !inBackground) : (events: fresh.filter { $0["unread"] as? Bool != false }, extra: 0)
                         // State-only changes can wake a wait. Never reset the original budget.
                         let changed = !once || self.inboxWaits[address]?.revision != previousWait?.revision
                         self.postInboxBatch(batch.events[...], extra: batch.extra, address: address, stream: stream,
