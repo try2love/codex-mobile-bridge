@@ -48,8 +48,8 @@
   min-height: 66px;
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(45%) max-content;
-  grid-template-areas: "name extra controls";
+  grid-template-columns: minmax(0, 36%) minmax(0, 1fr) fit-content(28%) max-content;
+  grid-template-areas: "name routes extra controls";
   align-items: center;
   gap: 10px 16px;
   padding: 12px var(--client-row-padding);
@@ -130,6 +130,22 @@
 #clients-page .client-row-status.is-amber { color: var(--ui-amber-11); }
 #clients-page .client-row-status.is-error { color: var(--ui-on-error-soft); }
 
+#clients-page .client-row-routes {
+  grid-area: routes;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+#clients-page .client-row-routes span {
+  padding: 3px 9px;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-surface-inset);
+  color: var(--ui-ink-summary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 #clients-page .client-row-extra {
   grid-area: extra;
   min-width: 0;
@@ -216,12 +232,13 @@
 @media (max-width: 720px) {
   #clients-page .client-row {
     grid-template-columns: minmax(0, 1fr) max-content;
-    grid-template-areas: "name controls";
+    grid-template-areas: "name controls" "routes routes";
     reading-flow: grid-rows;
   }
   #clients-page .client-row:has(.client-row-extra:not([hidden])) {
-    grid-template-areas: "name controls" "extra extra";
+    grid-template-areas: "name controls" "routes routes" "extra extra";
   }
+  #clients-page .client-row-routes,
   #clients-page .client-row-extra { padding-inline-start: var(--client-text-inset); justify-content: flex-start; }
   #clients-page .client-inline-actions { justify-content: flex-start; }
 }
@@ -229,7 +246,7 @@
 @media (max-width: 640px) {
   #clients-page [data-client-account="codex"]:has(.row-quota-pill) { display: none; }
   #clients-page .client-row:has([data-client-account="codex"] .row-quota-pill) {
-    grid-template-areas: "name controls";
+    grid-template-areas: "name controls" "routes routes";
   }
   #clients-page .client-row { --client-row-padding: 14px; column-gap: 10px; }
   #clients-page .client-row-controls { gap: 8px; }

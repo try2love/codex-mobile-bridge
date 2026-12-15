@@ -549,6 +549,7 @@ class DesktopConnectionsPanel {
       &&(client.id==='codex'||client.id==='deepseek'||client.family==='deepseek')?client.id:null;
     const status=label===undefined?'':t(label),statusReason=reason?t(reason):'';
     return {parent:client.parentId||null,enabled:!!client.enabled,icon:client.icon||client.id,name:t(displayName),
+      routes:this.clientAccess(client).routes,routesLabel:t('接入方式'),
       wsl:['wsl-cli','wsl-claude-cli'].includes(client.kind),status:statusReason&&statusReason!==status?clientLabelValue(status,statusReason):status,
       tone,statusBusy:String(!!pending||connecting||state.waiting),manage:t('管理')+' '+displayName,
       toggleLabel:t('启用')+' '+displayName,toggleTitle:client.reason?t(client.reason):'',toggleBusy:String(!!pending||connecting),
@@ -558,6 +559,8 @@ class DesktopConnectionsPanel {
     const {node}=DesktopUI;
     const row=node('li','client-row'),leading=node('button','client-row-leading'),logo=node('span','client-row-logo'),img=node('img');
     const identity=node('span','client-row-text'),name=node('span','client-row-name'),title=node('strong'),status=node('span','client-row-status');
+    const routes=node('div','client-row-routes');
+    routes.setAttribute('role','group');
     const extra=node('div','client-row-extra'),controls=node('div','client-row-controls'),gear=node('button','ghost-icon-btn'),toggle=node('input','ui-switch');
     const badge=node('span','ui-badge is-iris','WSL');
     row.dataset.clientId=id;leading.type=gear.type='button';leading.dataset.clientLeading=id;
@@ -565,8 +568,8 @@ class DesktopConnectionsPanel {
     gear.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1.51 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
     toggle.type='checkbox';toggle.setAttribute('role','switch');status.setAttribute('role','status');img.alt='';
     logo.append(img);name.append(title);identity.append(name,status);leading.append(logo,identity);
-    controls.append(gear,toggle);row.append(leading,extra,controls);
-    const entry={row,img,name,title,badge,status,extra,gear,toggle};
+    controls.append(gear,toggle);row.append(leading,routes,extra,controls);
+    const entry={row,img,name,title,badge,status,routes,extra,gear,toggle};
     leading.onclick=gear.onclick=()=>this.manageClient(entry.client);
     toggle.onchange=()=>this.toggleClient(id,toggle.checked);
     return entry;
@@ -575,13 +578,19 @@ class DesktopConnectionsPanel {
     // Management always sees the latest client, even when none of its visible fields changed.
     entry.client=client;
     const view=this.homeClientView(client),before=entry.view||{};
-    const {row,img,name,title,badge,status,extra,gear,toggle}=entry;
+    const {row,img,name,title,badge,status,routes,extra,gear,toggle}=entry;
     if(before.parent!==view.parent){if(view.parent)row.dataset.clientParent=view.parent;else delete row.dataset.clientParent;}
     if(before.enabled!==view.enabled)row.className='client-row'+(view.enabled?'':' is-disabled');
     if(before.icon!==view.icon)img.src='../web/client-icons/'+view.icon+'.png';
     if(before.name!==view.name)title.textContent=view.name;
     if(before.wsl!==view.wsl){if(view.wsl)name.append(badge);else if(before.wsl)badge.remove();}
     if(before.status!==view.status)status.textContent=view.status;
+    if(before.routes?.length!==view.routes.length||view.routes.some((route,i)=>before.routes[i]!==route)){
+      routes.replaceChildren(...view.routes.map(route=>{
+        const label=document.createElement('span');label.textContent=route;return label;
+      }));
+    }
+    if(before.routesLabel!==view.routesLabel)routes.setAttribute('aria-label',view.routesLabel);
     if(before.tone!==view.tone)status.className='client-row-status'+(view.tone?' '+view.tone:'');
     if(before.statusBusy!==view.statusBusy)status.setAttribute('aria-busy',view.statusBusy);
     if(before.manage!==view.manage){gear.title=view.manage;gear.setAttribute('aria-label',view.manage);}

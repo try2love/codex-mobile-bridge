@@ -28,7 +28,7 @@ async function openClients(page, browserName) {
     document.addEventListener('securitypolicyviolation', event => fixture.csp.push(event.sample));
     const baseClient = {installed:true, configured:true, enabled:true, connected:true, running:true};
     const clients = [
-      {...baseClient,id:'codex',name:'Codex',canInitializeDesktop:true},
+      {...baseClient,id:'codex',name:'Codex',cliAvailable:true,canInitializeDesktop:true},
       {...baseClient,id:'deepseek',name:'DeepSeek'},
       {...baseClient,id:'claude',name:'Claude',connected:false,setupStatus:'failed',connectionState:'error',
         reason:'连接回执没有完成，原会话未被修改。请在电脑上检查用户桌面，然后再试。'},
@@ -169,7 +169,20 @@ test('client card keeps identity, quota, actions and controls in distinct and re
   await expect(page.locator('#client-scan-status')).toHaveText('');
   await expect(page.locator('#client-scan-status')).toBeHidden();
   await expect(page.locator('.module-description')).toBeHidden();
-  await expect(page.locator('#client-overview table')).toHaveCount(0);
+  await expect(page.locator('#client-overview table, #client-overview [role=columnheader]')).toHaveCount(0);
+  const routes=codex.locator('.client-row-routes');
+  await expect(routes.locator('span')).toHaveText(['Codex App','Codex CLI']);
+  await expect(wsl.locator('.client-row-routes')).toHaveText('WSL Codex CLI');
+  await expect(deepseek.locator('.client-row-routes')).toHaveText('DeepSeek Harness');
+  for(const width of [820,960,1100]){
+    await page.setViewportSize({width,height:850});
+    const label=await bounds(codex.locator('.client-row-leading')), types=await bounds(routes);
+    expect(types.x).toBeGreaterThanOrEqual(label.right);
+    expect(types.right).toBeLessThanOrEqual((await bounds(quota)).x);
+    expect(Math.abs(types.x-(await bounds(deepseek.locator('.client-row-routes'))).x)).toBeLessThan(2);
+    expect(await page.locator('.client-row').evaluateAll(rows=>rows.every(el=>el.scrollWidth<=el.clientWidth+1))).toBe(true);
+    if(width===820)await page.screenshot({path:info.outputPath('clients-home-minimum.png')});
+  }
   await expect(status).toHaveText('已连接');
   await expect(status).toHaveClass(/\bis-jade\b/);
   await expect(claude.getByRole('status')).toHaveText('连接失败：连接回执没有完成，原会话未被修改。请在电脑上检查用户桌面，然后再试。');
@@ -217,7 +230,13 @@ test('client card keeps identity, quota, actions and controls in distinct and re
 
   await page.evaluate(() => {
     const client=fixture.clients.find(client=>client.id==='codex');
-    Object.assign(client,{connected:false,setupStatus:'needs-initialization',connectionState:'needs-initialization'});
+    client.installed=false;
+    fixture.pushClients();
+  });
+  await expect(routes.locator('span')).toHaveText(['Codex CLI']);
+  await page.evaluate(() => {
+    const client=fixture.clients.find(client=>client.id==='codex');
+    Object.assign(client,{installed:true,connected:false,setupStatus:'needs-initialization',connectionState:'needs-initialization'});
     fixture.pushClients();
   });
   await expect(codex.locator('.client-inline-actions').getByRole('button',{name:'初始化连接',exact:true})).toBeVisible();
