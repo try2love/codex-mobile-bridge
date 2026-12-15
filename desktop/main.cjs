@@ -405,7 +405,9 @@ function register(){
   const moduleActions=['auth-settings','startup-settings','notification-settings'];
   for(const action of [...moduleActions,'change-password','retry-password-start','snapshot','network-settings','save','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload,directory)=>{
     authorize(event);
-    if((moduleActions.includes(action)||action==='save')&&directory!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
+    if((moduleActions.includes(action)||['save','transfer-settings','logs','test-notification','webhook-endpoint'].includes(action)||
+        action==='devices'&&(directory!==undefined||payload?.action!=='list'))&&directory!==dataDir)
+      throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='save'&&(payload?.passwordChange||payload?.auth?.password))throw Error('请在登录验证中单独修改密码。');
     if(action==='desktop-sessions'&&payload?.action?.startsWith('zcode-official-')){
       if(updater?.busy)throw Error('正在更新应用，请稍候。');
@@ -483,6 +485,14 @@ function register(){
   });
   ipcMain.handle('bridge:read-credentials',async(event,value={})=>{
     authorize(event);
+    if(value.channel==='login'){
+      const revision=profileRevision;
+      if(value.dataDir!==dataDir||!value.passwordRevision||Object.keys(value).length!==3)
+        throw Error('设置已变化，请关闭后重新打开。');
+      const result=await worker('read-credentials',value);
+      if(revision!==profileRevision)throw Error('设置已变化，请关闭后重新打开。');
+      return result;
+    }
     if(value.id&&connectionSecrets[value.id])return {...connectionSecrets[value.id]};
     return worker('read-credentials',value);
   });
@@ -594,7 +604,6 @@ function register(){
     if(target==='project-issues')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/issues');
     if(target==='project-pulls')return shell.openExternal('https://github.com/try2love/codex-mobile-bridge/pulls');
     if(target==='cloud-server-source')return shell.openExternal('https://github.com/mc373906408/codex-mobile-bridge-server');
-    if(target==='credentials')return shell.openPath(path.join(dataDir,'首次登录.txt'));
     if(target==='data')return shell.openPath(dataDir);
     if(target==='tailscale-download')return shell.openExternal('https://tailscale.com/download');
     if(target==='tailscale-help')return shell.openExternal('https://tailscale.com/docs/how-to/quickstart');

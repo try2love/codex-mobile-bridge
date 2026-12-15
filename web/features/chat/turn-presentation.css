@@ -28,6 +28,7 @@
 .chat-process-group:not(.is-wide) .activity>summary::-webkit-details-marker{display:none}
 .activity>summary .chat-activity-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-process-group.is-wide .chat-process-group-toggle{display:none}
+.chat-process-group.is-wide .chat-process-group-region{display:block;overflow:visible}
 .chat-process-group.is-wide .chat-process-group-body{block-size:auto;max-height:none;overflow:visible;border:0;padding:0}
 .chat-process-group.is-wide .activity>summary{display:flex;align-items:center;gap:8px;min-height:28px;padding-block:0;font-size:var(--message-size);list-style:none}
 .chat-filename{display:inline-flex;min-width:0;max-width:100%;align-items:baseline}

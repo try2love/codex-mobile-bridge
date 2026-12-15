@@ -1,6 +1,7 @@
 // Test the real packaged app over its loopback-only Chromium debugging socket.
 // Only synthetic gateway data is used; no model requests or real phone pushes.
 'use strict';
+const saveAllowlist=require('./smoke-device-policy.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),path=require('node:path'),net=require('node:net'),http=require('node:http');
 const {spawn,execFile}=require('node:child_process');
@@ -144,12 +145,13 @@ async function main(){
       const filename=path.join(data,name+'.png');await fs.writeFile(filename,Buffer.from(image.data,'base64'));return filename;
     }
     const screenshots=[await screenshot('overview')];
-    await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('ntfy-topic').value='unsaved-topic';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-set-language=en]').click()");
+    await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('notice-add').click();document.getElementById('ntfy-add').click();document.getElementById('ntfy-topic').value='unsaved-topic';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-set-language=en]').click()");
     await until(()=>client.evaluate("document.documentElement.lang==='en'&&!document.querySelector('[data-set-language=en]').disabled"),'English switch');
     assert.equal(await client.evaluate("document.getElementById('page-title').textContent"),require('../web/shared/i18n.js').dictionary['消息通知']);
     assert.equal(await client.evaluate("document.getElementById('hero-title').textContent"),'Gateway running');
     assert.equal(await client.evaluate("document.getElementById('ntfy-topic').value"),'unsaved-topic');
-    assert.equal(await client.evaluate('dirty'),true);
+    assert.equal(await client.evaluate('dirty'),false);
+    await client.evaluate("document.getElementById('notice-close').click()");
     assert.equal(await client.evaluate("document.getElementById('save').textContent"),'Save settings');
     const savedLanguage=JSON.parse(await fs.readFile(path.join(data,'desktop-runtime/language.json'),'utf8'));
     assert.equal(savedLanguage.language,'en');
@@ -169,23 +171,30 @@ async function main(){
     await client.evaluate("document.querySelector('[data-set-language=zh]').click()");
     await until(()=>client.evaluate("document.documentElement.lang==='zh-CN'&&!document.querySelector('[data-set-language=zh]').disabled"),'Chinese switch');
     assert.equal(await client.evaluate("document.getElementById('save').textContent"),'保存配置');
-    assert.equal(await client.evaluate("document.getElementById('ntfy-topic').value"),'unsaved-topic');
+    assert.equal(await client.evaluate("document.getElementById('ntfy-topic').value"),'');
     await client.call('Emulation.clearDeviceMetricsOverride');
-    await client.evaluate("document.querySelector('[data-tab=notifications]').click();document.getElementById('ntfy-topic').value='windows-smoke';document.getElementById('ntfy-topic').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('session-hours').value='0';document.getElementById('session-hours').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('bark-key').value='synthetic-bark-key';document.getElementById('bark-key').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('settings').requestSubmit()");
-    await until(()=>client.evaluate("!dirty&&snapshot.notifications.topic==='windows-smoke'"),'Settings save');
+    await client.evaluate(`document.querySelector('[data-tab=notifications]').click();
+      document.getElementById('notice-add').click();document.getElementById('ntfy-add').click();
+      document.getElementById('ntfy-enabled').checked=false;
+      document.getElementById('ntfy-topic').value='windows-smoke';document.getElementById('notice-form').requestSubmit()`);
+    await until(()=>client.evaluate("!document.getElementById('notice-dialog').open&&snapshot.notifications.topic==='windows-smoke'"),'ntfy save');
+    await client.evaluate(`document.getElementById('notice-add').click();document.getElementById('bark-add').click();
+      document.getElementById('bark-enabled').checked=false;
+      document.getElementById('bark-key').value='synthetic-bark-key';document.getElementById('notice-form').requestSubmit()`);
+    await until(()=>client.evaluate("!document.getElementById('notice-dialog').open&&snapshot.notifications.hasBarkKey"),'Bark save');
+    await client.evaluate("document.getElementById('session-hours').value='0';document.getElementById('session-hours').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('settings').requestSubmit()");
+    await until(()=>client.evaluate("!dirty&&snapshot.auth.sessionHours===0"),'Settings save');
     assert.equal(await client.evaluate('snapshot.notifications.enabled'),false);
     assert.equal(await client.evaluate('snapshot.notifications.barkEnabled'),false);
     assert.equal(await client.evaluate('snapshot.notifications.hasBarkKey'),true);
     assert.equal(await client.evaluate('snapshot.notifications.barkKey'),'');
     assert.equal(await client.evaluate('snapshot.auth.sessionHours'),0);
-    assert.equal(await client.evaluate("document.getElementById('bark-key').value"),'synthetic-bark-key');
+    assert.equal(await client.evaluate("document.getElementById('bark-key').value"),'');
     assert.equal(await client.evaluate("document.getElementById('bark-key').type"),'password');
     screenshots.push(await screenshot('notifications'));
-    await client.evaluate("tab('devices')");
-    await until(()=>client.evaluate('!devicesBusy&&!!devicesState'),'Device management');
-    await client.evaluate("document.getElementById('ip-allowlist').value='127.0.0.1';document.getElementById('allowlist-enabled').checked=true;changeDevices({action:'save',policy:devicePolicy()})");
-    await until(()=>client.evaluate('!devicesBusy&&devicesState.policy.allowlistEnabled'),'IP rule save');
-    assert.deepEqual(await client.evaluate('devicesState.policy.allowlist'),['127.0.0.1']);
+    const policy=await client.evaluate(`(${saveAllowlist})('127.0.0.1')`);
+    assert.equal(policy.allowlistEnabled,true);
+    assert.deepEqual(policy.allowlist,['127.0.0.1']);
     assert.equal(await client.evaluate('document.documentElement.scrollWidth>innerWidth'),false);
     screenshots.push(await screenshot('devices'));
 
@@ -219,7 +228,7 @@ async function main(){
     assert.equal(await client.evaluate("$('login-startup-setting').hidden"),false);
     const previousStartup=await client.evaluate('snapshot.loginStartup.enabled');
     try{
-      await client.evaluate("$('login-startup').checked=true;$('login-startup').onchange();$('settings').requestSubmit()");
+      await client.evaluate("$('login-startup').checked=true;$('login-startup').onchange()");
       await until(()=>client.evaluate('!saving&&!dirty&&snapshot.loginStartup.enabled'),'Login startup save');
       assert.equal(await client.evaluate('snapshot.preferences.autoStart'),true);
       client.close();child.kill();await exited;launch(['--login-startup']);
@@ -232,7 +241,7 @@ async function main(){
       await client.evaluate('stopGateway()');started=false;
     }finally{
       if(client&&child.exitCode===null){
-        await client.evaluate(`$('login-startup').checked=${previousStartup};$('login-startup').onchange();$('settings').requestSubmit()`);
+        await client.evaluate(`$('login-startup').checked=${previousStartup};$('login-startup').onchange()`);
         await until(()=>client.evaluate(`!saving&&!dirty&&snapshot.loginStartup.enabled===${previousStartup}`),'Restore login startup preference');
       }
     }

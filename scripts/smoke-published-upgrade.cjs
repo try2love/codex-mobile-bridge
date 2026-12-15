@@ -246,9 +246,9 @@ function nativeClick(pid,label,platform=process.platform){
 }
 async function selectStable(ui){
   await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','initial background check completion');
-  await ui.evaluate("tab('updates');loadUpdateVersions()");
+  await ui.evaluate("tab('updates')");
   const list=await until(async()=>{
-    const state=await ui.evaluate('({value:updateVersionsState.value,loading:updateVersionsState.loading,error:updateVersionsState.error})');
+    const state=await ui.evaluate('updates.catalogue');
     if(state.error)throw Error(state.error);return !state.loading&&state.value;
   },'official history IPC list');
   assert.equal(list.platform,process.platform);assert.equal(list.arch,process.arch);assert.equal(list.current,candidateVersion);
@@ -269,9 +269,9 @@ async function confirmation(main,ui,child,response,native,{from=candidateVersion
   return {mode:native?'native-os-click':'controller-confirmation-integration',defaultId:options.defaultId,cancelId:options.cancelId};
 }
 async function installerHandoffEvidence(main,ui){
-  // The renderer settles its install IPC before clearing updateBusy. Observe
+  // The renderer settles its install IPC before clearing its busy state. Observe
   // that completion so a rejected backup or handoff cannot hide in a timeout.
-  await until(()=>ui.evaluate('!updateBusy'),'official Linux install IPC completion');
+  await until(()=>ui.evaluate('!updates.busy'),'official Linux install IPC completion');
   const renderer=await ui.evaluate('({update:snapshot.update,feedback:lastFeedback})');
   const evidence=await main.evaluate('({update:acceptance.updater.status(),opened:acceptance.opened,packagesOpened:acceptance.packagesOpened})');
   assert.equal(evidence.update.state,'installer-handoff','Official Linux package handoff failed: '+JSON.stringify({renderer,...evidence}));
@@ -551,7 +551,7 @@ async function main(){
       await fs.mkdir(data,{recursive:true});assert.deepEqual(await fs.readdir(data),[],'Never reuse earlier fixture data');
       const target=process.platform==='linux'?'/opt/Codex Mobile Bridge':path.join(work,process.platform==='darwin'?'Codex Mobile Bridge.app':'installed');
       let files=paths(target),worker,originals,scope;const phones=[],accounts=[],drafts=[],accountBytes=new Map();
-      const preserved=['config.json','desktop.json','notifications.json','notification-watches.json'],checks=[];
+      const preserved=['config.json','desktop.json','notifications.json','notification-policies.json'],checks=[];
       const port=await freePort(),draftText='Synthetic original draft — 未发送',previewText='Synthetic preview-created draft — 保留';
       const useRuntime=async()=>{
         if(process.platform==='linux')files=paths(path.dirname(await fs.realpath('/usr/bin/codex-mobile-bridge')));
@@ -617,7 +617,7 @@ async function main(){
         await install(baselineArchive,target,work,'baseline');await useRuntime();await verifyVersion(baseline);
         await fs.mkdir(path.join(data,'synthetic-codex'));
         const settings=await worker('snapshot');Object.assign(settings.preferences,{port,lan:true,localAccess:true,autoStart:false,tunnel:false,connections:[],codexHome:path.join(data,'synthetic-codex'),ipcPath:path.join(data,'fixture.sock')});
-        Object.assign(settings.auth,{username:'admin',password:randomUUID(),sessionHours:0});await worker('save',settings);await fs.writeFile(path.join(data,'notification-watches.json'),'[]\n');
+        Object.assign(settings.auth,{username:'admin',password:randomUUID(),sessionHours:0});await worker('save',settings);await fs.writeFile(path.join(data,'notification-policies.json'),'{"requests":true,"completion":false,"chats":{}}\n');
         const policy=baselinePolicy(baseline);
         await inspectDesktop(files.app,data,baseline,work,'baseline',async({ui,main})=>{
           await ui.evaluate("tab('updates')");

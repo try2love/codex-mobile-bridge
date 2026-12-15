@@ -77,8 +77,8 @@ async function main(){
   await fs.cp(source,target,{recursive:true,verbatimSymlinks:true});await fs.mkdir(data);
   const {app,runtime}=paths(target),settings=await worker(runtime,data,'snapshot'),gatewayPort=await port();
   Object.assign(settings.preferences,{port:gatewayPort,lan:true,autoStart:false,tunnel:false,connections:[],codexHome:data});
-  await worker(runtime,data,'save',settings);await fs.writeFile(path.join(data,'notification-watches.json'),'[]\n');
-  const preserved=['config.json','desktop.json','notifications.json','notification-watches.json'];
+  await worker(runtime,data,'save',settings);await fs.writeFile(path.join(data,'notification-policies.json'),'{"requests":true,"completion":false,"chats":{}}\n');
+  const preserved=['config.json','desktop.json','notifications.json','notification-policies.json'];
   const env={...process.env,CMB_DATA_DIR:data};for(const key of ['ELECTRON_RUN_AS_NODE','CMB_UPDATE_DATA_DIR','CMB_UPDATE_TRANSACTION','CMB_UPDATE_TOKEN'])delete env[key];
   let appChild,newPid,helper;
   try{

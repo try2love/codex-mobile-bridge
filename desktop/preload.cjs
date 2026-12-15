@@ -3,6 +3,7 @@ const {contextBridge,ipcRenderer}=require('electron');
 
 contextBridge.exposeInMainWorld('bridgeDesktop',{
   platform:process.platform,
+  arch:process.arch,
   onEvents:callback=>{
     const listener=(_event,value)=>callback(value);
     ipcRenderer.on('bridge:events',listener);
@@ -19,12 +20,9 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   setLanguage:value=>ipcRenderer.invoke('bridge:set-language',value),
   authSettings:(value,directory)=>ipcRenderer.invoke('bridge:auth-settings',value,directory),
   startupSettings:(value,directory)=>ipcRenderer.invoke('bridge:startup-settings',value,directory),
-  notificationSettings:(value,directory)=>ipcRenderer.invoke('bridge:notification-settings',value,directory),
-  changePassword:value=>ipcRenderer.invoke('bridge:change-password',value),
-  retryPasswordStart:value=>ipcRenderer.invoke('bridge:retry-password-start',value),
   notificationWatches:value=>ipcRenderer.invoke('bridge:notification-watches',value),
-  transferSettings:value=>ipcRenderer.invoke('bridge:transfer-settings',value),
-  devices:value=>ipcRenderer.invoke('bridge:devices',value),
+  transferSettings:(value,directory)=>ipcRenderer.invoke('bridge:transfer-settings',value,directory),
+  devices:(value,dataDir)=>ipcRenderer.invoke('bridge:devices',value,dataDir),
   pairing:value=>ipcRenderer.invoke('bridge:pairing',value),
   cloud:value=>ipcRenderer.invoke('bridge:cloud',value),
   cloudStatus:dataDir=>ipcRenderer.invoke('bridge:cloud-status',dataDir),
@@ -36,7 +34,8 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   tailscaleAuthorize:value=>ipcRenderer.invoke('bridge:tailscale-authorize',value),
   connectionCredentials:value=>ipcRenderer.invoke('bridge:connection-credentials',value),
   readCredentials:value=>ipcRenderer.invoke('bridge:read-credentials',value),
-  webhookEndpoint:value=>ipcRenderer.invoke('bridge:webhook-endpoint',value),
+  notificationSettings:(value,directory)=>ipcRenderer.invoke('bridge:notification-settings',value,directory),
+  webhookEndpoint:(value,directory)=>ipcRenderer.invoke('bridge:webhook-endpoint',value,directory),
   networkSettings:value=>ipcRenderer.invoke('bridge:network-settings',value),
   networkAdaptation:value=>ipcRenderer.invoke('bridge:network-adaptation',value),
   snapshot:()=>ipcRenderer.invoke('bridge:snapshot'),
@@ -46,10 +45,12 @@ contextBridge.exposeInMainWorld('bridgeDesktop',{
   harness:value=>ipcRenderer.invoke('bridge:harness',value),
   account:value=>ipcRenderer.invoke('bridge:account',value),
   save:(value,directory)=>ipcRenderer.invoke('bridge:save',value,directory),
+  changePassword:value=>ipcRenderer.invoke('bridge:change-password',value),
+  retryPasswordStart:value=>ipcRenderer.invoke('bridge:retry-password-start',value),
   start:()=>ipcRenderer.invoke('bridge:start'),
   stop:()=>ipcRenderer.invoke('bridge:stop'),
-  logs:()=>ipcRenderer.invoke('bridge:logs'),
-  testNotification:value=>ipcRenderer.invoke('bridge:test-notification',value),
+  logs:directory=>ipcRenderer.invoke('bridge:logs',undefined,directory),
+  testNotification:(value,directory)=>ipcRenderer.invoke('bridge:test-notification',value,directory),
   exportDeployment:value=>ipcRenderer.invoke('bridge:export-deployment',value),
   copyDeployment:value=>ipcRenderer.invoke('bridge:copy-deployment',value),
   checkEntry:value=>ipcRenderer.invoke('bridge:check-entry',value),

@@ -107,10 +107,13 @@ function descendants(node){return [node,...(node.children||[]).flatMap(descendan
 async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,loginStartup,AccountsPanel,DesktopConnectionsPanel,platform='darwin'}={}){
   const fs=require('node:fs'),vm=require('node:vm');
   const nodes=new Map();
-  function node(){return {parentNode:{insertBefore(){}},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getAnimations(){return [];},animate(){},scrollIntoView(){},focus(){},addEventListener(){},closest(){return null;},querySelector(){return null;},value:'',checked:false,hidden:false,textContent:'',dataset:{},
+  function node(){return {cloneNode:()=>node(),parentNode:{insertBefore(){}},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},getAnimations(){return [];},animate(){},scrollIntoView(){},focus(){},addEventListener(){},closest(selector){return selector==='label'?node():null;},querySelector(){return null;},value:'',checked:false,hidden:false,textContent:'',dataset:{},
     classList:{toggle(){},add(){},contains(){return false;}},before(item){this.beforeNode=item;},get options(){return this.children||[];},click(){return this.onclick?.();},append(...items){this.children=(this.children||[]).concat(items);},replaceChildren(...items){this.children=items;},attributes:{},setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},querySelectorAll(){return [];}};}
   const html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');
   for(const match of html.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],node());
+  for(const match of html.matchAll(/<input [^>]*id="([^"]+)"[^>]*>/g)){
+    if(match[0].includes('type="checkbox"'))nodes.get(match[1]).type='checkbox';
+  }
   nodes.set('clients-page',node());
   const languageButtons=['zh','en'].map(language=>Object.assign(node(),{dataset:{setLanguage:language}}));
   nodes.get('update-cache-list').querySelectorAll=()=>nodes.get('update-cache-list').children?.flatMap(row=>row.children||[]).filter(child=>child.type==='checkbox')||[];
@@ -121,9 +124,12 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   let now=1000,subscriber,gateway;
   const calls=[];
   const api={platform,account:async()=>({visible:false}),language:async()=>initialLanguage,setLanguage:async value=>value,snapshot:async()=>{calls.push('snapshot');return structuredClone(value);},start:async()=>{calls.push('start');return {started:true,message:'正在启动网关'};},
-    authSettings:async payload=>{Object.assign(value.auth,payload);return {auth:structuredClone(value.auth)};},
-    startupSettings:async payload=>{value.preferences.autoStart=payload.autoStart;return {autoStart:payload.autoStart,loginStartup};},
-    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),notificationWatches:async()=>({watches:[]}),onEvents:callback=>{subscriber=callback;}};
+    save:async payload=>{value.preferences={...value.preferences,...payload.preferences};value.auth={...value.auth,...payload.auth};return structuredClone(value);},logs:async()=>({text:''}),onEvents:callback=>{subscriber=callback;}};
+  api.startupSettings=async changes=>{
+    value.preferences.autoStart=changes.autoStart;
+    if('loginStartup' in changes)value.loginStartup.enabled=changes.loginStartup;
+    return structuredClone({autoStart:changes.autoStart,loginStartup:value.loginStartup});
+  };
   api.cliAccess=async payload=>{calls.push({cliAccess:structuredClone(payload)});return payload.operation==='environments'?{provider:payload.provider,environments:[]}:{provider:payload.provider,entry:payload.entry,identity:'fixture-identity',available:true,accounts:[],blockers:[],capabilities:{switch:true,models:true}};};
   const DesktopOverview=class{
     widgets={syncVisibility(){}};
@@ -134,7 +140,7 @@ async function renderer(initialLanguage='zh-CN',{autoStart=false,hidden=false,lo
   const context=vm.createContext({window:{bridgeDesktop:api,addEventListener(){}},AccountsPanel,DesktopConnectionsPanel,DesktopOverview,Option:function(text,value){return Object.assign(node(),{textContent:text,value});},
     localStorage:{getItem(){return null;},setItem(){}},document:{body:node(),head:{append(script){script.onload?.();}},hidden,addEventListener(name,fn){this[name]=fn;},documentElement:{},getElementById:id=>nodes.get(id),createElement:node,querySelector:()=>node(),querySelectorAll:selector=>selector==='[data-set-language]'?languageButtons:[]},
     URL,Date:class extends Date{static now(){return now;}},setTimeout(){},clearTimeout(){},clearInterval(){},setInterval(){}});
-  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
+  for(const name of ['web/shared/i18n.js','desktop/shared/secret-fields.js','desktop/shared/controls.js','desktop/features/connections/tailscale-editor.js','desktop/features/connections/credentials.js','desktop/features/connections/connection-editor.js','desktop/features/connections/network-settings.js','desktop/features/connections/connections.js','desktop/features/connections/pairing.js','web/features/accounts/account.js','desktop/features/notifications/watches.js','desktop/features/notifications/notifications.js','web/features/accounts/wsl-accounts.js','web/shared/quota-continuation.js','desktop/features/maintenance/updates.js','desktop/features/maintenance/maintenance.js','desktop/shell/renderer.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
   await new Promise(setImmediate);
   const run=code=>vm.runInContext(code,context);
   return {nodes,value,context,api,calls,run,languageButtons,get gateway(){return gateway;},publish:event=>subscriber(structuredClone(event)),poll:()=>run('refresh()'),advance:ms=>{now+=ms;},start:()=>nodes.get('start').onclick()};
@@ -170,10 +176,8 @@ test('event snapshots cannot replace the active profile while network settings a
 test('a snapshot started before saving general settings cannot replace the saved result',async()=>{
   const ui=await renderer();let finish;const before=structuredClone(ui.value);
   ui.api.snapshot=()=>new Promise(resolve=>finish=resolve);const reading=ui.poll();
-  const toggle=ui.nodes.get('auto-start');Object.assign(toggle,{id:'auto-start',type:'checkbox'});
-  ui.run("fields=()=>[$('auto-start')];savedFields=fieldValues()");
-  toggle.checked=true;
-  await ui.nodes.get('settings').onsubmit({preventDefault(){}});
+  ui.nodes.get('auto-start').checked=true;
+  await ui.nodes.get('auto-start').onchange();
   assert.equal(ui.run('snapshot.preferences.autoStart'),true);
   finish(before);await reading;assert.equal(ui.run('snapshot.preferences.autoStart'),true);
 });
@@ -193,77 +197,58 @@ test('desktop tab transitions update visibility before Codex account polling res
   assert.deepEqual(events,[['refresh',false],['resume',true],['refresh',false]]);
 });
 
-for(const transferFirst of [false,true])test(`independent transfer settings ${transferFirst?'before':'after'} snapshot do not block gateway startup or hide real drafts`,async()=>{
-  const ui=await renderer(),fs=require('node:fs'),vm=require('node:vm');
-  const create=ui.context.document.createElement;
-  ui.context.document.createElement=tag=>{
-    const element=create();element.tagName=tag.toUpperCase();element.id='';
-    element.append=function(...items){this.children=(this.children||[]).concat(items);for(const child of items)child.parentElement=this;};
-    element.closest=function(selector){for(let item=this;item;item=item.parentElement){if(selector==='[data-panel]'&&item.dataset.panel)return item;if(selector==='#'+item.id)return item;}return null;};
-    element.validity={valid:true};element.reportValidity=()=>element.validity.valid;
-    return element;
+test('maintenance discards startup, transfer and log replies from a previous profile',async()=>{
+  const ui=await renderer();
+  let startup,transfer,logs;
+  ui.api.startupSettings=(value,directory)=>{
+    assert.equal(directory,'/test');assert.deepEqual({...value},{autoStart:true});
+    return new Promise(done=>startup=done);
   };
-  const panel=ui.context.document.createElement('section');panel.dataset.panel='advanced';panel.hidden=true;
-  const descendants=element=>[element,...(element.children||[]).flatMap(descendants)];
-  const autoStart=ui.nodes.get('auto-start');autoStart.id='auto-start';autoStart.type='checkbox';autoStart.validity={valid:true};autoStart.closest=selector=>selector==='[data-panel]'?panel:null;
-  ui.context.document.querySelector=selector=>selector==='[data-panel=advanced]'?panel:null;
-  ui.nodes.get('settings').querySelectorAll=()=>[autoStart,...descendants(panel).filter(element=>element.tagName==='INPUT')];
-  let reveal;ui.context.MutationObserver=class {constructor(callback){reveal=callback;}observe(){}};ui.context.window.addEventListener=()=>{};
-  let resolveRead;const writes=[];
-  ui.api.transferSettings=value=>value?(writes.push(value),Promise.resolve(value)):new Promise(resolve=>{resolveRead=resolve;});
-  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/workspace/file-actions.js'),'utf8'),ui.context);
-  ui.context.BridgeFileActions=ui.context.window.BridgeFileActions;
-  vm.runInContext(fs.readFileSync(path.join(__dirname,'../desktop/features/files/settings.js'),'utf8'),ui.context);
-  const input=descendants(panel).find(element=>element.tagName==='INPUT');
-  assert.equal(resolveRead,undefined,'hidden settings must not read before reveal');
-  if(transferFirst){panel.hidden=false;reveal();resolveRead({clickDownloadMiB:100});await new Promise(setImmediate);}
-  ui.run('dirty=false;render(snapshot)');
+  ui.api.transferSettings=()=>new Promise(done=>transfer=done);
+  ui.api.logs=()=>new Promise(done=>logs=done);
+  const toggle=ui.nodes.get('auto-start');
+  toggle.checked=true;
+  const pending=[toggle.onchange(),ui.run('maintenance.transfer()'),ui.run('maintenance.logs()')];
+  ui.value.dataDir='/second';
+  await ui.poll();
+  startup({autoStart:true});transfer({clickDownloadMiB:72});logs({text:'private'});
+  await Promise.all(pending);
+  assert.equal(toggle.checked,false);
+  assert.equal(ui.nodes.get('file-limit-value').textContent,'');
+  assert.equal(ui.nodes.get('log-output').textContent,'');
   assert.equal(ui.run('dirty'),false);
-  if(!transferFirst){panel.hidden=false;reveal();resolveRead({clickDownloadMiB:100});await new Promise(setImmediate);}
-  ui.run("applyLanguage('en')");
-  assert.equal(ui.run('dirty'),false,'independently loaded transfer limit is not a gateway draft');
-  await ui.start();assert.ok(ui.calls.includes('start'));
-  input.value=200;input.oninput({stopPropagation(){}});ui.run('updateDirty()');
-  assert.equal(ui.run('dirty'),false,'transfer limit has its own save button');
-  await descendants(panel).find(element=>element.tagName==='BUTTON').onclick();
-  assert.equal(writes.at(-1).clickDownloadMiB,200);
-  autoStart.checked=true;ui.run('updateDirty()');
-  assert.equal(ui.run('dirty'),true,'actual gateway drafts must still be protected');
-  input.validity.valid=false;
-  await ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(ui.value.preferences.autoStart,true,'independent validation cannot block saving gateway settings');
 });
 
 test('client account controls cannot dirty or block saving the gateway, and a gateway draft links to its field',async()=>{
   const ui=await renderer();
-  const port=ui.nodes.get('session-hours'),settings=ui.nodes.get('settings');
-  const network={dataset:{panel:'devices'}},client={dataset:{panel:'accounts'}};
-  port.id='session-hours';port.type='number';port.closest=selector=>selector==='[data-panel]'?network:null;
-  port.validity={valid:true};
+  const field=ui.nodes.get('codex-home'),settings=ui.nodes.get('settings');
+  const codexPanel={dataset:{panel:'accounts'}},client={dataset:{panel:'accounts'}};
+  field.id='codex-home';field.type='text';field.closest=selector=>selector==='[data-panel]'?codexPanel:null;
+  field.validity={valid:true};
   // Agent account editors mount after the first snapshot. Their required name and auth fields
   // share an empty DOM id, have different defaults and are saved by the account API.
   const independent=['','bearer'].map(value=>({id:'',value,dataset:{},validity:{valid:false},
     closest:selector=>selector==='[data-panel]'?client:null}));
-  settings.querySelectorAll=()=>[port];
+  settings.querySelectorAll=()=>[field];
   ui.run('dirty=false;render(snapshot)');
-  settings.querySelectorAll=()=>[port,...independent];
+  settings.querySelectorAll=()=>[field,...independent];
   ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
-  port.value='24';ui.run('updateDirty()');assert.equal(ui.run('dirty'),true);
-  assert.equal(port.dataset.unsaved,'true');
-  let focused=false;port.focus=()=>{focused=true;};
+  field.value='/tmp/custom-codex';ui.run('updateDirty()');assert.equal(ui.run('dirty'),true);
+  assert.equal(field.dataset.unsaved,'true');
+  let focused=false;field.focus=()=>{focused=true;};
   const list=ui.nodes.get('dirty-fields');
   assert.equal(list.children.length,1);list.children[0].click();
-  assert.equal(ui.run('activeTab'),'devices');assert.equal(focused,true);
+  assert.equal(ui.run('activeTab'),'accounts');assert.equal(focused,true);
   ui.context.tab('network');
   assert.equal(ui.nodes.get('save-bar').hidden,true);
   ui.context.tab('overview');
   assert.equal(ui.nodes.get('save-bar').hidden,false);
   assert.equal(list.children.length,1);
-  port.value=12;ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
-  port.value='24';ui.run('updateDirty()');
+  field.value='';ui.run('updateDirty()');assert.equal(ui.run('dirty'),false);
+  field.value='/tmp/custom-codex';ui.run('updateDirty()');
   await settings.onsubmit({preventDefault(){}});
-  assert.equal(ui.value.auth.sessionHours,24);assert.equal(ui.run('dirty'),false);
-  assert.equal(port.dataset.unsaved,undefined);assert.equal(independent[1].value,'bearer');
+  assert.equal(ui.context.collect().preferences.codexHome,'/tmp/custom-codex');assert.equal(ui.run('dirty'),false);
+  assert.equal(field.dataset.unsaved,undefined);assert.equal(independent[1].value,'bearer');
 });
 
 test('Tailscale detection fills a read-only URL and preserves its unsaved identity across polls',async()=>{
@@ -589,7 +574,7 @@ test('Bark-only readiness and delivery status remain independent of ntfy',async(
   ui.value.notificationStatus={ntfy:{error:'ntfy failure'},bark:{lastSent:1000,error:''}};
   await ui.poll();
   assert.match(ui.nodes.get('notification-readiness').textContent,/ready/i);
-  assert.equal(ui.nodes.get('notification-detail').textContent,'ntfy failure');
+  assert.equal(ui.nodes.get('notification-detail').textContent,'Last delivery failed · ntfy failure');
   assert.match(ui.nodes.get('bark-detail').textContent,/Last sent/);
   assert.equal(ui.nodes.get('bark-key').value,'');
   assert.match(ui.nodes.get('bark-key').placeholder,/Saved/);
@@ -600,8 +585,10 @@ test('notification test buttons select the channel and block unsaved drafts',asy
   ui.api.testNotification=async value=>{calls.push(value.channel);return {message:value.channel+' accepted'};};
   await ui.nodes.get('test-bark').onclick();await ui.nodes.get('test-notification').onclick();
   assert.deepEqual(calls,['bark','ntfy']);
-  ui.run('dirty=true');await ui.nodes.get('test-bark').onclick();
-  assert.equal(calls.length,2);assert.match(ui.nodes.get('toast-message').textContent,/请先保存通知配置/);
+  ui.run("noticePage.open('bark')");
+  ui.nodes.get('bark-key').value='draft';
+  await ui.nodes.get('test-bark').onclick();
+  assert.equal(calls.length,2);assert.match(ui.nodes.get('notice-form').children[0].textContent,/请先保存通知配置/);
 });
 
 test('desktop Webhook edits save per endpoint and failed saves retain secrets',async()=>{
@@ -614,7 +601,7 @@ test('desktop Webhook edits save per endpoint and failed saves retain secrets',a
   ui.nodes.get('webhook-enabled').checked=true;await ui.nodes.get('webhook-save').onclick();
   assert.equal(payload.webhookId,'legacy');assert.equal(payload.webhookUrl,'https://example.test/hook?token=secret');assert.deepEqual(JSON.parse(JSON.stringify(payload.webhookHeaders)),{'X-Key':'secret'});
   assert.equal(ui.nodes.get('webhook-url').value,'');assert.equal(ui.nodes.get('webhook-headers').value,'');
-  assert.equal(ui.run('notificationFields.webhookUrl'),undefined);
+  assert.equal(ui.run('collect().notifications'),undefined);
 });
 
 test('desktop Webhook test is saved-only and named creation has isolated identity',async()=>{
@@ -644,8 +631,8 @@ test('desktop slow create adopts its ID while preserving edits made during save'
 });
 
 test('ordinary desktop settings save omits every legacy Webhook field',async()=>{
-  const ui=await renderer();await ui.poll();const notifications=ui.run('notificationFields');
-  assert.deepEqual(Object.keys(notifications).filter(key=>/^webhook|^clearWebhook/.test(key)),[]);
+  const ui=await renderer();await ui.poll();const notifications=ui.run('collect().notifications');
+  assert.equal(notifications,undefined);
 });
 
 test('unrelated desktop snapshot does not hide a revealed Webhook URL',async()=>{
@@ -688,45 +675,58 @@ test('watch panel recognizes Webhook and PushPlus as enabled notification channe
   const ui=await renderer();
   ui.value.runtime.running=true;
   ui.api.notificationWatches=async()=>({watches:[{id:'fixture-chat',host:'local',title:'Fixture'}]});
-  ui.run("tab('notifications')");
+  ui.nodes.get('notice-watches').open=true;ui.run("tab('notifications')");
   ui.value.notifications.webhookEnabled=true;await ui.poll();
   assert.match(ui.nodes.get('watches').children[0].textContent,/正在监控/);
   ui.value.notifications.webhookEnabled=false;ui.value.notifications.pushplusEnabled=true;await ui.poll();
   assert.match(ui.nodes.get('watches').children[0].textContent,/正在监控/);
 });
 
-test('Bark drafts survive polling and language changes and remain after saving',async()=>{
+test('Bark edits survive polling and failed saves, then submit only changed fields',async()=>{
   const ui=await renderer();
-  const ids=['bark-key','bark-server','bark-enabled','clear-bark-key'];
-  for(const id of ids){ui.nodes.get(id).id=id;ui.nodes.get(id).closest=()=>({dataset:{panel:'notifications'}});}
-  for(const id of ['bark-enabled','clear-bark-key'])ui.nodes.get(id).type='checkbox';
-  ui.run("fields=()=>['bark-key','bark-server','bark-enabled','clear-bark-key'].map($);savedFields=fieldValues()");
-  ui.nodes.get('bark-key').value='first-key';ui.nodes.get('bark-enabled').checked=true;
-  ui.nodes.get('bark-server').value='https://push.example.com';ui.run('updateDirty()');
-  await ui.poll();await ui.languageButtons[1].click();
-  assert.equal(ui.nodes.get('bark-key').value,'first-key');
-  let submitted,resolveSave;
-  ui.api.notificationSettings=payload=>{submitted=payload;return new Promise(resolve=>{resolveSave=resolve;});};
-  const first=ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(submitted.barkKey,'first-key');
-  assert.equal(submitted.barkEnabled,true);
-  assert.equal(submitted.barkServer,'https://push.example.com');
-  ui.nodes.get('bark-key').value='newer-key';ui.run('updateDirty()');resolveSave({...ui.value.notifications,...submitted});await first;
-  assert.equal(ui.nodes.get('bark-key').value,'newer-key');assert.equal(ui.run('dirty'),true);
-  const second=ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  resolveSave({...ui.value.notifications,...submitted});await second;
-  assert.equal(ui.nodes.get('bark-key').value,'newer-key');
-  assert.equal(ui.run('changedSettings(notificationFields,fieldValues()).barkKey'),undefined);
+  ui.run("noticePage.open('bark')");
+  const key=ui.nodes.get('bark-key');
+  key.value='draft';
+  ui.nodes.get('bark-enabled').checked=true;
+  ui.nodes.get('bark-server').value='https://push.example.com';
+  await ui.poll();
+  ui.context.applyLanguage('en');
+  assert.equal(key.value,'draft');
+  const submit=()=>ui.nodes.get('notice-form').onsubmit({preventDefault(){}});
+  ui.api.notificationSettings=async()=>{throw Error('failed');};
+  await submit();
+  assert.equal(key.value,'draft');
+  assert.equal(ui.nodes.get('notice-dialog').open,true);
+  let submitted;
+  ui.api.notificationSettings=async (patch,directory)=>{
+    submitted={...patch,directory};
+    return {...ui.value.notifications,barkEnabled:true,hasBarkKey:true};
+  };
+  await submit();
+  assert.deepEqual(submitted,{barkKey:'draft',barkEnabled:true,barkServer:'https://push.example.com',directory:'/test'});
+  assert.equal(key.value,'');
+  assert.equal(ui.nodes.get('notice-dialog').open,false);
+  assert.equal(ui.run('collect().notifications'),undefined);
 });
 
-test('preload forwards the selected notification channel over private IPC',()=>{
+test('preload scopes notifications, startup, transfers and logs to the selected profile',()=>{
   const fs=require('node:fs'),vm=require('node:vm'),calls=[];let api;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../desktop/preload.cjs'),'utf8'),{process:{platform:'darwin'},require:()=>({
     contextBridge:{exposeInMainWorld:(name,value)=>{api=value;}},ipcRenderer:{invoke:(...args)=>{calls.push(args);}}
   })});
   assert.equal('documentsAccess' in api,false);
-  api.testNotification({channel:'bark'});
-  assert.deepEqual(calls,[['bridge:test-notification',{channel:'bark'}]]);
+  api.testNotification({channel:'bark'},'/fixture');
+  api.startupSettings({autoStart:true},'/fixture');
+  api.transferSettings(undefined,'/fixture');
+  api.transferSettings({clickDownloadMiB:96},'/fixture');
+  api.logs('/fixture');
+  assert.deepEqual(calls,[
+    ['bridge:test-notification',{channel:'bark'},'/fixture'],
+    ['bridge:startup-settings',{autoStart:true},'/fixture'],
+    ['bridge:transfer-settings',undefined,'/fixture'],
+    ['bridge:transfer-settings',{clickDownloadMiB:96},'/fixture'],
+    ['bridge:logs',undefined,'/fixture'],
+  ]);
 });
 
 test('startup timeout replaces pending feedback and a late ready state recovers',async()=>{
@@ -757,9 +757,9 @@ test('runtime polling preserves a newer save notification',async()=>{
 
 test('language changes preserve startup and entered values',async()=>{
   const ui=await renderer();await ui.start();
-  ui.nodes.get('password').value='private draft';ui.context.applyLanguage('en');
+  ui.nodes.get('ntfy-token').value='private draft';ui.context.applyLanguage('en');
   assert.equal(ui.gateway.starting,true);
-  assert.equal(ui.nodes.get('password').value,'private draft');
+  assert.equal(ui.nodes.get('ntfy-token').value,'private draft');
   ui.context.applyLanguage('zh-CN');assert.equal(ui.gateway.starting,true);
 });
 
@@ -780,13 +780,14 @@ test('an open connection draft survives relabeling and stays out of other saves'
   assert.equal(ui.nodes.get('dirty-dot').hidden,true);
   let submitted;ui.api.save=async payload=>{submitted=payload;return structuredClone(ui.value);};
   await ui.nodes.get('settings').onsubmit({preventDefault(){}});
-  assert.equal(submitted,undefined,'no changed settings means no write');
+  assert.equal(Object.hasOwn(submitted.preferences,'connections'),false);
+  assert.equal(Object.hasOwn(submitted,'origins'),false);
 });
 
 test('opening logs starts at the newest records without changing their contents',async()=>{
   const ui=await renderer();ui.api.logs=async()=>({text:'new\nold'});
   ui.nodes.get('log-output').scrollTop=500;
-  await ui.context.loadLogs();
+  await ui.run('maintenance.logs()');
   assert.equal(ui.nodes.get('log-output').textContent,'new\nold');
   assert.equal(ui.nodes.get('log-output').scrollTop,0);
 });
@@ -971,15 +972,15 @@ test('missing Cloudflare opens setup before start and installing preserves draft
   ui.value.preferences.tunnel=true;await ui.poll();ui.api.start=async()=>{started++;};
   ui.api.checkCloudflared=async()=>{throw Error('未找到 cloudflared，请点击一键安装，或选择已下载的程序。');};
   ui.context.tab('accounts');await ui.start();assert.equal(started,0);assert.equal(ui.run('activeTab'),'network');
-  const password=ui.nodes.get('password');
-  password.id='password';password.closest=()=>({dataset:{panel:'devices'}});
-  ui.nodes.get('settings').querySelectorAll=()=>[password];
+  const token=ui.nodes.get('ntfy-token');
+  token.id='ntfy-token';token.closest=()=>({dataset:{panel:'notifications'}});
+  ui.nodes.get('settings').querySelectorAll=()=>[token];
   ui.run('savedFields=fieldValues()');
-  ui.nodes.get('password').value='unsaved password';ui.nodes.get('ntfy-topic').value='draft-topic';
+  token.value='unsaved token';ui.nodes.get('ntfy-topic').value='draft-topic';
   ui.api.installCloudflared=async()=>({path:'/data/bin/cloudflared',version:'cloudflared version fixture'});
   await ui.nodes.get('install-cloudflared').onclick();
   assert.equal(ui.nodes.get('cloudflared').value,'/data/bin/cloudflared');
-  assert.equal(ui.nodes.get('password').value,'unsaved password');assert.equal(ui.nodes.get('ntfy-topic').value,'draft-topic');
+  assert.equal(token.value,'unsaved token');assert.equal(ui.nodes.get('ntfy-topic').value,'draft-topic');
   assert.match(ui.nodes.get('toast-message').textContent,/保存配置/);
 });
 
@@ -1009,10 +1010,10 @@ test('check update button locks immediately and unlocks after failed check',asyn
 test('desktop update selector only queries and explicit install passes the displayed candidate identity',async()=>{
   const ui=await renderer();let checked,installed;
   ui.value.update={state:'current',current:'2.2.1',channel:'stable',currentChannel:'stable'};await ui.poll();
-  assert.equal(ui.nodes.get('update-channel').value,'stable');
+  assert.equal(ui.nodes.get('channel-stable').attributes['aria-pressed'],'true');
   ui.api.checkUpdate=async value=>{checked=value;ui.value.update={state:'available',current:'2.2.1',channel:'preview',intent:'opt-in-preview',version:'2.2.2-preview.2',candidateId:'checked'};};
   ui.api.installUpdate=async value=>{installed=value;};
-  ui.nodes.get('update-channel').value='preview';await ui.nodes.get('update-channel').onchange();
+  await ui.nodes.get('channel-preview').onclick();
   assert.equal(checked.channel,'preview');assert.equal(installed,undefined);assert.match(ui.nodes.get('install-update').textContent,/安装预览版/);
   await ui.nodes.get('install-update').onclick();assert.equal(installed.candidateId,'checked');
   ui.value.update={...ui.value.update,intent:'return-stable',version:'2.2.1'};await ui.poll();assert.match(ui.nodes.get('install-update').textContent,/返回稳定版/);
@@ -1044,6 +1045,30 @@ test('download and retry states disable updates without permanently locking sett
   assert.equal(ui.nodes.get('install-update').disabled,false);assert.equal(ui.nodes.get('settings').inert,false);
 });
 
+test('recovery and verified packages distinguish restart, manual opening and download-only builds',async()=>{
+  const ui=await renderer();
+  const update=ui.value.update={current:'2.2.3',state:'downloaded',version:'2.3.0',candidateId:'verified'};
+  ui.value.updateResult={recovered:true,message:'fixture recovery'};
+  await ui.poll();
+  assert.match(ui.nodes.get('update-result').textContent,/已恢复原版本/);
+  assert.equal(ui.nodes.get('check-update').hidden,true);
+  assert.equal(ui.nodes.get('refresh-update').disabled,false);
+  assert.equal(ui.nodes.get('install-update').textContent,'重启并安装');
+  ui.value.updateResult={state:'updated',version:'2.1.9'};
+  Object.assign(update,{selected:true,path:'/verified/archive.zip'});
+  await ui.poll();
+  assert.equal(ui.nodes.get('update-result').hidden,true);
+  assert.equal(ui.nodes.get('install-update').textContent,'切换版本并重启');
+  Object.assign(update,{manualInstall:true,path:'/verified/installer.dmg'});
+  await ui.poll();
+  assert.equal(ui.nodes.get('install-update').textContent,'打开安装包');
+  update.canInstall=false;await ui.poll();
+  assert.equal(ui.nodes.get('install-update').hidden,true);
+  assert.equal(ui.nodes.get('skip-update').hidden,true);
+  assert.equal(ui.nodes.get('update-status').textContent,'已下载');
+  assert.doesNotMatch(ui.nodes.get('update-state').textContent,/重启/);
+});
+
 test('unsupported updates explain manual downloads in both languages',async()=>{
   const ui=await renderer();ui.value.update={state:'unsupported',current:'1.2.2'};
   await ui.poll();assert.equal(ui.nodes.get('check-update').disabled,true);
@@ -1052,17 +1077,17 @@ test('unsupported updates explain manual downloads in both languages',async()=>{
   ui.run("applyLanguage('en')");assert.match(ui.nodes.get('update-state').textContent,/releases page/);
 });
 
-test('download cache loads on entering updates and keeps the maintenance tab across languages without polling disk',async()=>{
+test('download cache loads on entering updates and keeps the update page across languages without polling disk',async()=>{
   const ui=await renderer();let reads=0;
   ui.value.update={state:'idle',current:'2.2.2-preview.3'};await ui.poll();
   ui.api.updateCache=async()=>{reads++;return {entries:[],totalBytes:0};};
   assert.equal(reads,0);ui.run("tab('updates')");await new Promise(setImmediate);
   assert.equal(reads,1);assert.equal(ui.nodes.get('update-cache-state').textContent,'暂无下载缓存。');
   assert.equal(ui.nodes.get('update-cache-all').disabled,true);assert.equal(ui.nodes.get('update-cache-delete').disabled,true);
-  for(let i=0;i<10;i++)ui.run('renderUpdate()');
-  ui.run("applyLanguage('en')");assert.equal(reads,1);assert.equal(ui.run('activeMaintenanceTab'),'updates');
+  for(let i=0;i<10;i++)ui.run('updates.render()');
+  ui.run("applyLanguage('en')");assert.equal(reads,1);assert.equal(ui.run('maintenanceView'),'updates');
   assert.equal(ui.nodes.get('update-cache-state').textContent,'No downloaded packages.');
-  assert.equal(ui.nodes.get('update-cache-summary').textContent,'0 packages · 0 B');
+  assert.equal(ui.nodes.get('update-cache-summary').textContent,'0 packages, 0 B');
 });
 
 test('download cache selects only removable packages, preserves cancellation and deletes without installing',async()=>{
@@ -1081,7 +1106,7 @@ test('download cache selects only removable packages, preserves cancellation and
   ui.run("applyLanguage('en')");assert.match(ui.nodes.get('update-cache-state').textContent,/Deletion cancelled/);
   ui.nodes.get('update-cache-all').checked=false;ui.nodes.get('update-cache-all').onchange();assert.equal(ui.nodes.get('update-cache-delete').disabled,true);
   ui.nodes.get('update-cache-all').checked=true;ui.nodes.get('update-cache-all').onchange();
-  assert.deepEqual(ui.run('[...updateCacheState.selected]').join(','),'stable.zip');
+  assert.equal(ui.nodes.get('update-cache-list').querySelectorAll('input')[0].checked,true);
   cancel=false;await ui.nodes.get('update-cache-delete').onclick();
   assert.equal(ui.nodes.get('update-cache-list').children.length,1);assert.equal(ui.nodes.get('update-cache-delete').disabled,true);
   assert.match(ui.nodes.get('update-cache-state').textContent,/were deleted/);assert.equal(installs,0);
@@ -1111,7 +1136,7 @@ test('cache read and deletion failures keep usable state and require an explicit
   ui.api.updateCache=async()=>{reads++;throw Error('fixture unavailable');};
   ui.run("tab('updates')");await new Promise(setImmediate);
   assert.match(ui.nodes.get('update-cache-state').textContent,/Could not complete.*fixture unavailable/);
-  for(let i=0;i<10;i++)ui.run('renderUpdate()');assert.equal(reads,1);
+  for(let i=0;i<10;i++)ui.run('updates.render()');assert.equal(reads,1);
   ui.api.updateCache=async body=>{if(body.action==='delete')throw Error('fixture delete failure');return {entries:[{id:'cache.zip',version:'2.2.1',format:'zip',size:20}],totalBytes:20};};
   await ui.nodes.get('update-cache-refresh').onclick();ui.nodes.get('update-cache-all').checked=true;ui.nodes.get('update-cache-all').onchange();
   await ui.nodes.get('update-cache-delete').onclick();assert.match(ui.nodes.get('update-cache-state').textContent,/fixture delete failure/);
@@ -1129,7 +1154,7 @@ test('official release history preserves explicit version choices and separates 
   assert.equal(ui.nodes.get('update-versions-download').disabled,true);
   ui.nodes.get('update-versions-version').value='2.2.2-preview.3';await ui.nodes.get('update-versions-version').onchange();
   assert.equal(ui.nodes.get('update-versions-asset').value,'preview-zip');assert.equal(ui.nodes.get('update-versions-download').disabled,false);
-  assert.equal(ui.nodes.get('skip-update').hidden,true);assert.equal(ui.nodes.get('update-badge').hidden,true);assert.equal(ui.nodes.get('update-state').textContent,'已选择安装版本。');
+  assert.equal(ui.nodes.get('skip-update').hidden,true);assert.equal(ui.nodes.get('update-badge').hidden,true);assert.equal(ui.nodes.get('update-status').textContent,'已选择版本');
   ui.run("tab('overview')");assert.equal(ui.nodes.get('update-banner').hidden,true);ui.run("tab('updates')");
   assert.equal(downloads.length,0);assert.equal(installs.length,0);
   await ui.nodes.get('update-versions-download').onclick();assert.deepEqual(downloads,['preview-zip']);assert.equal(installs.length,0);
@@ -1150,7 +1175,7 @@ test('release channel filtering clears an out-of-filter package without download
   ui.nodes.get('update-versions-channel').value='stable';ui.nodes.get('update-versions-channel').onchange();
   assert.equal(ui.nodes.get('update-versions-version').disabled,true);assert.match(ui.nodes.get('update-versions-state').textContent,/No packages/);
   assert.equal(ui.nodes.get('update-versions-download').disabled,true);assert.equal(ui.nodes.get('update-versions-install').disabled,true);assert.equal(selected,0);
-  assert.equal(ui.nodes.get('update-versions-platform').textContent,'For this computer: Windows / x64');
+  assert.equal(ui.nodes.get('update-versions-platform').textContent,'Windows x64');
 });
 
 test('release history loading failures are translated and retried only on explicit refresh',async()=>{
@@ -1158,7 +1183,7 @@ test('release history loading failures are translated and retried only on explic
   ui.value.update={state:'idle',current:'2.2.2'};await ui.poll();
   ui.api.updateVersions=async()=>{reads++;throw Error('fixture release failure');};
   ui.run("tab('updates')");await new Promise(setImmediate);assert.equal(reads,1);
-  for(let i=0;i<10;i++)ui.run('renderUpdate()');assert.equal(reads,1);
+  for(let i=0;i<10;i++)ui.run('updates.render()');assert.equal(reads,1);
   assert.match(ui.nodes.get('update-versions-state').textContent,/Could not complete.*fixture release failure/);
   await ui.nodes.get('update-versions-refresh').onclick();assert.equal(reads,2);
 });
@@ -1175,101 +1200,30 @@ test('release list refresh preserves the selected package name while rebinding n
   ui.nodes.get('update-versions-version').value='2.2.2-preview.3';await ui.nodes.get('update-versions-version').onchange();
   await ui.nodes.get('update-versions-refresh').onclick();
   assert.equal(ui.nodes.get('update-versions-version').value,'2.2.2-preview.3');assert.equal(ui.nodes.get('update-versions-asset').value,'opaque-2');
-  assert.deepEqual(selected,['opaque-1','opaque-2']);assert.equal(ui.run('updateVersionsState.candidateId'),'candidate-opaque-2');assert.equal(ui.nodes.get('update-versions-download').disabled,false);
+  assert.deepEqual(selected,['opaque-1','opaque-2']);assert.equal(ui.run('snapshot.update.candidateId'),'candidate-opaque-2');assert.equal(ui.nodes.get('update-versions-download').disabled,false);
   assert.equal(downloads,0);assert.equal(installs,0);
   missing=true;await ui.nodes.get('update-versions-refresh').onclick();
   assert.equal(ui.nodes.get('update-versions-version').value,'');assert.equal(ui.nodes.get('update-versions-asset').value,'');
   assert.equal(ui.nodes.get('update-versions-download').disabled,true);assert.equal(ui.nodes.get('update-versions-install').disabled,true);assert.deepEqual(selected,['opaque-1','opaque-2']);
 });
 
-test('login validity is collected as zero and survives polling and language edits',async()=>{
-  const ui=await renderer();const field=ui.nodes.get('session-hours');field.id='session-hours';field.type='number';field.closest=selector=>selector==='[data-panel]'?({dataset:{panel:'network'}}):null;
-  ui.nodes.get('settings').querySelectorAll=()=>[field];
-  ui.run('dirty=false;render(snapshot)');assert.equal(Number(field.value),12);
-  field.value='0';ui.run('updateDirty()');await ui.poll();ui.run("applyLanguage('en')");
-  assert.equal(field.value,'0');assert.equal(ui.run('changedSettings(loginFields,fieldValues()).sessionHours'),0);
-});
-
-test('password edit defaults to revoking phones and can keep bindings explicitly',async()=>{
+test('login fields and passwords stay out of global saves and ordinary Start still blocks unrelated drafts',async()=>{
   const ui=await renderer();
-  const password=ui.nodes.get('password'),option=ui.nodes.get('revoke-bound-devices-option'),box=ui.nodes.get('revoke-bound-devices');
-  assert.equal(option.hidden,true);assert.equal(box.checked,true);
-  password.value='a new password';ui.nodes.get('settings').oninput();
-  assert.equal(option.hidden,false);assert.equal(ui.run("$(passwordFields.revokeBoundDevices).checked"),true);
-  box.checked=false;ui.nodes.get('settings').onchange();
-  assert.equal(ui.run("$(passwordFields.revokeBoundDevices).checked"),false);
-  password.value='';ui.nodes.get('settings').oninput();assert.equal(option.hidden,true);
-});
-
-function settingsDraft(ui,ids){
-  for(const [id,type] of Object.entries(ids)){
-    const node=ui.nodes.get(id);
-    Object.assign(node,{id,type,validity:{valid:true},closest:()=>({dataset:{panel:'devices'}})});
-  }
-  ui.nodes.get('settings').querySelectorAll=()=>Object.keys(ids).map(id=>ui.nodes.get(id));
+  assert.equal(ui.nodes.has('password'),false);
+  assert.equal(ui.nodes.has('revoke-bound-devices'),false);
+  assert.equal(ui.nodes.has('auth-mode'),false);
+  assert.equal(ui.nodes.has('username'),false);
+  assert.equal(ui.nodes.has('session-hours'),false);
+  assert.equal(ui.run('collect().auth'),undefined);
+  const preview=ui.nodes.get('codex-bin');
+  Object.assign(preview,{id:'codex-bin',type:'text',closest:()=>({dataset:{panel:'accounts'}})});
+  ui.nodes.get('settings').querySelectorAll=()=>[preview];
   ui.run('savedFields=fieldValues()');
-  return ()=>ui.nodes.get('settings').onsubmit({preventDefault(){}});
-}
-
-test('notification-only changes are scoped to the chosen profile and cannot submit credentials',async()=>{
-  const ui=await renderer(),submit=settingsDraft(ui,{'include-answer':'checkbox','session-hours':'number',password:'password'});
-  let submitted;
-  ui.api.notificationSettings=async (changes,dir)=>{
-    submitted=[{...changes},dir];
-    return {...ui.value.notifications,...changes};
-  };
-  ui.api.save=ui.api.authSettings=ui.api.changePassword=()=>assert.fail('unexpected write');
-  ui.nodes.get('include-answer').checked=true;
-  await submit();
-  assert.deepEqual(submitted,[{includeAnswer:true},'/test']);
-  assert.equal(ui.run('dirty'),false);
-});
-
-test('password changes confirm the affected tasks, retain drafts on cancel, and retry only the start',async()=>{
-  const ui=await renderer(),calls=[];
-  ui.value.runtime={running:true,instanceId:'running-1'};
-  ui.value.passwordRevision='old';await ui.poll();
-  const submit=settingsDraft(ui,{password:'password','revoke-bound-devices':'checkbox'});
-  ui.nodes.get('password').value='fixture-new-password';ui.nodes.get('revoke-bound-devices').checked=false;
-  ui.api.changePassword=async payload=>{
-    calls.push({...payload});
-    if(!payload.confirmation)return {confirmation:'affected',impact:['active task']};
-    ui.value.runtime={running:false};ui.value.passwordRevision='new';
-    return {saved:true,passwordRevision:'new',restartError:'fixture start failed'};
-  };
-  ui.context.window.confirm=text=>!text.includes('active task');
-  await submit();assert.equal(calls.length,1);assert.equal(ui.run('dirty'),true);
-  assert.equal(calls[0].instanceId,'running-1');assert.equal(calls[0].revokeBoundDevices,false);
-  ui.context.window.confirm=()=>true;await submit();await new Promise(setImmediate);
-  assert.equal(calls[2].confirmation,'affected');assert.equal(ui.nodes.get('password').value,'');
-  assert.match(ui.nodes.get('toast-message').textContent,/fixture start failed/);
-  let retry;
-  ui.api.retryPasswordStart=async payload=>{retry={...payload};return {started:true};};
+  preview.value='/draft';ui.nodes.get('settings').onchange();
   await ui.start();
-  assert.deepEqual(retry,{dataDir:'/test',passwordRevision:'new',port:8787});
-  assert.equal(calls.length,3);
-});
-
-test('device policy drafts survive list refresh and language changes and use local IPC',async()=>{
-  const ui=await renderer();const calls=[];
-  const state={policy:{allowlistEnabled:false,allowlist:[],blocklist:[],trustedProxies:[]},sessions:[]};
-  ui.api.devices=async payload=>{calls.push(payload);if(payload.action==='save')Object.assign(state.policy,payload.policy);return structuredClone(state);};
-  await ui.run('loadDevices()');
-  ui.nodes.get('ip-allowlist').value='192.0.2.7';ui.nodes.get('allowlist-enabled').checked=true;
-  ui.nodes.get('device-policy').oninput();await ui.run('loadDevices()');ui.run("applyLanguage('en')");
-  assert.equal(ui.nodes.get('ip-allowlist').value,'192.0.2.7');
-  assert.equal(ui.nodes.get('allowlist-enabled').checked,true);
-  await ui.nodes.get('device-policy').onsubmit({preventDefault(){}});
-  assert.equal(calls.at(-1).action,'save');assert.deepEqual([...calls.at(-1).policy.allowlist],['192.0.2.7']);
-  assert.equal(ui.run('devicesDirty'),false);assert.equal(ui.nodes.get('device-policy').inert,false);
-});
-
-test('failed device policy save retains the editable draft',async()=>{
-  const ui=await renderer();ui.api.devices=async()=>{throw Error('synthetic failure');};
-  ui.nodes.get('ip-allowlist').value='192.0.2.7';ui.nodes.get('device-policy').oninput();
-  await ui.nodes.get('device-policy').onsubmit({preventDefault(){}});
-  assert.equal(ui.run('devicesDirty'),true);assert.equal(ui.nodes.get('ip-allowlist').value,'192.0.2.7');
-  assert.equal(ui.nodes.get('device-policy').inert,false);
+  assert.equal(ui.run('dirty'),true);
+  assert.ok(!ui.calls.includes('start'));
+  assert.match(ui.nodes.get('toast-message').textContent,/请先保存配置/);
 });
 
 test('LAN selection drafts survive polling and are saved with local browser access disabled',async()=>{
@@ -1302,7 +1256,7 @@ test('selected adapter identity survives its address changing',async()=>{
   await ui.poll();
   assert.deepEqual(Array.from(ui.run('lanDraft')),['Wi-Fi']);
   assert.match(ui.run("document.getElementById('lan-addresses').children[0].children[1].textContent"),/192\.168\.3\.9/);
-  assert.equal(Object.hasOwn(ui.run('pathFields'),'lanAddresses'),false);
+  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'lanAddresses'),false);
 });
 
 test('network recovery preserves an explicit off choice and does not overwrite general drafts',async()=>{
@@ -1311,8 +1265,8 @@ test('network recovery preserves an explicit off choice and does not overwrite g
   await ui.poll();const box=ui.nodes.get('network-adaptation-enabled');assert.equal(box.checked,false);assert.equal(box.disabled,false);
   ui.nodes.get('port').value='8790';box.checked=true;await box.onchange({stopPropagation(){}});
   assert.equal(calls.length,1);assert.equal(calls[0].action,'set');assert.equal(calls[0].enabled,true);assert.equal(box.checked,true);assert.equal(ui.nodes.get('port').value,'8790');
-  assert.equal(Object.hasOwn(ui.run('pathFields'),'networkAdaptation'),false);
-  assert.equal(Object.hasOwn(ui.run('pathFields'),'networkAdaptationEnabled'),false);
+  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'networkAdaptation'),false);
+  assert.equal(Object.hasOwn(ui.run('collect().preferences'),'networkAdaptationEnabled'),false);
   box.id='network-adaptation-enabled';ui.nodes.get('settings').querySelectorAll=()=>[box];assert.equal(ui.run('fields().length'),0);
 });
 
@@ -1349,26 +1303,32 @@ test('project navigation uses fixed project destinations',async()=>{
   assert.equal(ui.nodes.has('project-issues'),false);assert.equal(ui.nodes.has('project-pulls'),false);
 });
 
-test('entry notification preference, current-link test and update readiness stay independent of chat watches',async()=>{
+test('entry notification preference, current-link test and readiness stay independent of chat notifications',async()=>{
   const ui=await renderer();
   ui.value.preferences.tunnel=true;
   await ui.poll();
-  assert.match(ui.nodes.get('update-address-state').textContent,/未开启/);
+  assert.match(ui.nodes.get('address-notification-state').textContent,/未开启/);
   ui.value.notifications.addressEnabled=true;
   ui.value.notifications.addressName='Home computer';
   await ui.poll();
-  assert.match(ui.nodes.get('update-address-state').textContent,/至少一个/);
+  assert.match(ui.nodes.get('address-notification-state').textContent,/至少一个/);
   ui.value.notifications.barkEnabled=true;
   await ui.poll();
   assert.equal(ui.nodes.get('address-enabled').checked,true);
   assert.equal(ui.nodes.get('address-name').value,'Home computer');
-  assert.match(ui.nodes.get('update-address-state').textContent,/已开启/);
+  assert.match(ui.nodes.get('address-notification-state').textContent,/已开启/);
   const calls=[];ui.api.testNotification=async payload=>{calls.push(payload);return {message:'accepted'};};
   await ui.nodes.get('test-address').onclick();
   assert.equal(calls[0].channel,'address');
-  const config={notifications:ui.run("changedSettings(notificationFields,{'address-enabled':true,'address-name':'Home computer'})")};
-  assert.equal(config.notifications.addressEnabled,true);
-  assert.equal(config.notifications.addressName,'Home computer');
+  const config=ui.run('collect()');
+  assert.equal(config.notifications,undefined);
+  let saved;
+  ui.api.notificationSettings=async patch=>{
+    saved={...patch};
+    return {...ui.value.notifications,...patch};
+  };
+  await ui.nodes.get('address-enabled').onchange({target:{checked:false}});
+  assert.deepEqual(saved,{addressEnabled:false});
 });
 
 
@@ -1478,12 +1438,35 @@ test('hidden login launch starts the gateway and keeps background polling paused
 test('Windows login startup enables gateway startup and preserves it when unchecked',async()=>{
   const ui=await renderer('zh-CN',{loginStartup:{supported:true,enabled:false}});
   assert.equal(ui.nodes.get('login-startup-setting').hidden,false);
-  ui.nodes.get('login-startup').checked=true;ui.nodes.get('login-startup').onchange();
+  ui.nodes.get('login-startup').checked=true;await ui.nodes.get('login-startup').onchange();
   assert.equal(ui.nodes.get('auto-start').checked,true);
   assert.equal(ui.nodes.get('auto-start').disabled,true);
-  assert.equal(ui.run("$(startupFields.loginStartup).checked"),true);
-  ui.nodes.get('login-startup').checked=false;ui.nodes.get('login-startup').onchange();
+  assert.equal(ui.value.loginStartup.enabled,true);
+  assert.equal(ui.context.collect().loginStartup,undefined);
+  assert.equal(ui.context.collect().preferences.autoStart,undefined);
+  ui.nodes.get('login-startup').checked=false;await ui.nodes.get('login-startup').onchange();
   assert.equal(ui.nodes.get('auto-start').checked,true);
+  assert.equal(ui.nodes.get('auto-start').disabled,false);
+});
+
+test('startup approval forces auto-start, rejected writes restore saved values without touching drafts',async()=>{
+  const ui=await renderer('zh-CN',{loginStartup:{supported:true,requiresApproval:true}});
+  assert.match(ui.nodes.get('login-startup-hint').textContent,/系统设置/);
+  assert.equal(ui.nodes.get('auto-start').disabled,true);
+  assert.equal(ui.nodes.get('auto-start').checked,true);
+  ui.nodes.get('codex-bin').value='/draft';
+  ui.api.startupSettings=async changes=>{
+    assert.deepEqual({...changes},{loginStartup:false,autoStart:true});
+    throw Error('denied');
+  };
+  ui.nodes.get('login-startup').checked=false;
+  await ui.nodes.get('login-startup').onchange();
+  assert.equal(ui.nodes.get('login-startup').checked,true);
+  assert.equal(ui.nodes.get('codex-bin').value,'/draft');
+  assert.equal(ui.nodes.get('toast-message').textContent,'denied');
+  ui.value.loginStartup={supported:false};
+  await ui.poll();
+  assert.equal(ui.nodes.get('login-startup-setting').hidden,true);
   assert.equal(ui.nodes.get('auto-start').disabled,false);
 });
 
@@ -1549,27 +1532,41 @@ for(const platform of ['darwin','linux'])test(platform+' desktop does not initia
 });
 
 
-test('only the open Codex management page resumes its account panel',async()=>{
- const ui=await renderer('zh-CN',{DesktopConnectionsPanel:class{managementClients(){return this.rows||[];}},AccountsPanel:class{visible(){return !!this.open;}resume(){}render(){}refresh(){}}});
- ui.nodes.get('clients-page').hidden=false;assert.equal(ui.run('accountsPanel.visible()'),false);
- ui.run("desktopConnections.rows=[{id:'codex',enabled:true}]");assert.equal(ui.run('accountsPanel.visible()'),false);
- ui.run('accountsPanel.open=true');assert.equal(ui.run('accountsPanel.visible()'),true);
- ui.run('accountsPanel.open=false');assert.equal(ui.run('accountsPanel.visible()'),false);
+test('Codex home is separate from the legacy account detail and its reset forecast',async()=>{
+ const calls=[],ui=await renderer('zh-CN',{DesktopConnectionsPanel:class{
+   constructor({summaryRunning}){this.running=summaryRunning;}syncPolling(){}loadClients(){}
+ },AccountsPanel:class{
+   constructor(options){Object.assign(this,options);} visible(){return !!this.show;} resume(){} render(){} refresh(){calls.push('detail');}
+ }});
+ ui.nodes.get('accounts-content').hidden=true;
+ assert.equal(ui.run('desktopConnections.running()'),false);
+ ui.run("snapshot.runtime.running=true;tab('accounts')");
+ assert.equal(ui.run('desktopConnections.running()'),true);assert.deepEqual(calls,[]);
+ assert.equal(ui.run('accountsPanel.visible()'),false);
+ ui.api.accounts=async request=>calls.push({...request});
+ await ui.run("accountsPanel.show=true;accountsPanel.value={resetDynamicEnabled:true};accountsPanel.read(true)");
+ assert.deepEqual(calls,[{entry:'desktop',action:'list',resetForecast:'refresh'}]);
 });
 
-test('update reminder routes directly to the maintenance update tab without a synthetic tab click',async()=>{
+test('gateway changes invalidate home quota without touching the account detail',async()=>{
+ const results=[],ui=await renderer('zh-CN',{DesktopConnectionsPanel:class{
+   resetHomeWallets(){results.push('reset');}
+ },AccountsPanel:class{
+   visible(){return false;} resume(){results.push('resume');} refresh(){results.push('refresh');} render(){}
+ }});
+ results.length=0;
+ ui.publish({snapshot:{...ui.value,runtime:{...ui.value.runtime,instanceId:'new',running:true}}});
+ assert.deepEqual(results,['reset']);
+});
+
+test('update reminder selects the update tab within maintenance',async()=>{
  const fs=require('node:fs'),vm=require('node:vm'),ui=await renderer();
  const panels=Object.fromEntries(['advanced','updates','logs'].map(name=>[name,{dataset:{panel:name},hidden:false}]));
- const tabs=['general','updates','logs'].map(name=>({dataset:{maintenanceTab:name},classList:{toggle(_name,value){this.active=value;}}}));
- const scope=vm.createContext({window:{},maintenance:panels.advanced,maintenanceTabs:{querySelectorAll:()=>tabs},description:{dataset:{}},back:{},header:{},client:null,
-   descriptions:{advanced:'Application maintenance'},t:value=>value,selectClient(){},hasClient(){},clientPage(){},forgetClient(){},document:{querySelector:selector=>panels[selector.match(/data-panel="([^"]+)"/)[1]]}});
- const layout=fs.readFileSync(path.join(__dirname,'../desktop/shell/layout.js'),'utf8');
- vm.runInContext(layout.split('\n').find(line=>line.trim().startsWith('function maintenanceTab('))+'\n'+layout.split('\n').find(line=>line.trim().startsWith('window.GatewayLayout=')),scope);
- ui.context.window.GatewayLayout=scope.window.GatewayLayout;
  const banner=ui.nodes.get('update-banner'),html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');banner.dataset.jump=html.match(/id="update-banner" data-jump="([^"]+)"/)[1];
  ui.context.document.querySelectorAll=selector=>selector==='[data-panel]'?Object.values(panels):selector==='[data-jump]'?[banner]:[];
  const code=fs.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');ui.run(code.split('\n').find(line=>line.startsWith("document.querySelectorAll('[data-jump]')")));
- banner.onclick();assert.equal(ui.run('activeTab'),'advanced');assert.equal(panels.updates.hidden,false);assert.equal(panels.advanced.hidden,true);assert.equal(panels.logs.hidden,true);assert.equal(tabs[1].classList.active,true);
+ banner.onclick();assert.equal(ui.run('activeTab'),'advanced');assert.equal(panels.updates.hidden,false);assert.equal(panels.advanced.hidden,true);assert.equal(panels.logs.hidden,true);assert.equal(ui.nodes.get('page-title').textContent,'应用与维护');
+ assert.equal(ui.nodes.get('page-back').hidden,true);
  ui.run("tab('logs')");assert.equal(panels.logs.hidden,false);assert.equal(panels.updates.hidden,true);
- ui.run("tab('advanced')");assert.equal(panels.advanced.hidden,false);assert.equal(panels.updates.hidden,true);assert.equal(tabs[0].classList.active,true);
+ ui.run("tab('advanced')");assert.equal(panels.advanced.hidden,false);assert.equal(panels.updates.hidden,true);assert.equal(ui.nodes.get('page-back').hidden,true);
 });
