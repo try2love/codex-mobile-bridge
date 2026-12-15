@@ -1399,7 +1399,8 @@ class Bridge:
                 from bridge.clients.codex.remote_desktop import RemoteDesktopIPC
                 target = self.remote_bridges[host]
                 target.ipc = RemoteDesktopIPC(self.ipc.original_path, self.codex_home, host,
-                    available[host]['alias'], target.store, target._event, target._disconnected)
+                    available[host]['alias'], target.store, target._event, target._disconnected,
+                    open_desktop=target._open_desktop)
                 self.remote_bridges[host].accounts = self.accounts
             return self.remote_bridges[host]
 

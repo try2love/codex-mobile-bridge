@@ -3,7 +3,9 @@ import base64
 import copy
 import logging
 import shlex
+import subprocess
 import threading
+import time
 import uuid
 import zlib
 from pathlib import PurePosixPath
@@ -14,6 +16,7 @@ from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex.desktop_host import HostedSessions, _NativeClient, HISTORY_TURN_LIMIT
 from bridge.clients.codex.ipc import DesktopIPC, IPCError, validate_stream_state
 from bridge.clients.codex.remote import ssh_command
+from bridge.features.sessions.create import CreationError
 from bridge.resources import source_text
 
 
@@ -254,11 +257,14 @@ class RemoteDesktopIPC:
     hosted_generation = None
     codex_home = None
 
-    def __init__(self, path, home, host, alias, store, on_event, on_disconnect):
+    def __init__(self, path, home, host, alias, store, on_event, on_disconnect, open_desktop=None):
         self.path = self.original_path = str(path)
         self.host, self.on_event, self.on_disconnect = host, on_event, on_disconnect
+        self.open_desktop = open_desktop
         self.lock = threading.RLock()
         self.connect_lock = threading.RLock()
+        self.open_lock = threading.Lock()
+        self.opened_at = {}
         self.legacy = DesktopIPC(path, on_event, on_disconnect, codex_home=home)
         self.native = RemoteDesktopSessions(home, alias, store, self._state, self._disconnected)
         self.native_mode = False
@@ -283,13 +289,15 @@ class RemoteDesktopIPC:
     def socket(self):
         return self.native.client.transport if self.native_mode else self.legacy.socket
 
-    def connect(self, *, deadline=None):
+    def connect(self, *, deadline=None, allow_native_fallback=True):
         with self.connect_lock:
             if not self.native_mode:
                 try:
                     return self.legacy.connect(deadline=deadline)
                 except IPCError:
                     self.legacy.close()
+                    if not allow_native_fallback:
+                        return None
                     self.native_mode = True
             try:
                 old = self.native.client.process
@@ -305,32 +313,46 @@ class RemoteDesktopIPC:
     def endpoint_changed(self):
         return False if self.native_mode else self.legacy.endpoint_changed()
 
-    def reconnect(self):
+    def reconnect(self, *, allow_native_fallback=True):
         with self.connect_lock:
             self.close()
             self.native_mode = False
             self.thread_owners.clear()
-            self.connect()
+            self.connect(allow_native_fallback=allow_native_fallback)
 
     def activate(self, thread_id):
+        reselecting_hosted = self.native_mode
         if self.native_mode and not self.native.joined and not (self.following - {thread_id}):
-            self.reconnect()
+            self.reconnect(allow_native_fallback=self.open_desktop is None)
         else:
-            self.connect()
+            self.connect(allow_native_fallback=self.open_desktop is None)
         if not self.native_mode:
-            if not self.legacy.hosted:
-                return False
-            try:
-                owner = self.legacy.owner(thread_id, host=self.host, legacy_discovery=True)
-            except IPCError as exc:
-                if str(exc) not in ('no-client-found', '桌面 App 未连接，请打开 Codex App。'):
-                    raise
-                self.thread_owners.pop(thread_id, None)
-                self.native_mode = True
-            else:
+            owner = None
+            if self.legacy.hosted:
+                try:
+                    owner = self.legacy.owner(thread_id, host=self.host,
+                        legacy_discovery=reselecting_hosted)
+                except IPCError as exc:
+                    if str(exc) not in ('no-client-found', '桌面 App 未连接，请打开 Codex App。'):
+                        raise
+            if owner is None and self.open_desktop is not None:
+                owner = self._open_and_find_owner(thread_id)
+            if owner is None and self.legacy.hosted and self.open_desktop is None:
+                try:
+                    owner = self.legacy.owner(thread_id, host=self.host, legacy_discovery=True)
+                except IPCError as fallback:
+                    if str(fallback) not in ('no-client-found', '桌面 App 未连接，请打开 Codex App。'):
+                        raise
+            if owner is not None:
                 self.thread_owners[thread_id] = (owner, owner in self.legacy.legacy_owners)
                 self.legacy.follow(thread_id, owner, host=self.host)
                 return True
+            if self.open_desktop is not None:
+                raise IPCError('已请求电脑端打开此远程聊天，但尚未确认加载；操作未发送，请稍后重新连接')
+            if not self.legacy.hosted:
+                return False
+            self.thread_owners.pop(thread_id, None)
+            self.native_mode = True
         self.connect()
         try:
             with self.lock:
@@ -342,6 +364,36 @@ class RemoteDesktopIPC:
             error = IPCError(str(exc))
             error.not_sent = isinstance(exc, AppServerRequestNotSent)
             raise error from exc
+
+    def _open_and_find_owner(self, thread_id):
+        """Open a cold SSH chat in the Windows App, then recheck hosted ownership."""
+        if self.open_desktop is None:
+            return None
+        with self.open_lock:
+            now = time.monotonic()
+            if now - self.opened_at.get(thread_id, 0) >= 20:
+                try:
+                    self.open_desktop(thread_id, self.host)
+                except (OSError, subprocess.SubprocessError, CreationError) as exc:
+                    raise IPCError('无法在电脑 Codex 中加载此远程聊天；操作未发送，请检查 Codex 是否已安装并运行。') from exc
+                self.opened_at[thread_id] = now
+            deadline = now + 20
+            while time.monotonic() < deadline:
+                try:
+                    if not self.legacy.client_id:
+                        try:
+                            self.legacy.connect(deadline=min(deadline, time.monotonic() + 5))
+                        except IPCError:
+                            time.sleep(.25)
+                            continue
+                    if self.legacy.endpoint_changed():
+                        self.legacy.reconnect()
+                    return self.legacy.owner(thread_id, host=self.host, legacy_discovery=False)
+                except IPCError as exc:
+                    if str(exc) not in ('no-client-found', '桌面 App 未连接，请打开 Codex App。'):
+                        raise
+                    time.sleep(.25)
+        return None
 
     def owner(self, thread_id, host='local', **kwargs):
         self._host(host)
@@ -438,3 +490,5 @@ class RemoteDesktopIPC:
         with self.lock:
             self.following.clear()
             self.generation = None
+        with self.open_lock:
+            self.opened_at.clear()

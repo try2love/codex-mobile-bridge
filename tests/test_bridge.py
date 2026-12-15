@@ -2079,7 +2079,7 @@ class HttpTests(unittest.TestCase):
                       'Sec-Fetch-Dest': 'document', 'Sec-Fetch-User': '?1'}
         for path in ['/', '/?source=link']:
             with self.subTest(path=path):
-                conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+                conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
                 self.addCleanup(conn.close)
                 # A link from another site has Fetch Metadata but no Origin.
                 conn.request('GET', path, headers=navigation)

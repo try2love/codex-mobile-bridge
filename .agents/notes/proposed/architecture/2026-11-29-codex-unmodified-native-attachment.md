@@ -43,7 +43,7 @@ Windows 旧入口 `\\.\pipe\codex-ipc` 的系统核验返回 error 2；通过生
 
 网关在 21:32:27–21:32:47、21:33:12–21:33:33 分别记录约 20.66 秒、20.23 秒的重连请求并返回 409；App 导航记录与该远程聊天的访问时间相符。`activate()` 在显式打开原聊天后最多等待 20 秒反复附着，解释了页面长期转圈再失败的时序。HTTP 日志本身没有主机与聊天字段，因此这些请求保留为时间相关证据，不声称逐请求身份已经完整追踪。21:22 另有云中继关闭记录，但旧 IPC 缺失可以在本机独立复现，不应将持续的会话控制失败都归因于手机网络。
 
-本次确认的故障层是远程 Desktop 会话的 Bridge 控制接入，不能从页面文案反推 SSH 或远端 Codex 持续重启。仅能读取历史或完成 initialize 不足以验收；反复重试、延长等待、重启远端服务或改为独立 CLI 执行者都不能替代同进程、会话身份、事件与审批归属核验。此处保留只读调查证据；后续针对 Linux 已有 daemon 的实现、显式接续及验证边界见[SSH 桌面原生重连修复](../../implemented/bug-fix/2026-12-12-ssh-desktop-native-reconnect.md)，不代表本篇跨平台旁路接入提案整体完成。
+本次确认的故障层是远程 Desktop 会话的 Bridge 控制接入，不能从页面文案反推 SSH 或远端 Codex 持续重启。仅能读取历史或完成 initialize 不足以验收；反复重试、延长等待、重启远端服务或改为独立 CLI 执行者都不能替代同进程、会话身份、事件与审批归属核验。此处保留只读调查证据；后续针对 Linux 已有 Codex App Server socket 的实现、显式接续及验证边界见[SSH 桌面原生重连修复](../../implemented/bug-fix/2026-12-12-ssh-desktop-native-reconnect.md)，不代表本篇跨平台旁路接入提案整体完成。
 
 Windows hosted SSH 会话的已加载 owner 复用与 host 归属核验见[Windows Codex SSH hosted 路由](../../implemented/bug-fix/2026-12-14-windows-hosted-ssh-thread-routing.md)。该实现只接入已加载且能从 App 状态证明 host 的线程；它没有完成这里的跨平台旁路接入验收，也没有放宽同 writer 和原生进程归属约束。
 

@@ -129,6 +129,33 @@ class RemoteDesktopTests(unittest.TestCase):
         self.ipc.legacy.follow.assert_called_once_with(SID, 'windows-hosted-owner', host=HOST)
         self.assertFalse(any(method == 'thread/resume' for method, _ in self.client.sent))
 
+    def test_cold_remote_chat_opens_windows_codex_before_native_fallback(self):
+        opened = []
+        self.ipc.legacy.owner = Mock(return_value='windows-hosted-owner')
+        self.ipc.legacy.follow = Mock()
+
+        def open_chat(thread_id, host):
+            opened.append((thread_id, host))
+            self.ipc.legacy.hosted = True
+            self.ipc.legacy.connect.side_effect = None
+
+        self.ipc.open_desktop = open_chat
+        self.assertTrue(self.ipc.activate(SID))
+        self.assertEqual(opened, [(SID, HOST)])
+        self.ipc.legacy.follow.assert_called_once_with(SID, 'windows-hosted-owner', host=HOST)
+        self.assertFalse(any(method == 'thread/resume' for method, _ in self.client.sent))
+
+    def test_unconfirmed_desktop_open_does_not_switch_to_ssh_writer(self):
+        self.ipc.legacy.hosted = True
+        self.ipc.legacy.connect.side_effect = None
+        self.ipc.legacy.owner = Mock(side_effect=IPCError('no-client-found'))
+        self.ipc.open_desktop = Mock()
+        self.ipc._open_and_find_owner = Mock(return_value=None)
+        with self.assertRaisesRegex(IPCError, '尚未确认加载'):
+            self.ipc.activate(SID)
+        self.ipc.open_desktop.assert_not_called()
+        self.assertFalse(any(method == 'thread/resume' for method, _ in self.client.sent))
+
     def test_explicit_retry_reselects_windows_route_after_remote_fallback(self):
         self.ipc.native_mode = True
         self.ipc.close = Mock()
@@ -249,6 +276,16 @@ class RemoteDesktopTests(unittest.TestCase):
 
 
 class RemoteBridgeTests(unittest.TestCase):
+    def test_registered_ssh_bridge_receives_desktop_navigation_callback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bridge = Bridge(Path(folder), Path(folder)/'bridge', cli_sessions=Mock())
+            bridge.hosts.hosts = Mock(return_value={HOST: {'alias': 'fixture'}})
+            try:
+                remote = bridge.for_host(HOST)
+                self.assertIs(remote.ipc.open_desktop, remote._open_desktop)
+            finally:
+                bridge.close()
+
     def test_service_accepts_remote_snapshot_after_failed_passive_follow(self):
         with tempfile.TemporaryDirectory() as folder:
             bridge = Bridge(Path(folder), Path(folder)/'bridge', host=HOST, alias='fixture',
