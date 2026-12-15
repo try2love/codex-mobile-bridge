@@ -89,11 +89,13 @@ async function openClients(page, browserName) {
           if(fixture.inventoryError)throw Error(fixture.inventoryError);
           return {...inventory(),errors:fixture.inventoryIssues||[]};
         }
+        if(request.action==='zcode-official-state')return {configured:true,connected:false,link:''};
         if(request.action==='toggle-client'){
           calls.toggle.push(request);
           if(fixture.holdToggle)await deferred('Toggle');
           const client=clients.find(item=>item.id===request.provider);
           if(client)client.enabled=request.enabled;
+          if(client&&request.connectionMode)client.connectionMode=request.connectionMode;
           return inventory();
         }
         if(request.action==='client-profiles'){
@@ -226,6 +228,44 @@ test('client card keeps identity, quota, actions and controls in distinct and re
   await page.evaluate(() => { fixture.snapshot.runtime.running=false;fixture.publish();fixture.pushClients(); });
   await expect(codex.getByRole('status')).toHaveText('随网关启动');
   await expect(zcode.getByRole('status')).toHaveText('未启用');
+  await done();
+});
+
+test('ZCode retains both connection methods when capability details arrive after opening',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await row(page,'zcode').locator('[data-manage-client]').click();
+  const panel=page.locator('[data-client-config="zcode"]'), local=panel.locator('[data-connection-mode="private-pipe"]'),
+    remote=panel.locator('[data-connection-mode="official-remote"]');
+  await expect(panel.locator('[data-zcode-official] h3')).toHaveText('官方远控');
+  await expect(local).toBeDisabled();
+  await expect(remote).toBeDisabled();
+  await expect(panel).not.toContainText('实验');
+  await page.evaluate(()=>{
+    const client=fixture.clients.find(c=>c.id==='zcode');
+    Object.assign(client,{connectionMode:'private-pipe',connectionModes:[
+      {id:'private-pipe',label:'本机连接',available:true,configured:true,description:'由网关启动 ZCode。'},
+      {id:'official-remote',label:'官方远控',available:true,configured:true,description:'使用官方远控。'},
+    ]});
+    fixture.pushClients();
+  });
+  await expect(local).toHaveAttribute('aria-pressed','true');
+  await expect(remote).toBeEnabled();
+  await expect(page.locator('#client-config-header').getByRole('button',{name:'连接方式'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('zcode-settings.png')});
+  await remote.click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog).toContainText('切换为：官方远控');
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  for(const [button,mode] of [[remote,'official-remote'],[local,'private-pipe']]){
+    await button.click();
+    await dialog.getByRole('button',{name:'确认切换'}).click();
+    await expect(button).toHaveAttribute('aria-pressed','true');
+    expect(await page.evaluate(()=>fixture.calls.toggle.at(-1))).toEqual({
+      action:'toggle-client',provider:'zcode',enabled:true,connectionMode:mode,
+    });
+  }
   await done();
 });
 

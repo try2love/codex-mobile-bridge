@@ -120,7 +120,7 @@ class DesktopConnectionsPanel {
       if(family==='codex'?client.cliAvailable:client.localCliAvailable)routes.push(family==='codex'?'Codex CLI':'Claude Code CLI');
     }else if(family==='deepseek')routes.push(client.bindingMode==='manual'?t('手动绑定'):'DeepSeek Harness');
     else if(family==='antigravity'&&client.setupStatus==='history-only')routes.push(t('本机历史'));
-    else if(family==='zcode')routes.push(t(ClientLifecycle.connectionModeLabel(client)||'ZCode'));
+    else if(family==='zcode')routes.push(t(ClientLifecycle.connectionModeLabel(client)||'待确认'));
     else if(client.installed)routes.push(client.name);
     return {scope,routes:routes.length?routes:[t('待确认')]};
   }
@@ -658,7 +658,7 @@ class DesktopConnectionsPanel {
         title.textContent=client.name;description.textContent=BridgeI18n.t(client.description||'');notice.textContent=BridgeI18n.t(client.configurationNotice||'');notice.hidden=!client.configurationNotice;article.append(title,description,notice);
         if(client.accountNotice){const note=document.createElement('p');note.dataset.i18n=client.accountNotice;note.textContent=BridgeI18n.t(client.accountNotice);article.append(note);}
         content.dataset.clientAccounts='';article.append(content);page.append(article);
-        if(ClientLifecycle.connectionModes(client).length>1)this.mountConnectionModes(article,content,client);
+        if(client.id==='zcode'||ClientLifecycle.connectionModes(client).length>1)this.mountConnectionModes(article,content,client);
         if(client.id==='zcode')this.mountZcodeOfficial(article,content);
         if(wsl){
           const provider=client.kind==='wsl-claude-cli'?'claude':'codex',entry=client.id;
@@ -710,7 +710,18 @@ class DesktopConnectionsPanel {
   mountConnectionModes(article,before,client){
     const section=document.createElement('section');section.className='accounts-panel';section.dataset.clientConnectionModes=client.id;article.insertBefore(section,before);
     const methods=ClientLifecycle.mountConnectionModes(section);
-    const render=value=>methods.update(value,{disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),select:mode=>this.selectConnectionMode(client.id,mode)});
+    const render=value=>{
+      const modes=ClientLifecycle.connectionModes(value);
+      // An initial inventory can be incomplete. Missing modes must never authorize a switch.
+      if(client.id==='zcode'&&modes.length<2){
+        const choices=[...modes];
+        for(const [id,label] of [['private-pipe','本机连接'],['official-remote','官方远控']]){
+          if(!choices.some(mode=>mode.id===id))choices.push({id,label,available:false,configured:false,reason:'连接方式信息不完整，请刷新客户端列表。'});
+        }
+        value={...value,connectionModes:choices};
+      }
+      methods.update(value,{disabled:this.busy||this.scanning||!!this.choosingClient||this.hasUncertain(),select:mode=>this.selectConnectionMode(client.id,mode)});
+    };
     this.connectionModePanels??=new Map();this.connectionModePanels.set(client.id,{render});render(client);
   }
   mountAntigravityManagement(root,client){
@@ -752,7 +763,7 @@ class DesktopConnectionsPanel {
   mountZcodeOfficial(article,before){
     const node=(tag,text,cls='')=>{const value=document.createElement(tag);value.className=cls;if(text!==undefined)value.textContent=BridgeI18n.t(text);return value;};
     const section=node('section',undefined,'accounts-panel'),heading=node('div',undefined,'account-heading');section.dataset.zcodeOfficial='';
-    const title=node('h3','官方远控（实验）'),refresh=node('button','刷新状态','accounts-refresh');heading.append(title,refresh);
+    const title=node('h3','官方远控'),refresh=node('button','刷新状态','accounts-refresh');heading.append(title,refresh);
     const help=node('p','使用与此电脑 ZCode 相同的官方账号，并在原 App 中开启 Web 远程控制。会话数据经过 ZCode 官方中继。','account-muted');
     const guide=node('details',undefined,'notification-guide guide-more');guide.dataset.zcodeOfficialGuide='';guide.open=true;
     const steps=node('ol',undefined,'setup-steps');

@@ -746,7 +746,7 @@ const en={
 "连接配置已修改，尚未保存。":"Connection settings have unsaved changes.",
 "连接配置已保存。登录失效时需要重新验证。":"Connection settings saved. Sign in again when authentication expires.",
 "请保存此电脑的官方远控链接，再完成官方登录。":"Save this computer's official remote link, then sign in.",
-"官方远控（实验）":"Official remote connection (experimental)",
+"连接方式信息不完整，请刷新客户端列表。":"Connection details are incomplete. Refresh the client list.",
 "系统安全存储尚未就绪，请解锁系统钥匙串后重试。":"System secure storage is not ready. Unlock the system keyring and try again.",
 "系统安全存储不可用，暂不能保存官方登录。":"System secure storage is unavailable. Official login cannot be saved yet.",
 "正在恢复已保存的官方登录…":"Restoring the saved official login…",
