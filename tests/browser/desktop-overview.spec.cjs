@@ -122,7 +122,7 @@ async function openOverview(page, browserName, {populated = false} = {}) {
       },
       account: async request => { calls.account.push(request); return structuredClone(overviewFixture.accountQuota); },
       devices: async (request, directory) => {
-        if (request.action !== 'list' && directory !== snapshot.dataDir) throw Error('Unexpected device directory');
+        if (directory !== snapshot.dataDir) throw Error('Unexpected device directory');
         calls.devices.push(request);
         const {action,id,policy,name} = request, {sessions,autoBlocks=[]} = overviewFixture;
         if (overviewFixture.expire && ['usage','rename'].includes(action)) {
@@ -1026,6 +1026,53 @@ function deviceTest(name, run, populated = true) {
 }
 const devicesTab = '[data-tab=devices]',
   english = '[data-set-language=en]';
+deviceTest(
+  'overview opens the precise binding or browser login and skips expired records',
+  async ({page, click, rows, dialog, find, content, action, shot, writes}) => {
+    await page.evaluate(() => {
+      const {sessions, snapshot} = overviewFixture;
+      sessions[0].name = sessions[1].name = '工作手机';
+      Object.assign(sessions[0], {trustedDevice: true, clientInfo: {
+        kind: 'app', platform: 'iOS', osVersion: '26.2', model: 'iPhone 17 Pro', appVersion: '2.2.3-preview.2026121602', build: '166',
+      }});
+      sessions[1].clientInfo = {kind: 'browser', platform: 'iOS', browser: 'Safari', browserVersion: '26.2'};
+      snapshot.runtime.instanceId = 'second';
+      overviewFixture.push();
+    });
+    const phones = find('.device-pill').filter({hasText: '工作手机'});
+    await expect(phones).toHaveCount(2);
+    await phones.first().click();
+    await expect(content.locator('h3')).toHaveText('工作手机');
+    await expect(content).toContainText('设备型号iPhone 17 Pro');
+    await expect(content).toContainText('操作系统iOS 26.2');
+    await expect(content).toContainText('App 版本2.2.3-preview.2026121602 (166)');
+    await expect(action('revoke')).toContainText('解除绑定');
+    await expect(content).not.toContainText('撤销登录');
+    await expectNoOverflow(content);
+    await shot('app-binding');
+    await click('revoke');
+    await expect(dialog).toContainText('扫码绑定');
+    await page.keyboard.press('Escape');
+    await click('back');
+    await expect(rows.first()).toBeFocused();
+    await click('[data-tab=overview]');
+    await phones.last().click();
+    await expect(content).toContainText('Safari 26.2');
+    await expect(content).not.toContainText('App 版本');
+    await expect(action('revoke')).toContainText('撤销登录');
+    await expect(content).not.toContainText('解除绑定');
+    await click('revoke');
+    await expect(dialog).toContainText('仅撤销这次网页登录');
+    await page.keyboard.press('Escape');
+    await click('[data-tab=overview]');
+    await expect(phones).toHaveCount(2);
+    await page.evaluate(() => overviewFixture.sessions.shift());
+    await phones.first().click();
+    await expect(rows).toHaveCount(2);
+    await expect(action('revoke')).toHaveCount(0);
+    expect(await writes()).toEqual([]);
+  },
+);
 deviceTest(
   'details read usage on demand and scope writes to the selected login',
   async ({page, click, rows, dialog, find, content, action, shot, fill, writes}) => {

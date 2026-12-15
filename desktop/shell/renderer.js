@@ -289,7 +289,7 @@ function openCloudPanel(){
   };
   document.head.append(script);
 }
-function tab(name){const requested=name,previous=activeTab;name=moduleName(name);
+function tab(name,deviceId){const requested=name,previous=activeTab;name=moduleName(name);
   if(name!==previous)closeNetworkPairing();
   activeTab=name;
   document.body.dataset.activeTab=name;
@@ -326,7 +326,7 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
     if(name==='advanced')updates.render();
     else updates.banner(snapshot.update);
   }
-  if(name==='devices')devicePage?.enter();
+  if(name==='devices')devicePage?.enter(deviceId);
   if(name==='advanced'){
     if(requested==='logs')void maintenance.logs();
     if(requested==='advanced'&&snapshot)void maintenance.transfer();

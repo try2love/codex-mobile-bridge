@@ -9,6 +9,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   let current = {screen: 'home'},
     rows = new Map(),
     visible = false,
+    pendingDevice,
     pendingFocus,
     lastSignature,
     usage;
@@ -233,7 +234,14 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function detail({policy, device: d}) {
     const info = describe(d),
-      model = d.clientInfo?.model;
+      client = d.clientInfo || {},
+      app = client.kind === 'app' || d.trustedDevice;
+    const version = join(client.appVersion, client.build && '(' + client.build + ')');
+    const identity = [
+      ...(app || client.model ? [['设备型号', client.model]] : []),
+      ['操作系统', info.platform],
+      app ? ['App 版本', version] : ['浏览器', join(client.browser, client.browserVersion)],
+    ].map(([key, value]) => `<div><small>${t(key)}</small><b>${esc(value || t('未上报'))}</b></div>`).join('');
     const props = [
       [info.source, d.ip],
       [t('最近访问'), recent(d.lastSeen)],
@@ -241,7 +249,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       [t('有效期至'), d.expires ? date(d.expires) : t('不自动过期')],
     ];
     if (d.source === 'forwarded' && d.peer) props.push([t('直连代理'), d.peer]);
-    const meta = [d.name && model !== d.name && model, info.platform, info.client, info.kind]
+    const meta = [...new Set([app ? t('手机 App') : t('网页登录'), info.kind])]
       .filter(Boolean)
       .map((text) => `<span>${esc(text)}</span>`)
       .join('');
@@ -252,7 +260,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       d.source === 'proxy' ? notice(proxyNote) : '',
       card(
         `<div class="ui-field-row summary">${portrait(info)}<div class="grow"><h3>${esc(info.title)}</h3>
-        <small class="device-meta ui-field-row">${meta}</small></div>${button('rename', '重命名')}</div><div class="pair">${grid}</div>`,
+        <small class="device-meta ui-field-row">${meta}</small></div>${button('rename', '重命名')}</div><div class="pair identity">${identity}</div><div class="pair">${grid}</div>`,
         'box',
       ),
       card(
@@ -260,7 +268,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
           row('allow', policy.allowlist.includes(d.ip) ? '查看白名单' : '加入白名单', 'shield', d.ip),
       ),
       card(
-        row('revoke', d.trustedDevice ? '解除绑定' : '撤销登录', 'exit', '', '撤销后需要重新登录。', 'risk') +
+        row('revoke', d.trustedDevice ? '解除绑定' : '撤销登录', 'exit', '', revokeHint(d), 'risk') +
           row('block', '封禁此 IP', 'ban', d.ip, '所有共用此 IP 的设备都将退出登录。', 'risk'),
       ),
     ];
@@ -355,8 +363,14 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function draw() {
     if (!visible) return;
-    const state = devices.state(),
-      active = document.activeElement,
+    const state = devices.state();
+    if (pendingDevice && !state.busy) {
+      const id = pendingDevice;
+      pendingDevice = null;
+      if (!state.error && state.data?.sessions.some((item) => item.id === id)) return go('device', id);
+      if (!state.error) feedback('登录设备已失效', true);
+    }
+    const active = document.activeElement,
       d = current.screen === 'device' && session();
     const released = active === document.body || (!modal.open && modal.contains(active));
     let focus = released ? pendingFocus : root.contains(active) ? active.dataset.act || active : null;
@@ -398,7 +412,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     modal.close();
     clearDialog();
     rows.clear();
-    pendingFocus = usage = null;
+    pendingDevice = pendingFocus = usage = null;
     current = {screen: 'home'};
     root.replaceChildren();
   }
@@ -646,6 +660,11 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       impact.manual,
     );
   }
+  function revokeHint(d) {
+    return d.trustedDevice
+      ? '这台设备下次访问时需要重新登录或扫码绑定。'
+      : '仅撤销这次网页登录，其他登录不受影响。';
+  }
   function deviceAction(action, {policy, dirty}) {
     const d = session();
     if (!d) return;
@@ -666,11 +685,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     if (action === 'revoke') {
       const label = trustedDevice ? '解除绑定' : '撤销登录',
         info = describe(d);
-      const hint = trustedDevice
-        ? '这台设备下次访问时需要重新登录或扫码绑定。'
-        : '仅撤销这次网页登录，其他登录不受影响。';
-      const body = target(info.title, info.client + ' · ' + ip, hint);
-      return ask(label, body, label, () => write({action, id}, '登录已撤销。'), true);
+      const body = target(info.title, info.client + ' · ' + ip, revokeHint(d));
+      return ask(label, body, label, () => write({action, id}, trustedDevice ? '已解除绑定。' : '登录已撤销。'), true);
     }
     if (action !== 'block') return;
     const payload = {action, id},
@@ -706,8 +722,9 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     sync() {
       if (visible && signature(login.read()) !== lastSignature) draw();
     },
-    enter() {
+    enter(deviceId) {
       visible = true;
+      pendingDevice = deviceId;
       if (devices.state().busy) draw();
       else void load();
     },
