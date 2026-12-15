@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -22,6 +23,7 @@ from bridge.clients.codex.linux_control import LinuxCliControl
 from bridge.platforms.codex_daemon_env import read_daemon_environment, DaemonEnvironmentUnavailable
 from bridge.features.sessions.goal import GoalError, GoalUnavailable, GoalUnsupported, normalize_goal_result
 from bridge.features.sessions import linux_permissions
+from bridge.features.sessions.retention import PROXY_IDLE_SECONDS
 from bridge.features.sessions.store import SessionStore, StoreUnavailable
 
 MAX_REASONING_PARTS = 1024
@@ -131,6 +133,7 @@ class CliSessions:
         self.start_lock = threading.Lock()
         self.daemon_start_generation = 0
         self.attach_locks = {}
+        self.idle_proxy = None
         self.joined = {}
         self.attaching = set()
         self.metadata = {}
@@ -175,6 +178,80 @@ class CliSessions:
                      '_check': lambda sid=sid, token=self.metadata[sid]['connectionToken'], process=process: self.check_release_connection(sid, token, process)}
                     for sid, process in self.joined.items() if process is self.client.process
                     and sid in self.metadata and self.metadata[sid].get('connectionToken')]
+
+    def retire_idle_proxy(self, now):
+        """Drop only this host's unused byte proxy, never its App Server."""
+        if self.alias is None or not self.client.connect_lock.acquire(blocking=False):
+            return False
+        try:
+            with self.lock:
+                process = self.client.process
+                if (process is None or self.joined or self.attaching or self.client.pending
+                        or any(lock.locked() for lock in self.attach_locks.values())):
+                    self.idle_proxy = None
+                    return False
+                if self.idle_proxy is None or self.idle_proxy[0] is not process:
+                    self.idle_proxy = (process, now)
+                    return False
+                if now - self.idle_proxy[1] < PROXY_IDLE_SECONDS:
+                    return False
+                self.idle_proxy = None
+                return self.client.close(expected_process=process, only_idle=True)
+        finally:
+            self.client.connect_lock.release()
+
+    def release_idle(self, identifier, can_release):
+        """A timed detach has no stop privilege and creates no manual release marker."""
+        from bridge.clients.codex.release import release_thread, ReleaseNotSent
+        with self.lock:
+            guard = self.attach_locks.setdefault(identifier, threading.Lock())
+        if not guard.acquire(blocking=False):
+            return False
+        try:
+            with self.lock:
+                process, metadata = self.joined.get(identifier), self.metadata.get(identifier)
+                if (process is None or process is not self.client.process or not metadata
+                        or metadata.get('cleanupOnly') or identifier in self.attaching):
+                    return False
+            sent = False
+            def request(method, params):
+                nonlocal sent
+                if method == 'thread/unsubscribe':
+                    check = self.client.request('thread/read', {'threadId': identifier, 'includeTurns': False},
+                                                expected_process=process, replay_safe=True, timeout=3)['thread']
+                    status = check.get('status') or {}
+                    if (check.get('id') != identifier or status.get('type') not in ('idle', 'notLoaded', 'systemError')
+                            or status.get('activeFlags') or check.get('requests') or not can_release()):
+                        raise ReleaseNotSent('会话已恢复使用')
+                with self.lock:
+                    if (self.joined.get(identifier) is not process or self.metadata.get(identifier) is not metadata
+                            or self.requests.get(identifier) or identifier in self.refreshing
+                            or identifier in self.refresh_pending):
+                        raise ReleaseNotSent('原连接状态已变化')
+                sent = sent or method == 'thread/unsubscribe'
+                response = self.client.request(method, params, expected_process=process,
+                                               replay_safe=method != 'thread/unsubscribe', timeout=3)
+                if method == 'thread/goal/get' and ('goal' not in response or response['goal'] is not None
+                        and (not isinstance(response['goal'], dict) or response['goal'].get('status')
+                             not in ('active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete'))):
+                    raise ReleaseNotSent('目标状态未确认')
+                return response
+            try:
+                result = release_thread(request, identifier, allow_terminal_error=True)
+            except ReleaseNotSent:
+                return False
+            except Exception as error:
+                if sent:
+                    with self.lock:
+                        metadata['cleanupOnly'] = True
+                    raise AppServerUnknownResult('退订结果未确认') from error
+                raise
+            if result['status'] not in ('released', 'detached'):
+                return False
+            self._invalidate(identifier, process, notify=False)
+            return True
+        finally:
+            guard.release()
 
     def release_connection(self, identifier, token, stop=False):
         from bridge.clients.codex.release import release_thread, unsubscribe_thread
@@ -367,6 +444,7 @@ class CliSessions:
             raise AppServerUnavailable('Codex CLI daemon and installed package are unavailable')
         with self.lock:
             attach_lock = self.attach_locks.setdefault(thread_id, threading.Lock())
+            self.idle_proxy = None
         with attach_lock:
             result = self._attach_explicit(thread_id, target_provider=target_provider, loaded_guard=loaded_guard,
                                            expected_identity=expected_identity, before_resume=before_resume)
@@ -481,7 +559,9 @@ class CliSessions:
             raise AppServerUnavailable('Codex daemon started in another home')
 
     def _verify_loaded_ssh(self, thread, process, guard):
+        started = time.monotonic()
         saved = self.store.cli_identity(thread['id'])
+        logging.getLogger(__name__).info('SSH stage=identity elapsed_ms=%d', (time.monotonic() - started) * 1000)
         if (not RemoteStore.desktop_cli(saved) or saved.get('id') != thread['id']
                 or saved.get('home') != str(self.remote_home)
                 or not saved.get('model_provider') or saved['model_provider'] != thread.get('modelProvider')
@@ -499,7 +579,11 @@ class CliSessions:
     def _attach_explicit(self, thread_id, *, target_provider=None, expected_identity=None, before_resume=None,
                          loaded_guard=None):
         previous = self.client.process
+        started = time.monotonic()
         info = self._connect_explicit(allow_start=before_resume is None and loaded_guard is None)
+        if self.alias is not None:
+            logging.getLogger(__name__).info('SSH stage=proxy reused=%s elapsed_ms=%d',
+                previous is not None and previous is self.client.process, (time.monotonic() - started) * 1000)
         self._runtime_home(info)
         with self.lock:
             if thread_id in self.joined:

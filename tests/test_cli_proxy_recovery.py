@@ -66,6 +66,64 @@ class CliProxyRecoveryTests(unittest.TestCase):
         self.sessions.store.cli_identity.assert_called_once_with('thread-a')
         self.sessions._start_daemon.assert_not_called()
 
+    def test_idle_release_only_detaches_the_verified_subscription(self):
+        process = self.processes[0]
+        process.drop.clear()
+        self.loaded_join()
+        process.results['thread/unsubscribe'] = {'status': 'unsubscribed'}
+        process.results['thread/backgroundTerminals/list'] = {'data': [{'id': 'busy'}]}
+        self.assertFalse(self.sessions.release_idle('thread-a', lambda: True))
+        process.results['thread/backgroundTerminals/list'] = {'data': []}
+        self.assertFalse(self.sessions.release_idle('thread-a', lambda: False))
+        self.assertIn('thread-a', self.sessions.joined)
+        self.assertTrue(self.sessions.release_idle('thread-a', lambda: True))
+        self.assertNotIn('thread-a', self.sessions.joined)
+        self.assertIs(self.client.process, process)
+        methods = [m['method'] for m in process.seen]
+        self.assertEqual(methods.count('thread/unsubscribe'), 1)
+        self.assertNotIn('turn/interrupt', methods)
+        self.assertFalse(self.disconnects)
+
+    def test_lost_unsubscribe_ack_does_not_replay_or_reuse_a_writer(self):
+        process = self.processes[0]
+        process.drop.clear()
+        self.loaded_join()
+        process.results['thread/backgroundTerminals/list'] = {'data': []}
+        process.drop.add('thread/unsubscribe')
+        with self.assertRaises(AppServerUnknownResult):
+            self.sessions.release_idle('thread-a', lambda: True)
+        self.assertFalse(self.sessions.release_idle('thread-a', lambda: True))
+        with self.assertRaises(AppServerUnavailable):
+            self.loaded_join()
+        self.assertEqual(sum(m['method'] == 'thread/unsubscribe' for m in process.seen), 1)
+
+    def test_turn_starting_during_idle_audit_prevents_unsubscribe(self):
+        process = self.processes[0]
+        process.drop.clear()
+        self.loaded_join()
+        def busy(_):
+            process.results['thread/read'] = {'thread': {'id': 'thread-a', 'status': {'type': 'active'}}}
+            return {'data': []}
+        process.results['thread/backgroundTerminals/list'] = busy
+        self.assertFalse(self.sessions.release_idle('thread-a', lambda: True))
+        self.assertIn('thread-a', self.sessions.joined)
+        self.assertNotIn('thread/unsubscribe', [m['method'] for m in process.seen])
+
+    def test_connection_stays_warm_for_sibling_then_expires_when_unused(self):
+        process = self.processes[0]
+        process.drop.clear()
+        self.loaded_join()
+        count = len(process.seen)
+        self.loaded_join()
+        self.assertEqual(len(process.seen), count)
+        self.assertFalse(self.sessions.retire_idle_proxy(1))
+        self.sessions._invalidate('thread-a', process)
+        self.assertFalse(self.sessions.retire_idle_proxy(2))
+        self.assertFalse(self.sessions.retire_idle_proxy(601))
+        self.assertTrue(self.sessions.retire_idle_proxy(603))
+        self.assertTrue(process.ended)
+        self.sessions._start_daemon.assert_not_called()
+
     def test_list_selection_never_cold_resumes_when_new_proxy_lacks_thread(self):
         factory = self.client.process_factory
         def unloaded(*args, **kwargs):

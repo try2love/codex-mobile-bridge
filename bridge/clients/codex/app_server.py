@@ -9,6 +9,7 @@ import logging
 import os
 import subprocess
 import threading
+import time
 from concurrent.futures import Future, TimeoutError
 from bridge.clients.websocket import WebSocket
 from bridge.clients.codex.ipc_json import FrameReader
@@ -173,6 +174,7 @@ class CodexAppServer:
 
     def request(self, method, params=None, timeout=15, replay_safe=False, *, expected_process=None):
         """Send one RPC. A failed write or lost response is never retried here."""
+        started = time.monotonic()
         with self.lock:
             request_id = self.next_id
             self.next_id += 1
@@ -192,6 +194,11 @@ class CodexAppServer:
         finally:
             with self.lock:
                 self.pending.pop(request_id, None)
+            if (self.command and self.command[0] == 'ssh'
+                    and method in ('initialize', 'thread/loaded/list', 'thread/read', 'thread/resume',
+                                   'thread/goal/get', 'thread/unsubscribe')):
+                logging.getLogger(__name__).info('SSH stage=rpc method=%s elapsed_ms=%d',
+                                                 method, (time.monotonic() - started) * 1000)
 
     def loaded_threads(self, limit=200, *, timeout=15):
         """List IDs loaded in this runtime; loading does not establish ownership."""

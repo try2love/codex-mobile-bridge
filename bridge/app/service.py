@@ -66,6 +66,7 @@ from bridge.features.sessions.organization import organization as native_organiz
 from bridge.features.sessions.projects import Projects
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions import sync as history_sync
+from bridge.features.sessions.retention import IdleLease
 from bridge.features.sessions.tool_images import TOOL_IMAGE_CACHE, public_turns
 from bridge.features.accounts.account import Account
 from bridge.features.accounts.accounts import Accounts, operation
@@ -120,6 +121,9 @@ class LiveSession:
         self.history_limit = 2
         self.sync_history_lock = threading.Lock()
         self.sync_history_revision = None
+        self.remote_revision_pending = False
+        self.remote_revision_at = 0
+        self.remote_revision = None
         self.sync_history_item_limit, self.sync_history_turn_limit = 40, 2
         self.timeline_limit = 40
         self.timeline_source = None
@@ -154,6 +158,11 @@ class LiveSession:
         self.notification_connecting = False
         self.activity_only = False
         self.touched = time.monotonic()
+        self.idle_lease = IdleLease()
+        self.retire_after = 0
+        self.rejoin_at = 0
+        self.rejoin_delay = 0
+        self.rejoining = False
         self.condition = threading.Condition(threading.RLock())
         self.attach_lock = threading.Lock()
         self.activation_lock = threading.Lock()
@@ -166,9 +175,24 @@ class LiveSession:
         self.tool_images_sequence = -1
 
     def changed(self):
+        # Observe short turns that start and finish between maintenance ticks.
+        if self.connected and self.state:
+            status = self.state.get('threadRuntimeStatus') or {}
+            if status.get('type') in ('active', 'running', 'waiting', 'busy') or status.get('activeFlags'):
+                self.idle_lease.observe(time.monotonic(), True)
         self.sequence += 1
         self.timeline_source = None
         self.condition.notify_all()
+
+    def has_work(self):
+        state = self.state or {}
+        status = state.get('threadRuntimeStatus') or {}
+        return bool(status.get('type') in ('active', 'running', 'waiting', 'busy')
+                    or status.get('activeFlags') or state.get('requests')
+                    or (state.get('threadGoal') or state.get('goal') or {}).get('status') == 'active'
+                    or state.get('backgroundTerminals')
+                    or any(turn.get('status') == 'inProgress' for turn in ordered_turns(state))
+                    or self.pending_requests())
 
     def observe_saved_title(self, metadata):
         title = metadata.get('name') or metadata.get('title')
@@ -2823,6 +2847,7 @@ class Bridge:
             session.runtime = 'cli'
             session.owner = 'cli:' + thread_id
             session.connected = True
+            session.rejoin_at = session.rejoin_delay = 0
             session.discovering = False
             session.error = None
             if newly_connected:
@@ -2845,6 +2870,12 @@ class Bridge:
             if thread_id is None or session.id == thread_id:
                 with session.condition:
                     session.native_goal_supported = None
+                    if (thread_id is None and session.connected and session.runtime == 'cli'
+                            and session.ssh_desktop_cli and session.has_work()):
+                        # Only recover a lost transport for work already being
+                        # followed. Native revocation must not be auto-undone.
+                        session.rejoin_at = time.monotonic() + 3
+                        session.rejoin_delay = 3
                 self._invalidate(session, 'CLI 连接已断开，请重新连接；未自动重发任何操作。', runtime='cli')
         with self.lock:
             observers = list(self.cli_notifications.values())
@@ -3153,6 +3184,7 @@ class Bridge:
 
     def _record_cli_release(self, session, result):
         if result['status'] in ('released', 'detached'):
+            session.rejoin_at = 0
             self.released_cli.set(session.id, True)
             with self.lock:
                 observer = self.cli_notifications.get(session.id)
@@ -3293,7 +3325,9 @@ class Bridge:
                     session.activity_only = True
                     session.origin = self.origins.get(identifier, "desktop")
                     session.access = self._access(session.origin, session)
-                session.touched = time.monotonic()
+                # A list poll is not a reader of a previously opened chat.
+                if session.activity_only:
+                    session.touched = time.monotonic()
                 sessions.append(session)
             pending = [s for s in sessions if not s.connected and time.monotonic() >= s.retry_at]
             if pending and not self.activity_following:
@@ -4055,7 +4089,10 @@ class Bridge:
         # Join duplicate phone reconnects before they queue behind the host gate.
         # Only connection reads are shared; writes keep their existing receipts.
         key = (thread_id, rebuild, ssh_desktop, ssh_loaded_cli)
+        started = time.monotonic()
         with self.lock:
+            existing = getattr(self, 'live', {}).get(thread_id)
+            warm = bool(existing and existing.connected)
             pending = self.reconnect_pending.get(key)
             if pending is None:
                 pending = self.reconnect_pending[key] = Future()
@@ -4077,6 +4114,12 @@ class Bridge:
             pending.set_exception(exc)
             raise
         finally:
+            if ssh_loaded_cli or ssh_desktop:
+                logging.getLogger(__name__).info(
+                    "SSH reconnect route=%s warm=%s elapsed_ms=%d connected=%s",
+                    'cli' if ssh_loaded_cli else 'desktop', warm,
+                    int((time.monotonic() - started) * 1000),
+                    pending.done() and pending.exception() is None and pending.result().connected)
             with self.lock:
                 self.reconnect_pending.pop(key, None)
 
@@ -4539,6 +4582,33 @@ class Bridge:
         for source in list(self.remote_bridges.values()):
             source.suspend_observation()
 
+    def _recover_busy_ssh(self, session, now):
+        if (not session.rejoin_at or session.connected or session.rejoining
+                or session.activating or session.rejoin_at > now):
+            return
+        if (self.released_cli.contains(session.id) or not session.ssh_desktop_cli
+                or not session.has_work() or not self._ssh_enabled() or self.closed.is_set()):
+            session.rejoin_at = 0
+            return
+        if self._pending_submission(session.id):
+            return
+        session.rejoining = True
+        def rejoin():
+            try:
+                self.reconnect_session(session.id, ssh_loaded_cli=True)
+                # A definitive "not loaded" never triggers a cold resume.
+                session.rejoin_at = 0
+            except (IPCError, RemoteUnavailable, StoreUnavailable, OSError, ValueError, KeyError) as error:
+                with session.condition:
+                    if isinstance(error.__cause__, AppServerUnknownResult):
+                        session.rejoin_at = 0
+                    elif session.rejoin_at and not session.connected:
+                        session.rejoin_delay = min(120, max(3, session.rejoin_delay * 2))
+                        session.rejoin_at = time.monotonic() + session.rejoin_delay
+            finally:
+                session.rejoining = False
+        threading.Thread(target=rejoin, name='ssh-rejoin-active', daemon=True).start()
+
     def _maintain_session(self, session):
         if session.viewers > 0 or session.watched:
             self._refresh_question_answers(session)
@@ -4572,6 +4642,12 @@ class Bridge:
                     self._send_queued(session, key, entry)
                 except Exception:
                     pass  # Unknown outcomes stay recorded and are never automatically replayed.
+        blocked = bool(queued) or self._pending_submission(session.id)
+        if session.rejoin_at:
+            self._recover_busy_ssh(session, now)
+        with session.condition:
+            working = (session.connected or session.rejoin_at > 0) and session.has_work()
+            session.idle_lease.observe(now, working or blocked)
         if (session.viewers > 0 or queued or session.watched) and not session.connected:
             if session.activity_only and session.viewers == 0 and not queued:
                 if time.monotonic() >= session.retry_at:
@@ -4581,20 +4657,77 @@ class Bridge:
                     self._attach(session, timeout=0)
             else:
                 self._refresh_async(session)
-        elif session.viewers == 0 and not queued and not session.watched and time.monotonic() - session.touched > 300:
+        elif (not session.viewers and not session.watched and now >= session.retire_after
+              and session.idle_lease.expired(now, session.touched)):
+            self._retire_session(session)
+
+    def _pending_submission(self, sid):
+        with self.submit_lock:
+            return any(k.startswith(sid + ':') and v.get('status') in ('queued', 'unknown')
+                       for k, v in self.submissions.items())
+
+    def _retire_session(self, session):
+        # Never wait behind user input. A later tick can retry a read-only check.
+        with ExitStack() as locks:
+            for lock in (session.activation_lock, session.action_lock, session.attach_lock):
+                if not lock.acquire(blocking=False):
+                    return
+                locks.callback(lock.release)
+            epoch = session.connection_epoch
+            def eligible():
+                with self.lock:
+                    if self.live.get(session.id) is not session:
+                        return False
+                with session.condition:
+                    if (session.viewers or session.watched or session.connecting or session.activating or session.rejoining
+                            or session.connection_epoch != epoch or session.native_attaching
+                            or not session.idle_lease.expired(time.monotonic(), session.touched)
+                            or session.connected and session.has_work()):
+                        return False
+                return not self._pending_submission(session.id)
+
+            if not eligible():
+                return
+            remote = not self.local and session.connected
+            native = remote and session.runtime == 'cli'
+            desktop = remote and getattr(self.ipc, 'native_mode', False) is True
+            if native or desktop:
+                if self.closed.is_set() or not self._ssh_enabled() or self.released_cli.contains(session.id):
+                    return
+                target = self.cli_sessions if native else self.ipc
+                try:
+                    if not target.release_idle(session.id, eligible):
+                        session.retire_after = time.monotonic() + 30
+                        return
+                except (AppServerError, IPCError, OSError, ValueError, KeyError) as error:
+                    session.retire_after = time.monotonic() + 60
+                    if isinstance(error, AppServerUnknownResult):
+                        self._invalidate(session, '退订结果未确认，请核对原生连接。')
+                    return
+                # The reader may have come back during the unsubscribe RPC.
+                # Remove write authority even when keeping its history object.
+                with session.condition:
+                    session.connected = False
+                    session.connection_epoch += 1
+                    session.access = self._access(session.origin, session)
+                    session.changed()
+            elif session.connected and session.runtime == 'cli':
+                # Local CLI subscriptions remain explicitly user-managed.
+                return
             with self.lock:
-                if (session.viewers != 0 or session.watched or time.monotonic() - session.touched <= 300
+                if (session.viewers != 0 or session.watched or not session.idle_lease.expired(time.monotonic(), session.touched)
                         or self.live.get(session.id) is not session):
                     return
                 # A follow is a socket-level subscription, not a LiveSession
                 # generation. Release it before another lookup can create and
                 # subscribe the replacement; otherwise this old unfollow would
                 # revoke the new, already connected session's native authority.
-                if (session.connected or session.discovering) and session.runtime != "cli":
+                if not desktop and (session.connected or session.discovering) and session.runtime != "cli":
                     try:
                         self.ipc.follow(session.id, session.owner, False, host=self.native_host)
                     except IPCError:
-                        pass
+                        session.retire_after = time.monotonic() + 30
+                        return
                 self.live.pop(session.id, None)
 
     def _ssh_enabled(self):
@@ -4629,6 +4762,11 @@ class Bridge:
                         # 单个会话维护异常（例如原会话消失导致 store.get 抛 KeyError）
                         # 不得中断其他会话维护或杀死后台线程。
                         logging.getLogger(__name__).exception("后台维护会话 %s 失败", session.id)
+                if isinstance(self.store, RemoteStore) and isinstance(self.cli_sessions, CliSessions):
+                    now = time.monotonic()
+                    self.cli_sessions.retire_idle_proxy(now)
+                    if hasattr(self.ipc, 'retire_idle_proxy'):
+                        self.ipc.retire_idle_proxy(now)
                 recovering = any(not session.connected and time.monotonic() < session.desktop_recovery_until
                                  for session in sessions)
                 delay = 3 if self.ipc.client_id or recovering else min(30, delay * 2)
@@ -5174,6 +5312,8 @@ class Bridge:
             with self.lock:
                 if self.live.get(thread_id) is session:
                     session.touched = time.monotonic()
+            if isinstance(self.store, RemoteStore) and session.connected and ordered_turns(session.state or {}):
+                return session.sequence, self._live_revision(session)
             try:
                 revision = self.store.history_revision(thread_id)
             except (OSError, RemoteUnavailable, StoreUnavailable):
@@ -5185,6 +5325,31 @@ class Bridge:
                 session.condition.wait_for(lambda: session.sequence != previous[0], timeout=delay)
 
         return probe, wait, .2 if self.local else 2
+
+    def _live_revision(self, session):
+        """A rollout may lag its live owner. Never serialize live deltas behind SSH."""
+        with session.condition:
+            previous = session.remote_revision or session.sync_history_revision
+            if session.remote_revision_pending or time.monotonic() < session.remote_revision_at:
+                return previous
+            session.remote_revision_pending = True
+            epoch = session.connection_epoch
+        def refresh():
+            try:
+                revision = self._recent_revision(session)
+                with session.condition:
+                    if session.connected and session.connection_epoch == epoch and session.remote_revision != revision:
+                        session.remote_revision = revision
+                        session.changed()
+            except (OSError, RemoteUnavailable, StoreUnavailable):
+                pass
+            finally:
+                with session.condition:
+                    session.remote_revision_at = time.monotonic() + 2
+                    session.remote_revision_pending = False
+                    session.condition.notify_all()
+        threading.Thread(target=refresh, daemon=True, name='ssh-live-revision').start()
+        return previous
 
     def _recent_revision(self, session):
         with session.condition:
@@ -5293,6 +5458,10 @@ class Bridge:
         return revision
 
     def _sync_source(self, session, mode, options):
+        if mode in ('recent', 'watch') and isinstance(self.store, RemoteStore):
+            with session.condition:
+                if session.connected and ordered_turns(session.state or {}):
+                    return self._live_revision(session)
         if mode == 'watch':
             return self._sync_history_source(session, mode, options)
         if mode == 'recent':

@@ -4,6 +4,7 @@ import copy
 import hashlib
 from contextlib import contextmanager
 import json
+import logging
 import sqlite3
 import os
 import re
@@ -238,8 +239,14 @@ class RemoteStore:
         # previous transport. Only passive list and transcript reads opt in.
         shared = method in ('list', 'list_with_sources', 'available_sources', 'history',
                             'history_revision', 'history_status', 'history_if_changed', 'recencies')
-        return ssh_read(self.alias, source + suffix + 'print(json.dumps(result, ensure_ascii=False))\n',
-                        timeout=30, control=self.read_control if shared else None)
+        started = time.monotonic()
+        try:
+            return ssh_read(self.alias, source + suffix + 'print(json.dumps(result, ensure_ascii=False))\n',
+                            timeout=30, control=self.read_control if shared else None)
+        finally:
+            if method in ('get', 'history', 'history_if_changed', 'history_status', 'cli_identity'):
+                logging.getLogger(__name__).info('SSH stage=store method=%s elapsed_ms=%d',
+                                                 method, (time.monotonic() - started) * 1000)
 
     def list(self, *, include_sources=False, **kwargs):
         key = json.dumps(kwargs, sort_keys=True)

@@ -305,7 +305,7 @@ class DesktopIPC:
                 # here could wait for an event reader that needs that same lock.
                 with self.lock:
                     client = self.legacy
-                if client is None:
+                if client is None or client.socket is None:
                     return
             return client.follow(session_id, owner, enabled, host)
         message = {"type": "broadcast", "sourceClientId": self.client_id,

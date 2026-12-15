@@ -44,10 +44,10 @@ def proxy_command(alias, home=None):
 class _RemoteClient(CodexAppServer):
     read_history = _NativeClient.read_history
 
-    def request(self, method, params=None, timeout=15, replay_safe=False):
+    def request(self, method, params=None, timeout=15, replay_safe=False, *, expected_process=None):
         if method == 'thread/read' and (params or {}).get('includeTurns'):
             return self.read_history(params, timeout)
-        return super().request(method, params, timeout, replay_safe)
+        return super().request(method, params, timeout, replay_safe, expected_process=expected_process)
 
     def read_complete_history(self, params, timeout):
         return super().request('thread/read', params, timeout, replay_safe=True)
@@ -305,6 +305,28 @@ class RemoteDesktopIPC:
 
     def endpoint_changed(self):
         return False if self.native_mode else self.legacy.endpoint_changed()
+
+    def release_idle(self, thread_id, can_release):
+        generation = self.generation
+        def still_idle():
+            return (self.native_mode and generation and self.generation == generation
+                    and thread_id in self.following and can_release())
+        if not still_idle() or not self.native.release_idle(thread_id, still_idle):
+            return False
+        with self.lock:
+            if self.generation == generation:
+                self.following.discard(thread_id)
+        return True
+
+    def retire_idle_proxy(self, now):
+        if not self.connect_lock.acquire(blocking=False):
+            return
+        try:
+            if not self.following and self.native.retire_idle_proxy(now):
+                self.generation = None
+                self.native_mode = False
+        finally:
+            self.connect_lock.release()
 
     def reconnect(self):
         with self.connect_lock:
