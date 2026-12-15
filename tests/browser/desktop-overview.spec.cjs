@@ -1627,7 +1627,7 @@ test('notification channels save independently, repeat tests and keep inactive e
   await check();
 });
 
-test('maintenance saves independently, drills into updates and logs and isolates profiles', async ({page, browserName, viewport}, info) => {
+test('maintenance saves independently, switches among general, updates and logs and isolates profiles', async ({page, browserName, viewport}, info) => {
   const verify = await openOverview(page, browserName);
   const find = selector => page.locator(selector);
   const click = selector => find(selector).click();
@@ -1648,7 +1648,9 @@ test('maintenance saves independently, drills into updates and logs and isolates
     render(structuredClone(snapshot));
   });
   await click('[data-tab=advanced]');
-  await expect(find('[data-panel=advanced] .ui-card')).toHaveCount(2);
+  await expect(find('#maintenance-tabs button')).toHaveText(['常规', '更新', '日志']);
+  await expect(find('#maintenance-tabs [data-jump=advanced]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(find('[data-panel=advanced] .ui-card')).toHaveCount(1);
   await click('#login-startup');
   await expect(find('#auto-start')).toBeChecked();
   await expect(find('#auto-start')).toBeDisabled();
@@ -1675,7 +1677,12 @@ test('maintenance saves independently, drills into updates and logs and isolates
   expect(await page.evaluate(()=>overviewFixture.calls.transfer)).toEqual([{value:{clickDownloadMiB:123},dataDir:'/fixture'}]);
   await click('[data-tab=overview]');
   await click('#update-banner');
-  await expect(find('#page-title')).toHaveText('软件更新');
+  await expect(find('#page-title')).toHaveText('应用与维护');
+  await expect(find('#page-back')).toBeHidden();
+  await expect(find('#maintenance-tabs [data-jump=updates]')).toBeFocused();
+  await expect(find('#update-versions')).toBeVisible();
+  await expect(find('#update-cache')).toBeVisible();
+  await expect(find('#maintenance-updates dialog, #maintenance-updates details')).toHaveCount(0);
   await expect(find('#check-update')).toBeHidden();
   await expect(find('#install-update')).toBeVisible();
   await shot('available');
@@ -1685,12 +1692,18 @@ test('maintenance saves independently, drills into updates and logs and isolates
   await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloading',received:35,total:100};updates.render();});
   await expect(find('#refresh-update')).toBeDisabled();
   await expect(find('#update-progress')).toHaveJSProperty('value',35);
-  await expect(find('.upd-actions')).toBeHidden();
+  await expect(find('.upd-actions:has(#install-update)')).toBeHidden();
+  await expect(find('#update-versions-download')).toBeDisabled();
   await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloaded',version:'2.3.0'};updates.render();});
   await expect(find('#install-update')).toHaveText('重启并安装');
   await click('#update-releases');
   expect(await page.evaluate(()=>opened)).toEqual(['data','releases']);
-  await click('#page-back');
+  await click('#maintenance-tabs [data-jump=logs]');
+  await expect(find('#log-output')).toHaveText('fixture log');
+  await click('#maintenance-tabs [data-jump=advanced]');
+  await expect(find('#row-data-dir')).toBeVisible();
+  await click('#maintenance-tabs [data-jump=updates]');
+  await expect(find('#update-cache-list')).toBeAttached();
   await click('[data-tab=overview]');
   await click('[data-jump=logs]:visible');
   await expect(find('#log-output')).toHaveText('fixture log');
@@ -1706,7 +1719,7 @@ test('maintenance saves independently, drills into updates and logs and isolates
   await expect(find('.log-card')).not.toHaveCSS('background-color','rgb(255, 255, 255)');
   await click('#toast-close');
   await shot('logs-dark');
-  await click('#page-back');
+  await click('#maintenance-tabs [data-jump=advanced]');
   await expect(find('#row-file-limit')).toContainText('File transfer size limit');
   await shot('home-dark');
   await click('#row-file-limit');

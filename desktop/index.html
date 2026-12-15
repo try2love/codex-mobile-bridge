@@ -351,9 +351,15 @@
     <p class="notice-caption" data-i18n="在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。">在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。</p>
   </details>
 </section>
-<section data-panel="advanced" class="maintenance ui-scope ui-stack" hidden>
+<nav class="maintenance ui-scope" id="maintenance-tabs" aria-label="应用与维护" data-i18n-aria-label="应用与维护" hidden>
+  <div class="ui-segment">
+    <button type="button" data-jump="advanced" aria-controls="maintenance-general" aria-pressed="true" data-i18n="常规">常规</button>
+    <button type="button" data-jump="updates" aria-controls="maintenance-updates" aria-pressed="false"><span data-i18n="更新">更新</span><span id="home-upd-badge" hidden></span></button>
+    <button type="button" data-jump="logs" aria-controls="maintenance-logs" aria-pressed="false" data-i18n="日志">日志</button>
+  </div>
+</nav>
+<section id="maintenance-general" data-panel="advanced" class="maintenance ui-scope ui-stack" hidden>
     <div class="ui-group">
-      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="常规">常规</h2></div>
       <div class="ui-card squircle">
         <label class="entity-row" id="login-startup-setting" hidden>
           <span class="row-text">
@@ -390,32 +396,6 @@
         </button>
       </div>
     </div>
-
-    <div class="ui-group">
-      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="维护">维护</h2></div>
-      <div class="ui-card squircle">
-        <button type="button" class="entity-row" data-jump="updates">
-          <span class="row-text">
-            <span class="row-title-line">
-              <span class="row-title" data-i18n="软件更新">软件更新</span>
-              <span class="ui-badge is-blue" id="home-upd-badge" hidden></span>
-            </span>
-            <span class="row-caption tabular" id="home-upd-caption"></span>
-          </span>
-          <span class="row-end">
-            <span class="row-value tabular" id="home-upd-value"></span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </span>
-        </button>
-
-        <button type="button" class="entity-row" data-jump="logs">
-          <span class="row-text">
-            <span class="row-title" data-i18n="网关运行日志">网关运行日志</span>
-          </span>
-          <span class="row-end"><span class="chevron" aria-hidden="true">›</span></span>
-        </button>
-      </div>
-    </div>
   </section>
 
 <section id="codex-paths" data-panel="accounts" data-client-config="codex" hidden>
@@ -445,7 +425,7 @@
 <button type="submit" data-i18n="保存 Harness 配置">保存 Harness 配置</button></form>
 <p class="hint" data-i18n="停止 Harness 或网关会中断 Harness 中正在运行的任务。">停止 Harness 或网关会中断 Harness 中正在运行的任务。</p><details><summary data-i18n="运行日志">运行日志</summary><pre></pre></details>
 </article></section>
-<section data-panel="updates" class="maintenance ui-scope ui-stack" hidden>
+<section id="maintenance-updates" data-panel="updates" class="maintenance ui-scope ui-stack" hidden>
     <div class="ui-card squircle">
       <div class="upd-panel">
         <div class="upd-head">
@@ -482,27 +462,47 @@
       </div>
     </div>
 
+    <section id="update-versions" class="ui-card squircle" aria-labelledby="update-versions-title">
+      <div class="upd-panel">
+        <div class="upd-head">
+          <h2 class="card-title" id="update-versions-title" data-i18n="历史版本与安装包">历史版本与安装包</h2>
+          <span class="row-caption" id="update-versions-platform"></span>
+          <button type="button" id="update-versions-refresh" class="ghost-icon-btn" aria-label="刷新" data-i18n-aria-label="刷新" data-i18n-title="刷新">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
+          </button>
+        </div>
+        <div class="update-version-fields">
+          <label class="ui-field-block"><span class="ui-field-label" data-i18n="发布渠道">发布渠道</span><select class="ui-textfield squircle" id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label>
+          <label class="ui-field-block"><span class="ui-field-label" data-i18n="版本">版本</span><select class="ui-textfield squircle" id="update-versions-version" disabled></select></label>
+          <label class="ui-field-block"><span class="ui-field-label" data-i18n="安装包格式">安装包格式</span><select class="ui-textfield squircle" id="update-versions-asset" disabled></select></label>
+        </div>
+        <p id="update-versions-state" class="ui-field-help" role="status"></p>
+        <p id="update-versions-package" class="ui-field-help is-mono"></p>
+        <div class="upd-actions">
+          <button id="update-versions-download" type="button" class="btn is-surface squircle" disabled data-i18n="下载到缓存">下载到缓存</button>
+          <button id="update-versions-install" type="button" class="btn is-primary squircle" disabled></button>
+        </div>
+      </div>
+    </section>
+    <section id="update-cache" class="ui-card squircle" aria-labelledby="update-cache-title">
+      <div class="upd-panel">
+        <div class="upd-head">
+          <h2 class="card-title" id="update-cache-title" data-i18n="下载缓存">下载缓存</h2>
+          <span class="row-caption tabular" id="cache-summary"></span>
+        </div>
+        <div class="update-cache-toolbar">
+          <label class="cache-select-all"><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label>
+          <button id="update-cache-refresh" class="btn is-soft is-pill" type="button" data-i18n="刷新">刷新</button>
+        </div>
+        <div id="update-cache-list" class="update-cache-list"></div>
+        <p id="update-cache-state" class="ui-field-help" role="status"></p>
+        <div class="update-cache-toolbar">
+          <span id="update-cache-summary" class="ui-field-help"></span>
+          <button id="update-cache-delete" type="button" class="btn is-danger squircle" disabled data-i18n="删除所选">删除所选</button>
+        </div>
+      </div>
+    </section>
     <div class="ui-card squircle">
-      <button type="button" class="entity-row" id="row-versions" aria-haspopup="dialog" aria-controls="update-versions">
-        <span class="row-text">
-          <span class="row-title" data-i18n="历史版本与安装包">历史版本与安装包</span>
-        </span>
-        <span class="row-end">
-          <span class="row-value" id="update-versions-platform"></span>
-          <span class="chevron" aria-hidden="true">›</span>
-        </span>
-      </button>
-
-      <button type="button" class="entity-row" id="row-cache" aria-haspopup="dialog" aria-controls="update-cache">
-        <span class="row-text">
-          <span class="row-title" data-i18n="下载缓存">下载缓存</span>
-        </span>
-        <span class="row-end">
-          <span class="row-value tabular" id="cache-summary"></span>
-          <span class="chevron" aria-hidden="true">›</span>
-        </span>
-      </button>
-
       <button type="button" class="entity-row" id="update-releases">
         <span class="row-text">
           <span class="row-title" data-i18n="更新发布页">更新发布页</span>
@@ -513,7 +513,7 @@
     </div>
 
   </section>
-<section data-panel="logs" class="maintenance ui-scope ui-stack" hidden>
+<section id="maintenance-logs" data-panel="logs" class="maintenance ui-scope ui-stack" hidden>
     <div class="logs-toolbar">
       <button type="button" class="btn is-pill is-surface" id="copy-logs" disabled data-i18n="复制">复制</button>
       <button type="button" class="btn is-pill is-soft" id="refresh-logs" data-i18n="刷新日志">刷新日志</button>
@@ -680,43 +680,6 @@
     <div class="dialog-head"><h2 class="ui-form-title" id="file-limit-dialog-title" data-i18n="文件传输大小阈值">文件传输大小阈值</h2>
       <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
     <form id="file-limit-form" class="ui-stack"></form>
-  </div>
-</dialog>
-<dialog id="update-versions" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-versions-title">
-  <div class="ui-stack">
-    <div class="dialog-head"><h2 class="ui-form-title" id="update-versions-title" data-i18n="历史版本与安装包">历史版本与安装包</h2>
-      <button type="button" id="update-versions-refresh" class="ghost-icon-btn" aria-label="刷新" data-i18n-aria-label="刷新" data-i18n-title="刷新">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
-      </button>
-      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button>
-    </div>
-    <div class="update-version-fields">
-      <label class="ui-field-block"><span class="ui-field-label" data-i18n="发布渠道">发布渠道</span><select class="ui-textfield squircle" id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label>
-      <label class="ui-field-block"><span class="ui-field-label" data-i18n="版本">版本</span><select class="ui-textfield squircle" id="update-versions-version" disabled></select></label>
-      <label class="ui-field-block"><span class="ui-field-label" data-i18n="安装包格式">安装包格式</span><select class="ui-textfield squircle" id="update-versions-asset" disabled></select></label>
-    </div>
-    <p id="update-versions-state" class="ui-field-help" role="status"></p>
-    <p id="update-versions-package" class="ui-field-help is-mono"></p>
-    <div class="dialog-actions">
-      <button id="update-versions-download" type="button" class="btn is-surface squircle" disabled data-i18n="下载到缓存">下载到缓存</button>
-      <button id="update-versions-install" type="button" class="btn is-primary squircle" disabled></button>
-    </div>
-  </div>
-</dialog>
-<dialog id="update-cache" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-cache-title">
-  <div class="ui-stack">
-    <div class="dialog-head"><h2 class="ui-form-title" id="update-cache-title" data-i18n="下载缓存">下载缓存</h2>
-      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
-    <div class="update-cache-toolbar">
-      <label><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label>
-      <button id="update-cache-refresh" class="btn is-soft is-pill" type="button" data-i18n="刷新">刷新</button>
-    </div>
-    <div id="update-cache-list" class="update-cache-list"></div>
-    <p id="update-cache-state" class="ui-field-help" role="status"></p>
-    <div class="update-cache-toolbar">
-      <span id="update-cache-summary" class="ui-field-help"></span>
-      <button id="update-cache-delete" type="button" class="btn is-danger squircle" disabled data-i18n="删除所选">删除所选</button>
-    </div>
   </div>
 </dialog>
 </body></html>

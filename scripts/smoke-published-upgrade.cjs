@@ -246,7 +246,7 @@ function nativeClick(pid,label,platform=process.platform){
 }
 async function selectStable(ui){
   await until(async()=>(await ui.evaluate('snapshot.update')).state!=='checking','initial background check completion');
-  await ui.evaluate("tab('updates');document.getElementById('row-versions').click()");
+  await ui.evaluate("tab('updates')");
   const list=await until(async()=>{
     const state=await ui.evaluate('updates.catalogue');
     if(state.error)throw Error(state.error);return !state.loading&&state.value;

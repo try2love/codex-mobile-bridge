@@ -301,11 +301,13 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
   });
   window.GatewayLayout?.tab(name);
   if(previous==='devices'&&name!=='devices')devicePage?.leave();
-  const nested=name==='advanced'&&requested!==name;
-  pageHeader(t(titles[nested?requested:name]),nested&&t('应用与维护'),()=>{
-    tab('advanced');
-    document.querySelector('.maintenance [data-jump="'+requested+'"]')?.focus();
-  });
+  pageHeader(t(titles[name]));
+  $('maintenance-tabs').hidden=name!=='advanced';
+  if(name==='advanced')for(const button of document.querySelectorAll('#maintenance-tabs [data-jump]')){
+    const selected=button.dataset.jump===requested;
+    button.setAttribute('aria-pressed',String(selected));
+    if(selected&&previous!=='advanced'&&requested!==name)button.focus({preventScroll:true});
+  }
   if(snapshot){
     if(previous==='overview'||previous==='network')renderSaveBar();
     else updateDirty();
@@ -314,7 +316,6 @@ function tab(name){const requested=name,previous=activeTab;name=moduleName(name)
   }
   if(name==='devices')devicePage?.enter();
   if(name==='advanced'){
-    if(nested)$('page-back').focus({preventScroll:true});
     if(requested==='logs')void maintenance.logs();
     if(requested==='advanced'&&snapshot)void maintenance.transfer();
     window.scrollTo?.(0,0);

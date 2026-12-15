@@ -1,6 +1,28 @@
 .maintenance {
   --ui-row-inset: 20px;
 }
+#maintenance-tabs {
+  display: flex;
+  margin-block: 0 16px;
+}
+#maintenance-tabs button {
+  position: relative;
+  min-width: 80px;
+  min-height: 36px;
+}
+#home-upd-badge {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ui-primary);
+}
+@media (max-width: 540px) {
+  #maintenance-tabs .ui-segment { width: 100%; }
+  #maintenance-tabs button { flex: 1; min-width: 0; }
+}
 .maintenance .ui-group {
   display: grid;
   gap: 8px;
@@ -35,7 +57,7 @@
   overflow-wrap: anywhere;
 }
 .maintenance .row-caption:empty,
-.maintenance-dialog :is(p, .update-cache-list):empty {
+.maintenance :is(.ui-field-help, .update-cache-list):empty {
   display: none;
 }
 .maintenance .is-mono,
@@ -76,11 +98,13 @@
 .maintenance-dialog .dialog-actions:has(> :only-child, > [hidden]) {
   grid-template-columns: 1fr;
 }
+.maintenance .state-error,
 .maintenance-dialog .state-error {
   color: var(--ui-error);
 }
 .update-version-fields {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
   gap: 12px;
 }
 .update-version-fields label {
@@ -106,11 +130,14 @@
   padding-right: 42px;
   text-overflow: ellipsis;
 }
+.maintenance .upd-head .card-title { margin: 0; }
+.maintenance .ui-field-help { margin: 0; overflow-wrap: anywhere; }
+#update-cache-refresh,
 #update-versions-refresh {
   margin-left: auto;
 }
 .update-cache-toolbar,
-.update-cache-toolbar label {
+.cache-select-all {
   display: flex;
   align-items: center;
   gap: 10px;
