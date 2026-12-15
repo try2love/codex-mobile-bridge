@@ -618,7 +618,7 @@ function renderList(){
     if(!grouped&&chat.pinPending)button.append(el('span','session-source',t('置顶设置待同步')));
     if(!grouped&&(context||time)){const meta=el('small');if(context)meta.append(el('span','',context));if(time)meta.append(el('time','',time));button.append(meta);}
     if(grouped){button.title=[chat.title,sourceLabel(sessionAccess(chat.access)),chat.orphanedSideChat?t('侧边聊天（主聊天不可用）'):'',chat.pinPending?t('置顶设置待同步'):''].filter(Boolean).join(' · ');button.setAttribute('aria-label',button.title);}
-    button.onclick=()=>openChat(chat.id,chat.host).catch(e=>toast(e));bindSessionMenu(button,chat);parent.append(button);
+    button.onclick=()=>openListedChat(chat).catch(e=>toast(e));bindSessionMenu(button,chat);parent.append(button);
   }
   if(grouped&&groups.size>1)arrangeChatProjects($('sessions'),listIdentity,listProvider);
   if(listHasMore){const more=el('button','plain',t('加载更多聊天'));more.id='sessions-more';more.type='button';more.onclick=()=>loadList().catch(error=>toast(error));$('sessions').append(more);}
@@ -1266,6 +1266,28 @@ $('work-mode').addEventListener('change',()=>{codexDraftTouched=true;saveDraft()
 
 let catalogStarted=false;
 let chatOpenGeneration=0,chatOpenPending=null;
+async function connectOpenedChat(timeline,id,host){
+  if(timeline.openingConnection||timeline.abort.signal.aborted||!timeline.active())return;
+  timeline.openingConnection=true;
+  try{
+    const body=ClientIdentity.codexSsh(host)?{activate:true,sshDesktop:true}:{activate:true};
+    const result=await api(sessionUrl(id,'reconnect',host),body,timeline.abort.signal);
+    if(body.sshDesktop&&result?.connected&&timeline.active()&&!timeline.abort.signal.aborted&&state?.connected!==true)
+      await timeline.sync?.readChange?.();
+  }catch(error){if(!timeline.abort.signal.aborted&&timeline.active())toast(error.message);}
+  finally{timeline.openingConnection=false;}
+}
+async function openListedChat({id,host}){
+  // Only a deliberate list selection may rejoin a retained SSH desktop.
+  // History navigation and background refreshes remain passive.
+  const same=currentId===id&&currentHost===host&&chatTimeline,access=state?.access;
+  const rejoin=same&&ClientIdentity.codexSsh(host)&&!window.OfflineChatReader?.enabled&&state?.connected===false&&
+    access?.source==='desktop'&&access.canReconnect&&!access.readOnly;
+  await openChat(id,host);
+  if(!rejoin||same!==chatTimeline||!visibleChat()||messageActions.pending||window.OfflineChatReader?.enabled||
+     state?.connected!==false||state.connecting||state.activating||state.access!==access)return;
+  await connectOpenedChat(same,id,host);
+}
 async function openChat(id,host="local"){
   sharedSessionMenu?.close();
   if(messageActions.pending&&messageActions.dialog.open)return;
@@ -1333,7 +1355,8 @@ timeline=chatTimeline=new ChatTimeline({cacheKey,active,syncTarget,initialSync,u
   const reading=timeline.start();
   if(offline){void window.BridgeOfflineReads?.load(codexOfflineReadRoute());return reading;}
   const openingAccess=sessionAccess(known?.access||routeAccess);
-  if(openingAccess.source==='desktop'&&openingAccess.canReconnect)api(sessionUrl(id,'reconnect',host),{activate:true},timeline.abort.signal).catch(error=>{if(!timeline.abort.signal.aborted)toast(error.message);});
+  if(openingAccess.source==='desktop'&&openingAccess.canReconnect&&!openingAccess.readOnly&&
+     (!ClientIdentity.codexSsh(host)||(known?.access||routeAccess)?.source==='desktop'))void connectOpenedChat(timeline,id,host);
   await reading;
   if(!timeline.abort.signal.aborted&&workbench.current?.chatScroll?.has(id))$('timeline').scrollTop=workbench.current.chatScroll.get(id);
   if(!timeline.abort.signal.aborted){scheduleCatalog();loadNotificationState(id,host);}

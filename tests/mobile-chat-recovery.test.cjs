@@ -51,6 +51,9 @@ test('visible Codex recovery only reattaches the existing desktop owner',async()
   const Type=runInNewContext(readFileSync('web/features/chat/timeline-sync.js','utf8')+';ChatTimelineSync',{window:{},Date,AbortController});
   const calls=[],sync=Object.assign(Object.create(Type.prototype),{target:{reconnectUrl:'/reconnect',request:async(...args)=>calls.push(args)},
     abort:new AbortController(),host:{cached:false},watching:()=>true,value:{meta:{connected:false,access:{source:'desktop',canReconnect:true}}}});
+  sync.host.openingConnection=true;
+  assert.equal(await sync.recoverConnection(),false);assert.equal(calls.length,0);
+  sync.host.openingConnection=false;
   assert.equal(await sync.recoverConnection(),false);assert.equal(calls.length,1);assert.deepEqual({...calls[0][1]},{progressive:true});
   await sync.recoverConnection();assert.equal(calls.length,1,'retry cooldown prevents duplicate owner probes');
   sync.value.meta.connected=true;assert.equal(await sync.recoverConnection(),true);

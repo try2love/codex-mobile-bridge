@@ -159,6 +159,17 @@ class RemoteDesktopTests(unittest.TestCase):
         self.assertFalse(self.ipc.native_mode)
         self.assertFalse(self.client.sent)
 
+    def test_passive_probe_then_explicit_open_rechecks_desktop_without_a_second_ssh_handshake(self):
+        self.ipc.connect()
+        process = self.client.process
+        self.ipc.legacy.connect.reset_mock()
+        with self.assertRaises(IPCError):
+            self.ipc.follow(SID, None, host=HOST)
+        self.assertTrue(self.ipc.activate(SID))
+        self.ipc.legacy.connect.assert_called_once()
+        self.assertIs(self.client.process, process)
+        self.assertEqual([method for method, _ in self.client.sent].count('thread/resume'), 1)
+
     def test_explicit_retry_reselects_windows_route_after_remote_fallback(self):
         self.ipc.native_mode = True
         self.ipc.close = Mock()
@@ -171,6 +182,14 @@ class RemoteDesktopTests(unittest.TestCase):
         self.ipc.legacy.owner.assert_called_once_with(SID, host=HOST, legacy_discovery=True)
         self.ipc.legacy.follow.assert_called_once_with(SID, 'windows-hosted-owner', True, HOST)
         self.assertFalse(any(method == 'thread/resume' for method, _ in self.client.sent))
+
+    def test_uncertain_desktop_retry_never_promotes_warm_native_connection(self):
+        self.ipc.connect()
+        self.ipc.legacy.connect.side_effect = IPCError('timeout')
+        with self.assertRaisesRegex(IPCError, 'timeout'):
+            self.ipc.activate(SID)
+        self.assertEqual(self.client.sent, [])
+        self.assertEqual(self.events, [])
 
     def test_explicit_reconnect_reselects_the_windows_desktop_route(self):
         self.ipc.native_mode = True
@@ -345,8 +364,8 @@ class RemoteBridgeTests(unittest.TestCase):
                 bridge._attach(session, timeout=0)
                 self.assertFalse(session.connected)
                 self.assertFalse(session.discovering)
-                with patch('bridge.app.service.open_in_desktop') as navigate:
-                    bridge.activate(SID)
+                with patch('bridge.app.service.open_in_desktop') as navigate, patch.object(bridge, '_ssh_enabled', return_value=True):
+                    bridge.reconnect_session(SID, ssh_desktop=True)
                 self.assertTrue(session.connected)
                 self.assertEqual(session.runtime, 'desktop')
                 self.assertEqual(session.origin, 'desktop')

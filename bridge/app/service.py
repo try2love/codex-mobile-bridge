@@ -91,6 +91,7 @@ class LiveSession:
         self.owner = None
         self.origin = "desktop"
         self.origin_verified = False
+        self.origin_lock = threading.Lock()
         self.runtime = "desktop"
         self.saved_cwd = None
         self.saved_provider = None
@@ -1430,6 +1431,7 @@ class Bridge:
         target = self.for_host(host)
         if target.store.alias != info['alias']:
             raise ValueError('SSH 主机配置已变化，请重启网关后重试')
+        target.store.retire_reads()
         retry_ssh(info['alias'])
         with target.store.poll_lock:
             target.store.poll_results.clear()
@@ -3216,10 +3218,7 @@ class Bridge:
                 # A host-scoped HTTP read can wait for that host. Aggregated
                 # readers must never make local results wait for SSH.
                 remote = self.host == 'local' and isinstance(bridge.store, RemoteStore)
-                available = ((bridge.store.poll('available_sources', {}) if remote else
-                              bridge.store.available_sources()) if include_sources else [])
                 excluded = () if bridge.host.startswith('codex:') else ('ide',)
-                available = [item for item in available if item not in excluded]
                 pins = set(bridge.session_pins.identifiers())
                 options = dict(limit=limit + offset, archived=archived, query=query, source=source,
                                **({'exclude_sources': excluded} if excluded else {}),
@@ -3228,8 +3227,15 @@ class Bridge:
                     options['project_roots'] = True
                 elif isinstance(bridge.store, RemoteStore):
                     options['project_scope'] = True
-                rows = ([] if source == 'wsl' else bridge.store.poll('list', options) if remote else
-                        bridge.store.list(**options))
+                if include_sources and isinstance(bridge.store, RemoteStore) and source != 'wsl':
+                    rows, available = (bridge.store.poll('list_with_sources', options) if remote else
+                                       bridge.store.list(include_sources=True, **options))
+                else:
+                    available = ((bridge.store.poll('available_sources', {}) if remote else
+                                  bridge.store.available_sources()) if include_sources else [])
+                    rows = ([] if source == 'wsl' else bridge.store.poll('list', options) if remote else
+                            bridge.store.list(**options))
+                available = [item for item in available if item not in excluded]
                 rows = self.hosts.decorate(rows, bridge.host, label, bridge.organization_commands.native_memberships())
                 live_titles = []
                 with bridge.lock:
@@ -3720,6 +3726,13 @@ class Bridge:
     def _load_session_origin(self, session):
         if session.origin_verified:
             return
+        # The first screen and foreground reconnect race on the same metadata.
+        # Serialize that one lookup, never the host or a live control operation.
+        with session.origin_lock:
+            if not session.origin_verified:
+                self._read_session_origin(session)
+
+    def _read_session_origin(self, session):
         # Restored queued entries have no verified source until this read.
         # Keep SSH/SQLite IO outside the shared live-session lock.
         metadata = self.store.get(session.id)
@@ -4029,10 +4042,10 @@ class Bridge:
             return any(session.desktop_restart_recommended and not session.connected
                        for session in self.live.values())
 
-    def reconnect_session(self, thread_id, *, rebuild=False):
+    def reconnect_session(self, thread_id, *, rebuild=False, ssh_desktop=False):
         # Join duplicate phone reconnects before they queue behind the host gate.
         # Only connection reads are shared; writes keep their existing receipts.
-        key = (thread_id, rebuild)
+        key = (thread_id, rebuild, ssh_desktop)
         with self.lock:
             pending = self.reconnect_pending.get(key)
             if pending is None:
@@ -4043,7 +4056,10 @@ class Bridge:
         if not leader:
             return pending.result()
         try:
-            result = self.rebuild_connection(thread_id) if rebuild else self.activate(thread_id)
+            if ssh_desktop:
+                result = self.activate(thread_id, _ssh_desktop=True)
+            else:
+                result = self.rebuild_connection(thread_id) if rebuild else self.activate(thread_id)
             pending.set_result(result)
             return result
         except Exception as exc:
@@ -4136,17 +4152,23 @@ class Bridge:
 
     @operation
     def activate(self, thread_id, *, allow_ide_resume=True, _transport_rebuilt=False, _cli_recovery=None, _expected_cli=None,
-                 _defer_cli_account=False):
+                 _defer_cli_account=False, _ssh_desktop=False):
         """Explicit phone operation only; reads and notification watches never navigate."""
         from bridge.clients.codex.daemon_network import CliProviderMismatch
-        if _cli_recovery is None:
+        if _ssh_desktop:
+            if not isinstance(self.store, RemoteStore) or not self._ssh_enabled():
+                raise IPCError('远程桌面接入不可用')
+        elif _cli_recovery is None:
             record = self._cli_recovery_record()
             plan = record.get('providerTarget')
             if (plan and plan['before']['id'] == thread_id and record.get('phase') == 'complete'
                     and record.get('providerPhase') == 'authorized'):
                 return self._activate_cli_recovery(thread_id, plan)
-        session = self.session(thread_id, background=True)
+        session = (self.session(thread_id, background=True, attach=False) if _ssh_desktop else
+                   self.session(thread_id, background=True))
         with session.condition:
+            if _ssh_desktop and (session.origin != 'desktop' or session.runtime != 'desktop'):
+                raise IPCError('会话来源已变化，请刷新列表')
             if session.desktop_stream_error and not session.connected:
                 raise IPCError(session.desktop_stream_error)
         if self.host.startswith('codex:') and self.store.get(thread_id).get('origin') == 'desktop':
@@ -4235,6 +4257,8 @@ class Bridge:
                         finally:
                             with session.condition:
                                 session.discovering = False
+                if _ssh_desktop:
+                    raise IPCError('远程桌面尚未连接，请稍后重试')
                 if session.origin == 'ide' and not allow_ide_resume:
                     raise IPCError(session.error or 'VS Code 原会话尚未连接。若编辑器已关闭，请主动继续此会话以启用后台接续。')
                 if session.origin == 'ide' and session.desktop_owner_probe != 'absent':
@@ -4541,6 +4565,7 @@ class Bridge:
                     continue
                 if isinstance(self.store, RemoteStore):
                     if not self._ssh_enabled():
+                        self.store.retire_reads()
                         with self.store.poll_lock:
                             self.store.poll_results.clear()
                         continue
@@ -4877,9 +4902,10 @@ class Bridge:
         if directory not in ('project', 'home') or ('directory' in params and action not in ('info', 'open')):
             raise ValueError('无效终端目录范围')
         def root():
-            project = self.store.get(thread_id).get('cwd')
             if isinstance(self.store, RemoteStore):
-                return directory_root(project, directory, reader=lambda source: ssh_read(self.store.alias, source))
+                return directory_root(None, directory, lookup=self.store.terminal_lookup(thread_id),
+                                      reader=lambda source: ssh_read(self.store.alias, source))
+            project = self.store.get(thread_id).get('cwd')
             if not self.local:
                 raise ValueError('此接入暂不支持手机终端')
             return directory_root(project, directory)
@@ -5142,9 +5168,16 @@ class Bridge:
             saved_limit = max(session.history_limit, session.sync_history_turn_limit)
             item_limit = max(session.timeline_limit, session.sync_history_item_limit)
             revision = session.sync_history_revision
+            remote_recent = mode == 'recent' and refresh and isinstance(self.store, RemoteStore)
+            known_revision = revision if session.history_state else None
+        initial_history = None
         if mode in ('watch', 'recent') or refresh:
             try:
-                revision = self._recent_revision(session) if mode == 'recent' else self.store.history_revision(session.id)
+                if remote_recent:
+                    revision, initial_history = self.store.history_if_changed(
+                        session.id, known_revision, saved_limit, item_limit)
+                else:
+                    revision = self._recent_revision(session) if mode == 'recent' else self.store.history_revision(session.id)
             except FileNotFoundError:
                 # A newly opened native session can be visible to its owner
                 # before its first rollout file is present.
@@ -5166,7 +5199,10 @@ class Bridge:
         while True:
             if refresh:
                 try:
-                    saved = self.store.history(session.id, turn_limit=saved_limit, item_limit=item_limit)
+                    if initial_history is not None:
+                        saved, initial_history = initial_history, None
+                    else:
+                        saved = self.store.history(session.id, turn_limit=saved_limit, item_limit=item_limit)
                 except (FileNotFoundError, RemoteUnavailable, StoreUnavailable):
                     if not session.connected:
                         raise
@@ -6691,6 +6727,8 @@ class Bridge:
             self._close()
 
     def _close(self):
+        if isinstance(self.store, RemoteStore):
+            self.store.retire_reads()
         self.terminals.close()
         self.side_chats.close()
         if self.cli_access:

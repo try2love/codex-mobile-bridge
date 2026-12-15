@@ -2468,6 +2468,22 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(body['connected'])
         self.assertEqual(calls, [THREAD])
 
+    def test_ssh_desktop_list_open_requires_exact_intent_and_csrf(self):
+        from types import SimpleNamespace
+        calls = []
+        self.server.bridge.reconnect_session = lambda tid, **kw: calls.append((tid, kw)) or SimpleNamespace(connected=True)
+        path = '/api/sessions/' + THREAD + '/reconnect'
+        body = {'activate': True, 'sshDesktop': True}
+        self.assertEqual(self.request('POST', path, body)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', path, body, {'Cookie': headers['Cookie']})[0], 403)
+        for invalid in ({'sshDesktop': True}, {**body, 'sshDesktop': 1}, {**body, 'rebuild': True},
+                        {**body, 'progressive': True}):
+            self.assertEqual(self.request('POST', path, invalid, headers)[0], 400)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.request('POST', path, body, headers)[0], 200)
+        self.assertEqual(calls, [(THREAD, {'ssh_desktop': True})])
+
     def test_database_read_failure_has_actionable_http_error(self):
         from bridge.features.sessions.store import StoreUnavailable
         def unavailable(*args, **kwargs):

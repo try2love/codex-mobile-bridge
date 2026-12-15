@@ -1,6 +1,7 @@
 """Read existing App SSH metadata; turns still use the desktop's IPC owner."""
 import base64
 import copy
+import hashlib
 from contextlib import contextmanager
 import json
 import sqlite3
@@ -11,7 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 
 from bridge.clients.codex.catalog import CatalogError, CatalogIdentityChanged
 from bridge.features.network.retry import (
@@ -30,9 +31,9 @@ def ssh_command(alias):
                'exec "$SHELL" -lc "exec python3 -"']
 
 
-def ssh_read(alias, source, timeout=18):
+def ssh_read(alias, source, timeout=18, *, control=None):
     with ssh_connection(alias).attempt():
-        return _ssh_read(alias, source, timeout)
+        return _ssh_read(alias, source, timeout, control=control)
 
 
 def _parse_ssh_json(stdout):
@@ -55,8 +56,13 @@ def _parse_ssh_json(stdout):
         raise
 
 
-def _ssh_read(alias, source, timeout=18):
+def _ssh_read(alias, source, timeout=18, *, control=None):
     command = ssh_command(alias)
+    if callable(control):
+        control = control()
+    if control:
+        command[2:2] = ['-o', 'ControlMaster=auto', '-o', 'ControlPersist=15s',
+                        '-o', 'ControlPath=' + control, '-o', 'ForwardAgent=no', '-x']
     try:
         result = run_with_input(command, source, text=True, encoding='utf-8', capture_output=True, timeout=timeout)
         if result.returncode == 255:
@@ -158,6 +164,29 @@ class RemoteStore:
         self.poll_lock = threading.Lock()
         self.poll_results = {}
         self.poll_pending = set()
+        self.control_lock = threading.Lock()
+        self.control_dir = None
+
+    def read_control(self):
+        # OpenSSH expands %C from the effective destination, port, user and jump.
+        # A private directory per store keeps gateways and aliases independent.
+        if os.name != 'posix':
+            return None
+        with self.control_lock:
+            if self.control_dir is None:
+                try:
+                    # Leave room for the 40-byte hash and OpenSSH's temporary suffix
+                    # within Darwin's 104-byte sockaddr_un.sun_path.
+                    self.control_dir = tempfile.TemporaryDirectory(prefix='cmb-', dir='/tmp')
+                except OSError:
+                    return None
+            return self.control_dir.name + '/%C'
+
+    def retire_reads(self):
+        with self.control_lock:
+            directory, self.control_dir = self.control_dir, None
+        if directory is not None:
+            directory.cleanup()
 
     def poll(self, method, args, ttl=15):
         """Passive discovery returns promptly even during the first SSH timeout."""
@@ -186,29 +215,47 @@ class RemoteStore:
                 return copy.deepcopy(previous[2])
         raise RemoteUnavailable('正在后台读取 SSH 主机；本机会话可正常使用。')
 
-    def call(self, method, args, *, home=None):
+    @staticmethod
+    def store_source(home=None):
         source = ('import types\n_bridge_index_archive=types.ModuleType("bridge_native_saved_index")\n'
                   + 'exec(' + repr(source_text('features/sessions/index_archive.py')) + ', _bridge_index_archive.__dict__)\n'
                   + source_text('features/sessions/store.py'))
-        suffix = ('\nimport os\nhome_source = "environment" if os.environ.get("CODEX_HOME") else "default"\n'
-                  's = SessionStore(' + ('Path(' + repr(str(home)) + ')' if home is not None else
-                    'Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))') + ')\n'
-                  'result = s.' + method + '(**' + payload(args) + ')\n')
+        return source + ('\nimport os\nhome_source = "environment" if os.environ.get("CODEX_HOME") else "default"\n'
+                         's = SessionStore(' + ('Path(' + repr(str(home)) + ')' if home is not None else
+                         'Path(os.environ.get("CODEX_HOME", str(Path.home()/".codex")))') + ')\n')
+
+    def terminal_lookup(self, thread_id):
+        return self.store_source() + 'project_cwd = s.get(' + repr(thread_id) + ').get("cwd")\n'
+
+    def call(self, method, args, *, home=None):
+        source = self.store_source(home)
+        suffix = 'result = s.' + ('list' if method == 'list_with_sources' else method) + '(**' + payload(args) + ')\n'
         if method == 'discovery_diagnostics':
             suffix += 'result["homeSource"] = home_source\n'
-        if method == 'list' and args.get('project_scope'):
-            suffix += 'for row in result: row["_projectPlatform"] = sys.platform\n'
-        return ssh_read(self.alias, source + suffix + 'print(json.dumps(result, ensure_ascii=False))\n', timeout=30)
+        if method == 'list_with_sources':
+            suffix += 'result = [result, s.available_sources()]\n'
+        # Never route owner/credential checks, activation or writes through a
+        # previous transport. Only passive list and transcript reads opt in.
+        shared = method in ('list', 'list_with_sources', 'available_sources', 'history',
+                            'history_revision', 'history_status', 'history_if_changed', 'recencies')
+        return ssh_read(self.alias, source + suffix + 'print(json.dumps(result, ensure_ascii=False))\n',
+                        timeout=30, control=self.read_control if shared else None)
 
-    def list(self, **kwargs):
+    def list(self, *, include_sources=False, **kwargs):
         key = json.dumps(kwargs, sort_keys=True)
         with self.lock:
             previous = self.cache.get(key)
-            if previous and time.monotonic() - previous[0] < 15:
-                return [dict(row) for row in previous[1]]
-            rows = self.call('list', kwargs)
-            self.cache[key] = (time.monotonic(), rows)
-            return [dict(row) for row in rows]
+            now = time.monotonic()
+            if (not previous or now - previous[0] >= 15 or
+                    include_sources and (not self.sources_cache or now - self.sources_cache[0] >= 15)):
+                if include_sources:
+                    rows, sources = self.call('list_with_sources', kwargs)
+                    self.sources_cache = (time.monotonic(), sources)
+                else:
+                    rows = self.call('list', kwargs)
+                self.cache[key] = previous = (time.monotonic(), rows)
+            rows = [dict(row) for row in previous[1]]
+            return (rows, list(self.sources_cache[1])) if include_sources else rows
 
     def available_sources(self):
         with self.lock:
@@ -232,6 +279,10 @@ class RemoteStore:
 
     def history_revision(self, thread_id):
         return self.call('history_revision', {'thread_id': thread_id})
+
+    def history_if_changed(self, thread_id, known_revision, turn_limit, item_limit):
+        return self.call('history_if_changed', dict(thread_id=thread_id, known_revision=known_revision,
+                                                     turn_limit=turn_limit, item_limit=item_limit))
 
     def question_replies(self, thread_id):
         return self.call('question_replies', {'thread_id': thread_id})
@@ -741,12 +792,14 @@ class AppHosts:
         mappings = state.get('app-server-project-id-by-legacy-project-id-by-host', {})
         scope = 'local:' + str(self.home.resolve()) if local else host
         legacy_by_scope = {}
+        directories = {}
         for row in rows:
             platform = row.pop('_projectPlatform', None)
             assigned = assignments.get(row['id'], {})
             project = row.pop('_nativeProject', None)
             native_roots = row.pop('_nativeRootProjects', ())
             remote_home = row.pop('_nativeProjectHome', None)
+            user_home = row.pop('_userHome', False)
             row_scope = host + ':' + remote_home if not local and remote_home else scope
             if row_scope not in legacy_by_scope:
                 mapping = mappings.get(row_scope, mappings.get(host, {}) if not local else {})
@@ -774,13 +827,30 @@ class AppHosts:
                     # Older/unknown sources retain the exact-string fallback.
                     def root_key(path):
                         return project_root_key(path, platform) if platform in ('darwin', 'linux', 'win32') else path
-                    candidates = {p['id']: p for p in projects if p['cwd'] and root_key(p['cwd']) == root_key(row.get('cwd'))}
+                    cwd = row.get('cwd')
+                    candidates = {p['id']: p for p in projects if p['cwd'] and root_key(p['cwd']) == root_key(cwd)}
+                    candidates.update((legacy_ids.get(p['id'], p['id']), p) for p in native_roots)
                     if len(candidates) == 1:
                         project = next(iter(candidates.values()))
+                    elif (not candidates and not row.get('project_id') and remote_home and not user_home
+                          and platform in ('darwin', 'linux') and isinstance(cwd, str) and cwd.startswith('/')
+                          and not cwd.startswith('//') and not re.search(r'[\x00-\x1f\x7f]', cwd)
+                          and '..' not in cwd.split('/')):
+                        # A display group never becomes native membership, a file root or an owner claim.
+                        path = PurePosixPath(cwd)
+                        if path.name:
+                            key = hashlib.sha256((row_scope + '\0' + str(path)).encode()).hexdigest()[:32]
+                            directories.setdefault(path.name, {}).setdefault(path, []).append(row)
+                            project = {'id': 'cwd:' + key, 'name': path.name}
             row.update(host=host, hostLabel=label,
                        projectKey=host + '|' + (legacy_ids.get(project['id'], project['id']) if project else 'unassigned'),
                        projectName=project['name'] if project else '未归类',
                        recency=row.get('recency_at_ms') or (row.get('recency_at') or 0) * 1000 or row.get('updated_at_ms') or (row.get('updated_at') or 0) * 1000)
+        for paths in directories.values():
+            if len(paths) > 1:
+                for path, group in paths.items():
+                    for row in group:
+                        row['projectName'] = str(path)
         return rows
 
 

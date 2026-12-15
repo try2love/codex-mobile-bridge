@@ -6,10 +6,12 @@ const path=require('node:path');
 
 function fixture(){
   const timers=new Map(),storage=[];let next=0,uid=0;
+  const {ClientIdentity}=require('../web/features/clients/client-lifecycle.js');
   const context=vm.createContext({BridgeI18n:{t:s=>s},BridgeHost:{hasNativeLayout:()=>false},BridgeLayout:{prefersTouchInput:()=>true,isCompactViewport:()=>true},navigator:{userAgent:'iPhone Mobile'},
     uuid:()=>String(++uid),document:{hidden:false,body:{},querySelector:()=>null,activeElement:null},window:{getSelection:()=>({toString:()=>''})},
     sessionStorage:{setItem:(...args)=>storage.push(args),getItem:()=>null,removeItem:(...args)=>storage.push(args)},
     setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id),queueMicrotask});
+  context.ClientIdentity=ClientIdentity;
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/workspace/terminal-panel.js'),'utf8')+';globalThis.Panel=TerminalPanel;',context);
   const requests=[];
   const node=(tag,cl,text)=>({tag,cl,textContent:text||'',hidden:false,children:[],append(...values){this.children.push(...values);},replaceChildren(){this.children=[];}});
@@ -58,6 +60,27 @@ function cachedTerminal(){
   f.panel.workbench.paint=()=>{};
   return {f,calls};
 }
+
+test('new SSH terminal validates on open once, with no preflight or implicit directory fallback',async()=>{
+  for(const directory of ['project','home']){
+    const {f,calls}=cachedTerminal(),p=f.panel,requests=[];
+    Object.assign(p,{hadId:false,directory,session:{host:'remote-ssh-discovered:fixture'}});
+    p.workbench.request=async(url,body)=>{requests.push(body);return {mode:'pty',running:true,cwd:'/fixture'};};
+    await p.load();
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].action,'open');
+    assert.equal(requests[0].directory,directory==='home'?'home':undefined);
+    assert.deepEqual(calls,['apply','duplex','subscribe','focus']);
+  }
+  for(const session of [{host:'local'},{host:'wsl:fixture'},{host:'codex:fixture'},{provider:'claude',host:'remote'}]){
+    const {f}=cachedTerminal(),p=f.panel,requests=[];
+    Object.assign(p,{hadId:false,session});
+    p.workbench.request=async(url,body)=>{requests.push(body);return {mode:'pty',running:true};};
+    await p.load();
+    assert.equal(requests.length,2);
+    assert.equal(requests[0],undefined);
+  }
+});
 
 test('missing project offers an explicit home terminal and keeps the chat directory',async()=>{
   const {f}=cachedTerminal(),p=f.panel,requests=[],footer=f.node();
@@ -507,6 +530,20 @@ test('cloud web and alternate channels retain the HTTP terminal transport',()=>{
     let sockets=0;f.context.WebSocket=class {constructor(){sockets++;}};
     f.panel.startDuplex();assert.equal(sockets,0);assert.equal(f.panel.duplex,undefined);
   }
+});
+
+test('ready terminal sends one ordered keystroke batch before the next timer',async()=>{
+  const f=fixture(),sent=[];
+  f.context.WebSocket={OPEN:1};
+  f.panel.duplex={readyState:1,bufferedAmount:0,send:value=>sent.push(JSON.parse(value))};
+  f.panel.duplexReady=true;
+  f.panel.pendingResize={cols:88,rows:27};
+  f.panel.enqueue('你好😀');f.panel.enqueue('\r');
+  await Promise.resolve();
+  assert.deepEqual(sent.map(x=>x.action),['resize','input']);
+  assert.equal(sent[1].data,'你好😀\r');
+  assert.equal(f.timers.size,0);
+  assert.equal(f.panel.operations[0].sent,true);
 });
 
 test('duplex sends ordered resize and several inputs without waiting for each acknowledgement',()=>{

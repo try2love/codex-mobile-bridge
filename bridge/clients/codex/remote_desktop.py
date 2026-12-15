@@ -314,10 +314,21 @@ class RemoteDesktopIPC:
             self.connect()
 
     def activate(self, thread_id):
-        if self.native_mode and not self.native.joined and not (self.following - {thread_id}):
-            self.reconnect()
-        else:
-            self.connect()
+        with self.connect_lock:
+            # Recheck whether Desktop is back before choosing the writer. A
+            # passive probe may have just opened the native SSH transport.
+            reselect = (self.native_mode and not self.native.joined and not self.native.attaching
+                        and not (self.following - {thread_id}))
+            if reselect:
+                self.native_mode = False
+            try:
+                self.connect()
+            except IPCError:
+                if reselect:
+                    self.native_mode = True
+                raise
+            if reselect and not self.native_mode:
+                self.native.close()
         if not self.native_mode:
             if not self.legacy.hosted:
                 return False

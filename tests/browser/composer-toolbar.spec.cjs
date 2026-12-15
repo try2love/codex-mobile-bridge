@@ -1,6 +1,43 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 
+test('SSH list re-entry joins a disconnected desktop once and keeps the visible conversation', async ({page})=>{
+  await page.evaluate(()=>{
+    currentId='00000000-0000-4000-a000-000000000282';currentHost='remote-ssh-discovered:fixture';
+    clientNavigation.provider='codex';
+    state={id:currentId,host:currentHost,connected:false,access:{source:'desktop',canReconnect:true}};
+    listRows=[{...state,title:'SSH fixture',projectKey:'fixture',projectName:'Fixture',hostLabel:'SSH'}];
+    document.getElementById('list-mode').value='recent';
+    document.getElementById('app').classList.remove('chat-open');
+    window.__rejoins=[];window.__changes=0;
+    api=async(url,body)=>{
+      if(!String(url).includes('/reconnect'))throw Error('Unexpected request');
+      __rejoins.push({url,body});
+      return new Promise(resolve=>{window.__connected=()=>resolve({connected:true});});
+    };
+    workbench.select=()=>{};
+    chatTimeline={abort:new AbortController(),meta:state,active:()=>true,sync:{readChange:()=>__changes++}};
+    renderList();
+  });
+  await page.locator('#sessions .session').filter({hasText:'SSH fixture'}).click();
+  await page.evaluate(()=>document.querySelector('#sessions .session').click());
+  const calls=await page.evaluate(()=>__rejoins);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body).toEqual({activate:true,sshDesktop:true});
+  await page.evaluate(()=>__connected());
+  await expect.poll(()=>page.evaluate(()=>__changes)).toBe(1);
+  await expect(page.locator('#message')).toHaveValue('保留草稿与光标');
+  await page.evaluate(async()=>{
+    for(const source of ['cli','ide','desktop']){
+      state.access={source,canReconnect:true,readOnly:source==='desktop'};
+      document.querySelector('#sessions .session').click();
+    }
+    state.access={source:'desktop',canReconnect:true};
+    await openChat(currentId,currentHost);
+  });
+  expect(await page.evaluate(()=>__rejoins.length)).toBe(1);
+});
+
 test('native continuation uses the empty composer without clearing a later draft', async ({ page }) => {
   await page.evaluate(() => {
     currentId='00000000-0000-4000-a000-000000000281';currentHost='local';

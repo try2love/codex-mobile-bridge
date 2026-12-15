@@ -4,8 +4,12 @@ import json
 import os
 import socket
 import struct
+import sys
+import tempfile
 import unittest
 import uuid
+from pathlib import Path
+from unittest.mock import patch
 
 import test_bridge as support
 
@@ -95,6 +99,48 @@ class TerminalSocketTests(unittest.TestCase):
             self.assertEqual(next(call[3]['data'] for call in self.calls if call[2] == 'input'), '你好😀\r')
         finally:
             connection.close()
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX PTY requires Unix')
+    def test_remote_transport_delivers_output_and_input_ack_on_the_same_socket(self):
+        from bridge.platforms.posix.terminal import RemoteTerminalSession
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]/'.tmp') as root:
+            def transport(source):
+                return [sys.executable, '-u', '-c', source]
+            with patch.dict(os.environ, {'ZDOTDIR': root, 'HOME': root, 'HISTFILE': str(Path(root)/'history')}):
+                Path(root, '.zshenv').write_text('unsetopt GLOBAL_RCS\n')
+                terminal = RemoteTerminalSession(None, root, transport=transport)
+            def request(thread, owner, action, params):
+                self.assertEqual(params['id'], self.identifier)
+                if action == 'poll':
+                    return terminal.read(params['after'], params['waitMs'])
+                self.assertEqual(action, 'input')
+                return terminal.write(params['inputId'], params['data'])
+            self.server.bridge.terminal = request
+            try:
+                connection, response = self.connect(self.login())
+                with connection:
+                    self.assertIn(b'101 Switching Protocols', response)
+                    input_id = str(uuid.uuid4())
+                    self.send(connection, {'action': 'input', 'inputId': input_id,
+                                           'data': "printf 'ROUND_%s\\n' '中文😀'\r"})
+                    output, ack = '', False
+                    for _ in range(20):
+                        opcode, message = self.receive(connection)
+                        self.assertEqual(opcode, 1)
+                        if message['type'] == 'ack':
+                            self.assertEqual(message['id'], input_id)
+                            ack = True
+                        else:
+                            self.assertEqual(message['type'], 'state')
+                            output += message['value']['output']
+                            self.send(connection, {'action': 'rendered', 'seq': message['seq']})
+                        if ack and 'ROUND_中文😀' in output:
+                            break
+                    self.assertTrue(ack)
+                    self.assertEqual(output.count('ROUND_中文😀'), 1)
+            finally:
+                terminal.stop()
+                self.assertTrue(terminal.done.wait(5))
 
     def test_output_chunks_and_render_ack_use_bounded_frames(self):
         output = '好' * 40000

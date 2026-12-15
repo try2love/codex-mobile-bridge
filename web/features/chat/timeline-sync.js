@@ -473,7 +473,7 @@ class ChatTimelineSync {
   async recoverConnection(){
     const meta=this.value?.session||this.value?.meta,access=meta?.access;
     if(!this.watching()||this.host.cached||!this.target.reconnectUrl||meta?.connected!==false||access?.source!=='desktop'||access.canReconnect===false||access.readOnly)return true;
-    if(meta.connecting||meta.activating)return false;
+    if(meta.connecting||meta.activating||this.host.openingConnection)return false;
     const now=Date.now();
     if(this.recoveryAt!==undefined&&now-this.recoveryAt<15000)return false;
     this.recoveryAt=now;

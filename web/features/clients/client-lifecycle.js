@@ -4,6 +4,8 @@ const ClientIdentity=(()=>{
   const entry=id=>typeof id==='string'&&/^(claude|deepseek):[0-9a-f]{32}$/.test(id);
   const family=id=>entry(id)?id.split(':')[0]:typeof id==='string'&&/^wsl-claude:[0-9a-f]{32}$/.test(id)?'claude':typeof id==='string'&&/^(codex|wsl):[0-9a-f]{32}$/.test(id)?'codex':id;
   const desktop=id=>entry(id)||['claude','deepseek','zcode','antigravity'].includes(id);
+  const codexSsh=(host,provider)=> (!provider||provider==='codex')&&typeof host==='string'&&host.length>0&&
+    host!=='local'&&!host.startsWith('codex:')&&!host.startsWith('wsl:');
   function path(id,action,sessionId=null,extra={}){
     if(!desktop(id))throw Error('未知客户端接入');
     const query=new URLSearchParams(extra);
@@ -11,7 +13,7 @@ const ClientIdentity=(()=>{
     if(entry(id))query.set('entry',id);
     return '/api/desktop-sessions/'+family(id)+'/'+action+(query.toString()?'?'+query:'');
   }
-  return {entry,family,desktop,path};
+  return {entry,family,desktop,codexSsh,path};
 })();
 const ClientLifecycle=(()=>{
   let sequence=0;
