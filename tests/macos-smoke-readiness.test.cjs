@@ -13,15 +13,15 @@ test('initial document replacement retries only read-only readiness before one m
   const socket=new CDP([{error:{code:-32000,message:'Execution context was destroyed.'}},
     {result:{result:{value:false}}},{result:{result:{value:true}}},{result:{result:{value:'saved'}}}]);
   await waitForRenderer(socket,'file:///app/desktop/index.html',{timeout:1000,interval:1});
-  assert.equal(await evaluate(socket,'changeDevices({action:"save"})'), 'saved');
+  assert.equal(await evaluate(socket,'saveAllowlist("192.0.2.7")'), 'saved');
   assert.equal(socket.calls.length,4);
   for(const call of socket.calls.slice(0,3)){
     assert.ok(call.params.expression.includes('document.readyState'));
     assert.ok(call.params.expression.includes('file:///app/desktop/index.html'));
-    assert.ok(!call.params.expression.includes('changeDevices'));
+    assert.ok(!call.params.expression.includes('saveAllowlist'));
     assert.equal(call.params.awaitPromise,false);
   }
-  assert.equal(socket.calls.filter(call=>call.params.expression.includes('changeDevices')).length,1);
+  assert.equal(socket.calls.filter(call=>call.params.expression.includes('saveAllowlist')).length,1);
 });
 test('missing default context is allowed only during bounded readiness',async()=>{
   const socket=new CDP([{error:{code:-32000,message:'Cannot find default execution context'}},{result:{result:{value:true}}}]);
@@ -40,7 +40,7 @@ test('renderer crashes and other CDP or script errors are not retried',async()=>
 test('context destroyed during device-policy write fails without replay',async()=>{
   const socket=new CDP([{result:{result:{value:true}}},{error:{code:-32000,message:'Execution context was destroyed.'}}]);
   await waitForRenderer(socket,'file:///app/desktop/index.html',{timeout:1000,interval:1});
-  await assert.rejects(evaluate(socket,'changeDevices({action:"save"})'),/Execution context was destroyed/);
+  await assert.rejects(evaluate(socket,'saveAllowlist("192.0.2.7")'),/Execution context was destroyed/);
   assert.equal(socket.calls.length,2);
 });
 test('an absent document or unanswered readiness request has a finite deadline',async()=>{
@@ -74,14 +74,14 @@ async function runSmoke(source){
     send(packet){
       const request=JSON.parse(packet);calls.push(request);
       this.replies.push(calls.length===1?{error:{code:-32000,message:'Execution context was destroyed.'}}:
-        {result:{result:{value:request.params.expression.includes('changeDevices')?state:true}}});
+        {result:{result:{value:request.params.expression.includes('saveAllowlist')?state:true}}});
       super.send(packet);
     }
     close(){}
   }
   let completed;const result=new Promise(resolve=>{completed=resolve;});
   const mod={exports:{}};
-  const modules={'node:assert/strict':assert,'node:path':path,
+  const modules={'./smoke-device-policy.cjs':require('../scripts/smoke-device-policy.cjs'),'node:assert/strict':assert,'node:path':path,
     'node:fs/promises':{mkdir:async()=>{},mkdtemp:async()=>directory},'node:net':{createServer:()=>server},
     'node:child_process':{execFileSync:()=> 'Codex Mobile Bridge',spawn:()=>child}};
   const requireMock=name=>modules[name];requireMock.main=mod;
@@ -97,5 +97,5 @@ test('signed-App smoke survives initial context replacement and performs all UI 
   const result=await runSmoke(source);
   assert.equal(result.error,undefined,result.error?.message);
   assert.equal(result.passed,true);
-  assert.equal(result.calls.filter(call=>call.params.expression.includes('changeDevices')).length,1);
+  assert.equal(result.calls.filter(call=>call.params.expression.includes('saveAllowlist')).length,1);
 });

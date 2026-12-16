@@ -1,0 +1,358 @@
+/* Preview 4 keeps the legacy settings and client detail styles; only the home and Add dialog opt in. */
+#clients-page .ui-small-title-row { margin-bottom: 8px; }
+#clients-page .ui-small-title-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+#clients-page .ui-small-title-actions svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+
+#clients-page #client-scan-status {
+  margin: 0 0 8px;
+  padding-inline: 16px;
+  color: var(--ui-ink-summary);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+#clients-page #client-scan-status:empty { display: none; }
+#clients-page #client-scan-status[data-scanning="true"],
+#clients-page #client-scan-status.error {
+  padding: 8px 16px;
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-primary-soft);
+  color: var(--ui-on-primary-soft);
+}
+#clients-page #client-scan-status.error {
+  background: var(--ui-error-soft);
+  color: var(--ui-on-error-soft);
+}
+
+#clients-page .client-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#clients-page .client-row {
+  --client-row-padding: 20px;
+  --client-icon-size: 38px;
+  --client-icon-gap: 14px;
+  --client-text-inset: calc(var(--client-icon-size) + var(--client-icon-gap));
+  min-height: 66px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%) max-content;
+  grid-template-areas: "name extra controls";
+  align-items: center;
+  gap: 10px 16px;
+  padding: 12px var(--client-row-padding);
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out);
+}
+#clients-page .client-row:hover {
+  background: color-mix(in srgb, var(--ui-ink-primary) 2%, transparent);
+}
+#clients-page .client-row + .client-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--client-row-padding) auto calc(var(--client-row-padding) + var(--client-text-inset));
+  height: 1px;
+  background: var(--ui-hairline);
+  pointer-events: none;
+}
+#clients-page .client-row-leading {
+  grid-area: name;
+  display: flex;
+  align-items: center;
+  gap: var(--client-icon-gap);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  text-align: start;
+  white-space: normal;
+  background: transparent;
+  color: inherit;
+}
+#clients-page .client-row-logo {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--client-icon-size);
+  height: var(--client-icon-size);
+}
+#clients-page .client-row-logo img {
+  display: block;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  object-fit: contain;
+}
+#clients-page .client-row-logo img[src$="/claude.png"] {
+  width: 31px;
+  height: 31px;
+  border-radius: 8px;
+}
+#clients-page .client-row-text {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+#clients-page .client-row-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 15.5px;
+  line-height: 1.35;
+  color: var(--ui-ink-primary);
+}
+#clients-page .client-row-name strong {
+  min-width: 0;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+#clients-page .client-row.is-disabled .client-row-logo { filter: grayscale(0.55); opacity: 0.68; }
+#clients-page .client-row.is-disabled .client-row-name { color: var(--ui-ink-summary); }
+#clients-page .client-row-status {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ui-ink-summary);
+  overflow-wrap: anywhere;
+}
+#clients-page .client-row-status.is-jade { color: var(--ui-jade-11); }
+#clients-page .client-row-status.is-amber { color: var(--ui-amber-11); }
+#clients-page .client-row-status.is-error { color: var(--ui-on-error-soft); }
+
+#clients-page .client-row-extra {
+  grid-area: extra;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+#clients-page .client-row-controls {
+  grid-area: controls;
+  align-self: center;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#clients-page .client-inline-actions {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+#clients-page .client-inline-actions .btn,
+#clients-page .client-usage-retry {
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  padding: 5px 12px;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#clients-page .row-quota-pill {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  width: 108px;
+  min-width: 0;
+  max-width: 100%;
+}
+#clients-page .row-quota-metric {
+  display: grid;
+  gap: 3px;
+}
+#clients-page .row-quota-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.1;
+  color: var(--ui-ink-summary);
+}
+#clients-page .row-quota-label strong { color: var(--ui-ink-primary); font-weight: 600; }
+#clients-page .row-quota-metric .ui-progress { height: 3.5px; }
+#clients-page button.client-usage-summary {
+  border: 0;
+  padding: 2px 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: start;
+}
+#clients-page button.client-usage-summary:hover:not(:disabled) { background: var(--ui-surface-inset); }
+#clients-page .is-balance {
+  color: var(--ui-ink-secondary);
+  font-size: 13.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#clients-page .client-balance {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+#clients-page .client-empty { margin: 0; padding: 18px 20px; color: var(--ui-ink-summary); }
+
+@media (max-width: 720px) {
+  #clients-page .client-row {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-areas: "name controls";
+    reading-flow: grid-rows;
+  }
+  #clients-page .client-row:has(.client-row-extra:not([hidden])) {
+    grid-template-areas: "name controls" "extra extra";
+  }
+  #clients-page .client-row-extra { padding-inline-start: var(--client-text-inset); justify-content: flex-start; }
+  #clients-page .client-inline-actions { justify-content: flex-start; }
+}
+
+@media (max-width: 640px) {
+  #clients-page [data-client-account="codex"]:has(.row-quota-pill) { display: none; }
+  #clients-page .client-row:has([data-client-account="codex"] .row-quota-pill) {
+    grid-template-areas: "name controls";
+  }
+  #clients-page .client-row { --client-row-padding: 14px; column-gap: 10px; }
+  #clients-page .client-row-controls { gap: 8px; }
+  #clients-page .ui-small-title-row { flex-wrap: wrap; }
+  #clients-page .ui-small-title-actions { margin-inline-start: auto; }
+}
+
+/* Add client: this native modal alone opts into these two-stage layouts. */
+.client-add-dialog .client-add-types {
+  margin: 14px -8px 0;
+  overflow: hidden;
+  /* 32px dialog radius minus the 16px inset from its side. */
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-canvas);
+}
+.client-add-dialog .client-add-type {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 66px;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ui-ink-primary);
+  text-align: start;
+  white-space: normal;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out);
+}
+.client-add-dialog .client-add-type + .client-add-type::before {
+  position: absolute;
+  inset: 0 16px auto 68px;
+  height: 1px;
+  background: var(--ui-hairline);
+  pointer-events: none;
+  content: "";
+}
+.client-add-dialog .client-add-type:hover:not(:disabled) { background: var(--ui-surface-hover); }
+.client-add-dialog .client-add-type:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: -2px; }
+/* Mute the unavailable option, not the explanation of why it is unavailable. */
+.client-add-dialog .client-add-type:disabled { opacity: 1; color: var(--ui-ink-summary); }
+.client-add-dialog .client-add-type:disabled .client-add-type-icon { opacity: 0.65; }
+.client-add-dialog .client-add-type-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  place-items: center;
+}
+.client-add-dialog .client-add-type-icon img {
+  display: block;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  object-fit: contain;
+}
+.client-add-dialog .client-add-type[data-client-add-family="claude"] img {
+  width: 31px;
+  height: 31px;
+  border-radius: 8px;
+}
+.client-add-dialog .client-add-type-copy { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.client-add-dialog .client-add-type-name { font-size: 15.5px; font-weight: 550; line-height: 1.35; }
+.client-add-dialog :is(.client-add-type-summary, .client-add-type-value) {
+  color: var(--ui-ink-summary);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.client-add-dialog .client-add-type-value { max-width: 36%; text-align: end; }
+.client-add-dialog .chevron { flex: none; }
+
+.client-add-dialog .ui-stack { margin-top: 16px; }
+.client-add-dialog .client-add-environment { width: 100%; }
+.client-add-dialog .client-add-environment button { flex: 1; min-width: 0; }
+.client-add-dialog .client-add-environment button:disabled { cursor: not-allowed; }
+.client-add-dialog .client-add-wsl-fields { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.client-add-dialog .client-add-path .btn {
+  min-width: 0;
+  flex: none;
+  max-width: 42%;
+  height: auto;
+  min-height: 44px;
+  padding: 8px 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.client-add-dialog .client-add-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.client-add-dialog .client-add-tools .btn { height: auto; min-height: 36px; padding: 8px 14px; }
+.client-add-dialog .client-config-candidates {
+  display: grid;
+  gap: 6px;
+  max-height: 150px;
+  overflow: auto;
+  padding: 4px;
+}
+.client-add-dialog .client-config-candidates .client-add-candidate {
+  min-width: 0;
+  min-height: 40px;
+  height: auto;
+  justify-content: start;
+  padding: 8px 12px;
+  background: var(--ui-surface-inset);
+  font-family: var(--ui-font-mono);
+  font-size: 13px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.client-add-dialog .client-config-candidates .client-add-candidate:hover:not(:disabled) { background: var(--ui-surface-hover); }
+.client-add-dialog .error:not(:empty) { margin-top: 12px; }
+.client-add-dialog .dialog-actions { margin-top: 20px; }
+
+@media (max-width: 400px) {
+  dialog.client-add-dialog { padding: 18px; }
+  .client-add-dialog .client-add-types { border-radius: var(--ui-radius-card); } /* 32px minus the 10px inset. */
+  .client-add-dialog .client-add-path { flex-wrap: wrap; }
+  .client-add-dialog .client-add-path .ui-textfield { flex-basis: 100%; }
+  .client-add-dialog .client-add-path .btn { max-width: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.client-add-dialog::backdrop { animation: none; }
+}

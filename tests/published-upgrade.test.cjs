@@ -78,7 +78,7 @@ for(const version of ['2.2.2-preview.4','2.2.3-preview.4'])test(version+' baseli
 });
 test('same-version UI refresh replaces cached catalogue metadata before selection',async()=>{
   const {selectSameVersionHotfix}=require('../scripts/smoke-published-upgrade.cjs');
-  const renderer=sync.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
+  const renderer=sync.readFileSync(path.join(__dirname,'../desktop/features/maintenance/updates.js'),'utf8');
   const load=renderer.slice(renderer.indexOf('async function loadUpdateVersions('),renderer.indexOf('async function selectUpdateVersion('));
   const version=require('../package.json').version,name=`Codex-Mobile-Bridge-${version}-Windows-x64.zip`,sha256='a'.repeat(64);
   const list=id=>({current:version,releases:[{version,assets:[{id,name,format:'zip'}]}]});
@@ -189,7 +189,7 @@ test('Linux handoff checks the settled install result and exposes backup errors 
   const renderer={update:{state:'downloaded'},feedback:['backup retained',true,'']};
   let complete=false;
   const ui={evaluate:async expression=>{
-    if(expression==='!updateBusy'){complete=true;return true;}
+    if(expression==='!updates.busy'){complete=true;return true;}
     assert.equal(complete,true);return renderer;
   }};
   const evidence={update:{state:'error',message:'backup retained'},opened:[],packagesOpened:[]};
@@ -212,8 +212,8 @@ test('Linux package discovery remains in the installed channel and cannot imply 
 });
 test('channel acceptance waits for the real renderer to settle before and after changing channels',async()=>{
   const {changeUpdateChannel}=require('../scripts/smoke-published-upgrade.cjs');
-  const source=sync.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');
-  const handler=source.slice(source.indexOf('async function checkUpdateChannel(){'),source.indexOf("$('check-update').onclick"));
+  const source=sync.readFileSync(path.join(__dirname,'../desktop/features/maintenance/updates.js'),'utf8');
+  const handler=source.slice(source.indexOf('async function checkUpdateChannel(channel) {'),source.indexOf("$('refresh-update').onclick"));
   const calls=[],channel={value:'preview'},context=vm.createContext({
     updateBusy:false,updateCacheState:{deleting:false},updateChannel:'preview',snapshot:{update:{state:'current',channel:'preview'}},
     $:()=>channel,document:{getElementById:()=>channel},Event:class{},renderUpdate(){},feedback(){},
@@ -221,8 +221,8 @@ test('channel acceptance waits for the real renderer to settle before and after 
     refresh:()=>new Promise(resolve=>setTimeout(resolve,25))
   });
   vm.runInContext(handler,context);
-  channel.dispatchEvent=()=>{assert.equal(context.updateBusy,false,'channel changes must wait for the prior refresh');void context.checkUpdateChannel();};
-  const previous=context.checkUpdateChannel();await new Promise(resolve=>setImmediate(resolve));
+  channel.dispatchEvent=()=>{assert.equal(context.updateBusy,false,'channel changes must wait for the prior refresh');void context.checkUpdateChannel(channel.value);};
+  const previous=context.checkUpdateChannel(channel.value);await new Promise(resolve=>setImmediate(resolve));
   assert.equal(context.snapshot.update.state,'current');assert.equal(context.updateBusy,true);
   const ui={evaluate:expression=>vm.runInContext(expression,context)};
   const stable=await changeUpdateChannel(ui,'stable');await previous;

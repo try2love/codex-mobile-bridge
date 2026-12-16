@@ -30,3 +30,13 @@ test('a late migration response cannot erase a newer in-memory credential',async
  finish({message:'migrated'});await pending;
  assert.equal((await handlers['bridge:read-credentials'](event,{id:'saved'})).password,'new-memory');
 });
+test('notification mutations and tests reject stale directories before worker dispatch',async()=>{
+ const {scope,handlers,event,calls}=boot();
+ vm.runInContext("dataDir='/current'",scope);
+ for(const action of ['notification-settings','test-notification','webhook-endpoint']){
+   await assert.rejects(handlers['bridge:'+action](event,{action:'update'},'/old'),/资料目录已变化/);
+ }
+ assert.equal(calls.length,0);
+ await handlers['bridge:notification-settings'](event,{includeTitle:false},'/current');
+ assert.deepEqual(calls,[{action:'notification-settings',payload:{includeTitle:false}}]);
+});
