@@ -51,7 +51,7 @@
   & .ui-small-title-row {
     padding: 0 0 9px 16px;
   }
-  & :is(.home-devices, .group, .save-row) {
+  & :is(.security, .group, .save-row) {
     margin-bottom: 18px;
   }
   & .grow {

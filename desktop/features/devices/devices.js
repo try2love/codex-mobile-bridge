@@ -144,15 +144,17 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function describe({clientInfo: i, name, ip, source, trustedDevice, remembered}) {
     i ||= {};
-    const app = i.kind === 'app',
+    const app = i.kind === 'app' || trustedDevice,
       tablet = i.platform === 'iPadOS' || /ipad|tablet/i.test(i.model);
     const phone = app || ['iOS', 'Android', 'HarmonyOS'].includes(i.platform);
+    const version = app ? join(i.appVersion, i.build && '(' + i.build + ')') : '';
     return {
       title: name || i.model || i.browser || ip,
       platform: join(i.platform, i.osVersion),
+      version,
       icon: tablet ? 'tablet' : phone ? 'phone' : i.browser ? 'browser' : 'unknown',
       client: app
-        ? join(t('手机 App'), i.appVersion, i.build && '(' + i.build + ')')
+        ? join(t('手机 App'), version)
         : join(i.browser || t('浏览器'), i.browserVersion),
       source: t(
         source === 'proxy' ? '代理 IP（未提供客户端地址）' : source === 'forwarded' ? '经可信代理转发' : '直连地址',
@@ -193,7 +195,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       kind.classList.toggle('is-jade', !!s.trustedDevice);
       setText(kind.lastElementChild, info.kind);
       setText(node.querySelector('.row-title span'), info.title);
-      setText(node.querySelector('small span'), s.source === 'proxy' ? t('代理 IP') : info.platform || info.client);
+      const meta = [info.platform, info.version && join('App', info.version), s.source === 'proxy' && t('代理 IP')];
+      setText(node.querySelector('small span'), meta.filter(Boolean).join(' · ') || info.client);
       setText(node.querySelector('.device-break'), s.ip);
       setText(node.querySelector('.value'), recent(s.lastSeen));
       const before = list.children[index] || null;
@@ -222,25 +225,24 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       ? esc(t(error)) + '<small>' + t('设备列表读取失败') + '</small>'
       : t(busy ? '正在读取…' : '暂无有效登录记录。');
     return [
-      `<div class="ui-small-title-row"><h2 class="ui-small-title">${t('登录设备')}${available ? ' · ' + data.sessions.length : ''}</h2><div class="ui-small-title-actions">${refresh}</div></div>`,
-      card(available && data.sessions.length ? '' : `<div class="empty" role="status">${empty}</div>`, 'home-devices'),
       `<h2 class="ui-small-title caption">${t('安全设置')}</h2>`,
       card(
         row(saved && 'auth', '登录验证', 'lock', method) +
           row(available && 'ip', 'IP 访问管理', 'shield', status(), dirty ? blocked : '', access),
         'security',
       ),
+      `<div class="ui-small-title-row"><h2 class="ui-small-title">${t('登录设备')}${available ? ' · ' + data.sessions.length : ''}</h2><div class="ui-small-title-actions">${refresh}</div></div>`,
+      card(available && data.sessions.length ? '' : `<div class="empty" role="status">${empty}</div>`, 'home-devices'),
     ];
   }
   function detail({policy, device: d}) {
     const info = describe(d),
       client = d.clientInfo || {},
       app = client.kind === 'app' || d.trustedDevice;
-    const version = join(client.appVersion, client.build && '(' + client.build + ')');
     const identity = [
       ...(app || client.model ? [['设备型号', client.model]] : []),
       ['操作系统', info.platform],
-      app ? ['App 版本', version] : ['浏览器', join(client.browser, client.browserVersion)],
+      app ? ['App 版本', info.version] : ['浏览器', join(client.browser, client.browserVersion)],
     ].map(([key, value]) => `<div><small>${t(key)}</small><b>${esc(value || t('未上报'))}</b></div>`).join('');
     const props = [
       [info.source, d.ip],
