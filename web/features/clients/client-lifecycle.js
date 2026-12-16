@@ -149,7 +149,9 @@ const ClientLifecycle=(()=>{
       current=client;onSelect=select;const modes=connectionModes(client),next=modes.map(mode=>mode.id).join('|');field.hidden=modes.length<2;title.textContent=BridgeI18n.t('连接方式');
       for(const mode of modes){
         let button=buttons.get(mode.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.connectionMode=mode.id;button.onclick=()=>{if(!button.disabled)onSelect?.(mode.id);};buttons.set(mode.id,button);}
-        const selected=mode.id===current.connectionMode;button.textContent=BridgeI18n.t(mode.label);button.setAttribute('aria-pressed',String(selected));button.disabled=disabled||mode.available===false||mode.configured!==true||selected&&connection(current).ready;button.title=BridgeI18n.t(mode.reason||mode.description||'');
+        const selected=mode.id===current.connectionMode,label=BridgeI18n.t(mode.label);
+        if(button.textContent!==label)button.textContent=label;
+        button.setAttribute('aria-pressed',String(selected));button.disabled=disabled||mode.available===false||mode.configured!==true||selected&&connection(current).ready;button.title=BridgeI18n.t(mode.reason||mode.description||'');
       }
       if(order!==next){options.replaceChildren(...modes.map(mode=>buttons.get(mode.id)));order=next;}
       const selected=modes.find(mode=>mode.id===client?.connectionMode),messages=[selected?.description,...modes.filter(mode=>mode.available===false||mode.configured!==true).map(mode=>mode.reason||'请先在电脑网关中配置此连接方式。')].filter(Boolean);

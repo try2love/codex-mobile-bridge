@@ -1228,16 +1228,30 @@ test('inline account connection methods confirm switches and keep normal lists q
  await page.route('**/api/desktop-sessions/zcode/list',route=>route.fulfill({json:{sessions:[{id:'sess_fixture',title:'独立布局验收聊天',cwd:'/fixture',backend:'desktop'}],connected:false,readOnly:true,sessionAccess:true}}));
  await page.route('**/api/desktop-sessions/zcode/accounts',route=>route.fulfill({json:{accounts:[],activeIds:[],current:{name:'官方账号'},capabilities:{quota:false,addApi:false}}}));
  await ready(page,'session-menu');
+ // A status refresh can land between pointerdown and pointerup. WebKit
+ // cancels the click if its original text node has been replaced.
+ const clickDuringRefresh=async button=>{
+   await button.evaluate(node=>{
+     window.__stableAction=false;
+     node.addEventListener('pointerdown',()=>{
+       const child=node.lastChild;
+       clientNavigation.paint();
+       window.__stableAction=node.isConnected&&node.lastChild===child;
+     },{once:true});
+   });
+   await button.click();
+   expect(await page.evaluate(()=>window.__stableAction)).toBe(true);
+ };
  await page.locator('.client-picker').click();
- await page.locator('.client-picker-options [data-client-id="zcode"]').click();
+ await clickDuringRefresh(page.locator('.client-picker-options [data-client-id="zcode"]'));
  await expect(page.locator('.ds-list-status')).toHaveText('');await expect(page.locator('.ds-list-status')).toBeHidden();
- await page.locator('#accounts-button').click();
+ await clickDuringRefresh(page.locator('#accounts-button'));
  const options=page.locator('.accounts-management-action .client-connection-options'),local=options.locator('[data-connection-mode="private-pipe"]'),official=options.locator('[data-connection-mode="official-remote"]');
  await expect(local).toBeVisible();await expect(official).toBeVisible();await expect(official).toBeEnabled();
  const layout=await options.evaluate(node=>{const box=node.getBoundingClientRect(),buttons=[...node.children].map(button=>button.getBoundingClientRect());return {sameRow:Math.abs(buttons[0].top-buttons[1].top)<1,fits:buttons.every(b=>b.left>=box.left&&b.right<=box.right+1),labels:[...node.children].map(b=>b.textContent)};});
  expect(layout.sameRow).toBe(true);expect(layout.fits).toBe(true);expect(layout.labels).toEqual(['本机连接','官方远控']);
  await testInfo.attach('inline-account-methods',{body:await page.locator('dialog[open]').screenshot(),contentType:'image/png'});
- await official.click();const confirm=page.locator('.client-disable-dialog');await expect(confirm).toBeVisible();await expect(confirm).toContainText('切换应用接入方式');await expect(confirm).toContainText('不会退出或重启电脑 App');expect(writes).toHaveLength(0);
+ await clickDuringRefresh(official);const confirm=page.locator('.client-disable-dialog');await expect(confirm).toBeVisible();await expect(confirm).toContainText('切换应用接入方式');await expect(confirm).toContainText('不会退出或重启电脑 App');expect(writes).toHaveLength(0);
  await confirm.getByRole('button',{name:'取消',exact:true}).click();expect(writes).toHaveLength(0);await expect(local).toHaveAttribute('aria-pressed','true');
  await official.click();await expect(confirm).toBeVisible();await testInfo.attach('mode-switch-confirmation',{body:await confirm.screenshot(),contentType:'image/png'});
  await confirm.getByRole('button',{name:'确认切换',exact:true}).click();await expect(official).toHaveAttribute('aria-pressed','true');expect(writes).toEqual([{provider:'zcode',enabled:true,connectionMode:'official-remote'}]);await expect(page.locator('dialog[open]')).toHaveCount(1);
