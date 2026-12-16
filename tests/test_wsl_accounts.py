@@ -92,6 +92,14 @@ class WslAccountWorkerTests(unittest.TestCase):
         return self.store.change({'action': 'switch', 'id': identifier,
                                   'expectedIdentity': self.store.public()['identity']})
 
+    def test_api_edits_require_a_fresh_key_for_another_endpoint_or_scheme(self):
+        identifier = self.save()
+        for change in ({'baseUrl': 'https://other.invalid'}, {'authScheme': 'bearer'}):
+            with self.assertRaisesRegex(worker.AccountError, '重新填写 API Key'):
+                self.save(id=identifier, apiKey='', **change)
+        self.save(id=identifier, apiKey='', name='Renamed')
+        self.assertEqual(self.store.row(identifier)['key'], 'fixture-private-key')
+
     def test_claude_api_preserves_history_settings_and_restores_exact_native_bytes(self):
         identifier = self.save()
         result = self.switch(identifier)

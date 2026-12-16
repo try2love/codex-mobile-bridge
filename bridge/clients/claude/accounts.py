@@ -569,6 +569,9 @@ class ClaudeAccounts:
                 raise ValueError('API 地址须使用 HTTPS（本机可使用 HTTP），且不能包含凭据、查询参数或片段')
             key = value.get('apiKey', '')
             if key == '' and old:
+                if (url.rstrip('/') != old['config']['inferenceGatewayBaseUrl'].rstrip('/') or
+                        value.get('authScheme', 'bearer') != old['config'].get('inferenceGatewayAuthScheme', 'bearer')):
+                    raise ValueError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
                 key = old['config'].get('inferenceGatewayApiKey')
             if not isinstance(key, str) or not re.fullmatch(r'[\x21-\x7e]{1,8192}', key):
                 raise ValueError('请输入有效的 API Key')

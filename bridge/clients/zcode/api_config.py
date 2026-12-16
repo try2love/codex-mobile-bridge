@@ -18,6 +18,9 @@ def provider(value, identifier, name, url, previous=None):
         raise ValueError('请选择 ZCode 支持的 API 协议')
     key = value.get('apiKey', '')
     if key == '' and previous:
+        api = previous['config']['api']
+        if url != api['baseUrl'].rstrip('/') or api_format != api['type']:
+            raise ValueError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
         key = previous['config']['access']['apiKey']
     if not isinstance(key, str) or not re.fullmatch(r'[\x21-\x7e]{1,8192}', key):
         raise ValueError('请输入有效的 API Key')

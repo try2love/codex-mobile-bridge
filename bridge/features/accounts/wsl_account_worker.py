@@ -351,10 +351,13 @@ class AccountStore:
                 raise AccountError('接入标识无效')
             if row and self.store.get('activeId') == identifier:
                 raise AccountError(ERROR_MESSAGES['active_edit'])
+            scheme = value.get('authScheme', 'x-api-key')
+            if row and not value.get('apiKey') and (row['baseUrl'] != url.rstrip('/') or
+                    self.provider == 'claude' and row.get('authScheme', 'x-api-key') != scheme):
+                raise AccountError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
             key = value.get('apiKey') or (row or {}).get('key')
             if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(c in key for c in '\0\r\n'):
                 raise AccountError('API Key 无效')
-            scheme = value.get('authScheme', 'x-api-key')
             if scheme not in ('x-api-key', 'bearer'):
                 raise AccountError('认证方式无效')
             saved = {'id': identifier, 'kind': 'api', 'name': name.strip(), 'baseUrl': url.rstrip('/'),

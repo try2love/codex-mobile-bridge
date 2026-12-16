@@ -231,10 +231,7 @@ class CliAccess:
             if provider == 'codex':
                 accounts = self.bridge.accounts
                 if action == 'saveApi':
-                    request = dict(value)
-                    if request.get('id') and not request.get('apiKey'):
-                        request['apiKey'] = read_json(accounts.directory(request['id'])/'api.json', {}).get('key', '')
-                    accounts.add_api(request)
+                    accounts.add_api(value)
                 elif action == 'importCurrent':
                     accounts.scan({'source': str(accounts.home)})
                     identity = accounts.info.read_identity()

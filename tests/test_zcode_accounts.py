@@ -85,6 +85,9 @@ class AccountTests(unittest.TestCase):
         custom=next(r for r in native['config']['modelConfigRules']['providerModelRules'] if r['providerId']==provider['providerId'])
         custom['config']['properties']={'contextWindow':123456}
         self.write(api_config.FILE,native)
+        for change in ({'baseUrl': 'https://other.invalid'}, {'apiFormat': 'openai-chat-completions'}):
+            with self.assertRaisesRegex(ValueError, '重新填写 API Key'):
+                self.store.save_api(self.api_draft(id=identifier, apiKey='', **change))
         self.store.save_api(self.api_draft(id=identifier,apiKey='',models=['example-model','third-model']))
         self.store.commit(self.store.restore(identifier))
         after=json.loads((self.home/api_config.FILE).read_text())

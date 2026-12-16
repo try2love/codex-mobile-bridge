@@ -101,6 +101,14 @@ class CliAccessTests(unittest.TestCase):
         self.assertNotIn('saved-private-key', json.dumps(result))
         self.assertFalse(self.manager.codex_switch)
 
+    def test_codex_save_passes_blank_key_through_account_validation(self):
+        self.accounts.add_api = Mock()
+        self.accounts.directory = Mock(side_effect=AssertionError('must never preload an existing key'))
+        value = {'provider': 'codex', 'action': 'saveApi', 'id': 'saved', 'apiKey': '',
+                 'baseUrl': 'https://new.invalid/v1', 'model': 'test', 'name': 'fixture'}
+        self.manager.change(value)
+        self.accounts.add_api.assert_called_once_with(value)
+
     def test_codex_draft_models_validate_credentials_without_saving_or_switching(self):
         self.accounts.assert_editable = Mock()
         self.accounts.api_url = Accounts.api_url
