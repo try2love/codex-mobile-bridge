@@ -9,9 +9,8 @@
   const back=text('button','返回客户端列表','client-config-back');back.type='button';accounts.before(back);back.hidden=true;
   const native=$('desktop-connections');for(const [index,article] of [...native.querySelectorAll(':scope > article')].entries())article.dataset.clientConfig=index===0?'deepseek':'claude';
   $('harness-panel').dataset.clientConfig='deepseek';
-  // Secondary access mode and advanced paths remain available inside the selected client.
+  // Network modules outside the primary page retain their disclosure controls.
   function compact(article,label){const details=document.createElement('details');details.className='module-setting';const heading=article.querySelector('h2,h3,summary');const summary=text('summary',label||heading?.dataset.i18n||heading?.textContent||'设置');article.before(details);details.append(summary,article);return details;}
-  compact($('harness-panel').querySelector('article'),'官方 Web');
   const clients=document.createElement('section');clients.dataset.panel='accounts';clients.id='clients-page';clients.className='ui-scope';clients.hidden=true;
   clients.innerHTML=`<div class="ui-small-title-row">
     <h2 class="ui-small-title" data-i18n="本机客户端">本机客户端</h2>
@@ -28,10 +27,9 @@
   </div>
   <p id="client-scan-status" class="client-scan-status" role="status"></p>
   <div id="client-overview"></div>`;
-  const header=document.createElement('section');header.id='client-config-header';header.className='ui-card';header.hidden=true;
-  $('settings').before(clients);clients.after(back,header);
-  const claudeArticle=native.querySelectorAll(':scope > article')[1],claudeCli=document.createElement('details');claudeCli.className='account-compact';
-  claudeCli.append(text('summary','Claude Code CLI 接入'));const claudeCliRoot=document.createElement('div');claudeCliRoot.id='cli-access-claude-content';claudeCli.append(claudeCliRoot);claudeArticle.append(claudeCli);
+  const header=document.createElement('section');header.id='client-config-header';header.className='ui-scope';header.hidden=true;
+  $('settings').before(clients);clients.after(back,header,accounts);
+  const settings=new ClientSettings(header);
   let client=null;const clientPages=new Map();
   function hasClient(id){return id?.startsWith('codex:')||!!document.querySelector('[data-client-config="'+id+'"]');}
   function clientPage(id){
@@ -44,7 +42,7 @@
     const previous=client,section=id?.startsWith('codex:')?'codex':id;
     client=id;native.classList.toggle('client-config-hidden',!['claude','deepseek'].includes(id));
     back.hidden=header.hidden=!id;clients.classList.toggle('configuration-open',!!id);
-    header.replaceChildren();
+    settings.select(id);
     document.querySelectorAll('[data-client-config]').forEach(n=>n.classList.toggle('client-config-hidden',n.dataset.clientConfig!==section));
     codexPaths.classList.toggle('client-config-hidden',section!=='codex'||!!id?.startsWith('codex:'));
     document.dispatchEvent(new CustomEvent('bridge-client-config',{detail:id}));
@@ -59,5 +57,5 @@
   for(const article of document.querySelectorAll('[data-panel="network"] > article')){
     if(!article.classList.contains('network-page'))compact(article).open=article.contains($('connections'));
   }
-  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,tab(name){back.hidden=header.hidden=name!=='accounts'||!client;}};
+  window.GatewayLayout={selectClient,hasClient,clientPage,forgetClient,settings,tab(name){back.hidden=header.hidden=name!=='accounts'||!client;}};
 })();

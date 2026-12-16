@@ -1434,7 +1434,7 @@ test('Antigravity desktop management configures existing models and approvals pe
  await page.screenshot({path:path.join(root,'.tmp/feedback-20261110/agy-'+info.project.name+'-management-'+page.viewportSize().width+'.png'),fullPage:true});
  const writes=await page.evaluate(()=>testCalls.filter(row=>['settings','access'].includes(row.operation)));expect(writes.map(row=>row.surface)).toEqual(['cli','cli','cli']);expect(writes.map(row=>row.sessionId)).toEqual(['cli-session','cli-session','cli-session']);expect(writes[0].modelCatalogIdentity).toBe('cli-account');expect(writes[1]).toMatchObject({model:'MODEL_PLACEHOLDER_M525',manualModel:true,modelCatalogIdentity:'cli-account'});expect(await page.evaluate(()=>testCalls.some(row=>row.action==='accounts'))).toBe(false);
  await panel.getByLabel('会话来源',{exact:true}).selectOption('ide');await expect(panel.locator(':scope > [role=status]')).toContainText('未发现本机历史');await expect(panel.getByRole('button',{name:'应用审批方式',exact:true})).toBeDisabled();
- await page.evaluate(()=>window.__agyFail=true);await panel.getByRole('button',{name:'重新加载',exact:true}).click();await expect(panel.locator(':scope > [role=alert]')).toContainText('配置读取失败');await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();
+ await page.evaluate(()=>window.__agyFail=true);await page.locator('#client-config-header [data-client-refresh]').click();await expect(panel.locator(':scope > [role=alert]')).toContainText('配置读取失败');await expect(panel.getByRole('button',{name:'应用模型',exact:true})).toBeDisabled();
 });
 
 test('shared session menu retains working chat notification settings without a composer reminder',async({page})=>{

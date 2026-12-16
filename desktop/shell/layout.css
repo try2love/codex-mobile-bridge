@@ -57,31 +57,78 @@ button{font-size:12px;padding:8px 12px;color:#444;border-color:#dedede;border-ra
 .credential-migration>div{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
 .credential-migration .hint{margin:6px 0 0}
 .credential-migration button{flex-shrink:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
-#client-config-header:not([hidden],:empty) {
-  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 16px;
-  padding:18px 20px; margin-bottom:16px; align-items:center; overflow-wrap:anywhere;
+#client-config-header { margin-bottom:16px; color:var(--ui-ink-primary); }
+.client-identity {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  gap:4px 14px; margin-bottom:18px; overflow-wrap:anywhere;
 }
-#client-config-header:empty, #client-config-header .client-shortcuts:empty { display:none }
-#client-config-header h2 { display:flex; align-items:center; gap:10px; font-size:18px; margin:0; line-height:1.4 }
-#client-config-header img { width:28px; height:28px }
-#client-config-header > span { font-size:12px; color:var(--ui-ink-secondary) }
-#client-config-header p { grid-column:1/-1; font-size:13px; color:var(--ui-ink-summary); margin:0 }
-.client-shortcuts { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:8px; margin-top:6px }
-.client-shortcuts button { padding:7px 12px; border:0; border-radius:var(--ui-radius-pill); background:var(--ui-primary-soft); color:var(--ui-on-primary-soft); white-space:normal }
-.client-shortcuts button:hover { background:var(--ui-primary-soft-hover) }
-body[data-active-tab="accounts"] :is(.accounts-panel, .accounts-toolbar, details, #quota-continue-setting) { scroll-margin-top:18px }
-body[data-active-tab="accounts"] [data-client-accounts] { border-top:1px solid var(--ui-hairline); margin-top:16px; padding-top:16px }
-body[data-active-tab="accounts"] [data-client-config] > article > p:empty { display:none }
-body[data-active-tab="accounts"] [data-client-config] > article:has(> [data-client-accounts]) > h2:first-child { display:none }
-body[data-active-tab="accounts"] [data-client-config] > article > p { font-size:13px; color:var(--ui-ink-secondary); line-height:1.55 }
-body[data-active-tab="accounts"] [data-client-config] > article > .accounts-panel { padding-block:8px }
-body[data-active-tab="accounts"] [data-antigravity-management] { border-top:1px solid var(--ui-hairline); margin-top:14px }
+.client-identity h2 { display:flex; align-items:center; gap:10px; font-size:19px; line-height:1.4; margin:0; }
+.client-identity img { width:28px; height:28px; flex:none; }
+.client-identity p { grid-column:1/-1; margin:0 0 0 38px; font-size:13px; color:var(--ui-ink-summary); }
+.client-access-state { font-size:13px; color:var(--ui-ink-secondary); }
+.client-access-state.is-ready { color:var(--ui-jade-11); }
+.client-settings-bar { display:flex; flex-wrap:wrap; align-items:center; column-gap:12px; row-gap:8px; }
+.client-settings-bar .ui-segment { max-width:100%; min-width:0; }
+.client-settings-bar .ui-segment button {
+  min-height:36px; min-width:76px; text-align:center;
+  white-space:nowrap; line-height:1.25;
+}
+.client-settings-bar .ui-small-title-actions { margin-inline-start:auto; }
+#client-config-header [data-client-alert] {
+  display:block; margin-top:12px; padding:10px 14px; text-align:left; max-width:100%;
+  font-size:13px; color:var(--ui-amber-11); line-height:1.45; background:var(--ui-amber-3);
+  border-radius:var(--ui-radius-thumb); white-space:normal; overflow-wrap:anywhere;
+}
+.client-pane-hidden, #client-config-header [hidden],
+.codex-cli-only .accounts-native-runtime,
+article[data-client-config="deepseek"][data-client-view="web"],
+[data-client-config] [data-client-refresh-source],
+[data-client-config] .wsl-account-heading button,
+[data-client-config] [data-antigravity-management] .accounts-toolbar button,
+[data-client-config] [data-zcode-official] .account-heading button,
+[data-client-config] [data-harness-action="status"],
+[data-client-config] [data-client-editor]:not([open]),
+[data-client-config] .accounts-management:has(>details):not(:has(>details:not([hidden]):not([data-client-editor]),>details[open]:not([hidden]))),
+[data-client-config][data-client-view="environment"] .wsl-account-list,
+[data-client-config]:not([data-client-view="environment"]) .wsl-environment { display:none!important; }
+body[data-active-tab="accounts"] [data-client-config]>article, body[data-active-tab="accounts"] article[data-client-config] {
+  border:0; border-radius:var(--ui-radius-card); background:var(--ui-surface);
+  padding:20px; margin-bottom:16px; min-width:0; overflow-wrap:anywhere;
+}
+[data-client-config] :is(.accounts-panel, details, #quota-continue-setting) { scroll-margin-top:18px; }
+[data-client-config] > article > p:empty, [data-client-config] > article:has(> [data-client-accounts]) > h2:first-child,
+[data-client-config] .accounts-panel > p:empty, #accounts-content > p:empty { display:none; }
+[data-client-config] > article > p { font-size:13px; color:var(--ui-ink-secondary); line-height:1.55; }
+[data-client-config] .accounts-toolbar { margin-bottom:12px; }
+[data-client-config] h3, [data-client-config] .accounts-toolbar h2, #cli-access-claude-content h2 {
+  margin:0; font-size:16px; line-height:1.5; font-weight:600; color:var(--ui-ink-primary);
+}
+[data-client-config] .account-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+[data-client-config] .actions button, [data-client-config] .account-actions button { white-space:normal; overflow-wrap:anywhere; }
+[data-client-config] .wsl-environment, [data-client-config] .wsl-account-list { display:grid; gap:12px; min-width:0; }
+[data-client-config] .wsl-account-target { overflow-wrap:anywhere; }
+[data-client-config] .client-runtime:has(>label[hidden]) { display:none; }
+[data-client-config] .client-runtime label { margin:0 0 14px; }
+[data-client-config] .client-runtime select { min-width:0; max-width:100%; }
+[data-client-config] .client-runtime:has(> .wsl-accounts-panel:not([hidden])) {
+  background:var(--ui-surface); border-radius:var(--ui-radius-card); padding:18px;
+}
+#accounts-content [data-client-pane="connection"] > :not([hidden]) { margin:0 0 12px; }
+#accounts-content [data-client-pane="program"] details { margin:14px 0 0; border-top:1px solid var(--ui-hairline); }
+#accounts-content [data-client-pane="quota"] h3 { margin-bottom:10px; }
+#accounts-content .accounts-quota-continuation { padding-top:6px; margin-top:16px; border-top:1px solid var(--ui-hairline); }
 @media(max-width:950px) {
-  #client-config-header:not([hidden],:empty) { grid-template-columns:minmax(0,1fr) }
+  .client-settings-bar .ui-segment button { padding-inline:8px; }
 }
-body[data-active-tab="accounts"] [data-client-config]>article, body[data-active-tab="accounts"] article[data-client-config] { border:0; border-radius:var(--ui-radius-card); background:var(--ui-surface); padding:20px; margin-bottom:16px }
-.account-compact > .cli-access-panel { padding-top:8px }
+@media(max-width:790px) {
+  .client-identity { grid-template-columns:minmax(0,1fr); }
+  .client-access-state { margin-left:38px; }
+  .client-settings-bar .ui-segment button { min-width:0; white-space:normal; overflow-wrap:anywhere; }
+}
 #accounts-content .accounts-native-runtime:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
 #accounts-content .accounts-native-runtime > :is(h3,p) { flex-basis:100%; min-width:0; margin:0; overflow-wrap:anywhere }
 #accounts-content.access-disabled .accounts-runtime-setup { display:none; }
+#accounts-content .accounts-native-runtime:not([hidden]) + [data-client-initialize] { display:none; }
+[data-antigravity-management] .project-picker-model-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+[data-client-connection-modes] [data-client-initialize] { margin-top:12px; }
 body[data-active-tab="accounts"] #accounts-content .accounts-quota-continuation .check { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
