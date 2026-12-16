@@ -182,8 +182,8 @@ async function main(){
       document.getElementById('bark-enabled').checked=false;
       document.getElementById('bark-key').value='synthetic-bark-key';document.getElementById('notice-form').requestSubmit()`);
     await until(()=>client.evaluate("!document.getElementById('notice-dialog').open&&snapshot.notifications.hasBarkKey"),'Bark save');
-    await client.evaluate("document.getElementById('session-hours').value='0';document.getElementById('session-hours').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('settings').requestSubmit()");
-    await until(()=>client.evaluate("!dirty&&snapshot.auth.sessionHours===0"),'Settings save');
+    await client.evaluate(`(${saveAllowlist.sessionHours})(0)`);
+    await until(()=>client.evaluate("!document.getElementById('device-dialog').open&&!dirty&&snapshot.auth.sessionHours===0"),'Web login duration save');
     assert.equal(await client.evaluate('snapshot.notifications.enabled'),false);
     assert.equal(await client.evaluate('snapshot.notifications.barkEnabled'),false);
     assert.equal(await client.evaluate('snapshot.notifications.hasBarkKey'),true);
@@ -191,6 +191,7 @@ async function main(){
     assert.equal(await client.evaluate('snapshot.auth.sessionHours'),0);
     assert.equal(await client.evaluate("document.getElementById('bark-key').value"),'');
     assert.equal(await client.evaluate("document.getElementById('bark-key').type"),'password');
+    await client.evaluate("document.querySelector('[data-tab=notifications]').click()");
     screenshots.push(await screenshot('notifications'));
     const policy=await client.evaluate(`(${saveAllowlist})('127.0.0.1')`);
     assert.equal(policy.allowlistEnabled,true);

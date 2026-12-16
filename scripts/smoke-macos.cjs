@@ -76,9 +76,10 @@ async function main(){
         const deadline=Date.now()+10000;
         while((typeof snapshot==='undefined'||!snapshot)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,100));
         if(typeof snapshot==='undefined'||!snapshot)throw Error('Bundled worker did not return a snapshot');
+        const sessionHours=await (${saveAllowlist.sessionHours})();
         await (${saveAllowlist})('192.0.2.7');
         return {accounts:typeof AccountsPanel==='function'&&typeof window.bridgeDesktop.accounts==='function',deviceOverflow:document.documentElement.scrollWidth>innerWidth,directory:snapshot.dataDir,running:snapshot.runtime.running,notifications:snapshot.notifications.enabled,
-          sessionHours:document.getElementById('session-hours').value,devices:await window.bridgeDesktop.devices({action:'list'}),
+          sessionHours,devices:await window.bridgeDesktop.devices({action:'list'}),
           barkEnabled:snapshot.notifications.barkEnabled,barkServer:document.getElementById('bark-server').value,
           barkKeyType:document.getElementById('bark-key').type,barkTest:!!document.getElementById('test-bark'),
           pushplusEnabled:snapshot.notifications.pushplusEnabled,pushplusToken:snapshot.notifications.pushplusToken,

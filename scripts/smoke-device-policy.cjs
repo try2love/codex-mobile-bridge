@@ -24,3 +24,27 @@ module.exports = async function saveAllowlist(ip) {
   if (action('save') || dialog.open) throw Error('IP rules were not saved');
   return (await window.bridgeDesktop.devices({action: 'list'}, dataDir)).policy;
 };
+
+// The session duration is edited in the device dialog, separately from IP policy.
+module.exports.sessionHours = async function sessionHours(value) {
+  const root = document.getElementById('device-content');
+  const dialog = document.getElementById('device-dialog');
+  document.querySelector('[data-tab="devices"]').click();
+  const end = Date.now() + 5000;
+  while (root.inert && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 50));
+  if (root.inert) throw Error('Device management timed out');
+  root.querySelector('[data-act="auth"]').click();
+  root.querySelector('[data-act="hours"]').click();
+  const input = dialog.querySelector('input[name="hours"]');
+  if (!dialog.open || !input) throw Error('Web login duration editor did not open');
+  const original = input.value;
+  if (value === undefined) {
+    dialog.close();
+    document.getElementById('page-back').click();
+  } else {
+    input.value = String(value);
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+    input.form.requestSubmit();
+  }
+  return original;
+};
