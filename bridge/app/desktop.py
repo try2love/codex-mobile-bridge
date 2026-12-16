@@ -236,7 +236,7 @@ class Desktop:
                                        lan_addresses=static_addresses) if runtime['running'] else []
         notifications = settings(self.data_dir)
         from bridge.features.accounts.secrets import pending_migrations
-        return {'preferences': preferences, 'auth': {'username': config['auth'].get('username', 'admin'), 'mode': config['auth']['mode'], 'sessionHours': config['auth'].get('sessionHours', 12)},
+        return {'preferences': preferences, 'auth': self.visible_auth(config['auth']),
                 'passwordRevision': password_revision(config['auth']),
                 'origins': config.get('origins', []), 'notifications': self.visible_notifications(notifications),
                 'notificationUrls': notification_urls,
@@ -357,7 +357,12 @@ class Desktop:
         return {**saved, 'running': False}
 
     @staticmethod
-    def _validate_login(auth, connections, revoke, default_hours=12):
+    def visible_auth(auth):
+        return {'username': auth.get('username', 'admin'), 'mode': auth['mode'],
+                **{key: auth.get(key, default) for key, default in Auth.LIFETIMES.items()}}
+
+    @staticmethod
+    def _validate_login(auth, connections, revoke):
         from bridge.app.network_settings import validate_funnel_auth
         username = auth.get('username')
         if auth.get('mode') not in ('password', 'none') or not isinstance(username, str) or not username.strip() or len(username) > 200:
@@ -365,7 +370,8 @@ class Desktop:
         validate_funnel_auth(auth, connections)
         if type(revoke) is not bool:
             raise FieldError('设备撤销选项格式不正确', 'revoke-bound-devices')
-        return at_field('session-hours', session_hours, auth.get('sessionHours', default_hours))
+        return {key: at_field(key.replace('Hours', '-hours'), session_hours, auth[key])
+                for key in Auth.LIFETIMES if key in auth}
 
     def _publish_auth(self, config, old_auth, preserve):
         if preserve:
@@ -494,7 +500,7 @@ class Desktop:
         auth = value.get('auth')
         password, revoke = (auth.get('password', ''), auth.get('revokeBoundDevices', True)) if auth is not None else ('', True)
         if auth is not None:
-            hours = self._validate_login(auth, preferences['connections'], revoke, old_auth.get('sessionHours', 12))
+            lifetimes = self._validate_login(auth, preferences['connections'], revoke)
             if not isinstance(password, str) or (password and not 12 <= len(password) <= 1000):
                 raise FieldError('新密码至少需要 12 个字符', 'password')
             preserve_bound_devices = (bool(password) and not revoke and old_auth.get('mode') == 'password'
@@ -502,7 +508,6 @@ class Desktop:
             if preserve_bound_devices and (self.status()['running'] or self.status()['portOccupied']):
                 raise ValueError('请先停止网关再更改密码并保留手机绑定')
         else:
-            hours = old_auth.get('sessionHours', 12)
             preserve_bound_devices = False
         origins = value.get('origins', config.get('origins', []))
         if not isinstance(origins, list):
@@ -523,7 +528,7 @@ class Desktop:
         if 'notifications' in value:
             save_settings(self.data_dir, value['notifications'])
         if auth is not None:
-            config['auth'].update(mode=auth['mode'], username=auth['username'].strip(), sessionHours=hours)
+            config['auth'].update(mode=auth['mode'], username=auth['username'].strip(), **lifetimes)
             if password:
                 config['auth'].update(password_record(password))
         network_settings.update_config(config, preferences, origins)
@@ -842,24 +847,19 @@ class Desktop:
                 'deliveryTargets': Desktop.delivery_targets(notifications)}
 
     def auth_settings(self, changes):
-        allowed = {'mode', 'username', 'sessionHours'}
+        allowed = {'mode', 'username', *Auth.LIFETIMES}
         if not isinstance(changes, dict) or not changes or set(changes) - allowed:
             raise ValueError('登录设置格式不正确')
         with session_file_lock(self.data_dir/'network-settings'), session_file_lock(self.config_path):
             preferences = self.preferences()
             config = self.config()
             old_auth = dict(config['auth'])
-            merged = {
-                'mode': changes.get('mode', old_auth.get('mode', 'password')),
-                'username': changes.get('username', old_auth.get('username', 'admin')),
-                'sessionHours': changes.get('sessionHours', old_auth.get('sessionHours', 12)),
-            }
-            hours = self._validate_login(merged, preferences['connections'], True, old_auth.get('sessionHours', 12))
-            config['auth'].update(mode=merged['mode'], username=merged['username'].strip(), sessionHours=hours)
+            merged = {**self.visible_auth(old_auth), **changes}
+            lifetimes = self._validate_login(merged, preferences['connections'], True)
+            config['auth'].update(mode=merged['mode'], username=merged['username'].strip(), **lifetimes)
             self._publish_auth(config, old_auth, False)
             return {
-                'auth': {'username': config['auth']['username'], 'mode': config['auth']['mode'],
-                         'sessionHours': config['auth']['sessionHours']},
+                'auth': self.visible_auth(config['auth']),
                 'passwordRevision': password_revision(config['auth']),
             }
 

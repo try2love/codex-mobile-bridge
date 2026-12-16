@@ -128,7 +128,7 @@ function renderPairingEntry(entry){
   entry.summary.textContent=t('扫码选择会话')+' '+new URL(entry.url).host+(entry.running?'':' ('+t('网关未启动')+')');
   entry.status.textContent=message?t(message):active?t('剩余有效时间：')+time:'';
   entry.hint.textContent=t('使用新版手机 App 扫码，选择要保存到手机的会话，核对下载量后开始传输。');
-  entry.privacy.textContent=t('二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图；收起或刷新会撤销旧码。手机 App 绑定后可持续使用，直到退出登录或在“登录设备”中撤销；浏览器遵循登录有效期设置。');
+  entry.privacy.textContent=t('二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图。收起或刷新会撤销旧码。扫码后的登录时长以“登录与设备”中的有效期设置为准。');
 }
 function renderPairing(){for(const entry of qrEntries.values())renderPairingEntry(entry);}
 function refreshPairing(entry){

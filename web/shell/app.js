@@ -347,8 +347,11 @@ new MutationObserver(()=>window.BridgeUpdates?.sync()).observe($('app'),{attribu
 window.addEventListener('resize',()=>window.BridgeUpdates?.sync());
 for(const event of ['bridge-logged-out','bridge-auth-lost'])document.addEventListener(event,()=>window.BridgeUpdates?.suspend());
 let loginStatus={attemptsRemaining:5,attemptLimit:5,blocked:false};
+let rememberHours=168;
 function renderLoginStatus(status=loginStatus){
   loginStatus=status||loginStatus;
+  $('remember-duration').textContent=rememberHours===0?t('记住登录（不自动过期）'):
+    t('记住登录（闲置 {duration}后过期）').replace('{duration}',BridgeI18n.loginDuration(rememberHours));
   $('login-attempts').textContent=loginStatus.blocked?t('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。'):t('剩余尝试次数：')+loginStatus.attemptsRemaining+'/'+loginStatus.attemptLimit+t('；连续输错 5 次将封禁此 IP。');
   $('login-button').disabled=loginStatus.blocked;
 }
@@ -369,6 +372,7 @@ async function start(pairingToken=null){
   if(passwordLogin){address.searchParams.delete('login');history.replaceState(null,'',address.pathname+address.search+address.hash);}
   if(!passwordLogin&&pairingToken===null&&await window.BridgeHotOffline?.startCloud())return;
   const auth=window.BridgeBootstrap?.readAuth?await window.BridgeBootstrap.readAuth(signal=>api('/api/auth',undefined,signal)):await api('/api/auth');
+  rememberHours=auth.rememberHours??168;
   const language=window.BridgeNativeLanguage?.value||auth.uiLanguage;
   if(['en','zh'].includes(language)){$('phone-language').value=language;$('phone-language').onchange();}
   if(passwordLogin){csrf=auth.csrf;showLogin(auth.passwordless,auth.loginStatus);return;}

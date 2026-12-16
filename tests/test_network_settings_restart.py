@@ -197,7 +197,8 @@ class NetworkSettingsTests(unittest.TestCase):
         self.assertEqual((app.data_dir/'desktop.json').read_bytes(), prefs)
         self.assertNotIn('password', app.read_credentials({}))
         self.assertNotIn('temporary-test-password', app.config_path.read_text(encoding='utf-8'))
-        self.assertEqual(app.snapshot()['auth'], {'mode': 'none', 'username': 'other', 'sessionHours': 48})
+        self.assertEqual(app.snapshot()['auth'], {'mode': 'none', 'username': 'other', 'sessionHours': 48,
+                                                  'rememberHours': 168, 'mobileHours': 0})
         with self.assertRaisesRegex(ValueError, '不同的新密码'):
             app.change_password(self.password_edit(revokeBoundDevices=True))
         later = app.snapshot()

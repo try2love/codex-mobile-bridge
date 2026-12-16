@@ -648,6 +648,7 @@ class Handler(BaseHTTPRequestHandler):
                 discovery = getattr(self.server, 'connection_discovery', None)
                 return self.output(200, {"uiLanguage": self.server.ui_language(), "authenticated": bool(session), "trustedDevice": bool(session and session.get("trustedDevice")), "csrf": session["csrf"] if session else None,
                                          "loginStatus": self.server.auth.login_status(self.client()["ip"]),
+                                         "rememberHours": self.server.auth.remember_hours,
                                          "instanceId": self.server.instance_id, "cookieName": self.server.auth.cookie_name,
                                          **({'draftIdentity': self.server.auth.draft_identity, 'sessionSync': self.server.auth.session_sync} if session else {'authStatus': self.rejection()}),
                                          **({'displayPreferences': {'version': 1, 'gatewayId': self.server.display_gateway_id, 'sync': True}} if session else {}),

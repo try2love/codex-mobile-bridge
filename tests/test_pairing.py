@@ -66,6 +66,20 @@ class PairingTests(unittest.TestCase):
         self.auth.manage({'action': 'revoke', 'id': self.auth.key(token)})
         self.assertIsNone(self.auth.get(token))
 
+    def test_scan_starts_mobile_lifetime_at_redemption(self):
+        self.auth = Auth({'mode': 'none', 'mobileHours': 1})
+        self.pairing = Pairing(self.auth, {ORIGIN})
+        with patch('bridge.features.auth.pairing.time.time', return_value=1000):
+            grant = self.grant()
+        with patch('bridge.features.auth.pairing.time.time', return_value=1050):
+            token, row = self.pairing.exchange(grant['url'].split('#pair=')[1], ORIGIN,
+                                               '192.0.2.7', 'BridgeMobile/1-HarmonyOS')
+            self.assertEqual(row['expires'], 4650)
+            self.assertTrue(row['trustedDevice'])
+        with patch('bridge.features.auth.auth.time.time', return_value=4650):
+            self.assertFalse(self.auth.session_active(self.auth.key(token)))
+            self.assertFalse(self.auth.manage({})['sessions'])
+
     def test_concurrent_redemption_has_exactly_one_winner(self):
         grant = self.grant()
         def redeem(_):

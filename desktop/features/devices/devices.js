@@ -273,8 +273,17 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       ),
     ];
   }
+  const lifetimes = {
+    hours: {key: 'sessionHours', fallback: 12, title: '网页登录有效期',
+      hint: '默认 12 小时，最多 87600 小时。填 0 表示网关不设到期时间，浏览器仍可能清理登录凭据。'},
+    rememberHours: {key: 'rememberHours', fallback: 168, title: '记住登录有效期',
+      hint: '按闲置时间计算，访问网页时自动续期。默认 168 小时（7 天），最多 87600 小时。填 0 表示不自动过期。'},
+    mobileHours: {key: 'mobileHours', fallback: 0, title: '手机 App 登录有效期',
+      hint: '从登录或扫码绑定时起算，使用中也会到期。到期后需重新登录或扫码。最多 87600 小时，默认 0 表示不自动过期。'},
+  };
   function auth({login: {saved, funnel}}) {
-    const {mode, username, sessionHours: hours} = saved.auth;
+    const {mode, username} = saved.auth;
+    const duration = ({key, fallback}) => BridgeI18n.loginDuration(saved.auth[key] ?? fallback);
     const none = mode === 'none';
     return [
       group(
@@ -289,9 +298,11 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       ),
       group(
         '登录有效期',
-        row('hours', '普通网页登录', 'clock', Number(hours) ? count('{n} 小时', hours) : t('不自动过期')) +
-          row('', '记住登录', 'pc', t('闲置 7 天后过期'), '访问网页时自动续期') +
-          row('', '手机 App', 'phone', t('持续信任'), '登录或扫码绑定后生效'),
+        row('hours', '普通网页登录', 'clock', duration(lifetimes.hours)) +
+          row('rememberHours', '记住登录', 'pc', duration(lifetimes.rememberHours),
+            saved.auth.rememberHours === 0 ? '' : '访问网页时自动续期') +
+          row('mobileHours', '手机 App', 'phone', duration(lifetimes.mobileHours), '从登录或扫码绑定时起算'),
+        t('新有效期适用于网关重启后的新登录和新绑定。'),
       ),
     ];
   }
@@ -475,15 +486,17 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function editLogin(name, saved) {
     const isName = name === 'username';
+    const duration = lifetimes[name];
+    const current = isName ? saved.auth.username : saved.auth[duration.key] ?? duration.fallback;
     const attrs = isName
-      ? {required: true, maxlength: 200, autocomplete: 'off', value: saved.auth.username || ''}
-      : {type: 'number', min: 0, max: 87600, step: 1, required: true, value: String(saved.auth.sessionHours ?? 12)};
+      ? {required: true, maxlength: 200, autocomplete: 'off', value: current || ''}
+      : {type: 'number', min: 0, max: 87600, step: 1, required: true, value: String(current)};
     const hint = isName
       ? '修改账号会使现有登录失效，包括已绑定的手机。'
-      : '默认 12 小时，最多 87600 小时。填 0 表示网关不设到期时间，浏览器仍可能清理登录凭据。';
+      : duration.hint;
     const block = field(name, isName ? '账号' : '登录有效期（小时）', attrs);
     const input = block.querySelector('input');
-    ask(isName ? '修改账号' : '网页登录有效期', [block, sub(hint)], '保存', (form) => {
+    ask(isName ? '修改账号' : duration.title, [block, sub(hint)], '保存', (form) => {
       const raw = form.elements[name].value.trim();
       if (isName) {
         if (!raw) return t('请填写账号');
@@ -492,8 +505,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       }
       const hours = Number(raw);
       if (!raw || !Number.isInteger(hours) || hours < 0 || hours > 87600) return t('请输入 0～87600 之间的整数');
-      if (hours === (saved.auth.sessionHours ?? 12)) return;
-      return login.saveAuth(saved, {sessionHours: hours});
+      if (hours === current) return;
+      return login.saveAuth(saved, {[duration.key]: hours});
     });
     input.focus();
     input.select();
@@ -538,7 +551,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     const {saving, saved, funnel} = login.read();
     if (saving || !saved) return;
     if (action === 'creds' && saved.credentialsAvailable && saved.auth.mode === 'password') return viewPassword(saved);
-    if (action === 'username' || action === 'hours') return editLogin(action, saved);
+    if (action === 'username' || Object.hasOwn(lifetimes, action)) return editLogin(action, saved);
     if (action === 'mode') {
       const mode = saved.auth.mode;
       const hint = funnel ? funnelNote : '切换登录方式会使现有登录失效。免密访问时，能访问网关的人无需密码即可登录。';

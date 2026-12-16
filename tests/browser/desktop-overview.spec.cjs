@@ -955,6 +955,39 @@ deviceTest(
   },
 );
 deviceTest(
+  'session duration rows save independently and preserve zero and validation boundaries',
+  async ({page, click, action, dialog, field, fill, content, shot}) => {
+    await click(devicesTab, 'auth');
+    await expect(action('hours')).toContainText('12 小时');
+    await expect(action('rememberHours')).toContainText('7 天');
+    await expect(action('mobileHours')).toContainText('不自动过期');
+    await click('rememberHours');
+    await expect(field).toHaveValue('168');
+    await fill('1.5');
+    await expect(dialog).toBeVisible();
+    await fill('87601');
+    await expect(dialog).toBeVisible();
+    await fill('36');
+    await expect(action('rememberHours')).toContainText('36 小时');
+    await click('mobileHours');
+    await expect(field).toHaveValue('0');
+    await fill('24');
+    await expect(action('mobileHours')).toContainText('1 天');
+    await expect(action('hours')).toContainText('12 小时');
+    await click('back', 'auth', 'rememberHours');
+    await expect(field).toHaveValue('36');
+    await fill('0');
+    await expect(action('rememberHours')).toContainText('不自动过期');
+    await shot('durations');
+    await click(english);
+    await expect(action('mobileHours')).toContainText('1 day');
+    await expectNoOverflow(content);
+    expect(await page.evaluate(() => overviewFixture.calls.logins.map(item => item.changes))).toEqual([
+      {rememberHours: 36}, {mobileHours: 24}, {rememberHours: 0},
+    ]);
+  },
+);
+deviceTest(
   'login saves the password independently of startup settings and login drafts',
   async ({page, click, find, fill, dialog, submit, shot}) => {
     await page.evaluate(() => {

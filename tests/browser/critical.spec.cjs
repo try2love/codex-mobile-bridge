@@ -316,14 +316,26 @@ test('quota account switch stays below native connection and syncs across gatewa
   await other.close();
 });
 
+test('remembered login describes the configured idle window and handles older gateways', async ({page}) => {
+  let rememberHours;
+  await page.route('**/api/auth', route => route.fulfill({json: {authenticated: false, passwordless: false, rememberHours}}));
+  for (const [hours, text] of [[undefined, '7 天'], [1, '1 小时'], [0, '不自动过期'], [48, '2 天']]) {
+    rememberHours = hours;
+    await ready(page);
+    await expect(page.locator('.remember-login')).toContainText(text);
+    await expect(page.locator('#remember-login')).toBeChecked();
+  }
+});
+
 test('login status follows language changes without resetting attempts or credentials', async ({page}) => {
   await page.route('**/api/auth', route => route.fulfill({json: {
-    authenticated: false, passwordless: false,
+    authenticated: false, passwordless: false, rememberHours: 36,
     loginStatus: {attemptsRemaining: 3, attemptLimit: 5, blocked: false},
   }}));
   await ready(page);
   await page.locator('#password').fill('synthetic-unsent-password');
   await page.locator('#phone-language').selectOption('en');
+  await expect(page.locator('.remember-login')).toContainText('36 hours');
   await expect(page.locator('#login-attempts')).toHaveText('Attempts remaining: 3/5; 5 consecutive failures will block this IP.');
   await page.locator('#phone-language').selectOption('zh');
   await expect(page.locator('#login-attempts')).toHaveText('剩余尝试次数：3/5；连续输错 5 次将封禁此 IP。');
@@ -333,6 +345,7 @@ test('login status follows language changes without resetting attempts or creden
   await expect(page.locator('#password')).toHaveValue('synthetic-unsent-password');
   await expect(page.locator('#login-button')).toBeEnabled();
   await page.evaluate(() => renderLoginStatus({attemptsRemaining: 0, attemptLimit: 5, blocked: true}));
+  await expect(page.locator('.remember-login')).toContainText('36 hours');
   await expect(page.locator('#login-attempts')).toHaveText( 'This IP is blocked. Unblock it under Login devices in the desktop gateway app.');
   await page.locator('#phone-language').selectOption('zh');
   await expect(page.locator('#login-attempts')).toHaveText('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。');

@@ -121,10 +121,16 @@ const en={
   "登录有效期": "Session duration",
   "普通网页登录": "Standard web login",
   "{n} 小时": "{n} hours",
-  "闲置 7 天后过期": "Expires after 7 inactive days",
+  "1 小时": "1 hour",
+  "1 天": "1 day",
+  "{n} 天": "{n} days",
+  "记住登录有效期": "Remembered login duration",
+  "手机 App 登录有效期": "Mobile app session duration",
   "访问网页时自动续期": "Renews on each visit",
-  "持续信任": "Trusted indefinitely",
-  "登录或扫码绑定后生效": "After sign-in or QR pairing",
+  "从登录或扫码绑定时起算": "Starts at sign-in or QR pairing",
+  "新有效期适用于网关重启后的新登录和新绑定。": "After the gateway restarts, these durations apply to new logins and pairings.",
+  "按闲置时间计算，访问网页时自动续期。默认 168 小时（7 天），最多 87600 小时。填 0 表示不自动过期。": "Each visit renews the idle timeout. The default is 168 hours (7 days). Enter up to 87,600 hours, or 0 for no automatic expiry.",
+  "从登录或扫码绑定时起算，使用中也会到期。到期后需重新登录或扫码。最多 87600 小时，默认 0 表示不自动过期。": "Starts at sign-in or QR pairing and expires even during use. Sign in or scan again when it expires. Enter up to 87,600 hours. The default of 0 disables automatic expiry.",
   "已保存，下次启动网关时生效。": "Saved. Takes effect on next gateway start.",
   "请输入 0～87600 之间的整数": "Enter a whole number between 0 and 87600",
   "登录设置格式不正确": "Invalid sign-in settings format",
@@ -2858,7 +2864,8 @@ const en={
 "通知链接优先打开手机 App":"Open notification links in the mobile app",
 "请先在手机 App 保存对应网关。Bark 等通道可跳转到 App；未安装 App 时请关闭此选项，继续使用网页链接。":"Save this gateway in the mobile app first. Supported notification channels can open the app. Turn this off to keep using web links.",
 
-"记住登录（闲置 7 天后过期）":"Remember me (expires after 7 inactive days)",
+"记住登录（闲置 {duration}后过期）":"Remember me (expires after {duration} of inactivity)",
+"记住登录（不自动过期）":"Remember me (no automatic expiry)",
 "记住密码选项格式不正确":"Invalid remember-me option",
 "剩余尝试次数：":"Attempts remaining: ",
 "；连续输错 5 次将封禁此 IP。":"; 5 consecutive failures will block this IP.",
@@ -3566,7 +3573,7 @@ const en={
   "二维码已过期，请刷新。": "QR code expired. Please refresh.",
   "剩余有效时间：": "Expires in: ",
   "使用手机 App 的“扫码连接电脑”扫描后即可登录，无需输入网关密码。也可以使用手机相机在浏览器中打开。手机需要能访问此地址。": "Use Scan to connect in the mobile App to sign in without a gateway password, or scan with your phone camera to open in a browser. Your phone must be able to reach this address.",
-  "二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图；收起或刷新会撤销旧码。手机 App 绑定后可持续使用，直到退出登录或在“登录设备”中撤销；浏览器遵循登录有效期设置。": "Valid for 5 minutes and one use. Anyone with this code can sign in: keep it private. Collapsing or refreshing revokes it. The mobile App stays signed in until you sign out or revoke it in Signed-in devices. Browsers follow the configured session duration.",
+  "二维码 5 分钟内有效，仅可使用一次。持有码即可登录，请勿分享截图。收起或刷新会撤销旧码。扫码后的登录时长以“登录与设备”中的有效期设置为准。": "This code works once for 5 minutes. Anyone with the code can sign in. Keep screenshots private. Collapsing or refreshing revokes the code. Session duration follows your Login and devices settings.",
   "二维码已失效或已使用，请在电脑上刷新二维码，或使用账号密码登录": "This QR code has expired or was already used. Refresh it on your computer, or sign in with your username and password.",
   "回环地址不能用于手机扫码，请开启局域网或外网连接": "Loopback addresses cannot be used from a phone. Enable a LAN or public connection.",
   "请重新启动网关以启用扫码登录": "Restart the gateway to enable QR sign-in",
@@ -4385,7 +4392,6 @@ const en={
   "任务尚未写入聊天记录。": "This task has not been saved to chat history yet.",
   "设置": "Settings",
   "Language / 语言": "Language",
-  "记住登录（闲置 7 天后过期）": "Remember me (expires after 7 days of inactivity)",
   "新建": "New",
   "最近交互": "Recent",
   "权限": "Permissions",
@@ -5118,6 +5124,12 @@ function translateEnglish(source){
   return source;
 }
 function t(source){return lang==='en'?translateEnglish(source):(zh[source]??source);}
+function loginDuration(hours){
+  if(hours===0)return t('不自动过期');
+  if(hours===1)return t('1 小时');
+  if(hours===24)return t('1 天');
+  return hours%24===0?t('{n} 天').replace('{n}',hours/24):t('{n} 小时').replace('{n}',hours);
+}
 function apply(root=document){
   document.documentElement.lang=lang==='en'?'en':'zh-CN';
   root.querySelectorAll('[data-i18n]').forEach(node=>{const value=t(node.dataset.i18n);if(node.children?.length){const text=[...node.childNodes].find(n=>n.nodeType===3);if(text)text.textContent=value;}else node.textContent=value;});
@@ -5126,6 +5138,6 @@ function apply(root=document){
 }
 function setLanguage(value){lang=value==='en'?'en':'zh';try{localStorage.setItem('bridge-language',lang);}catch{}if(typeof document!=='undefined'&&typeof CustomEvent!=='undefined')document.dispatchEvent(new CustomEvent('bridge-language',{detail:lang}));}
 function source(text){return Object.hasOwn(en,text)?text:zh[text];}
-return {t,translateEnglish,apply,setLanguage,source,language:()=>lang,locale:()=>lang==='en'?'en-US':'zh-CN',dictionary:en};
+return {t,translateEnglish,apply,setLanguage,source,loginDuration,language:()=>lang,locale:()=>lang==='en'?'en-US':'zh-CN',dictionary:en};
 })();
 if(typeof module!=='undefined')module.exports=BridgeI18n;
