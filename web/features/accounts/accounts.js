@@ -434,11 +434,22 @@ class AccountsPanel {
     this.sshHosts.append(this.node('h3','SSH 连接'));
     for(const host of hosts){
       const row=this.node('div',undefined,'account-bucket'),name=this.node('strong');name.textContent=host.label;
-      const status=this.node('p',undefined,'account-muted'),labels={online:'可连接',offline:'连接不可用',checking:'正在重试连接…',unknown:'尚未检查'};
+      const status=this.node('p',undefined,'account-muted'),labels={online:'可连接',offline:'连接不可用',checking:'正在重试连接…',unknown:'尚未检查',disabled:'已关闭'};
       status.textContent=this.text(labels[host.state]||labels.unknown);
       if(host.state==='offline'&&host.nextRetryAt)status.textContent+=' · '+this.text('下次自动重试：')+this.shortTime(host.nextRetryAt,true);
-      const retry=this.button('重试 SSH 连接',()=>this.perform({action:'retrySsh',host:host.host}));retry.disabled=this.busy||host.state==='checking';
-      row.append(name,status,retry);this.sshHosts.append(row);
+      if(typeof host.enabled==='boolean'&&host.identity){
+        const label=this.node('label',undefined,'account-ssh-label'),toggle=this.node('input',undefined,'account-ssh-toggle');
+        toggle.type='checkbox';toggle.setAttribute('role','switch');toggle.checked=host.enabled;
+        toggle.disabled=this.busy||(!this.desktop&&this.value.canManageDesktop===false)||!['idle','complete','restored','failed'].includes(this.value.switch?.phase||'idle');
+        toggle.onchange=()=>this.perform({action:'setSshEnabled',host:host.host,identity:host.identity,enabled:toggle.checked});
+        label.append(name,toggle);row.append(label);
+      }else row.append(name);
+      row.append(status);
+      if(host.enabled!==false){
+        const retry=this.button('重试 SSH 连接',()=>this.perform({action:'retrySsh',host:host.host}));retry.disabled=this.busy||host.state==='checking';
+        row.append(retry);
+      }
+      this.sshHosts.append(row);
     }
   }
   render(){
@@ -451,7 +462,7 @@ class AccountsPanel {
     this.toolsTitle.textContent=this.text(value.scope==='profile'?'账号提醒':'提醒与 Codex Desktop 更新');
     this.updates.hidden=value.scope==='profile';
     if(this.desktopSettings)this.desktopSettings.hidden=value.scope==='profile';
-    if(this.recover)this.recover.hidden=value.scope==='profile';
+    if(this.recover)this.recover.hidden=value.scope==='profile'||external||value.switch?.phase!=='interrupted';
     this.tools.hidden=value.scope==='wsl';
     this.managementNotice.textContent=[value.scopeLabel,value.scope==='profile'?value.codexHome:'',this.text(value.management?.reason||'')].filter(Boolean).join(' · ');this.managementNotice.hidden=!external&&value.scope!=='profile';
     if(this.managementMode){this.managementMode.value=value.management?.mode||'auto';this.managementMode.disabled=this.busy;}
@@ -472,12 +483,15 @@ class AccountsPanel {
       const loaded=({loaded:'本次 Codex 已加载接入组件。','not-loaded':'接入组件尚未加载；下次启动 Codex 时生效。',starting:'正在加载 Codex 接入组件。',unavailable:'本次 Codex 接入尚未核验，请检查连接状态。'})[runtime.currentLaunch.state];
       if(loaded){this.runtimeRegistration.hidden=false;this.runtimeRegistration.textContent+=' '+this.text(loaded);}
     }
-    this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':'重新准备连接');
-    this.initializeRuntime.disabled=this.busy||switching||(!this.desktop&&value.canManageDesktop===false);
+    const blocked=this.busy||switching||(!this.desktop&&value.canManageDesktop===false);
+    const repair=registrationError||registration?.state==='failed'||runtime.currentLaunch?.state==='not-loaded';
+    this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':repair&&preparation.state==='ready'?'修复自动接入':'重新准备连接');
+    this.initializeRuntime.hidden=!runtime.disabled&&!runtime.error&&preparation.state==='ready'&&!repair;
+    this.initializeRuntime.disabled=blocked||this.initializeRuntime.hidden||(!runtime.disabled&&['preparing','checking','waiting'].includes(preparation.state));
     this.forceInitializeRuntime.hidden=!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
-    this.forceInitializeRuntime.disabled=this.initializeRuntime.disabled;
+    this.forceInitializeRuntime.disabled=blocked;
     this.releaseRuntime.hidden=runtime.releaseSupported!==true||runtime.disabled===true||runtime.configured!==true;
-    this.releaseRuntime.disabled=this.initializeRuntime.disabled;
+    this.releaseRuntime.disabled=blocked;
     const resetAccount=this.accountRows().find(row=>row.id===this.resetAccountId);
     if(this.resetDialog?.open&&(switching||!resetAccount||this.resetAccountKey&&this.resetAccountKey!==resetAccount.accountKey))this.resetDialog.close();
     this.status.textContent=this.text(labels[phase]||phase)+(value.switch?.error?' · '+this.text(value.switch.error):'');

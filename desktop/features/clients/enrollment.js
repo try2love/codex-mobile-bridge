@@ -6,15 +6,27 @@ const ClientEnrollment=(()=>{
     '用此电脑的浏览器授权 DeepSeek。登录完成后，当前接入保持不变。':'Authorize DeepSeek in your browser. Your current account stays active.',
     '在独立窗口登录 Claude，建议使用邮箱验证码。登录完成后，只退出新窗口所属的 Claude 实例。':'Sign in to the new Claude window, preferably with an email code. When done, quit only that instance.',
     '在浏览器中登录个人 Google 账号。此方式使用本机 Antigravity CLI，现有登录保持不变。':'Sign in to a personal Google account in your browser using the installed Antigravity CLI. Your current sign-in stays active.',
-    '添加用于官方远控的账号。桌面应用的登录可在“当前接入”中保存。':'Add an account for Official Remote. Save your desktop sign-in under Current access.',
+    '在浏览器中授权，保存后可单独切换桌面账号或选择官方远控账号。':'Authorize in your browser, then choose the desktop and Official Remote accounts separately.',
     '登录后只退出新开的 Claude 实例，网关将自动保存。':'After signing in, quit only the new Claude instance to save it automatically.',
     '在浏览器中完成授权，返回后可继续使用当前账号。':'Finish authorization in your browser. Your current account will stay active.',
-    '已保存远控账号，当前连接保持不变。':'Remote account saved. Your current connection is unchanged.',
+    '已保存官方账号，当前登录保持不变。':'Account saved. Your current sign-in is unchanged.',
+    '切换到桌面端':'Use on desktop',
+    '桌面端已切换':'Desktop account switched',
+    '重新授权后可用于桌面端':'Sign in again to use this account on desktop',
+    '请重新授权此账号以用于桌面端':'Sign in again to use this account on desktop.',
+    '请先启动网关，再切换 ZCode 桌面账号':'Start the gateway before switching the ZCode desktop account.',
+    '请先正常退出 ZCode，再切换桌面账号':'Quit ZCode normally, then switch the desktop account.',
+    '无法核验 ZCode 的本机连接，请检查安装后重试':'Check the ZCode installation and try the local connection again.',
+    'ZCode 有任务运行或任务状态尚未确认，请稍后重试':'ZCode tasks are running or their status is unknown. Try again later.',
+    'ZCode 登录状态有变化，请刷新后重试':'ZCode sign-in changed. Refresh and try again.',
+    '此 ZCode 暂不支持桌面登录切换':'This ZCode installation does not support desktop account switching.',
+    '切换未完成，已恢复原桌面登录':'Switch failed. The previous desktop sign-in was restored.',
+    '未能核验桌面登录，请在 ZCode 中检查当前账号':'Could not verify the desktop sign-in. Check the active account in ZCode.',
     '已选择远控账号，可在连接设置中连接。':'Remote account selected. Connect in Connection settings.',
-    '用于官方远控':'Use for Official Remote','远控账号':'Remote accounts','已选择':'Selected',
+    '用于官方远控':'Use for Official Remote','官方远控已选用':'Selected for Official Remote',
     '更新授权':'Update authorization',
     '使用新授权连接官方远控？网关将先验证本机设备。':'Use the new authorization for Official Remote? The gateway will verify this device first.',
-    '从网关移除此远控账号？':'Remove this remote account from the gateway?',
+    '从网关移除此账号？桌面端将保持登录。':'Remove this account from the gateway? ZCode will stay signed in on desktop.',
     '切换官方远控使用的账号？网关将先验证本机设备。':'Change the account for Official Remote? The gateway will verify this device first.',
     '重新打开登录页':'Reopen sign-in page','检查登录状态':'Check sign-in status','移除账号':'Remove account',
     '未能打开独立登录窗口，请重试':'Could not open a separate sign-in window. Try again.',
@@ -524,7 +536,7 @@ const ClientEnrollment=(()=>{
       claude:'在独立窗口登录 Claude，建议使用邮箱验证码。登录完成后，只退出新窗口所属的 Claude 实例。',
       deepseek:'用此电脑的浏览器授权 DeepSeek。登录完成后，当前接入保持不变。',
       antigravity:'在浏览器中登录个人 Google 账号。此方式使用本机 Antigravity CLI，现有登录保持不变。',
-      zcode:'添加用于官方远控的账号。桌面应用的登录可在“当前接入”中保存。'
+      zcode:'在浏览器中授权，保存后可单独切换桌面账号或选择官方远控账号。'
     };
     const box=node('div',null,'enroll-native enroll-official');
     const name=node('input'),status=node('p',null,'account-muted'),actions=node('div',null,'account-actions');
@@ -575,13 +587,15 @@ const ClientEnrollment=(()=>{
       accounts.replaceChildren();
       if(hide)return;
       if(failed){accounts.append(node('p','官方远控账号操作失败，请重试','account-muted'));return;}
-      accounts.append(node('h4','远控账号'));
+      accounts.append(node('h4','官方账号'));
       for(const row of rows){
         const line=node('div',null,'account-actions'),title=node('strong');
         title.textContent=row.name+' · '+(row.provider==='zai'?'Z.AI':'BigModel');
         line.append(title);
+        if(row.canUseDesktop)line.append(button('切换到桌面端',()=>request('login-desktop',{id:row.id}),'primary'));
+        else line.append(node('span','重新授权后可用于桌面端','account-muted'));
         if(row.inUse){
-          line.append(node('span','已选择','account-muted'));
+          line.append(node('span','官方远控已选用','account-muted'));
           if(row.canRefresh)line.append(button('更新授权',()=>{
             if(window.confirm(t('使用新授权连接官方远控？网关将先验证本机设备。')))request('login-apply',{id:row.id});
           }));
@@ -589,7 +603,7 @@ const ClientEnrollment=(()=>{
           line.append(button('用于官方远控',()=>{
             if(window.confirm(t('切换官方远控使用的账号？网关将先验证本机设备。')))request('login-apply',{id:row.id});
           }),button('移除账号',()=>{
-            if(window.confirm(t('从网关移除此远控账号？')))request('login-remove',{id:row.id});
+            if(window.confirm(t('从网关移除此账号？桌面端将保持登录。')))request('login-remove',{id:row.id});
           }));
         }
         accounts.append(line);
@@ -598,7 +612,7 @@ const ClientEnrollment=(()=>{
     }
     function stopTimer(){clearTimeout(timer);timer=null;}
     async function request(action,fields={}){
-      const remoteAction=relay&&['login-apply','login-remove'].includes(action);
+      const remoteAction=relay&&['login-apply','login-desktop','login-remove'].includes(action);
       const available=()=>remoteAction?!panel.disposed&&accounts.isConnected&&accounts.getClientRects().length:active();
       if(busy||!available())return;
       stopTimer();busy=true;loaded=active();failure='';message='';
@@ -622,6 +636,11 @@ const ClientEnrollment=(()=>{
             opened=login.id;
             await panel.request({action:'login-open',id:login.id});
           }else if(action==='login-start')opened='pending';
+        }else if(action==='login-desktop'){
+          if(next.desktopApplied){
+            message='桌面端已切换';
+            await panel.refresh(false);
+          }
         }else if(action==='login-apply'){
           message='已选择远控账号，可在连接设置中连接。';
           panel.remoteChanged?.();
@@ -654,7 +673,7 @@ const ClientEnrollment=(()=>{
       const messages={starting:'正在准备登录',checking:'正在核验登录…',cancelled:'登录已取消',
         waiting:provider==='claude'?'登录后只退出新开的 Claude 实例，网关将自动保存。':'在浏览器中完成授权，返回后可继续使用当前账号。',
         failed:login.error||'登录未完成，请重新添加',
-        complete:relay?'已保存远控账号，当前连接保持不变。':'账号已保存，可在列表中切换。'};
+        complete:relay?'已保存官方账号，当前登录保持不变。':'账号已保存，可在列表中切换。'};
       text(status,relay&&remoteStatus.textContent?'':failure||message||messages[login.phase]||'');
       if(!waiting||busy||!active()){stopTimer();return;}
       if(!timer)timer=setTimeout(()=>{

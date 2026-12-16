@@ -816,11 +816,14 @@ test('SSH retry lives in accounts and preserves other controls',async({page},tes
   await ready(page);
   await page.evaluate(()=>{
     const value={accounts:[],reminders:{},current:{status:'ready',name:'Local account'},switch:{phase:'idle'},
-      sshHosts:[{host:'remote:fixture',label:'Offline SSH',state:'offline',nextRetryAt:Date.now()/1000+60}]};
+      sshHosts:[{host:'remote:fixture',label:'Offline SSH',state:'offline',enabled:true,identity:'stable',nextRetryAt:Date.now()/1000+60}]};
     window.__sshRetryCalls=[];
     accountsPanel.read=async()=>value;
     accountsPanel.request=async request=>{
       window.__sshRetryCalls.push(request);
+      if(request.action==='setSshEnabled'){
+        Object.assign(value.sshHosts[0],{enabled:request.enabled,state:request.enabled?'unknown':'disabled'});return value;
+      }
       value.sshHosts[0].state='checking';return value;
     };
     accountsPanel.accept(value);document.getElementById('accounts-dialog').showModal();
@@ -834,6 +837,11 @@ test('SSH retry lives in accounts and preserves other controls',async({page},tes
   await page.screenshot({path:testInfo.outputPath('ssh-accounts-retry.png')});
   await retry.click();await expect(retry).toBeDisabled();
   expect(await page.evaluate(()=>window.__sshRetryCalls)).toEqual([{action:'retrySsh',host:'remote:fixture'}]);
+  const toggle=dialog.getByRole('switch',{name:'Offline SSH'});
+  await expect(toggle).toBeChecked();
+  await toggle.click();await expect(toggle).not.toBeChecked();await expect(retry).toHaveCount(0);
+  await toggle.click();await expect(toggle).toBeChecked();await expect(retry).toBeEnabled();
+  expect(await page.evaluate(()=>window.__sshRetryCalls.slice(1))).toEqual([false,true].map(enabled=>({action:'setSshEnabled',host:'remote:fixture',identity:'stable',enabled})));
   await expect(dialog.getByRole('button',{name:'刷新',exact:true})).toBeEnabled();
 });
 

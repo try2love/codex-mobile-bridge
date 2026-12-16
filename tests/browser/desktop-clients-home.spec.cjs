@@ -98,6 +98,7 @@ async function openClients(page, browserName) {
             loginMethod:request.loginMethod||provider,canOpen:provider==='deepseek'||provider==='zcode'};
           if(operation==='login-open')return {opened:true};
           if(operation==='login-cancel')return logins[provider]={phase:'cancelled',id};
+          if(operation==='login-desktop')return {...logins[provider],desktopApplied:true};
           if(operation==='login-apply')Object.assign(logins[provider].accounts.find(a=>a.id===id),{inUse:true,canRefresh:false});
           if(operation==='login-remove')logins[provider].accounts=logins[provider].accounts.filter(a=>a.id!==id);
           return logins[provider]||{};
@@ -890,9 +891,8 @@ test('account setup, sign-in, recovery and update actions stay separated when wr
       for(const key of panes){
         await page.locator('[data-client-tab="'+key+'"]').click();
         if(key==='connection'){
-          const recovery=await bounds(root.locator('[data-client-pane=connection] > button:visible').last());
-          const runtime=await bounds(root.locator('.accounts-native-runtime'));
-          distances.push({first:'Runtime',second:'Restore',gap:recovery.y-runtime.bottom});
+          await expect(root.locator('[data-client-pane=connection] > button:visible')).toHaveCount(0);
+          await expect(root.locator('.accounts-native-runtime')).toBeVisible();
         }
         distances.push(...await root.locator('.accounts-native-runtime button:visible, .accounts-management button:visible, .account-actions button:visible').evaluateAll(nodes=>{
           const gaps=[];
@@ -912,7 +912,7 @@ test('account setup, sign-in, recovery and update actions stay separated when wr
         const refresh=await bounds(page.locator('[data-client-refresh]'));
         expect(title.y-refresh.bottom).toBeGreaterThanOrEqual(8);
       }else{
-        expect(distances.length).toBeGreaterThanOrEqual(id==='codex'?7:1);
+        expect(distances.length).toBeGreaterThanOrEqual(id==='codex'?6:1);
         for(const pair of distances)expect(pair.gap,pair.first+' / '+pair.second).toBeGreaterThanOrEqual(8);
       }
       await page.locator('[data-client-tab="accounts"]').click();
@@ -924,6 +924,21 @@ test('account setup, sign-in, recovery and update actions stay separated when wr
   await done();
 });
 
+test('interrupted account recovery is next to its status on every pane and never reruns healthy setup',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{fixture.accountState={switch:{phase:'interrupted'},
+    desktopRuntime:{supported:true,configured:true,releaseSupported:true,preparation:{state:'ready'},launchRegistration:{state:'ready'}}};});
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const root=page.locator('#accounts-content'),restore=root.getByRole('button',{name:'恢复原接入',exact:true});
+  await expect(restore).toBeEnabled();
+  await expect(root.locator('p[role=status] + button').filter({hasText:'恢复原接入'})).toBeVisible();
+  await page.locator('[data-client-tab=connection]').click();
+  await expect(restore).toBeEnabled();
+  await expect(root.getByRole('button',{name:'重新准备连接'})).toHaveCount(0);
+  page.once('dialog',dialog=>dialog.dismiss());await restore.click();
+  expect(await page.evaluate(()=>fixture.calls.accounts.some(v=>v.action==='recover'))).toBe(false);
+  await done();
+});
 test('client settings switch panes without rebuilding editors, changing modes or losing keyboard focus',async ({page,browserName},info)=>{
   const done=await openClients(page,browserName);
   const header=page.locator('#client-config-header'),tabs=header.locator('[data-client-tab]');
@@ -933,7 +948,7 @@ test('client settings switch panes without rebuilding editors, changing modes or
   await page.evaluate(()=>{
     fixture.accountState={
       desktopRuntime:{supported:true,currentLaunch:{state:'loaded'},launchRegistration:{state:'failed',error:'fixture error'}},
-      sshHosts:[{host:'fixture',label:'Fixture SSH',state:'offline'}],
+      sshHosts:[{host:'fixture',label:'Fixture SSH',state:'offline',enabled:true,identity:'stable'}],
     };
   });
   await manage('codex');
@@ -947,9 +962,10 @@ test('client settings switch panes without rebuilding editors, changing modes or
   await editor.fill('draft');
   await page.locator('[data-client-alert]').click();
   await expect(page.getByText('Fixture SSH',{exact:true})).toBeVisible();
+  await expect(page.getByRole('switch',{name:'Fixture SSH'})).toBeChecked();
   await expect(page.locator('#accounts-content .accounts-list')).toBeHidden();
   await expect(page.locator('#accounts-content .accounts-native-runtime')).toContainText('fixture error');
-  await expect(page.locator('#accounts-content').getByRole('button',{name:'恢复原接入'})).toBeVisible();
+  await expect(page.locator('#accounts-content').getByRole('button',{name:'恢复原接入'})).toHaveCount(0);
   await tabs.nth(1).focus();
   await page.evaluate(()=>{fixture.pushClients();});
   await expect(tabs.nth(1)).toBeFocused();
@@ -1422,17 +1438,24 @@ test('official desktop sign-in keeps existing accounts and activates remote acce
       await page.evaluate(id=>{
         const state=fixture.logins[id];
         Object.assign(state,{phase:'complete',savedId:'added',canOpen:false});
-        if(id==='zcode')state.accounts=[{id:'added',provider:'bigmodel',name:'Remote test'}];
+        if(id==='zcode')state.accounts=[{id:'added',provider:'bigmodel',name:'Work',canUseDesktop:true},
+          {id:'legacy',provider:'zai',name:'Legacy',inUse:true,canUseDesktop:false}];
         else fixture.providerState[id].accounts.push({id:'added',kind:'official',name:'Secondary',saved:true,canReadQuota:false});
       },id);
       if(id==='zcode'){
         const saved=context.locator('.enroll-remotes');
-        await expect(saved.getByText('Remote test · BigModel')).toBeVisible();
+        await expect(saved.getByText('Work · BigModel')).toBeVisible();
+        await expect(saved.getByText('重新授权后可用于桌面端')).toBeVisible();
+        await expect(saved.getByRole('button',{name:'切换到桌面端'})).toHaveCount(1);
+        expect(await page.evaluate(()=>fixture.calls.providers.some(v=>v.operation==='login-desktop'))).toBe(false);
         await context.locator('.accounts-management .enroll-panel > summary').click();
+        await saved.getByRole('button',{name:'切换到桌面端'}).click();
+        await expect(saved.getByRole('status')).toContainText('桌面端已切换');
+        expect(await page.evaluate(()=>fixture.calls.providers.some(v=>v.operation==='login-apply'))).toBe(false);
         await expect(saved.getByRole('button',{name:'用于官方远控'})).toBeEnabled();
         page.once('dialog',dialog=>dialog.accept());
         await saved.getByRole('button',{name:'用于官方远控'}).click();
-        await expect(saved.getByText('已选择',{exact:true})).toBeVisible();
+        await expect(saved.getByText('官方远控已选用',{exact:true})).toHaveCount(2);
         await page.evaluate(()=>{fixture.logins.zcode.accounts[0].canRefresh=true;});
         await add.click();
         const renew=saved.getByRole('button',{name:'更新授权'});
@@ -1462,6 +1485,7 @@ test('official desktop sign-in keeps existing accounts and activates remote acce
   expect(calls.filter(c=>c.operation==='login-start').map(c=>c.provider)).toEqual(['deepseek','claude','antigravity','zcode']);
   expect(calls.filter(c=>c.operation==='login-open').map(c=>c.provider)).toEqual(['deepseek','zcode']);
   expect(calls.find(c=>c.operation==='login-start'&&c.provider==='zcode').loginMethod).toEqual('bigmodel');
+  expect(calls.filter(c=>c.operation==='login-desktop').map(c=>c.id)).toEqual(['added']);
   expect(calls.filter(c=>c.operation==='login-apply')).toHaveLength(2);
   expect(calls.some(c=>['switch','import-current','save-api'].includes(c.operation))).toBe(false);
   await done();

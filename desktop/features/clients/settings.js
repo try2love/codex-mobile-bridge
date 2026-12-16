@@ -69,7 +69,8 @@ class ClientSettings {
     const connection=document.createElement('section');
     connection.append(desktopRuntime);
     this.mountConnectionAction(connection);
-    connection.append(recover,sshHosts);
+    panel.status.after(recover);
+    connection.append(sshHosts);
     const quota=document.createElement('section');
     const heading=document.createElement('h3');heading.dataset.i18n='账号提醒';heading.textContent=BridgeI18n.t('账号提醒');
     quota.append(globalReset,heading,reminders,continuation);
@@ -118,7 +119,7 @@ class ClientSettings {
     switch(c.id){
       case 'codex':{
         const data=this.codex?.value;
-        const needsConnection=!this.cliOnly||data?.sshHosts?.length||data?.switch?.phase==='interrupted';
+        const needsConnection=!this.cliOnly||data?.sshHosts?.length;
         return [accounts,...(needsConnection?[connection]:[]),quota,['program','程序与路径']];
       }
       case 'claude':return this.cliOnly?[['cli','CLI 账号']]:[['accounts','桌面账号'],['cli','CLI 账号'],['connection','桌面连接']];
@@ -225,7 +226,6 @@ class ClientSettings {
     const needsEnvironment=!!wsl?.querySelector('.wsl-account-attention');
     const text=needsEnvironment?BridgeI18n.t('查看运行环境')
       :registration&&!registration.hidden&&registration.classList.contains('error')?registration.textContent
-      :codex&&codex.value?.switch?.phase==='interrupted'?codex.status.textContent
       :!this.isWsl&&c.enabled&&(this.state.error||this.state.action)?BridgeI18n.t(this.state.reason||this.state.label):'';
     const target=needsEnvironment?'environment':'connection';
     this.alert.hidden=!text||target===key||!this.tabs.querySelector('[data-client-tab="'+target+'"]');
