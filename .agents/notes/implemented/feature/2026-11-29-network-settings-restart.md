@@ -30,6 +30,8 @@ Status: implemented
 
 登录时长只在网关启动时读入。普通网页登录和手机绑定从签发时计算有效期，手机默认长期有效。后台通知和信道探测持续使用手机凭据，若按访问续期，用户设定的截止时间会失效。记住登录按闲置时间续期，签发时保存 `rememberHours`。缺少此字段的旧登录沿用 168 小时，历史七天 Cookie 的识别不依赖新配置。调整时长不更换认证身份，也不重算已有登录，避免因重启让旧权限意外延长，或在设备离线时提前撤销。若需立即撤销，使用设备页针对对应登录的操作。独立云接入的[内部会话](../architecture/2026-11-02-cloud-listener-injection.md)仍由连接授权管理。
 
+直连扫码和局域网直传分别展示二维码的剩余时间和手机 App 登录时长。二维码的本机签发结果带上运行中网关的 `mobileHours`，不读取可能仍待重启的设置。时长不写入二维码链接。0 表示长期有效，手机 App 登录时才开始计时。旧网关未返回该字段时省略时长，浏览器登录和云配对沿用各自的规则。
+
 `tests/test_login_security.py` 和 `tests/test_pairing.py` 以可控时钟核验扫码起点、重启后的原时长、闲置续期及到期拒绝。`tests/browser/critical.spec.cjs` 核验登录页与当前网关返回的时长一致，旧网关沿用七天。
 
 回归覆盖 `tests/test_desktop.py`、`tests/test_network_settings_restart.py`、`tests/test_watch_management.py`、`tests/desktop.test.cjs` 与 `tests/browser/desktop-overview.spec.cjs` 中的分项保存、确认、失效草稿及重启失败路径。
