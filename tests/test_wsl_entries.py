@@ -648,7 +648,16 @@ class WslSessionTests(unittest.TestCase):
         self.assertTrue(view['access']['canChangePermissions'])
         self.assertFalse(any(m == 'thread/resume' for m, _ in self.entry.server.calls))
         identifier = str(uuid.uuid4())
-        result = self.entry.send(self.identifier, 'synthetic input', identifier, work_mode='default')
+        refreshed = threading.Event()
+        refresh = self.entry._refresh_background
+
+        def refresh_after_send(session):
+            refresh(session)
+            refreshed.set()
+
+        with patch.object(self.entry, '_refresh_background', refresh_after_send):
+            result = self.entry.send(self.identifier, 'synthetic input', identifier, work_mode='default')
+            self.assertTrue(refreshed.wait(3), 'post-send refresh did not finish before teardown')
         self.assertEqual(result['status'], 'accepted')
         writes = [p for m, p in self.entry.server.calls if m == 'turn/start']
         self.assertEqual(writes, [{'threadId': self.identifier,
