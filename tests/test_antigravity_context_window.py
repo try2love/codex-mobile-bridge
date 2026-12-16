@@ -9,6 +9,7 @@ from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity.cli_session import AntigravityCli
 from bridge.clients.antigravity.model import gateway_id, normalize_steps
 from bridge.clients.errors import BridgeUnavailable
+from bridge.clients.manager import DesktopSessions
 
 ROOT = Path(__file__).resolve().parents[1]
 CID = '11111111-2222-4333-8444-555555555555'
@@ -55,6 +56,47 @@ class AntigravityContextWindowAndTurnTests(unittest.TestCase):
             CID, 'Context Chat', 'hi', 3, '2026-11-19T10:00:00Z', '[]',
             'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0, '',
         )])
+
+    def test_process_cache_miss_uses_native_surface_without_reading_the_account(self):
+        for surface in ('cli', 'ide'):
+            root = self.home / '.gemini' / ('antigravity-' + surface)
+            _create_db(root, [(CID, surface, 'hi', 3, '2026-12-10T00:00:00Z', '[]',
+                               'CASCADE_RUN_STATUS_IDLE', '', '', '', 0, 0, 0, '')])
+            _write_transcript(root, CID, [
+                {'step_index': 0, 'type': 'USER_INPUT', 'content': 'hi'},
+                {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'tool_calls': [
+                    {'name': 'run_command', 'args': {'CommandLine': '"ls"'}}]},
+                {'step_index': 2, 'type': 'PLANNER_RESPONSE', 'content': surface},
+            ])
+        settings = self.directory / 'desktop-sessions/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(self.home), 'enabled': {'antigravity': True}}))
+        manager = DesktopSessions(self.directory)
+        self.addCleanup(manager.close)
+        adapter = manager.adapters['antigravity']
+        with mock.patch.multiple(adapter.cli, available=mock.Mock(return_value=True),
+                                 waiting_state_by_cid=mock.Mock(return_value=({}, set())),
+                                 annotations_for=mock.Mock(return_value={}),
+                                 trajectory_known=mock.Mock(return_value=True),
+                                 resolve_model_display=mock.Mock(return_value=('', '', '')),
+                                 context_window_metadata=mock.Mock(return_value=None),
+                                 current_model_quota=mock.Mock(return_value={}),
+                                 call_ls_rpc=mock.Mock(side_effect=AssertionError('unexpected RPC'))), \
+                mock.patch.object(adapter.cli, 'step_count_for', return_value=3) as count, \
+                mock.patch.object(adapter, 'account_scope', return_value='fixture') as account:
+            for surface in ('cli', 'ide'):
+                with self.subTest(surface=surface):
+                    sid = gateway_id(surface, CID)
+                    page = manager.history_sync('antigravity', sid, 'recent', {})
+                    self.assertTrue(account.called)
+                    key = page['turns'][0]['processes'][0]['key']
+                    account.reset_mock()
+                    count.reset_mock()
+                    manager.history_views.clear()
+                    process = manager.history_sync('antigravity', sid, 'process', {'key': key})
+                    self.assertTrue(process['rows'])
+                    count.assert_called_with(CID, surface=surface)
+                    account.assert_not_called()
 
     def test_context_window_negative_cache_is_bounded_and_retries_after_ttl(self):
         cli = AntigravityCli(self.directory)

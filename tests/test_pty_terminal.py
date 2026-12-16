@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import unittest
 import uuid
@@ -191,10 +193,64 @@ class PtyTests(unittest.TestCase):
             return original([sys.executable,'-u','-c',shlex.split(args[-1])[-1]],**kwargs)
         with patch('bridge.platforms.posix.terminal.subprocess.Popen',side_effect=launch): s=RemoteTerminalSession('fixture',self.root)
         self.sessions.append(s)
+        cursor = s.read()['cursor']
+        self.assertGreaterEqual(s.read(cursor, wait_ms=20)['cursor'], cursor)
         self.send(s,'export REMOTE_VALUE=kept\r')
         self.send(s,"printf 'REMOTE:%s\\n' \"$REMOTE_VALUE\"\r")
         self.wait_output(s,'REMOTE:kept'); self.assertTrue(s.shell.startswith('/'))
         s.resize(91,29);self.send(s,'stty size\r');self.wait_output(s,'29 91')
+
+    def test_closing_during_remote_directory_check_never_starts_a_late_shell(self):
+        from unittest.mock import Mock
+        manager = TerminalManager()
+        identifier = str(uuid.uuid4())
+        started, release = threading.Event(), threading.Event()
+        def root():
+            started.set()
+            release.wait(3)
+            return '/project'
+        factory = Mock()
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(manager.open_session, 'owner', 'one', identifier, root, 80, 24, session_factory=factory)
+            self.assertTrue(started.wait(1))
+            manager.close()
+            release.set()
+            with self.assertRaisesRegex(ValueError, '终端已关闭'):
+                pending.result(timeout=1)
+        factory.assert_not_called()
+        self.assertEqual(manager.active_ids(), [])
+
+    def test_slow_remote_open_never_blocks_existing_pty_and_duplicates_share_startup(self):
+        from unittest.mock import Mock
+        manager = TerminalManager()
+        self.addCleanup(manager.close)
+        one, two = str(uuid.uuid4()), str(uuid.uuid4())
+        existing, remote = Mock(), Mock()
+        for session in (existing, remote):
+            session.done = threading.Event()
+            session.stop.side_effect = lambda reason, s=session: s.done.set()
+        manager.sessions['phone','one',one] = existing
+        started, release = threading.Event(), threading.Event()
+        def shell(*args):
+            started.set()
+            release.wait(3)
+            return remote
+        factory = Mock(side_effect=shell)
+        def opening():
+            return manager.open_session('phone','two',two,'/project',80,24,session_factory=factory)
+        with ThreadPoolExecutor(4) as pool:
+            first = pool.submit(opening)
+            self.assertTrue(started.wait(1))
+            second = pool.submit(opening)
+            same = pool.submit(manager.session, 'phone', 'two', two)
+            try:
+                self.assertIs(pool.submit(manager.session,'phone','one',one).result(timeout=1), existing)
+                self.assertIn(['phone','two',two], manager.active_ids())
+            finally:
+                release.set()
+            self.assertIs(first.result(), second.result())
+            self.assertIs(same.result(), remote)
+            factory.assert_called_once()
 
     def test_custom_transport_preserves_utf8_input_resize_and_completion(self):
         received = []
@@ -206,6 +262,7 @@ class PtyTests(unittest.TestCase):
         self.assertEqual(len(received), 1)
         self.send(s, "printf '\\344\\275\\240\\345\\245\\275\\n'\r")
         self.wait_output(s, '你好')
+        self.assertIn('cursor', s.read(s.read()['cursor'], wait_ms=10))
         s.resize(95, 27)
         self.send(s, 'stty size\r')
         self.wait_output(s, '27 95')

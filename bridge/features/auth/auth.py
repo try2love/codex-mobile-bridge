@@ -92,6 +92,11 @@ def password_record(password):
     return {"algorithm": "pbkdf2-sha256", "iterations": 600000, "salt": salt.hex(), "hash": digest.hex()}
 
 
+def password_matches(config, password):
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(config['salt']), config['iterations'], dklen=32)
+    return hmac.compare_digest(digest.hex(), config['hash'])
+
+
 class RouteToken(str):
     """Accepted only after matching this request's approved origin and live parent."""
     def __new__(cls, value, parent):
@@ -259,8 +264,7 @@ class Auth:
             if not self.permitted(address):
                 raise LoginRejected('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。', self.login_status(address))
             if self.config.get('mode', 'password') != 'none':
-                digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(self.config['salt']), self.config['iterations'], dklen=32)
-                valid = hmac.compare_digest(digest.hex(), self.config['hash']) and hmac.compare_digest(username.encode(), self.config['username'].encode())
+                valid = password_matches(self.config, password) and hmac.compare_digest(username.encode(), self.config['username'].encode())
                 if not valid:
                     count = self.failures.get(address, 0) + 1
                     self.failures[address] = count
@@ -294,6 +298,12 @@ class Auth:
             self.failures.pop(address, None)
             self.persist()
             return token, session
+
+    def session_active(self, key):
+        """Check a previously authenticated device without renewing its login."""
+        with self.lock:
+            session = self.sessions.get(key)
+            return bool(session and self.valid(session))
 
     def get(self, token, client=None, user_agent=''):
         with self.lock:

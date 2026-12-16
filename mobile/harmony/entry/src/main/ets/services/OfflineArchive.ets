@@ -178,7 +178,25 @@ export class OfflineArchive {
       const id = row[0] as string; if (!tombstones[id]) { tombstones[id] = []; } tombstones[id].push(row[1] as string);
     }
     const cached = session ? await this.db.rows('SELECT 1 FROM records WHERE account=? AND session=? LIMIT 1', [current.id, session]) : [];
-    return { 'recordPages': 1, 'clearRevision': current.revision, 'tombstones': tombstones, 'hasCachedSession': cached.length > 0 };
+    return { 'recordPages': 1, 'sessionCatalog': 1, 'clearRevision': current.revision, 'tombstones': tombstones, 'hasCachedSession': cached.length > 0 };
+  }
+  async catalog(previous: ArchiveAccount, event: ArchiveObject): Promise<void> {
+    const account = await this.current(previous), sessions = event['sessions'] as ArchiveObject[];
+    if (event['clearRevision'] !== account.revision || !Array.isArray(sessions) || sessions.length > 100) {
+      throw new Error('无效离线目录');
+    }
+    await this.transaction(async () => {
+      for (const row of sessions) {
+        const id = row['id'] as string, title = row['title'] as string;
+        if (typeof id !== 'string' || !id || id.length > 4096 || typeof title !== 'string' || title.length > 512) {
+          throw new Error('无效会话');
+        }
+        await this.db.run('INSERT OR IGNORE INTO sessions VALUES(?,?,?,0,0,?)', [account.id, id, title, account.epoch]);
+        if (title) {
+          await this.db.run('UPDATE sessions SET title=? WHERE account=? AND id=? AND epoch=? AND title<>?', [title, account.id, id, account.epoch, title]);
+        }
+      }
+    });
   }
   async merge(previous: ArchiveAccount, event: ArchiveObject): Promise<void> {
     const account = await this.current(previous), session = event['sessionId'] as string;
@@ -264,15 +282,17 @@ export class OfflineArchive {
   async list(account: ArchiveAccount): Promise<ArchiveObject> {
     await this.current(account, false);
     const sessions: ArchiveObject[] = [];
-    for (const row of await this.db.rows('SELECT s.id,s.title,s.synced FROM sessions s WHERE account=? AND EXISTS(SELECT 1 FROM records r WHERE r.account=s.account AND r.session=s.id) ' +
+    for (const row of await this.db.rows('SELECT s.id,s.title,s.synced FROM sessions s WHERE account=? AND (EXISTS(SELECT 1 FROM records r WHERE r.account=s.account AND r.session=s.id) ' +
+      'OR (s.epoch=? AND s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id) AND NOT EXISTS(SELECT 1 FROM composer c WHERE c.account=s.account AND c.session=s.id AND c.active=1))) ' +
       'UNION ALL SELECT c.session,c.title,c.changed FROM composer c WHERE c.account=? AND c.active=1 ' +
-      'AND NOT EXISTS(SELECT 1 FROM records r WHERE r.account=c.account AND r.session=c.session) ORDER BY 3 DESC,1', [account.id, account.id])) {
+      'AND NOT EXISTS(SELECT 1 FROM records r WHERE r.account=c.account AND r.session=c.session) ORDER BY 3 DESC,1', [account.id, account.epoch, account.id])) {
       sessions.push({ 'id': row[0] as string, 'title': row[1] as string, 'syncedAt': row[2] as number });
     }
     return { 'sessions': sessions, 'name': account.name, 'composerWritable': account.status === 'valid' };
   }
   async available(): Promise<ArchiveAccount[]> {
-    const rows = await this.db.rows('SELECT a.* FROM accounts a WHERE EXISTS(SELECT 1 FROM records r WHERE r.account=a.id) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) ORDER BY a.name,a.id');
+    const rows = await this.db.rows('SELECT a.* FROM accounts a WHERE EXISTS(SELECT 1 FROM records r WHERE r.account=a.id) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) ' +
+      'OR EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.epoch=a.epoch AND s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id)) ORDER BY a.name,a.id');
     const accounts: ArchiveAccount[] = [];
     for (const row of rows) {
       const account = this.accountRow(row);
@@ -302,8 +322,9 @@ export class OfflineArchive {
     if (mode === 'process') {
       const header = await this.db.rows('SELECT turn,position FROM records WHERE account=? AND session=? AND key=? AND visible=1', [current.id, session, event['key'] as string]);
       if (!header.length) { return null; }
-      const end = await this.db.rows('SELECT position FROM records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1', [current.id, session, header[0][0], header[0][1]]);
-      filter = ' AND visible=0 AND turn=? AND position>? AND position<?'; values.push(header[0][0], header[0][1], end.length ? end[0][0] : Number.MAX_VALUE); sort = 'position,key';
+      // Old group-relative positions can coincide with the marker or follow the final answer.
+      const end = await this.db.rows("SELECT position FROM records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1", [current.id, session, header[0][0], header[0][1]]);
+      filter = ' AND visible=0 AND turn=? AND position>=? AND position<?'; values.push(header[0][0], header[0][1], end.length ? end[0][0] : Number.MAX_VALUE); sort = 'position,key';
     }
     const cursor = event[mode === 'process' ? 'after' : 'before'] as string;
     if (cursor) {
@@ -369,6 +390,9 @@ export class OfflineArchive {
       const current = await this.account(account.id);
       if (!current || current.epoch !== account.epoch) { throw new Error('离线身份已变化'); }
       await this.db.run('UPDATE accounts SET revision=revision+1 WHERE id=?', [current.id]);
+      if (start <= 0 && end > 0) {
+        await this.db.run('DELETE FROM sessions WHERE account=? AND synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=sessions.account AND t.session=sessions.id)', [current.id]);
+      }
       await this.db.run('INSERT INTO clears SELECT id,revision,?,? FROM accounts WHERE id=?', [start, end, current.id]);
       await this.db.run('DELETE FROM records WHERE account=? AND asked>=? AND asked<?', [current.id, start, end]);
       if (eraseComposer) { await this.db.run('DELETE FROM composer WHERE account=?', [current.id]); }

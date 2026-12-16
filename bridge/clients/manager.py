@@ -632,10 +632,6 @@ class DesktopSessions:
                                                value.get('session', {}).get('cwd'))
                     self.history_images.bind(provider, sid, value.get('messages', []))
                     if not skip_files:
-                        if provider == 'antigravity':
-                            for message in value.get('messages', []):
-                                message.pop('_turnFileChanges', None)
-                                message.pop('_turnFileChangesBasis', None)
                         from bridge.features.workspace.files import workspace_references
                         value['files'] = workspace_references(value.get('messages', []), value.get('session', {}).get('cwd'), host_files=True)
                     # A truncated tail or any older page can start or end in
@@ -655,6 +651,13 @@ class DesktopSessions:
         # Copy before the last generation check so a slow copy cannot publish
         # a response from an account that was switched in the meantime.
         result = _copy_read(future.result())
+        if action == 'detail' and not skip_files and isinstance(result, dict):
+            # Keep private projection inputs in the read cache. Public details can
+            # contain independent copies of the same message under each turn.
+            for group in [result, *(result.get('turns') or [])]:
+                for message in group.get('messages') or []:
+                    message.pop('_turnFileChanges', None)
+                    message.pop('_turnFileChangesBasis', None)
         with self.read_lock:
             if self.closed.is_set() or self.binding_epochs[provider] != binding or self.adapters.get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
@@ -1715,7 +1718,7 @@ class DesktopSessions:
                 prev['added'] += added
                 prev['removed'] += removed
                 if diff:
-                    joined = f"{prev['diff']}\n{diff}".strip() if prev['diff'] else diff
+                    joined = f"{prev['diff']}\n{diff}" if prev['diff'] else diff
                     if len(joined) > 24000:
                         joined = joined[:24000].rsplit('\n', 1)[0] + '\n ...（补丁过长，已截断）'
                     prev['diff'] = joined
@@ -2021,19 +2024,28 @@ class DesktopSessions:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
             if getattr(self, 'closed', None) is not None and self.closed.is_set():
                 raise BridgeUnavailable('客户端连接已关闭')
+            current = self.history_views.get(identity)
+            if reuse_slice and current is not cached:
+                # A watch or eviction may have retired the view during disk checks.
+                return {'pending': True, 'scanReset': True}
+            session = newest.get('session') or {}
+            idle = session.get('status') == 'idle' and not session.get('requests') and not session.get('loadingHistory')
             if mode != 'watch':
                 view = cached if cached and timeline is cached['timeline'] else {
                     'timeline': timeline, 'revision': revision, 'tail': tail,
                     'revision_bound': revision_bound, 'signatures': tuple(signatures), 'lock': threading.RLock()}
-                if not reuse_slice:
-                    session = newest.get('session') or {}
-                    self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
-                                                    'cwd': session.get('cwd'),
-                                                    'idle': session.get('status', 'idle') == 'idle' and not session.get('requests')}
-                self.history_views.move_to_end(identity)
-                while len(self.history_views) > 4:
-                    self.history_views.popitem(last=False)
+                # Do not republish a concurrent reader's invalidated projection.
+                if current is cached:
+                    if not reuse_slice:
+                        self.history_views[identity] = {**view, 'expires': time.monotonic() + 45,
+                                                        'cwd': session.get('cwd'), 'idle': idle}
+                    self.history_views.move_to_end(identity)
+                    while len(self.history_views) > 4:
+                        self.history_views.popitem(last=False)
             else:
+                # Live status and approvals can change before the next log write.
+                if current and current['idle'] and (not idle or current['tail'] != tail or current['revision'] != revision):
+                    self.history_views.pop(identity)
                 view = None
         if view:
             with view['lock']:
@@ -2044,6 +2056,8 @@ class DesktopSessions:
         with self.read_lock:
             if self.binding_epochs[provider] != binding or getattr(self, 'adapters', {}).get(provider) is not adapter:
                 raise BridgeUnavailable('客户端状态已变化，请重试')
+            if reuse_slice and self.history_views.get(identity) is not cached:
+                return {'pending': True, 'scanReset': True}
         if mode == 'recent':
             result['sourceVersion'] = watch_version
         if transfer_attachments:
@@ -4338,14 +4352,14 @@ class DesktopSessions:
         # get() only sees initialized adapters. An enabled installation may
         # not have had a foreground visitor since the gateway last restarted.
         provider = 'antigravity'
-        if self.closed.is_set() or not self.enabled(provider) or provider not in self.adapters:
+        if not self.gateway_running or self.closed.is_set() or not self.enabled(provider) or provider not in self.adapters:
             return []
         try:
             adapter = self.adapters[provider]
             usage = adapter.quota_snapshots()
         except (OSError, ValueError, KeyError, BridgeUnavailable):
             return []
-        return usage if (not self.closed.is_set() and self.enabled(provider)
+        return usage if (self.gateway_running and not self.closed.is_set() and self.enabled(provider)
                          and self.adapters.get(provider) is adapter) else []
 
     def client_accounts(self, provider, value):
@@ -4458,6 +4472,10 @@ class DesktopSessions:
                 raise ValueError('请先停用 ZCode 手机接入并退出原 App，再切换已保存账号')
             if state['running'] and not self.gateway_running:
                 raise ValueError('请先退出客户端，再保存或切换账号；也可启动网关后操作')
+            if operation == 'switch':
+                # A missing or damaged target must not take down a working login.
+                # Each store verifies the snapshot again under its write lock.
+                store.validate_saved(value.get('id'))
             # Stop only after all tasks and requests are confirmed idle.
             self._stop_client(provider, descriptor, state)
             self.account_operations.add(provider)

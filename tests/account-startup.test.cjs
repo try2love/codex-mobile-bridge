@@ -461,7 +461,7 @@ test('opening a chat reads its timeline before starting model or skill catalogs'
   workModes.open=()=>{};attachments.open=()=>{};
   listRows=[{id:'11111111-1111-4111-8111-111111111111',host:'local',access:{source:'desktop',canChangeModel:true,canSelectSkills:true}}];
   globalThis.ChatTimeline=class{
-   constructor(){this.abort=new AbortController();}
+   constructor({active}){this.active=active;this.abort=new AbortController();}
    start(){window.timelineStarted=true;return new Promise(resolve=>window.rendered=resolve);}
   };
   openChat('11111111-1111-4111-8111-111111111111','local');

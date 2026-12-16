@@ -71,6 +71,13 @@ class ClientNavigation {
     const applications=make('应用管理',()=>{settings.close();this.openManager();});applications.dataset.i18nAriaLabel='应用管理';applications.setAttribute('aria-label',BridgeI18n.t('应用管理'));this.settingsNotifications=make('第三方通知',()=>{if(BridgeHost.isLegacySharedRelay())return;settings.close();this.notifications.click();});this.settingsNotifications.removeAttribute('data-i18n');this.settingsNotifications.dataset.i18nAriaLabel='第三方通知';this.settingsNotifications.setAttribute('aria-label',BridgeI18n.t('第三方通知'));this.settingsActions.append(applications,this.settingsNotifications,document.getElementById('open-session-diagnostics'));
     const messageAction=document.getElementById('open-message-management'),oldMessageRow=messageAction.parentElement;
     this.settingsActions.append(...['cli-connections-button','history-transfer-open','transfer-usage','open-message-management'].map(id=>document.getElementById(id)));
+    const markRead=make('全部已读',async()=>{
+      if(!this.provider||markRead.disabled)return;
+      markRead.disabled=true;
+      try{await this.markAllRead();}finally{markRead.disabled=false;}
+    });
+    markRead.id='mark-all-read';markRead.hidden=true;this.heading.querySelector('.list-actions').prepend(markRead);
+    this.view.onIndicatorsChanged=()=>this.syncReadAction();
     if(!oldMessageRow.children.length)oldMessageRow.remove();
     this.account=document.getElementById('accounts-button');this.notifications=document.getElementById('pushplus-settings');
     // Older native shells move these controls after page load. Keep the new
@@ -219,6 +226,7 @@ class ClientNavigation {
     if(data.instanceError&&data.instanceError!==this.instanceError)this.notify(data.instanceError);this.instanceError=data.instanceError||'';
     this.clientsKnown=true;
     this.clients=data.clients;this.wslSupported=data.wslSupported??this.wslSupported;this.gatewayRunning=data.gatewayRunning??this.gatewayRunning;
+    this.enabledClients=this.managementClients().filter(client=>client.enabled).map(client=>client.id);
     this.windowsSession=data.windowsSession??this.windowsSession;
     this.syncViewClients();
     this.syncSwitchPreferences();
@@ -270,11 +278,45 @@ class ClientNavigation {
     await this.onApplicationChange?.(previous,id,{activate,loadList,...(id==='codex'?{host:host||'local'}:{})});await ready;
   }
   acknowledgeList(provider,value){
-    if(provider?.startsWith('wsl:')||this.listReadDone||provider!==this.provider||document.hidden||document.getElementById('app').hidden||value.connected===false||value.complete===false||value.unavailableHosts?.length)return;
+    if(provider?.startsWith('wsl:')||provider!==this.provider||document.hidden||document.getElementById('app').hidden||value.connected===false||value.complete===false||value.unavailableHosts?.length)return;
     const list=isCodexClient(provider)?this.sidebar:this.view.list;if(list?.getBoundingClientRect().width===0)return;
     const visit=this.listVisit;const read=value.notificationRead;if(!read||!Number.isSafeInteger(read.cursor))return;
+    const client=this.activeClient();
+    const body={provider,streamId:read.streamId,through:read.cursor,...(provider==='codex'?{entry:client}:{})};
+    this.listBookmark={client,visit,body};
+    if(this.listReadDone)return;
     this.listReadDone=true;
-    this.request('/api/mobile/events/read',{provider,streamId:read.streamId,through:read.cursor}).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
+    this.request('/api/mobile/events/read',body).catch(()=>{if(this.provider===provider&&this.listVisit===visit)this.listReadDone=false;});
+  }
+  syncReadAction(){
+    const rows=isCodexClient(this.provider)?document.getElementById('sessions'):this.view.rowsRoot;
+    document.getElementById('mark-all-read').hidden=!this.provider||!rows.querySelector(
+      '.session-indicator.completed,.session-indicator.ended,.session-indicator.unknown');
+  }
+  async markAllRead(){
+    const client=this.activeClient(),provider=this.provider,visit=this.listVisit,bookmark=this.listBookmark;
+    const current=()=>client===this.activeClient()&&visit===this.listVisit&&!document.hidden&&!document.getElementById('app').hidden;
+    if(!client||!current())return;
+    const count=this.readIndicators(client);
+    if(window.OfflineChatReader?.enabled||window.OfflineChatReader?.cold){
+      this.notify(count?'已清除本机未读标记':'暂无未读标记');return;
+    }
+    try{
+      // A completion can repaint the dots without a complete list reload. For
+      // an explicit click take a fresh cursor, without requesting event bodies.
+      const {streamId,cursor}=await this.request('/api/mobile/events?after='+Number.MAX_SAFE_INTEGER);
+      if(!current())return;
+      const previous=bookmark?.client===client&&bookmark.visit===visit?bookmark.body:null;
+      if(!streamId||typeof streamId!=='string'||!Number.isSafeInteger(cursor)||cursor<0||
+         previous&&(streamId!==previous.streamId||cursor<previous.through))throw Error('Invalid inbox checkpoint');
+      await this.request('/api/mobile/events/read',{provider,streamId,through:cursor,...(provider==='codex'?{entry:client}:{})});
+      if(current())this.notify('当前客户端已全部标为已读');
+    }catch{
+      if(current()){
+        this.listReadDone=false;
+        this.notify('本机未读标记已清除，刷新列表可重试通知同步');
+      }
+    }
   }
   acknowledgeChat(host,threadId,read){
     if(document.hidden||document.getElementById('app').hidden||!read||read.host!==host||read.threadId!==threadId||
@@ -401,6 +443,7 @@ class ClientNavigation {
     visible.forEach((client,index)=>{let button=this.switchNodes.get(client.id);if(!button){button=document.createElement('button');button.type='button';button.dataset.clientId=client.id;button.onclick=()=>this.choose(client.id).catch(e=>this.notify(e.message));this.switchNodes.set(client.id,button);}if(button.dataset.name!==client.name){button.replaceChildren(this.icon(client.id),document.createTextNode(client.name));button.dataset.name=client.name;switchChanged=true;}button.classList.toggle('selected',client.id===this.activeClient());button.setAttribute('aria-pressed',String(client.id===this.activeClient()));if(this.switcher.children[index]!==button){this.switcher.insertBefore(button,this.switcher.children[index]||null);switchChanged=true;}});
     if(switchChanged)this.restoreSwitchPosition();else this.paintSwitchOverflow();this.paintClientPicker();
     document.getElementById('desktop-backend').hidden=true;
+    this.syncReadAction();
     document.getElementById('new-chat').disabled=!provider||row?.capabilities?.create===false||this.view.previewOnly===true;document.getElementById('new-chat').hidden=false;
     this.sidebar.classList.toggle('no-client',!provider);document.getElementById('app').classList.toggle('no-enabled-client',!provider);
     let empty=this.sidebar.querySelector('.no-client-message');if(!empty){empty=document.createElement('p');empty.className='no-client-message muted';empty.dataset.i18n='尚未启用应用，请打开应用管理。';this.heading.after(empty);}empty.textContent=BridgeI18n.t(empty.dataset.i18n||'尚未启用应用，请打开应用管理。');empty.hidden=!!provider;this.renderManager();

@@ -1,5 +1,6 @@
 """Explicit, authenticated command jobs. No Codex owner or agent is started."""
 import codecs
+from concurrent.futures import Future
 import hashlib
 import json
 import os
@@ -25,7 +26,7 @@ class TerminalProjectUnavailable(ValueError):
     pass
 
 
-def directory_root(root, directory='project', *, reader=None):
+def directory_root(root, directory='project', *, reader=None, lookup=None):
     from bridge.platforms.posix.terminal import terminal_directory, TerminalProjectUnavailable as MissingProject
     if directory not in ('project', 'home'):
         raise ValueError('无效终端目录范围')
@@ -38,7 +39,9 @@ def directory_root(root, directory='project', *, reader=None):
     # never map a remote path onto the gateway filesystem.
     from bridge.resources import source_text
     source = source_text('platforms/posix/terminal.py')
-    source += ('\ntry:\n result={"cwd":terminal_directory(' + repr(root) + ', ' + repr(directory) + ')}\n'
+    if lookup is not None:
+        source += '\n' + lookup
+    source += ('\ntry:\n result={"cwd":terminal_directory(' + ('project_cwd' if lookup else repr(root)) + ', ' + repr(directory) + ')}\n'
                'except TerminalProjectUnavailable as error:\n result={"error":str(error),"projectUnavailable":True}\n'
                'except PermissionError as error:\n result={"error":str(error),"permission":True}\n'
                'except (ValueError,OSError) as error:\n result={"error":str(error)}\n'
@@ -208,6 +211,8 @@ class RemoteCommandJob(CommandJob):
 class TerminalManager:
     def __init__(self):
         self.lock = threading.RLock(); self.jobs = {}; self.seen = {}; self.sessions = {}; self.closed = set()
+        self.opening = {}
+        self.stopping = False
 
     def start(self, owner, thread, identifier, root, command, alias=None):
         uuid.UUID(identifier)
@@ -244,34 +249,63 @@ class TerminalManager:
         uuid.UUID(identifier); dimensions(cols, rows)
         key = (owner, thread, identifier)
         with self.lock:
-            if key in self.closed: raise ValueError('此终端已关闭，请打开新终端')
+            if self.stopping or key in self.closed: raise ValueError('此终端已关闭，请打开新终端')
             if key in self.sessions: return self.sessions[key].read()
-            # An existing PTY retains its directory, even if the original
-            # project disappeared or a later open request selected home.
+            pending = self.opening.get(key)
+            leader = pending is None
+            if leader:
+                for old in list(self.sessions):
+                    if self.sessions[old].done.is_set(): self.closed.add(old); del self.sessions[old]
+                active = [*self.sessions, *self.opening]
+                if len(active) >= 16 or sum(k[0] == owner for k in active) >= 4: raise ValueError('请先关闭其他终端')
+                if len(self.closed) >= 4096: raise ValueError('终端记录已满，请重启网关')
+                self.opening[key] = pending = Future()
+        if not leader:
+            return pending.result().read()
+        try:
+            # A cold SSH directory check or shell startup must not stall other
+            # PTYs. Reserve capacity above and share only this exact open.
             if callable(root): root = root()
             if not root or (not alias and session_factory is None and not Path(root).is_dir()): raise ValueError('聊天项目目录不可用')
-            active = [k for k, job in self.sessions.items() if not job.done.is_set()]
-            if len(active) >= 16 or sum(k[0] == owner for k in active) >= 4: raise ValueError('请先关闭其他终端')
-            if len(self.closed) >= 4096: raise ValueError('终端记录已满，请重启网关')
-            for old in list(self.sessions):
-                if self.sessions[old].done.is_set(): self.closed.add(old); del self.sessions[old]
-            self.sessions[key] = (session_factory(root, cols, rows) if session_factory else
-                                  RemoteTerminalSession(alias, root, cols, rows) if alias else TerminalSession(root, cols, rows))
-            return self.sessions[key].read()
+            with self.lock:
+                if self.stopping: raise ValueError('此终端已关闭，请打开新终端')
+            session = (session_factory(root, cols, rows) if session_factory else
+                       RemoteTerminalSession(alias, root, cols, rows) if alias else TerminalSession(root, cols, rows))
+            with self.lock:
+                stopped = self.stopping
+                if not stopped:
+                    self.sessions[key] = session
+                    del self.opening[key]
+            if stopped:
+                session.stop('网关已停止')
+                raise ValueError('此终端已关闭，请打开新终端')
+        except Exception as error:
+            with self.lock:
+                del self.opening[key]
+            pending.set_exception(error)
+            raise
+        pending.set_result(session)
+        return session.read()
 
     def session(self, owner, thread, identifier):
+        key = (owner, thread, identifier)
         with self.lock:
-            session = self.sessions.get((owner, thread, identifier))
-            if session is None: raise TerminalSessionMissing('终端已关闭或不属于当前登录，请重新打开')
-            return session
+            session = self.sessions.get(key)
+            pending = self.opening.get(key)
+        # A close after a lost open response must not orphan a starting shell.
+        if pending is not None: return pending.result()
+        if session is None: raise TerminalSessionMissing('终端已关闭或不属于当前登录，请重新打开')
+        return session
 
     def active_ids(self):
         with self.lock:
             tasks = list(self.jobs.items()) + list(self.sessions.items())
-            return [list(key) for key, job in tasks if not job.done.is_set()]
+            return [list(key) for key, job in tasks if not job.done.is_set()] + [list(key) for key in self.opening]
 
     def close(self):
-        with self.lock: jobs = list(self.jobs.values()) + list(self.sessions.values())
+        with self.lock:
+            self.stopping = True
+            jobs = list(self.jobs.values()) + list(self.sessions.values())
         for job in jobs: job.stop('网关已停止')
         deadline = time.monotonic() + 5
         for job in jobs: job.done.wait(max(0, deadline-time.monotonic()))

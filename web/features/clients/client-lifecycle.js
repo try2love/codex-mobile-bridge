@@ -4,6 +4,8 @@ const ClientIdentity=(()=>{
   const entry=id=>typeof id==='string'&&/^(claude|deepseek):[0-9a-f]{32}$/.test(id);
   const family=id=>entry(id)?id.split(':')[0]:typeof id==='string'&&/^wsl-claude:[0-9a-f]{32}$/.test(id)?'claude':typeof id==='string'&&/^(codex|wsl):[0-9a-f]{32}$/.test(id)?'codex':id;
   const desktop=id=>entry(id)||['claude','deepseek','zcode','antigravity'].includes(id);
+  const codexSsh=(host,provider)=> (!provider||provider==='codex')&&typeof host==='string'&&host.length>0&&
+    host!=='local'&&!host.startsWith('codex:')&&!host.startsWith('wsl:');
   function path(id,action,sessionId=null,extra={}){
     if(!desktop(id))throw Error('未知客户端接入');
     const query=new URLSearchParams(extra);
@@ -11,7 +13,7 @@ const ClientIdentity=(()=>{
     if(entry(id))query.set('entry',id);
     return '/api/desktop-sessions/'+family(id)+'/'+action+(query.toString()?'?'+query:'');
   }
-  return {entry,family,desktop,path};
+  return {entry,family,desktop,codexSsh,path};
 })();
 const ClientLifecycle=(()=>{
   let sequence=0;
@@ -55,12 +57,14 @@ const ClientLifecycle=(()=>{
     const payload={provider:client.kind==='wsl-claude-cli'?'claude':'codex',entry:client.id,action:'connect'};
     return request(signal=>operation(payload,signal),options);
   }
-  function request(operation,{timeout=45000,uncertain=true,message='操作结果尚未确认，请刷新状态后再重试。'}={}){
+  function request(operation,{timeout=45000,uncertain=true,message='操作结果尚未确认，请刷新状态后再重试。',signal}={}){
     const controller=typeof AbortController!=='undefined'?new AbortController():null;let timer;
+    const abort=()=>controller?.abort();
+    if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
     return new Promise((resolve,reject)=>{
       timer=setTimeout(()=>{reject(Object.assign(Error(message),{uncertain}));controller?.abort();},timeout);
       try{Promise.resolve(operation(controller?.signal)).then(resolve,reject);}catch(error){reject(error);}
-    }).finally(()=>clearTimeout(timer));
+    }).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);});
   }
   async function toggleRequest(client,payload,operation,options){
     const supported=client?.id==='codex'&&client.quitConfirmationSupported===true&&payload.enabled===false&&payload.quitDesktop===true&&!payload.forceDesktop;

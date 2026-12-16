@@ -113,7 +113,7 @@ class AccountsTests(unittest.TestCase):
             account=Account(self.home,self.root,executable=self.root/'runtime'), ipc=Mock(), _disconnected=Mock())
         self.bridge.cli_sessions = SimpleNamespace(lock=threading.RLock(), joined={}, attaching=set(),
             requests={}, client=SimpleNamespace(socket_path=str(self.root/'missing.sock')),
-            daemon_may_be_running=Mock(return_value=False))
+            daemon_may_be_running=Mock(return_value=False), daemon_status=Mock(return_value='stopped'))
         self.manager = Accounts(self.bridge)
         self.bridge.accounts = self.manager
         self.manager.index['desktopExecutable'] = '/fixture/Desktop'
@@ -370,6 +370,18 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.state['phase'],'restored',recovery_errors[-1] if recovery_errors else 'no recovery exception captured')
         self.assertEqual(self.manager.snapshot_files(),self.original)
 
+    def test_broken_saved_api_cannot_stop_profile_or_shared_runtime(self):
+        row = self.api()
+        (self.manager.directory(row['id'])/'api.json').unlink()
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_profile_switch') as profile, \
+             patch('bridge.features.accounts.cli_sync.LocalCliSync.preflight') as shared:
+            with self.assertRaisesRegex(ValueError, 'API Key'):
+                self.switch(row, sharedDaemonConfirmed=True)
+        profile.assert_not_called()
+        shared.assert_not_called()
+        self.app.stop.assert_not_called()
+        self.assertEqual(self.original, self.manager.snapshot_files())
+
     def test_stopped_desktop_unified_switch_verifies_cli_without_discovery(self):
         row = self.api()
         with patch('bridge.features.accounts.cli_sync.LocalCliSync.preflight', return_value={'desktopRunning': False}), \
@@ -425,6 +437,41 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.snapshot_files(), self.original)
         self.assertEqual(self.manager.state['phase'], 'restored')
 
+    def test_unsupported_shared_daemon_stops_before_desktop_exit(self):
+        row = self.api()
+        self.manager.prepare = self.prepare
+        cli = self.bridge.cli_sessions
+        cli.daemon_may_be_running.return_value = True
+        cli.daemon_status = Mock(return_value='running')
+        cli.client = Mock()
+        cli.client.connect.return_value = {'codexHome': str(self.home), 'userAgent':'codex-tui/0.163.0'}
+        with patch('bridge.features.accounts.cli_sync.sys', SimpleNamespace(platform='darwin')), \
+             patch('bridge.clients.codex.cli_session._managed_cli', return_value=self.root/'codex-bin'):
+            self.switch(row, sharedDaemonConfirmed=True)
+            wait_for_account_worker(self)
+        self.app.stop.assert_not_called()
+        self.assertEqual(self.manager.state['phase'], 'failed')
+        self.assertIn('共享服务', self.manager.state['error'])
+        self.assertEqual(self.manager.snapshot_files(), self.original)
+
+    def test_post_exit_task_race_reopens_once_without_rewriting_fresh_login(self):
+        from bridge.features.sessions.cli_maintenance import CliTasksPending
+        row = self.api()
+        self.manager.prepare = self.prepare
+        self.app.processes.return_value = []
+        def changed(**_):
+            private_bytes(self.home/'auth.json',b'{"changed":"externally"}')
+            raise CliTasksPending('sensitive-runtime-detail')
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_shared_daemon_switch',side_effect=changed):
+            self.switch(row, sharedDaemonConfirmed=True)
+            wait_for_account_worker(self)
+        self.app.stop.assert_called_once()
+        self.app.start.assert_called_once()
+        self.assertEqual((self.home/'auth.json').read_bytes(),b'{"changed":"externally"}')
+        self.assertEqual(self.manager.state['phase'],'restored')
+        self.assertIn('任务', self.manager.state['error'])
+        self.assertNotIn('sensitive-runtime-detail',json.dumps(self.manager.state))
+
     def test_confirmed_shared_daemon_is_handled_after_desktop_exit_before_account_write(self):
         row = self.api()
         self.manager.prepare = self.prepare
@@ -454,6 +501,7 @@ class AccountsTests(unittest.TestCase):
         row = self.api()
         self.manager.prepare = self.prepare
         running = [True]
+        self.app.processes.side_effect = lambda: [1] if running[0] else []
         self.app.stop.side_effect = lambda **_: running.__setitem__(0, False)
         self.app.start.side_effect = lambda: running.__setitem__(0, True)
         cli = self.bridge.cli_sessions
@@ -560,6 +608,17 @@ class AccountsTests(unittest.TestCase):
         self.assertEqual(self.manager.state['phase'],'failed')
         self.app.stop.assert_not_called()
         self.assertEqual(self.manager.snapshot_files(),self.original)
+
+    def test_changed_official_snapshot_fails_before_runtime_or_switch(self):
+        identifier = uuid.uuid4().hex
+        row = {'id': identifier, 'kind': 'chatgpt', 'accountId': 'original', 'email': 'fixture@example.test'}
+        self.manager.index['accounts'].append(row)
+        private_bytes(self.manager.directory(identifier)/'auth.json', b'{"tokens":{"account_id":"other"}}')
+        with patch('bridge.features.accounts.cli_sync.LocalCliSync.prepare_profile_switch') as prepare:
+            with self.assertRaisesRegex(ValueError, '重新登录'):
+                self.switch(row)
+        prepare.assert_not_called()
+        self.app.stop.assert_not_called()
 
     def test_official_preparation_keeps_saved_api_chats_on_official_auth(self):
         row={'id':uuid.uuid4().hex,'kind':'chatgpt','email':'fixture@example.test'}

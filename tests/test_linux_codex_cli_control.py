@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 from bridge.platforms.linux import codex_cli_control as control
 from bridge.platforms.linux import codex_daemon_env as identity
+from bridge.platforms.linux import codex_socket_proxy as proxy
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,7 +42,7 @@ class LinuxCliControlTests(unittest.TestCase):
         self.process = self.proc/str(self.pid)
         self.process.mkdir()
         (self.process/'exe').symlink_to(self.image)
-        (self.process/'status').write_text('Uid:\t' + '\t'.join([str(os.getuid())]*4) + '\n')
+        (self.process/'status').write_text('Uid:\t' + '\t'.join([str(os.getuid())]*4) + '\nSigCgt:\t0000000000000001\n')
         (self.process/'cmdline').write_bytes(b'codex\0app-server\0--managed-daemon\0')
         self.write_birth(self.ticks)
         self.write_environment()
@@ -96,6 +97,34 @@ class LinuxCliControlTests(unittest.TestCase):
     def actual_signals(self):
         return [call.args[1] for call in self.send.call_args_list if call.args[1] != 0]
 
+    def test_independent_server_requires_exact_home_listener_and_peer(self):
+        (self.state/'daemon.pid').unlink()
+        endpoint = 'unix://' + str(self.socket)
+        def command(*args):
+            (self.process/'cmdline').write_bytes(b'\0'.join(os.fsencode(arg) for arg in
+                                               (self.image, 'app-server', *args)) + b'\0')
+        command('--listen', endpoint)
+        self.assertEqual(proxy._independent(self.home, self.pid, self.socket)[0], self.ticks)
+        command('--listen=' + endpoint)
+        self.assertEqual(proxy._independent(self.home, self.pid, self.socket)[0], self.ticks)
+        for args in (('--listen', 'unix:///wrong'), ('--listen', 'tcp://localhost'),
+                     ('--managed-daemon', '--listen', endpoint), ('--listen', endpoint, '--listen', endpoint)):
+            with self.subTest(args=args), self.assertRaises(control.ControlError):
+                command(*args)
+                proxy._independent(self.home, self.pid, self.socket)
+        command('--listen', endpoint)
+        self.write_environment(self.root)
+        with self.assertRaises(control.ControlError):
+            proxy._independent(self.home, self.pid, self.socket)
+        self.assertFalse(self.actual_signals())
+
+    def test_malformed_managed_record_never_falls_back_to_independent(self):
+        (self.state/'daemon.pid').write_text('{"pid": 0}')
+        with patch.object(proxy, '_independent') as independent, self.assertRaises(control.ControlError):
+            with proxy._verified_socket(self.home):
+                self.fail('should not relay')
+        independent.assert_not_called()
+
     def test_inspection_has_only_identity_and_creates_no_maintenance_files(self):
         self.write_environment(extra=b'OPENAI_API_KEY=synthetic-private\0UNRELATED=private\0')
         result = self.inspect()
@@ -106,6 +135,15 @@ class LinuxCliControlTests(unittest.TestCase):
         self.assertFalse((self.home/'bridge-cli-maintenance').exists())
         self.send.assert_not_called()
         self.peer.assert_called_with(self.socket, self.pid)
+
+    def test_handler_loss_during_confirmation_prevents_graceful_dispatch(self):
+        self.assertTrue(self.inspect()['canRelease'])
+        status = self.process/'status'
+        status.write_text(status.read_text().split('SigCgt:')[0]+'SigCgt:\t0000000000000000\n')
+        self.assertFalse(self.inspect('99.1.0')['canRelease'])
+        with self.assertRaises(control.ControlError):
+            self.dispatch()
+        self.assertEqual(self.actual_signals(), [])
 
     def test_legacy_record_identity_and_private_socket_layout(self):
         record = self.state/'daemon.pid'

@@ -141,7 +141,7 @@ class ClaudeCliContract(unittest.TestCase):
     def test_live_context_supersedes_saved_reading_and_compaction_clears_it(self):
         self.cli.listing()
         owner = SimpleNamespace(origin=self.profile['origin'], process=Mock(), error=None,
-                                condition=threading.Condition(), pending={}, active=True,
+                                condition=threading.Condition(), pending={}, active=True, finished=False,
                                 events=[{'type': 'assistant', 'message': {'id': 'live',
                                          'usage': {'input_tokens': 7, 'cache_read_input_tokens': 11}}}],
                                 model=None, permission=None, catalog={})

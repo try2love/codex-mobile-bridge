@@ -35,6 +35,38 @@ class AddressTests(unittest.TestCase):
 
 
 class DesktopTests(unittest.TestCase):
+    def test_startup_settings_only_merge_autostart_and_reject_unrelated_fields(self):
+        path = self.directory/'desktop.json'
+        original = {'custom': 7, 'codexHome': '/missing', 'port': 8789}
+        path.write_text(json.dumps(original))
+        before = self.desktop.config()
+        self.assertEqual(self.desktop.startup_settings({'autoStart': False, 'loginStartup': True}),
+                         {'autoStart': True})
+        self.assertEqual(json.loads(path.read_text()), {**original, 'autoStart': True})
+        for malformed in ({}, {'autoStart': 1}, {'autoStart': False, 'auth': {}},
+                          {'autoStart': False, 'loginStartup': 'false'}):
+            with self.assertRaises(ValueError):
+                self.desktop.startup_settings(malformed)
+        self.assertEqual(json.loads(path.read_text()), {**original, 'autoStart': True})
+        self.assertEqual(self.desktop.config(), before)
+        self.assertEqual(self.desktop.startup_settings({'autoStart': False}), {'autoStart': False})
+
+    def test_auth_settings_merge_only_login_fields_and_validate_funnel(self):
+        path = self.directory/'desktop.json'
+        original = {'custom': 7, 'codexHome': '/missing', 'port': 8789}
+        path.write_text(json.dumps(original))
+        before = self.desktop.config()
+        result = self.desktop.auth_settings({'username': ' operator ', 'sessionHours': 0})
+        self.assertEqual(result['auth'], {'username': 'operator', 'mode': 'password', 'sessionHours': 0})
+        self.assertEqual(self.desktop.config()['auth']['username'], 'operator')
+        self.assertEqual(self.desktop.config()['auth']['sessionHours'], 0)
+        self.assertEqual(self.desktop.config()['auth']['hash'], before['auth']['hash'])
+        self.assertEqual(json.loads(path.read_text()), original)
+        self.assertEqual(self.desktop.auth_settings({'mode': 'none'})['auth']['mode'], 'none')
+        for malformed in ({}, {'password': 'secret-password'}, {'username': '   '}, {'sessionHours': -1}, {'mode': 'token'}):
+            with self.assertRaises(ValueError):
+                self.desktop.auth_settings(malformed)
+
     def test_local_services_follow_selected_app_runtime_and_preserve_explicit_source(self):
         old, discovered = self.directory/'old-runtime', self.directory/'discovered-runtime'
         old.touch(); discovered.touch()
@@ -137,6 +169,72 @@ class DesktopTests(unittest.TestCase):
         with patch('bridge.app.desktop.Auth', side_effect=AssertionError('offline auth initialized')):
             self.assertIsNone(self.desktop.devices({'action': 'list'}, live_only=True))
         self.assertFalse(self.desktop.config_path.exists())
+
+    def test_channel_creation_rechecks_saved_config_before_writing(self):
+        for channel, phone, draft in [
+            ('ntfy', {'server': 'https://phone.example', 'topic': 'phone', 'token': 'private'},
+             {'server': 'https://ntfy.sh', 'topic': 'desktop', 'token': ''}),
+            ('bark', {'barkKey': 'private'}, {'barkKey': 'desktop'}),
+            ('pushplus', {'pushplusToken': 'private'}, {'pushplusToken': 'desktop'}),
+        ]:
+            with self.subTest(channel=channel):
+                self.desktop.notification_settings({'createChannel': channel, **phone})
+                saved = settings(self.directory)
+                with self.assertRaisesRegex(ValueError, '该通道已添加'):
+                    self.desktop.notification_settings({'createChannel': channel, **draft})
+                self.assertEqual(settings(self.directory), saved)
+                self.assertNotIn('createChannel', saved)
+
+    def test_delivery_targets_match_the_gateway_even_when_stopped(self):
+        from bridge.features.notifications.channels import channels
+        first = self.desktop.notification_settings({
+            'enabled': True, 'topic': 'first', 'barkEnabled': True, 'barkKey': 'private-key',
+            'pushplusEnabled': True, 'pushplusToken': 'private-token'})
+        old = first['deliveryTargets']
+        second = self.desktop.notification_settings({'topic': 'second', 'includeTitle': False})
+        new = second['deliveryTargets']
+        self.assertNotEqual(old['ntfy'], new['ntfy'])
+        self.assertEqual(old['bark'], new['bark'])
+        self.assertEqual(old['pushplus'], new['pushplus'])
+        hook = self.desktop.webhook_endpoint({'action': 'upsert', 'webhookName': 'Ops',
+            'webhookEnabled': True, 'webhookUrl': 'https://example.org/private-1'})
+        identifier = hook['selectedWebhookId']
+        key = 'webhook:' + identifier
+        changed = self.desktop.webhook_endpoint({'action': 'upsert', 'webhookId': identifier,
+            'webhookUrl': 'https://example.org/private-2'})
+        targets = changed['deliveryTargets']
+        self.assertNotEqual(hook['deliveryTargets'][key], targets[key])
+        self.assertEqual(targets, self.desktop.snapshot()['notifications']['deliveryTargets'])
+        for channel, target in channels(settings(self.directory)).items():
+            self.assertEqual(targets[channel], target)
+        self.assertNotIn('private-', json.dumps(targets))
+
+    def test_notification_settings_patch_is_isolated_and_masks_all_credentials(self):
+        self.desktop.config()
+        before = self.desktop.config_path.read_bytes()
+        self.desktop.notification_settings({'barkKey': 'private-bark', 'barkEnabled': True,
+                                            'topic': 'test-topic', 'token': 'private-ntfy',
+                                            'pushplusToken': 'private-wechat'})
+        self.desktop.webhook_endpoint({'action': 'upsert', 'webhookName': 'Ops',
+                                       'webhookUrl': 'https://example.org/private-hook',
+                                       'webhookHeaders': {'X-Sample': 'private-header'}})
+        visible = self.desktop.notification_settings({'includeAnswer': True})
+        self.assertTrue(visible['includeAnswer'])
+        self.assertTrue(visible['mobileEnabled'])
+        self.assertTrue(visible['hasBarkKey'])
+        self.assertNotIn('private-', json.dumps(visible))
+        self.assertEqual(visible, self.desktop.snapshot()['notifications'])
+        with self.assertRaises(ValueError):
+            self.desktop.notification_settings({'auth': {}, 'webhookEnabled': True})
+        with self.assertRaises(ValueError):
+            self.desktop.notification_settings({'barkServer': 'https://example.org'})
+        saved = settings(self.directory)
+        self.assertEqual(saved['barkKey'], 'private-bark')
+        self.assertEqual(saved['token'], 'private-ntfy')
+        self.assertEqual(saved['pushplusToken'], 'private-wechat')
+        self.assertEqual(saved['webhookEndpoints'][0]['webhookHeaders']['X-Sample'], 'private-header')
+        self.assertFalse(self.desktop.notification_settings({'barkEnabled': False, 'clearBarkKey': True})['hasBarkKey'])
+        self.assertEqual(before, self.desktop.config_path.read_bytes())
 
     def test_webhook_snapshot_masks_url_and_headers(self):
         from bridge.features.notifications.channels import save_settings

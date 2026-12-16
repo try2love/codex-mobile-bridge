@@ -240,6 +240,16 @@ async fn get(client:&reqwest::Client,entry:&Value,path:&str)->reqwest::Response{
 #[tokio::test]
 async fn notifications_use_https_without_opening_a_business_transport() {
     let _scope = web::fixture_scope().lock().await;
+    crate::diagnostics::enable(true);
+    let probe_authorizations = || {
+        serde_json::from_str::<Value>(&crate::diagnostics::snapshot())
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["stage"] == "vnt.probe" && event["state"] == "authorized")
+            .count()
+    };
     let upstream = MockRelay::start().await;
     let binding = Uuid::new_v4();
     let profile = "coexistence-fixture";
@@ -281,8 +291,28 @@ async fn notifications_use_https_without_opening_a_business_transport() {
         0,
         "Notification requests and subscriptions never open VNT"
     );
+    let authorized_before = probe_authorizations();
     let workbench = call("open", profile, binding, upstream.vault(binding, 'd'), root).await;
-    assert_eq!(get(&client, &workbench, "/api/auth").await.status(), 200);
+    let warmup = get(&client, &workbench, "/api/sessions").await;
+    assert_eq!(warmup.status(), 200);
+    warmup.bytes().await.unwrap();
+    assert_eq!(
+        probe_authorizations(),
+        authorized_before,
+        "Opening the relay must not start P2P before the workbench authenticates"
+    );
+    let workbench_auth = get(&client, &workbench, "/api/auth").await;
+    assert_eq!(workbench_auth.status(), 200);
+    assert_eq!(
+        workbench_auth.json::<Value>().await.unwrap()["authenticated"],
+        true
+    );
+    get(&client, &workbench, "/api/auth").await.bytes().await.unwrap();
+    assert_eq!(
+        probe_authorizations(),
+        authorized_before + 1,
+        "P2P may start only after the successful workbench auth body arrives"
+    );
     assert_eq!(
         get(&client, notice, "/api/sessions").await.status(),
         403,
@@ -325,6 +355,7 @@ async fn notifications_use_https_without_opening_a_business_transport() {
     assert_eq!(upstream.accepts.load(Ordering::SeqCst),1,"Returning home cannot redial the notification binding");
     assert_eq!(upstream.replaced.load(Ordering::SeqCst),0,"Neither consumer replaces the other upstream socket");
     web::close_profile(profile).await;upstream.stop();
+    crate::diagnostics::enable(false);
 }
 
 fn source(values:&Value,profile:&str)->Value { values["sources"].as_array().unwrap().iter().find(|value|value["profile"]==profile).unwrap().clone() }

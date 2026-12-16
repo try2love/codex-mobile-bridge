@@ -1033,6 +1033,20 @@ class Accounts:
             return initialization_lock(self.home)
         return nullcontext()
 
+    def _saved_login(self, row):
+        """Older official snapshots lack tokenOwner. ManagedRPC still checks the login."""
+        try:
+            raw = (self.directory(row['id'])/'auth.json').read_bytes()
+            auth = json.loads(raw)
+            tokens = auth.get('tokens')
+            if (row['kind'] == 'chatgpt' and isinstance(tokens, dict) and tokens.get('account_id')
+                    and (not row.get('accountId') or tokens['account_id'] == row['accountId'])
+                    and (not row.get('tokenOwner') or token_owner(auth) == row['tokenOwner'])):
+                return raw
+        except (OSError, ValueError, AttributeError):
+            pass
+        raise ValueError('保存的账号需要重新登录')
+
     def switch(self, value):
         self.require_managed_writes()
         if value.get('confirmed') is not True or value.get('tasksConfirmed') is not True:
@@ -1059,6 +1073,10 @@ class Accounts:
                 return self.public()
             # One local account home always verifies CLI effectiveness.
             self.assert_editable()
+            if row['kind'] == 'api':
+                self.api_credentials(row)
+            else:
+                self._saved_login(row)
             if sync.switch_live_api(row, request_id):
                 return self.public()
             if self.info.current().get('id') == row['id']:
@@ -1427,7 +1445,7 @@ class Accounts:
             private_bytes(folder/'config.toml', base64.b64decode(before['config.toml']))
         changes = {'cli_auth_credentials_store': 'file', 'model_provider': 'openai', 'model_providers.bridge_api': None, 'openai_base_url': None}
         if row['kind'] == 'chatgpt':
-            private_bytes(folder/'auth.json', (self.directory(row['id'])/'auth.json').read_bytes())
+            private_bytes(folder/'auth.json', self._saved_login(row))
             changes['model_providers.openai'] = None
             # Saved chats may still use this ID. Keep an official-auth alias so
             # the desktop can resume them normally without migrating projects.
@@ -1435,7 +1453,7 @@ class Accounts:
                 'name': 'OpenAI', 'wire_api': 'responses',
                 'requires_openai_auth': True, 'supports_websockets': True}
         else:
-            secret = read_json(self.directory(row['id'])/'api.json', {})['key']
+            _, secret = self.api_credentials(row)
             private_json(folder/'auth.json', {'auth_mode': 'apikey', 'OPENAI_API_KEY': secret})
             changes.update(model_provider='bridge_api', model=row['model'], service_tier=None)
             provider = {'name': 'Bridge API', 'base_url': row['baseUrl'], 'wire_api': 'responses',
@@ -1550,12 +1568,22 @@ class Accounts:
             self.phase('failed', error=str(exc))
 
     def _apply_switch(self, row, app):
+        from bridge.features.accounts.cli_sync import LocalCliSync
+        from bridge.features.sessions.cli_maintenance import CliTasksPending
+        local_cli = LocalCliSync(self.bridge)
+        confirmed = self.state.get('sharedDaemonConfirmed') is True
         before = None
         stopped = False
+        checking_shared = False
+        wrote_config = False
         try:
             before = self.snapshot_files()
             self.retain_current(before)
             folder = self.prepare(row, before)
+            if confirmed:
+                checking_shared = True
+                local_cli.check_shared_daemon_switch(confirmed=True)
+                checking_shared = False
             backup = {'files': before, 'activeId': self.index.get('activeId'), 'desktopExecutable': str(app.executable)}
             private_json(self.root/'rollback.json', backup)
             self.phase('stopping')
@@ -1573,15 +1601,16 @@ class Accounts:
                 self.retain_current(before)
             if changed:
                 folder = self.prepare(row, before)
-            from bridge.features.accounts.cli_sync import LocalCliSync
-            local_cli = LocalCliSync(self.bridge)
-            local_cli.prepare_shared_daemon_switch(confirmed=self.state.get('sharedDaemonConfirmed') is True)
+            checking_shared = True
+            local_cli.prepare_shared_daemon_switch(confirmed=confirmed)
             local_cli._codex_idle()
+            checking_shared = False
             self.phase('applying')
             self.require_managed_writes()
             if self.snapshot_files() != before:
                 raise ValueError('接入配置被外部工具修改，已停止覆盖')
             private_bytes(self.home/'config.toml', (folder/'config.toml').read_bytes())
+            wrote_config = True
             backup['writtenConfig'] = base64.b64encode((folder/'config.toml').read_bytes()).decode('ascii')
             private_json(self.root/'rollback.json', backup)
             self.require_managed_writes()
@@ -1599,8 +1628,6 @@ class Accounts:
                 self.mark_active(row['id'])
                 if self.state.get('cliSync', {}).get('status') == 'pending':
                     try:
-                        from bridge.features.accounts.cli_sync import LocalCliSync
-                        local_cli = LocalCliSync(self.bridge)
                         local_cli._codex_idle()
                         local_cli.verify('codex', row)
                         self.state['cliSync'] = {'status': 'verified'}
@@ -1609,28 +1636,38 @@ class Accounts:
                                                  'sharedConfigChanged': True}
                 self.phase('complete')
             (self.root/'rollback.json').unlink(missing_ok=True)
-        except Exception:
+        except Exception as exc:
+            # Runtime errors may contain thread identifiers, paths or login data.
+            reason = None
+            if checking_shared:
+                reason = ('共享服务有任务或任务状态未知，请在原客户端检查后重试' if isinstance(exc, CliTasksPending)
+                          else '无法确认 Codex 共享服务可以安全退出，请检查服务状态和版本')
             if stopped and before is not None:
                 try:
-                    self.require_managed_writes()
-                    expected = backup.get('writtenConfig', before['config.toml'])
-                    if self.snapshot_files()['config.toml'] != expected:
-                        raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
                     self.phase('restoring')
-                    app.stop(provider='codex')
-                    self.wait_stopped()
-                    self.require_managed_writes()
-                    if self.snapshot_files()['config.toml'] != expected:
-                        raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
-                    self.restore_files(before)
+                    if wrote_config:
+                        self.require_managed_writes()
+                        expected = backup['writtenConfig']
+                        if self.snapshot_files()['config.toml'] != expected:
+                            raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
+                        app.stop(provider='codex')
+                        self.wait_stopped()
+                        self.require_managed_writes()
+                        if self.snapshot_files()['config.toml'] != expected:
+                            raise ValueError('配置已被其他工具修改，禁止覆盖恢复')
+                        self.restore_files(before)
+                    # Before the first write another client may have refreshed
+                    # its login. Reopen Desktop without rolling those files back.
                     self.invalidate()
-                    app.start()
+                    if wrote_config or not app.processes():
+                        app.start()
                     self.wait_ready(app)
-                    with self.lock:
-                        self.mark_active(backup['activeId'])
+                    if wrote_config:
+                        with self.lock:
+                            self.mark_active(backup['activeId'])
                     if self.state.get('cliSync', {}).get('status') == 'pending':
                         self.state['cliSync'] = {'status': 'not-applied', 'desktopStatus': 'restored'}
-                    self.phase('restored', error='切换未完成，已恢复原接入；请检查桌面程序或重新登录')
+                    self.phase('restored', error=reason or '切换未完成，已恢复原接入；请检查桌面程序或重新登录')
                     (self.root/'rollback.json').unlink(missing_ok=True)
                 except Exception:
                     if self.state.get('cliSync', {}).get('status') == 'pending':
@@ -1641,7 +1678,7 @@ class Accounts:
                            else '切换未执行，请检查账号登录、配置限制和桌面程序路径')
                 if self.state.get('cliSync', {}).get('status') == 'pending':
                     self.state['cliSync'] = {'status': 'not-applied', 'desktopStatus': 'failed'}
-                self.phase('failed', error=message)
+                self.phase('failed', error=reason or message)
         finally:
             shutil.rmtree(self.root/'prepared', ignore_errors=True)
 

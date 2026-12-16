@@ -16,6 +16,100 @@ async function fixture(){
  return {window:context.window,document:context.document,navigator:context.navigator,cache,scope,row,files,page,read:context.window.BridgeChatSync.read};
 }
 
+test('an already displayed mobile page survives a network transition and a late native port',async()=>{
+ const f=await fixture(),saved=[];let ready=false;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(!ready)throw Error('not attached yet');
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ const target={scope:f.scope,url:'/fixture/sync',request:async()=>f.page,authorized:()=>true};
+ assert.equal((await f.read(target,'recent',{},'manual',()=>true)).rows[0].text,f.row.text);
+ f.cache.requireValidation();
+ await Promise.allSettled(f.cache.pending.values());
+ ready=true;await f.cache.nativeChanged();
+ await Promise.allSettled(f.cache.pending.values());
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].turns[0].messages[0].text,f.row.text);
+});
+
+test('only an already accepted reply can finish after disconnect, never after a native clear',async()=>{
+ const f=await fixture(),saved=[];
+ let revision='0';
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {clearRevision:revision,tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ for(const cleared of [false,true]){
+  let release;
+  f.cache.pending.set(f.scope,new Promise(resolve=>{release=resolve;}));
+  const target={scope:f.scope,url:'/fixture/sync',request:async()=>f.page,authorized:()=>true};
+  await f.read(target,'recent',{},'manual',()=>true);
+  f.cache.requireValidation();
+  if(cleared)revision='1';
+  release();await f.cache.pending.get(f.scope);
+  assert.equal(saved.length,1);
+ }
+});
+
+test('native history writes stay within the mobile message byte limit and retain every row',async()=>{
+ const f=await fixture(),saved=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(event);
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const rows=Array.from({length:100},(_,i)=>({...f.row,key:'r'+i,order:i,text:'字'.repeat(8500)}));
+ const page={...f.page,rows,index:rows.map(({text,...row})=>row)};
+ await f.cache.write(f.scope,'older',{},page);
+ assert.ok(saved.length>1);
+ assert.ok(saved.every(event=>Buffer.byteLength(JSON.stringify(event))<2000000));
+ assert.deepEqual(saved.flatMap(event=>event.turns.flatMap(turn=>turn.messages.map(m=>m.key))),rows.map(row=>row.key));
+});
+
+test('the native catalog stores only titles and identities without fetching unread conversations',async()=>{
+ const f=await fixture(),events=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  events.push(event);return {sessionCatalog:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const rows=[{id:'chat',host:'wsl:linux',title:'First',preview:'private text'},{id:'chat',host:'local',title:'Second'}];
+ await f.cache.catalog('codex',rows);
+ await f.cache.catalog('codex',rows);
+ const commands=events.filter(e=>e.type==='catalog');
+ assert.equal(commands.length,1);
+ assert.equal(commands[0].sessions.length,2);
+ assert.equal(commands[0].sessions[0].id,JSON.stringify(['codex','wsl:linux','chat']));
+ assert.ok(!JSON.stringify(commands).includes('private text'));
+ assert.ok(!events.some(e=>e.type==='read'));
+});
+
+test('a not-modified response repairs a failed native merge without refetching the body',async()=>{
+ const f=await fixture(),saved=[];let reject=true,requests=0;
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge'){
+   if(reject)throw Error('interrupted');
+   saved.push(event);
+  }
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const target={scope:f.scope,url:'/fixture/sync',request:async url=>{
+  if(!requests++)return f.page;
+  assert.match(url,/ifVersion=page/);
+  return {notModified:true,version:'page'};
+ }};
+ await f.read(target,'recent',{},'manual',()=>true);await f.cache.pending.get(f.scope);
+ reject=false;
+ const page=await f.read(target,'recent',{},'live',()=>true);await f.cache.pending.get(f.scope);
+ await f.cache.nativeChanged();await Promise.allSettled(f.cache.pending.values());
+ assert.equal(page.rows[0].text,f.row.text);
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].turns[0].messages[0].text,f.row.text);
+ assert.equal(requests,2);
+});
+
 test('a native channel becoming ready repairs the failed first archive binding',async()=>{
  const f=await fixture();let ready=false,reads=0;
  f.window.CodexBridgeNativeOffline={request:async event=>{
@@ -282,6 +376,30 @@ for(const stalled of [false,true])test('browser conditional page '+(stalled?'fal
  const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async()=>requests++===0?{...f.page,rows:[],notModified:true}:f.page};
  const page=await Promise.race([f.read(target,'recent',{},'manual',()=>true),new Promise(resolve=>setTimeout(()=>resolve(null),150))]);
  assert.equal(page?.rows[0]?.text,f.row.text);assert.equal(requests,stalled?2:1);
+});
+
+test('native process steps and body updates retain the position of their own conversation group',async()=>{
+ const f=await fixture(),saved=[];
+ f.window.CodexBridgeNativeOffline={request:async event=>{
+  if(event.type==='merge')saved.push(...event.turns.flatMap(t=>t.messages));
+  return {recordPages:1,clearRevision:'0',tombstones:{}};
+ }};
+ await f.cache.nativeChanged();
+ const row=(key,order,extra={})=>({key,order,role:'activity',version:'v',turnId:'t',text:key,...extra});
+ const write=(mode,params,rows,turns=[])=>f.cache.write(f.scope,mode,params,{version:'v',rows,index:rows,turns});
+ const headers=[row('q',-101,{role:'user'}),row('process-one',-100,{kind:'processPage'}),
+  row('notice',-98,{role:'error'}),row('process-two',-97,{kind:'processPage'}),row('a',-96,{role:'assistant',phase:'final_answer'})];
+ await write('recent',{},headers,[{id:'t',status:'completed',startedAt:1000,completedAt:2579000}]);
+ const result=await write('process',{key:'epoch.process-one'},[row('step-0',0),row('step-1',1)]);
+ await write('process',{key:'process-two'},[row('step-2',0,{truncated:true})]);
+ await f.cache.write(f.scope,'body',{key:'step-2',offset:0},{key:'step-2',version:'v',offset:0,text:'body',next:null});
+ assert.deepEqual(Array.from(result.rows,r=>r.order),[0,1]);
+ const [first,second,third,body]=saved.slice(-4);
+ assert(first.order>-100&&second.order>first.order&&second.order<-98);
+ assert(third.order>-97&&third.order<-96);
+ assert.equal(body.order,third.order);
+ assert.equal(saved[4].row.turnStatus,'completed');
+ assert.equal(saved[4].row.turnCompletedAt,2579000);
 });
 
 test('resident process hints exclude messages and other process groups',async()=>{

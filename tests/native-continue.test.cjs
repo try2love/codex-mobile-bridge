@@ -19,7 +19,7 @@ function fixture({request,storage}={}){
   const values=storage||new Map(),calls=[],nodes={message:{value:''},'send-error':{textContent:''}};
   const context={sending:false,currentId:'chat',currentHost:'local',draftGateway:'gateway',
     state:{connected:true,status:'idle',provider:'original',draftAccountIdentity:'account',
-      capabilities:{resumeTask:true},turns:[{id:'stopped'}]},
+      capabilities:{resumeTask:true},resumeTurnId:'stopped'},
     composerToolbar:{localCompose:false,requestSync(){}},currentAccess:()=>({canSend:true}),
     attachments:{rows:[]},codexQuotes:{quotes:[]},$:id=>nodes[id],t:text=>text,
     sessionStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value)},
@@ -43,6 +43,17 @@ test('one explicit click sends only id and original turn and preserves edits mad
   ui.nodes.message.value='new draft';ui.context.attachments.rows.push({id:'new-file'});
   finish({status:'accepted'});await pending;
   assert.equal(ui.nodes.message.value,'new draft');assert.equal(ui.context.attachments.rows.length,1);
+});
+
+test('missing target is visible and an older full snapshot still works',async()=>{
+  const ui=fixture();
+  delete ui.context.state.resumeTurnId;
+  await ui.resume();
+  assert.equal(ui.calls.length,0);
+  assert.match(ui.nodes['send-error'].textContent,/刷新/);
+  ui.context.state.turns=[{id:'original'}];
+  await ui.resume();
+  assert.equal(ui.calls[0].body.turnId,'original');
 });
 
 test('unknown acknowledgement retains one operation id across reload and explicit retry',async()=>{

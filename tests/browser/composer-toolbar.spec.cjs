@@ -1,11 +1,142 @@
 'use strict';
 const { test, expect } = require('@playwright/test');
 
+test('SSH list re-entry joins a disconnected desktop once and keeps the visible conversation', async ({page})=>{
+  await page.evaluate(()=>{
+    currentId='00000000-0000-4000-a000-000000000282';currentHost='remote-ssh-discovered:fixture';
+    clientNavigation.provider='codex';
+    state={id:currentId,host:currentHost,connected:false,access:{source:'desktop',canReconnect:true}};
+    listRows=[{...state,title:'SSH fixture',projectKey:'fixture',projectName:'Fixture',hostLabel:'SSH'}];
+    document.getElementById('list-mode').value='recent';
+    document.getElementById('app').classList.remove('chat-open');
+    window.__rejoins=[];window.__changes=0;
+    api=async(url,body)=>{
+      if(!String(url).includes('/reconnect'))throw Error('Unexpected request');
+      __rejoins.push({url,body});
+      return new Promise(resolve=>{window.__connected=()=>resolve({connected:true});});
+    };
+    workbench.select=()=>{};
+    chatTimeline={abort:new AbortController(),meta:state,active:()=>true,sync:{readChange:()=>__changes++}};
+    renderList();
+  });
+  await page.locator('#sessions .session').filter({hasText:'SSH fixture'}).click();
+  await page.evaluate(()=>document.querySelector('#sessions .session').click());
+  const calls=await page.evaluate(()=>__rejoins);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body).toEqual({activate:true,sshDesktop:true});
+  await page.evaluate(()=>__connected());
+  await expect.poll(()=>page.evaluate(()=>__changes)).toBe(1);
+  await expect(page.locator('#message')).toHaveValue('保留草稿与光标');
+  await page.evaluate(async()=>{
+    for(const source of ['cli','ide','desktop']){
+      state.access={source,canReconnect:true,readOnly:source==='desktop'};
+      document.querySelector('#sessions .session').click();
+    }
+    state.access={source:'desktop',canReconnect:true};
+    await openChat(currentId,currentHost);
+  });
+  expect(await page.evaluate(()=>__rejoins.length)).toBe(1);
+});
+
+test('SSH list first open reads history while joining a loaded CLI with the same id',async({page})=>{
+  await page.evaluate(async()=>{
+    await window.BridgeFeatures?.load('chat');
+    clientNavigation.provider='codex';
+    const id='00000000-0000-4000-a000-000000000284',host='remote-ssh-discovered:fixture';
+    const access={source:'cli',readOnly:true,canReconnect:true,canJoinLoadedCli:true};
+    listRows=[{id,host,access,title:'First SSH',hostLabel:'SSH'}];
+    window.__rejoins=[];window.__changes=0;window.__history=false;
+    window.BridgeChatSync=undefined;
+    ChatTimeline=class {
+      constructor(options){this.active=options.active;this.abort=new AbortController();this.sync={readChange:()=>__changes++};}
+      start(){window.__history=true;return new Promise(()=>{});}
+    };
+    api=async(url,body)=>{
+      if(String(url).includes('/reconnect'))__rejoins.push({url,body});
+      return {connected:true};
+    };
+    document.getElementById('list-mode').value='recent';
+    document.getElementById('app').classList.remove('chat-open');
+    renderList();
+  });
+  await page.locator('#sessions .session').filter({hasText:'First SSH'}).click();
+  await expect.poll(()=>page.evaluate(()=>__changes),{timeout:3000}).toBe(1);
+  expect(await page.evaluate(()=>__history)).toBe(true);
+  const calls=await page.evaluate(()=>__rejoins);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].url).toContain('00000000-0000-4000-a000-000000000284');
+  expect(calls[0].url).toContain('remote-ssh-discovered%3Afixture');
+  expect(calls[0].body).toEqual({sshLoadedCli:true});
+});
+
+test('SSH list re-entry only joins the already loaded CLI and never falls back to activation',async({page})=>{
+  await page.evaluate(()=>{
+    currentId='00000000-0000-4000-a000-000000000283';currentHost='remote-ssh-discovered:fixture';
+    clientNavigation.provider='codex';
+    state={id:currentId,host:currentHost,connected:false,access:{source:'cli',readOnly:true,canReconnect:true,canJoinLoadedCli:true}};
+    listRows=[{...state,title:'Mixed source SSH',hostLabel:'SSH'}];
+    document.getElementById('list-mode').value='recent';
+    document.getElementById('app').classList.remove('chat-open');
+    window.__rejoins=[];window.__changes=0;
+    api=async(url,body)=>{
+      if(!String(url).includes('/reconnect'))throw Error('Unexpected request');
+      __rejoins.push(body);
+      return new Promise(resolve=>{window.__finishJoin=resolve;});
+    };
+    workbench.select=()=>{};
+    chatTimeline={abort:new AbortController(),meta:state,active:()=>true,sync:{readChange:()=>__changes++}};
+    renderList();
+  });
+  await page.locator('#sessions .session').filter({hasText:'Mixed source SSH'}).click();
+  await page.evaluate(()=>document.querySelector('#sessions .session').click());
+  expect(await page.evaluate(()=>__rejoins)).toEqual([{sshLoadedCli:true}]);
+  await expect(page.locator('#reconnect')).toBeVisible();
+  await expect(page.locator('#reconnect')).toBeDisabled();
+  await page.evaluate(()=>__finishJoin({connected:false}));
+  await expect(page.locator('#reconnect')).toBeEnabled();
+  await page.evaluate(async()=>{
+    await openChat(currentId,currentHost);
+    state.access.canJoinLoadedCli=false;
+    await openListedChat(state);
+  });
+  expect(await page.evaluate(()=>[__rejoins.length,__changes])).toEqual([1,0]);
+  await expect(page.locator('#message')).toHaveValue('保留草稿与光标');
+});
+
+test('SSH list timeout restores manual continuation and a slow refresh cannot hide it',async({page})=>{
+  await page.evaluate(()=>{
+    currentId='00000000-0000-4000-a000-000000000284';currentHost='remote-ssh-discovered:fixture';
+    clientNavigation.provider='codex';
+    state={id:currentId,host:currentHost,connected:false,access:{source:'cli',readOnly:true,canReconnect:true,canJoinLoadedCli:true}};
+    window.__calls=[];window.__aborted=false;window.__reads=0;
+    api=async(url,body,signal)=>{
+      if(!String(url).includes('/reconnect'))throw Error('Unexpected request');
+      __calls.push(body);
+      if(__calls.length>1)return {connected:true};
+      return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>{__aborted=true;reject(Error('aborted'));}));
+    };
+    chatTimeline={abort:new AbortController(),meta:state,active:()=>true,sync:{readChange:()=>{__reads++;return new Promise(()=>{});}}};
+    const original=setTimeout;
+    window.setTimeout=(fn,ms,...args)=>original(fn,ms>=20000?30:ms,...args);
+    void connectOpenedChat(chatTimeline,currentId,currentHost,true);
+    window.setTimeout=original;
+  });
+  const button=page.locator('#reconnect');
+  await expect(button).toBeVisible();
+  await expect(button).toBeEnabled();
+  expect(await page.evaluate(()=>[__calls,__aborted])).toEqual([[{sshLoadedCli:true}],true]);
+  await button.click();
+  await expect(button).toBeEnabled();
+  await page.evaluate(()=>{void connectOpenedChat(chatTimeline,currentId,currentHost,true);});
+  await expect(button).toBeEnabled();
+  expect(await page.evaluate(()=>[__calls,__reads])).toEqual([[{sshLoadedCli:true},{activate:true},{sshLoadedCli:true}],2]);
+});
+
 test('native continuation uses the empty composer without clearing a later draft', async ({ page }) => {
   await page.evaluate(() => {
     currentId='00000000-0000-4000-a000-000000000281';currentHost='local';
     state={id:currentId,connected:true,status:'idle',provider:'fixture',draftAccountIdentity:'synthetic',
-      access:{canSend:true},capabilities:{resumeTask:true},turns:[{id:'interrupted-turn'}]};
+      access:{canSend:true},capabilities:{resumeTask:true},resumeTurnId:'interrupted-turn'};
     window.__nativeResumeCalls=[];
     api=async(url,body)=>{
       if(!String(url).includes('/continue-task'))throw Error('Unexpected synthetic continuation request');
@@ -28,6 +159,88 @@ test('native continuation uses the empty composer without clearing a later draft
   const call=await page.evaluate(()=>__nativeResumeCalls[0]);
   expect(Object.keys(call.body).sort()).toEqual(['id','turnId']);
   expect(call.body.turnId).toBe('interrupted-turn');
+});
+
+test('mark all as read directly on the list clears offline dots and preserves running and next turn badges',async({page})=>{
+  await page.evaluate(()=>{
+    document.getElementById('app').classList.remove('chat-open');
+    clientNavigation.provider='codex';clientNavigation.codexEntry=null;
+    clientNavigation.request=async(url,body)=>{
+      if(!body)return {streamId:'stream',cursor:15};
+      window.__markRead={url,body};
+    };
+    const running={host:'local',id:'running',status:'active',turnId:'r',turnStatus:'inProgress',connected:true};
+    sessionActivity.update([running,{...running,id:'done'},{...running,id:'offline'}]);
+    sessionActivity.update([{...running,id:'done',status:'idle',turnStatus:'completed'},{...running,id:'offline',connected:false}]);
+    listRows=['running','done','offline'].map(id=>({id,title:id,host:'local'}));
+    document.getElementById('list-mode').value='recent';
+    renderList();
+    window.__markRead=null;
+    clientNavigation.acknowledgeList('codex',{notificationRead:{streamId:'stream',cursor:9}});
+    clientNavigation.acknowledgeList('codex',{notificationRead:{streamId:'stream',cursor:12}});
+  });
+  const read=page.locator('.list-heading #mark-all-read');
+  await expect(read).toBeVisible({timeout:2000});
+  await expect(read).toHaveAccessibleName(/全部已读|Mark all as read/);
+  await page.evaluate(()=>{
+    document.documentElement.classList.add('bridge-mobile');
+    document.getElementById('computer-name').textContent='A long computer name';
+  });
+  const viewport=page.viewportSize();
+  if(viewport.width<500)await page.setViewportSize({...viewport,width:320});
+  const bounds=await read.evaluate(button=>{
+    const heading=button.closest('.list-heading').getBoundingClientRect();
+    const read=button.getBoundingClientRect(),create=document.getElementById('new-chat').getBoundingClientRect();
+    return [read.left>=heading.left,read.height>=44,read.right<=create.left,create.right<=heading.right-47];
+  });
+  expect(bounds).toEqual([true,true,true,true]);
+  await page.setViewportSize(viewport);
+  await page.evaluate(()=>document.documentElement.classList.remove('bridge-mobile'));
+  await expect(page.locator('#sessions .session-indicator.unknown')).toHaveCount(1);
+  await read.click();
+  await expect(read).toBeHidden();
+  await expect(page.locator('#sessions .session-indicator.unknown')).toHaveCount(0);
+  await expect(page.locator('#sessions .session-indicator.running')).toHaveCount(1);
+  expect(await page.evaluate(()=>[sessionActivity.indicator('local|done'),sessionActivity.indicator('local|running')?.kind,
+    window.__markRead?.body])).toEqual([null,'running',{provider:'codex',entry:'codex',through:15,streamId:'stream'}]);
+  expect(await page.evaluate(()=>{
+    sessionActivity.update([{host:'local',id:'done',status:'idle',turnId:'next',turnStatus:'completed',connected:true}]);
+    renderActivity();
+    return sessionActivity.indicator('local|done')?.kind;
+  })).toBe('completed');
+  await expect(read).toBeVisible();
+  await page.evaluate(()=>{sessionActivity.read('local|done');renderActivity();});
+  await expect(read).toBeHidden();
+});
+
+test('mark all as read follows the selected list and ignores live approvals and running tasks',async({page})=>{
+  const read=page.locator('#mark-all-read');
+  await page.evaluate(()=>{
+    document.getElementById('app').classList.remove('chat-open');
+    clientNavigation.provider='codex';clientNavigation.codexEntry=null;
+    const running={host:'local',id:'only',title:'Only task',status:'active',turnId:'r',turnStatus:'inProgress',connected:true};
+    const other={...running,host:'codex:'+'a'.repeat(32)};
+    sessionActivity.update([running,other]);
+    sessionActivity.update([{...other,connected:false}]);
+    document.getElementById('list-mode').value='recent';
+    listRows=[running];renderList();
+    window.__testOther=other;
+  });
+  await expect(read).toBeHidden();
+  await page.evaluate(()=>{clientNavigation.codexEntry=__testOther.host;listRows=[__testOther];renderList();});
+  await expect(read).toBeVisible();
+  await page.evaluate(()=>{
+    clientNavigation.provider=desktopSessions.provider='claude';
+    desktopSessions.rows=[{id:'task',title:'Task',status:'active',requests:[{}]}];
+    desktopSessions.updateActivity(desktopSessions.rows);
+    desktopSessions.renderList();
+  });
+  await expect(read).toBeHidden();
+  await page.evaluate(()=>{desktopSessions.updateActivity(desktopSessions.rows,false);desktopSessions.renderIndicators();});
+  await expect(read).toBeVisible();
+  await read.click();
+  await expect(read).toBeHidden();
+  expect(await page.evaluate(()=>sessionActivity.indicator(__testOther.host+'|only')?.kind)).toBe('unknown');
 });
 
 test.beforeEach(async ({ page, context, baseURL }) => {

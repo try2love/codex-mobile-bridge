@@ -99,15 +99,19 @@ const desktopOverview=new DesktopOverview({
 });
 const codexPathExample=desktopConnections?.configurationExample?.('codex')||'~/.codex';
 $('codex-home').placeholder=codexPathExample;
-// Only these scalar controls submit through collect(). Client editors and instant-save
-// panels may mount inside the same form but own their values and validation.
-const gatewayFieldIds=new Set([
-  'login-startup','auto-start','codex-home','ipc-path','codex-bin',
-  'auth-mode','username','password','revoke-bound-devices','session-hours','mobile-enabled','mobile-app-links',
-  'security-enabled','address-enabled','address-name','pushplus-enabled','pushplus-token','clear-pushplus-token',
-  'ntfy-enabled','ntfy-server','ntfy-topic','ntfy-token','clear-token','bark-enabled','bark-server','bark-key',
-  'clear-bark-key','click-base','include-title'
-]);
+const loginFields={mode:'auth-mode',username:'username',sessionHours:'session-hours'};
+const pathFields={codexHome:'codex-home',ipcPath:'ipc-path',codexBin:'codex-bin'};
+const notificationFields={
+  mobileEnabled:'mobile-enabled',mobileAppLinks:'mobile-app-links',securityEnabled:'security-enabled',
+  addressEnabled:'address-enabled',addressName:'address-name',clickBase:'click-base',
+  includeTitle:'include-title',includeAnswer:'include-answer',
+  enabled:'ntfy-enabled',server:'ntfy-server',topic:'ntfy-topic',token:'ntfy-token',clearToken:'clear-token',
+  pushplusEnabled:'pushplus-enabled',pushplusToken:'pushplus-token',clearPushplusToken:'clear-pushplus-token',
+  barkEnabled:'bark-enabled',barkServer:'bark-server',barkKey:'bark-key',clearBarkKey:'clear-bark-key'
+};
+const startupFields={autoStart:'auto-start',loginStartup:'login-startup'};
+const passwordFields={password:'password',revokeBoundDevices:'revoke-bound-devices'};
+const gatewayFieldIds=new Set([loginFields,pathFields,notificationFields,startupFields,passwordFields].flatMap(Object.values));
 function fields(){return [...$('settings').querySelectorAll('input,textarea,select')].filter(node=>gatewayFieldIds.has(node.id));}
 function fieldValue(node){return node.type==='checkbox'?node.checked:node.value;}
 function fieldValues(){return Object.fromEntries(fields().map(node=>[node.id,fieldValue(node)]));}
@@ -352,6 +356,7 @@ function render(value){
   const appearanceChanged=snapshot?.dataDir!==value.dataDir;
   snapshot=value;if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
   if(appearanceChanged)credentialMigrationError='';
+  if(appearanceChanged||value.runtime.running||passwordRetry?.passwordRevision!==value.passwordRevision)passwordRetry=null;
   renderCredentialMigration();
   if(!networkAdaptationBusy){if(typeof value.networkAdaptation?.enabled==='boolean')networkAdaptationError='';renderNetworkAdaptation(value.networkAdaptation??null);}
   if(running||value.runtime.portOccupied){startingUntil=0;clearTimeout(startingTimer);}
@@ -437,18 +442,97 @@ function refresh(force=false){
   }).catch(error=>{if(event===snapshotEvent)feedback(error.message,true);}).finally(()=>{loading=null;});
   return loading;
 }
-function collect(){return {...(snapshot?.loginStartup?.supported?{loginStartup:$('login-startup').checked}:{}),preferences:{autoStart:$('auto-start').checked,codexHome:$('codex-home').value.trim(),ipcPath:$('ipc-path').value.trim(),codexBin:$('codex-bin').value.trim()},auth:{sessionHours:Number($('session-hours').value),mode:$('auth-mode').value,username:$('username').value.trim(),password:submittedSecret('password'),revokeBoundDevices:$('revoke-bound-devices').checked},notifications:{mobileEnabled:$('mobile-enabled').checked,mobileAppLinks:$('mobile-app-links').checked,securityEnabled:$('security-enabled').checked,addressEnabled:$('address-enabled').checked,addressName:$('address-name').value.trim(),pushplusEnabled:$('pushplus-enabled').checked,pushplusToken:submittedSecret('pushplus-token'),clearPushplusToken:$('clear-pushplus-token').checked,enabled:$('ntfy-enabled').checked,server:$('ntfy-server').value.trim(),topic:$('ntfy-topic').value.trim(),token:submittedSecret('ntfy-token'),clearToken:$('clear-token').checked,barkEnabled:$('bark-enabled').checked,barkServer:$('bark-server').value.trim(),barkKey:submittedSecret('bark-key'),clearBarkKey:$('clear-bark-key').checked,clickBase:$('click-base').value.trim(),includeTitle:$('include-title').checked,includeAnswer:$('include-answer').checked}};}
+function changedSettings(mapping,submitted){
+  const patch={};
+  for(const [key,id] of Object.entries(mapping)){
+    if(!Object.hasOwn(submitted,id)||submitted[id]===savedFields[id])continue;
+    const raw=submitted[id];
+    patch[key]=id==='session-hours'?Number(raw):typeof raw==='string'&&!['ntfy-token','bark-key','pushplus-token','password'].includes(id)?raw.trim():raw;
+  }
+  return patch;
+}
+function acknowledgeSettings(mapping,submitted){
+  for(const id of Object.values(mapping)){
+    if(!Object.hasOwn(submitted,id))continue;
+    if(id==='password'||id.startsWith('clear-')){
+      const reset=id==='password'?'':false;
+      if(fieldValue($(id))===submitted[id])$(id)[id==='password'?'value':'checked']=reset;
+      savedFields[id]=reset;
+    }else{
+      savedFields[id]=submitted[id];
+    }
+  }
+}
+let passwordRetry=null;
+function canRetryPassword(value){
+  return passwordRetry&&passwordRetry.dataDir===value.dataDir&&passwordRetry.port===value.preferences.port&&
+    passwordRetry.passwordRevision===value.passwordRevision&&!value.runtime.running&&!value.runtime.portOccupied;
+}
+async function submitPassword(value,password,revokeBoundDevices){
+  const request={dataDir:value.dataDir,passwordRevision:value.passwordRevision,
+    instanceId:value.runtime.running?value.runtime.instanceId:null,password,revokeBoundDevices};
+  let result=unwrapValidation(await api.changePassword(request));
+  while(result.confirmation){
+    if(!window.confirm(t('重启网关将中断以下任务。现在重启吗？')+'\n'+result.impact.map(t).join('、')))return null;
+    result=unwrapValidation(await api.changePassword({...request,confirmation:result.confirmation}));
+  }
+  if(!result.saved)throw Error(t('未能确认设置是否生效，请刷新后检查。'));
+  passwordRetry=result.restartError?{dataDir:value.dataDir,port:value.preferences.port,passwordRevision:result.passwordRevision}:null;
+  return result;
+}
 $('settings').onsubmit=async event=>{
-  event.preventDefault();if(activeTab==='network'||networkApplying||saving||busyActions.size)return;const invalid=[...$('settings').querySelectorAll('input,textarea,select')].find(node=>gatewayFieldIds.has(node.id)&&!node.disabled&&!node.validity.valid);if(invalid){focusField(invalid);feedback(invalid.validationMessage,true);return;}saving=true;$('save').disabled=true;const submitted=fieldValues();
-  snapshotEvent++;
+  event.preventDefault();
+  if(!snapshot||activeTab==='network'||networkApplying||saving||busyActions.size||startPending||stopPending)return;
+  const invalid=fields().find(node=>!node.disabled&&node.validity?.valid===false&&fieldValue(node)!==savedFields[node.id]);
+  if(invalid){focusField(invalid);feedback(invalid.validationMessage,true);return;}
+  const submitted=fieldValues(),directory=snapshot.dataDir;
+  const auth=changedSettings(loginFields,submitted),paths=changedSettings(pathFields,submitted);
+  const startup=changedSettings(startupFields,submitted),notifications=changedSettings(notificationFields,submitted);
+  const password=changedSettings(passwordFields,submitted).password;
+  if(password){
+    if(!submitted['revoke-bound-devices']&&(auth.mode||auth.username)){
+      feedback(t('保留手机绑定需保持原账号和账号密码登录方式。'),true);return;
+    }
+    if(!window.confirm(t(snapshot.runtime.running?'保存新密码将重启网关并使网页登录失效，继续吗？':'确认保存新密码吗？')))return;
+  }
+  saving=true;$('save').disabled=true;snapshotEvent++;
+  let value=snapshot,passwordResult;
   try{
-    const value=unwrapValidation(await api.save(collect()));savedFields={...submitted};
-    // Edits made while saving must remain visibly unsaved.
-    for(const id of ['password','ntfy-token','bark-key','pushplus-token'])savedSecretValues.set(id,submitted[id]);
-    for(const id of ['clear-token','clear-bark-key','clear-pushplus-token']){if($(id).checked===submitted[id])$(id).checked=false;savedFields[id]=false;}
-    updateDirty();applySnapshot(value);await loadSavedSecrets(true);
-    feedback(dirty?t('已保存提交的配置，仍有新修改待保存。'):t('配置已保存。通知设置由新版网关自动读取，登录设置在下次启动生效。'));
-  }catch(e){showError(e);}finally{
+    // Commit each module's baseline only after its own acknowledgement. Later edits stay dirty.
+    if(Object.keys(paths).length){
+      value=unwrapValidation(await api.save({preferences:paths},directory));
+      acknowledgeSettings(pathFields,submitted);
+    }
+    if(Object.keys(startup).length){
+      const edit={autoStart:submitted['auto-start']};
+      if(value.loginStartup?.supported)edit.loginStartup=submitted['login-startup'];
+      const result=unwrapValidation(await api.startupSettings(edit,directory));
+      value={...value,preferences:{...value.preferences,autoStart:result.autoStart},loginStartup:result.loginStartup};
+      acknowledgeSettings(startupFields,submitted);
+    }
+    if(Object.keys(notifications).length){
+      value={...value,notifications:unwrapValidation(await api.notificationSettings(notifications,directory))};
+      acknowledgeSettings(notificationFields,submitted);
+    }
+    if(Object.keys(auth).length){
+      value={...value,...unwrapValidation(await api.authSettings(auth,directory))};
+      acknowledgeSettings(loginFields,submitted);
+    }
+    if(password){
+      passwordResult=await submitPassword(value,password,submitted['revoke-bound-devices']);
+      if(!passwordResult){refreshAfterSave=true;return;}
+      value={...value,passwordRevision:passwordResult.passwordRevision,
+        runtime:passwordResult.restartError?{...value.runtime,running:false,instanceId:null}:value.runtime};
+      acknowledgeSettings(passwordFields,submitted);
+      $('revoke-bound-devices-option').hidden=!$('password').value;
+      refreshAfterSave=true;
+    }
+    updateDirty();applySnapshot(value);
+    if(Object.keys(notifications).length)await loadSavedSecrets(true);
+    const warning=passwordResult?.restartError?[t('密码已保存，网关启动失败。请点击「启动」重试。'),passwordResult.restartError].join(' '):'';
+    const message=[warning,passwordResult?.cleanupError].filter(Boolean).join(' ');
+    feedback(message||t(dirty?'已保存提交的配置，仍有新修改待保存。':'配置已保存'),!!message);
+  }catch(e){refreshAfterSave=true;showError(e);}finally{
     saving=false;updateDirty();renderGatewayActions();
     if(refreshAfterSave){refreshAfterSave=false;void Promise.resolve(loading).then(()=>refresh());}
   }
@@ -465,7 +549,9 @@ async function startGateway(){
       try{await api.checkCloudflared(snapshot.preferences.cloudflared);}
       catch(error){if(activeTab!=='overview')openCloudflareSetup();throw error;}
     }
-    const result=unwrapValidation(await api.start());
+    const retry=canRetryPassword(snapshot)?passwordRetry:null;
+    const result=unwrapValidation(await (retry?api.retryPasswordStart(retry):api.start()));
+    passwordRetry=null;
     startingFor={dataDir,port};
     startingUntil=result.started?Date.now()+70000:0;
     if(startingUntil)startingTimer=setTimeout(()=>refresh(true),70000);

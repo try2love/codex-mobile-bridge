@@ -188,6 +188,19 @@ def native_activity_type(item):
             'subAgentActivity': 'agent', 'collabAgentToolCall': 'collaboration'}.get(kind)
 
 
+def reasoning_parts(item):
+    """Use the same visible text for process counts, previews and expanded rows."""
+    summary = item.get('summary')
+    if isinstance(summary, list):
+        parts = [part.get('text') if isinstance(part, dict) and part.get('type') in (None, 'summary_text')
+                 else part for part in summary]
+        text = [part for part in parts if isinstance(part, str) and part.strip()]
+        if text:
+            return text
+    content = item.get('content')
+    return [part for part in content if isinstance(part, str) and part.strip()] if isinstance(content, list) else []
+
+
 def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer_attachments=False):
     kind = item.get("type", "unknown")
     row = {"id": item.get("id"), "kind": kind, "status": item.get("status")}
@@ -291,12 +304,7 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
         if path:
             row["attachments"] = [{"type": "localImage", "path": path, "name": Path(path).name}]
     elif kind == "reasoning":
-        summary = [x for x in item.get("summary", []) if isinstance(x, str) and x.strip()] if isinstance(item.get("summary"), list) else []
-        # Third-party Responses backends often leave `summary` empty and put the
-        # chain of thought in `content` only. Fall back to it so the row is not
-        # an expandable but visually empty panel.
-        content = [x for x in item.get("content", []) if isinstance(x, str) and x.strip()] if isinstance(item.get("content"), list) else []
-        row.update(role="activity", title="思考摘要", text=join_text(summary or content))
+        row.update(role="activity", title="思考摘要", text=join_text(reasoning_parts(item)))
     elif kind == "commandExecution":
         row.update(role="activity", title="执行命令", text=item.get("command", ""), output=item.get("aggregatedOutput", ""), exitCode=item.get("exitCode"))
     elif kind in ("fileChange", "FileChange"):
@@ -371,6 +379,24 @@ def permission_mode(state, *, legacy_reviewer=False):
             reviewer = values.get('approvalsReviewer')
             return 'auto-review' if reviewer == 'auto_review' or (legacy_reviewer and reviewer == 'guardian_subagent') else 'ask'
     return 'custom'
+
+
+def codex_compaction_ready(state):
+    """Only compaction may recover a failed session without treating it as idle."""
+    runtime = state.get('threadRuntimeStatus') or {}
+    turns = ordered_turns(state)
+    if (runtime.get('type') not in ('idle', 'systemError') or runtime.get('activeFlags', []) != []
+            or pending_requests(state) or any(t.get('status') == 'inProgress' or t.get('willRetry') for t in turns)):
+        return False
+    if turns and turns[-1].get('status') not in ('failed', 'interrupted', 'completed'):
+        return False
+    if runtime['type'] == 'idle':
+        return True
+    # An error event can precede the end of the native turn.
+    last = turns[-1] if turns else {}
+    finished = last.get('turnCompletedAtMs', last.get('completedAt'))
+    return bool(isinstance(last.get('turnId'), str) and last['turnId']
+                and type(finished) in (int, float) and finished > 0)
 
 
 def resumable_turn(state):
@@ -497,16 +523,22 @@ def turn_items_complete(turn):
 def normalize_state(state, connected=True, *, image_cache=None, item_limit=None, process_bodies=True,
                     retain_transfer_attachments=False, question_answers=(), question_window=None):
     turns = ordered_turns(state)
+    # Native reasoning placeholders can receive text later. Keep them in the
+    # patch base, but never let them consume the phone's bounded history window.
+    def visible_items(turn):
+        return [item for item in items_array(turn.get('items'))
+                if item.get('type') != 'reasoning' or reasoning_parts(item)]
     # Select bodies before normalization (tool results can contain megabytes).
     # The original state remains intact for revisions, approvals and commands.
-    counts = [len(items_array(turn.get('items'))) for turn in turns] if item_limit is not None else []
+    windows = [visible_items(turn) for turn in turns] if item_limit is not None else []
+    counts = [len(items) for items in windows]
     skip = max(0, sum(counts) - item_limit) if item_limit is not None else 0
     window_more = skip > 0
     result = []
     for ordinal, turn in enumerate(turns):
         started_at = turn.get('turnStartedAtMs') or turn.get('startedAt')
         completed_at = turn.get('turnCompletedAtMs') or turn.get('completedAt')
-        items = items_array(turn.get("items", []))
+        items = windows[ordinal] if windows else visible_items(turn)
         if skip >= len(items) and skip:
             skip -= len(items)
             continue

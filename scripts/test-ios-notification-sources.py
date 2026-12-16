@@ -15,6 +15,7 @@ methods += source[source.index('    private func channelRecord('):source.index('
 methods += source[source.index('    private func preferenceKey('):source.index('    private func addresses(')]
 swift = r'''
 import Foundation
+final class InboxTransfer { func cancel(_ address: String) {} }
 final class MemoryDefaults {
  var values: [String: Any] = [:]
  func dictionary(forKey key: String) -> [String: Any]? { values[key] as? [String: Any] }
@@ -61,7 +62,14 @@ final class Controller {
  func updateComputerNotifications(_ value: [String: Any]?, address: String) { if let value { computerSnapshots[address] = value } }
  func fetch(address: String, after: Int, poll: Int, completion: @escaping (Result<[String: Any], Error>) -> Void) { pending.append(Pending(address: address, complete: completion)); pollTasks[address] = FakeTask(); pollsStarted += 1 }
  METHODS
- func finish(_ cursor: Int) { let callbacks = pending; pending.removeAll(); for item in callbacks { item.complete(.success(["appUpdate": ["schema": 1, "platform": "iOS", "releases": []], "enabled": true, "streamId": "test", "cursor": cursor, "events": [["id": "event-" + String(cursor), "sequence": cursor, "title": "Synthetic", "body": "fixture"]]])) } }
+ func finish(_ cursor: Int) {
+   let callbacks = pending; pending.removeAll()
+   for item in callbacks { item.complete(.success(["appUpdate": ["schema": 1, "platform": "iOS", "releases": []], "enabled": true, "streamId": "test", "cursor": cursor, "events": [["id": "event-" + String(cursor), "sequence": cursor, "title": "Synthetic", "body": "fixture"]]])) }
+   // The controller advances each source only after the main-queue notification acknowledgement.
+   let deadline = Date().addingTimeInterval(1)
+   while !polling.isEmpty && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.001)) }
+   precondition(polling.isEmpty)
+ }
 }
 func check(_ value: Bool, _ message: String) { precondition(value, message) }
 let c = Controller(), center = UNUserNotificationCenter.current()

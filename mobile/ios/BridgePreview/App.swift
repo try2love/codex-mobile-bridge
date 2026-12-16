@@ -76,6 +76,98 @@ final class BridgeNavigationController: UINavigationController {
     override var childForStatusBarStyle: UIViewController? { topViewController }
 }
 
+// iOS owns these bounded transfers while the app is suspended. Redirects on a
+// background session cannot be vetoed, so never give it a web login or a route
+// token. Even a successful download only asks the authenticated reader to sync.
+@MainActor final class InboxTransfer {
+    private static let identifier = (Bundle.main.bundleIdentifier ?? "bridge") + ".inbox-transfer"
+    // iOS may wait for every download in a session before waking the app.
+    // Keep the first signal independent of the optional later one.
+    private let signals = [InboxSignal(identifier), InboxSignal(identifier + ".followup")]
+    var received: ((String, @escaping () -> Void) -> Void)? {
+        didSet { signals.forEach { $0.received = received } }
+    }
+    func resumeEvents(_ identifier: String, _ completion: @escaping () -> Void) {
+        guard let signal = signals.first(where: { $0.identifier == identifier }) else { completion(); return }
+        signal.resumeEvents(completion)
+    }
+    func start(_ address: String, receipts: [String]) {
+        cancel(address)
+        for (signal, receipt) in zip(signals, receipts) { signal.start(address, receipt: receipt) }
+    }
+    func cancel(_ address: String) { signals.forEach { $0.cancel(address) } }
+    func cancelAll() { signals.forEach { $0.cancelAll() } }
+}
+
+@MainActor private final class InboxSignal: NSObject, @preconcurrency URLSessionDownloadDelegate {
+    let identifier: String
+    init(_ identifier: String) { self.identifier = identifier }
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.background(withIdentifier: identifier)
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 320
+        config.timeoutIntervalForResource = 360
+        return URLSession(configuration: config, delegate: self, delegateQueue: .main)
+    }()
+    private var tasks: [String: URLSessionDownloadTask] = [:]
+    private var finished: (() -> Void)?
+    private var drained = false
+    private var pending = 0
+    var received: ((String, @escaping () -> Void) -> Void)?
+
+    func resumeEvents(_ completion: @escaping () -> Void) {
+        finished = completion
+        _ = session
+        finishIfIdle()
+    }
+    func start(_ address: String, receipt: String) {
+        guard (try? GatewayURL.origin(address)) == address, let url = URL(string: address + "/api/mobile/inbox-receipt"),
+              receipt.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil else { return }
+        var request = URLRequest(url: url, timeoutInterval: 320)
+        request.httpShouldHandleCookies = false
+        request.setValue(receipt, forHTTPHeaderField: "X-Bridge-Inbox-Receipt")
+        let task = session.downloadTask(with: request)
+        task.taskDescription = address
+        tasks[address] = task
+        task.resume()
+    }
+    func cancel(_ address: String) {
+        tasks.removeValue(forKey: address)?.cancel()
+    }
+    func cancelAll() {
+        for task in tasks.values { task.cancel() }
+        tasks.removeAll()
+    }
+    func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let address = task.taskDescription, let response = task.response as? HTTPURLResponse,
+              response.statusCode == 200, response.mimeType == "application/json",
+              response.url == URL(string: address + "/api/mobile/inbox-receipt"),
+              task.countOfBytesReceived <= 128, let data = try? Data(contentsOf: location),
+              let receipt = try? JSONDecoder().decode([String: Bool].self, from: data), receipt == ["ok": true],
+              let received else { return }
+        pending += 1
+        received(address) { self.pending -= 1; self.finishIfIdle() }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let address = task.taskDescription, tasks[address] === task { tasks.removeValue(forKey: address) }
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        drained = true
+        finishIfIdle()
+    }
+    private func finishIfIdle() {
+        guard drained, pending == 0, let done = finished else { return }
+        drained = false
+        finished = nil
+        done()
+    }
+}
+
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     let controller = BridgeController()
@@ -83,6 +175,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     private var lastNotificationRoute: (response: UNNotificationResponse, fromScene: Bool)?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        controller.inboxTransfer.received = { [weak self] address, done in
+            guard let self else { done(); return }
+            self.controller.finishInboxTransfer(address, done)
+        }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: BridgeController.inboxTaskID, using: .main) { [weak self] task in
             guard let controller = self?.controller, let refresh = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false); return
@@ -99,6 +195,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             }
         }
         return true
+    }
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        controller.inboxTransfer.resumeEvents(identifier, completionHandler)
     }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         controller.receivedPushToken(deviceToken)
@@ -324,9 +424,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 next[source.archiveOrigin] = source
                 archives[source.archiveOrigin] = ["profile": profile, "binding": binding, "name": source.name]
                 let key = "cloud-notification-binding:" + source.archiveOrigin
-                if self.defaults.string(forKey: key) != binding { self.retireInboxBaseline(source.archiveOrigin); self.defaults.set(binding, forKey: key) }
+                if self.defaults.string(forKey: key) != binding {
+                    if #available(iOS 16.2, *), self.defaults.string(forKey: key) != nil { LiveActivityController.shared.disconnect(source.archiveOrigin) }
+                    self.retireInboxBaseline(source.archiveOrigin)
+                    self.defaults.set(binding, forKey: key)
+                }
             }
             for address in self.cloudNotificationConnections.keys where next[address] == nil {
+                if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(address) }
                 self.computerSnapshots.removeValue(forKey: address)
                 self.updateComputerNotifications(nil, address: address)
                 self.retireInboxBaseline(address)
@@ -449,7 +554,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if self.defaults.dictionary(forKey: self.lastCloudKey)?["profile"] as? String == id { self.defaults.set(["home": true], forKey: self.lastCloudKey) }
                 if self.cloudConnection?.profile == id { self.retireCloud(); self.home() }
                 let archives = self.cloudArchives.filter { $0.value["profile"] == id }.map(\.key)
-                for address in archives { self.retireInboxBaseline(address) }
+                for address in archives {
+                    self.retireInboxBaseline(address)
+                    if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(address) }
+                }
                 OfflineArchive.queue.async { [offlineArchive = self.offlineArchive] in
                     for address in archives { if let account = try? offlineArchive.account(address: address) { try? offlineArchive.status(account, "loggedOut") } }
                 }
@@ -552,6 +660,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     self.defaults.set(["home": true], forKey: self.lastCloudKey)
                 }
                 if let address = value["archiveOrigin"] as? String, CloudConnection.isArchiveOrigin(address) {
+                    if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(address) }
                     self.retireInboxBaseline(address)
                     var archives = self.cloudArchives; archives.removeValue(forKey: address); self.defaults.set(archives, forKey: "cloud-archives-v1")
                     self.defaults.removeObject(forKey: "last-opened:" + address); self.defaults.removeObject(forKey: "recent-connected:" + address)
@@ -848,6 +957,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                         try archive.saveAppearance(entry, appearance)
                     }
                     if type == "appearance" { DispatchQueue.main.async { respond(["saved": true]) }; return }
+                    if type == "catalog" {
+                        try archive.catalog(entry, event: event)
+                        DispatchQueue.main.async { respond(["saved": true]) }
+                        return
+                    }
                     if type == "merge" {
                         let source = event["source"] as? String
                         guard source == "manual" || source == "live" || (source == "prefetch" && prefetch) else { DispatchQueue.main.async { respond(nil) }; return }
@@ -877,7 +991,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                     let tombstones = try archive.tombstones(entry, session: session)
                     let hasCache = session.isEmpty ? nil : try archive.hasCachedSession(entry, session: session)
                     DispatchQueue.main.async {
-                        var state: [String: Any] = ["recordPages": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
+                        var state: [String: Any] = ["recordPages": 1, "sessionCatalog": 1, "foreground": self.offlineForeground, "allowPrefetch": self.offlinePrefetch,
                                                     "allowTransfer": self.allowHistoryTransfer, "networkEpoch": self.networkEpoch,
                                                     "clearRevision": entry.clearRevision, "tombstones": tombstones]
                         if let hasCache { state["hasCachedSession"] = hasCache }
@@ -938,7 +1052,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
             return
         }
-        guard Self.transferCommands.contains(type) || OfflineArchive.composerActions.contains(type) || ["state", "auth", "merge", "read", "list", "session", "appearance"].contains(type), (1...256).contains(gateway.utf8.count), (1...256).contains(identity.utf8.count) else { respond(nil); return }
+        guard Self.transferCommands.contains(type) || OfflineArchive.composerActions.contains(type) || ["state", "auth", "merge", "catalog", "read", "list", "session", "appearance"].contains(type), (1...256).contains(gateway.utf8.count), (1...256).contains(identity.utf8.count) else { respond(nil); return }
         binding(address) { cookie in
             guard current() else { respond(nil); return }
             if type != "auth", let binding = self.offlineBinding, document == binding.document, cookie?.value == binding.cookie,
@@ -1621,7 +1735,6 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var uploadTicket = UUID()
     private var mediaUploadDirectory: URL?
     private var inboxStreams: [String: Task<Void, Never>] = [:]
-    private var activityTimer: Timer?
     private var foregroundBaselines = Set<String>()
     private var polling = Set<String>()
     private var pollGeneration = 0
@@ -1928,7 +2041,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
@@ -2345,6 +2458,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         configuration.userContentController.addUserScript(WKUserScript(source: WebScripts.fixedViewport, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         configuration.userContentController.addUserScript(WKUserScript(source: "window.BridgeMobileCapabilities = Object.freeze({ diagnosticsExport: true, fileDownload: true });", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         clipboardToken = UUID().uuidString
+        if #available(iOS 16.2, *) {
+            configuration.userContentController.add(self, name: "liveTask")
+            configuration.userContentController.addUserScript(WKUserScript(source: LiveActivityController.script(token: clipboardToken), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         let connectionName = String(decoding: (try? JSONEncoder().encode(computerName(address))) ?? Data("null".utf8), as: UTF8.self)
         let nativeLanguage = MobileStrings.language
         routeScript=scripts.route
@@ -2611,6 +2728,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard webView === web, UIApplication.shared.applicationState == .active, frame.isMainFrame,
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress) else { completionHandler(nil); return }
+            if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(origin) }
             retireInboxBaseline(cloudArchive(documentAddress))
             markOfflineStatus(documentAddress, "loggedOut")
             if cloudView { completionHandler("cleared"); home(); return }
@@ -2624,6 +2742,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                   let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress), !authLossAttempted,
                   let target = URL(string: documentAddress + "/") else { completionHandler(nil); return }
+            if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(origin) }
             if cloudView { markOfflineStatus(origin, "unknownRejected"); completionHandler("closed"); home(); return }
             authLossAttempted = true; loadWithRecovery(webView, url: target, address: origin, ticket: generation)
             completionHandler("recovering"); return
@@ -2840,6 +2959,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard !matching.isEmpty else { done(.failure(NSError(domain: "Bridge", code: 401, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("请先连接并登录电脑网关")]))); return }
             var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
             if wait != nil { request.timeoutInterval = TimeInterval(seconds + 4) }
+            if let poll, self.pollCurrent(poll), route == "/api/mobile/events",
+               self.backgroundAlerts, self.notificationSourceEnabled(address),
+               self.registeredPush?.address != address {
+                request.setValue("request", forHTTPHeaderField: "X-Bridge-Inbox-Receipt")
+                request.setValue("1", forHTTPHeaderField: "X-Bridge-Inbox-Followup")
+            }
             if let body { request.httpMethod = "POST"; request.httpBody = try? JSONSerialization.data(withJSONObject: body); request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(csrf, forHTTPHeaderField: "X-CSRF-Token") }
             let task = self.session.dataTask(with: request) { data, response, error in
                 let code = (response as? HTTPURLResponse)?.statusCode
@@ -3091,10 +3216,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func requestBackgroundAlerts(_ enabled: Bool, completion: @escaping (Bool) -> Void) {
         func apply(_ allowed: Bool) {
             self.defaults.set(allowed, forKey: "backgroundAlerts")
+            self.inboxTransfer.cancelAll()
+            self.inboxReceipts.removeAll()
             self.defaults.removeObject(forKey: "backgroundInboxSources")
             if allowed {
                 for address in self.foregroundBaselines where self.knownConnection(address) && self.channelEnabled(address) && self.notificationSourceEnabled(address) && !self.inboxRejected.contains(address) {
                     self.saveBackgroundBaseline(address)
+                    if self.saved.contains(address) { self.refreshInbox(address, ticket: self.pollGeneration) }
                 }
             }
             self.scheduleInboxRefresh()
@@ -3106,8 +3234,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             DispatchQueue.main.async { apply(allowed) }
         }
     }
-    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); activityTimer?.invalidate(); activityTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.syncLiveActivity() }; syncLiveActivity(); showPendingAppUpdate() }
-    @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks(); activityTimer?.invalidate(); activityTimer = nil; if #available(iOS 16.2, *) { Task { await LiveActivityController.shared.pause() } } }
+    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
+    @objc private func inactive() { cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
     private func pauseInbox() {
         // A cloud grant has a snapshot endpoint and a change stream, but no
         // long poll. Keep only a verified, already open stream while finishing.
@@ -3115,12 +3243,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             backgroundAlerts && knownConnection($0) && channelEnabled($0) && notificationSourceEnabled($0) && !inboxRejected.contains($0)
         }
         let cloud = eligible.filter { notificationCloud($0) != nil }
+        for address in eligible where saved.contains(address) && !cloud.contains(address) && registeredPush?.address != address {
+            if let receipts = inboxReceipts.removeValue(forKey: address) {
+                inboxTransfer.start(address, receipts: receipts)
+            }
+        }
         let idle = eligible.filter { !polling.contains($0) && (cloud.contains($0) || inboxWaits[$0] != nil) }
         for address in Array(inboxStreams.keys) where !cloud.contains(address) || !openCloudStreams.contains(address) {
             inboxStreams.removeValue(forKey: address)?.cancel()
         }
         inboxDirty.formIntersection(cloud)
-        if backgroundAlerts, backgroundInboxDone == nil, !polling.isEmpty || pendingInboxPosts > 0 || !idle.isEmpty || !inboxStreams.isEmpty {
+        if backgroundAlerts, backgroundInboxDone == nil, !polling.isEmpty || !idle.isEmpty || !inboxStreams.isEmpty {
             let ticket = pollGeneration
             let id = UIApplication.shared.beginBackgroundTask(withName: "Finish inbox reads") { [weak self] in
                 self?.expireInboxRefresh(ticket)
@@ -3156,14 +3289,28 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         guard ticket == pollGeneration, backgroundInboxDone != nil else { return }
         cancelSync()
     }
-    @discardableResult func runInboxRefresh(_ complete: @escaping (Bool) -> Void) -> Int? {
+    func finishInboxTransfer(_ address: String, _ done: @escaping () -> Void) {
+        guard UIApplication.shared.applicationState == .background, backgroundAlerts,
+              saved.contains(address), channelEnabled(address), notificationSourceEnabled(address),
+              backgroundSources.contains(address), !inboxRejected.contains(address) else { done(); return }
+        if let previous = backgroundInboxDone {
+            backgroundInboxDone = { success in previous(success); done() }
+            // A second wake can arrive while the first snapshot is being read
+            // or posted. refreshInbox records a pending read in that case.
+            refreshInbox(address, ticket: pollGeneration, once: true)
+            finishInboxIfIdle()
+        } else {
+            runInboxRefresh(only: address) { _ in done() }
+        }
+    }
+    @discardableResult func runInboxRefresh(only: String? = nil, _ complete: @escaping (Bool) -> Void) -> Int? {
         guard backgroundAlerts, UIApplication.shared.applicationState == .background, backgroundInboxDone == nil else {
             complete(false); return nil
         }
         cancelSync()
         let ticket = pollGeneration
         backgroundInboxDone = complete
-        let sources = backgroundSources.filter { channelEnabled($0) && notificationSourceEnabled($0) }
+        let sources = backgroundSources.filter { (only == nil || only == $0) && channelEnabled($0) && notificationSourceEnabled($0) }
         loadingBackgroundSources = true
         for address in saved where sources.contains(address) { refreshInbox(address, ticket: ticket, once: true) }
         guard sources.contains(where: CloudConnection.isArchiveOrigin) else {
@@ -3188,7 +3335,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func cancelSync() {
         let complete = backgroundInboxDone
-        backgroundInboxDone = nil; loadingBackgroundSources = false; backgroundFailed = false; pendingInboxPosts = 0
+        backgroundInboxDone = nil; loadingBackgroundSources = false; backgroundFailed = false
         cloudHandoff?.cancel(); cloudHandoff = nil; openCloudStreams.removeAll()
         inboxWaits.removeAll(); inboxDeadline = 0
         pollGeneration += 1; pollTasks.values.forEach { $0.cancel() }; pollTasks.removeAll(); polling.removeAll()
@@ -3332,9 +3479,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         max(0, Int((inboxDeadline - ProcessInfo.processInfo.systemUptime).rounded(.up)))
     }
     private var inboxWaits: [String: (stream: String, revision: String)] = [:]
+    let inboxTransfer = InboxTransfer()
+    private var inboxReceipts: [String: [String]] = [:]
     private var backgroundInboxDone: ((Bool) -> Void)?
     private var loadingBackgroundSources = false, backgroundFailed = false
-    private var pendingInboxPosts = 0
     private var backgroundAlerts: Bool { defaults.bool(forKey: "backgroundAlerts") }
     private var backgroundSources: Set<String> {
         Set(defaults.stringArray(forKey: "backgroundInboxSources") ?? [])
@@ -3345,6 +3493,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if sources.insert(address).inserted { defaults.set(Array(sources), forKey: "backgroundInboxSources") }
     }
     private func retireInboxBaseline(_ address: String) {
+        inboxTransfer.cancel(address)
+        inboxReceipts.removeValue(forKey: address)
         foregroundBaselines.remove(address)
         inboxWaits.removeValue(forKey: address)
         var sources = backgroundSources
@@ -3354,7 +3504,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         pollCurrent(ticket) || (ticket == pollGeneration && backgroundInboxDone != nil && backgroundAlerts)
     }
     private func finishInboxIfIdle() {
-        guard let complete = backgroundInboxDone, !loadingBackgroundSources, inboxStreams.isEmpty, polling.isEmpty, pendingInboxPosts == 0 else { return }
+        guard let complete = backgroundInboxDone, !loadingBackgroundSources, inboxStreams.isEmpty, polling.isEmpty else { return }
         let success = !backgroundFailed
         backgroundInboxDone = nil
         cancelSync()
@@ -3368,7 +3518,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var inboxStates: [String: InboxState] = [:]
     private var inboxStateUpdates: [String: (InboxState) -> Void] = [:]
     private func setInboxState(_ state: InboxState, _ address: String) {
-        if state == .signIn { retireInboxBaseline(address) }
+        if state == .signIn {
+            retireInboxBaseline(address)
+            if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(address) }
+        }
         guard inboxStates[address] != state else { return }
         inboxStates[address] = state
         inboxStateUpdates[address]?(state)
@@ -3395,7 +3548,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     // Only the newest event in a chat can represent a pending action. A later completion
     // in another chat must not hide it. Bound simultaneous banners after a long absence.
-    private func catchUpEvents(_ events: [[String: Any]]) -> (events: [[String: Any]], extra: Int) {
+    private func catchUpEvents(_ events: [[String: Any]], returning: Bool) -> (events: [[String: Any]], extra: Int) {
         var seen = Set<[String]>()
         let latest = events.reversed().filter { event in
             let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
@@ -3405,6 +3558,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
         }
         let waiting = latest.filter(needsAction)
+        if returning {
+            // The foreground snapshot already refreshed the inbox. Surface one
+            // outstanding action, or a single recent completion, without replaying history.
+            if let action = waiting.first { return ([action], waiting.count - 1) }
+            guard let event = latest.first, (event["ageMs"] as? Int ?? 0) < 30_000 else { return ([], 0) }
+            return ([event], 0)
+        }
         // Fill spare slots without displacing requests. Submit in cursor order so a
         // failed system post never commits a later sequence ahead of an earlier one.
         let spare = max(0, 3 - waiting.count)
@@ -3436,13 +3596,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let identifier = (channelRecord(address)?["deviceId"] as? String ?? address) + ":" + stream + ":" + (event["id"] as? String ?? String(event["sequence"] as? Int ?? 0))
         return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     }
-    private func postInboxCatchUp(_ events: ArraySlice<[String: Any]>, extra: Int, address: String, stream: String,
-                                  cursor: Int, ticket: Int, changed: Bool) {
+    private func postInboxBatch(_ events: ArraySlice<[String: Any]>, extra: Int, address: String, stream: String,
+                                cursor: Int, ticket: Int, changed: Bool, catchingUp: Bool) {
         guard let event = events.first, let sequence = event["sequence"] as? Int else {
             commitInboxCursor(address, stream: stream, cursor: cursor)
             if changed, backgroundInboxDone != nil, inboxWaitSeconds > 0, inboxWaits[address] != nil {
                 refreshInbox(address, ticket: ticket, once: true)
-            } else if backgroundInboxDone != nil, inboxWaitSeconds > 0, openCloudStreams.contains(address),
+            } else if backgroundInboxDone != nil, notificationCloud(address) == nil || (inboxWaitSeconds > 0 && openCloudStreams.contains(address)),
                       inboxDirty.remove(address) != nil {
                 refreshInbox(address, ticket: ticket, once: true)
             } else if pollCurrent(ticket), inboxDirty.remove(address) != nil {
@@ -3452,22 +3612,26 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         // Serialize submissions so a failure never consumes the failed or following events.
         polling.insert(address)
-        let request = inboxNotice(event, address: address, stream: stream, catchingUp: true, extra: extra)
+        let request = inboxNotice(event, address: address, stream: stream, catchingUp: catchingUp, extra: extra)
+        let posted = Date()
         UNUserNotificationCenter.current().add(request) { error in
             DispatchQueue.main.async {
                 guard self.pollGeneration == ticket else { return }
                 self.polling.remove(address)
                 defer { self.finishInboxIfIdle() }
                 // An individual login can retire while another source keeps the poll generation alive.
-                guard error == nil, self.knownConnection(address), self.channelEnabled(address),
-                      self.backgroundAlerts, self.backgroundSources.contains(address), self.notificationSourceEnabled(address),
+                let background = catchingUp || self.backgroundInboxDone != nil
+                let enabled = background ? self.backgroundAlerts && self.backgroundSources.contains(address)
+                                         : self.defaults.bool(forKey: "foregroundAlerts") && self.foregroundBaselines.contains(address)
+                guard error == nil, enabled, self.knownConnection(address), self.channelEnabled(address), self.notificationSourceEnabled(address),
                       self.defaults.string(forKey: "stream:" + address) == stream else {
                     if self.backgroundInboxDone != nil { self.backgroundFailed = true }
                     return
                 }
+                CloudDiagnostics.record("notice.post", "submitted", started: posted)
                 if events.count > 1 { self.commitInboxCursor(address, stream: stream, cursor: sequence) }
-                self.postInboxCatchUp(events.dropFirst(), extra: 0, address: address, stream: stream,
-                                      cursor: cursor, ticket: ticket, changed: changed)
+                self.postInboxBatch(events.dropFirst(), extra: 0, address: address, stream: stream,
+                                    cursor: cursor, ticket: ticket, changed: changed, catchingUp: background)
             }
         }
     }
@@ -3490,6 +3654,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 if case .failure(let error) = result, (error as NSError).domain == NSURLErrorDomain,
                    (error as NSError).code == URLError.cancelled.rawValue { return }
                 if case .success(let data) = result, self.knownConnection(address) {
+                    if #available(iOS 16.2, *) {
+                        let updated = LiveActivityController.shared.allowTitles(data["includeTitle"] as? Bool == true, origin: address)
+                        if updated && !inBackground && address == self.origin { self.syncLiveActivity() }
+                    }
                     if !inBackground {
                         self.setInboxState(.receiving, address)
                         self.updateComputerNotifications(data, address: address)
@@ -3518,38 +3686,45 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                        stream.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil {
                         self.inboxWaits[address] = (stream, revision)
                     }
+                    if self.backgroundAlerts, self.notificationSourceEnabled(address), self.saved.contains(address),
+                       self.registeredPush?.address != address, self.notificationCloud(address) == nil,
+                       let receipt = data["inboxReceipt"] as? String {
+                        // Issuing a pair retires the previous one at the gateway. A
+                        // foreground fetch may finish after the Home transition.
+                        var receipts = [receipt]
+                        if let next = data["inboxFollowupReceipt"] as? String, next != receipt { receipts.append(next) }
+                        if inBackground {
+                            self.inboxReceipts.removeValue(forKey: address)
+                            self.inboxTransfer.start(address, receipts: receipts)
+                        } else {
+                            self.inboxTransfer.cancel(address)
+                            self.inboxReceipts[address] = receipts
+                        }
+                    }
                     let continuing = self.backgroundAlerts && self.backgroundSources.contains(address)
+                    let catchingUp = inBackground || !self.foregroundBaselines.contains(address)
                     let ready = (self.foregroundBaselines.contains(address) || continuing) && self.defaults.string(forKey: "stream:" + address) == stream
                     let cleared = self.defaults.integer(forKey: "cleared:" + address + ":" + stream)
+                    if self.defaults.string(forKey: "stream:" + address) == stream, self.channelEnabled(address),
+                       #available(iOS 16.2, *) {
+                        let events = (data["events"] as? [[String: Any]] ?? []).filter {
+                            let sequence = $0["sequence"] as? Int ?? 0
+                            return sequence > previous && sequence <= cursor
+                        }
+                        LiveActivityController.shared.receive(origin: address, events: events)
+                    }
                     if ready, self.channelEnabled(address), self.notificationSourceEnabled(address),
-                       inBackground ? continuing : self.defaults.bool(forKey: "foregroundAlerts") {
-                        let catchingUp = inBackground || !self.foregroundBaselines.contains(address)
+                       catchingUp ? continuing : self.defaults.bool(forKey: "foregroundAlerts") {
                         let fresh = (data["events"] as? [[String: Any]] ?? []).filter { event in
                             let sequence = event["sequence"] as? Int ?? 0
                             return sequence > max(previous, cleared) && sequence <= cursor
                         }
-                        if catchingUp {
-                            let batch = self.catchUpEvents(fresh)
-                            // A foreground read can still be in flight at Home. A state-only change can
-                            // also wake a long poll before the request. Neither resets the original budget.
-                            let changed = !once || self.inboxWaits[address]?.revision != previousWait?.revision
-                            self.postInboxCatchUp(batch.events[...], extra: batch.extra, address: address, stream: stream,
-                                                  cursor: cursor, ticket: ticket, changed: changed)
-                            return
-                        }
-                        for event in fresh where event["unread"] as? Bool != false {
-                            let request = self.inboxNotice(event, address: address, stream: stream, catchingUp: false)
-                            self.pendingInboxPosts += 1
-                            UNUserNotificationCenter.current().add(request) { error in
-                                DispatchQueue.main.async {
-                                    guard self.pollGeneration == ticket else { return }
-                                    if error == nil { CloudDiagnostics.record("notice.post", "submitted", started: started) }
-                                    else if self.backgroundInboxDone != nil { self.backgroundFailed = true }
-                                    self.pendingInboxPosts -= 1
-                                    self.finishInboxIfIdle()
-                                }
-                            }
-                        }
+                        let batch = catchingUp ? self.catchUpEvents(fresh, returning: !inBackground) : (events: fresh.filter { $0["unread"] as? Bool != false }, extra: 0)
+                        // State-only changes can wake a wait. Never reset the original budget.
+                        let changed = !once || self.inboxWaits[address]?.revision != previousWait?.revision
+                        self.postInboxBatch(batch.events[...], extra: batch.extra, address: address, stream: stream,
+                                            cursor: cursor, ticket: ticket, changed: changed, catchingUp: catchingUp)
+                        return
                     }
                     self.commitInboxCursor(address, stream: stream, cursor: cursor)
                 }
@@ -3630,44 +3805,33 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if defaults.bool(forKey: "foregroundAlerts") { defaults.set(false, forKey: "foregroundAlerts"); completion?(false); return }
         requestForegroundAlerts(showDeniedMessage: completion == nil, completion: completion)
     }
-    private func currentTask(_ completion: @escaping ([String: String]?) -> Void) {
-        guard let web, let url = web.url, GatewayURL.same(url, documentAddress) else { completion(nil); return }
-        let ticket = generation
-        web.evaluateJavaScript("""
-        (() => {
-          if (document.getElementById('app')?.hidden || typeof currentId === 'undefined' || !currentId || typeof state === 'undefined' || !state) return null;
-          const phase = !state.connected ? 'offline' : state.requests?.length ? 'waiting' : state.status === 'active' ? 'running' : 'ready';
-          const active = phase === 'running' && Array.from(document.querySelectorAll('#chat .chat-turn-completion')).reverse()
-            .find(control => control.__chatTurn?.status === 'inProgress')?.__chatTurn;
-          const start = active && typeof chatMessageDate === 'function' && chatMessageDate(active.start);
-          return {thread: currentId, host: currentHost, phase, start: start && start.getTime() <= Date.now() ? String(start.getTime()) : ''};
-        })()
-        """) { value, _ in
-            guard ticket == self.generation, let task = value as? [String: String], let thread = task["thread"], UUID(uuidString: thread) != nil else { completion(nil); return }
-            completion(task)
-        }
-    }
-    private func taskStart(_ task: [String: String]) -> Date? {
-        guard let value = task["start"], let ms = Double(value), ms.isFinite, ms > 0 else { return nil }
-        return Date(timeIntervalSince1970: ms / 1000)
-    }
     private func startLiveActivity() {
         guard #available(iOS 16.2, *) else { info(MobileStrings.text("实时活动需要 iOS 16.2 或更新版本。")); return }
-        currentTask { [weak self] task in
-            guard let self else { return }
-            guard let task else { self.info(MobileStrings.text("请先打开要跟踪的聊天，再选择灵动岛显示。")); return }
-            Task { do { try await LiveActivityController.shared.start(origin: self.origin, thread: task["thread"]!, host: task["host"] ?? "local", phase: task["phase"] ?? "offline", startedAt: self.taskStart(task)) }
-                catch { self.info(error.localizedDescription) } }
+        syncLiveActivity(manual: true)
+    }
+    private func syncLiveActivity(manual: Bool = false) {
+        guard #available(iOS 16.2, *), let web, let url = web.url,
+              GatewayURL.same(url, documentAddress), GatewayURL.apiPath(url, documentAddress) == "/" else { return }
+        let ticket = generation
+        web.evaluateJavaScript(LiveActivityController.snapshot) { [weak self, weak web] value, _ in
+            guard let self, let web, self.web === web, ticket == self.generation else { return }
+            guard let task = value as? [String: String] else {
+                if manual { self.info(MobileStrings.text("请先打开要跟踪的聊天，再选择灵动岛显示。")) }
+                return
+            }
+            self.trackLiveTask(task, manual: manual)
         }
     }
-    private func syncLiveActivity() {
-        guard #available(iOS 16.2, *), LiveActivityController.shared.enabled else { return }
-        currentTask { [weak self] task in
-            guard let self else { return }
-            Task {
-                if let task { await LiveActivityController.shared.update(origin: self.origin, thread: task["thread"]!, host: task["host"] ?? "local", phase: task["phase"] ?? "offline", startedAt: self.taskStart(task)) }
-                else { await LiveActivityController.shared.pause() }
-            }
+    @available(iOS 16.2, *)
+    private func trackLiveTask(_ task: [String: String], manual: Bool) {
+        guard connectionError == nil, !inboxRejected.contains(origin), UIApplication.shared.applicationState == .active,
+              let thread = task["thread"], let host = task["host"], !host.isEmpty,
+              (try? GatewayURL.chat(documentAddress, thread: thread, host: host)) != nil else { return }
+        let ticket = generation
+        Task { [weak self] in
+            guard let self, ticket == self.generation else { return }
+            do { try await LiveActivityController.shared.observe(task, origin: self.origin, manual: manual) }
+            catch { if manual && ticket == self.generation { self.info(error.localizedDescription) } }
         }
     }
     private func offlineList(_ address: String, automatic: Bool = false) {
@@ -3844,6 +4008,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "liveTask" {
+            guard #available(iOS 16.2, *), let web, message.webView === web,
+                  controller === web.configuration.userContentController, message.frameInfo.isMainFrame,
+                  let source = message.frameInfo.request.url, GatewayURL.same(source, documentAddress), GatewayURL.apiPath(source, documentAddress) == "/",
+                  let current = web.url, GatewayURL.same(current, documentAddress), GatewayURL.apiPath(current, documentAddress) == "/",
+                  let body = message.body as? [String: Any], body.count == 2, body["token"] as? String == clipboardToken,
+                  let task = body["task"] as? [String: String], task.count == 7,
+                  task.allSatisfy({ $0.key.utf8.count <= 8 && $0.value.utf8.count <= 2048 }) else { return }
+            trackLiveTask(task, manual: false)
+            return
+        }
         guard message.name == "offlineChat", let reader = offlineReader, message.webView === reader,
               controller === reader.configuration.userContentController, message.frameInfo.isMainFrame,
               OfflineReaderResources.isDocument(message.frameInfo.request.url), OfflineReaderResources.isDocument(reader.url),
@@ -4304,12 +4479,23 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         ]
         content.addArrangedSubview(settingsSection("应用", items: app))
         if #available(iOS 16.2, *) {
+            let automatic = MobileStrings.text("自动跟踪运行中的聊天")
+            let showTitle = MobileStrings.text("显示聊天标题")
             content.addArrangedSubview(settingsSection("灵动岛与锁屏", items: [
-                label(MobileStrings.text("跟踪当前聊天"), size: 17, weight: .semibold),
-                label(MobileStrings.text("从电脑菜单选择聊天跟踪。后台显示可能不是最新状态，打开 App 可继续同步。"), secondary: true),
+                switchRow(label(automatic, size: 17), name: automatic, on: LiveActivityController.shared.automatic) { [weak self] toggle in
+                    self?.defaults.set(!toggle.isOn, forKey: "disableAutomaticActivity")
+                    if toggle.isOn { self?.syncLiveActivity() }
+                    else { Task { await LiveActivityController.shared.stopAutomatic() } }
+                },
+                switchRow(label(showTitle, size: 17), name: showTitle, on: LiveActivityController.shared.showTitle) { [weak self] toggle in
+                    self?.defaults.set(!toggle.isOn, forKey: "hideActivityTitle")
+                    if toggle.isOn { self?.syncLiveActivity() }
+                    else { Task { await LiveActivityController.shared.hideTitle() } }
+                },
+                label(MobileStrings.text("也可以从电脑菜单固定一个聊天。标题仅在网关允许时显示，状态过期后显示上次同步时间。"), secondary: true),
                 settingsButton(MobileStrings.text("预览灵动岛"), symbol: "capsule") { [weak self, weak sheet] in
                     sheet?.dismiss(animated: true) {
-                        Task { do { try await LiveActivityController.shared.start(origin: "", thread: "", host: "local", phase: "running", demo: true) }
+                        Task { do { try await LiveActivityController.shared.preview() }
                             catch { self?.info(error.localizedDescription) } }
                     }
                 },
@@ -4672,7 +4858,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         revokeConnection(target) {
             self.defaults.removeObject(forKey: "apnsEnabled:" + target)
             self.clearChannels(target);DeviceBinding.clear(target)
-            if target == self.origin, #available(iOS 16.2, *) { Task { await LiveActivityController.shared.stop() } }
+            if #available(iOS 16.2, *) { LiveActivityController.shared.disconnect(target) }
             self.defaults.set(self.saved.filter { $0 != target }, forKey: "origins"); self.computerSnapshots.removeValue(forKey: target)
             if self.defaults.string(forKey: "active") == target { self.defaults.removeObject(forKey: "active") }
             self.retireInboxBaseline(target)
@@ -5147,8 +5333,9 @@ enum MobileStrings {
         "请先打开要跟踪的聊天，再选择灵动岛显示。": "Open a chat first, then choose to show it in Dynamic Island.",
         "前台任务提醒": "Foreground task notifications", "前台任务提醒说明": "About foreground task notifications",
         "灵动岛与锁屏": "Dynamic Island and Lock Screen",
-        "跟踪当前聊天": "Track current chat",
-        "从电脑菜单选择聊天跟踪。后台显示可能不是最新状态，打开 App 可继续同步。": "Choose a chat to track from the computer menu. Background status may be out of date; open the app to sync.",
+        "自动跟踪运行中的聊天": "Track active chats automatically",
+        "显示聊天标题": "Show chat title",
+        "也可以从电脑菜单固定一个聊天。标题仅在网关允许时显示，状态过期后显示上次同步时间。": "Pin a chat from the computer menu. Titles require gateway permission. When status expires, the last sync time appears.",
         "预览灵动岛": "Preview Live Activity",
         "此预览尚未配置 Apple 推送签名。可在设置中开启后台任务提醒，接收时间由 iOS 安排。": "Apple push signing is not configured. You can enable Background task notifications in Settings. iOS schedules delivery.",
         "请在系统设置允许 Codex Bridge 通知。": "Allow Codex Bridge notifications in system settings.",

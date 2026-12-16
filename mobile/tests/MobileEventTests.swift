@@ -1,4 +1,29 @@
 let first = CommandLine.arguments[1], second = CommandLine.arguments[2]
+do {
+    typealias State = TaskActivity.ContentState
+    let now = Date(timeIntervalSince1970: 1800000000)
+    var task = ["phase":"running", "title":" Design\nreview ", "turn":"A", "start":"1799999981000"]
+    let start = State.snapshot(task, previous:nil, showTitle:true, now:now)!
+    precondition(start.title == "Designreview" && start.startedAt == now.addingTimeInterval(-19))
+    precondition(start.staleDate == now.addingTimeInterval(300))
+    task["start"] = ""
+    let waiting = start.applying(["kind":"request","ageMs":1000], now:now.addingTimeInterval(3))!
+    precondition(waiting.phase == "waiting" && waiting.startedAt == start.startedAt)
+    precondition(waiting.applying(["kind":"completion","ageMs":3000], now:now.addingTimeInterval(4)) == nil)
+    precondition(waiting.applying(["kind":"lowQuota","ageMs":0], now:now.addingTimeInterval(4)) == nil)
+    let end = waiting.applying(["kind":"completion","ageMs":0], now:now.addingTimeInterval(4))!
+    precondition(end.phase == "ended" && end.staleDate == nil)
+    let same = State.snapshot(task, previous:waiting, showTitle:false, now:now)!
+    precondition(same.title == nil && same.startedAt == start.startedAt)
+    task["turn"] = "B"; task["start"] = "1800000010000"
+    precondition(State.snapshot(task, previous:start, showTitle:true, now:now)?.startedAt == nil)
+    task["phase"] = "unknown"
+    precondition(State.snapshot(task, previous:nil, showTitle:true, now:now) == nil)
+    let oldPayload = Data(#"{"phase":"waiting","updatedAt":2000}"#.utf8)
+    let decoded = try! JSONDecoder().decode(State.self, from: oldPayload)
+    precondition(decoded.phase == "waiting" && decoded.title == nil && decoded.startedAt == nil)
+    print("PASS iOS Live Activity privacy, timing, and notification transitions")
+}
 func spin(line: UInt = #line, _ done: () -> Bool) {
     let deadline = Date(timeIntervalSinceNow: 5)
     while !done() && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005)) }
@@ -36,6 +61,36 @@ func resume(cursor: Int) {
     controller.foreground()
     spin { controller.defaults.integer(forKey: key) == cursor && !controller.loading && control(first).count == before + 1 }
 }
+
+let push = BridgeController()
+push.origin = first
+push.web = FixtureWeb()
+push.web?.url = try! GatewayURL.connection(first)
+push.pageReady = true
+push.defaults.set([first], forKey: "origins")
+let phone = UIApplication.shared
+push.registerNativePush()
+push.pushSupported = true
+push.registerNativePush()
+precondition(phone.registrationRequests == 0)
+var pushed: Bool?
+push.optIntoPush(true) { pushed = $0 }
+spin { phone.registrationRequests == 1 }
+push.generation += 1
+push.receivedPushToken(Data(repeating: 0xab, count: 32))
+precondition(pushed == false && !push.defaults.bool(forKey: "apnsEnabled:" + first))
+pushed = nil
+push.optIntoPush(true) { pushed = $0 }
+spin { phone.registrationRequests == 2 }
+push.receivedPushToken(Data(repeating: 0xab, count: 32))
+spin { pushed == true }
+precondition(push.defaults.bool(forKey: "apnsEnabled:" + first))
+push.registerNativePush()
+pushed = nil
+push.optIntoPush(false) { pushed = $0 }
+spin { pushed == true }
+precondition(!push.defaults.bool(forKey: "apnsEnabled:" + first))
+print("PASS iOS push opt-in, stale callback rejection, authenticated registration and device-scoped removal")
 
 controller.origin = first
 controller.computerNotifications[first] = UILabel()
@@ -367,6 +422,8 @@ _ = control(first, "release=1")
 spin { app.ended == previousGrants + 1 && isolated.defaults.integer(forKey: key) == 301 }
 precondition(notices.delivered.count == directCount + 1 && notices.titles.last == "任务提醒", "In-flight response should post only a generic background reminder")
 let previousExpiry = app.expire
+precondition(isolated.inboxTransfer.receipts.first == String(repeating: "c", count: 64),
+             "The foreground response that lands after Home must replace invalidated receipts")
 let expiredReads = control(first, "hold=1&cursor=302").count
 var expired: [Bool] = []
 let refreshTicket = isolated.runInboxRefresh { expired.append($0) }!
@@ -411,9 +468,15 @@ spin { standby.defaults.integer(forKey: key) == 401 && app.ended == priorGrants 
 precondition(notices.delivered.count == priorNotices + 1 && notices.titles.last == "任务提醒")
 _ = control(first, "cursor=402"); idle()
 precondition(control(first).count == idleReads + 1 && control(first, streams: true).count == idleStreams, "Idle handoff must not restart SSE or poll again")
-standby.defaults.set(true, forKey: "notificationsMuted:" + first)
 standby.foreground()
 spin { standby.defaults.integer(forKey: key) == 402 && !standby.loading }
+precondition(notices.delivered.count == priorNotices + 2, "A missed background request must survive foreground banners being off")
+_ = control(first, "cursor=403")
+spin { standby.defaults.integer(forKey: key) == 403 && !standby.loading }
+precondition(notices.delivered.count == priorNotices + 2, "New foreground messages must still be silent")
+standby.defaults.set(true, forKey: "notificationsMuted:" + first)
+_ = control(first, "cursor=404")
+spin { standby.defaults.integer(forKey: key) == 404 && !standby.loading }
 let mutedReads = control(first).count
 standby.background(); idle()
 precondition(control(first).count == mutedReads && app.granted == priorGrants + 1, "Muted source must not start a wait")
@@ -474,3 +537,75 @@ notices.onSubmit = nil
 precondition(accepted == false && handoff.defaults.integer(forKey: key) == 514 && notices.delivered.count == priorHandoff + 10,
              "An individual login retired during notification submission must stop the batch and preserve its cursor")
 print("PASS iOS background handoff across in-flight and state-only changes, latest pending per chat, private previews, partial delivery retry and bounded catch-up")
+
+let resting = BridgeController()
+resting.defaults.set([first], forKey:"origins")
+resting.defaults.set(true, forKey:"backgroundAlerts")
+resting.defaults.set(true, forKey:"foregroundAlerts")
+_ = control(first, "cursor=600&stream=handoff&longPoll=0")
+resting.foreground()
+spin { resting.defaults.integer(forKey:key) == 600 && !resting.loading }
+notices.rejectNext = true
+_ = control(first, "cursor=601")
+spin { !notices.rejectNext && !resting.loading }
+precondition(resting.defaults.integer(forKey:key) == 600, "A rejected foreground submission cannot consume the event")
+resting.background()
+precondition(resting.inboxTransfer.started == [first])
+precondition(resting.inboxTransfer.receipts == [String(repeating: "a", count: 64), String(repeating: "b", count: 64)])
+// A brief activation during lock must not abandon the system download
+// before a replacement foreground snapshot is available.
+resting.foreground()
+resting.background()
+precondition(resting.inboxTransfer.started == [first])
+_ = control(first, "cursor=602")
+let beforeWake = notices.delivered.count
+var wakes = 0
+resting.finishInboxTransfer(first) { wakes += 1 }
+spin { wakes == 1 }
+precondition(resting.defaults.integer(forKey:key) == 602 && notices.delivered.count == beforeWake + 2)
+precondition(notices.titles.last == "Chat 602" && !notices.bodies.last!.contains("Private answer"))
+let beforeOverlap = control(first, "cursor=603").count
+notices.onSubmit = {
+    notices.onSubmit = nil
+    resting.finishInboxTransfer(first) { wakes += 1 }
+}
+resting.finishInboxTransfer(first) { wakes += 1 }
+spin { wakes == 3 }
+let afterOverlap = control(first)
+precondition(afterOverlap.count == beforeOverlap + 2 && (afterOverlap.last?["target"] as? String)?.contains("after=603") == true)
+precondition(resting.defaults.integer(forKey:key) == 603 && notices.delivered.count == beforeWake + 3,
+             "A follow-up during submission must read from the committed cursor without a duplicate")
+_ = control(first, "cursor=604")
+resting.finishInboxTransfer(first) { wakes += 1 }
+spin { wakes == 4 }
+precondition(notices.titles.suffix(2) == ["Chat 603", "Chat 604"])
+resting.retireLogin(first)
+let afterWake = control(first).count
+resting.finishInboxTransfer(first) { wakes += 1 }
+precondition(wakes == 5 && resting.inboxTransfer.started.isEmpty && control(first).count == afterWake)
+print("PASS iOS paired signals, overlapping submissions, failed foreground post recovery and revoked wake rejection")
+
+let returning = BridgeController()
+returning.defaults.set([first], forKey: "origins")
+returning.defaults.set(true, forKey: "backgroundAlerts")
+_ = control(first, "cursor=501&stream=handoff&longPoll=0")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 501 && !returning.loading }
+returning.background()
+let priorReturn = notices.delivered.count
+_ = control(first, "cursor=506")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 506 && !returning.loading }
+precondition(notices.delivered.count == priorReturn + 1 && notices.bodies.last!.contains("1")
+             && notices.delivered.last!.hasSuffix("event-504"), "Return should summarize pending chats once")
+returning.background()
+_ = control(first, "cursor=507&stream=aged&age=0")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 507 && !returning.loading }
+returning.background()
+_ = control(first, "cursor=509&age=120000&seen=0")
+returning.foreground()
+spin { returning.defaults.integer(forKey:key) == 509 && !returning.loading }
+precondition(notices.delivered.count == priorReturn + 1, "Old completions should stay in the inbox on return")
+returning.background()
+print("PASS iOS foreground recovery coalesces outstanding actions without replaying old completions")

@@ -40,6 +40,21 @@ class MobileEventTests(unittest.TestCase):
         with self.assertRaises(ValueError): loaded.read(-1)
         with self.assertRaises(ValueError): loaded.read(True)
 
+    def test_codex_list_read_separates_independent_homes_and_preserves_later_events(self):
+        feed = MobileEvents(self.path)
+        entry = 'codex:' + 'a' * 32
+        for host in ('local', 'ssh', entry, 'desktop:claude', 'local'):
+            feed.append([str(feed.checkpoint()['cursor'])], {'id': THREAD, 'host': host}, 'Title', 'Body', False)
+        stream = feed.checkpoint()['streamId']
+        feed.acknowledge('codex', stream, 4, entry='codex')
+        feed = MobileEvents(self.path)
+        self.assertEqual([e['unread'] for e in feed.read()['events']], [False, False, True, True, True])
+        feed.acknowledge('codex', stream, 5, entry=entry)
+        self.assertEqual([e['unread'] for e in feed.read()['events']], [False, False, False, True, True])
+        for provider, bad in [('claude', 'codex'), ('codex', ''), ('codex', 'ssh')]:
+            with self.assertRaises(ValueError):
+                feed.acknowledge(provider, stream, 5, entry=bad)
+
     def test_notification_defaults_preserve_existing_opt_outs(self):
         initial = settings(self.path)
         self.assertTrue(initial['mobileEnabled'])
@@ -281,6 +296,107 @@ class LongPollTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(result[0]['events'], [])
 
+    def test_background_receipt_is_single_use_and_never_reads_the_inbox(self):
+        server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test',
+            **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
+        server.notifications = manager = self.manager()
+        token, _ = server.auth.new_session('127.0.0.1')
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        def request(endpoint, key, signed=False, followup=False):
+            headers = {'Host': 'gateway.example', 'X-Bridge-Inbox-Receipt': key}
+            if followup:
+                headers['X-Bridge-Inbox-Followup'] = '1'
+            if signed:
+                headers['Cookie'] = 'codex_mobile_session=' + token
+            connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            connection.request('GET', '/api/mobile/' + endpoint, headers=headers)
+            response = connection.getresponse()
+            value = response.status, json.loads(response.read())
+            connection.close()
+            return value
+        try:
+            self.assertEqual(request('events', 'request')[0], 401)
+            pair = request('events', 'request', True, followup=True)[1]
+            first = pair['inboxReceipt']
+            self.assertNotEqual(first, pair['inboxFollowupReceipt'])
+            second = request('events', 'request', True)[1]['inboxReceipt']
+            self.assertEqual(request('inbox-receipt', first)[0], 403)
+            self.assertEqual(request('inbox-receipt', pair['inboxFollowupReceipt'])[0], 403)
+            self.assertEqual(request('events', second)[0], 401)
+            manager.mobile.append(['a'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', False)
+            self.assertEqual(request('inbox-receipt', second), (200, {'ok': True}))
+            self.assertEqual(request('inbox-receipt', second)[0], 403)
+            last = request('events', 'request', True)[1]['inboxReceipt']
+            server.auth.logout(token)
+            self.assertEqual(request('inbox-receipt', last)[0], 403)
+        finally:
+            manager.close()
+            server.shutdown()
+            worker.join()
+            server.server_close()
+
+    def test_followup_waits_for_another_event_and_both_waiters_are_revocable(self):
+        feed = self.manager().mobile
+        pair = feed.issue_receipts('owner', 'host', feed.checkpoint(), followup=True)
+        feed.append(['first'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', False)
+        self.assertTrue(feed.wait_receipt(pair['inboxReceipt'], 'host', lambda _: True, lambda: None))
+        def start(key):
+            entered, results = threading.Event(), []
+            thread = threading.Thread(target=lambda: results.append(
+                feed.wait_receipt(key, 'host', lambda _: True, entered.set)))
+            thread.start()
+            self.addCleanup(thread.join, 1)
+            self.assertTrue(entered.wait(1))
+            return thread, results
+        self.addCleanup(feed.close)
+        worker, results = start(pair['inboxFollowupReceipt'])
+        feed.changed()
+        worker.join(.05)
+        self.assertTrue(worker.is_alive())
+        feed.append(['second'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', True)
+        worker.join(1)
+        self.assertEqual(results, [True])
+        pair = feed.issue_receipts('owner', 'host', feed.checkpoint(), followup=True)
+        waits = [start(key) for key in pair.values()]
+        next_issue = feed.issue_receipts('owner', 'host', feed.checkpoint())
+        self.assertEqual(list(next_issue), ['inboxReceipt'])
+        for worker, results in waits:
+            worker.join(1)
+            self.assertEqual(results, [False])
+        self.assertFalse(feed.waiting_receipts)
+
+    def test_interrupted_receipt_releases_the_waiter_and_cannot_be_replayed(self):
+        feed = self.manager().mobile
+        key = feed.issue_receipts('owner', 'host', feed.checkpoint())['inboxReceipt']
+        def disconnected():
+            raise BrokenPipeError()
+        with self.assertRaises(BrokenPipeError):
+            feed.wait_receipt(key, 'host', lambda _: True, disconnected)
+        self.assertFalse(feed.waiting_receipts)
+        self.assertFalse(feed.wait_receipt(key, 'host', lambda _: True, disconnected))
+
+    def test_receipt_wait_ignores_state_only_and_rechecks_login(self):
+        feed = self.manager().mobile
+        key = feed.issue_receipts('owner', 'host', feed.checkpoint())['inboxReceipt']
+        self.assertFalse(feed.wait_receipt(key, 'wrong-host', lambda _: True, lambda: None))
+        entered = threading.Event()
+        results = []
+        def valid(owner):
+            was_valid = not entered.is_set()
+            entered.set()
+            return was_valid
+        worker = threading.Thread(target=lambda: results.append(feed.wait_receipt(key, 'host', valid, lambda: None)))
+        worker.start()
+        self.addCleanup(worker.join, 1)
+        self.assertTrue(entered.wait(1))
+        feed.changed()
+        worker.join(.05)
+        self.assertTrue(worker.is_alive())
+        feed.append(['wake'], {'id': THREAD, 'host': 'local'}, 'Private', 'Body', False)
+        worker.join(1)
+        self.assertEqual(results, [False])
+
     def test_http_validates_wait_and_rechecks_revocation_after_wait(self):
         server = GatewayServer(('127.0.0.1', 0), object(), {'auth': {'mode': 'password', 'username': 'test',
             **password_record('long-password')}, 'origins': ['https://gateway.example']}, ROOT/'web')
@@ -387,6 +503,32 @@ class ServerUnreadTests(unittest.TestCase):
             response = c.getresponse(); self.assertEqual(response.status, 200); other_phone = json.loads(response.read()); c.close()
             self.assertEqual(other_phone['events'], [])
             self.assertEqual(other_phone['unread']['codex'], 1)
+
+            # The explicit action may follow an activity-only repaint. Capture
+            # the current boundary without fetching notification contents.
+            def computer():
+                c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+                c.request('GET', '/api/mobile/events?after=9007199254740991',
+                          headers={'Host': 'gateway.example', 'Cookie': 'codex_mobile_session='+other})
+                response = c.getresponse()
+                self.assertEqual(response.status, 200)
+                snapshot = json.loads(response.read())
+                c.close()
+                self.assertEqual(snapshot['events'], [])
+                return snapshot, next(row['unread'] for row in snapshot['clients'] if row['id']=='codex')
+
+            checkpoint, count = computer()
+            self.assertEqual(count, 1)
+            body.update(entry='codex', through=checkpoint['cursor'])
+            self.assertEqual(request(session['csrf'])[0], 200)
+            self.assertEqual(computer()[1], 0)
+            feed.append(['after-click'], {'id': THREAD, 'host': 'local'}, 'Next', '', False)
+            self.assertEqual(request(session['csrf'])[0], 200)
+            self.assertEqual(computer()[1], 1)
+            body.pop('entry')
+            body.update(host=None, threadId=None, through=3)
+            self.assertEqual(request(session['csrf'])[0], 400)
+            self.assertEqual(computer()[1], 1)
 
         finally:
             server.shutdown();worker.join();server.server_close()

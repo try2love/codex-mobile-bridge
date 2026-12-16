@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from bridge.clients.codex.daemon_network import (
-    enable_system_proxy_following, graceful_restart_supported, system_proxy_user_layer,
+    daemon_version, enable_system_proxy_following, system_proxy_user_layer,
 )
 from bridge.clients.codex.ipc import IPCError
 
@@ -143,12 +143,8 @@ class CliSystemProxySettingTests(unittest.TestCase):
         snapshot = self.snapshot()
         self.assertIs(system_proxy_user_layer(snapshot, self.home), snapshot['layers'][0])
 
-    def test_exact_native_tui_runtime_prefix_and_version(self):
-        for agent in ('codex-tui/0.164.0', 'codex-tui/0.164.0 (Mac OS 15.6.1)'):
-            self.assertTrue(graceful_restart_supported({'userAgent': agent}, platform='darwin'))
-            self.assertFalse(graceful_restart_supported({'userAgent': agent}, platform='win32'))
-        for agent in ('other-codex-tui/0.164.0', 'codex-tui/0.164.00', 'codex-tui/0.164.0-beta',
-                      'codex-tui/0.164.0evil'):
-            self.assertFalse(graceful_restart_supported({'userAgent': agent}, platform='darwin'))
-        self.assertTrue(graceful_restart_supported({'userAgent': 'codex-tui/0.165.0'}, platform='darwin'))
-        self.assertTrue(graceful_restart_supported({'userAgent': 'codex-tui/0.167.0-alpha.3.2 (Windows 10)'}, platform='win32'))
+    def test_handshake_version_is_only_metadata_and_allows_different_clients(self):
+        for product in ('Codex Desktop', 'codex-tui', 'new-client'):
+            self.assertEqual(daemon_version({'userAgent': product+'/12.4.0-alpha.1+build (Windows)'}), '12.4.0-alpha.1+build')
+        for agent in (None, 9, '', 'no-server', 'codex/ f', 'name/1/2'):
+            self.assertIsNone(daemon_version({'userAgent': agent}))

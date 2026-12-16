@@ -91,6 +91,10 @@ class Handler(BaseHTTPRequestHandler):
                 event.update(ageMs=state.get('age', 0), unread=not state.get('seen'))
         summary = [{'provider': 'claude', 'kind': 'request' if state['cursor'] % 2 == 0 else 'completion', 'sequence': state['cursor']}]
         value = {'clients': [{'id': 'claude', 'enabled': True, 'unread': state.get('unread', state['cursor'])}], 'summary': summary, 'streamId': state['stream'], 'cursor': state['cursor'], 'events': events, 'enabled': True}
+        if self.headers.get('X-Bridge-Inbox-Receipt') == 'request':
+            value['inboxReceipt'] = ('c' if state['cursor'] == 301 else 'a') * 64
+            if self.headers.get('X-Bridge-Inbox-Followup') == '1':
+                value['inboxFollowupReceipt'] = 'b' * 64
         if state.get('longPoll'):
             value.update(longPoll=60, revision=f"{state['revision']:032x}" if state['longPoll'] == 2 else 'f' * 32)
         if state.get('appUpdate') and query.get('appUpdates') == ['1']:
@@ -104,9 +108,24 @@ class Handler(BaseHTTPRequestHandler):
         try: self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError): pass
     def do_POST(self):
-        assert self.path == '/api/mobile/events/read'
         raw = self.rfile.read(int(self.headers['Content-Length']))
         value = json.loads(raw)
+        if self.path == '/api/mobile/push':
+            assert self.headers.get('X-CSRF-Token') == 'fixture'
+            assert self.headers.get('Cookie') == 'codex_mobile_session=fixture'
+            assert self.headers.get('Origin') == f'http://127.0.0.1:{self.server.server_port}'
+            assert value['kind'] == 'apns'
+            enabling = value.get('enabled', True)
+            if enabling:
+                assert value['token'] == 'ab' * 32
+                assert 'pushDevice' not in self.server.state
+                self.server.state['pushDevice'] = value['deviceId']
+            else:
+                assert 'token' not in value and value['deviceId'] == self.server.state.pop('pushDevice')
+            body = json.dumps({'registered': enabling}).encode()
+            self.send_response(200); self.send_header('Content-Length', str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        assert self.path == '/api/mobile/events/read'
         assert value['streamId'] == self.server.state['stream']
         with self.server.state['changed']:
             self.server.state['unread'] = 0
@@ -136,6 +155,8 @@ enum MobileClientIdentity { static let userAgent = "BridgeMobile/2.2.3-preview.4
 enum CloudDiagnostics { static func record(_ stage: String, _ state: String, started: Date? = nil) {} }
 final class UIApplication { enum State { case active, background }; static let shared = UIApplication(); var applicationState = State.active
     struct ID: Equatable { let raw: Int; static let invalid = ID(raw: -1) }
+    var registrationRequests = 0
+    func registerForRemoteNotifications() { registrationRequests += 1 }
     var granted = 0, ended = 0
     var expire: (() -> Void)?
     func beginBackgroundTask(withName: String, expirationHandler: @escaping () -> Void) -> ID {
@@ -153,6 +174,13 @@ final class CookieStore {
     func flush() { delay = false; let callbacks = pending; pending = []; callbacks.forEach { $0() } }
 }
 final class WKWebsiteDataStore { static let instance = WKWebsiteDataStore(); let httpCookieStore = CookieStore(); static func `default`() -> WKWebsiteDataStore { instance } }
+final class InboxTransfer {
+    var started = [String]()
+    var receipts = [String]()
+    func start(_ address: String, receipts: [String]) { started.append(address); self.receipts = receipts }
+    func cancelAll() { started = [] }
+    func cancel(_ address: String) { started.removeAll { $0 == address } }
+}
 final class MemoryDefaults {
     private var values: [String: Any] = [:]
     func set(_ value: Any?, forKey key: String) { values[key] = value }
@@ -173,6 +201,8 @@ final class UNUserNotificationCenter {
     static func current() -> UNUserNotificationCenter { instance }
     var delivered = [String](), titles = [String](), bodies = [String]()
     var rejectNext = false, rejectSequence = -1
+    enum Option { case alert, sound, badge }
+    func requestAuthorization(options: [Option], completion: (Bool, Error?) -> Void) { completion(true, nil) }
     var onSubmit: (() -> Void)?
     func add(_ request: UNNotificationRequest, withCompletionHandler completion: ((Error?) -> Void)? = nil) {
         if rejectNext || request.content.userInfo["sequence"] as? Int == rejectSequence {
@@ -195,7 +225,16 @@ enum DeviceBinding {
     @discardableResult static func save(_ address: String, _ credential: Credential) -> Bool { values[address] = credential; return true }
     static func clear(_ address: String) { values.removeValue(forKey: address) }
 }
-final class LiveActivityController { static let shared = LiveActivityController(); func pause() async {} }
+struct ActivitySource { let origin: String, host: String, thread: String }
+final class LiveActivityController {
+    static let shared = LiveActivityController()
+    var pushAvailable = false
+    var onPushToken: ((ActivitySource, String) -> Void)?
+    func recoverPushTokens() {}
+    func disconnect(_ address: String) {}
+    func allowTitles(_ allowed: Bool, origin: String) -> Bool { false }
+    func receive(origin: String, events: [[String: Any]]) {}
+}
 enum MobileCloud {
     static var sources: [[String: Any]] = []
     static var offline = false, calls = 0
@@ -253,7 +292,7 @@ var routeAttempted = false
     var loading: Bool { !polling.isEmpty }
     var polling = Set<String>()
     var inboxStreams: [String: Task<Void, Never>] = [:]
-    var activityTimer: Timer?
+
     let downloads = Downloads()
     var offlineWiFi = false
     func resumeOfflineReader() {}
@@ -270,7 +309,10 @@ fields += section('    private func binding(', '    private func loadWithRecover
 methods = '''
     func checkComputers() {}
     func stopComputerChecks() {}
-    func registerNativePush() {}
+    var pushSupported = false
+    func optIntoPush(_ enabled: Bool, _ done: @escaping (Bool) -> Void) {
+        changePush(origin, enabled: enabled, completion: done)
+    }
     nonisolated func syncLiveActivity() {}
     func follow() { sync() }
     func reloadCloudSources() { cancelSync(); sync() }
@@ -291,6 +333,7 @@ methods = '''
     func enrollChannels(_ auth: [String: Any], address: String, cookie: HTTPCookie, ticket: Int) { precondition(auth["mobileRoutes"] == nil, "Legacy fixture does not enroll mobile routes") }
 }
 '''
+methods = section('    private var pushAddress:', '    private func testNotification()') + methods
 runner = (ROOT / 'mobile/tests/MobileEventTests.swift').read_text()
 if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
     runner = runner[:runner.index('controller.origin = first')] + runner[runner.index('// Cloud-only foreground reception'):]
@@ -305,7 +348,8 @@ if os.environ.get('BRIDGE_IOS_CLOUD_ONLY') == '1':
 """ + methods + '\n@MainActor func runFixtures() {\n' + runner + '\n}\nMainActor.assumeIsolated { runFixtures() }\n')
 try:
     subprocess.run(['xcrun', 'swiftc', '-module-cache-path', str(WORK / 'cache'),
-                    str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
+                    str(ROOT / 'mobile/ios/BridgePreview/GatewayURL.swift'), str(ROOT / 'mobile/ios/BridgePreview/TaskActivity.swift'),
+                    str(WORK / 'main.swift'), '-o', str(WORK / 'events-tests')], check=True)
     subprocess.run([str(WORK / 'events-tests'), *[f'http://127.0.0.1:{s.server_port}' for s in servers]], check=True, timeout=60)
     for server in servers:
         assert all(row['agent'] == 'BridgeMobile/2.2.3-preview.4-iOS' and row['origin'] == f'http://127.0.0.1:{server.server_port}' for row in server.state['requests'])

@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -13,7 +14,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from bridge.features.sessions.identity import same_cwd
-from bridge.features.sessions.model import context_usage, resumable_turn
+from bridge.features.sessions.model import codex_compaction_ready, context_usage, resumable_turn
 from bridge.clients.codex.app_server import (
     AppServerError, AppServerUnavailable, AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 from bridge.clients.codex.catalog import Catalog, CatalogError, ModelStore, normalize_native_skills
@@ -22,6 +23,7 @@ from bridge.clients.codex.linux_control import LinuxCliControl
 from bridge.platforms.codex_daemon_env import read_daemon_environment, DaemonEnvironmentUnavailable
 from bridge.features.sessions.goal import GoalError, GoalUnavailable, GoalUnsupported, normalize_goal_result
 from bridge.features.sessions import linux_permissions
+from bridge.features.sessions.retention import PROXY_IDLE_SECONDS
 from bridge.features.sessions.store import SessionStore, StoreUnavailable
 
 MAX_REASONING_PARTS = 1024
@@ -131,6 +133,7 @@ class CliSessions:
         self.start_lock = threading.Lock()
         self.daemon_start_generation = 0
         self.attach_locks = {}
+        self.idle_proxy = None
         self.joined = {}
         self.attaching = set()
         self.metadata = {}
@@ -176,9 +179,82 @@ class CliSessions:
                     for sid, process in self.joined.items() if process is self.client.process
                     and sid in self.metadata and self.metadata[sid].get('connectionToken')]
 
+    def retire_idle_proxy(self, now):
+        """Drop only this host's unused byte proxy, never its App Server."""
+        if self.alias is None or not self.client.connect_lock.acquire(blocking=False):
+            return False
+        try:
+            with self.lock:
+                process = self.client.process
+                if (process is None or self.joined or self.attaching or self.client.pending
+                        or any(lock.locked() for lock in self.attach_locks.values())):
+                    self.idle_proxy = None
+                    return False
+                if self.idle_proxy is None or self.idle_proxy[0] is not process:
+                    self.idle_proxy = (process, now)
+                    return False
+                if now - self.idle_proxy[1] < PROXY_IDLE_SECONDS:
+                    return False
+                self.idle_proxy = None
+                return self.client.close(expected_process=process, only_idle=True)
+        finally:
+            self.client.connect_lock.release()
+
+    def release_idle(self, identifier, can_release):
+        """A timed detach has no stop privilege and creates no manual release marker."""
+        from bridge.clients.codex.release import release_thread, ReleaseNotSent
+        with self.lock:
+            guard = self.attach_locks.setdefault(identifier, threading.Lock())
+        if not guard.acquire(blocking=False):
+            return False
+        try:
+            with self.lock:
+                process, metadata = self.joined.get(identifier), self.metadata.get(identifier)
+                if (process is None or process is not self.client.process or not metadata
+                        or metadata.get('cleanupOnly') or identifier in self.attaching):
+                    return False
+            sent = False
+            def request(method, params):
+                nonlocal sent
+                if method == 'thread/unsubscribe':
+                    check = self.client.request('thread/read', {'threadId': identifier, 'includeTurns': False},
+                                                expected_process=process, replay_safe=True, timeout=3)['thread']
+                    status = check.get('status') or {}
+                    if (check.get('id') != identifier or status.get('type') not in ('idle', 'notLoaded', 'systemError')
+                            or status.get('activeFlags') or check.get('requests') or not can_release()):
+                        raise ReleaseNotSent('会话已恢复使用')
+                with self.lock:
+                    if (self.joined.get(identifier) is not process or self.metadata.get(identifier) is not metadata
+                            or self.requests.get(identifier) or identifier in self.refreshing
+                            or identifier in self.refresh_pending):
+                        raise ReleaseNotSent('原连接状态已变化')
+                sent = sent or method == 'thread/unsubscribe'
+                response = self.client.request(method, params, expected_process=process,
+                                               replay_safe=method != 'thread/unsubscribe', timeout=3)
+                if method == 'thread/goal/get' and ('goal' not in response or response['goal'] is not None
+                        and (not isinstance(response['goal'], dict) or response['goal'].get('status')
+                             not in ('active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete'))):
+                    raise ReleaseNotSent('目标状态未确认')
+                return response
+            try:
+                result = release_thread(request, identifier, allow_terminal_error=True)
+            except ReleaseNotSent:
+                return False
+            except Exception as error:
+                if sent:
+                    with self.lock:
+                        metadata['cleanupOnly'] = True
+                    raise AppServerUnknownResult('退订结果未确认') from error
+                raise
+            if result['status'] not in ('released', 'detached'):
+                return False
+            self._invalidate(identifier, process, notify=False)
+            return True
+        finally:
+            guard.release()
+
     def release_connection(self, identifier, token, stop=False):
         from bridge.clients.codex.release import release_thread, unsubscribe_thread
-        from bridge.clients.codex.daemon_network import graceful_restart_supported
         if token in self.drained_connections:
             return {'status': 'released', 'notice': '原生空闲服务已正常退出，原连接已释放'}
         with self.lock:
@@ -194,7 +270,7 @@ class CliSessions:
                     'thread/read', 'thread/backgroundTerminals/list', 'thread/goal/get', 'thread/turns/list'))
             cleanup_only = self.metadata.get(identifier, {}).get('cleanupOnly')
             result = unsubscribe_thread(request, identifier) if cleanup_only else release_thread(
-                request, identifier, stop, allow_terminal_error=graceful_restart_supported(self.client.server_info or {}))
+                request, identifier, stop, allow_terminal_error=True)
             if cleanup_only:
                 result['notice'] = '已撤销待核对接入的订阅；未停止其他执行器的任务。' + result.get('notice', '')
             if result['status'] in ('released', 'detached'):
@@ -240,6 +316,18 @@ class CliSessions:
         if not socket_path.exists() and not any(os.path.lexists(state / name) for name in
                 ('daemon.pid', 'app-server.pid')):
             return 'stopped'
+        if self.running_daemon_report():
+            return 'running'
+        if not socket_path.exists():
+            from bridge.platforms.codex_daemon_env import daemon_process_absent
+            if daemon_process_absent(self.home):
+                return 'stopped'
+        return 'unknown'
+
+    def running_daemon_report(self):
+        """Read the selected local installation's server report without starting it."""
+        if self.alias is not None:
+            return None
         try:
             executable = _local_cli(self.home, self.configured_cli)
             environment = os.environ.copy()
@@ -253,14 +341,10 @@ class CliSessions:
             if result.returncode == 0:
                 report = json.loads(result.stdout)
                 if isinstance(report, dict) and report.get('status') == 'running':
-                    return 'running'
+                    return report
         except (AppServerUnavailable, OSError, subprocess.TimeoutExpired, ValueError):
             pass
-        if not socket_path.exists():
-            from bridge.platforms.codex_daemon_env import daemon_process_absent
-            if daemon_process_absent(self.home):
-                return 'stopped'
-        return 'unknown'
+        return None
 
     def daemon_may_be_running(self):
         """Fail closed on unknown native status before a local account change."""
@@ -348,18 +432,23 @@ class CliSessions:
             return delete_native(request, snapshot, recheck)
         return call
 
-    def attach(self, thread_id, explicit=False, *, target_provider=None, expected_identity=None, before_resume=None):
+    def attach(self, thread_id, explicit=False, *, target_provider=None, expected_identity=None, before_resume=None,
+               loaded_guard=None):
         """Passive inspection never starts or resumes a runtime."""
         if not explicit:
             return None
+        if loaded_guard is not None and (self.alias is None or target_provider is not None or
+                                         expected_identity is not None or before_resume is not None):
+            raise AppServerUnsupported('此入口仅可连接已加载的 SSH 会话')
         if not self.available():
             raise AppServerUnavailable('Codex CLI daemon and installed package are unavailable')
         with self.lock:
             attach_lock = self.attach_locks.setdefault(thread_id, threading.Lock())
+            self.idle_proxy = None
         with attach_lock:
-            result = self._attach_explicit(thread_id, target_provider=target_provider,
+            result = self._attach_explicit(thread_id, target_provider=target_provider, loaded_guard=loaded_guard,
                                            expected_identity=expected_identity, before_resume=before_resume)
-        if self.lifecycle is not None:
+        if result is not None and self.lifecycle is not None:
             self.lifecycle.refresh()
         return result
 
@@ -469,8 +558,32 @@ class CliSessions:
         if self.alias is None and Path(report.get('socketPath', '')) != Path(self.client.socket_path):
             raise AppServerUnavailable('Codex daemon started in another home')
 
-    def _attach_explicit(self, thread_id, *, target_provider=None, expected_identity=None, before_resume=None):
-        info = self._connect_explicit(allow_start=before_resume is None)
+    def _verify_loaded_ssh(self, thread, process, guard):
+        started = time.monotonic()
+        saved = self.store.cli_identity(thread['id'])
+        logging.getLogger(__name__).info('SSH stage=identity elapsed_ms=%d', (time.monotonic() - started) * 1000)
+        if (not RemoteStore.desktop_cli(saved) or saved.get('id') != thread['id']
+                or saved.get('home') != str(self.remote_home)
+                or not saved.get('model_provider') or saved['model_provider'] != thread.get('modelProvider')
+                or not saved.get('cwd') or saved['cwd'] != thread.get('cwd')
+                or not saved.get('rollout_path') or saved['rollout_path'] != thread.get('path')
+                or (thread.get('status') or {}).get('type') not in ('idle', 'active', 'systemError')
+                or thread.get('canAcceptDirectInput') is False):
+            raise AppServerUnsupported('无法核实原 SSH 会话，已保留聊天历史')
+        # The store check crosses SSH. Recheck liveness after that round trip.
+        if self.client.process is not process or not self.client.is_loaded(thread['id']):
+            return False
+        guard()
+        return self.client.process is process
+
+    def _attach_explicit(self, thread_id, *, target_provider=None, expected_identity=None, before_resume=None,
+                         loaded_guard=None):
+        previous = self.client.process
+        started = time.monotonic()
+        info = self._connect_explicit(allow_start=before_resume is None and loaded_guard is None)
+        if self.alias is not None:
+            logging.getLogger(__name__).info('SSH stage=proxy reused=%s elapsed_ms=%d',
+                previous is not None and previous is self.client.process, (time.monotonic() - started) * 1000)
         self._runtime_home(info)
         with self.lock:
             if thread_id in self.joined:
@@ -480,19 +593,33 @@ class CliSessions:
                 return copy.deepcopy(self.states[thread_id])
         process = self.client.process
         try:
-            loaded = self.client.is_loaded(thread_id)
+            # A cached initialize response does not prove the SSH proxy is still answering.
+            if loaded_guard is not None and previous is process and process is not None:
+                loaded = self.client.is_loaded(thread_id, timeout=2)
+            else:
+                loaded = self.client.is_loaded(thread_id)
         except AppServerReadTimeout:
             # Nothing has been resumed yet. Retire only the stalled proxy;
             # serialize old subscription cleanup before any new connection.
+            if loaded_guard is not None:
+                loaded_guard()
             with self.client.connect_lock:
-                if self.client.close(expected_process=process):
-                    self._disconnect()
+                with self.lock:
+                    if (process is None or self.joined or self.attaching or
+                            not self.client.close(expected_process=process, only_idle=True)):
+                        raise
+                self._disconnect()
             self._runtime_home(self.client.connect())
+            process = self.client.process
             loaded = self.client.is_loaded(thread_id)
+        if loaded_guard is not None and (not loaded or process is None or self.client.process is not process):
+            return None
         before = self.client.request('thread/read', {'threadId': thread_id, 'includeTurns': False},
                                      replay_safe=True)['thread']
         if before.get('id') != thread_id:
             raise AppServerUnavailable('CLI thread is unavailable in this runtime')
+        if loaded_guard is not None and not self._verify_loaded_ssh(before, process, loaded_guard):
+            return None
         retained = None
         if not loaded or before.get('status', {}).get('type') == 'notLoaded' or expected_identity is not None:
             retained = self.persisted_identity(before)['modelProvider']
@@ -514,11 +641,13 @@ class CliSessions:
         params = {'threadId': thread_id, 'excludeTurns': True}
         if target_provider is not None:
             params['modelProvider'] = target_provider
-        process = self.client.process
+        if loaded_guard is None:
+            process = self.client.process
         try:
             if before_resume:
                 before_resume()
-            resumed = self.client.request('thread/resume', params)
+            bound = {'expected_process': process} if loaded_guard is not None else {}
+            resumed = self.client.request('thread/resume', params, **bound)
         except Exception as error:
             with self.lock:
                 self.attaching.discard(thread_id)
@@ -539,13 +668,18 @@ class CliSessions:
                 expected_provider = self.persisted_identity(before)['modelProvider']
             except AppServerError:
                 pass
-        if (after.get('id') != thread_id or not same_cwd(before.get('cwd'), after.get('cwd'), self.alias is None and os.name == 'nt') or
+        changed = loaded_guard is not None and (
+            process is not self.client.process or
+            any(after.get(key) != before.get(key) for key in ('cwd', 'modelProvider', 'path', 'sessionId')) or
+            resumed.get('cwd') != before.get('cwd') or after.get('canAcceptDirectInput') is False)
+        if (changed or after.get('id') != thread_id or
+                not same_cwd(before.get('cwd'), after.get('cwd'), self.alias is None and os.name == 'nt') or
                 resumed.get('modelProvider') != expected_provider):
             self._cleanup_failed_join(thread_id, before, process)
             raise AppServerUnsupported('CLI thread identity changed during join')
         try:
             goal = normalize_goal_result(self.client.request(
-                'thread/goal/get', {'threadId': thread_id}, replay_safe=True))
+                'thread/goal/get', {'threadId': thread_id}, replay_safe=True, **bound))
         except AppServerUnsupported:
             goal = None
         except (AppServerUnavailable, AppServerUnknownResult):
@@ -556,6 +690,9 @@ class CliSessions:
             # joining the thread for turns, models and Skills.
             goal = None
         with self.lock:
+            if loaded_guard is not None and process is not self.client.process:
+                self.attaching.discard(thread_id)
+                raise AppServerUnavailable('原生连接已变化，未授予控制权')
             self.joined[thread_id] = self.client.process
             self.attaching.discard(thread_id)
             self.metadata[thread_id] = {'connectionToken': str(uuid.uuid4()), 'model': resumed.get('model'),
@@ -676,8 +813,7 @@ class CliSessions:
         self._check_joined_identity(thread_id)
         if desktop_method == 'thread-follower-compact-thread':
             state = self.refresh(thread_id)
-            if (state.get('threadRuntimeStatus', {}).get('type') != 'idle' or state.get('requests') or
-                    any(turn.get('status') == 'inProgress' for turn in state.get('turns', []))):
+            if not codex_compaction_ready(state):
                 raise AppServerUnavailable('请等待当前 Codex 任务结束后再压缩上下文')
             result = self.client.request('thread/compact/start', {'threadId': thread_id}, timeout=timeout)
             self._queue_refresh(thread_id)
@@ -1090,7 +1226,7 @@ class CliSessions:
 
     @staticmethod
     def _state(thread, requests, metadata):
-        status = thread.get('status') or {'type': 'idle'}
+        status = thread.get('status') or {'type': 'unknown'}
         turns = []
         for turn in thread.get('turns') or []:
             row = {'turnId': turn.get('id'), 'status': turn.get('status'),
@@ -1098,6 +1234,8 @@ class CliSessions:
                           'items': turn.get('items') or [], 'error': turn.get('error')}
             if turn.get('completedAt') is not None:
                 row['turnCompletedAtMs'] = turn['completedAt'] * 1000
+            if turn.get('willRetry'):
+                row['willRetry'] = True
             if turn.get('model'):
                 row['params'] = {'model': turn['model'], 'effort': turn.get('reasoningEffort')}
             turns.append(row)

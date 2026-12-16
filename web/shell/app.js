@@ -93,6 +93,9 @@ function renderHostErrors(hosts){
   root.hidden=!root.childElementCount;
 }
 function clearListSnapshot(){
+  clientNavigation.listBookmark=null;
+  clientNavigation.listVisit=(clientNavigation.listVisit||0)+1;
+  clientNavigation.listReadDone=false;
   activityWatch?.();activityWatch=null;activityScope='';
   browserNavigation.invalidate();
   for(let i=sessionStorage.length-1;i>=0;i--){const key=sessionStorage.key(i);if(key?.startsWith('codex-list-v1:')||key?.startsWith('desktop-list-v1:'))sessionStorage.removeItem(key);}
@@ -210,6 +213,12 @@ const desktopSessions=new DesktopSessionsView({root:$('app'),pinPreferences:sess
   sharedSessionMenu?.close();if(provider!=='codex'){saveDraft();chatTimeline?.dispose();chatTimeline=null;currentId=null;state=null;renderCodexContext(null);workbench.reset();$('chat').hidden=true;$('welcome').hidden=false;$('app').classList.remove('chat-open');if(!browserNavigation.enabled())history.replaceState(null,'',location.pathname);}
 }});
 const clientNavigation=new ClientNavigation({view:desktopSessions,request:api,notify:toast});
+clientNavigation.readIndicators=client=>{
+  const codex=isCodexClient(client);
+  const count=(codex?sessionActivity:desktopSessions.activity).readAll(client);
+  if(codex)renderActivity();else desktopSessions.renderIndicators();
+  return count;
+};
 const browserNavigation=new BrowserNavigation({
   read:()=>isCodexClient(clientNavigation.provider)?($('app').classList.contains('chat-open')&&currentId?{provider:'codex',id:currentId,host:currentHost}:null):(desktopSessions.isChatOpen?{provider:desktopSessions.provider,id:desktopSessions.sid,host:'local'}:null),
   restore:async(route,isCurrent=()=>true)=>{
@@ -250,7 +259,7 @@ clientNavigation.onApplicationChange=(previous,provider,{host,loadList:readList=
   if(host?.startsWith('wsl:')){preferredWslEntry=host;listSource='wsl';localStorage.setItem('codex-source-filter',listSource);}
   listGeneration++;saveDraft();if(host==='local'||isCodexEntry(host))currentHost=host;listRows=[];availableSources=[];listOffset=0;listHasMore=true;listComplete=false;listReadFinished=false;listFilterKey='';listRenderStamp='';sourceFilterStamp='';
   $('sessions').replaceChildren();$('host-errors').hidden=true;chatTimeline?.dispose();chatTimeline=null;currentId=null;state=null;renderCodexContext(null);workbench.reset();$('chat').hidden=true;$('welcome').hidden=false;$('app').classList.remove('chat-open');if(!browserNavigation.enabled())history.replaceState(null,'',location.pathname);browserNavigation.sync();
-  $('new-chat').hidden=false;refreshEntryAccounts();renderSourceFilter();
+  $('new-chat').hidden=false;refreshEntryAccounts();renderSourceFilter();clientNavigation.syncReadAction?.();
   syncListWatch();syncActivity();
   if(provider==='codex'&&readList&&!$('app').hidden)return loadList(true).catch(e=>toast(e));
 };
@@ -262,7 +271,7 @@ clientNavigation.onClientStates=clients=>{
   if(!entry?.enabled)clientNavigation.onApplicationChange('codex','codex');
 };
 desktopSessions.onListEnter=()=>{clientNavigation.listReadDone=false;clientNavigation.listVisit=(clientNavigation.listVisit||0)+1;if(!isCodexClient(clientNavigation.provider))desktopSessions.refresh();};
-desktopSessions.onListReady=(provider,value)=>{clientNavigation.acknowledgeList(provider,value);window.BridgeSyncPrefetch?.list(provider,value.sessions,row=>({
+desktopSessions.onListReady=(provider,value)=>{clientNavigation.acknowledgeList(provider,value);window.BridgeChatSyncCache?.catalog?.(provider,value.sessions);window.BridgeSyncPrefetch?.list(provider,value.sessions,row=>({
   scope:window.BridgeChatSyncCache.scope(provider,'local',row.id),provider,title:row.title,url:desktopSessions.path('sync',row.id,provider),request:api
 }));window.BridgeFeatures?.prefetchChat();};
 async function uploadAttachment(key,id,file){const separator=key.indexOf('|'),host=key.slice(0,separator),thread=key.slice(separator+1);return ChatAttachments.uploadBinary(sessionUrl(thread,'uploads',host)+'&id='+encodeURIComponent(id)+'&name='+encodeURIComponent(file.name),file,'application/octet-stream',csrf,authLost);}
@@ -293,10 +302,13 @@ function reportVisibleChat(){
 desktopSessions.onDetailReady=reportVisibleChat;
 window.addEventListener('focus',reportVisibleChat);
 document.addEventListener('visibilitychange',reportVisibleChat);
-function renderActivity(){for(const button of $('sessions').querySelectorAll('.session')){
-  button.querySelector('.session-indicator')?.remove();const indicator=sessionActivity.indicator(chatKey(button.dataset.id,button.dataset.host));
-  if(indicator){const dot=el('span','session-indicator '+indicator.kind);dot.title=t(indicator.label);dot.setAttribute('aria-label',t(indicator.label));button.querySelector('strong').prepend(dot);}
-}}
+function renderActivity(){
+  for(const button of $('sessions').querySelectorAll('.session')){
+    button.querySelector('.session-indicator')?.remove();const indicator=sessionActivity.indicator(chatKey(button.dataset.id,button.dataset.host));
+    if(indicator){const dot=el('span','session-indicator '+indicator.kind);dot.title=t(indicator.label);dot.setAttribute('aria-label',t(indicator.label));button.querySelector('strong').prepend(dot);}
+  }
+  clientNavigation.syncReadAction?.();
+}
 function codexListEnabled(){
   if(clientNavigation.clientsKnown)return clientNavigation.managementClients().some(row=>row.enabled&&isCodexClient(row.id));
   return !Array.isArray(clientNavigation.enabledClients)||clientNavigation.enabledClients.some(isCodexClient);
@@ -611,7 +623,7 @@ function renderList(){
     if(!grouped&&chat.pinPending)button.append(el('span','session-source',t('置顶设置待同步')));
     if(!grouped&&(context||time)){const meta=el('small');if(context)meta.append(el('span','',context));if(time)meta.append(el('time','',time));button.append(meta);}
     if(grouped){button.title=[chat.title,sourceLabel(sessionAccess(chat.access)),chat.orphanedSideChat?t('侧边聊天（主聊天不可用）'):'',chat.pinPending?t('置顶设置待同步'):''].filter(Boolean).join(' · ');button.setAttribute('aria-label',button.title);}
-    button.onclick=()=>openChat(chat.id,chat.host).catch(e=>toast(e));bindSessionMenu(button,chat);parent.append(button);
+    button.onclick=()=>openListedChat(chat).catch(e=>toast(e));bindSessionMenu(button,chat);parent.append(button);
   }
   if(grouped&&groups.size>1)arrangeChatProjects($('sessions'),listIdentity,listProvider);
   if(listHasMore){const more=el('button','plain',t('加载更多聊天'));more.id='sessions-more';more.type='button';more.onclick=()=>loadList().catch(error=>toast(error));$('sessions').append(more);}
@@ -763,6 +775,7 @@ async function loadList(reset=false){
       listOffset=listRows.length;listHasMore=merged.length>=targetCount;
       listQuery=query;listArchived=archived;listFilterKey=filter;
       saveListSnapshot(filter);
+      window.BridgeChatSyncCache?.catalog?.('codex',listRows.filter(row=>freshSources.has(row.host||'local')));
       if(!query&&!archived&&targetCount===100)window.BridgeSyncPrefetch?.list('codex',merged.filter(row=>freshSources.has(row.host||'local')),row=>({
         scope:window.BridgeChatSyncCache.scope('codex',row.host||'local',row.id),provider:'codex',title:row.title,url:sessionUrl(row.id,'sync',row.host||'local'),request:api
       }));
@@ -1258,7 +1271,52 @@ $('work-mode').addEventListener('change',()=>{codexDraftTouched=true;saveDraft()
 
 let catalogStarted=false;
 let chatOpenGeneration=0,chatOpenPending=null;
-async function openChat(id,host="local"){
+async function connectOpenedChat(timeline,id,host,loadedCli=false){
+  if(timeline.openingConnection||timeline.manualReconnect||timeline.abort.signal.aborted||!timeline.active())return;
+  timeline.openingConnection=true;
+  if(loadedCli){
+    reconnectFailure=null;
+    timeline.joiningLoadedCli=true;
+    $('notice').hidden=false;
+    renderReconnectButton(state,currentAccess());
+    $('notice-text').textContent=t('正在连接原 SSH 会话…');
+  }
+  try{
+    const body=loadedCli?{sshLoadedCli:true}:ClientIdentity.codexSsh(host)?{activate:true,sshDesktop:true}:{activate:true};
+    const connect=signal=>api(sessionUrl(id,'reconnect',host),body,signal);
+    const result=loadedCli?await ClientLifecycle.request(connect,{timeout:25000,signal:timeline.abort.signal})
+      :await connect(timeline.abort.signal);
+    if((body.sshDesktop||loadedCli)&&result?.connected&&timeline.active()&&!timeline.abort.signal.aborted&&state?.connected!==true)
+      void timeline.sync?.readChange?.();
+  }catch(error){
+    if(!timeline.abort.signal.aborted&&timeline.active()){
+      if(loadedCli){if(!state?.connected)reconnectFailure=error.message;}
+      else toast(error.message);
+    }
+  }finally{
+    timeline.openingConnection=false;
+    if(loadedCli){
+      timeline.joiningLoadedCli=false;
+      if(timeline===chatTimeline&&!timeline.abort.signal.aborted&&!window.OfflineChatReader?.enabled){
+        const access=currentAccess();
+        renderReconnectButton(state,access);
+        if(!state?.connected&&access.source==='cli')$('notice-text').textContent=cliNotice(state||{},access);
+      }
+    }
+  }
+}
+async function openListedChat({id,host}){
+  // Only a deliberate list selection may rejoin an existing SSH CLI writer.
+  // History navigation and background refreshes remain passive.
+  const same=currentId===id&&currentHost===host&&chatTimeline,access=state?.access;
+  const rejoin=same&&ClientIdentity.codexSsh(host)&&!window.OfflineChatReader?.enabled&&state?.connected===false&&
+    access?.canReconnect&&(access.source==='desktop'&&!access.readOnly||access.source==='cli'&&access.canJoinLoadedCli===true);
+  await openChat(id,host,{fromList:true});
+  if(!rejoin||same!==chatTimeline||!visibleChat()||messageActions.pending||window.OfflineChatReader?.enabled||
+     state?.connected!==false||state.connecting||state.activating||state.access!==access)return;
+  await connectOpenedChat(same,id,host,access.source==='cli');
+}
+async function openChat(id,host="local",{fromList=false}={}){
   sharedSessionMenu?.close();
   if(messageActions.pending&&messageActions.dialog.open)return;
   if(chatOpenPending?.id===id&&chatOpenPending.host===host&&chatOpenPending.generation===chatOpenGeneration)return;
@@ -1325,7 +1383,11 @@ timeline=chatTimeline=new ChatTimeline({cacheKey,active,syncTarget,initialSync,u
   const reading=timeline.start();
   if(offline){void window.BridgeOfflineReads?.load(codexOfflineReadRoute());return reading;}
   const openingAccess=sessionAccess(known?.access||routeAccess);
-  if(openingAccess.source==='desktop'&&openingAccess.canReconnect)api(sessionUrl(id,'reconnect',host),{activate:true},timeline.abort.signal).catch(error=>{if(!timeline.abort.signal.aborted)toast(error.message);});
+  if(fromList&&visibleChat()&&ClientIdentity.codexSsh(host)&&openingAccess.source==='cli'&&
+     openingAccess.canJoinLoadedCli===true&&openingAccess.canReconnect&&state?.connected!==true)
+    void connectOpenedChat(timeline,id,host,true);
+  if(openingAccess.source==='desktop'&&openingAccess.canReconnect&&!openingAccess.readOnly&&
+     (!ClientIdentity.codexSsh(host)||(known?.access||routeAccess)?.source==='desktop'))void connectOpenedChat(timeline,id,host);
   await reading;
   if(!timeline.abort.signal.aborted&&workbench.current?.chatScroll?.has(id))$('timeline').scrollTop=workbench.current.chatScroll.get(id);
   if(!timeline.abort.signal.aborted){scheduleCatalog();loadNotificationState(id,host);}
@@ -1428,6 +1490,16 @@ function renderCodexWorkModes(view=state,mode=composerToolbar?.actionMode()||'se
   workModes.render(modesView,mode,sending);
   if(view?.access&&!access.canUseModes){$('work-mode').disabled=true;$('work-mode').value='default';}
 }
+function cliNotice(view,access){
+  if(chatTimeline?.joiningLoadedCli)return t('正在连接原 SSH 会话…');
+  return t(reconnectFailure||view.connectionError)||t(access.canReconnect?'可先阅读聊天历史；继续时将连接或恢复原 CLI 会话。':access.reason||'CLI 聊天历史可阅读；当前无法继续此会话。');
+}
+function renderReconnectButton(view,access){
+  const button=$('reconnect'),joining=chatTimeline?.joiningLoadedCli&&access.source==='cli';
+  button.hidden=(!!view?.access||!!window.OfflineChatReader?.enabled||!!joining)&&!access.canReconnect;
+  button.disabled=!window.OfflineChatReader?.enabled&&!!(joining||chatTimeline?.manualReconnect);
+  button.textContent=t(joining?'正在连接…':access.source==='cli'?'继续会话':view?.rebuildRecommended||view?.desktopRestartRecommended?'重建连接':'重新连接');
+}
 function renderState(view){
   applyEntryCapabilities(view);
   const reader=globalThis.window?.OfflineChatReader;
@@ -1456,9 +1528,8 @@ function renderState(view){
   $('status').textContent=!view.connected?(view.loadingHistory?t('读取历史中'):view.activating?t('正在恢复会话…'):access.source==='cli'?t('历史记录'):view.connecting?t('连接桌面中'):t('历史记录')):view.requests.length?t('等待回应'):view.status==='active'?t('运行中'):t('已连接');
   $('status').classList.toggle('offline',!view.connected);
   $('notice').hidden=view.connected;
-  $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?(t(reconnectFailure||view.connectionError)||t(access.canReconnect?'可先阅读聊天历史；继续时将连接或恢复原 CLI 会话。':access.reason||'CLI 聊天历史可阅读；当前无法继续此会话。')):limited&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
-  $('reconnect').hidden=limited&&!access.canReconnect;
-  $('reconnect').textContent=t(access.source==='cli'?'继续会话':view.rebuildRecommended||view.desktopRestartRecommended?'重建连接':'重新连接');
+  $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?cliNotice(view,access):limited&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
+  renderReconnectButton(view,access);
   if(window.OfflineChatReader?.enabled){
     OfflineChatReader.showStatus(view.offlineSync,view.offlineGaps);$('reconnect').hidden=false;
   }
@@ -1645,8 +1716,12 @@ async function resumeCodexTask(){
   if(sending||!currentId||composerToolbar.localCompose||!currentAccess().canSend||!state?.connected||
      !['idle','systemError'].includes(state.status)||state.capabilities?.resumeTask!==true||
      $('message').value.trim()||attachments.rows.length||codexQuotes?.quotes.length)return;
-  const target=currentId,targetHost=currentHost,turnId=state.turns?.at(-1)?.id;
-  if(!turnId)return;
+  const target=currentId,targetHost=currentHost,turnId=state.resumeTurnId||state.turns?.at(-1)?.id;
+  if(!turnId){
+    $('send-error').textContent=t('原生任务已变化或正在等待确认，请刷新后再继续');
+    window.BridgePresentation?.showError();
+    return;
+  }
   const key='resume-task:'+JSON.stringify([draftGateway,targetHost,target,state.provider,state.draftAccountIdentity,turnId]);
   let id;try{id=sessionStorage.getItem(key);}catch{}
   if(!id){id=uuid();try{sessionStorage.setItem(key,id);}catch{}}
@@ -1778,11 +1853,18 @@ desktopSessions.commandActions=()=>[...chatCommandActions({...desktopSessions.st
 $('stop').onclick=async()=>{if(!currentAccess().canInterrupt)return;try{await api(sessionUrl(currentId,'stop'),{});toast('已请求停止');}catch(e){toast(e.message);}};
 $('reconnect').onclick=async()=>{
   const access=currentAccess();if(!access.canReconnect||$('reconnect').disabled)return;
-  const id=currentId,host=currentHost,rebuild=state?.rebuildRecommended||state?.desktopRestartRecommended;
+  const id=currentId,host=currentHost,timeline=chatTimeline,rebuild=state?.rebuildRecommended||state?.desktopRestartRecommended;
+  if(timeline)timeline.manualReconnect=true;
   $('reconnect').disabled=true;reconnectFailure=null;
-  try{await api(sessionUrl(id,'reconnect',host),{activate:true,...(rebuild?{rebuild:true}:{})});}
-  catch(e){if(id===currentId&&host===currentHost){reconnectFailure=e.message;$('notice').hidden=false;$('notice-text').textContent=t(e.message);}toast(e.message);}
-  finally{$('reconnect').disabled=false;}
+  try{
+    const result=await api(sessionUrl(id,'reconnect',host),{activate:true,...(rebuild?{rebuild:true}:{})});
+    if(result?.connected&&timeline===chatTimeline&&!state?.connected)void timeline?.sync?.readChange?.();
+  }
+  catch(e){if(id===currentId&&host===currentHost&&timeline===chatTimeline){reconnectFailure=e.message;$('notice').hidden=false;$('notice-text').textContent=t(e.message);toast(e.message);}}
+  finally{
+    if(timeline)timeline.manualReconnect=false;
+    if(timeline===chatTimeline)$('reconnect').disabled=false;
+  }
 };
 $('reconnect-manager').onclick=()=>clientNavigation.openManager();
 $('initialize-codex').onclick=async()=>{

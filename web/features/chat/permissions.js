@@ -94,6 +94,18 @@ if(typeof window!=='undefined')window.BridgeOfflineReads=OfflineComposerReads;
 
 // All clients and side chats share native context usage and last-prompt semantics.
 class ContextUsageControl {
+  compactAction(){
+    const state=this.state,caps=state?.capabilities;
+    if(!this.onCompact||state?.readOnlyPreview||state?.readOnly||state?.access?.readOnly||
+       !(caps?.compactSupported===true||caps?.compact===true))return null;
+    const reason=state.offline||!state.connected||globalThis.navigator?.onLine===false?'请先连接原会话后再压缩上下文':
+      state.requests?.length||state.status==='waiting'?'原会话正在等待交互确认，请先回应后再压缩上下文':
+      ['active','running','busy'].includes(state.status)?'任务运行中，结束后可压缩上下文。':
+      state.submissions?.length||state.queuedCount||Array.isArray(state.queue)&&state.queue.length?'请先处理待发送的消息，再压缩上下文。':
+      state.busy||this.inFlight?'此指令当前不可用，请使用菜单中的可用选项。':
+      caps.compact!==true?'暂时无法确认会话空闲，请稍后再试。':'';
+    return {enabled:!reason,disabledReason:reason};
+  }
   constructor({onCompact}={}){
     this.onCompact=onCompact;this.button=document.createElement('button');this.button.type='button';this.button.className='tool-button context-usage';this.button.hidden=true;
     this.ring=document.createElement('span');this.ring.className='context-usage-ring';this.ring.setAttribute('aria-hidden','true');this.button.append(this.ring);
@@ -133,7 +145,7 @@ class ContextUsageControl {
     if(this.onCompact){
       const button=this.compactButton=document.createElement('button');button.type='button';button.textContent=BridgeI18n.t('压缩上下文');
       button.onclick=async()=>{
-        if(this.dialog!==dialog||!dialog.open||button.hidden||button.disabled||navigator.onLine===false)return;
+        if(this.dialog!==dialog||!dialog.open||button.hidden||button.disabled||!this.compactAction()?.enabled)return;
         this.inFlight=dialog;this.renderDetails();
         try{if(await this.onCompact())dialog.close();}
         finally{
@@ -174,6 +186,8 @@ class ContextUsageControl {
       if(offline)line('当前为缓存数据，连接恢复后更新。');
       else if(this.state.preview||usage?.cached||!usage)line('显示最近一次可用的上下文读数。');
     }
+    const compact=this.compactAction();
+    if(compact?.disabledReason&&!offline&&!this.inFlight&&!this.state.busy)line(compact.disabledReason);
     for(const [index,copy] of lines.entries()){
       let row=this.details.children[index];
       if(!row){row=document.createElement('p');this.details.append(row);}
@@ -181,9 +195,8 @@ class ContextUsageControl {
     }
     while(this.details.children.length>lines.length)this.details.children[this.details.children.length-1].remove();
     if(this.compactButton){
-      const hidden=this.state.readOnlyPreview===true||this.state.capabilities?.compact!==true;
-      const disabled=hidden||offline||!this.state.connected||!!this.state.busy||this.inFlight===this.dialog;
-      if((hidden||offline||!this.state.connected)&&document.activeElement===this.compactButton)this.dialog.querySelector('.picker-head button')?.focus();
+      const hidden=!compact,disabled=!compact?.enabled;
+      if(disabled&&document.activeElement===this.compactButton)this.dialog.querySelector('.picker-head button')?.focus();
       if(this.compactButton.hidden!==hidden)this.compactButton.hidden=hidden;
       if(this.compactButton.disabled!==disabled)this.compactButton.disabled=disabled;
     }

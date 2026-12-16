@@ -389,6 +389,10 @@ function chatActivityKind(row){
   if(row.role==='reasoning'||row.kind==='reasoning')return 'reasoning';
   return row.role==='activity'?'tool':'';
 }
+function chatHasReasoning(row){
+  // A deferred body can still be read even when the preview is empty.
+  return !!(row.truncated||row.text?.trim()||row.attachments?.length);
+}
 function chatActivityLabel(row){
   const t=source=>typeof BridgeI18n==='undefined'?source:BridgeI18n.t(source);
   if(row.interaction==='response')return t('已回答问题');
@@ -477,18 +481,41 @@ class SessionActivity {
   update(rows,visible=null){
     for(const row of rows){
       const key=this.id(row),previous=this.rows[key],terminal=['completed','failed','interrupted'].includes(row.turnStatus);
-      if(!row.connected){if(previous)previous.offline=true;continue;}
+      if(!row.connected){
+        if(previous){previous.offline=true;if(visible===key)this.acknowledge(previous);}
+        continue;
+      }
       const token=terminal&&row.turnId?row.turnId+':'+row.turnStatus:previous?.token||null;
       const pending=token&&previous&&(previous.turnKnown||previous.token||previous.status==='active')&&(token!==previous.token||previous.pending)?token:null;
-      this.rows[key]={status:row.status,turnId:row.turnId||previous?.turnId,turnStatus:row.turnStatus||previous?.turnStatus,turnKnown:!!row.turnStatus||previous?.turnKnown||false,token,pending:visible===key?null:pending,offline:false};
+      const turnId=row.turnId||previous?.turnId,turnStatus=row.turnStatus||previous?.turnStatus;
+      // An unchanged online snapshot between failed polls is not a new turn.
+      const offlineRead=!!previous?.offlineRead&&turnId===previous.turnId&&turnStatus===previous.turnStatus&&row.status===previous.status;
+      this.rows[key]={status:row.status,turnId,turnStatus,turnKnown:!!row.turnStatus||previous?.turnKnown||false,token,pending:visible===key?null:pending,offline:false,offlineRead};
     }
     this.save();
   }
-  read(key){if(this.rows[key]){this.rows[key].pending=null;this.save();}}
-  indicator(key){
-    const row=this.rows[key];if(!row)return null;
-    if(row.offline)return {kind:'unknown',label:'运行状态暂不可用'};
-    if(row.status==='active')return {kind:row.offline?'unknown':'running',label:row.offline?'运行状态暂不可用':'运行中'};
+  acknowledge(row){
+    if(!row?.pending&&(!row?.offline||row.offlineRead))return false;
+    row.pending=null;
+    if(row.offline)row.offlineRead=true;
+    return true;
+  }
+  read(key){if(this.acknowledge(this.rows[key]))this.save();}
+  readAll(client){
+    let count=0;
+    for(const [key,row] of Object.entries(this.rows)){
+      const host=key.split('|',1)[0];
+      if((client==='codex'?!host.startsWith('codex:'):host===client)&&this.acknowledge(row))count++;
+    }
+    if(count)this.save();
+    return count;
+  }
+  indicator(key,awaiting=false){
+    const row=this.rows[key];
+    if(row?.offline)return row.offlineRead?null:{kind:'unknown',label:'运行状态暂不可用'};
+    if(awaiting)return {kind:'awaiting',label:'等待回应'};
+    if(!row)return null;
+    if(row.status==='active')return {kind:'running',label:'运行中'};
     if(row.pending)return {kind:row.turnStatus==='completed'?'completed':'ended',label:row.turnStatus==='completed'?'已完成，未查看':row.turnStatus==='failed'?'运行失败，未查看':'已停止，未查看'};
     return null;
   }

@@ -281,16 +281,25 @@ def merge_webhook_config(prior, value):
     return result
 
 
-def save_settings(data_dir, value):
+def save_settings(data_dir, value, *, create_channel=None):
     with SETTINGS_LOCK:
         path = Path(data_dir)/'notifications.json'
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with session_file_lock(path):
-            return _save_settings_unlocked(data_dir, value)
+            return _save_settings_unlocked(data_dir, value, create_channel)
 
 
-def _save_settings_unlocked(data_dir, value):
+def _save_settings_unlocked(data_dir, value, create_channel):
     prior = settings(data_dir)
+    if create_channel is not None:
+        # Compare under the same file lock as the write, including disabled channels.
+        fields = {'ntfy': ('enabled', 'server', 'topic', 'token'),
+                  'bark': ('barkEnabled', 'barkServer', 'barkKey'),
+                  'pushplus': ('pushplusEnabled', 'pushplusToken')}
+        if not isinstance(create_channel, str) or create_channel not in fields:
+            raise ValueError('通知配置格式不正确')
+        if any(prior[key] != DEFAULTS[key] for key in fields[create_channel]):
+            raise ValueError('该通道已添加，请关闭弹窗后从列表编辑。')
     result = {**prior, **{k: value[k] for k in DEFAULTS if k in value}}
     result['server'] = at_field('ntfy-server', valid_url, str(result['server']), allow_path=True)
     result['barkServer'] = at_field('bark-server', valid_url, str(result['barkServer']), allow_path=True)
@@ -731,7 +740,7 @@ class Notifications:
             policy = effective[key]
             return policy['notifyOnCompletion' if event['kind'] == 'completion' else 'notifyOnRequest']
         snapshot = self.mobile.read(after, allowed, include_title=config['includeTitle'] is True)
-        return {**snapshot, 'enabled': enabled, 'clients': [
+        return {**snapshot, 'enabled': enabled, 'includeTitle': config['includeTitle'] is True, 'clients': [
             {**row, 'unread': snapshot['unread'].get(row['id'], 0)} for row in clients]}
 
     def start(self):

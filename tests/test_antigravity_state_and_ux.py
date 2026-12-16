@@ -225,6 +225,7 @@ class AntigravityStateAndUxTests(unittest.TestCase):
             self.assertEqual(session['activeTaskCount'], 2)
             # Goal action capabilities accurately disabled
             self.assertFalse(detail['capabilities']['goalPause'])
+            self.assertFalse(detail['capabilities']['goalResume'])
             self.assertFalse(detail['capabilities']['goalEdit'])
             self.assertFalse(detail['capabilities']['goalCancel'])
             # Must NOT mutate explicit _settings store

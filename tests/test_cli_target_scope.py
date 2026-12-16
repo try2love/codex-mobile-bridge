@@ -26,7 +26,7 @@ class LinuxControlTransportTests(unittest.TestCase):
     def value(self, *, initialized=True):
         return {'platform':'linux','generation':{'uid':1000,'user':'fixture','home':'/srv/custom',
                 'pid':19,'socket':'/tmp/codex-daemon-1000/fixture','executable':'/srv/private/codex'},
-                'canForce':True,'canRelease':False,'configuration':{'auth.json':'hash'},
+                'canForce':True,'canRelease':True,'configuration':{'auth.json':'hash'},
                 'initialize':{'codexHome':'/srv/custom','userAgent':'codex-mobile-bridge-target-check/0.164.0'} if initialized else None}
 
     def test_injected_worker_runs_without_installed_bridge(self):
@@ -50,6 +50,13 @@ class LinuxControlTransportTests(unittest.TestCase):
         self.assertEqual(value['generation']['nativeVersion'],'0.164.0')
         control.cached()
         read.assert_called_once()
+
+    def test_target_without_handler_cannot_be_enabled_by_the_server_version(self):
+        value = self.value()
+        value['canRelease'] = False
+        value['initialize']['userAgent'] = 'codex/55.0.0'
+        control = LinuxCliControl(lambda:'/srv/custom', Mock(return_value={'ok':True, 'result':value}))
+        self.assertFalse(control.inspect()['canRelease'])
 
     def test_unavailable_initialize_does_not_hide_verified_force_identity(self):
         control = LinuxCliControl(lambda:'/srv/custom', Mock(return_value={'ok':True,'result':self.value(initialized=False)}))

@@ -1,7 +1,8 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('../web/shell/app.js'),'utf8');
-const functions=source.slice(source.indexOf('function listSnapshotKey('),source.indexOf("$('list-mode').value="))+
+const functions=source.slice(source.indexOf('function codexListEnabled('),source.indexOf('function codexListVisible('))+
+  source.slice(source.indexOf('function listSnapshotKey('),source.indexOf("$('list-mode').value="))+
   source.slice(source.indexOf('function renderHostErrors('),source.indexOf('function clearListSnapshot('))+
   source.slice(source.indexOf('let listReadDone='),source.indexOf('function loadMoreSessions('));
 const tick=()=>new Promise(setImmediate);
@@ -16,7 +17,7 @@ function fixture(read,cache=storage()){
     listQuery:'',listArchived:false,listComplete:false,listReadFinished:false,
     sessionPins:{capture:()=>({}),observe(){},pending:()=>false},pinRow:value=>value,chatKey:(id,host)=>host+'|'+id,recentInteractions:new Map(),
     renderList(){},renderSourceFilter:()=>true,syncActivity(){},el:element,dismissedHostFaults:new Map(),location:{origin:'http://fixture'},
-    clientNavigation:{acknowledgeList:()=>context.acknowledged++},listSync:{acknowledgeSuccess(){},update:()=>context.loadList(true)},acknowledged:0,
+    isCodexClient:id=>id==='codex'||/^(?:codex|wsl):[0-9a-f]{32}$/.test(id),clientNavigation:{acknowledgeList:()=>context.acknowledged++},listSync:{acknowledgeSuccess(){},update:()=>context.loadList(true)},acknowledged:0,
     t:value=>value,toast:message=>context.toasts.push(message),toasts:[],window:{},
     api:url=>read(new URL(url,'http://fixture').searchParams.get('host')),
   });
@@ -26,6 +27,21 @@ function fixture(read,cache=storage()){
   const saved=()=>{const value=cache.getItem(context.listSnapshotKey(context.currentListFilter()));return value?JSON.parse(value):null;};
   return {context,cache,refresh,saved,nodes};
 }
+
+test('disabled Codex skips automatic reads but an enabled independent entry still loads',async()=>{
+  let calls=0;
+  const ui=fixture(async()=>{calls++;return reply([row('shared')]);});
+  const navigation=ui.context.clientNavigation;
+  navigation.enabledClients=['claude'];await ui.refresh();
+  assert.equal(calls,0);
+  navigation.clientsKnown=true;
+  const entries=[{id:'codex',enabled:false},{id:'codex:'+'a'.repeat(32),enabled:false}];
+  navigation.managementClients=()=>entries;
+  await ui.refresh();assert.equal(calls,0);
+  entries[1].enabled=true;
+  await ui.refresh();assert.equal(calls,1);
+  assert.equal(ui.context.listRows[0].id,'shared');
+});
 
 test('a successful local page is cached before a slow remote host finishes',async()=>{
   let finish;

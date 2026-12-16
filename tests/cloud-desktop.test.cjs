@@ -113,7 +113,10 @@ test('official cloud preset is an exact HTTPS origin on the default port',()=>{
 test('entitlement refresh participates in the application update write guard',()=>{
   const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
   const source=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
-  const expression=source.match(/const writes=([^\n]+);/)[1];
+  const expression=source.slice(source.indexOf('  const passwordAction='),source.indexOf('  if(setupPending&&(passwordAction'))+
+    source.match(/const writes=([^\n]+);/)[1];
+  for(const action of ['change-password','retry-password-start','auth-settings','startup-settings','notification-settings','notification-watches'])
+    assert.equal(vm.runInNewContext(expression,{action}),true,action);
   for(const action of ['entitlement','login','logout','redeem','access','delete-device','web-access','set-enabled'])assert.equal(vm.runInNewContext(expression,{action:'cloud',payload:{action}}),true,action);
   for(const action of ['status','capabilities','sponsorship','devices'])assert.equal(vm.runInNewContext(expression,{action:'cloud',payload:{action}}),false,action);
 });

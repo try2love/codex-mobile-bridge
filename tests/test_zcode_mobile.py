@@ -84,6 +84,11 @@ class MobileContracts(unittest.TestCase):
         self.assertEqual(detail['turns'][0]['status'], 'futureState')
         self.assertTrue(detail['capabilities']['sendModes']['send'])
         self.assertTrue(detail['capabilities']['compact'])
+        self.snapshot['queue']['items'] = [{'id': 'queued'}]
+        busy = project_snapshot(self.snapshot, str(self.root))['capabilities']
+        self.assertTrue(busy['compactSupported'])
+        self.assertFalse(busy['compact'])
+        self.snapshot['queue']['items'] = []
         self.snapshot['control'] = None
         self.snapshot['pendingInteractions'] = [{'interactionId': 'permission', 'kind': 'permission',
             'payload': {'options': [{'optionId': 'deny', 'label': 'Deny', 'kind': 'deny'}]}}]

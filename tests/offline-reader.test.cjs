@@ -28,6 +28,24 @@ function fixture({withGeneratedImage=false}={}){
   const request=(mode,params={})=>reader.request('/api/sessions/saved/sync?'+new URLSearchParams({mode,...params}));
   return {reader,request,calls,long,archiveId};
 }
+test('old native process headers cannot override an explicit finished answer or sit beyond it',()=>{
+  const {reader}=fixture();
+  for(const status of ['completed','interrupted','failed']){
+    const page=reader.projectPage({recordPage:1,rows:[
+      {key:'q',role:'user',turnId:'t',order:0},
+      {key:'a',role:'assistant',phase:'final_answer',turnId:'t',turnStatus:status,turnStartedAt:1000,turnCompletedAt:2579000,turnCompletionKnown:true,order:2,text:'Answer'}
+    ],turns:[{id:'t',status:'inProgress',processes:[
+      {key:'group',order:1},{key:'offline-process:t:a',order:3}
+    ]}]});
+    assert.equal(page.turns[0].status,status);
+    assert.equal(page.turns[0].completedAt,2579000);
+    assert(page.turns[0].processes.every(p=>p.order>0&&p.order<2));
+  }
+  const unknown=reader.projectPage({recordPage:1,rows:[{key:'a',turnId:'t',role:'assistant',phase:'final_answer',
+    turnCompletionKnown:false,turnStatus:'completed',text:'Partial',order:1}],turns:[{id:'t',status:'inProgress'}]});
+  assert.equal(unknown.turns[0].status,'inProgress');
+});
+
 test('transferred process can be read using an earlier online timeline epoch without network',async()=>{
   const f=fixture();const page=await f.request('recent');
   assert.equal(page.hasMore,false);
@@ -78,7 +96,11 @@ test('message pages keep first screen bounded and fetch process/body pages on de
  await f.request('process',{key:'online.group',after:process.next});
  assert.equal(calls.at(-1).after,'next');
  const body=await f.request('body',{key:'epoch.answer',version:'v',offset:0});assert.equal(body.text,'Full answer');
- const older=await f.request('older',{before:'older'});assert(older.rows[0].order<page.rows[0].order);
+ const older=await f.request('older',{before:'stale-online-cursor'});assert(older.rows[0].order<page.rows[0].order);
+ assert.equal(calls.at(-1).before,'older');assert.equal(older.hasMore,false);
+ const count=calls.length;
+ assert.equal((await f.request('older',{before:'stale-online-cursor'})).hasMore,false);
+ assert.equal(calls.length,count,'no retries after the last archive page');
 });
 
 for(const eol of ['\n','\r\n'])test(`offlineReader.capture handles Codex and sync timelines with ${eol==='\n'?'LF':'CRLF'} checkout`,()=>{

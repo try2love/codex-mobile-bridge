@@ -250,6 +250,10 @@ class ZCodeAccounts:
                 raise
             return self.public()
 
+    def validate_saved(self, identifier):
+        with self.lock:
+            self._saved(self._row(identifier))
+
     def restore(self, identifier):
         with self.lock:
             row = self._row(identifier)

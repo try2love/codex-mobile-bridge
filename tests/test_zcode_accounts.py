@@ -108,6 +108,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(json.loads((self.home/api_config.FILE).read_text()),{'external':True})
     def test_api_save_cannot_overwrite_official_snapshot(self):
         identifier=self.store.import_current()['activeId']
+        self.store.validate_saved(identifier)
         with self.assertRaisesRegex(ValueError,'官方登录'):self.store.save_api(self.api_draft(id=identifier))
     def test_notification_provider_and_unread_are_shared(self):
         inbox=MobileEvents(self.root/'events');self.addCleanup(inbox.close)

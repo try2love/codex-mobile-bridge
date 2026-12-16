@@ -154,6 +154,46 @@ class DesktopProjectionReuseTests(unittest.TestCase):
             self.assertFalse(newer['notModified'])
             self.assertEqual(newer['rows'][0]['text'], 'amended full transcript')
 
+    def test_watch_revokes_idle_slice_without_waiting_for_a_disk_update(self):
+        self.revision = None
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            path = Path(area).resolve() / 'transcript.jsonl'
+            path.write_text('{}\n', encoding='utf8')
+            manager = self.manager('antigravity', SimpleNamespace(record_path=lambda sid: str(path)))
+            source = manager.call.side_effect
+            for session in ({'status': 'active'}, {'status': 'idle', 'requests': [{'id': 'ask'}]}, {}):
+                with self.subTest(session=session):
+                    manager.call.side_effect = source
+                    main = self.read(manager, 'recent', provider='antigravity')
+                    key = main['turns'][0]['processes'][0]['key']
+                    manager.call.side_effect = lambda *args: {**source(*args), 'session': session}
+                    self.read(manager, 'watch', provider='antigravity')
+                    for _ in range(2):
+                        manager.call.reset_mock()
+                        self.read(manager, 'process', provider='antigravity', key=key)
+                        self.assertTrue(manager.call.called)
+                        self.assertTrue(manager.call.call_args_list[0].args[-1]['background'])
+
+    def test_discard_an_idle_slice_evicted_during_file_verification(self):
+        self.revision = None
+        with tempfile.TemporaryDirectory(dir='.tmp') as area:
+            path = Path(area).resolve() / 'transcript.jsonl'
+            path.write_text('{}\n', encoding='utf8')
+            manager = self.manager('antigravity', SimpleNamespace(record_path=lambda sid: str(path)))
+            main = self.read(manager, 'recent', provider='antigravity')
+            key = main['turns'][0]['processes'][0]['key']
+            revision = next(iter(manager.history_views.values()))['revision']
+
+            def evict(*args):
+                with manager.read_lock:
+                    manager.history_views.clear()
+                return revision
+
+            with patch.object(DesktopSessions, '_history_transcript_revision', side_effect=evict):
+                result = DesktopSessions.history_sync(manager, 'antigravity', 'test', 'process', {'key': key})
+            self.assertEqual(result, {'pending': True, 'scanReset': True})
+            self.assertFalse(manager.history_views)
+
     def test_antigravity_active_session_bypasses_idle_fast_path(self):
         self.revision = None
         with tempfile.TemporaryDirectory(dir='.tmp') as area:

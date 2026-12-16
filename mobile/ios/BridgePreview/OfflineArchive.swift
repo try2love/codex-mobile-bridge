@@ -229,12 +229,12 @@ final class OfflineArchive {
     }
     func available(retained: Bool) throws -> [Account] {
         let filter = retained ? "a.retained=1 AND " : ""
-        let stored = "EXISTS(SELECT 1 FROM turns t WHERE t.account=a.id AND t.suppressed=0) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1)"
+        let stored = "EXISTS(SELECT 1 FROM turns t WHERE t.account=a.id AND t.suppressed=0) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) OR EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.epoch=a.epoch AND \(titleOnly))"
         let partial = retained ? "" : " OR EXISTS(SELECT 1 FROM transfer_items t WHERE t.account=a.id) OR EXISTS(SELECT 1 FROM transfer_tasks j WHERE j.account=a.id)"
         return try rows("SELECT a.* FROM accounts a WHERE " + filter + "(" + stored + partial + ") ORDER BY a.name,a.id", [], readAccount)
     }
     func hasContent(_ account: Account) throws -> Bool {
-        try !rows("SELECT 1 FROM turns WHERE account=? AND suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 LIMIT 1", [account.id, account.id]) { _ in true }.isEmpty
+        try !rows("SELECT 1 FROM turns WHERE account=? AND suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 UNION ALL SELECT 1 FROM sessions s WHERE s.account=? AND s.epoch=? AND \(titleOnly) LIMIT 1", [account.id, account.id, account.id, account.epoch]) { _ in true }.isEmpty
     }
     func appearance(_ account: Account) throws -> [String: Any]? {
         try rows("SELECT appearance FROM offline_preferences WHERE account=?", [account.id]) { try decode(text($0, 0)) }.first
@@ -294,6 +294,23 @@ final class OfflineArchive {
         var result: [String: [String]] = [:]
         for (session, id) in values { result[session, default: []].append(id) }
         return result
+    }
+    // A title alone never grants access to older epochs or restores cleared turns.
+    private let titleOnly = "s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id)"
+    func catalog(_ previous: Account, event: [String: Any]) throws {
+        guard let account = try account(id: previous.id), account.status == "valid",
+              event["clearRevision"] as? String == account.clearRevision,
+              let sessions = event["sessions"] as? [[String: String]], sessions.count <= 100 else { throw Failure.invalidContent }
+        try transaction {
+            for item in sessions {
+                guard let id = item["id"], (1...4096).contains(id.utf16.count), let title = item["title"],
+                      title.utf16.count <= 512 else { throw Failure.invalidContent }
+                try run("INSERT OR IGNORE INTO sessions(account,id,title,synced,complete,epoch) VALUES(?,?,?,0,0,?)", [account.id,id,title,account.epoch])
+                if !title.isEmpty {
+                    try run("UPDATE sessions SET title=? WHERE account=? AND id=? AND epoch=? AND title<>?", [title,account.id,id,account.epoch,title])
+                }
+            }
+        }
     }
     func merge(_ previous: Account, event: [String: Any], manual: Bool, legacyScope: String = "") throws {
         guard let account = try account(id: previous.id), account.status == "valid", event["clearRevision"] as? String == account.clearRevision,
@@ -472,9 +489,10 @@ final class OfflineArchive {
         if mode=="process" {
             guard let key=event["key"] as? String,let header=try rows("SELECT turn,position FROM archive_records WHERE account=? AND session=? AND key=? AND visible=1",
                 [account.id,session,key],{ (text($0,0),sqlite3_column_double($0,1)) }).first else { return nil }
-            let end=try rows("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1",
+            // Old group-relative positions can coincide with the marker or follow the final answer.
+            let end=try rows("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1",
                 [account.id,session,header.0,header.1],{sqlite3_column_double($0,0)}).first ?? Double.greatestFiniteMagnitude
-            filter=" AND r.turn=? AND r.visible=0 AND r.position>? AND r.position<?"
+            filter=" AND r.turn=? AND r.visible=0 AND r.position>=? AND r.position<?"
             values += [header.0,header.1,end];sort="r.position,r.key"
         } else { filter=" AND r.visible=1" }
         if let cursor=event[mode=="process" ? "after" : "before"] as? String {
@@ -566,7 +584,8 @@ final class OfflineArchive {
         guard !account.locked else { return [] }
         return try rows("""
             SELECT s.id,s.title,s.synced,s.complete FROM sessions s WHERE s.account=? AND s.epoch=?
-            AND EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id AND t.suppressed=0)
+            AND (EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id AND t.suppressed=0)
+            OR (\(titleOnly) AND NOT EXISTS(SELECT 1 FROM composer c WHERE c.account=s.account AND c.session=s.id AND c.active=1)))
             UNION ALL SELECT c.session,c.title,c.changed,0 FROM composer c WHERE c.account=? AND c.active=1
             AND NOT EXISTS(SELECT 1 FROM sessions s JOIN turns t ON s.account=t.account AND s.id=t.session
             WHERE s.account=c.account AND s.id=c.session AND s.epoch=? AND t.suppressed=0)
@@ -684,6 +703,9 @@ final class OfflineArchive {
     }
     private func clearAccountTurns(_ id: Int64, from start: Int64, before end: Int64) throws {
         try run("UPDATE accounts SET clear_revision=clear_revision+1 WHERE id=?", [id])
+        if start <= 0 && end > 0 {
+            try run("DELETE FROM sessions WHERE account=? AND synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=sessions.account AND t.session=sessions.id)", [id])
+        }
         try run("INSERT INTO transfer_clears(account,revision,start,end) SELECT id,clear_revision,?,? FROM accounts WHERE id=?", [start, end, id])
         try run("DELETE FROM archive_records WHERE account=? AND (session,turn) IN (SELECT session,id FROM turns WHERE account=? AND asked>=? AND asked<?)", [id,id,start,end])
         try run("UPDATE turns SET content=NULL,suppressed=1 WHERE account=? AND asked>=? AND asked<? AND suppressed=0", [id, start, end])

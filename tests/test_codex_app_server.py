@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from bridge.clients.codex.app_server import (
-    AppServerReadTimeout, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
+    AppServerReadTimeout, AppServerRequestNotSent, AppServerUnknownResult, AppServerUnsupported, CodexAppServer)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -138,6 +138,16 @@ class AppServerTests(unittest.TestCase):
                          ['initialize', 'initialized', 'thread/loaded/list'])
         self.assertEqual(self.client.request('thread/read', {'threadId': 'thread-a'},
                                              replay_safe=True), {'ok': True})
+
+    def test_bound_request_does_not_cross_proxy_generations(self):
+        self.client.connect()
+        old = self.client.process
+        self.client.close()
+        self.client.connect()
+        with self.assertRaises(AppServerRequestNotSent):
+            self.client.request('thread/resume', {'threadId': 'thread-a'}, expected_process=old)
+        self.assertEqual(self.client.request('thread/read', {}, expected_process=self.client.process), {'ok': True})
+        self.assertNotIn('thread/resume', [m['method'] for m in self.processes[-1].seen])
 
     def test_events_and_server_requests_are_forwarded_without_auto_decision(self):
         self.client.connect()

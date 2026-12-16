@@ -78,6 +78,11 @@ class CreationTests(unittest.TestCase):
             preflight.assert_not_called()
             create.assert_not_called()
         self.assertNotIn(request, self.bridge.creations)
+        # A stale owner may remain cached but must never be returned for the new alias.
+        self.assertIs(self.bridge.remote_bridges[host], cached)
+        with self.assertRaisesRegex(ValueError, 'SSH 主机配置已变化'):
+            self.bridge.for_host(host)
+        configured[host]['alias'] = 'old-host'
         self.assertIs(self.bridge.for_host(host), cached)
 
     def test_directory_browser_lists_only_folders_and_creates_inside_fresh_parent(self):

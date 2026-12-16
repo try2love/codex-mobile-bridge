@@ -304,8 +304,10 @@ final class OfflineArchive extends SQLiteOpenHelper {
     if(!row.moveToFirst())return null;turn=row.getString(0);position=row.getDouble(1);
    }
    double end=Double.MAX_VALUE;
-   try(Cursor row=db.rawQuery("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? ORDER BY position,key LIMIT 1",new String[]{""+account.id,session,turn,""+position})){if(row.moveToFirst())end=row.getDouble(0);}
-   filter=" AND r.turn=? AND r.visible=0 AND r.position>? AND r.position<?";sort="r.position,r.key";values.add(turn);values.add(""+position);values.add(""+end);
+   // Older clients saved group-relative positions, sometimes beyond a late
+   // answer. Only the next process marker ends this group of hidden steps.
+   try(Cursor row=db.rawQuery("SELECT position FROM archive_records WHERE account=? AND session=? AND turn=? AND visible=1 AND position>? AND (key GLOB 'process-*' OR key GLOB 'offline-process:*') ORDER BY position,key LIMIT 1",new String[]{""+account.id,session,turn,""+position})){if(row.moveToFirst())end=row.getDouble(0);}
+   filter=" AND r.turn=? AND r.visible=0 AND r.position>=? AND r.position<?";sort="r.position,r.key";values.add(turn);values.add(""+position);values.add(""+end);
   }
   String cursor=event.optString(mode.equals("process")?"after":"before","");
   if(!cursor.isEmpty()&&!cursor.equals("null")){
@@ -457,7 +459,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
  List<Account> available(boolean retainedOnly) {
   List<Account> values=new ArrayList<>();
   String filter=retainedOnly?"a.retained=1 AND ":"";
-  String stored="EXISTS(SELECT 1 FROM turns t WHERE t.account=a.id AND t.suppressed=0) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1)";
+  String stored="EXISTS(SELECT 1 FROM turns t WHERE t.account=a.id AND t.suppressed=0) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) OR EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.epoch=a.epoch AND "+TITLE_ONLY+")";
   String partial=retainedOnly?"":" OR EXISTS(SELECT 1 FROM transfer_items t WHERE t.account=a.id) OR EXISTS(SELECT 1 FROM transfer_tasks j WHERE j.account=a.id)";
   try(Cursor row=getReadableDatabase().rawQuery("SELECT a.* FROM accounts a WHERE "+filter+
         "("+stored+partial+") ORDER BY a.name,a.id",null)) {
@@ -497,6 +499,26 @@ final class OfflineArchive extends SQLiteOpenHelper {
   return result;
  }
 
+ // A title alone never grants access to older epochs or restores cleared turns.
+ private static final String TITLE_ONLY="s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id)";
+ void catalog(Account previous,JSONObject event)throws JSONException {
+  Account account=account(previous.id);
+  JSONArray rows=event.getJSONArray("sessions");
+  if(account==null||!"valid".equals(account.status)||rows.length()>100||
+     !Long.toString(account.clearRevision).equals(event.optString("clearRevision")))throw new JSONException("Invalid catalog");
+  SQLiteDatabase db=getWritableDatabase();
+  db.beginTransaction();
+  try{
+   for(int i=0;i<rows.length();i++){
+    JSONObject row=rows.getJSONObject(i);
+    String id=row.getString("id"),title=row.getString("title");
+    if(id.isEmpty()||id.length()>4096||title.length()>512)throw new JSONException("Invalid session");
+    db.execSQL("INSERT OR IGNORE INTO sessions(account,id,title,synced,complete,epoch) VALUES(?,?,?,0,0,?)",new Object[]{account.id,id,title,account.epoch});
+    if(!title.isEmpty())db.execSQL("UPDATE sessions SET title=? WHERE account=? AND id=? AND epoch=? AND title<>?",new Object[]{title,account.id,id,account.epoch,title});
+   }
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
+ }
  void merge(Account previous,JSONObject event,boolean manual,String legacy) throws JSONException {
   Account account=previous==null?null:account(previous.id);
   if(account==null||!"valid".equals(account.status))throw new JSONException("Login required");
@@ -579,7 +601,8 @@ final class OfflineArchive extends SQLiteOpenHelper {
   List<Session> values=new ArrayList<>();
   if(account==null||locked(account))return values;
   try(Cursor row=getReadableDatabase().rawQuery("SELECT s.id,s.title,s.synced,s.complete FROM sessions s WHERE s.account=? AND s.epoch=? "+
-     "AND EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id AND t.suppressed=0) "+
+     "AND (EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id AND t.suppressed=0) OR ("+TITLE_ONLY+
+     " AND NOT EXISTS(SELECT 1 FROM composer c WHERE c.account=s.account AND c.session=s.id AND c.active=1))) "+
      "UNION ALL SELECT c.session,c.title,c.changed,0 FROM composer c WHERE c.account=? AND c.active=1 "+
      "AND NOT EXISTS(SELECT 1 FROM sessions s JOIN turns t ON s.account=t.account AND s.id=t.session "+
      "WHERE s.account=c.account AND s.id=c.session AND s.epoch=? AND t.suppressed=0) ORDER BY 3 DESC,1",
@@ -689,13 +712,13 @@ final class OfflineArchive extends SQLiteOpenHelper {
  }
  boolean hasReadableContent(Account account) {
   if(account==null||locked(account))return false;
-  try(Cursor row=getReadableDatabase().rawQuery("SELECT 1 FROM sessions s JOIN turns t ON t.account=s.account AND t.session=s.id "+
-      "WHERE s.account=? AND s.epoch=? AND t.suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 LIMIT 1",
+  try(Cursor row=getReadableDatabase().rawQuery("SELECT 1 FROM sessions s WHERE s.account=? AND s.epoch=? AND ("+TITLE_ONLY+
+      " OR EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id AND t.suppressed=0)) UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 LIMIT 1",
       new String[]{""+account.id,""+account.epoch,""+account.id})){return row.moveToFirst();}
  }
  boolean hasContent(Account account) {
   if(account==null)return false;
-  try(Cursor row=getReadableDatabase().rawQuery("SELECT 1 FROM turns WHERE account=? AND suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 LIMIT 1",new String[]{""+account.id,""+account.id})){return row.moveToFirst();}
+  try(Cursor row=getReadableDatabase().rawQuery("SELECT 1 FROM turns WHERE account=? AND suppressed=0 UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 UNION ALL SELECT 1 FROM sessions s WHERE s.account=? AND s.epoch=? AND "+TITLE_ONLY+" LIMIT 1",new String[]{""+account.id,""+account.id,""+account.id,""+account.epoch})){return row.moveToFirst();}
  }
  Set<String> legacyScopes(List<Long> accounts,long start,long end) {
   Set<String> scopes=new HashSet<>();
@@ -746,6 +769,7 @@ final class OfflineArchive extends SQLiteOpenHelper {
  private static void clearAccountTurns(SQLiteDatabase db,long id,long start,long end) {
   Object[] scope={id,start,end};
   db.execSQL("UPDATE accounts SET clear_revision=clear_revision+1 WHERE id=?",new Object[]{id});
+  if(start<=0&&end>0)db.execSQL("DELETE FROM sessions WHERE account=? AND synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=sessions.account AND t.session=sessions.id)",new Object[]{id});
   db.execSQL("INSERT INTO transfer_clears(account,revision,start,end) SELECT id,clear_revision,?,? FROM accounts WHERE id=?",new Object[]{start,end,id});
   db.execSQL("DELETE FROM archive_records WHERE account=? AND (session,turn) IN (SELECT session,id FROM turns WHERE account=? AND asked>=? AND asked<?)",new Object[]{id,id,start,end});
   db.execSQL("UPDATE turns SET content=NULL,suppressed=1 WHERE account=? AND asked>=? AND asked<? AND suppressed=0",scope);

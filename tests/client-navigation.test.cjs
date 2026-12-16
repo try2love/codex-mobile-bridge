@@ -109,6 +109,13 @@ test('discovery confirms a cached preview only while its provider remains enable
  assert.equal(nav.provider,null);assert.equal(nav.view.provider,'codex');assert.equal(nav.view.previewOnly,false);assert.equal(confirmations,1);
 });
 
+test('live discovery replaces the login hint with individual enabled clients',()=>{
+ const {nav}=fixture(),entry='wsl:'+'a'.repeat(32);
+ nav.enabledClients=['codex'];
+ nav.applyClients({clients:[{id:'codex',enabled:true,entries:[{id:'desktop',enabled:false},{id:entry,enabled:true}]},{id:'claude',enabled:true}]});
+ assert.deepEqual(Array.from(nav.enabledClients),[entry,'claude']);
+});
+
 test('turning the last client off and re-enabling Codex refreshes its list',async()=>{
  const {nav}=fixture(),selected=[];nav.clients=[{id:'codex',enabled:true,configured:true}];nav.provider=nav.view.provider='codex';
  nav.view.onSelect=id=>selected.push(id);
@@ -515,6 +522,38 @@ test('list entry acknowledges only the displayed provider snapshot, once per vis
  nav.acknowledgeList('claude',value);nav.acknowledgeList('claude',{notificationRead:{streamId:'stream',cursor:13}});
  assert.equal(calls.length,1);assert.equal(calls[0].body.provider,'claude');assert.equal(calls[0].body.through,12);
  await nav.choose('deepseek');nav.acknowledgeList('deepseek',value);assert.equal(calls.length,2);
+});
+
+test('manual read uses a fresh inbox boundary even while a remote list is incomplete',async()=>{
+ for(const [provider,entry] of [['codex','codex'],['codex','codex:'+'b'.repeat(32)],['claude'],['claude:'+'a'.repeat(32)],['antigravity'],['zcode'],['deepseek']]){
+  const {nav}=fixture(),calls=[],local=[];
+  Object.assign(nav,{provider,codexEntry:entry,readIndicators:id=>local.push(id),listVisit:4,listReadDone:true});
+  nav.request=async(path,body)=>{
+   if(!body){assert.match(path,/^\/api\/mobile\/events\?after=\d+$/);return {streamId:'stream',cursor:19};}
+   assert.equal(path,'/api/mobile/events/read');calls.push({...body});return {streamId:'stream',cursor:20};
+  };
+  if(provider==='codex')nav.acknowledgeList(provider,{notificationRead:{streamId:'stream',cursor:12}});
+  await nav.markAllRead();
+  assert.deepEqual(local,[entry||provider]);
+  assert.deepEqual(calls,[{provider,...(entry?{entry}:{}),streamId:'stream',through:19}]);
+ }
+});
+test('manual read refuses a replaced stream, a different list, and offline or invalid snapshots',async()=>{
+ for(const mode of ['stream','list','offline','bad','hidden','failure']){
+  const {nav,document,window}=fixture(),calls=[];
+  Object.assign(nav,{listVisit:2,listReadDone:true,readIndicators:()=>1});
+  nav.acknowledgeList('claude',{notificationRead:{streamId:'original',cursor:3}});
+  window.OfflineChatReader={enabled:mode==='offline'};
+  nav.request=async(path,body)=>{
+   if(body||mode==='offline')calls.push({path,body});
+   if(mode==='list')nav.listVisit++;
+   if(mode==='hidden')document.hidden=true;
+   if(mode==='failure')throw Error('offline');
+   return {streamId:mode==='stream'?'replaced':'original',cursor:mode==='bad'?-1:7};
+  };
+  await nav.markAllRead();
+  assert.deepEqual(calls,[],mode);
+ }
 });
 
 test('Claude WSL entries stay under Claude and can be enabled independently of native access',()=>{

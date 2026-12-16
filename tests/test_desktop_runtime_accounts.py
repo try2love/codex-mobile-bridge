@@ -868,7 +868,8 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'macOS shared runtime uses POSIX file locks')
     def test_unconfigured_mac_switch_hands_lock_to_worker_without_self_conflict(self):
         self.mocks['initialize_lock'].side_effect = self.real_initialization_lock
-        row = {'id': '1'*32, 'kind': 'api', 'name': 'Fixture'}
+        row = {'id': '1'*32, 'kind': 'api', 'name': 'Fixture', 'baseUrl': 'https://fixture.invalid/v1', 'model': 'fixture'}
+        accounts_module.private_json(self.manager.directory(row['id'])/'api.json', {'key': 'fixture'})
         self.manager.index['accounts'] = [row]
         self.manager.info.current = Mock(return_value={'id': None})
         def apply(selected, app):

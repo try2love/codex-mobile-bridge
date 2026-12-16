@@ -160,9 +160,11 @@ function localWorkerOptions(){
 }
 function worker(action,payload){
   if(action==='snapshot'&&updateQuitting)return Promise.resolve({...lastSnapshot,update:updater.status()});
-  if(setupPending&&['save','network-settings','start','stop'].includes(action))return Promise.reject(Error('请等待服务器操作完成。'));
-  if(action==='start'||action==='network-settings')payload={...payload,connectionSecrets};
-  const writes=(action==='cloud'&&!['status','capabilities','sponsorship','devices'].includes(payload?.action))||(action==='cli-access'&&payload?.action!=='list')||(action==='network-adaptation'&&payload?.action!=='status')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['server-setup','connection-credentials','save','network-settings','start','stop','devices','notification-watches','webhook-endpoint', 'transfer-settings'].includes(action);
+  const passwordAction=action==='change-password'||action==='retry-password-start';
+  const moduleSave=['auth-settings','startup-settings','notification-settings'].includes(action);
+  if(setupPending&&(passwordAction||moduleSave||['save','network-settings','start','stop'].includes(action)))return Promise.reject(Error('请等待服务器操作完成。'));
+  if(passwordAction||action==='start'||action==='network-settings')payload={...payload,connectionSecrets};
+  const writes=passwordAction||moduleSave||(action==='cloud'&&!['status','capabilities','sponsorship','devices'].includes(payload?.action))||(action==='cli-access'&&payload?.action!=='list')||(action==='network-adaptation'&&payload?.action!=='status')||(['harness','desktop-sessions'].includes(action)&&!['status','clients','detect'].includes(payload?.action))||['server-setup','connection-credentials','save','network-settings','start','stop','devices','notification-watches','webhook-endpoint', 'transfer-settings'].includes(action);
   if(writes&&updater?.busy)return Promise.reject(Error('正在更新应用，请稍候。'));
   if(writes)workerWrites++;
   if(action==='snapshot'&&snapshotPending)return snapshotPending;
@@ -180,7 +182,7 @@ function worker(action,payload){
       currentProfile(value);
       return value===null?runWorker(options,action,payload):value;
     });
-  }else if(['cloud','accounts','account','cli-access','desktop-sessions','start','stop','network-settings','save'].includes(action)){
+  }else if(passwordAction||['cloud','accounts','account','cli-access','desktop-sessions','start','stop','network-settings','save'].includes(action)){
     request=managementWorker.call(options,action,payload);
   }else request=runWorker(options,action,payload);
   const result=request.then(value=>['snapshot','save'].includes(action)?{...value,networkInterfaces:value.networkInterfaces??interfaces(),cloudflaredInstall:installStatus,update:updater?.status(),updateResult:updateResult(),updateManaged:updateManaged(),loginStartup:loginStartup.status()}:value).finally(()=>{if(writes)workerWrites--;});
@@ -192,7 +194,7 @@ function worker(action,payload){
     snapshotPending=pending;
     return pending;
   }
-  return deviceList?result.then(currentProfile):result;
+  return deviceList||moduleSave||passwordAction?result.then(currentProfile):result;
 }
 async function installUpdate(candidate){
   if(process.platform==='linux'||candidate.manualInstall){
@@ -400,8 +402,11 @@ function register(){
     fs.writeFileSync(path.join(directory,'language.json'),JSON.stringify({language:value}));
     language=value;const title=t('Codex 手机网关');if(window.getTitle()!==title)window.setTitle(title);tray?.relabel();return language;
   });
-  for(const action of ['snapshot','network-settings','save','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload)=>{
+  const moduleActions=['auth-settings','startup-settings','notification-settings'];
+  for(const action of [...moduleActions,'change-password','retry-password-start','snapshot','network-settings','save','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload,directory)=>{
     authorize(event);
+    if((moduleActions.includes(action)||action==='save')&&directory!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
+    if(action==='save'&&(payload?.passwordChange||payload?.auth?.password))throw Error('请在登录验证中单独修改密码。');
     if(action==='desktop-sessions'&&payload?.action?.startsWith('zcode-official-')){
       if(updater?.busy)throw Error('正在更新应用，请稍候。');
       const service=officialService();
@@ -436,11 +441,11 @@ function register(){
     }
     if(action==='desktop-sessions'&&payload?.action==='copy-claude-workspace'){const value=await worker(action,{action:'status'});clipboard.writeText(value.claudeWorkspace);return {copied:true};}
     if(action==='desktop-sessions'&&payload?.action==='prepare-claude'){const value=await worker(action,payload);clipboard.writeText(value.script);delete value.script;return value;}
-    if(action==='network-settings'&&payload?.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
+    if(['network-settings','change-password','retry-password-start'].includes(action)&&payload?.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='notification-watches'&&payload?.action==='list'&&payload.dataDir!==undefined&&payload.dataDir!==dataDir)throw Error('网关资料目录已变化，请重新打开管理页。');
-    if(action==='save'&&payload?.loginStartup!==undefined){
+    if(action==='startup-settings'&&payload?.loginStartup!==undefined){
       loginStartup.validate(payload.loginStartup);
-      if(payload.loginStartup)payload={...payload,preferences:{...payload.preferences,autoStart:true}};
+      if(payload.loginStartup)payload={...payload,autoStart:true};
     }
     try{
       const value=await worker(action,payload);
@@ -448,9 +453,15 @@ function register(){
         if(payload.value===null||payload.credential?.remember)delete connectionSecrets[payload.id];
         else if(payload.credential)connectionSecrets[payload.id]={...payload.credential.secrets};
       }
-      if(action==='save'&&payload?.loginStartup!==undefined){loginStartup.set(payload.loginStartup);value.loginStartup=loginStartup.status();}
+      if(action==='change-password'&&value.confirmation)return value;
+      if(action==='startup-settings'){
+        try{
+          if(payload.loginStartup!==undefined)loginStartup.set(payload.loginStartup);
+          value.loginStartup=loginStartup.status();
+        }finally{desktopEvents.publish('snapshot');}
+      }
       if(action==='snapshot')tray?.observe(value);
-      if(['save','start','stop','webhook-endpoint'].includes(action)||
+      if(['save','start','stop','webhook-endpoint','change-password','retry-password-start','auth-settings','notification-settings'].includes(action)||
           action==='notification-watches'&&payload?.action!=='list'||
           action==='network-adaptation'&&payload?.action==='set')desktopEvents.publish('snapshot');
       return value;

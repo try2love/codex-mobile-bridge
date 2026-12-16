@@ -22,7 +22,7 @@ from bridge.clients.codex.configuration import magpie_managed
 from bridge.clients.codex.catalog import Catalog, normalize_native_skills
 from bridge.features.sessions import linux_permissions
 from bridge.features.accounts.draft_identity import draft_identity
-from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage
+from bridge.features.sessions.model import normalize_state, normalize_request, computer_use_approval, context_usage, codex_compaction_ready
 from bridge.features.sessions.timeline import Timeline
 from bridge.features.sessions import sync as history_sync
 from bridge.features.sessions.store import StoreUnavailable
@@ -99,6 +99,8 @@ class Session:
     def view(self, process_bodies=True):
         with self.condition:
             return {**normalize_state(self.state, self.connected, process_bodies=process_bodies), 'permissionMode': linux_permissions.current_mode(self.state), 'sequence': self.sequence,
+                    'capabilities': {**CAPABILITIES, 'compactSupported': self.connected,
+                                     'compact': self.connected and not self.activating and codex_compaction_ready(self.state)},
                     'loadingHistory': self.loading, 'activating': self.activating, 'error': self.error}
 
 
@@ -297,7 +299,8 @@ class WslEntry(WslFeatures):
                          'threadRuntimeStatus': thread.get('status') or {},
                          'turns': [{**t, 'turnId': t['id'], 'turnStartedAtMs': (t.get('startedAt') or 0) * 1000} for t in turns],
                          'turnHistory': {'history': {'isComplete': not bool(cursor)}}}
-                connected = not self.released_cli.contains(session.id) and thread.get('status', {}).get('type') in ('idle', 'active') and thread.get('canAcceptDirectInput') is True
+                connected = (not self.released_cli.contains(session.id) and thread.get('canAcceptDirectInput') is True
+                             and state['threadRuntimeStatus'].get('type') in ('idle', 'active', 'systemError'))
                 error = None if connected else '点击重新连接即可在此设备恢复会话并继续聊天'
                 if runtime.closed or generation != self.generation:
                     raise IPCError('WSL 原连接已变化')
@@ -396,11 +399,12 @@ class WslEntry(WslFeatures):
         return (rows, available) if include_sources else rows
 
     def _access(self, session=None):
-        connected = bool(session and session.connected)
+        attached = bool(session and session.connected)
+        connected = attached and session.state.get('threadRuntimeStatus', {}).get('type') != 'systemError'
         return {
             'source': 'cli',
             'runtime': 'wsl',
-            'readOnly': not connected,
+            'readOnly': not attached,
             'canSend': connected,
             'canInterrupt': connected,
             'canApprove': connected,
@@ -413,7 +417,7 @@ class WslEntry(WslFeatures):
             'canUseGoal': False,
             'canUseSideChat': False,
             'canEditMessages': False,
-            'reason': None if connected else '点击重新连接以恢复 WSL 会话',
+            'reason': None if attached else '点击重新连接以恢复 WSL 会话',
         }
 
     def _account_draft_state(self, provider):
@@ -544,13 +548,13 @@ class WslEntry(WslFeatures):
             result['draftContinuation'] = continuation
         result.update(host=self.host, endpointId=self.host, hostLabel=self.row['label'],
                       files=[], queue=self._queue(identifier), submissions=self._submissions(identifier), goalRuntimeAvailable=False,
-                      capabilities=CAPABILITIES, access=self._access(session),
+                      access=self._access(session),
                       accessManagement='external', forkedFrom=None)
         result['files'] = workspace_references([message for turn in result['turns'] for message in turn['messages']], result.get('cwd'), host_files=True)
         for turn in result['turns']:
             turn['actionable'] = False
-        result['capabilities'] = {**result['capabilities'], 'compact': result['connected'] and
-                                  result['status'] == 'idle' and not result['requests']}
+        if result['submissions'] or result['requests']:
+            result['capabilities']['compact'] = False
         if not result['connected']:
             result['readOnlyReason'] = result.get('error') or '点击重新连接以恢复 WSL 会话'
         return self._view_features(session, result)
@@ -726,7 +730,7 @@ class WslEntry(WslFeatures):
             raise IPCError('此 WSL 会话已由其他连接加载，无法核验原 API 路由；请退出原 WSL 服务后重新连接')
         return proof
 
-    def _target(self, identifier, activate=False, managed_control=False):
+    def _target(self, identifier, activate=False, managed_control=False, *, for_compaction=False):
         if not activate and self.released_cli.contains(identifier):
             raise IPCError('CLI 连接已释放，请点击继续会话重新连接')
         metadata = self.store.get(identifier)
@@ -749,7 +753,8 @@ class WslEntry(WslFeatures):
             self._verify_thread(identifier, metadata, thread)
         if (thread.get('id') != identifier or thread.get('parentThreadId') or
                 thread.get('threadSource') == 'subagent' or
-                thread.get('canAcceptDirectInput') is not True or thread.get('status', {}).get('type') not in ('idle', 'active')):
+                thread.get('canAcceptDirectInput') is not True or
+                thread.get('status', {}).get('type') not in (('idle', 'active', 'systemError') if for_compaction else ('idle', 'active'))):
             raise IPCError('WSL 会话尚未就绪或由其他执行器独占；操作未发送，请重新连接')
         if proof is not None and thread.get('status', {}).get('type') != 'notLoaded':
             self._managed_routes[identifier] = (*proof[:-1], thread.get('model'))
@@ -1460,8 +1465,15 @@ class WslEntry(WslFeatures):
         session = self.session(identifier, attach=False)
         with session.action_lock:
             def prepare():
-                runtime, thread = self._target(identifier)
-                if thread['status']['type'] != 'idle' or session.view()['requests']:
+                generation = self.generation
+                runtime, thread = self._target(identifier, for_compaction=True)
+                if thread['status']['type'] == 'systemError':
+                    from bridge.clients.codex.release import check_terminal_system_error
+                    check_terminal_system_error(runtime.request, thread)
+                elif not codex_compaction_ready({'threadRuntimeStatus': thread['status'], 'turns': thread.get('turns', [])}):
+                    raise ValueError('请等待当前 Codex 任务结束后再压缩上下文')
+                if (session.view()['requests'] or self._submissions(identifier) or thread.get('requests')
+                        or generation != self.generation or runtime.closed or self.released_cli.contains(identifier)):
                     raise ValueError('请等待当前 Codex 任务结束后再压缩上下文')
                 return lambda: runtime.request('thread/compact/start', {'threadId': identifier})
             return self.compact_commands.perform(identifier, request_id, prepare)

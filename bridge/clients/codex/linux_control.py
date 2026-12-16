@@ -4,7 +4,7 @@ import json
 import threading
 from contextlib import contextmanager
 
-from bridge.clients.codex.daemon_network import daemon_version, graceful_restart_supported
+from bridge.clients.codex.daemon_network import daemon_version
 from bridge.clients.codex.release import ReleaseNotSent
 from bridge.clients.codex.ipc import IPCError
 from bridge.resources import source_text
@@ -136,9 +136,9 @@ class LinuxCliControl:
         if result.get('platform') != 'linux':
             raise ReleaseNotSent('目标不是已核验的 Linux 生命周期运行时')
         info = result.get('initialize') or {}
-        known_version = isinstance(info.get('userAgent'), str)
-        result['generation']['nativeVersion'] = daemon_version(info) if known_version else None
-        result['canRelease'] = bool(result.get('canForce') and known_version and graceful_restart_supported(info, platform='linux'))
+        result['generation']['nativeVersion'] = daemon_version(info)
+        result['canRelease'] = bool(result.get('canRelease') is True and result.get('canForce') is True
+                                    and result['generation']['nativeVersion'])
         with self.lock:
             self.value = copy.deepcopy(result)
         return result

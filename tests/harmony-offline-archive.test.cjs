@@ -19,6 +19,24 @@ async function fixture(){
 }
 const message=(key,text,order,extra={})=>({key,version:'v1',role:extra.role||'assistant',text,order,row:{role:'assistant',order,...extra}});
 
+test('listed titles survive without a body and never restore cleared turns',async()=>{
+ const f=await fixture();
+ try{
+  const listing={clearRevision:f.account.revision,sessions:[{id:f.session,title:'Listed'}]};
+  await f.archive.catalog(f.account,listing);
+  await f.archive.catalog(f.account,listing);
+  assert.equal((await f.archive.available()).length,1);
+  assert.equal((await f.archive.list(f.account)).sessions.length,1);
+  assert.equal((await f.archive.page(f.account,f.session,{})).gaps,true);
+  await f.merge({turns:[{id:'one',questionTime:25,messages:[message('key','read this',1)]}]});
+  await f.archive.clear(f.account,10,30);
+  const account=await f.archive.account(f.account.id);
+  await assert.rejects(f.archive.catalog(account,listing));
+  await f.archive.catalog(account,{...listing,clearRevision:account.revision});
+  assert.equal((await f.archive.list(account)).sessions.length,0);
+ }finally{f.close();}
+});
+
 test('retained history reports channel and quantities and stays readable without a linked route',async()=>{
  const f=await fixture();
  try{
@@ -77,6 +95,27 @@ test('Harmony process paging keeps source positions and complete expanded proces
   let after=null,steps=[];
   do{const page=await f.archive.page(f.account,f.session,{mode:'process',key:group.key,...(after?{after}:{})});steps.push(...page.rows.map(row=>row.text));after=page.next;}while(after);
   assert.deepEqual(steps,Array.from({length:120},(_,i)=>'Step '+i));
+ }finally{f.close();}
+});
+test('older local process pages keep the first step and steps displaced past a late final answer',async()=>{
+ const f=await fixture();
+ try{
+  const merge=messages=>f.merge({turns:[{id:'turn',questionTime:123,messages}]});
+  const header=(key,order)=>message(key,'',order,{role:'activity',kind:'processPage'});
+  const step=(key,order)=>message(key,key,order,{role:'activity',kind:'commandExecution'});
+  await merge([message('q','question',-50,{role:'user'}),header('process-a',-49),step('one',-48),
+    message('note','changed',-47,{role:'error'}),header('process-b',-46)]);
+  await merge(Array.from({length:46},(_,i)=>step('old-'+i,i)));
+  await merge([message('a','final',-1,{phase:'final_answer',turnStatus:'completed'})]);
+  const read=(key,after)=>f.archive.page(f.account,f.session,{mode:'process',key,after});
+  assert.deepEqual(Array.from((await read('process-a')).rows,r=>r.key),['one']);
+  const page=await read('process-b');
+  assert.equal(page.rows.length,40);
+  assert.equal(page.rows[0].key,'old-0');
+  assert.equal((await read('process-b',page.next)).rows.at(-1).key,'old-45');
+  await merge([header('process-zero',0)]);
+  assert.equal((await read('process-zero')).rows[0].key,'old-0');
+  assert.equal((await read('process-b')).rows.length,0);
  }finally{f.close();}
 });
 test('Harmony clearing rejects late writes and stale cursors while retaining other dates and identities',async()=>{

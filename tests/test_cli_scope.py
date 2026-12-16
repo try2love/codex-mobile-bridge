@@ -21,6 +21,7 @@ class CliScopeTests(CliForceFixture):
     def setUp(self):
         super().setUp()
         self.patches.enter_context(patch('sys.platform', 'linux'))
+        self.patches.enter_context(patch('bridge.platforms.codex_daemon_env.posix_drain_supported', return_value=True))
         self.other = str(uuid.uuid4())
         with closing(sqlite3.connect(self.home/'state_5.sqlite')) as db, db:
             db.execute('INSERT INTO threads SELECT ?,title,cwd,updated_at,archived,originator,source,rollout_path,model_provider FROM threads LIMIT 1', (self.other,))
@@ -91,7 +92,7 @@ class CliScopeTests(CliForceFixture):
         manager._run_scope(manager.jobs[job['id']], manager.callbacks)
         self.assertEqual([row['status'] for row in manager.jobs[job['id']]['results']], ['released', 'released'])
         self.stop.assert_called_once()
-        self.assertTrue(self.stop.call_args.kwargs['graceful_only'])
+        self.assertEqual(self.stop.call_args.args[2], self.generation)
         self.assertTrue(self.bridge.released_cli.contains(self.thread_id))
         self.assertTrue(self.bridge.released_cli.contains(self.other))
         self.assertEqual(manager.submit(body)['results'][0]['status'], 'released')

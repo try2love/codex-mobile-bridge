@@ -115,7 +115,10 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       if(page?.discarded)return null;
     }
     // Persistence is a separate lane. It cannot delay an authenticated response.
-    void cache.write(target.scope,mode,params,wire,{source,title:target.title,validation:known}).catch(()=>{});
+    // Persist the same resolved rows that were accepted for display. A delta or
+    // not-modified reply alone cannot repair a missing native first page.
+    const displayed=!!(page&&window.CodexBridgeNativeOffline);
+    void cache.write(target.scope,mode,params,displayed?page:wire,{source,title:target.title,validation:known,displayed}).catch(()=>{});
     return page||wire;
   }
   const page=await cache.write(target.scope,mode,params,wire,{

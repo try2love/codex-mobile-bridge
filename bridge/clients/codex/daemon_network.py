@@ -38,31 +38,46 @@ def configuration_stamp(home):
 
 
 def daemon_version(info):
-    version = re.match(r'^(?:Codex Desktop|codex_cli_rs|codex|codex-tui|codex_mobile_bridge_wsl|codex-mobile-bridge(?:-(?:cli|target-check|network-check|network-setting|auth-check|final-idle-check|network-verify))?)/((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9.-]+)?)(?:\s|$)', info.get('userAgent', ''))
-    return version.group(1) if version else None
+    """A correlation field only. A shared server inherits its first client's name."""
+    agent = info.get('userAgent') if isinstance(info, dict) else None
+    if not isinstance(agent, str):
+        return None
+    match = re.match(r'^[A-Za-z0-9_.-][A-Za-z0-9_. -]*/([A-Za-z0-9_.+-]+)(?:\s|$)', agent)
+    return match.group(1) if match else None
 
 
-def graceful_restart_supported(info, *, platform=None):
-    # These are protocol introduction points, not a release allowlist. Actual
-    # dispatch still verifies the process/home, idle tasks and native transport.
-    platform = platform or sys.platform
+def _same_home(info, home):
+    value = info.get('codexHome') if isinstance(info, dict) else None
+    return isinstance(value, str) and Path(value).is_absolute() and Path(value).resolve() == home.resolve()
+
+
+def matches_local_daemon(info, cli, executable):
+    """Bind the control connection to the managed installation, not a product allowlist."""
     version = daemon_version(info)
-    if not version or platform not in ('darwin', 'linux', 'win32'):
+    if not version or cli.alias is not None or not _same_home(info, cli.home):
         return False
-    release, _, prerelease = version.partition('-')
-    release = tuple(map(int, release.split('.')))
-    minimum = (0, 167, 0) if platform == 'win32' else (0, 164, 0)
-    if release != minimum:
-        return release > minimum
-    if not prerelease:
-        return True
-    if platform != 'win32':
+    report = cli.running_daemon_report()
+    return (isinstance(report, dict) and report.get('status') == 'running'
+            and report.get('appServerVersion') == version
+            and report.get('socketPath') == str(cli.client.socket_path)
+            and isinstance(report.get('managedCodexPath'), str)
+            and Path(report['managedCodexPath']).is_absolute()
+            and Path(report['managedCodexPath']).resolve() == executable.resolve())
+
+
+def graceful_restart_supported(info, home, executable, generation, *, local_cli=None):
+    """The platform proves the shutdown path for the already identified process."""
+    from bridge.platforms.codex_daemon_env import posix_drain_supported
+    if not daemon_version(info) or not _same_home(info, home):
         return False
-    # Windows first exposed the verified shutdown socket in alpha.3.2.
-    parts = prerelease.split('.')
-    return (parts[0] in ('beta', 'rc') or parts[0] == 'alpha' and len(parts) >= 2
-            and all(part.isdecimal() for part in parts[1:])
-            and tuple(map(int, parts[1:])) >= (3, 2))
+    if local_cli is not None and not matches_local_daemon(info, local_cli, executable):
+        return False
+    if sys.platform == 'win32':
+        from bridge.platforms.windows.codex_daemon_env import SHUTDOWN_FLAG
+        from bridge.platforms.codex_daemon_env import read_daemon_environment
+        values, current = read_daemon_environment(home, executable, {SHUTDOWN_FLAG})
+        return current == generation and values.get(SHUTDOWN_FLAG) == '1'
+    return posix_drain_supported(generation[0])
 
 
 class CliProviderMismatch(IPCError):

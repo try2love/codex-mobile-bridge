@@ -2548,3 +2548,34 @@ test('cold CreationModelPicker outage shows truthful refresh guidance instead of
  assert.match(picker.feedback.textContent,/刷新模型确认账号后方可创建/);
  picker.dispose();
 });
+
+test('antigravity liveProgressStrip renders active focus and steps checklist, preserves open state, and hides when idle or stale',async()=>{
+ const ui=fixture(),view=ui.view;await view.choose('antigravity');await view.open('a');
+ const activeDetail={
+  session:{id:'a',title:'AGY',status:'active',liveProgress:{focus:'Verifying edits',steps:[{title:'Edit model',status:'done'},{title:'Run tests',status:'in_progress'}]}},
+  capabilities:{send:true},
+  messages:[],
+ };
+ view.applyDetail(activeDetail);
+ assert.equal(view.liveProgressStrip.hidden,false);
+ assert.match(view.liveProgressStrip.textContent,/Verifying edits/);
+ assert.doesNotMatch(view.progress.textContent,/Verifying edits/);
+ assert.match(view.liveProgressStrip.textContent,/1\/2/);
+ const details=view.liveProgressStrip.querySelector('.ds-live-progress-details');
+ assert.ok(details);details.open=true;
+ view.applyDetail({
+  ...activeDetail,
+  session:{...activeDetail.session,liveProgress:{focus:'Verifying edits',steps:[{title:'Edit model',status:'done'},{title:'Run tests',status:'done'}]}},
+ });
+ assert.equal(view.liveProgressStrip.querySelector('.ds-live-progress-details').open,true);
+ assert.match(view.liveProgressStrip.textContent,/2\/2/);
+ view.applyDetail({...activeDetail,session:{...activeDetail.session,requests:[{id:'approval',tool:'Confirm',input:{}}]}});
+ assert.equal(view.liveProgressStrip.hidden,true);
+ assert.equal(view.progress.dataset.state,'waiting');
+ view.applyDetail(activeDetail);
+ assert.equal(view.liveProgressStrip.hidden,false);
+ view.staleDetail();
+ assert.equal(view.liveProgressStrip.hidden,true);
+ view.applyDetail({session:{id:'a',title:'AGY',status:'idle',liveProgress:{focus:'Old',steps:[]}},capabilities:{send:true},messages:[]});
+ assert.equal(view.liveProgressStrip.hidden,true);
+});

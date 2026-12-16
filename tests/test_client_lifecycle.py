@@ -967,6 +967,21 @@ class ClientLifecycleTests(unittest.TestCase):
         store.restore.assert_not_called()
         self.stop.assert_not_called()
 
+    def test_bad_saved_login_never_closes_the_original_client(self):
+        for provider in ('claude', 'deepseek'):
+            with self.subTest(provider=provider):
+                store = Mock()
+                store.validate_saved.side_effect = ValueError('账号快照不可用')
+                self.manager._account_store = Mock(return_value=store)
+                with patch.object(self.manager, '_stop_client') as stop, \
+                     patch.object(self.manager, '_launch_account_client') as launch:
+                    with self.assertRaisesRegex(ValueError, '快照不可用'):
+                        self.manager.client_accounts(provider, {'operation': 'switch', 'id': 'lost'})
+                store.validate_saved.assert_called_once_with('lost')
+                stop.assert_not_called()
+                launch.assert_not_called()
+                store.restore.assert_not_called()
+
     def test_account_switch_stops_then_restores_and_restarts(self):
         store = Mock()
         store.restore.return_value = 'transaction'

@@ -138,7 +138,12 @@ class AntigravityAccounts:
     def details(self, identifier, refresh=False):
         if not identifier:
             raise ValueError('请指定 Antigravity 账号')
-        snap = self.public()
+        # A login change replaces the cache while the native quota request is in flight.
+        # Keep its result attached to the snapshot that started the request.
+        with self.lock:
+            native = self.metadata()
+            snap = self.public(native=native)
+            cache = self.quota_cache
         target = next((row for row in snap['accounts'] if row['id'] == identifier), None)
         if target is None:
             raise ValueError('保存的 Antigravity 账号不存在')
@@ -152,36 +157,38 @@ class AntigravityAccounts:
         if not surfaces or not self.quota_reader:
             usage = {'source': 'native', 'status': 'unsupported', 'limits': []}
             with self.lock:
-                self.quota_cache[cache_key] = usage
+                cache[cache_key] = usage
             return self.public()
         surface = 'app' if 'app' in surfaces else surfaces[0]
         try:
             res = self.quota_reader(surface=surface, refresh=refresh)
         except (OSError, ValueError, TimeoutError, BridgeUnavailable):
             with self.lock:
-                prev = dict(self.quota_cache.get(cache_key) or {})
+                prev = dict(cache.get(cache_key) or {})
                 usage = (
                     {**prev, 'status': 'error', 'error': '额度查询失败，请稍后重试'}
                     if prev.get('limits')
                     else {'source': 'native', 'status': 'error', 'limits': [], 'error': '额度查询失败，请稍后重试'}
                 )
-                self.quota_cache[cache_key] = usage
+                cache[cache_key] = usage
             return self.public()
         res_email = (res.get('email') or '').strip() if isinstance(res, dict) else ''
         actual = res_email or (str(res.get('userId') or '') if isinstance(res, dict) else '')
         if (not actual or (target_email and res_email != target_email)
                 or not target_email and target['id'] != surface+':'+hashlib.sha256(actual.encode()).hexdigest()):
             with self.lock:
-                self.quota_cache.pop(cache_key, None)
+                cache.pop(cache_key, None)
             raise ValueError('Antigravity 登录正在变化，请刷新账号后重试')
         raw_snap = res.get('snapshot') if isinstance(res, dict) else None
         usage = account_usage(raw_snap)
         with self.lock:
-            prev = dict(self.quota_cache.get(cache_key) or {})
-            if usage['status'] == 'error' and not usage['limits'] and prev.get('limits'):
+            prev = dict(cache.get(cache_key) or {})
+            if usage['status'] in ('error', 'unavailable') and not usage['limits'] and prev.get('limits'):
                 usage = {**prev, 'status': 'error', 'error': usage.get('error') or '额度查询失败，请稍后重试'}
-            self.quota_cache[cache_key] = usage
-        return self.public()
+            cache[cache_key] = usage
+            # Only reuse metadata after checking the returned identity. An
+            # intervening restore retires both the cache and the original owner.
+            return self.public(native=native if cache is self.quota_cache else None)
 
     def _snapshot(self, vault):
         return {'keyring': vault.read(), 'files': {name: read(self.home/'.gemini'/name) for name in TOKEN_FILES}}
@@ -299,7 +306,10 @@ class AntigravityAccounts:
                         complete = False
                     if complete:
                         backup.unlink(missing_ok=True)
+                    else:
+                        self.quota_cache = {}
                     raise ValueError('账号应用未完成；'+('已恢复原配置' if complete else '未覆盖外部变化，恢复备份已保留，请在电脑端检查')) from None
+                self.quota_cache = {}
                 try:
                     backup.unlink(missing_ok=True)
                 except OSError:

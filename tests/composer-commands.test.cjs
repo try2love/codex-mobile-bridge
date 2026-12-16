@@ -34,7 +34,7 @@ test('destructive shortcuts open the existing confirmation pages without mutatin
   assert.deepEqual(pages,['rename','archive','delete']);assert.equal(ComposerCommands.session({},()=>{}).some(row=>row.id==='delete'),false);
 });
 test('shared controls keep native capability and busy gates and only open compaction confirmation',()=>{
-  const calls=[],context={state:{connected:true,capabilities:{compact:true}},open:()=>calls.push('open')};
+  const calls=[],context={state:{busy:false},compactAction(){return {enabled:!this.state.busy};},open:()=>calls.push('open')};
   const model={hidden:false,disabled:true,click:()=>calls.push('model')};
   const rows=ComposerCommands.controls({model,context});assert.equal(rows.find(row=>row.id==='model').enabled,false);
   rows.find(row=>row.id==='compact').run();assert.deepEqual(calls,['open']);context.state.busy=true;

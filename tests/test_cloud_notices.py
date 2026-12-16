@@ -101,6 +101,20 @@ class CloudNoticeTests(unittest.TestCase):
         self.assertEqual(json.loads(open_notice(origin, binding, request, 'read_reply', phone_private, desktop_public,
                                                rows[-1][2]['ciphertext']))['cursor'], value['cursor'])
 
+        home = 'codex:' + 'b' * 32
+        for host in ('local', 'remote', home, 'desktop:claude'):
+            mobile.append([host], {'id': 'fixture-chat', 'host': host}, 'Example', 'Body', True)
+        marker = {'provider': 'codex', 'entry': 'codex', 'streamId': value['streamId'], 'through': mobile.checkpoint()['cursor']}
+        mobile.append(['later'], {'id': 'other', 'host': 'local'}, 'Example', 'Body', True)
+        for change, code in [({'entry': None}, 409), ({'entry': 'all'}, 409), ({'provider': 'claude'}, 409),
+                             ({'host': 'local', 'threadId': 'other'}, 409), ({}, 200)]:
+            request = str(uuid.uuid4())
+            sealed = seal_notice(origin, binding, request, 'read', phone_private, desktop_public,
+                                 json.dumps({**marker, **change}).encode())
+            asyncio.run(reply(owner, socket, {**read_signal, 'request_id': request, 'ciphertext': sealed}))
+            self.assertEqual(rows[-1][2]['status'], code, change)
+        self.assertEqual([row['unread'] for row in mobile.read()['events']], [False, False, False, True, True, True])
+
 
 class CloudNoticeWakeTests(unittest.IsolatedAsyncioTestCase):
     async def test_inbox_change_wakes_pump_without_waiting_for_scan_and_unsubscribes(self):

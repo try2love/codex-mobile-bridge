@@ -521,6 +521,24 @@ class CodexProviderSyncTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown
 
+    def test_ssh_recent_reads_revision_and_window_together_without_an_owner(self):
+        from bridge.app.service import LiveSession
+        from bridge.clients.codex.remote import RemoteStore
+        session = LiveSession(test_bridge.THREAD)
+        remote = RemoteStore('fixture')
+        saved = {'id': session.id, 'cwd': '/workspace', 'turns': raw_example()}
+        def request(method, args):
+            self.assertEqual(method, 'history_if_changed')
+            return ['v1'], None if args['known_revision'] == ['v1'] else saved
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(self.bridge, 'store', remote), \
+                patch.object(remote, 'call', side_effect=request) as transport, patch.object(self.bridge, '_attach') as attach:
+            first = self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')
+            second = self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')
+            self.assertEqual(sum(sync.primary(row) for row in first['rows']), 20)
+            self.assertEqual(first['rows'], second['rows'])
+            self.assertEqual([call.args[1]['known_revision'] for call in transport.call_args_list], [None, ['v1']])
+            attach.assert_not_called()
+
     def test_connected_recent_reads_latest_recorded_usage_without_loading_history(self):
         from bridge.app.service import LiveSession
 

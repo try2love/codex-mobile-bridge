@@ -78,6 +78,11 @@ def _supports_compact(catalog, *, desktop_projection=False):
     return False
 
 
+def _compact_capabilities(owned):
+    supported = bool(owned and not owned.finished and not owned.error and _supports_compact(owned.catalog))
+    return {'compactSupported': supported, 'compact': supported and not owned.active and not owned.pending}
+
+
 def _compact_cli(owned, request_id):
     # The native slash dispatcher owns compaction; never substitute a model prompt.
     with owned.condition:
@@ -993,7 +998,7 @@ class ClaudeCli:
                             'resume': can_resume,
                             'send': live and public['connectionState'] == 'ready',
                             'models': live, 'permissions': live, 'stop': live,
-                            'compact': live and not owned.active and not owned.pending and _supports_compact(owned.catalog),
+                            **_compact_capabilities(owned if live else None),
                             'attachments': True, 'queue': False, 'steer': False, 'skills': live,
                             **row.get('capabilities', {}), 'rename': public['capabilities']['rename']}}
             if action == 'catalog':

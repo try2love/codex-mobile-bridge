@@ -69,6 +69,20 @@ class ClaudeAccountSnapshots(unittest.TestCase):
                    'inferenceModels': [{'name': 'actual-upstream-model'}]})
         return config_id
 
+    def test_switch_checks_saved_contents_before_backup_and_again_on_restore(self):
+        self.gateway()
+        saved = self.save()
+        self.accounts.validate_saved(saved)
+        path = self.accounts.directory/'profiles'/saved/'gateway.json'
+        data = json.loads(path.read_text())
+        data['config']['inferenceGatewayBaseUrl'] = 'https://other.invalid/v1'
+        self.write(path, data)
+        with patch.object(self.accounts, '_backup') as backup:
+            for check in (self.accounts.validate_saved, self.accounts.restore):
+                with self.assertRaisesRegex(ValueError, '快照'):
+                    check(saved)
+            backup.assert_not_called()
+
     def test_current_desktop_api_catalog_uses_native_gateway_key_and_preserves_upstream_efforts(self):
         config_id = self.gateway('DESKTOP-GATEWAY-SECRET')
         config_path = self.threep/'configLibrary'/(config_id+'.json')

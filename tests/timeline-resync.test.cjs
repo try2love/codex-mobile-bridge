@@ -225,7 +225,7 @@ test('a changed process cursor requests a fresh screen instead of leaving a perm
 test('returning to a visible chat retries open failed processes without deleting its displayed rows',()=>{
  const {ChatTimelineSync}=syncProjection(),group={cursor:'process',version:'v1',loadedVersion:'v1',rows:[{key:'saved'}],turnId:'turn',error:'later',open:true};
  let reads=0;
- const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host:{},processes:new Map([['process',group]]),turns:new Map(),loop:true,readChange(){reads++;}});
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},host:{},active:()=>true,processes:new Map([['process',group]]),turns:new Map(),loop:true,readChange(){reads++;}});
  sync.resume();
  assert.equal(sync.needsRefresh,true);assert.equal(group.error,null);assert.equal(group.loadedVersion,null);
  assert.equal(group.rows[0].key,'saved');assert.equal(reads,1);
@@ -336,7 +336,7 @@ test('a step under the pinned clock cannot drag the visible reply away during ba
 test('wide background groups share two slots, manual disclosure bypasses the queue and closed groups stay closed',async()=>{
  const {ChatTimelineSync}=syncProjection(),pending=[],started=[];
  const groups=new Map(Array.from({length:32},(_,i)=>[i,{version:1,turnId:i}]));
- const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{host:{compact:false},processes:groups,turns:new Map(),
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{host:{compact:false},active:()=>true,processes:groups,turns:new Map(),
    fillProcess:async key=>started.push(key),readProcess:key=>new Promise(done=>{started.push(key);pending.push(done);})});
  sync.refreshRunning();
  assert.deepEqual(started,[0,1]);
@@ -348,4 +348,59 @@ test('wide background groups share two slots, manual disclosure bypasses the que
  Object.assign(sync,{files:new Map(),ranges:new Map()});sync.clearWindow();
  for(const done of pending)done();await new Promise(setImmediate);
  assert.equal(started.length,5);
+});
+
+function processScreen(){
+ const {ChatTimelineSync,window,document}=syncProjection(),viewport=new EventTarget(),frames=[],renders=[];
+ for(const target of [window,document]){
+  const events=new EventTarget();
+  for(const name of ['addEventListener','removeEventListener','dispatchEvent'])target[name]=events[name].bind(events);
+ }
+ viewport.clientWidth=320;
+ window.requestAnimationFrame=fn=>frames.push(fn);
+ const host={abort:new AbortController(),active:()=>true,viewport,renderSync(page){renders.push(page);if(page.cached!==undefined)this.cached=page.cached;}};
+ const sync=new ChatTimelineSync({host,target:{}});
+ const fire=(target,type,fields)=>target.dispatchEvent(Object.assign(new Event(type),fields));
+ return {sync,host,viewport,window,document,renders,fire,flush:()=>frames.splice(0).forEach(callback=>callback())};
+}
+
+test('only an explicit expansion survives cached hydration with priority and a new live cursor',async()=>{
+ const {sync}=processScreen(),started=[];
+ const turns=['a','b','c','d'].map(id=>({id,status:'completed',processes:[{key:id,processCursor:'live-'+id,version:2}]}));
+ const rows=turns.map(({id})=>({key:id,turnId:id,kind:'processPage',role:'activity'}));
+ sync.accept({index:rows,rows,turns},{cached:true});
+ for(const {id} of turns)sync.disclosure(id,true,id==='d');
+ await new Promise(setImmediate);
+ sync.read=(_mode,query)=>new Promise(()=>started.push(query.key));
+ await sync.mergeRecent({index:rows,rows,turns},'manual');
+ assert.deepEqual(started,['live-a','live-b','live-d']);
+ assert.equal(sync.processes.get('d').manualOpen,true);
+ assert.ok(!sync.processes.get('c').manualOpen);
+ sync.dispose();
+});
+
+test('a hidden process queue and a suspended frame resume once, and never after disposal',async()=>{
+ const {sync,document,fire,flush,renders}=processScreen(),started=[];
+ sync.fillProcess=async key=>{started.push(key);sync.processes.get(key).loadedVersion=1;};
+ sync.paintProcess();
+ document.hidden=true;fire(document,'visibilitychange');
+ const group={turnId:'t',version:1,cursor:'p',open:true};
+ sync.processes.set('p',group);sync.queueProcess('p',group);
+ flush();assert.deepEqual(started,[]);assert.equal(renders.length,0);
+ document.hidden=false;fire(document,'visibilitychange');flush();
+ assert.deepEqual(started,['p']);assert.equal(renders.length,1);
+ sync.paintProcess();sync.dispose();fire(document,'visibilitychange');flush();
+ assert.equal(renders.length,1);
+});
+
+test('only a primary scrollbar drag holds process paints and a normal page always wins',()=>{
+ const {sync,window,viewport,fire,flush,renders}=processScreen();
+ const start=button=>fire(viewport,'pointerdown',{button,offsetX:323});
+ start(2);sync.paintProcess();flush();assert.equal(renders.length,1);
+ start(0);sync.paintProcess();flush();assert.equal(renders.length,1);
+ fire(window,'pointermove',{buttons:0});flush();assert.equal(renders.length,2);
+ start(0);sync.paintProcess();fire(window,'blur');flush();assert.equal(renders.length,3);
+ start(0);sync.paintProcess();sync.paint({history:true});fire(window,'pointerup');flush();
+ assert.equal(renders.length,4);assert.equal(renders.at(-1).history,true);
+ sync.dispose();
 });

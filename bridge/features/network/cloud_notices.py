@@ -55,14 +55,10 @@ async def reply(owner, socket, signal):
             if operation == 'read':
                 data = json.loads(open_notice(config['origin'], binding, request, 'read',
                                               private, remote, signal.get('ciphertext')))
-                if not isinstance(data, dict) or set(data) not in ({'provider', 'streamId', 'through'},
-                        {'provider', 'streamId', 'through', 'host', 'threadId'}):
-                    raise ValueError('invalid read marker')
                 with owner.access_lock:
                     if not current() or owner.pin(binding) != pin:
                         raise PermissionError
-                    manager.mobile.acknowledge(data['provider'], data['streamId'], data['through'],
-                        **({'host': data['host'], 'thread_id': data['threadId']} if 'host' in data else {}))
+                    manager.mobile.acknowledge_marker(data)
             snapshot = manager.mobile_snapshot(manager.mobile.checkpoint()['cursor'] if operation == 'read' else 0)
             if operation == 'snapshot':
                 snapshot = owner.notifications.decorate(config, binding, pin, decode_key(owner.secret['preview_private']), snapshot)

@@ -138,7 +138,29 @@
     const first=prepend?(state?.first||0)-entries.length:0;
     if(state)state.first=first;
     const rows=(payload.rows||[]).map(row=>recordRow({...row,order:first+row.order}));
-    const turns=(payload.turns||[]).map(turn=>({...turn,processes:(turn.processes||[]).map(group=>({...group,order:first+group.order}))}));
+    const turns=(payload.turns||[]).map(turn=>{
+      // Older archives can have an extra marker before the question or after
+      // the answer. Keep its native cursor: it may own the only saved steps.
+      const messages=rows.filter(row=>row.turnId===turn.id);
+      const question=messages.find(row=>row.role==='user'&&row.interaction!=='response');
+      const answer=messages.findLast(row=>row.role==='assistant'&&row.phase==='final_answer');
+      const processes=(turn.processes||[]).map(group=>{
+        let order=first+group.order;
+        if(group.key.startsWith('offline-process:')){
+          if(question&&order<question.order)order=question.order+0.5;
+          if(answer&&order>answer.order)order=answer.order-0.5;
+        }
+        return {...group,order};
+      });
+      // A synthetic marker copied from a running step can be the last native
+      // record. Only trust explicit terminal evidence, never elapsed time.
+      if(turn.status==='inProgress'&&answer&&answer.turnCompletionKnown!==false&&
+          ['completed','failed','interrupted','cancelled','canceled'].includes(answer.turnStatus)){
+        return {...turn,processes,status:answer.turnStatus,completionKnown:answer.turnCompletionKnown,
+          startedAt:answer.turnStartedAt??turn.startedAt,completedAt:answer.turnCompletedAt??turn.completedAt};
+      }
+      return {...turn,processes};
+    });
     if(state){
       for(const row of rows)state.messages.set(row.key,{row});
       for(const turn of turns){
@@ -147,7 +169,7 @@
       }
     }
     const meta=state?.meta||{title:payload.title,readOnly:true,connected:false,requests:[],offlineSync:payload.syncedAt,offlineGaps:payload.gaps===true};
-    return {...payload,rows,index:rows,turns,files:[],readOnly:true,connected:false,meta,session:meta};
+    return {...payload,hasMore:!!payload.before,rows,index:rows,turns,files:[],readOnly:true,connected:false,meta,session:meta};
   }
   async function firstPage(archiveId){
     for(let attempt=0;attempt<30;attempt++){
@@ -172,8 +194,13 @@
     const state=reads.get(item.archiveId);
     if(!state)throw Error('Offline session changed');
     if(mode==='older'){
-      const payload=await host('session',{sessionId:item.archiveId,before:params.get('before')});
+      // A gateway read may have failed halfway through switching to the
+      // archive. Only the archive can issue the next local cursor.
+      const before=state.before;
+      if(!before)return {rows:[],index:[],turns:[],files:[],meta:state.meta,before:null,hasMore:false};
+      const payload=await host('session',{sessionId:item.archiveId,before});
       if(payload.id!==item.archiveId)throw Error('Offline session mismatch');
+      if(payload.before===before)throw Error('Offline cursor did not advance');
       state.before=payload.before;
       if(payload.recordPage===1)return projectPage(payload,state,true);
       return present(state,appendTurns(state,payload.turns),true);

@@ -488,6 +488,42 @@ class Handler(BaseHTTPRequestHandler):
             raise PermissionError("登录验证已失效，请刷新页面")
         return session
 
+    def inbox_receipt(self):
+        # This download follows redirects and never receives a browser login.
+        # JSON whitespace lets the OS observe transfer progress and lets us
+        # detect disconnects, without returning any inbox data or cursor.
+        manager = self.server.notifications
+        keys = self.headers.get_all('X-Bridge-Inbox-Receipt', [])
+        started = False
+        host = self.headers['Host']
+        ip = self.client()['ip']
+        def valid(owner):
+            return (host in self.server.hosts and self.server.auth.permitted(ip)
+                    and self.server.auth.session_active(owner))
+        def progress():
+            nonlocal started
+            if not started:
+                self.close_connection = True
+                self.send_response(200)
+                self.headers_common()
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('X-Accel-Buffering', 'no')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                started = True
+            self.wfile.write(b'\n')
+            self.wfile.flush()
+        try:
+            ok = (manager and len(keys) == 1 and re.fullmatch('[a-f0-9]{64}', keys[0])
+                  and manager.mobile.wait_receipt(keys[0], host, valid, progress))
+            if not started:
+                return self.output(403, {'ok': False})
+            self.wfile.write(b'{"ok":true}' if ok else b'{"ok":false}')
+            self.wfile.flush()
+            self._transport_status, self._transport_written = 200, True
+        except OSError:
+            self.close_connection = True
+
     def resolve_desktop_send(self, manager, uploads, provider, sid, body, detail=None):
         if 'attachments' not in body:
             return
@@ -634,6 +670,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, discovery.prove(query.get('id', [''])[0], query.get('challenge', [''])[0], target, query.get('device', [None])[0]))
             if not self.server.auth.permitted(self.client()['ip']) and path != '/api/login':
                 raise PermissionError('此 IP 已被访问规则禁止')
+            if not write and path == '/api/mobile/inbox-receipt':
+                return self.inbox_receipt()
             if write and path == "/api/login":
                 body = self.read_json()
                 username, password = body.get("username", ""), body.get("password", "")
@@ -997,13 +1035,7 @@ class Handler(BaseHTTPRequestHandler):
                 manager = self.server.notifications
                 if manager is None:
                     return self.output(503, {'error': '手机通知暂不可用'})
-                body = self.read_json()
-                if set(body) not in ({'provider', 'streamId', 'through'},
-                                     {'provider', 'streamId', 'through', 'host', 'threadId'}):
-                    raise ValueError('通知已读参数无效')
-                manager.mobile.acknowledge(body['provider'], body['streamId'], body['through'],
-                                           **({'host': body['host'], 'thread_id': body['threadId']}
-                                              if 'host' in body else {}))
+                manager.mobile.acknowledge_marker(self.read_json())
                 return self.output(200, manager.mobile_snapshot(manager.mobile.checkpoint()['cursor']))
             if not write and path == '/api/mobile/events':
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -1021,6 +1053,10 @@ class Handler(BaseHTTPRequestHandler):
                         or (revision is not None and not re.fullmatch('[a-f0-9]{32}', revision))):
                     raise ValueError('通知等待参数无效')
                 result = manager.mobile_snapshot(int(value), wait=int(wait), stream=stream, revision=revision)
+                if result['enabled'] and self.headers.get('X-Bridge-Inbox-Receipt') == 'request':
+                    result.update(manager.mobile.issue_receipts(
+                        self.server.auth.key(self.token()), self.headers['Host'], result,
+                        followup=self.headers.get('X-Bridge-Inbox-Followup') == '1'))
                 if query.get('appUpdates') == ['1'] and self.server.mobile_updates is not None:
                     result['appUpdate'] = self.server.mobile_updates.announcements.snapshot(
                         manager.mobile.changed, auth.get('clientInfo', {}))
@@ -1760,7 +1796,25 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "reconnect":
                 if 'rebuild' in body and (body.get('rebuild') is not True or body.get('activate') is not True or set(body) != {'activate', 'rebuild'}):
                     raise ValueError('重建连接请求无效')
-                if body.get('activate') is True:
+                if 'sshLoadedCli' in body:
+                    # No activate flag: an older gateway must never fall back to cold resume.
+                    if (body.get('sshLoadedCli') is not True or set(body) != {'sshLoadedCli'} or
+                            not hasattr(bridge, 'reconnect_session')):
+                        raise ValueError('远程会话连接请求无效')
+                    trace = getattr(self, '_transport_trace', None)
+                    if trace:
+                        LOG.info('SSH reconnect id=%s mode=loaded_cli', trace['id'])
+                    session = bridge.reconnect_session(thread_id, ssh_loaded_cli=True)
+                    if trace:
+                        LOG.info('SSH reconnect id=%s connected=%s', trace['id'], session.connected)
+                    result = {'ok': True, 'connected': session.connected}
+                elif 'sshDesktop' in body:
+                    if (body.get('sshDesktop') is not True or body.get('activate') is not True or
+                            set(body) != {'activate', 'sshDesktop'} or not hasattr(bridge, 'reconnect_session')):
+                        raise ValueError('远程桌面连接请求无效')
+                    session = bridge.reconnect_session(thread_id, ssh_desktop=True)
+                    result = {'ok': True, 'connected': session.connected}
+                elif body.get('activate') is True:
                     if hasattr(bridge, 'reconnect_session'):
                         session = bridge.reconnect_session(thread_id, rebuild=bool(body.get('rebuild')))
                     else:

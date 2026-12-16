@@ -413,6 +413,8 @@ class SessionStore:
         with self._connect() as conn:
             columns = {r[1] for r in conn.execute("PRAGMA table_info(threads)")}
             fields = [name for name in ("id", "name", "title", "cwd", "updated_at", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model", "originator", "source", "thread_source", "archived", "is_pinned", "project_id", "attached_thread_parent_id", "rollout_path") if name in columns]
+            if project_scope and 'workspace_kind' in columns:
+                fields.append('workspace_kind AS workspaceKind')
             where = ["archived = ?"]
             params = [int(archived)]
             where.append(self._user_origin_filter(columns))
@@ -462,7 +464,7 @@ class SessionStore:
                 identifiers = list({row['project_id'] for row in rows if row['project_id']})
                 native_projects = {row['id']: dict(row) for row in conn.execute(
                     'SELECT id,name FROM projects WHERE id IN (' + ','.join('?' for _ in identifiers) + ')', identifiers)} if identifiers else {}
-            if project_roots and {'projects', 'project_roots'} <= project_tables and 'cwd' in columns:
+            if (project_roots or project_scope) and {'projects', 'project_roots'} <= project_tables and 'cwd' in columns:
                 directories = {project_root_key(row['cwd']) for row in rows if row['cwd'] and
                                ('project_id' not in columns or not row['project_id'])}
                 if directories:
@@ -472,6 +474,7 @@ class SessionStore:
                                                 'WHERE bridge_list_directory(roots.path)'):
                         root_projects.setdefault(project_root_key(project['path']), []).append(
                             {'id': project['id'], 'name': project['name']})
+            user_home = Path.home() if project_scope else None
             for row in rows:
                 item = dict(row)
                 rollout_path = item.pop('rollout_path', None)
@@ -487,8 +490,10 @@ class SessionStore:
                     item['lastUserInputAt'] = self.last_user_input(rollout_path, item['id'])
                 if native_projects is not None:
                     item['_nativeProject'] = native_projects.get(item.get('project_id'))
-                    if project_scope and item['_nativeProject'] is not None:
-                        item['_nativeProjectHome'] = str(self.home)
+                if project_scope:
+                    item['_projectPlatform'] = sys.platform
+                    item['_nativeProjectHome'] = str(self.home)
+                    item['_userHome'] = isinstance(item.get('cwd'), str) and Path(item['cwd']) == user_home
                 if root_projects and not item.get('project_id'):
                     candidates = root_projects.get(project_root_key(item.get('cwd')))
                     if candidates:
@@ -731,6 +736,16 @@ class SessionStore:
                 result['display_title'] = result.get('name') or labels.get(thread_id) or result.get('title')
             result['origin'] = origin
             return result
+
+    def cli_identity(self, thread_id):
+        """Keep SSH identity checks tied to the selected store, without exporting the whole row."""
+        row = self.get(thread_id)
+        path = Path(row.get('rollout_path') or '')
+        if not path.is_absolute() or not self._rollout_in_home(path.resolve()) or not path.is_file():
+            return {}
+        return dict({key: row.get(key) for key in ('id', 'origin', 'originator', 'source', 'thread_source',
+                                                  'archived', 'model_provider', 'cwd', 'rollout_path')},
+                    home=str(self.home))
 
     def _rollout_in_home(self, resolved):
         for base in (self.home / 'sessions', self.home / 'archived_sessions'):
@@ -1116,6 +1131,13 @@ class SessionStore:
 
     def history_revision(self, thread_id):
         return self.history_status(thread_id)['revision']
+
+    def history_if_changed(self, thread_id, known_revision, turn_limit, item_limit):
+        """One remote round trip. Keep the pre-read revision so a concurrent append stays visible."""
+        revision = self.history_revision(thread_id)
+        if known_revision is not None and revision == known_revision:
+            return revision, None
+        return revision, self.history(thread_id, turn_limit=turn_limit, item_limit=item_limit)
 
     def history_status(self, thread_id, *, include_usage=False, known_revision=None):
         rollout = Path(self.get(thread_id)['rollout_path']).resolve()
