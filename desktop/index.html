@@ -357,6 +357,7 @@
     <button type="button" data-jump="updates" aria-controls="maintenance-updates" aria-pressed="false"><span data-i18n="更新">更新</span><span id="home-upd-badge" hidden></span></button>
     <button type="button" data-jump="logs" aria-controls="maintenance-logs" aria-pressed="false" data-i18n="日志">日志</button>
   </div>
+  <button type="button" class="btn is-pill is-soft" id="refresh-logs" hidden data-i18n="刷新日志">刷新日志</button>
 </nav>
 <section id="maintenance-general" data-panel="advanced" class="maintenance ui-scope ui-stack" hidden>
     <div class="ui-group">
@@ -514,10 +515,6 @@
 
   </section>
 <section id="maintenance-logs" data-panel="logs" class="maintenance ui-scope ui-stack" hidden>
-    <div class="logs-toolbar">
-      <button type="button" class="btn is-pill is-surface" id="copy-logs" disabled data-i18n="复制">复制</button>
-      <button type="button" class="btn is-pill is-soft" id="refresh-logs" data-i18n="刷新日志">刷新日志</button>
-    </div>
     <div class="ui-card squircle log-card">
       <pre id="log-output" class="log-viewport" tabindex="0"></pre>
     </div>

@@ -3,12 +3,16 @@
 }
 #maintenance-tabs {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-block: 0 16px;
 }
-#maintenance-tabs button {
+#maintenance-tabs .ui-segment button {
   position: relative;
   min-width: 80px;
   min-height: 36px;
+  text-align: center;
 }
 #home-upd-badge {
   position: absolute;
@@ -20,8 +24,9 @@
   background: var(--ui-primary);
 }
 @media (max-width: 540px) {
-  #maintenance-tabs .ui-segment { width: 100%; }
-  #maintenance-tabs button { flex: 1; min-width: 0; }
+  #maintenance-tabs .ui-segment { flex: 1; min-width: 0; }
+  #maintenance-tabs .ui-segment button { flex: 1; min-width: 0; padding-inline: 4px; }
+  #refresh-logs { flex: none; padding-inline: 10px; }
 }
 .maintenance .ui-group {
   display: grid;
@@ -257,17 +262,12 @@
   background: var(--ui-amber-3);
   color: var(--ui-amber-11);
 }
-.logs-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
 .log-card {
   padding: 8px;
 }
 .log-viewport {
   border: 0;
+  user-select: text;
   margin: 0;
   padding: 14px 16px;
   border-radius: 14px;
