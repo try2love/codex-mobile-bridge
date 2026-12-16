@@ -108,6 +108,27 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} releases take
  assert.match(ui.panel.runtimeStatus.textContent,/不会自动重新准备/);
  assert.equal(ui.panel.runtimeRegistration.hidden,true);assert.equal(ui.panel.runtimeRegistration.textContent,'');
 });
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} switches only the selected SSH host and restores a rejected change`,async()=>{
+ const ui=fixture(desktop),host={label:'Server',host:'one',identity:'same',state:'offline',enabled:true};
+ ui.setValue({...ui.value(),sshHosts:[host]});await ui.panel.refresh();
+ const toggle=()=>ui.all().find(node=>node.attributes.role==='switch'&&node.className==='account-ssh-toggle');
+ assert.equal(toggle().checked,true);
+ ui.setRequest(async()=>{throw new Error('rejected');});
+ toggle().checked=false;await toggle().onchange();
+ assert.equal(toggle().checked,true);
+ ui.setRequest(async()=>({...ui.value(),sshHosts:[{...host,state:'disabled',enabled:false}]}));
+ toggle().checked=false;await toggle().onchange();
+ assert.deepEqual({...ui.requests[1]},{action:'setSshEnabled',host:'one',identity:'same',enabled:false});
+ assert.equal(toggle().checked,false);
+ assert.equal(ui.all().some(n=>n.textContent==='重试 SSH 连接'),false);
+});
+test('desktop recovery only appears for an interrupted default account switch',()=>{
+ const ui=fixture(true);ui.panel.accept(ui.value());assert.equal(ui.panel.recover.hidden,true);
+ const interrupted={...ui.value(),switch:{phase:'interrupted'}};
+ ui.panel.accept(interrupted);assert.equal(ui.panel.recover.hidden,false);assert.equal(ui.panel.recover.disabled,false);
+ ui.panel.accept({...interrupted,scope:'profile'});assert.equal(ui.panel.recover.hidden,true);
+ ui.panel.accept({...interrupted,management:{external:true}});assert.equal(ui.panel.recover.hidden,true);
+});
 test('automatic native preparation stays passive and offers unknown-task recovery',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'checking'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/自动检查/);assert.equal(ui.requests.length,0);
@@ -115,6 +136,8 @@ test('automatic native preparation stays passive and offers unknown-task recover
  assert.match(ui.panel.runtimeStatus.textContent,/空闲后自动准备/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.disabled,true);
+ assert.equal(ui.panel.releaseRuntime.disabled,false);
  assert.equal(ui.requests.length,0);
 });
 
@@ -124,6 +147,7 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates cur
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);
  assert.match(ui.panel.runtimeRegistration.textContent,/当前连接可用.*自动接入尚未就绪/);
  assert.match(ui.panel.runtimeRegistration.textContent,/fixture registration conflict/);
+ assert.equal(ui.panel.initializeRuntime.textContent,'修复自动接入');assert.equal(ui.panel.initializeRuntime.disabled,false);
  assert.equal(ui.panel.runtimeRegistration.hidden,false);
  ui.language();assert.match(ui.panel.runtimeRegistration.textContent,/current connection works.*not ready/);
  ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
