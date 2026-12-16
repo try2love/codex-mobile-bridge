@@ -2,7 +2,7 @@
 
 当前预览包没有配置 APNs、Firebase 或华为推送项目。未配置时，先在网关开启手机通知收件箱和目标聊天的提醒，登录后允许系统通知。每台电脑首次同步只记录起点。
 
-- iOS 在“设置 → 通知”中打开“后台任务提醒”（默认关闭）。切到后台时可完成在途读取，之后由 [iOS 安排后台刷新](https://developer.apple.com/documentation/uikit/using-background-tasks-to-update-your-app)。每个来源只提醒最近一条符合条件的未读事件，刷新时间不固定。
+- iOS 在“设置 → 通知”中打开“后台任务提醒”（默认关闭）。退到桌面时，直连可短暂等候新事件，云连接可短暂接收已有订阅的变更。系统可能随时挂起 App，之后由 [iOS 安排后台刷新](https://developer.apple.com/documentation/uikit/using-background-tasks-to-update-your-app)。补收优先提示待确认的会话。长时间锁屏需要及时提醒时，可在电脑网关配置 Bark 或 ntfy，通过对应的手机应用接收。
 - 鸿蒙同时打开“任务通知”和“后台推送”。已连接的来源可在[系统允许的短时任务](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-resourceschedule-backgroundtaskmanager/)内收取首批未读通知。退到后台后没有持续订阅保证。
 - Android 可使用已有的后台通知服务。撤销系统权限后不再尝试启动该服务。
 

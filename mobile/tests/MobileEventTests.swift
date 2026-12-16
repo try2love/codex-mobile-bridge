@@ -303,9 +303,18 @@ spin { controller.state(cloudB) == .receiving && !controller.loading }
 controller.background()
 let oldStreams = control(second, streams: true).count
 let cloudNoticeCount = notices.delivered.count
+// No scheduled refresh, no new stream. A quiet transition must keep the
+// verified cloud stream capable of delivering a later request.
+idle(0.15)
 _ = control(second, "cursor=205")
-refreshOnce()
+spin { controller.defaults.integer(forKey: "cursor:" + cloudB) == 205 }
 precondition(notices.delivered.count == cloudNoticeCount + 1 && notices.titles.last == "任务提醒")
+let firstExpiry = UIApplication.shared
+precondition(firstExpiry.granted == 1 && firstExpiry.ended == 0)
+firstExpiry.expire?()
+precondition(firstExpiry.ended == 1)
+idle(0.1)
+print("PASS iOS authenticated cloud stream handoff without background reconnect")
 precondition(controller.defaults.integer(forKey: "cursor:" + cloudB) == 205 && control(second, streams: true).count == oldStreams, "Background work opened SSE or failed to update cursor")
 refreshOnce()
 precondition(notices.delivered.count == cloudNoticeCount + 1, "A duplicate grant replayed the cloud message")
@@ -335,6 +344,8 @@ controller.foreground()
 spin { controller.defaults.integer(forKey: "cursor:" + cloudB) == 209 && !controller.loading }
 precondition(notices.delivered.count == cloudNoticeCount + 3, "Return did not catch up the missed notification once")
 controller.background()
+UIApplication.shared.expire?()
+precondition(UIApplication.shared.ended == UIApplication.shared.granted)
 print("PASS iOS opt-in one-shot cloud refresh, no new stream, rebind, offline failure, and foreground catch-up")
 
 let isolated = BridgeController()
@@ -348,11 +359,12 @@ spin { isolated.defaults.integer(forKey: key) == 300 && !isolated.loading }
 let directCount = notices.delivered.count
 let heldReads = control(first, "hold=1&cursor=301").count
 spin { control(first).count == heldReads + 1 }
-isolated.background()
 let app = UIApplication.shared
-precondition(app.granted == 1 && app.ended == 0)
+let previousGrants = app.granted
+isolated.background()
+precondition(app.granted == previousGrants + 1 && app.ended == previousGrants)
 _ = control(first, "release=1")
-spin { app.ended == 1 && isolated.defaults.integer(forKey: key) == 301 }
+spin { app.ended == previousGrants + 1 && isolated.defaults.integer(forKey: key) == 301 }
 precondition(notices.delivered.count == directCount + 1 && notices.titles.last == "任务提醒", "In-flight response should post only a generic background reminder")
 let previousExpiry = app.expire
 let expiredReads = control(first, "hold=1&cursor=302").count
