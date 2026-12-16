@@ -27,3 +27,9 @@ Status: implemented
 已在独立 PR 分支执行 `scripts/check-boundaries.py`、`test_antigravity*.py`、`test_pr297_safety_regressions.py`、`agents-panel.test.cjs`、`quota-display.test.cjs`、`quota-continuation-ui.test.cjs` 与笔记格式检查。
 
 `test_replacement_chunks_preserve_diff_or_bounded_truncated_preview` 覆盖完整列表、完整 JSON 字符串、截断数组、预览行数限制及空值；截断数组修前只剩路径，修后保留文本且不伪装成已解析差异。
+
+### 2.39 工具与执行记录
+
+采用 windowmmk 在 #328 的工具语义、系统消息过滤、焦点和步骤读取。沿用聊天中的工作状态行，待确认及失效状态优先。文件变更仅使用工具明确成功或能匹配的成功回执，从记录中的替换前后片段生成，不读取当前工作区。新写入缺少创建证据或原文时不计算新增。跨页缺失回执时不推测执行结果。
+
+`tests/test_antigravity_process_and_diff.py` 覆盖失败、拒绝、结果匹配、历史补丁及活动状态。 `tests/desktop-sessions-ui.test.cjs` 检查焦点、进行中步骤和待确认优先级。
