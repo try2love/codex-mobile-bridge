@@ -176,7 +176,7 @@ class WslAccounts:
                            for receipt in endpoint.receipts.values()):
                         raise ValueError('此 WSL 接入存在排队或结果待核对的操作')
                     if endpoint.server is not None and not endpoint.server.closed:
-                        raise ValueError('此 WSL 共享服务仍连接，无法保证重新载入认证；请先退出原服务')
+                        raise ValueError('请先退出此 WSL 环境的共享服务，再切换账号。')
                     for session in endpoint.live.values():
                         if session.activating or session.refreshing or session.loading:
                             raise ValueError('此 WSL 会话状态尚未核验')

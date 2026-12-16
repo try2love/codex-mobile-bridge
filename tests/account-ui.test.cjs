@@ -177,16 +177,16 @@ test('login subscription dates never claim current expiry and old cached dates s
   assert.match(ui.text(),/订阅有效期暂未确认/);assert.doesNotMatch(ui.text(),/当前订阅周期|已到记录日期|后结束/);
  }
  ui.setValue({...ui.value(),subscription:{periodEndsAt:Date.now()/1000+86400,source:'login'}});await ui.panel.refresh();
- assert.match(ui.text(),/登录记录中的订阅日期（非实时）：/);assert.match(ui.text(),/请以 ChatGPT 订阅页面为准/);
+ assert.match(ui.text(),/订阅日期 .+ · 来自登录记录/);assert.doesNotMatch(ui.text(),/续订与扣费/);
  assert.doesNotMatch(ui.text(),/当前订阅周期|后结束/);
  ui.advance(86401000);ui.panel.render();assert.match(ui.text(),/订阅有效期暂未确认/);
- ui.language();assert.match(ui.text(),/Subscription end date is unconfirmed/);assert.match(ui.text(),/ChatGPT subscription page/);
+ ui.language();assert.match(ui.text(),/Subscription end date is unconfirmed/);assert.doesNotMatch(ui.text(),/ChatGPT subscription page/);
 });
 
 
 test('online subscription date is distinct from stale login and failure is not expiry',async()=>{
  const ui=fixture();ui.setValue({...ui.value(),subscription:{periodEndsAt:2000000000,source:'online'}});await ui.panel.refresh();
- assert.match(ui.text(),/查询到的订阅周期截止日期/);assert.doesNotMatch(ui.text(),/登录记录中的订阅日期/);
+ assert.match(ui.text(),/查询到的订阅周期截止日期/);assert.match(ui.text(),/续订与扣费详情请查看 ChatGPT 订阅页/);assert.doesNotMatch(ui.text(),/来自登录记录/);
  ui.setValue({...ui.value(),subscription:{periodEndsAt:null,source:'online',error:'订阅信息暂不可用，请稍后刷新'}});await ui.panel.refresh();
  assert.match(ui.text(),/暂未确认/);assert.doesNotMatch(ui.text(),/已过期/);ui.language();assert.match(ui.text(),/Subscription details are unavailable/);
 });

@@ -23,7 +23,7 @@ test('watched chats show identity, completion preference and removal without an 
   const ui=fixture();assert.match(ui.text(),/Local chat/);assert.match(ui.text(),/My server/);assert.match(ui.text(),/same-id/);
   assert.deepEqual(ui.all().filter(n=>n.tag==='input').map(n=>n.checked),[false,true]);
   assert.equal(ui.all().filter(n=>n.tag==='button').length,2);
-  ui.language();assert.match(ui.text(),/Remove watch/);assert.match(ui.text(),/Notify when a run completes/);
+  ui.language();assert.match(ui.text(),/Stop monitoring/);assert.match(ui.text(),/Notify when a run completes/);
 });
 test('checkbox updates immediately and delete removes only the selected host',async()=>{
   const ui=fixture(),input=ui.all().find(n=>n.tag==='input');input.checked=true;

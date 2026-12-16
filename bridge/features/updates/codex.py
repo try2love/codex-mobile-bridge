@@ -296,7 +296,7 @@ class DesktopUpdates:
                                         capture_output=True, text=True)
                 if result.stdout.strip() != 'opened':
                     raise ValueError('handoffFailed')
-                message = '已打开 Codex 原生更新器，请在电脑端确认安装；此操作不代表更新完成'
+                message = '已打开 Codex 更新器，请在电脑端完成安装。'
         except Exception as error:
             failure = update_failure(error)
             message = ('未能打开系统商店，请在电脑端检查更新' if sys.platform == 'win32' else UPDATE_FAILURE_MESSAGES[failure])

@@ -203,7 +203,7 @@ class DesktopConnectionsPanel {
       let busy=false,closed=false,initialize=false;
       const render=()=>{
         permission.hidden=value.platform!=='darwin';authorize.hidden=value.platform!=='darwin';
-        permission.textContent=BridgeI18n.t(value.accessibility?.setupState==='ready'?'辅助功能：已授权':'辅助功能：请授权当前网关 App，不是 Claude');
+        permission.textContent=BridgeI18n.t(value.accessibility?.setupState==='ready'?'辅助功能：已授权':'请为当前网关 App 开启辅助功能权限。');
         developer.textContent=BridgeI18n.t(value.developerMode?'开发者模式：已开启':'开发者模式：请在 Claude 中确认开启');
         trust.textContent=BridgeI18n.t(value.connected?'目录信任：当前连接已验证':'目录信任：在 Claude 的 Code 页面选择下方目录，并亲自确认信任；完成后点击“初始化连接”。');
         for(const button of [authorize,copy,check,start])button.disabled=busy;
@@ -791,7 +791,7 @@ class DesktopConnectionsPanel {
       ['打开移动端远程控制','在 ZCode 左下角打开“移动端远程控制”，开启远控并复制此电脑的连接链接。'],
       ['保存官方远控链接','将链接粘贴到下方“官方远控链接”，点击“保存连接配置”。'],
       ['在网关登录同一账号','点击“登录官方账号”，使用与原 App 相同的官方站点和登录方式，确认登录的是同一账号。'],
-      ['连接官方远控','点击“连接官方远控”，在确认框中选择使用官方远控。仅完成登录还不等于已连接。'],
+      ['连接官方远控','点击“连接官方远控”，在确认框中选择使用官方远控。'],
       ['启动网关并连接手机','网关尚未运行时，在“概览”点击“启动网关”；已运行则无需重启。随后用手机 App 或 Web 连接此网关。'],
       ['确认连接成功','网关应显示“官方远控已连接”，ZCode 左下角远控标识变为绿色。黄色表示启动、连接或等待接入，红色表示错误。']
     ]){const item=node('li');item.append(node('strong',title),node('p',description));steps.append(item);}

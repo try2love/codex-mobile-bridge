@@ -419,8 +419,8 @@ test('both saved-account views treat stale subscription claims as unknown',()=>{
   assert.equal(ui.all().filter(n=>n.textContent==='订阅有效期暂未确认').length,2);
   assert.doesNotMatch(ui.text(),/当前订阅周期|已到记录日期|后结束/);
   accounts[0].details.usage.subscription.periodEndsAt=ui.now()/1000+86400;ui.panel.render();
-  assert.match(ui.text(),/登录记录中的订阅日期（非实时）：/);assert.match(ui.text(),/请以 ChatGPT 订阅页面为准/);
-  ui.language();assert.match(ui.text(),/Subscription date in login record \(not live\):/);
+  assert.match(ui.text(),/订阅日期 .+ · 来自登录记录/);assert.doesNotMatch(ui.text(),/续订与扣费/);
+  ui.language();assert.match(ui.text(),/Subscription date .+ · From sign-in record/);
   ui.advance(86401000);ui.panel.render();assert.equal(ui.all().filter(n=>n.textContent==='Subscription end date is unconfirmed').length,2);
  }
 });

@@ -107,7 +107,7 @@ class WslOwnedAccountLifecycleTests(unittest.TestCase):
 
     def test_idle_owned_executor_released_before_switch_without_losing_thread_history_or_draft(self):
         retained = {name: (self.home / name).read_bytes() for name in ('history.jsonl', 'draft.json')}
-        with self.assertRaisesRegex(ValueError, '仍运行'), account_guard(self.bridge, 'claude', self.row):
+        with self.assertRaisesRegex(ValueError, '请先退出此 WSL 环境中的 Claude Code'), account_guard(self.bridge, 'claude', self.row):
             pass  # Reproduces the old idle-owned blocker; inspection stays passive.
         result = self.accounts.change(self.request())
         self.assertEqual(result['activeId'], self.target)

@@ -400,7 +400,7 @@ This is a reference for user review and manual setup, not an automatic deploymen
 2. 如使用本包的可选 Caddy 示例，由管理员将证书完整链和私钥放在服务器上的 tls/fullchain.pem 与 tls/privkey.pem（不随本包提供），限制私钥权限并负责证书续期。不要将私钥传回网关或提交到代码仓库。
 3. 服务器公网 TCP {https_port} 需可达。SSH 需允许远程转发，保持 GatewayPorts no，{p['sshRemotePort']} 仅监听 127.0.0.1，不向公网开放。Docker 示例仅适用于同一 SSH 服务器上的 Linux Docker Engine；已有服务占用端口时使用现有反代。
 4. 保存电脑配置、检查 SSH 登录并核对指纹，再启动网关。若使用 Docker 示例，在服务器执行 docker compose config 验证后，再由管理员执行 docker compose up -d。
-5. 点击“检测固定入口”，再用手机蜂窝网络测试。证书错误时修正证书，502 时检查 SSH 隧道；SSH 登录成功不代表 HTTPS 入口已经可用。
+5. 点击“检测固定入口”，再用手机蜂窝网络测试。证书错误时修正证书，502 时检查 SSH 隧道。
 
 管理员权限的命令必须由用户自行执行。App 不修改服务器配置、安装服务或接收 sudo 密码。本包不含凭据，保留已有服务及电脑网关端口 {p['port']}。
 '''
@@ -415,7 +415,7 @@ No domain DNS record is needed. Provision a valid certificate trusted by the pho
 2. For the optional Caddy example, place the full certificate chain and private key on the server at tls/fullchain.pem and tls/privkey.pem. They are not included. Restrict key permissions and arrange renewal. Never send the private key to the gateway or commit it.
 3. Make public TCP {https_port} reachable. Allow SSH remote forwarding with GatewayPorts no and restrict port {p['sshRemotePort']} to 127.0.0.1. The Docker example requires Linux Docker Engine on the SSH server; do not start another proxy over existing listeners.
 4. Save the computer configuration, check SSH sign-in and the host fingerprint, then start the gateway. For the Docker example, validate with docker compose config before the administrator runs docker compose up -d.
-5. Check the fixed entry, then test on phone cellular data. Fix certificate errors at the server; for 502 check the SSH tunnel. Successful SSH authentication alone does not prove HTTPS access.
+5. Check the fixed entry, then test on phone cellular data. Fix certificate errors on the server. For a 502 error, check the SSH tunnel.
 
 Administrative commands must be executed by the user. The app does not configure the server, install services or accept sudo passwords. This bundle contains no credentials. Preserve existing services and computer gateway port {p['port']}.
 '''

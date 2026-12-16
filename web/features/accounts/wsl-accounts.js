@@ -33,7 +33,7 @@ class WslAccountsPanel {
     if(this.error){const error=this.node('p',this.t(this.error),'error');error.setAttribute('role','alert');root.append(error);}
     if(!data){root.append(this.node('p',this.t(this.busy?'正在读取…':'请选择 WSL 环境'),'account-muted'));return;}
     root.append(this.node('small',[identity.distribution,identity.user,identity.configDir].filter(Boolean).join(' · ')||this.entry,'wsl-account-target account-muted'));
-    const statusKey=!data.available?'WSL 环境不可用；请启动发行版后刷新。':data.activeVerified===false?'尚未验证登录有效性':'WSL 配置已读取；登录有效性以核验结果为准。';
+    const statusKey=!data.available?'WSL 环境不可用；请启动发行版后刷新。':data.activeVerified===false?'尚未验证登录有效性':'已读取 WSL 配置。';
     const status=this.node('p',this.t(statusKey),'account-muted wsl-account-status');status.setAttribute('role','status');root.append(status);
     if(!data.available&&data.capabilities?.connect)root.append(this.button('启动并连接 WSL',()=>this.perform('connect')));
     if(this.provider==='codex'&&data.restartPending){const recovery=this.node('div','','wsl-account-confirm');recovery.append(this.node('p',this.t('账号配置已应用。此操作仅恢复共享服务和原会话，不会再次切换账号。')));if(data.capabilities?.recoverRestart){const button=this.button('检查并恢复共享服务',()=>this.confirmRestart());button.disabled=this.busy||!data.available;recovery.append(button);}root.append(recovery);}

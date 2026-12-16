@@ -67,7 +67,7 @@ def account_guard(bridge, provider, row, *, read_only=False, release_idle=False)
                             not metadata.get('nativeId') or not metadata.get('origin') or not metadata.get('cwd') or
                             (getattr(owned, 'preflight', None) or {}).get('status') != 'ready' or
                             owned.preflight.get('cwd') != metadata['cwd']):
-                        raise ValueError('此 WSL Claude Code 仍运行，无法保证重新载入认证')
+                        raise ValueError('请先退出此 WSL 环境中的 Claude Code，再切换账号。')
                     releasable.append((sid, owned, dict(metadata)))
         with manager.db_lock:
             db = manager._receipts(manager.adapters['claude'])

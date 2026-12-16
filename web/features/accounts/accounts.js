@@ -85,7 +85,7 @@ class AccountsPanel {
       draftModelContext:()=>JSON.stringify([this.generation,this.importId,this.editId,this.kind.value,this.url.input.value,this.key.input.value]),
       draftModelRequest:()=>this.importId?{action:'models',candidateId:this.importId}:{action:'models',id:this.editId,baseUrl:this.url.input.value,apiKey:this.key.input.value},
       onDraftStart:()=>{this.operationError=false;this.error.textContent='';},onDraftError:error=>{this.operationError=true;this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));},
-      draftModelSuccess:'模型列表不保证支持 Responses API，请选择可用于对话的模型。'};
+      draftModelSuccess:'请选择支持 Responses API 的对话模型。'};
     const clearModels=()=>ApiAccessEditor.clear(this.apiEditor);
     this.url.input.oninput=clearModels;this.key.input.oninput=clearModels;this.clearModels=clearModels;
     const fields=()=>{this.modelsButton.hidden=this.kind.value!=='api';if(this.kind.value!=='api')clearModels();for(const field of [this.url,this.key,this.model])field.wrap.hidden=this.kind.value!=='api';};this.kind.onchange=fields;fields();
@@ -189,12 +189,15 @@ class AccountsPanel {
     const period=usage.subscription?.periodEndsAt,online=usage.subscription?.source==='online',hasDate=Number.isFinite(period)&&(online||period>Date.now()/1000);
     const date=hasDate?new Date(period*1000):null,fullDate=date?.toLocaleString(BridgeI18n.locale());
     const shortDate=date?.toLocaleDateString(BridgeI18n.locale(),{month:'short',day:'numeric',...(date.getFullYear()!==new Date(Date.now()).getFullYear()?{year:'numeric'}:{})});
-    const label=hasDate?this.text(online?'订阅周期至 ':'登录记录中的订阅日期（非实时）：')+shortDate:this.text('订阅有效期暂未确认');
-    const source=this.text(online?'订阅日期来自在线查询，续订与扣费状态请以 ChatGPT 订阅页面为准。':'登录记录可能滞后，请以 ChatGPT 订阅页面为准。');
-    const note=this.node('p',(hasDate?this.text(online?'订阅周期截至：':'登录记录中的订阅日期（非实时）：')+fullDate+' · ':'')+source,'account-muted account-subscription-note');note.hidden=!this.expandedSubscriptions.has(row.id);
-    const info=this.button(label,()=>{note.hidden=!note.hidden;if(note.hidden)this.expandedSubscriptions.delete(row.id);else this.expandedSubscriptions.add(row.id);info.setAttribute('aria-expanded',String(!note.hidden));});
-    info.className='account-subscription-info';info.title=note.textContent;info.setAttribute('aria-label',this.text('订阅日期说明'));info.setAttribute('aria-expanded',String(!note.hidden));
-    const subscription=this.node('div',undefined,'account-subscription');subscription.append(info);card.append(subscription,note);
+    const label=!hasDate?this.text('订阅有效期暂未确认'):online?this.text('订阅周期至 ')+shortDate:this.text('订阅日期 {date} · 来自登录记录').replace('{date}',shortDate);
+    const detail=online?(hasDate?this.text('订阅周期截至：')+fullDate+' · ':'')+this.text('续订与扣费详情请查看 ChatGPT 订阅页。'):fullDate;
+    const subscription=this.node('div',undefined,'account-subscription');card.append(subscription);
+    if(detail){
+      const note=this.node('p',detail,'account-muted account-subscription-note');note.hidden=!this.expandedSubscriptions.has(row.id);
+      const info=this.button(label,()=>{note.hidden=!note.hidden;if(note.hidden)this.expandedSubscriptions.delete(row.id);else this.expandedSubscriptions.add(row.id);info.setAttribute('aria-expanded',String(!note.hidden));});
+      info.className='account-subscription-info';info.title=note.textContent;info.setAttribute('aria-label',this.text('订阅日期说明'));info.setAttribute('aria-expanded',String(!note.hidden));
+      subscription.append(info);card.append(note);
+    }else subscription.append(this.node('span',label,'account-muted'));
     if(usage.subscription?.error)card.append(this.node('p',usage.subscription.error,'account-muted'));
   }
   accountReset(card,row,switching){
@@ -349,7 +352,7 @@ class AccountsPanel {
     reminder.className='accounts-global-reminder';reminder.disabled=this.busy;reminder.title=this.text(reminderEnabled?'关闭重置动态提醒':'开启重置动态提醒');reminder.setAttribute('aria-label',reminder.title);reminder.setAttribute('aria-pressed',String(reminderEnabled));reminder.setAttribute('data-enabled',String(reminderEnabled));
     reminder.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="accounts-global-bell" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></svg>';
     reminder.append(this.node('span',reminderEnabled?'提醒已开启':'提醒已关闭'));
-    header.append(this.node('h3','Tibo 重置动态'),reminder);this.globalReset.append(header,this.node('p','第三方统计与预测，仅供参考；个人额度以账号卡片为准。','account-muted'));
+    header.append(this.node('h3','Tibo 重置动态'),reminder);this.globalReset.append(header,this.node('p','数据来自第三方统计与预测。','account-muted'));
     const today=new Date(Date.now()),now=today.getTime()/1000;
     const {stale,resetToday,status,showAnnouncement,showForecast}=resetCardState(value,today);
     clearTimeout(this.resetMidnightTimer);this.resetMidnightTimer=null;
