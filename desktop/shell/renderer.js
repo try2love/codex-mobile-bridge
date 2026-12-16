@@ -304,7 +304,7 @@ function tab(name,deviceId){const requested=name,previous=activeTab;name=moduleN
   activeTab=name;
   document.body.dataset.activeTab=name;
   if(name==='advanced')maintenanceView=requested;
-  if(previous==='notifications')noticePage.leave();
+  if(previous==='notifications'&&name!==previous)noticePage.leave();
   if(name!=='accounts'&&typeof claudeCliAccessPanel!=='undefined')claudeCliAccessPanel?.clear();
   document.querySelectorAll('[data-panel]').forEach(node=>node.hidden=name==='advanced'?node.dataset.panel!==requested:moduleName(node.dataset.panel)!==name);
   desktopConnections?.syncPolling();

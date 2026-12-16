@@ -1462,6 +1462,10 @@ test('notification tests preserve delivery errors and concurrent channel additio
   await click('#notice-add');
   await click('#ntfy-add');
   await find('#ntfy-topic').fill('desktop');
+  await page.evaluate(()=>applyLanguage('en'));
+  await expect(find('#notice-dialog')).toBeVisible();
+  await expect(find('#ntfy-topic')).toHaveValue('desktop');
+  await page.evaluate(()=>applyLanguage('zh-CN'));
   await page.evaluate(()=>{
     Object.assign(overviewFixture.snapshot.notifications,{server:'https://phone.example',topic:'phone',hasToken:true});
     overviewFixture.push();
