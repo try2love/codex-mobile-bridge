@@ -93,6 +93,28 @@ class CliAccessTests(unittest.TestCase):
             self.assertNotIn('claudeLogin', self.manager.public())
             self.assertNotIn('ambient', json.dumps(self.manager.control({'action': 'list'})))
 
+    def test_claude_sign_in_methods_are_fixed_commands_and_never_replayed_as_api_settings(self):
+        action = {'provider': 'claude', 'action': 'login', 'name': 'Work'}
+        logged_out = SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false,"authMethod":"none"}')
+        process = Mock(returncode=0)
+        process.poll.return_value = 0
+        with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=logged_out), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process) as spawn, \
+             patch.object(LocalCliSync, '_claude_auth', return_value={'loggedIn': True}):
+            for bad in ({'loginMethod': 'custom'}, {'loginMethod': []}, {'args': ['--version']},
+                        {'loginMethod': 'console', 'directory': '/other'}):
+                with self.assertRaises(ValueError):
+                    self.manager.control({**action, **bad})
+            spawn.assert_not_called()
+            for method in ('sso', 'console'):
+                self.manager.control({**action, 'loginMethod': method})
+                self.manager.login.thread.join(2)
+                self.assertEqual(spawn.call_args.args[0], ['/fixture/claude', 'auth', 'login', '--'+method])
+                receipt = self.manager.control({'action': 'list'})['claudeLogin']
+                self.assertEqual((receipt['loginMethod'], receipt['phase']), (method, 'complete'))
+        self.assertEqual(len({row['directory'] for row in self.manager.index['claude']}), 2)
+        self.assertIsNone(self.manager.index['activeClaude'])
+
     def test_claude_login_does_not_replace_shared_login_or_save_an_unverified_profile(self):
         request = {'action': 'login', 'provider': 'claude', 'name': 'Work'}
         for before in (b'{"loggedIn":true}', b'{}', b'{"loggedIn":false,"configDirectory":"/other"}', b'bad'):

@@ -422,8 +422,8 @@ class CliAccess:
             with self.lock:
                 return {**self.public(), 'claudeLogin': dict(self.login.state)}
         if value.get('provider') == 'claude':
-            if action == 'login' and set(value) == {'provider', 'action', 'name'}:
-                return self.login.start(_profile(), self._name(value))
+            if action == 'login' and set(value) - {'loginMethod'} == {'provider', 'action', 'name'}:
+                return self.login.start(_profile(), self._name(value), value.get('loginMethod', 'browser'))
             if action == 'cancelLogin' and set(value) == {'provider', 'action', 'id'}:
                 return self.login.cancel(value['id'])
             if action == 'loginStatus' and set(value) == {'provider', 'action'}:

@@ -21,8 +21,10 @@ class ClaudeLogin:
     def pending(self):
         return self.state.get('phase') in ('starting', 'waiting', 'checking')
 
-    def start(self, native, name):
+    def start(self, native, name, method='browser'):
         with self.manager.lock:
+            if method not in ('browser', 'sso', 'console'):
+                raise ValueError('登录方式未通过验证')
             if self.pending or self.closed:
                 raise ValueError('请先完成或取消正在进行的登录')
             if not native:
@@ -34,8 +36,8 @@ class ClaudeLogin:
             directory = root/identifier
             directory.mkdir(mode=0o700, parents=True)
             self.cancelled = threading.Event()
-            self.state = {'id': identifier, 'phase': 'starting', 'name': name}
-            self.thread = threading.Thread(target=self._run, args=(native['binary'], directory), daemon=True)
+            self.state = {'id': identifier, 'phase': 'starting', 'name': name, 'loginMethod': method}
+            self.thread = threading.Thread(target=self._run, args=(native['binary'], directory, method), daemon=True)
             self.thread.start()
             return dict(self.state)
 
@@ -55,7 +57,7 @@ class ClaudeLogin:
         if thread and thread.is_alive():
             thread.join(timeout=3)
 
-    def _run(self, binary, directory):
+    def _run(self, binary, directory, method):
         # CLI opens the browser and handles its own callback. Never relay CLI output,
         # read browser credentials, write the default profile or launch a shell.
         from bridge.features.accounts.cli_sync import LocalCliSync
@@ -76,7 +78,8 @@ class ClaudeLogin:
                     or not isinstance(status.get('configDirectory', ''), str)
                     or Path(status.get('configDirectory', str(directory))).resolve() != directory.resolve()):
                 return
-            process = subprocess.Popen([binary, 'auth', 'login'], env=env, cwd=directory,
+            args = {'browser': [], 'sso': ['--sso'], 'console': ['--console']}[method]
+            process = subprocess.Popen([binary, 'auth', 'login', *args], env=env, cwd=directory,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with self.manager.lock:
                 self.state['phase'] = 'waiting'
