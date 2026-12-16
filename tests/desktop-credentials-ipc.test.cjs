@@ -12,6 +12,25 @@ function boot(){
  scope.worker=async(action,payload)=>{calls.push({action,payload});if(action==='snapshot')return {preferences:{connections:[{id:'saved'}]}};if(action==='read-credentials')return {password:'stored'};return {message:'migrated'};};
  return {scope,handlers,calls,clipboard,links,event:{sender:instance.webContents,senderFrame:instance.webContents.mainFrame}};
 }
+test('account commands must address the displayed gateway profile before sending any secrets',async()=>{
+ const {scope,handlers,event,calls}=boot();
+ vm.runInContext("dataDir='/fixture'",scope);
+ for(const [channel,value] of [
+   ['accounts',{entry:'desktop',action:'addApi'}],
+   ['accounts',{entry:'other',action:'chooseAuthFile'}],
+   ['cli-access',{provider:'claude',action:'login'}],
+   ['cli-access',{provider:'codex',action:'wslAccounts',operation:'save-api'}],
+   ['desktop-sessions',{provider:'zcode',action:'accounts',operation:'save-api'}],
+   ['desktop-sessions',{provider:'deepseek',action:'accounts',operation:'open-client'}],
+ ]){
+   const call=handlers['bridge:'+channel];
+   await assert.rejects(call(event,value,'/previous'),/目录已变化/);
+   await assert.rejects(call(event,value),/目录已变化/);
+ }
+ assert.equal(calls.length,0);
+ await handlers['bridge:cli-access'](event,{action:'list'},'/fixture');
+ assert.equal(calls.length,1);
+});
 test('sign-in actions use the local file picker and the pending challenge for the selected Codex profile',async()=>{
  const {scope,handlers,event,clipboard,links}=boot(),request=handlers['bridge:accounts'],calls=[];
  const login={id:'job',phase:'waiting',authUrl:'https://auth.openai.com/codex/device',loginMethod:'chatgptDeviceCode',userCode:'TEST-1234'};

@@ -46,10 +46,16 @@ class ClientSettings {
   }
   select(id) {
     this.observer.disconnect();
+    if(this.id!==id)this.resetEditors();
     this.id=id;this.client=null;this.current='';this.wsl=null;this.sections=[];
     this.refreshTarget=null;this.tabs.replaceChildren();this.header.hidden=!id;
     this.alert.hidden=this.refresh.hidden=this.add.hidden=true;
     this.header.querySelector('.client-identity').hidden=true;
+  }
+  resetEditors(){
+    for(const section of this.sections||[]){
+      for(const editor of section.querySelectorAll('[data-client-editor]'))editor.enrollment?.reset();
+    }
   }
   mountCodex(panel,continuation) {
     if(!panel)return;
@@ -76,8 +82,7 @@ class ClientSettings {
     root.append(connection,quota,program);
   }
   mountAccounts(panel) {
-    const details=panel.addDetails||panel.apiDetails;
-    if(details)details.dataset.clientEditor='';
+    ClientEnrollment.mount(panel);
     panel.refreshButton.dataset.clientRefreshSource='';
   }
   mountClaudeCli(panel) {
@@ -89,6 +94,7 @@ class ClientSettings {
     summary.textContent=BridgeI18n.t(summary.dataset.i18n);
     panel.form.before(editor);editor.append(summary,panel.form);
     panel.editorDetails=editor;
+    ClientEnrollment.mount(panel);
   }
   mountConnectionAction(root) {
     const button=document.createElement('button');
@@ -97,6 +103,7 @@ class ClientSettings {
   }
   setEnvironment(provider,panel) {
     if(provider!==this.id)return;
+    if(panel!==this.wsl)this.resetEditors();
     this.wsl=panel;this.current='';
   }
   update(client,entry,access,state,actions) {
@@ -198,6 +205,10 @@ class ClientSettings {
     if(!this.client)return;
     const {current:key,client:c,header}=this;
     const wsl=this.isWsl?this.find('.wsl-accounts-panel'):null;
+    if(wsl?.accountPanel)ClientEnrollment.mountWsl(wsl.accountPanel);
+    for(const section of this.sections){
+      for(const details of section.querySelectorAll('[data-client-editor]'))details.enrollment?.sync?.();
+    }
     const refresh=wsl?wsl.querySelector('.wsl-account-heading button'):c.id==='codex'||c.kind==='codex-local'?this.codex?.refreshButton:this.find(
       '[data-client-refresh-source], [data-antigravity-management] .accounts-toolbar button, [data-zcode-official] .account-heading button, [data-harness-action="status"]'
     );
@@ -206,7 +217,7 @@ class ClientSettings {
     this.refresh.disabled=!!refresh?.disabled;
     const editor=this.editor=this.find('[data-client-editor]');
     const source=editor?.querySelector('summary');
-    this.add.hidden=!editor||!['accounts','cli'].includes(key)||c.id==='antigravity'||!!editor.open;
+    this.add.hidden=!editor||!['accounts','cli'].includes(key)||!!editor.open;
     this.add.disabled=!!source?.disabled||!!refresh?.disabled;
     header.querySelector('.ui-small-title-actions').hidden=this.add.hidden&&this.refresh.hidden;
     const codex=c.id==='codex'&&!this.isWsl&&!this.cliOnly?this.codex:null;
@@ -227,7 +238,8 @@ class ClientSettings {
     if(!editor||this.add.disabled||this.add.hidden)return;
     if(!editor.open)editor.querySelector('summary').click();
     if(editor.open){
-      editor.querySelector('input:not(:disabled)')?.focus({preventScroll:true});
+      editor.enrollment?.sync?.();
+      [...editor.querySelectorAll('input:not(:disabled)')].find(el=>el.getClientRects().length)?.focus({preventScroll:true});
       editor.scrollIntoView({block:'start'});
     }
   }

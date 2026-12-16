@@ -194,7 +194,10 @@ function worker(action,payload){
     snapshotPending=pending;
     return pending;
   }
-  return deviceList||moduleSave||passwordAction?result.then(currentProfile):result;
+  return deviceList||moduleSave||passwordAction||accountCommand(action,payload)?result.then(currentProfile):result;
+}
+function accountCommand(action,payload){
+  return action==='accounts'||action==='cli-access'||action==='desktop-sessions'&&payload?.action==='accounts';
 }
 async function installUpdate(candidate){
   if(process.platform==='linux'||candidate.manualInstall){
@@ -405,7 +408,7 @@ function register(){
   const moduleActions=['auth-settings','startup-settings','notification-settings'];
   for(const action of [...moduleActions,'change-password','retry-password-start','snapshot','network-settings','save','start','stop','logs','test-notification','webhook-endpoint','network-adaptation','check-entry','tailscale-setup','devices','account', 'accounts', 'cli-access', 'harness', 'desktop-sessions','notification-watches', 'transfer-settings'])ipcMain.handle('bridge:'+action,async(event,payload,directory)=>{
     authorize(event);
-    if((moduleActions.includes(action)||['save','transfer-settings','logs','test-notification','webhook-endpoint'].includes(action)||
+    if((moduleActions.includes(action)||accountCommand(action,payload)||['save','transfer-settings','logs','test-notification','webhook-endpoint'].includes(action)||
         action==='devices'&&(directory!==undefined||payload?.action!=='list'))&&directory!==dataDir)
       throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='save'&&(payload?.passwordChange||payload?.auth?.password))throw Error('请在登录验证中单独修改密码。');
