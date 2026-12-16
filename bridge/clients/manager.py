@@ -229,6 +229,8 @@ class DesktopSessions:
         self.workspace_roots = {}
         self.account_stores = {}
         self.account_operations = set()
+        from bridge.features.accounts.desktop_login import DesktopLogins
+        self.desktop_logins = DesktopLogins()
         self.cli_sync_status = {}
         self.deepseek_recovery = None
         self.claude_quit = None
@@ -2992,6 +2994,11 @@ class DesktopSessions:
             row['excludeProfiles'] = [value['home'] for value in self.instances.metadata(provider)]
             if self.instances.error:
                 row['excludeProfiles'] = ['unavailable-registry']
+        if provider == 'claude' and (self.directory/'sign-in').is_dir():
+            # A cancelled sign-in window can remain open until its owner quits.
+            # Keep foreign --user-data-dir processes out of default lifecycle actions.
+            row.setdefault('excludeProfiles', []).extend(
+                str(path/'Claude') for path in (self.directory/'sign-in').glob('claude-*'))
         return row
 
     def _start_zcode_connection(self, descriptor, *, initialize, acknowledge_unavailable):
@@ -4280,6 +4287,16 @@ class DesktopSessions:
             raise ValueError('手动绑定的账号和 API 请在第三方客户端中管理')
         if provider not in self.adapters:
             raise ValueError('不支持的桌面客户端')
+        if provider == 'antigravity':
+            from bridge.clients.antigravity.accounts import AntigravityAccounts
+            adapter = self.adapters[provider]
+            key = (provider, str(adapter.home))
+            if key not in self.account_stores:
+                self.account_stores[key] = AntigravityAccounts(
+                    adapter.directory/'accounts', adapter.home, adapter.accounts,
+                    quota_reader=lambda surface='app', refresh=False, a=adapter: a.account_quota(surface=surface, refresh=refresh),
+                )
+            return self.account_stores[key]
         if provider != 'zcode' and provider not in self.config.get('discovered', {}):
             self.scan(scan_wsl=False, inventory_only=True)
         descriptor = self._descriptor(provider)
@@ -4370,6 +4387,7 @@ class DesktopSessions:
         if provider == 'deepseek' and self.config.get('deepseekManualBinding'):
             raise ValueError('手动绑定的账号和 API 请在第三方客户端中管理')
         with self.client_lock, self._changing(provider, rebind=False):
+            self._require_login_idle(provider)
             descriptor = self._descriptor(provider)
             if descriptor.get('id') != provider or not descriptor.get('installed'):
                 raise ValueError('未找到已配置的桌面应用，请重新扫描')
@@ -4397,20 +4415,73 @@ class DesktopSessions:
             result = launch_client(descriptor)
             return {'launched': bool(result.get('launched'))}
 
+    def _require_login_idle(self, provider):
+        if self.desktop_logins.pending(provider):
+            raise ValueError('请先完成或取消正在进行的登录')
+
+    def login_pending(self):
+        if self.desktop_logins.pending():
+            return True
+        if self.instances:
+            with self.instances.lock:
+                return any(child.desktop_logins.pending() for child in self.instances.children.values())
+        return False
+
+    def desktop_login(self, value):
+        """Local management IPC only. Public account routes cannot create or inspect attempts."""
+        operation, provider = value.get('operation'), value.get('provider')
+        base = {'action', 'operation', 'provider'}
+        if provider not in ('deepseek', 'claude', 'antigravity') or self.closed.is_set():
+            raise ValueError('登录方式未通过验证')
+        if operation != 'login-start':
+            if (set(value) != base | {'id'} or not isinstance(value.get('id'), str)) and not (
+                    operation == 'login-status' and set(value) == base):
+                raise ValueError('登录已过期，请重新登录')
+            return self.desktop_logins.status(provider, value.get('id'), operation=operation)
+        if set(value)-base-{'name', 'language'} or value.get('language', 'zh') not in ('zh', 'en'):
+            raise ValueError('登录方式未通过验证')
+        name = value.get('name', '')
+        if not isinstance(name, str) or len(name) > 100 or (name and not name.isprintable()):
+            raise ValueError('名称长度不能超过 100 字')
+        with self.client_lock:
+            store = self._account_store(provider)
+            descriptor = self._descriptor(provider)
+            if not descriptor.get('installed') or descriptor.get('id') != provider:
+                raise ValueError('未找到已配置的桌面应用，请重新扫描')
+            if provider == 'antigravity' and not store.supported():
+                raise ValueError('当前接入请在原客户端登录')
+            if provider in self.account_operations:
+                raise ValueError('账号操作正在进行，请稍后重试')
+
+            def authorize(attempt):
+                if provider == 'deepseek':
+                    from bridge.clients.deepseek.login import authorize as browser
+                    locale = 'en_US' if value.get('language') == 'en' else 'zh_CN'
+                    return browser(attempt, descriptor.get('version') or '', locale)
+                if provider == 'claude':
+                    from bridge.clients.claude.login import authorize as window
+                    return window(attempt, descriptor, self.directory)
+                from bridge.clients.antigravity.login import authorize as google
+                return google(attempt, descriptor, self.directory)
+
+            def save(result):
+                self._require_client_settings()
+                current = self._descriptor(provider)
+                if (self.closed.is_set() or self._account_store(provider) is not store or
+                        any(current.get(k) != descriptor.get(k) for k in (
+                            'installed', 'id', 'dataDirectory', 'executable', 'installations'))):
+                    raise ValueError('登录配置已变化')
+                if provider == 'claude':
+                    result = result()
+                return store.add_login(name.strip(), result)
+
+            return self.desktop_logins.start(provider, name, provider, authorize, save, self.client_lock)
+
     def client_accounts(self, provider, value):
         operation = value.get('operation', 'list')
         if provider == 'antigravity':
-            from bridge.clients.antigravity.accounts import AntigravityAccounts
             adapter = self.adapters[provider]
-            key = (provider, str(adapter.home))
-            if key not in self.account_stores:
-                self.account_stores[key] = AntigravityAccounts(
-                    adapter.directory/'accounts',
-                    adapter.home,
-                    adapter.accounts,
-                    quota_reader=lambda surface='app', refresh=False, a=adapter: a.account_quota(surface=surface, refresh=refresh),
-                )
-            store = self.account_stores[key]
+            store = self._account_store(provider)
             if operation == 'list':
                 result = store.public()
             elif operation == 'details':
@@ -4419,6 +4490,8 @@ class DesktopSessions:
                 return store.edit(value.get('id'))
             elif operation in ('import-current', 'switch', 'rename', 'remove'):
                 with self.client_lock, self._changing(provider):
+                    if operation in ('import-current', 'switch'):
+                        self._require_login_idle(provider)
                     if operation == 'import-current':
                         result = store.import_current(value.get('name', ''))
                     elif operation == 'switch':
@@ -4484,6 +4557,7 @@ class DesktopSessions:
             raise ValueError('不支持的账号操作')
         from bridge.clients.lifecycle import inspect_client
         with self.client_lock, self._changing(provider):
+            self._require_login_idle(provider)
             if sync_cli:
                 if not self.bridge or not getattr(self.bridge, 'cli_access', None):
                     raise ValueError('本机 Claude Code CLI 接入管理器不可用')
@@ -4711,6 +4785,8 @@ class DesktopSessions:
         if action in ('deepseek-recovery-preview', 'deepseek-recovery-confirm'):
             return self.recover_deepseek(value)
         if action == 'accounts':
+            if value.get('operation') in ('login-start', 'login-status', 'login-open', 'login-cancel'):
+                return self.desktop_login(value)
             if value.get('operation') == 'open-client':
                 if set(value) != {'action', 'provider', 'operation'}:
                     raise ValueError('当前接入请在原客户端登录')
@@ -4833,6 +4909,8 @@ class DesktopSessions:
 
     def assert_detachable(self):
         """An unregistered owner must not discard work still held by Bridge."""
+        if self.login_pending():
+            raise ValueError('请先完成或取消正在进行的登录')
         with self.db_lock:
             if any(json.loads(row[0]).get('status') in ('unknown', 'queued', 'pending')
                    for db in (self.db, *self.receipt_dbs.values())
@@ -4849,6 +4927,7 @@ class DesktopSessions:
 
     def close(self):
         self.closed.set()
+        self.desktop_logins.close()
         self.runtime_preparation_cancel.set()
         if self.instances is not None:
             self.instances.close()

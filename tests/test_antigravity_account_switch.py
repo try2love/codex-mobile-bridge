@@ -159,6 +159,8 @@ class SwitchTests(unittest.TestCase):
                                   client_lock=threading.RLock(), _changing=lambda *a: nullcontext(),
                                   _descriptor=Mock(return_value={'installations': {}}),
                                   client_cache={'old': True}, gateway_running=True, config=configuration.copy())
+        manager._account_store = DesktopSessions._account_store.__get__(manager)
+        manager._require_login_idle = Mock()
         value = DesktopSessions.client_accounts(manager, 'antigravity', {'operation': 'switch', 'id': 'saved'})
         self.assertEqual(value['provider'], 'antigravity')
         self.store.restore.assert_called_once_with('saved')

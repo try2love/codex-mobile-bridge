@@ -52,6 +52,8 @@ class Desktop:
                 accounts.assert_editable()
                 if self.local_bridge.cli_access and self.local_bridge.cli_access.login.pending:
                     raise ValueError('请先完成或取消正在进行的登录')
+                if self.local_sessions and self.local_sessions.login_pending():
+                    raise ValueError('请先完成或取消正在进行的登录')
                 if accounts.thread and accounts.thread.is_alive():
                     raise ValueError('请等待账号操作完成后再启动网关')
             # Finish in-flight account reads before transferring ownership.
