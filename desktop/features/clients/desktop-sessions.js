@@ -948,7 +948,7 @@ class DesktopConnectionsPanel {
     const value=state.value,t=BridgeI18n.t,activeIds=new Set(value?.activeIds||[value?.activeId]),showRetry=!value?.accounts&&state.error;
     const walletsByAccount=(value?.accounts||[]).filter(row=>activeIds.has(row.id)).map(row=>{
       const wallets=((row.usage||row.quota)?.balance?.wallets||[]).filter(wallet=>wallet.remaining!=null)
-        .map(({currency,remaining})=>({currency,remaining}));
+        .map(({currency,remaining})=>({currency,remaining:QuotaDisplay.walletAmount(remaining)}));
       return {id:row.id,wallets,canRefresh:this.canReadHomeWallet(value,row)};
     }).filter(row=>row.wallets.length||row.canRefresh);
     if(this.reuseHomeSummary(cell,state,[!!showRetry,walletsByAccount],!!state.loading))return;

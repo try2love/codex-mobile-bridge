@@ -162,7 +162,7 @@ class AccountsPanel {
     if(!timeOnly||date.toDateString()!==now.toDateString())Object.assign(options,{month:'short',day:'numeric',...(date.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});
     return date.toLocaleString(BridgeI18n.locale(),options);
   }
-  accountUsage(card,row){
+  accountUsage(card,row,title){
     if(row.kind==='chatgpt'){
       const usage=row.details?.usage,box=this.node('div',undefined,'accounts-usage');
       if(usage?.status==='loading'&&!usage.limits)box.append(this.node('span','查询中…','account-query'));
@@ -171,7 +171,12 @@ class AccountsPanel {
       if(usage?.limits){
         box.append(QuotaDisplay.pools(usage.limits,{stale:usage.status==='error'}));
         if(!usage.limits?.length)box.append(this.node('span','暂未提供额度信息','account-muted'));
-        for(const bucket of usage.limits||[])if(bucket.credits){const credit=bucket.credits;if(credit.unlimited||credit.balance!=null&&String(credit.balance).trim()!=='')box.append(this.node('p',bucket.name+' · Credits: '+(credit.unlimited?this.text('不限量'):credit.balance),'account-muted'));}
+        for(const bucket of usage.limits){
+          const credit=bucket.credits;
+          if(!credit?.unlimited&&!String(credit?.balance??'').trim())continue;
+          const label=bucket.name||bucket.id;
+          title.append(this.node('span',(label?label+' · ':'')+'Credits: '+(credit.unlimited?this.text('不限量'):credit.balance),'accounts-credit'));
+        }
         if(usage.status==='error')box.append(this.node('small','保留上次结果，数据尚未更新','account-muted'));
       }
       card.append(box);
@@ -497,7 +502,7 @@ class AccountsPanel {
       }
       name.append(title,this.node('p',row.kind==='chatgpt'?(row.email||this.text('官方 ChatGPT 账号')):(row.baseUrl+' · '+row.model),'account-muted'));
       if(row.kind==='chatgpt')this.accountSubscription(name,row);
-      identity.append(name);this.accountUsage(identity,row);card.append(identity);
+      identity.append(name);this.accountUsage(identity,row,title);card.append(identity);
       if(row.kind==='chatgpt')this.accountReset(card,row,switching);
       if(!row.transient){const verifyAuth=value.switch?.operation==='cliAuth'&&phase==='authUnknown'&&value.switch.targetId===row.id;const choose=this.button(verifyAuth?'核验账号同步':active?'当前接入':'切换到此接入',()=>this.choose(row));choose.disabled=this.busy||switching&&!verifyAuth||active||external||(!this.desktop&&value.canSwitch===false);actions.append(choose);}
 

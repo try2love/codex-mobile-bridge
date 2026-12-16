@@ -38,7 +38,7 @@ async function openClients(page, browserName) {
     const snapshot = {dataDir:'/fixture', runtime:{running:true, instanceId:'fixture', supportsNotifications:true},
       preferences:{port:8787,lan:true,autoStart:false,connections:[]},auth:{mode:'password',username:'fixture'},
       notifications:{enabled:false},notificationStatus:{},origins:[],notificationUrls:[],urls:['http://127.0.0.1:8787/']};
-    const account = {id:'official-fixture',kind:'chatgpt',name:'Fixture',details:{usage:{status:'ready',limits:[{id:'codex',name:'Codex',windows:[
+    const account = {id:'official-fixture',kind:'chatgpt',name:'Fixture',details:{usage:{status:'ready',limits:[{id:'codex',name:'Codex',credits:{balance:0},windows:[
       {windowDurationMins:10080,remainingPercent:64},{windowDurationMins:300,remainingPercent:82},
     ]}]}}};
     const capabilities = [
@@ -50,7 +50,7 @@ async function openClients(page, browserName) {
     ];
     const catalog = () => ({instances:[],capabilities:structuredClone(capabilities)});
     const calls = {inventory:0, profile:[], choose:[], toggle:[], scan:[], accounts:[], cli:[], theme:[], language:[]};
-    const wallet = {id:'wallet',kind:'api',name:'Fixture wallet',usage:{balance:{wallets:[{currency:'USD',remaining:8.25}]}}};
+    const wallet = {id:'wallet',kind:'api',name:'Fixture wallet',usage:{balance:{wallets:[{currency:'USD',remaining:'8.25000000'}]}}};
     let publish, theme = 'system';
     const inventory = () => ({clients:structuredClone(clients),gatewayRunning:snapshot.runtime.running,inventoryAvailable:true,
       ...(fixture.windowsSession?{windowsSession:fixture.windowsSession}:{})});
@@ -192,7 +192,8 @@ test('client card keeps identity, quota, actions and controls in distinct and re
   await expect(codex.getByRole('button',{name:'重新初始化连接',exact:true})).toHaveCount(0);
   await expect(quota.locator('.row-quota-metric')).toHaveText([/5\s*小时.*82%/,/7\s*天.*64%/]);
   const balance=deepseek.locator('.client-row-extra .is-balance');
-  await expect(balance).toContainText(/8\.25/);
+  await expect(balance).toHaveText('USD 8.25');
+  await expect(balance.locator('..')).not.toHaveAttribute('aria-label',/8\.250/);
   await expect(balance).toHaveCSS('font-weight','550');
   await expect(codex).toHaveCSS('min-height','66px');
   const beforeColor=await codex.evaluate(node=>getComputedStyle(node).backgroundColor);
@@ -399,6 +400,10 @@ test('gear and identity retain the local access header and the shared account co
   await expect(page.locator('#client-config-header h2')).toHaveText('Codex');
   await expect(page.locator('#client-config-header')).toContainText('手机接入');
   await expect(detail).toBeVisible();
+  const heading=detail.locator('.accounts-name-heading').first();
+  await expect(heading.locator('.accounts-credit')).toHaveText('Codex · Credits: 0');
+  await expect(detail.locator('.accounts-usage')).not.toContainText('Credits:');
+  expect(Math.abs((await bounds(heading.locator('.accounts-credit'))).y-(await bounds(heading.locator('h3'))).y)).toBeLessThan(10);
   await expect(detail.locator('.accounts-native-runtime').getByRole('button',{name:'重新准备连接',exact:true})).toBeVisible();
   await expect(page.locator('.client-config-back')).toBeVisible();
   expect(await detail.evaluate(node=>Boolean(node.closest('.ui-scope, .client-add-dialog')))).toBe(false);

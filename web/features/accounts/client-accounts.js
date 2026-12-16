@@ -159,8 +159,8 @@ class DesktopClientAccountsPanel {
     let shown=false;
     if(usage?.limits?.some(bucket=>bucket.windows?.length)){results.append(QuotaDisplay.pools(usage.limits,{stale:usage.status==='error'}));shown=true;}
     for(const wallet of usage?.balance?.wallets||[]){
-      const line=this.node('div',undefined,'accounts-window');line.append(this.node('span','账户余额'),this.node('strong',[wallet.currency,wallet.remaining].filter(value=>value!=null).join(' ')));
-      if(wallet.toppedUp!=null||wallet.granted!=null)line.append(this.node('small',[wallet.toppedUp!=null?this.text('充值余额：')+wallet.toppedUp:'',wallet.granted!=null?this.text('赠送余额：')+wallet.granted:''].filter(Boolean).join(' · '),'account-reset-time'));
+      const line=this.node('div',undefined,'accounts-window');line.append(this.node('span','账户余额'),this.node('strong',[wallet.currency,QuotaDisplay.walletAmount(wallet.remaining)].filter(Boolean).join(' ')));
+      if(wallet.toppedUp!=null||wallet.granted!=null)line.append(this.node('small',[wallet.toppedUp!=null?this.text('充值余额：')+QuotaDisplay.walletAmount(wallet.toppedUp):'',wallet.granted!=null?this.text('赠送余额：')+QuotaDisplay.walletAmount(wallet.granted):''].filter(Boolean).join(' · '),'account-reset-time'));
       results.append(line);shown=true;
     }
     const quotaLike=this.provider==='claude'||this.provider==='antigravity';
