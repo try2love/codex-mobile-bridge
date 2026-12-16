@@ -653,6 +653,7 @@ class DesktopConnectionsPanel {
           const panel=new WslAccountsPanel({root:content,provider,desktop:true,
             read:selected=>this.api.cliAccess({action:'wslAccounts',provider,entry:selected,operation:'list'}),
             request:({action,provider:_provider,entry:_entry,...fields})=>this.api.cliAccess({action:'wslAccounts',provider,entry,operation:action,...fields})});
+          content.accountPanel=panel;
           this.managementPages.set(entry,{panel,open:()=>panel.select(entry)});
         }else if(client.capabilities?.accounts===true){
           const provider=client.family||client.id,entry=client.kind==='desktop-profile'?client.id:null,scope=entry?{entry}:{},panel=new DesktopClientAccountsPanel({root:content,provider,desktop:true,
