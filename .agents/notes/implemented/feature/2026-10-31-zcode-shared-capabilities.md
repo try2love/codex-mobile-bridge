@@ -34,7 +34,7 @@ ContextUsageControl 同时服务 Codex 主聊天、侧边聊天及其他三个�
 
 账号导入仅在桌面网关开放，手机只列出和切换保存的账号。共享账号面板按 quota 能力跳过不受支持的额度详情查询，避免对未保存的当前账号逐项请求并误报不存在。保存原生 `enc:v1` 凭据，不解密复制令牌；这些快照只适用于当前电脑。恢复只替换 OAuth/JWT 与账号域相关设置，清除旧账号派生 project-key，保留独立 API、项目、历史及外观设置。文件使用已有私有原子写入，切换使用共享任务保护、正常退出、备份、恢复、原生身份核对和失败回滚。
 
-参考 [Cockpit Tools 账号事务](https://github.com/jlcodes99/cockpit-tools/blob/main/src-tauri/src/commands/zcode.rs) 的保存后重启流程，但不复制旧版 provider 格式。ZCode 3.17 使用 providerFamilyConnectionSelections，与旧 modelProviderFamilyModes 有差异。
+保存后由网关统一处理重启。ZCode 3.17 使用 providerFamilyConnectionSelections，旧版使用 modelProviderFamilyModes，切换时保留对应版本的选择。
 
 账号重启前即时读取原生项目清单、当前进程内会话和正在使用的投影，核对队列、审批、执行和后台工作。当前原型只对已绑定的唯一原生聊天有完整 V4 队列证据；检测到其他会话、远端 host、多 runtime 或清单变化时拒绝自动退出。这是当前接入边界，不能把持久化 idle 当作所有任务已结束。扩大原生会话范围时需先补齐每条会话的实时证据。
 
@@ -49,7 +49,7 @@ ContextUsageControl 同时服务 Codex 主聊天、侧边聊天及其他三个�
 ## 备选方案
 
 - 沿用原型全部关闭能力，改动最少，但用户必须频繁回电脑，且已有共享选择器无法复用，因此接入原生目录与命令。
-- 直接复制 Cockpit Tools 的完整账号实现，能快速获得成熟操作入口，但旧版配置格式、凭据加密重实现及独立重启事务会增加分叉，因此只参考流程并复用 Bridge 事务。
+- 单独实现一套账号切换能直接复用旧版配置，代价是重复处理凭据加密、重启和回滚。ZCode 沿用网关现有事务。
 - 用持久化任务状态判定空闲，读取便宜且覆盖历史广，但不能证明内存队列和审批已清空，因此遇到未覆盖会话时阻止自动退出。
 
 ## 验证
