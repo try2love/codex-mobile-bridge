@@ -22,6 +22,8 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
+> **v2.2.4-preview.1** 支持先添加账号再切换，改善 Codex SSH 原会话接续、Antigravity 额度与长会话阅读。试用前请阅读[升级提示](RELEASE_NOTES.md#v224-preview1)。v2.2.3 仍为最新稳定版。
+
 > **v2.2.3 正式版**：新增云接入与鸿蒙安装包，升级网关概览、聊天阅读与布局自定义，完善原生连接、实时同步和手机恢复。建议网关与手机 App 配套更新。详见[发布说明](RELEASE_NOTES.md#v223)。
 
 > **v2.2.2 正式版：** [下载](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [更新说明](RELEASE_NOTES.md)。建议更新以适配最新版 Codex App 原生连接；支持完整历史下载、离线阅读与待发消息，完善 Antigravity、网关版本管理及一键迁移旧凭据。请覆盖安装，保留原连接和草稿。
@@ -949,6 +951,8 @@ python3 -B -m unittest discover -s tests -v
 欢迎提交 [Issue](https://github.com/try2love/codex-mobile-bridge/issues) 或 Pull Request。请附上系统、App/运行时版本、连接方式和脱敏后的错误信息。不要提交 API key、网关密码、完整聊天记录或私有配置文件。
 
 ## 致谢
+
+v2.2.4-preview.1 感谢 [@mc373906408](https://github.com/mc373906408) 对 SSH、云连接与宿主机文件引用的贡献，[@windowmmk](https://github.com/windowmmk) 对 Antigravity 和长会话的改进，以及 [@heiqiu47](https://github.com/heiqiu47) 对网关设置与设备管理的改进。详见[发布说明](RELEASE_NOTES.md#v224-preview1)。
 
 v2.2.3 感谢 [@TheRealKamisama](https://github.com/TheRealKamisama) 在 [PR #283](https://github.com/try2love/codex-mobile-bridge/pull/283) 中贡献 Codex 原生生成图片支持；后续按需读取和显示设置优化分别保留。感谢 [@mc373906408](https://github.com/mc373906408)、[@heiqiu47](https://github.com/heiqiu47)、[@windowmmk](https://github.com/windowmmk) 和 [@ufomaker](https://github.com/ufomaker) 的云接入、网关、原生客户端及移动端贡献；各项来源见[本次发布说明](RELEASE_NOTES.md#v223)。
 

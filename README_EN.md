@@ -22,6 +22,8 @@
 
 # Codex Mobile Bridge · A remote workbench for desktop agents
 
+> **v2.2.4-preview.1** lets you add accounts before switching and improves Codex SSH reconnection, Antigravity quota tracking and long chats. Read the [upgrade notes](RELEASE_NOTES.md#v224-preview1) before trying it. v2.2.3 remains the latest stable release.
+
 > **v2.2.3 stable:** Cloud access and HarmonyOS packages, a new gateway overview, better chat reading and custom layouts, and improved native connections, live updates and mobile recovery. Update the gateway and mobile app together. See the [release notes](RELEASE_NOTES.md#v223).
 
 > **v2.2.2 stable:** [Download](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.2) · [Release notes](RELEASE_NOTES.md). Recommended for the latest Codex App native connection, full-history downloads, offline reading and queued messages, with Antigravity, gateway version management and one-click legacy-credential migration improvements. Install in place to retain connections and drafts.
@@ -653,6 +655,8 @@ npm run test:desktop
 Report the OS, App/runtime version, branch/commit and redacted reproduction steps when opening an issue. Include logs without credentials or private chat content. Current verification boundaries are recorded in [VERIFICATION.md](VERIFICATION.md).
 
 ## Acknowledgements
+
+v2.2.4-preview.1 thanks [@mc373906408](https://github.com/mc373906408) for SSH, cloud connections and host file references, [@windowmmk](https://github.com/windowmmk) for Antigravity and long chats, and [@heiqiu47](https://github.com/heiqiu47) for gateway settings and device management. See the [release notes](RELEASE_NOTES.md#v224-preview1).
 
 v2.2.3 thanks [@TheRealKamisama](https://github.com/TheRealKamisama) for native Codex image generation support in [PR #283](https://github.com/try2love/codex-mobile-bridge/pull/283); subsequent lazy loading and display-setting improvements are retained separately. Thanks to [@mc373906408](https://github.com/mc373906408), [@heiqiu47](https://github.com/heiqiu47), [@windowmmk](https://github.com/windowmmk) and [@ufomaker](https://github.com/ufomaker) for cloud, gateway, native-client and mobile contributions. See the [release notes](RELEASE_NOTES.md#v223) for attribution.
 

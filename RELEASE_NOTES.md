@@ -1,5 +1,80 @@
-<a id="v223"></a>
+<a id="v224-preview1"></a>
+## v2.2.4-preview.1 · 多账号接入、远程会话与网关体验升级
+
+现在可以先在网关里添加账号，等手头的任务结束后再切换。用手机接续电脑上的 Codex SSH 聊天、查看 Antigravity 任务和翻阅长对话也更方便了。**建议网关与手机 App 配套更新。**
+
+### 客户端与账号
+
+- **添加账号时保留当前接入**。Codex 支持浏览器登录、设备码登录和导入已有登录文件。Claude Code 支持订阅账号、企业 SSO 和 Console 登录。完善 Claude Desktop、DeepSeek、ZCode 和 Antigravity 的官方账号添加流程。
+- **批量导入 API 配置**。先在本机预览服务地址、认证方式和模型，再勾选要保存的账号。ZCode 的桌面账号与官方远控账号可以分别选择。
+- **更容易找到常用设置**。客户端列表直接显示可用接入方式。登录与设备、消息通知、应用与维护页面支持分项设置，设备列表可查看手机型号、系统和 App 版本。[PR #333](https://github.com/try2love/codex-mobile-bridge/pull/333)
+- **分别设置登录有效期**。普通网页登录、记住登录和手机 App 可使用不同的有效期。扫码时可查看手机登录时长，网关重启后新设置对新登录和新绑定生效。
+
+### SSH 与云连接
+
+- **接续原来的 Codex SSH 聊天**。重新打开会话时，优先连接原运行环境中仍已加载的会话。可按主机关闭网关的 SSH 探测和重试，保留 Codex 原有的主机配置。[PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
+- **减少云连接首次进入时的等待**。先通过中继完成工作台认证，再尝试 P2P 直连。改善 iOS 网络变化后的连接恢复，支持为云设备设置本地别名。[PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+
+### Antigravity
+
+- **查看两组额度和重置时间**。账号面板分别显示 Gemini 和 Claude/GPT 的额度，可开启低额度与恢复提醒。[#327](https://github.com/try2love/codex-mobile-bridge/issues/327) · [PR #330](https://github.com/try2love/codex-mobile-bridge/pull/330)
+- **在手机上跟进电脑端任务**。查看桌面会话的模型、计划模式、子任务和实时进度。工具卡片更易读，本轮文件变更集中展示。[#325](https://github.com/try2love/codex-mobile-bridge/issues/325) · [PR #328](https://github.com/try2love/codex-mobile-bridge/pull/328) · [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) · [PR #329](https://github.com/try2love/codex-mobile-bridge/pull/329)
+- **加快旧会话和长对话的读取**。减少对缺失记录的反复请求，复用已读取的历史内容。[#323](https://github.com/try2love/codex-mobile-bridge/issues/323) · [PR #324](https://github.com/try2love/codex-mobile-bridge/pull/324) · [PR #332](https://github.com/try2love/codex-mobile-bridge/pull/332)
+
+### 聊天与移动端
+
+- **记住常用筛选和分组**。各客户端分别保存会话来源和列表显示方式，同一网关的不同入口可同步使用。还可以调整项目顺序，或将当前客户端的会话标为全部已读。[#336](https://github.com/try2love/codex-mobile-bridge/issues/336)
+- **按任务状态展开过程**。运行中可只展开正在执行的步骤，完成后自动收起。翻阅历史、展开工具输出和补全长回答时，减少卡顿与阅读位置跳动。[PR #331](https://github.com/try2love/codex-mobile-bridge/pull/331)
+- **按电脑管理离线记录**。Android、iOS 和鸿蒙可查看本地消息与附件的存储占用。改善离线阅读、后台通知恢复和小屏更新弹窗，完善 iOS 实时活动的计时与状态显示。
+- **修复启动问题**。调整 macOS 辅助程序的系统兼容性，解决部分 macOS 15 设备更新后启动失败的问题。修复鸿蒙在尚未连接网关时可能出现的闪退。[#320](https://github.com/try2love/codex-mobile-bridge/issues/320) · [#319](https://github.com/try2love/codex-mobile-bridge/issues/319)
+
+### 升级提示
+
+**v2.2.3 仍为最新稳定版。** 试用前请备份网关数据。新版保存会话筛选或分组后，直接用 v2.2.3 打开同一数据目录可能导致网关启动失败。需要随时退回稳定版的用户，建议暂留 v2.2.3。
+
+稳定版用户可在「应用与维护 → 应用更新」选择预览版渠道。请覆盖安装，保留原有数据。iOS 和鸿蒙提供未签名安装包与源码，覆盖安装请沿用原签名身份。桌面、Android 和鸿蒙版本为 **2.2.4-preview.1**，iOS 显示版本为 **2.2.4**，手机构建号为 **170**。
+
+感谢 [@mc373906408](https://github.com/mc373906408) 对 SSH 接续、云连接和[宿主机文件引用](https://github.com/try2love/codex-mobile-bridge/pull/334)的贡献，[@windowmmk](https://github.com/windowmmk) 对 Antigravity 和长会话阅读的改进，以及 [@heiqiu47](https://github.com/heiqiu47) 对网关设置与设备管理的改进。
+
+### English
+
+Add accounts to the gateway now and switch when your current task is finished. This preview also makes it easier to resume Codex SSH chats, follow Antigravity tasks and read long conversations on your phone. **Update the gateway and mobile app together.**
+
+#### Clients and accounts
+
+- **Add accounts without switching.** Sign in to Codex in a browser, with a device code or by importing an existing sign-in file. Claude Code supports subscriptions, enterprise SSO and Console accounts. Official sign-in flows are also improved for Claude Desktop, DeepSeek, ZCode and Antigravity.
+- **Import multiple API configurations.** Preview endpoints, authentication methods and models locally, then select the accounts to save. ZCode lets you choose separate accounts for desktop and official remote access.
+- **Find settings faster.** See available connection methods in the client list. Manage devices, notifications and maintenance by section, and check phone models, operating systems and app versions. [PR #333](https://github.com/try2love/codex-mobile-bridge/pull/333)
+- **Set separate session lifetimes** for regular browser sessions, remembered sign-ins and mobile apps. Check the mobile session duration when pairing. New settings apply to new sign-ins and pairings after the gateway restarts.
+
+#### SSH and cloud connections
+
+- **Resume Codex SSH chats** in their original environment when the session is still loaded. Disable discovery and retries per SSH host without changing the host settings in Codex. [PR #321](https://github.com/try2love/codex-mobile-bridge/pull/321)
+- **Open the cloud workspace sooner.** Authentication runs over the relay before a direct P2P connection is attempted. This preview also improves iOS connection recovery after network changes and adds local aliases for cloud devices. [PR #322](https://github.com/try2love/codex-mobile-bridge/pull/322)
+
+#### Antigravity
+
+- **Track both quota pools.** Check Gemini and Claude/GPT balances and reset times, with optional low-quota and recovery alerts. [#327](https://github.com/try2love/codex-mobile-bridge/issues/327) · [PR #330](https://github.com/try2love/codex-mobile-bridge/pull/330)
+- **Follow desktop tasks on your phone.** See the model, plan mode, subtasks and live progress, with clearer tool cards and a summary of file changes for each turn. [#325](https://github.com/try2love/codex-mobile-bridge/issues/325) · [PR #328](https://github.com/try2love/codex-mobile-bridge/pull/328) · [#326](https://github.com/try2love/codex-mobile-bridge/issues/326) · [PR #329](https://github.com/try2love/codex-mobile-bridge/pull/329)
+- **Load older and longer chats faster** by reusing previously read history and reducing repeated requests for missing records. [#323](https://github.com/try2love/codex-mobile-bridge/issues/323) · [PR #324](https://github.com/try2love/codex-mobile-bridge/pull/324) · [PR #332](https://github.com/try2love/codex-mobile-bridge/pull/332)
+
+#### Chats and mobile apps
+
+- **Keep your filters and grouping** for each client across different connections to the same gateway. Reorder projects or mark all chats in the selected client as read. [#336](https://github.com/try2love/codex-mobile-bridge/issues/336)
+- **Choose which steps to expand** while a task runs and which to collapse when it finishes. Reading stays smoother when loading earlier messages, expanding tool output or completing long replies. [PR #331](https://github.com/try2love/codex-mobile-bridge/pull/331)
+- **Check offline storage by computer** on Android, iOS and HarmonyOS. Improvements cover offline reading, background notifications, update dialogs on small screens and task timing in iOS Live Activities.
+- **Startup fixes** address update failures on some macOS 15 systems and a HarmonyOS crash before connecting to a gateway. [#320](https://github.com/try2love/codex-mobile-bridge/issues/320) · [#319](https://github.com/try2love/codex-mobile-bridge/issues/319)
+
+#### Upgrade notes
+
+**v2.2.3 remains the latest stable release.** Back up your gateway data before trying this preview. After the preview saves session filters or grouping, v2.2.3 may fail to start with the same data directory. Stay on v2.2.3 if you need an immediate return to stable.
+
+Select the Preview channel in the gateway update settings. Install in place without clearing your data. iOS and HarmonyOS include unsigned packages and source code. Use your existing signing identity for upgrades. Desktop, Android and HarmonyOS use **2.2.4-preview.1**. iOS displays **2.2.4**. All mobile builds are **170**.
+
+Thanks to [@mc373906408](https://github.com/mc373906408) for SSH reconnection, cloud connectivity and [host file references](https://github.com/try2love/codex-mobile-bridge/pull/334), [@windowmmk](https://github.com/windowmmk) for Antigravity and long conversations, and [@heiqiu47](https://github.com/heiqiu47) for gateway settings and device management.
+
 ## v2.2.3 · 云接入、聊天阅读与跨平台体验升级
+<a id="v223"></a>
 
 相较 v2.2.2，本次新增云接入与鸿蒙安装包，重新整理网关界面和聊天布局，完善完整回答阅读、实时同步及原生客户端适配。**建议网关与手机 App 配套更新，以适配新版 Codex App 原生连接。**
 

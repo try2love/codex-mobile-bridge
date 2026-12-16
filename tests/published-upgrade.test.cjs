@@ -10,7 +10,7 @@ sync.mkdirSync(path.join(__dirname,'../.tmp'),{recursive:true});
 test('channel opt-in confirms the regular install action while history switches retain their own action',async()=>{
   const {confirmation}=require('../scripts/smoke-published-upgrade.cjs');
   for(const button of ['install-update','update-versions-install']){
-    const from='2.2.2',to=require('../package.json').version,clicked=[];
+    const from='2.2.3',to=require('../package.json').version,clicked=[];
     const element={hidden:false,disabled:false,scrollIntoView(){},getBoundingClientRect:()=>({x:0,y:0,width:100,height:30}),contains:node=>node===element};
     const context=vm.createContext({innerWidth:300,innerHeight:200,acceptance:{response:null,dialogs:[]},
       document:{getElementById:id=>{clicked.push(id);return id===button?element:null;},elementFromPoint:()=>element}});
@@ -134,7 +134,7 @@ test('candidate transport authenticates the release channel and preserves same-v
   assert.equal(state.state,'available',state.message);assert.equal(state.version,version);assert.equal(state.requiresConfirmation,false);
   assert.equal((await updater.install({candidateId:state.candidateId})).state,'restarting');
   assert.equal(preflight,1);assert.equal(applied,1);assert.equal(updater.key,keys.publicKey);
-  const stable=new module.exports.Updater({...options,current:'2.2.2',directory:path.join(directory,'stable-downloads')});
+  const stable=new module.exports.Updater({...options,current:'2.2.3',directory:path.join(directory,'stable-downloads')});
   const stableCheck=await stable.check({manual:true});
   if(version.includes('-')){
     assert.equal(stableCheck.state,'current','stable users are not silently moved to Preview');
@@ -259,7 +259,7 @@ test('baseline expectations respect old Linux support and published preview mani
   }
   for(const version of ['2.2.1','2.2.2-preview.1'])assert.deepEqual(baselinePolicy(version,'linux'),{state:'unsupported',includeCandidate:false,previewDiscoveryTested:false});
   for(const version of ['2.2.2-preview.2','2.2.2-preview.3','2.2.2-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true});
-  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.2',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
+  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.4',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);
