@@ -254,9 +254,11 @@ function refreshEntryAccounts(){
   accountsPanel?.clear();if($('accounts-dialog').open){renderAccountEntries();refreshSelectedAccounts();}
 }
 clientNavigation.onApplicationChange=(previous,provider,{host,loadList:readList=true}={})=>{
-  if(provider==='codex')selectedCodexEntry=host?.startsWith('codex:')?host:null;
-  if(host?.startsWith('codex:')){preferredWslEntry=host;listSource='all';}
-  if(host?.startsWith('wsl:')){preferredWslEntry=host;listSource='wsl';localStorage.setItem('codex-source-filter',listSource);}
+  if(provider==='codex'){
+    selectedCodexEntry=host?.startsWith('codex:')?host:null;
+    if(isCodexEntry(host))preferredWslEntry=host;
+    restoreCodexFilters(host);
+  }
   listGeneration++;saveDraft();if(host==='local'||isCodexEntry(host))currentHost=host;listRows=[];availableSources=[];listOffset=0;listHasMore=true;listComplete=false;listReadFinished=false;listFilterKey='';listRenderStamp='';sourceFilterStamp='';
   $('sessions').replaceChildren();$('host-errors').hidden=true;chatTimeline?.dispose();chatTimeline=null;currentId=null;state=null;renderCodexContext(null);workbench.reset();$('chat').hidden=true;$('welcome').hidden=false;$('app').classList.remove('chat-open');if(!browserNavigation.enabled())history.replaceState(null,'',location.pathname);browserNavigation.sync();
   $('new-chat').hidden=false;refreshEntryAccounts();renderSourceFilter();clientNavigation.syncReadAction?.();
@@ -264,7 +266,10 @@ clientNavigation.onApplicationChange=(previous,provider,{host,loadList:readList=
   if(provider==='codex'&&readList&&!$('app').hidden)return loadList(true).catch(e=>toast(e));
 };
 clientNavigation.onClientStates=clients=>{
-  const previousSource=listSource;renderSourceFilter();
+  const previousSource=listSource;
+  if(clientNavigation.provider==='codex'&&clientNavigation.wslSupported===true&&
+     (clientNavigation.codexEntry?.startsWith('wsl:')||window.BridgeDisplayPreferences?.getList(selectedCodexEntry||'codex','source')==='wsl'))listSource='wsl';
+  renderSourceFilter();
   if(previousSource!==listSource&&clientNavigation.provider==='codex'&&!$('app').hidden)loadList(true).catch(error=>toast(error));
   if(!currentId||clientNavigation.provider!=='codex')return;
   const codex=clients.find(row=>row.id==='codex'),entry=isCodexEntry(currentHost)?codexEntries().find(row=>row.id===currentHost):codex?.entries?.find(row=>row.id==='desktop')||codex;
@@ -558,15 +563,39 @@ function saveListSnapshot(filter){
     for(const old of keys.slice(0,-7))(window.BridgeLocalStateStorage||localStorage).removeItem(old);
   }catch{try{sessionStorage.setItem(key,snapshot);}catch{}}
 }
-$('list-mode').value=localStorage.getItem('list-mode')||'recent';
-$('list-mode').onchange=()=>{localStorage.setItem('list-mode',$('list-mode').value);loadList(true).catch(e=>toast(e));};
-listSource=clientNavigation.initialHost?.startsWith('wsl:')?'wsl':localStorage.getItem('codex-source-filter')||'all';
-if(!['all','desktop','cli','ide','wsl'].includes(listSource))listSource='all';
-$('source-filter').onchange=()=>{listSource=$('source-filter').value;localStorage.setItem('codex-source-filter',listSource);return loadList(true).catch(e=>toast(e));};
+function restoreCodexFilters(host){
+  const client=selectedCodexEntry||'codex',preferences=window.BridgeDisplayPreferences;
+  $('list-mode').value=preferences?.getList(client,'mode')||'recent';
+  listSource=host?.startsWith('wsl:')?'wsl':preferences?.getList(client,'source')||'all';
+  renderSourceFilter();
+}
+restoreCodexFilters(clientNavigation.initialHost);
+document.addEventListener('bridge-session-lists-restored',()=>{
+  if(clientNavigation.provider!=='codex'){
+    if(desktopSessions.provider!=='codex'){
+      desktopSessions.restoreListFilters(desktopSessions.providerViews.get(desktopSessions.provider));
+      desktopSessions.renderList();
+    }
+    return;
+  }
+  const before=currentListFilter();
+  restoreCodexFilters(clientNavigation.codexEntry);
+  if(before!==currentListFilter()&&!$('app').hidden)loadList(true).catch(e=>toast(e));
+});
+$('list-mode').onchange=()=>{
+  window.BridgeDisplayPreferences?.saveList(selectedCodexEntry||'codex','mode',$('list-mode').value);
+  return loadList(true).catch(e=>toast(e));
+};
+$('source-filter').onchange=()=>{
+  listSource=$('source-filter').value;
+  if(clientNavigation.codexEntry?.startsWith('wsl:'))clientNavigation.codexEntry=null;
+  window.BridgeDisplayPreferences?.saveList(selectedCodexEntry||'codex','source',listSource);
+  return loadList(true).catch(e=>toast(e));
+};
 function renderSourceFilter(){
   $('source-filter-label').hidden=false;
   const wsl=clientNavigation.wslSupported===true,stamp=BridgeI18n.locale()+':'+wsl;
-  if(clientNavigation.wslSupported===false&&listSource==='wsl'){listSource='all';localStorage.setItem('codex-source-filter',listSource);}
+  if(clientNavigation.wslSupported===false&&listSource==='wsl')listSource='all';
   if(stamp!==sourceFilterStamp){
     const options=[['all',t('全部会话')],['cli','CLI'],['ide','VS Code'],['desktop','APP'],...(wsl?[['wsl','WSL']]:[])];
     $('source-filter').replaceChildren(...options.map(([value,label])=>{const option=el('option','',label);option.value=value;return option;}));

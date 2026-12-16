@@ -36,6 +36,62 @@ async function open(page,connection,legacy){
 const remote=page=>page.evaluate(async()=> (await fetch('/api/display-preferences')).json());
 const font=(page,layout='narrow')=>page.evaluate(layout=>BridgeAppearance.get().chatLayouts[layout].fontSize,layout);
 
+test('session filters follow the gateway and entry without needing a list snapshot',async({page,context})=>{
+  const errors=[],profile='codex:'+'a'.repeat(32);
+  const prepare=async(view,target)=>{
+    view.on('pageerror',error=>errors.push(error.message));
+    await open(view,target);
+    await view.evaluate(()=>{
+      // Only the preference store uses the real listeners. Do not load any native clients.
+      loadList=async()=>{};
+      window.chooseList=async provider=>{
+        await clientNavigation.choose(provider,{loadList:false});
+        if(clientNavigation.provider==='codex')return;
+        const kinds=provider==='antigravity'?['app','ide']:['code','cowork'];
+        desktopSessions.rows=kinds.map(backend=>({backend,id:backend,title:backend,cwd:'/fixture'}));
+        desktopSessions.renderList();
+      };
+    });
+  };
+  const choose=(view,id)=>view.evaluate(id=>window.chooseList(id),id);
+  const select=(view,selector,value)=>view.locator(selector).selectOption(value,{force:true});
+  await prepare(page,proof.direct);
+  await select(page,'#source-filter','desktop');
+  await select(page,'#list-mode','project');
+  await choose(page,profile);
+  await expect(page.locator('#source-filter')).toHaveValue('all');
+  await select(page,'#source-filter','ide');
+  await choose(page,'claude');
+  await select(page,'.ds-surface','code');
+  await select(page,'.ds-list .list-mode select','project');
+  await choose(page,'antigravity');
+  await select(page,'.ds-surface','app');
+  await expect.poll(async()=> (await remote(page)).values['list-source:antigravity']?.value).toBe('app');
+  const cloud=await context.newPage();await prepare(cloud,proof.cloud);
+  for(const view of [cloud,page]){
+    await choose(view,'codex');
+    await expect(view.locator('#source-filter')).toHaveValue('desktop');
+    await expect(view.locator('#list-mode')).toHaveValue('project');
+    await choose(view,profile);
+    await expect(view.locator('#source-filter')).toHaveValue('ide');
+    await expect(view.locator('#list-mode')).toHaveValue('recent');
+    await choose(view,'claude');
+    await expect(view.locator('.ds-surface')).toHaveValue('code');
+    await expect(view.locator('.ds-list .list-mode select')).toHaveValue('project');
+    await expect(view.locator('.ds-list .session')).toHaveCount(1);
+    await choose(view,'antigravity');
+    await expect(view.locator('.ds-surface')).toHaveValue('app');
+    await expect(view.locator('.ds-list .list-mode select')).toHaveValue('recent');
+  }
+  await select(cloud,'.ds-surface','all');
+  await expect(page.locator('.ds-surface')).toHaveValue('all');
+  await expect(page.locator('.ds-list .session')).toHaveCount(2);
+  const other=await context.newPage();await prepare(other,proof.other);
+  await expect(other.locator('#source-filter')).toHaveValue('all');
+  await choose(other,'claude');await expect(other.locator('.ds-surface')).toHaveValue('all');
+  expect(errors).toEqual([]);
+});
+
 test('real authenticated origins share saved UI and toolbar styles while other gateways stay separate',async({page,context},info)=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await open(page,proof.direct,{fontSize:19});

@@ -26,6 +26,28 @@ class DisplayPreferencesTests(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.store = DisplayPreferences(self.directory)
 
+    def test_session_list_fields_survive_restart_and_merge_independently(self):
+        profile = 'claude:' + 'f' * 32
+        choices = {'list-source:codex': 'desktop', 'list-source:claude': 'code',
+                   'list-source:antigravity': 'app', 'list-source:' + profile: 'cowork',
+                   'list-mode:' + profile: 'project', 'list-mode:deepseek': 'recent'}
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            list(executor.map(self.store.update, [{'key': key, 'value': {'value': value}}
+                                                  for key, value in choices.items()]))
+        saved = DisplayPreferences(self.directory).snapshot()
+        self.assertEqual(saved['values'], {key: {'value': value} for key, value in choices.items()})
+        self.assertEqual(self.store.update({'key': 'list-source:claude', 'value': {'value': 'all'},
+                                            'ifAbsent': True}), saved)
+        for key, value in [('list-source:claude', {'value': 'desktop'}),
+                           ('list-source:codex:../../', {'value': 'cli'}),
+                           ('list-source:deepseek', {'value': 'code'}),
+                           ('list-mode:codex', {'value': 'recent', 'query': 'private'}),
+                           ('list-mode:zcode', {'value': []}),
+                           ('list-mode:antigravity', {'value': 'all'})]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.store.update({'key': key, 'value': value})
+        self.assertEqual(self.store.snapshot(), saved)
+
     def test_persistence_and_copy_boundaries(self):
         value = {'chatLayouts': {'narrow': {'fontSize': 19, 'actionOrder': ['quote', 'copy']}}}
         saved = self.store.update({'key': 'appearance', 'value': value})
@@ -191,7 +213,7 @@ class DisplayPreferencesHttpTests(unittest.TestCase):
         self.assertEqual(self.request(headers=self.auth), (200, updated))
         for server, auth in ((self.server, self.auth), (cloud, cloud_auth)):
             metadata = self.request(server, path='/api/auth', headers=auth)[1]
-            self.assertEqual(metadata['displayPreferences'], {'version': 1, 'gatewayId': saved['gatewayId'], 'sync': True})
+            self.assertEqual(metadata['displayPreferences'], {'version': 1, 'gatewayId': saved['gatewayId'], 'sync': True, 'sessionLists': True})
             self.assertIn('display-preferences', metadata['updateTopics'])
         self.server.auth.logout(self.auth['Cookie'].split('=', 1)[1])
         self.assertEqual(self.request(headers=self.auth)[0], 401)

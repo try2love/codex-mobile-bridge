@@ -514,7 +514,15 @@ test('project rows contain only the title while recent rows retain source and lo
  assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('small').textContent,'Ubuntu · /wsl');
  assert.equal(view.rowsRoot.querySelectorAll('.session').find(node=>node.dataset.id==='wsl').querySelector('.ds-session-type').textContent,'CLI · WSL');
 });
-test('Claude type choice survives provider switches but not loss of that type',async()=>{
+test('a partial list never erases the preferred Claude source',async()=>{
+ const {view}=fixture();await view.choose('claude',{loadList:false});
+ const code={id:'code',title:'Code',backend:'code'},cli={id:'cli',title:'CLI',backend:'cli'};
+ view.rows=[code,cli];view.renderList();view.surface.value='code';view.surface.onchange();
+ for(const partial of [[],[cli]]){view.rows=partial;view.renderList();assert.equal(view.surface.hidden,true);}
+ view.rows=[code,cli];view.renderList();assert.equal(view.surface.value,'code');
+ assert.deepEqual(view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['code']);
+});
+test('Claude type choice survives provider switches',async()=>{
  const ui=fixture();ui.setHandler(async url=>({sessions:url.includes('/claude/')?[{id:'code',title:'Code',backend:'code'},{id:'cowork',title:'Cowork',backend:'cowork'}]:[]}));await ui.view.choose('claude');ui.view.surface.value='cowork';ui.view.surface.onchange();await ui.view.choose('deepseek');assert.equal(ui.view.surface.hidden,true);await ui.view.choose('claude');assert.equal(ui.view.surface.value,'cowork');assert.deepEqual(ui.view.rowsRoot.querySelectorAll('.session').map(n=>n.dataset.id),['cowork']);
 });
 test('workspace tabs use the real Workbench provider routes and split behavior',async()=>{

@@ -18,6 +18,35 @@ async function ready(page, scenario = 'success') {
   });
 }
 
+test('session filters survive a cold list without gateway sync across browser and mobile shells',async({browser,baseURL})=>{
+  for(const host of ['browser','iOS','Android','HarmonyOS']){
+    const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,
+      ...(host==='browser'?{}:{userAgent:'BridgeMobile/1.0-'+host})});
+    try{
+      await context.route('**/*',route=>new URL(route.request().url()).origin===baseURL?route.continue():route.abort());
+      const page=await context.newPage(),errors=[];
+      page.on('pageerror',error=>errors.push(error.message));
+      const lists=[];
+      page.on('request',request=>{
+        const url=new URL(request.url());
+        if(url.pathname==='/api/sessions')lists.push([url.searchParams.get('source'),url.searchParams.get('order')]);
+      });
+      await ready(page,'session-menu');
+      await expect(page.locator('#sessions .session').first()).toBeVisible();
+      expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host==='HarmonyOS'?'harmony':host.toLowerCase());
+      await page.locator('#source-filter').selectOption('desktop');
+      await page.locator('#list-mode').selectOption('project');
+      await expect.poll(()=>lists.at(-1)).toEqual(['desktop','project']);
+      await page.evaluate(()=>clearListSnapshot());
+      lists.length=0;await page.reload();
+      await expect(page.locator('#source-filter')).toHaveValue('desktop');
+      await expect(page.locator('#list-mode')).toHaveValue('project');
+      await expect.poll(()=>lists[0]).toEqual(['desktop','project']);
+      expect(errors).toEqual([]);
+    }finally{await context.close();}
+  }
+});
+
 test('dismissed navigation recovers reads without pageshow or a document replacement',async({page})=>{
   await ready(page,'session-menu');
   await page.evaluate(()=>{
