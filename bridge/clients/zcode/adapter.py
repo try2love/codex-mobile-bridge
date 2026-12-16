@@ -420,6 +420,12 @@ class ZCodePrototype(ZCodeDesktop):
         self._adopt_process(owner)
         self.application_create = result.get('canCreate') is True
 
+    def desktop_reloaded(self, owner, *, can_create):
+        # The OS process survives a renderer reload, its conversation leases do not.
+        self.release_window()
+        self._adopt_process(None)
+        self._confirm_application(owner, {'ready': True, 'canCreate': can_create})
+
     def start_private_application(self, owner):
         # Only the verified gateway-owned original may enter this state. Inventory
         # observations never launch an App, acquire a chat, or send a command.

@@ -68,13 +68,14 @@ def activate(manager, ticket):
         result = pipe.call({'expectedProcess': owner, 'action': action, 'body': body})
         return result if isinstance(result, dict) else {}
 
-    prepare = invoke('login-prepare', identity)
+    target = {**identity, 'pluginWorkspace': str(Path(descriptor['dataDirectory']).parent/'plugin-workspace')}
+    prepare = invoke('login-prepare', target)
     if prepare.get('state') == 'busy':
         raise ValueError(BUSY)
     if prepare.get('state') != 'prepared' or type(prepare.get('hasRuntime')) is not bool:
         raise ValueError(UNSUPPORTED)
     state = _check_owner(manager, pipe, owner, descriptor)
-    if prepare['hasRuntime'] or state.get('runtimePids'):
+    if (prepare['hasRuntime'] and prepare.get('audited') is not True) or state.get('runtimePids'):
         adapter = manager.adapters['zcode']
         if getattr(adapter, 'pipe', None) is not pipe:
             raise ValueError(BUSY)
@@ -86,7 +87,7 @@ def activate(manager, ticket):
     try:
         # Unknown delivery is read-only from here. Never replay a mutation.
         try:
-            result = invoke('login-commit', {**grant, **identity})
+            result = invoke('login-commit', {**grant, **target})
         except (ValueError, OSError, EOFError, RuntimeError):
             result = {}
         error = {'changed': CHANGED, 'busy': BUSY, 'unsupported': UNSUPPORTED,
@@ -102,6 +103,9 @@ def activate(manager, ticket):
                 continue  # The original renderer is reloading.
             if proof.get('state') == 'verified':
                 _check_owner(manager, pipe, owner, descriptor)
+                adapter = manager.adapters['zcode']
+                if getattr(adapter, 'pipe', None) is pipe:
+                    adapter.desktop_reloaded(owner, can_create=proof.get('canCreate') is True)
                 return {'verified': True}
             if proof.get('state') in ('changed', 'unsupported'):
                 break

@@ -212,7 +212,7 @@ class PipeTransport:
             return self._rpc(method, params, deadline, session)
 
         try:
-            if request["action"] == "login-commit":
+            if request["action"] in ("login-prepare", "login-commit", "login-verify"):
                 return self._desktop_login(page, request)
             if needs_workspace_registry(request):
                 bind_workspace_registry(page, request)
@@ -249,11 +249,22 @@ class PipeTransport:
                 "arguments": [{"value": request}],
             })
             result = reply["result"]["value"]
-            if not isinstance(result, dict) or result.get("state") not in (
-                    "applied", "restored", "changed", "busy", "unsupported", "unknown"):
+            allowed = {
+                "login-prepare": ("prepared", "busy", "unsupported"),
+                "login-commit": ("applied", "restored", "changed", "busy", "unsupported", "unknown"),
+                "login-verify": ("verified", "waiting", "changed", "unsupported"),
+            }
+            if not isinstance(result, dict) or result.get("state") not in allowed[request["action"]]:
                 raise ValueError(failed)
             if result["state"] == "applied":
                 page("Page.reload", {})
+            if result["state"] == "prepared" and type(result.get("hasRuntime")) is bool:
+                receipt = {"state": "prepared", "hasRuntime": result["hasRuntime"]}
+                if result.get("audited") is True:
+                    receipt["audited"] = True
+                return receipt
+            if result["state"] == "verified":
+                return {"state": "verified", "canCreate": result.get("canCreate") is True}
             return {"state": result["state"]}
         except Exception:
             raise ValueError(failed) from None

@@ -35,8 +35,38 @@ for(const provider of ['bigmodel','zai'])test('private '+provider+' switch verif
   assert.deepEqual(await f.request('login-verify',f.identity),{state:'waiting'});
   globalThis.window={};
   assert.deepEqual(await f.request('login-verify',f.identity),{state:'verified'});
+  f.services.oauthService.restoreCachedSessionState=async()=>assert.fail('never restore a different login');
   assert.deepEqual(await f.request('login-verify',{...f.identity,user:'someone'}),{state:'changed'});
   assert.deepEqual(await f.request('login-commit',f.grant),{state:'changed'});
+});
+test('desktop switch audits existing workspaces without acquiring a chat and rechecks busy state before writing',async()=>{
+  const f=signInFixture();
+  const pluginWorkspace='/home/.zcode/plugin-workspace';
+  f.agent.collectLocalRuntimeChildProcesses=async()=>[
+    {pid:1,workspacePath:pluginWorkspace},{pid:2,workspacePath:'/project'},{pid:3,lane:'mcp-status',workspacePath:'/project'}];
+  f.agent.getWorkspaceRuntimeIdentity=async args=>{
+    assert.deepEqual(args,{workspacePath:'/project',runtimePolicy:'existing-only'});
+    return {processId:2,workspaceKey:'/project',identity:'session-host'};
+  };
+  f.agent.listSessions=async args=>{
+    assert.equal(args.runtimePolicy,'existing-only');
+    return [{sessionId:'sess-test'}];
+  };
+  let busy=false;
+  f.agent.readSession=async args=>{
+    assert.equal(args.runtimePolicy,'existing-only');
+    return {session:{sessionId:'sess-test'},runtime:{pendingRequestIds:[]},
+      projection:{status:'idle',pendingPermissions:busy?['approval']:[],activeToolCalls:[],backgroundJobs:[]}};
+  };
+  const ready=await f.request('login-prepare',{...f.identity,pluginWorkspace});
+  assert.deepEqual(ready,{state:'prepared',hasRuntime:true,audited:true});
+  busy=true;
+  assert.deepEqual(await f.request('login-commit',{...f.grant,pluginWorkspace}),{state:'busy'});
+  assert.deepEqual(f.writes,[]);
+  busy=false;
+  f.agent.listSessions=async()=>[];
+  assert.deepEqual(await f.request('login-prepare',{...f.identity,pluginWorkspace}),{state:'busy'});
+  assert.deepEqual(f.calls,[]);
 });
 test('desktop sign-in rolls back a failed save inside the original app and never exports prior values',async()=>{
   const f=signInFixture(),store=f.services.credentialService,save=store.save;

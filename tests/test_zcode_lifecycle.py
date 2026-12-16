@@ -82,7 +82,14 @@ class ZCodeLifecycleTests(unittest.TestCase):
     def test_verified_switch_queries_receipt_without_replaying_or_changing_relay(self):
         pipe, request = self.desktop_sign_in()
         initial = json.dumps(self.manager.config, sort_keys=True)
+        adapter = self.manager.adapters['zcode']
+        adapter._adopt_process(pipe.owner())
+        adapter.sid = 'sess_old'
+        adapter.bindings['/old'] = {'processId': 123}
         self.assertEqual(self.manager.control(request), {'verified': True})
+        self.assertIsNone(adapter.sid)
+        self.assertEqual(adapter.bindings, {})
+        self.assertEqual(adapter.application_owner, pipe.owner())
         self.assertEqual([c.args[0]['action'] for c in pipe.call.call_args_list],
                          ['login-prepare','login-commit','login-verify'])
         self.assertEqual(json.dumps(self.manager.config, sort_keys=True), initial)

@@ -92,12 +92,17 @@ class PipeTests(unittest.TestCase):
                     self.assertEqual(params['arguments'][0]['value']['body']['desktop'], 'fixture-data')
                     if fail:
                         raise ValueError('fixture-data')
-                    return {'result':{'value':{'state':'applied','secret':'fixture-data'}}}
+                    return {'result':{'value':{**receipt,'secret':'fixture-data'}}}
                 return {}
             rpc.side_effect = invoke
             request = {'action':'login-commit','body':{'desktop':'fixture-data'}}
             fail = False
+            receipt = {'state': 'prepared', 'hasRuntime': False}
+            self.assertEqual(transport.call({**request, 'action': 'login-prepare'}), receipt)
+            receipt = {'state': 'applied'}
             self.assertEqual(transport.call(request), {'state':'applied'})
+            receipt = {'state': 'verified', 'canCreate': True}
+            self.assertEqual(transport.call({**request, 'action': 'login-verify'}), receipt)
             fail = True
             with self.assertRaisesRegex(ValueError, '未能核验') as caught:
                 transport.call(request)
