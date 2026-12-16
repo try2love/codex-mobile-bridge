@@ -553,7 +553,7 @@ class RemoteAdapterContract(unittest.TestCase):
         live = events[:1] + [result('R1')] + events[1:] + [result('R2'),
             {'type': 'assistant', 'uuid': 'new', 'message': {'role': 'assistant', 'content': 'not saved'}}]
         owned = SimpleNamespace(origin=row['origin'], process=Mock(), error=None,
-            condition=threading.Condition(), events=live, pending={}, active=False,
+            condition=threading.Condition(), events=live, pending={}, active=False, finished=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
         self.cli.owned[sid] = owned

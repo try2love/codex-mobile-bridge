@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 ERROR_MESSAGES = {
     'identity_changed': '账号身份已变化，请刷新后重新选择',
     'external_change': '原生配置已被外部修改，请使用原工具处理',
-    'runtime_running': '此 WSL 配置仍有客户端或共享服务运行，无法保证重新载入认证；请先在原终端退出后切换',
+    'runtime_running': '请先在原终端退出使用此配置的客户端或共享服务，再切换账号。',
     'runtime_unknown': '无法核验 WSL 进程状态，暂不能切换账号',
     'custom_routing': '原生配置包含其他共享认证提供商或不支持的路由，历史会话可能固定此路由，请使用原 CLI 管理',
     'static_capture_notice': '此接入包含附加认证；首次切换时将完整保留，之后可恢复。',
@@ -179,7 +179,7 @@ def runtime_blockers(provider, directory, verified_updaters=()):
                         expected = next((row for row in verified_updaters if row.get('pid') == int(process.name)), None)
                         if codex_updater(process, executable, args, env, directory, expected):
                             continue
-                    return ['此 WSL 配置仍有客户端或共享服务运行，无法保证重新载入认证；请先在原终端退出后切换']
+                    return [ERROR_MESSAGES['runtime_running']]
             except FileNotFoundError:
                 if not process.exists():
                     continue
@@ -351,10 +351,13 @@ class AccountStore:
                 raise AccountError('接入标识无效')
             if row and self.store.get('activeId') == identifier:
                 raise AccountError(ERROR_MESSAGES['active_edit'])
+            scheme = value.get('authScheme', 'x-api-key')
+            if row and not value.get('apiKey') and (row['baseUrl'] != url.rstrip('/') or
+                    self.provider == 'claude' and row.get('authScheme', 'x-api-key') != scheme):
+                raise AccountError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
             key = value.get('apiKey') or (row or {}).get('key')
             if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(c in key for c in '\0\r\n'):
                 raise AccountError('API Key 无效')
-            scheme = value.get('authScheme', 'x-api-key')
             if scheme not in ('x-api-key', 'bearer'):
                 raise AccountError('认证方式无效')
             saved = {'id': identifier, 'kind': 'api', 'name': name.strip(), 'baseUrl': url.rstrip('/'),

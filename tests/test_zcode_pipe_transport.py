@@ -75,6 +75,40 @@ def normal(transport, msg):
 
 @unittest.skipUnless(os.name == "posix", "POSIX byte pipe fixture")
 class PipeTests(unittest.TestCase):
+    def test_desktop_signin_is_a_guarded_argument_and_exceptions_are_redacted(self):
+        with peer(normal) as (transport, _), patch.object(transport, '_rpc') as rpc:
+            target = {'type':'page','url':transport.window_url,'targetId':'x'}
+            def invoke(method, params, *args):
+                if method == 'Target.getTargets':
+                    return {'targetInfos':[target]}
+                if method == 'Target.attachToTarget':
+                    return {'sessionId':'session'}
+                if method == 'Runtime.evaluate':
+                    self.assertNotIn('fixture-data', params['expression'])
+                    return {'result':{'objectId':'original'}}
+                if method == 'Runtime.callFunctionOn':
+                    self.assertNotIn('fixture-data', params['functionDeclaration'])
+                    self.assertIn(transport.window_url, params['functionDeclaration'])
+                    self.assertEqual(params['arguments'][0]['value']['body']['desktop'], 'fixture-data')
+                    if fail:
+                        raise ValueError('fixture-data')
+                    return {'result':{'value':{**receipt,'secret':'fixture-data'}}}
+                return {}
+            rpc.side_effect = invoke
+            request = {'action':'login-commit','body':{'desktop':'fixture-data'}}
+            fail = False
+            receipt = {'state': 'prepared', 'hasRuntime': False}
+            self.assertEqual(transport.call({**request, 'action': 'login-prepare'}), receipt)
+            receipt = {'state': 'applied'}
+            self.assertEqual(transport.call(request), {'state':'applied'})
+            receipt = {'state': 'verified', 'canCreate': True}
+            self.assertEqual(transport.call({**request, 'action': 'login-verify'}), receipt)
+            fail = True
+            with self.assertRaisesRegex(ValueError, '未能核验') as caught:
+                transport.call(request)
+            self.assertNotIn('fixture-data', str(caught.exception))
+            self.assertEqual(sum(c.args[0]=='Page.reload' for c in rpc.call_args_list),1)
+
     def test_cold_application_probe_waits_for_a_missing_window_but_rejects_ambiguous_targets(self):
         with peer(normal) as (transport, _), patch.object(transport, '_rpc') as rpc:
             rpc.return_value = {'targetInfos': []}

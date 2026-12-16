@@ -6,7 +6,13 @@ function secretControl(input){
   input.parentNode.insertBefore(wrap,input);wrap.append(input);
   const eye=document.createElement('button');eye.type='button';eye.className='secret-eye';
   eye.innerHTML='<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
-  function label(){eye.setAttribute('aria-label',t(input.type==='password'?'显示凭据':'隐藏凭据'));eye.setAttribute('aria-pressed',String(input.type!=='password'));eye.title=t(input.type==='password'?'显示凭据':'隐藏凭据');}
+  function label(){
+    const key=input.type==='password'?'显示凭据':'隐藏凭据';
+    eye.dataset.i18nAriaLabel=eye.dataset.i18nTitle=key;
+    eye.title=BridgeI18n.t(key);
+    eye.setAttribute('aria-label',eye.title);
+    eye.setAttribute('aria-pressed',String(input.type!=='password'));
+  }
   eye.onclick=()=>{input.type=input.type==='password'?'text':'password';label();};label();wrap.append(eye);
 }
 function submittedSecret(id){return $(id).value===savedSecretValues.get(id)?'':$(id).value;}

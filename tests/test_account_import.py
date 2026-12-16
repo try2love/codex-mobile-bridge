@@ -58,6 +58,41 @@ class ImportTests(unittest.TestCase):
         self.manager.import_account({'candidateId':row['id']})
         self.assertEqual(len(self.manager.index['accounts']),1)
 
+    def test_explicit_auth_file_is_previewed_without_cli_or_sibling_files_and_rechecked(self):
+        claims = base64.urlsafe_b64encode(json.dumps({'sub': 'fixture', 'email': 'fixture@example.test'}).encode()).decode().rstrip('=')
+        auth = {'tokens': {'account_id': 'org', 'id_token': 'e30.'+claims+'.sig',
+                           'access_token': 'access-secret', 'refresh_token': 'refresh-secret'}}
+        path = self.root/'fixture-auth.json'
+        private_json(path, auth)
+        before = self.manager.snapshot_files()
+        with patch('bridge.features.accounts.accounts.ManagedRPC', side_effect=AssertionError('folder scan')):
+            value = self.manager.control({'action': 'scanAuth', 'source': str(path)})
+            row, = value['discovery']['candidates']
+            self.assertEqual(row['email'], 'fixture@example.test')
+            self.assertFalse(row['imported'])
+            self.assertNotIn('secret', json.dumps(value))
+            self.assertNotIn('auth', self.manager.candidates[row['id']])
+            self.assertNotIn('discovery', self.manager.public())
+            self.assertEqual(self.manager.index['accounts'], [])
+            private_json(path, {**auth, 'last_refresh': 'changed'})
+            with self.assertRaisesRegex(ValueError, '重新选择'):
+                self.manager.control({'action': 'import', 'candidateId': row['id']})
+            updated = self.manager.scan_auth({'source': str(path)})['discovery']['candidates'][0]
+            self.manager.control({'action': 'import', 'candidateId': updated['id']})
+            duplicate = self.manager.scan_auth({'source': str(path)})['discovery']['candidates'][0]
+            self.assertTrue(duplicate['imported'])
+            self.assertEqual(self.manager.snapshot_files(), before)
+            self.assertIsNone(self.manager.index['activeId'])
+            self.assertEqual(len(self.manager.index['accounts']), 1)
+
+    def test_rejects_unsafe_or_non_login_files_before_import(self):
+        path = self.root/'login.json'
+        for blob in ('{}', '[]', '{"tokens":"secret"}', '{"OPENAI_API_KEY":"temp"}', 'x'*262145):
+            path.write_text(blob)
+            with self.assertRaisesRegex(ValueError, 'auth.json'):
+                self.manager.scan_auth({'source': str(path)})
+        self.assertFalse(self.manager.index['accounts'])
+
     def test_missing_environment_and_extra_headers_are_reported_without_partial_import(self):
         for definition in ({'env_key':'MISSING'}, {'http_headers':{'X-Extra':'fixture'}}, {'wire_api':'chat'}):
             row = self.scan(self.config(**definition))['discovery']['candidates'][0]

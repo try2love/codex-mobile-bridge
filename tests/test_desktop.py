@@ -57,7 +57,8 @@ class DesktopTests(unittest.TestCase):
         path.write_text(json.dumps(original))
         before = self.desktop.config()
         result = self.desktop.auth_settings({'username': ' operator ', 'sessionHours': 0})
-        self.assertEqual(result['auth'], {'username': 'operator', 'mode': 'password', 'sessionHours': 0})
+        self.assertEqual(result['auth'], {'username': 'operator', 'mode': 'password', 'sessionHours': 0,
+                                          'rememberHours': 168, 'mobileHours': 0})
         self.assertEqual(self.desktop.config()['auth']['username'], 'operator')
         self.assertEqual(self.desktop.config()['auth']['sessionHours'], 0)
         self.assertEqual(self.desktop.config()['auth']['hash'], before['auth']['hash'])
@@ -416,6 +417,34 @@ class DesktopTests(unittest.TestCase):
         self.desktop.save(value)
         self.assertIsNone(Auth(self.desktop.config()['auth'], self.directory).get(phone))
 
+    def test_duration_settings_are_scoped_validated_and_compatible_with_old_saves(self):
+        before = self.value()
+        original = self.desktop.config()['auth']
+        self.assertEqual(before['auth']['rememberHours'], 168)
+        self.assertEqual(before['auth']['mobileHours'], 0)
+        self.desktop.auth_settings({'mobileHours': 24})
+        result = self.desktop.auth_settings({'rememberHours': 72})
+        self.assertEqual(result['auth'], {**before['auth'], 'mobileHours': 24, 'rememberHours': 72})
+        self.assertEqual(result['passwordRevision'], before['passwordRevision'])
+        self.assertEqual(self.desktop.config()['auth']['hash'], original['hash'])
+        for key in ('mobileHours', 'rememberHours'):
+            del before['auth'][key]
+        saved = self.desktop.save(before)
+        self.assertEqual(saved['auth'], result['auth'])
+        saved['auth'].update(rememberHours=0, mobileHours=87600)
+        self.assertEqual(self.desktop.save(saved)['auth'], saved['auth'])
+        previous = self.desktop.config_path.read_bytes()
+        for key in ('mobileHours', 'rememberHours'):
+            for value in (-1, 87601, False, None, '5', 1.5):
+                with self.subTest(key=key, value=value):
+                    with self.assertRaises(FieldError):
+                        self.desktop.auth_settings({key: value})
+                    with self.assertRaises(FieldError):
+                        self.desktop.save({**saved, 'auth': {**saved['auth'], key: value}})
+                    with self.assertRaises(ValueError):
+                        Auth({**original, key: value})
+                    self.assertEqual(self.desktop.config_path.read_bytes(), previous)
+
     def test_login_duration_roundtrip_and_invalid_save_is_atomic(self):
         value = self.value()
         self.assertEqual(value['auth']['sessionHours'], 12)
@@ -476,6 +505,44 @@ class DesktopTests(unittest.TestCase):
         with patch('bridge.app.desktop.publish_webhook', side_effect=WebhookDeliveryError('飞书未接受通知（19021：签名或时间无效）')):
             with self.assertRaisesRegex(ValueError, '19021'):
                 self.desktop.test_notification({'channel': 'webhook'})
+
+    def test_only_current_initial_password_can_be_viewed_in_the_local_dialog(self):
+        state = self.value()
+        path = self.directory/'首次登录.txt'
+        request = {'channel': 'login', 'dataDir': state['dataDir'], 'passwordRevision': state['passwordRevision']}
+        password = path.read_text(encoding='utf-8').split('密码：')[1].strip()
+        self.assertNotIn(password, json.dumps(state))
+        self.assertNotIn('password', self.desktop.read_credentials({}))
+        self.assertEqual(self.desktop.read_credentials(request), {'password': password})
+        if os.name != 'nt':
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                self.desktop.read_credentials(request)
+            path.chmod(0o600)
+            original = path.rename(self.directory/'original')
+            path.symlink_to(original)
+            with self.assertRaises(ValueError):
+                self.desktop.read_credentials(request)
+            path.unlink()
+            original.rename(path)
+        for changes in ({'dataDir': 'elsewhere'}, {'passwordRevision': 'old'}, {'id': 'connection'}):
+            with self.assertRaises(ValueError):
+                self.desktop.read_credentials({**request, **changes})
+        path.write_text('密码：wrong-candidate\n', encoding='utf-8')
+        with self.assertRaises(ValueError) as error:
+            self.desktop.read_credentials(request)
+        self.assertNotIn('wrong-candidate', str(error.exception))
+        path.unlink()
+        with self.assertRaises(ValueError):
+            self.desktop.read_credentials(request)
+        path.write_text('密码：' + password + '\n', encoding='utf-8')
+        path.chmod(0o600)
+        state['auth']['password'] = 'test-only-new-password'
+        self.desktop.save(state)
+        path.write_text('密码：' + password + '\n', encoding='utf-8')
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            self.desktop.read_credentials({**request, 'passwordRevision': self.value()['passwordRevision']})
 
     def test_webhook_url_reveal_requires_explicit_private_credentials_request(self):
         from bridge.features.notifications.channels import save_settings

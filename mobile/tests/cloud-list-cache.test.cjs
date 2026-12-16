@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const root=path.resolve(__dirname,'../..');
 const app=fs.readFileSync(path.join(root,'web/shell/app.js'),'utf8');
 const host=fs.readFileSync(path.join(root,'mobile/shared/cloud/src/host.js'),'utf8');
-const functions=app.slice(app.indexOf('function listAuthIdentity('),app.indexOf("$('list-mode').value="));
+const functions=app.slice(app.indexOf('function listAuthIdentity('),app.indexOf('function restoreCodexFilters('));
 function storage(map=new Map()){return {get length(){return map.size;},key:i=>[...map.keys()][i],getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k)};}
 function page(port,disk){
  const localStorage=storage(),sessionStorage=storage();

@@ -48,7 +48,9 @@ class Pairing:
                 expires = now + self.TTL
                 self.grants[identifier] = {'origin': origin, 'digest': hashlib.sha256(token.encode()).digest(),
                                            'expires': expires, 'used': False}
-                return {'id': identifier, 'url': origin + '/#pair=' + token, 'expires': expires, 'state': 'active'}
+                # Saved settings can differ from the policy used when this gateway redeems the code.
+                return {'id': identifier, 'url': origin + '/#pair=' + token, 'expires': expires,
+                        'state': 'active', 'mobileHours': self.auth.mobile_hours}
             identifier = value.get('id')
             grant = self.grants.get(identifier) if isinstance(identifier, str) else None
             if action == 'revoke':

@@ -22,6 +22,10 @@
 <script defer src="../web/features/clients/client-lifecycle.js"></script>
 <script defer src="../web/shared/creation-model-picker.js"></script>
 <script defer src="features/clients/desktop-sessions.js"></script>
+<link rel="stylesheet" href="features/clients/enrollment.css">
+<script defer src="features/clients/api-import.js"></script>
+<script defer src="features/clients/enrollment.js"></script>
+<script defer src="features/clients/settings.js"></script>
 <script defer src="features/clients/harness.js"></script>
 <script defer src="shell/layout.js"></script>
 <script defer src="../web/shared/quota-continuation.js"></script>
@@ -348,12 +352,19 @@
   <details class="ui-card notice-watches" id="notice-watches">
     <summary class="row-title" data-i18n="已关注聊天">已关注聊天</summary>
     <div class="watch-list" id="watches"></div>
-    <p class="notice-caption" data-i18n="在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。">在手机端添加监控；在这里管理完成通知或删除监控。删除监控不会删除会话。</p>
+    <p class="notice-caption" data-i18n="在手机端开启聊天提醒后，可在这里管理通知。">在手机端开启聊天提醒后，可在这里管理通知。</p>
   </details>
 </section>
-<section data-panel="advanced" class="maintenance ui-scope ui-stack" hidden>
+<nav class="maintenance ui-scope" id="maintenance-tabs" aria-label="应用与维护" data-i18n-aria-label="应用与维护" hidden>
+  <div class="ui-segment">
+    <button type="button" data-jump="advanced" aria-controls="maintenance-general" aria-pressed="true" data-i18n="常规">常规</button>
+    <button type="button" data-jump="updates" aria-controls="maintenance-updates" aria-pressed="false"><span data-i18n="更新">更新</span><span id="home-upd-badge" hidden></span></button>
+    <button type="button" data-jump="logs" aria-controls="maintenance-logs" aria-pressed="false" data-i18n="日志">日志</button>
+  </div>
+  <button type="button" class="btn is-pill is-soft" id="refresh-logs" hidden data-i18n="刷新日志">刷新日志</button>
+</nav>
+<section id="maintenance-general" data-panel="advanced" class="maintenance ui-scope ui-stack" hidden>
     <div class="ui-group">
-      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="常规">常规</h2></div>
       <div class="ui-card squircle">
         <label class="entity-row" id="login-startup-setting" hidden>
           <span class="row-text">
@@ -390,36 +401,10 @@
         </button>
       </div>
     </div>
-
-    <div class="ui-group">
-      <div class="ui-small-title-row"><h2 class="ui-small-title" data-i18n="维护">维护</h2></div>
-      <div class="ui-card squircle">
-        <button type="button" class="entity-row" data-jump="updates">
-          <span class="row-text">
-            <span class="row-title-line">
-              <span class="row-title" data-i18n="软件更新">软件更新</span>
-              <span class="ui-badge is-blue" id="home-upd-badge" hidden></span>
-            </span>
-            <span class="row-caption tabular" id="home-upd-caption"></span>
-          </span>
-          <span class="row-end">
-            <span class="row-value tabular" id="home-upd-value"></span>
-            <span class="chevron" aria-hidden="true">›</span>
-          </span>
-        </button>
-
-        <button type="button" class="entity-row" data-jump="logs">
-          <span class="row-text">
-            <span class="row-title" data-i18n="网关运行日志">网关运行日志</span>
-          </span>
-          <span class="row-end"><span class="chevron" aria-hidden="true">›</span></span>
-        </button>
-      </div>
-    </div>
   </section>
 
-<section id="codex-paths" data-panel="accounts" data-client-config="codex" hidden>
-<article><details class="runtime-paths" id="codex-home-container"><summary><span data-i18n="高级路径设置（通常无需修改）">高级路径设置（通常无需修改）</span></summary><p class="hint"><span data-i18n="Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。">Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。</span></p><label><span data-i18n="Codex 数据目录">Codex 数据目录</span><div class="path"><input id="codex-home"><button type="button" data-pick="codex-home" data-kind="folder"><span data-i18n="选择">选择</span></button></div></label><label><span data-i18n="桌面 IPC 地址">桌面 IPC 地址</span><input id="ipc-path" placeholder="留空自动发现；Windows 可填写命名管道" data-i18n-placeholder="留空自动发现；Windows 可填写命名管道"></label><label><span data-i18n="Codex 可执行文件">Codex 可执行文件</span><div class="path"><input id="codex-bin" placeholder="留空自动发现" data-i18n-placeholder="留空自动发现"><button type="button" data-pick="codex-bin" data-kind="file"><span data-i18n="选择">选择</span></button></div></label><p class="hint"><span data-i18n="网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。">网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。</span></p></details></article>
+<section id="codex-paths" data-panel="accounts" data-client-config="codex" data-client-pane="program" hidden>
+<article><section class="runtime-paths" id="codex-home-container"><h3 data-i18n="高级路径设置">高级路径设置</h3><p class="hint"><span data-i18n="Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。">Codex 程序与 IPC 地址会自动发现；仅在自动发现失败或使用自定义环境时修改。</span></p><label><span data-i18n="Codex 数据目录">Codex 数据目录</span><div class="path"><input id="codex-home"><button type="button" data-pick="codex-home" data-kind="folder"><span data-i18n="选择">选择</span></button></div></label><label><span data-i18n="桌面 IPC 地址">桌面 IPC 地址</span><input id="ipc-path" placeholder="留空自动发现；Windows 可填写命名管道" data-i18n-placeholder="留空自动发现；Windows 可填写命名管道"></label><label><span data-i18n="Codex 可执行文件">Codex 可执行文件</span><div class="path"><input id="codex-bin" placeholder="留空自动发现" data-i18n-placeholder="留空自动发现"><button type="button" data-pick="codex-bin" data-kind="file"><span data-i18n="选择">选择</span></button></div></label><p class="hint"><span data-i18n="网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。">网络和运行路径在网关停止后可修改。模型、提供商和 Skill 沿用原 Codex 会话设置。</span></p></section></article>
 </section>
 <div id="save-bar" class="save-bar" hidden><details id="dirty-details"><summary class="dirty-status"><span id="dirty-dot" class="dirty-dot" hidden aria-hidden="true"></span><span id="dirty-label" aria-live="polite"><span data-i18n="配置已保存">配置已保存</span></span></summary><div id="dirty-fields"></div></details><button id="save" class="primary" type="submit"><span data-i18n="保存配置">保存配置</span></button></div></form>
 <section data-panel="devices" id="devices-page" class="ui-scope" hidden>
@@ -430,11 +415,11 @@
 <section data-panel="accounts" hidden><article id="accounts-content"></article><section id="quota-continue-setting" class="accounts-quota-continuation" hidden><label class="check"><input id="quota-continue-enabled" type="checkbox" role="switch" disabled aria-describedby="quota-continue-hint"><span data-i18n="额度恢复后自动继续">额度恢复后自动继续</span></label><p id="quota-continue-hint" class="hint" data-i18n="默认关闭。适用于本机默认 Codex 桌面账号的额度中断任务；可排除具体聊天。">默认关闭。适用于本机默认 Codex 桌面账号的额度中断任务；可排除具体聊天。</p><p id="quota-continue-status" class="account-muted hint" role="status" aria-live="polite"></p><p id="quota-continue-error" class="error" role="status"></p><div id="quota-continue-tasks" hidden></div></section></section>
 
 <section data-panel="desktop-sessions" id="desktop-connections" hidden>
-<article><h2>DeepSeek Harness</h2><div class="client-auto-setup"><p data-i18n="自动沿用 Harness 已有账号、模型和工作目录。">自动沿用 Harness 已有账号、模型和工作目录。</p><p data-desktop-status="deepseek" role="status" data-i18n="正在检查接入…">正在检查接入…</p><div class="actions"><button class="primary" data-desktop-action="scan" type="button" data-i18n="重新扫描">重新扫描</button></div></div><details class="guide-more"><summary data-i18n="高级：连接诊断与自定义目录">高级：连接诊断与自定义目录</summary><label><span data-i18n="Harness 数据目录">Harness 数据目录</span><input data-deepseek-home spellcheck="false" aria-label="Harness 数据目录" data-i18n-aria-label="Harness 数据目录"></label><p class="hint" data-i18n="使用 Harness 已有的数据目录，通常为用户目录下的 .dsh；用于读取账号、模型和会话，并管理接入插件。">使用 Harness 已有的数据目录，通常为用户目录下的 .dsh；用于读取账号、模型和会话，并管理接入插件。</p><div class="actions"><button data-desktop-choose type="button" data-i18n="选择目录">选择目录</button><button data-desktop-action="install-deepseek" type="button" data-i18n="重新安装接入插件">重新安装接入插件</button><button data-desktop-action="remove-deepseek" type="button" data-i18n="移除接入插件">移除接入插件</button></div></details><details class="guide-more" data-deepseek-manual><summary data-i18n="第三方客户端：手动安装与绑定">第三方客户端：手动安装与绑定</summary><p class="hint" data-i18n="导出插件包，在第三方 DSH 客户端中本地安装并重新加载；然后选择当前档案下 codex-mobile-bridge/binding.json。切换前请先仅停用 DSH 手机接入。">导出插件包，在第三方 DSH 客户端中本地安装并重新加载；然后选择当前档案下 codex-mobile-bridge/binding.json。切换前请先仅停用 DSH 手机接入。</p><div data-deepseek-candidates></div><p data-deepseek-binding class="mono" role="status"></p><div class="actions"><button data-desktop-action="export-deepseek-plugin" type="button" data-i18n="导出插件包">导出插件包</button><button data-desktop-action="scan-deepseek-plugins" type="button" data-i18n="扫描 Harness 数据目录">扫描 Harness 数据目录</button><button data-desktop-action="bind-deepseek-plugin" type="button" data-i18n="选择绑定文件">选择绑定文件</button><button data-desktop-action="unbind-deepseek-plugin" type="button" data-i18n="解除手动绑定">解除手动绑定</button></div></details></article>
-<article><h2>Claude Desktop</h2><div class="client-auto-setup"><p data-i18n="使用 Claude Desktop 的 Code 与 Cowork 会话，沿用客户端已有登录。">使用 Claude Desktop 的 Code 与 Cowork 会话，沿用客户端已有登录。</p><p class="hint" data-i18n="普通 Chat 暂不支持。">普通 Chat 暂不支持。</p><p data-desktop-status="claude" role="status" data-i18n="正在检查接入…">正在检查接入…</p><div class="actions"><button data-desktop-action="setup-claude" type="button" data-i18n="Claude 接入准备">Claude 接入准备</button><button class="primary" data-desktop-action="scan" type="button" data-i18n="重新扫描">重新扫描</button></div></div><details class="guide-more"><summary data-i18n="高级：连接诊断">高级：连接诊断</summary><p class="hint" data-i18n="网关通信目录">网关通信目录</p><pre data-claude-workspace></pre><p class="hint" data-i18n="用于网关与 Claude 通信，不是 Claude 的账号或聊天数据目录。">用于网关与 Claude 通信，不是 Claude 的账号或聊天数据目录。</p><div data-claude-data hidden><p class="hint" data-i18n="Claude 数据目录">Claude 数据目录</p><pre data-claude-home></pre></div></details></article>
+<article><div class="client-auto-setup" data-client-pane="connection"><p data-i18n="自动沿用 Harness 已有账号、模型和工作目录。">自动沿用 Harness 已有账号、模型和工作目录。</p><p data-desktop-status="deepseek" role="status" data-i18n="正在检查接入…">正在检查接入…</p><div class="actions"><button class="primary" data-desktop-action="scan" type="button" data-i18n="重新扫描">重新扫描</button></div></div><section data-client-pane="connection"><label><span data-i18n="Harness 数据目录">Harness 数据目录</span><input data-deepseek-home spellcheck="false" aria-label="Harness 数据目录" data-i18n-aria-label="Harness 数据目录"></label><p class="hint" data-i18n="使用 Harness 已有的数据目录，通常为用户目录下的 .dsh；用于读取账号、模型和会话，并管理接入插件。">使用 Harness 已有的数据目录，通常为用户目录下的 .dsh；用于读取账号、模型和会话，并管理接入插件。</p><div class="actions"><button data-desktop-choose type="button" data-i18n="选择目录">选择目录</button><button data-desktop-action="install-deepseek" type="button" data-i18n="重新安装接入插件">重新安装接入插件</button><button data-desktop-action="remove-deepseek" type="button" data-i18n="移除接入插件">移除接入插件</button></div></section><section data-client-pane="manual" data-deepseek-manual><h3 data-i18n="第三方客户端：手动安装与绑定">第三方客户端：手动安装与绑定</h3><p class="hint" data-i18n="导出插件包，在第三方 DSH 客户端中本地安装并重新加载；然后选择当前档案下 codex-mobile-bridge/binding.json。切换前请先仅停用 DSH 手机接入。">导出插件包，在第三方 DSH 客户端中本地安装并重新加载；然后选择当前档案下 codex-mobile-bridge/binding.json。切换前请先仅停用 DSH 手机接入。</p><div data-deepseek-candidates></div><p data-deepseek-binding class="mono" role="status"></p><div class="actions"><button data-desktop-action="export-deepseek-plugin" type="button" data-i18n="导出插件包">导出插件包</button><button data-desktop-action="scan-deepseek-plugins" type="button" data-i18n="扫描 Harness 数据目录">扫描 Harness 数据目录</button><button data-desktop-action="bind-deepseek-plugin" type="button" data-i18n="选择绑定文件">选择绑定文件</button><button data-desktop-action="unbind-deepseek-plugin" type="button" data-i18n="解除手动绑定">解除手动绑定</button></div></section></article>
+<article><div class="client-auto-setup" data-client-pane="connection"><p data-i18n="使用 Claude Desktop 的 Code 与 Cowork 会话，沿用客户端已有登录。">使用 Claude Desktop 的 Code 与 Cowork 会话，沿用客户端已有登录。</p><p class="hint" data-i18n="普通 Chat 暂不支持。">普通 Chat 暂不支持。</p><p data-desktop-status="claude" role="status" data-i18n="正在检查接入…">正在检查接入…</p><div class="actions"><button data-desktop-action="setup-claude" type="button" data-i18n="Claude 接入准备">Claude 接入准备</button><button class="primary" data-desktop-action="scan" type="button" data-i18n="重新扫描">重新扫描</button></div></div><section data-client-pane="connection"><h3 data-i18n="连接诊断">连接诊断</h3><p class="hint" data-i18n="网关通信目录">网关通信目录</p><pre data-claude-workspace></pre><p class="hint" data-i18n="此目录用于网关与 Claude 通信。">此目录用于网关与 Claude 通信。</p><div data-claude-data hidden><p class="hint" data-i18n="Claude 数据目录">Claude 数据目录</p><pre data-claude-home></pre></div></section><div id="cli-access-claude-content" data-client-pane="cli"></div></article>
 </section>
-<section data-panel="harness" id="harness-panel" hidden><article>
-<h2>DeepSeek Harness</h2><p class="hint" data-i18n="使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。">使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。</p>
+<section data-panel="harness" id="harness-panel" data-client-pane="web" hidden><article>
+<p class="hint" data-i18n="使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。">使用官方 Web 界面，通过网关在手机上继续。Harness 需要单独安装，按需启动。</p>
 <p data-harness-state role="status"></p>
 <div class="actions"><button type="button" class="primary" data-harness-action="start" data-i18n="启动 Harness">启动 Harness</button><button type="button" data-harness-action="stop" data-i18n="停止 Harness">停止 Harness</button><button type="button" data-harness-action="open" data-i18n="打开 Harness">打开 Harness</button><button type="button" data-harness-action="status" data-i18n="刷新状态">刷新状态</button></div>
 <form><label><span data-i18n="Harness 程序">Harness 程序</span><input name="executable" required spellcheck="false"></label><div class="actions"><button type="button" data-harness-choose="executable" data-i18n="选择程序">选择程序</button><button type="button" data-harness-action="detect" data-i18n="扫描本机 Harness">扫描本机 Harness</button></div>
@@ -443,9 +428,9 @@
 <label><span data-i18n="Harness 数据目录">Harness 数据目录</span><input name="home" required spellcheck="false"></label><button type="button" data-harness-choose="home" data-i18n="选择数据目录">选择数据目录</button>
 <p class="hint" data-i18n="模型、凭据和聊天记录保存在此目录。请勿让其他 Harness 实例同时使用。">模型、凭据和聊天记录保存在此目录。请勿让其他 Harness 实例同时使用。</p>
 <button type="submit" data-i18n="保存 Harness 配置">保存 Harness 配置</button></form>
-<p class="hint" data-i18n="停止 Harness 或网关会中断 Harness 中正在运行的任务。">停止 Harness 或网关会中断 Harness 中正在运行的任务。</p><details><summary data-i18n="运行日志">运行日志</summary><pre></pre></details>
+<p class="hint" data-i18n="停止 Harness 或网关会中断 Harness 中正在运行的任务。">停止 Harness 或网关会中断 Harness 中正在运行的任务。</p><section><h3 data-i18n="运行日志">运行日志</h3><pre></pre></section>
 </article></section>
-<section data-panel="updates" class="maintenance ui-scope ui-stack" hidden>
+<section id="maintenance-updates" data-panel="updates" class="maintenance ui-scope ui-stack" hidden>
     <div class="ui-card squircle">
       <div class="upd-panel">
         <div class="upd-head">
@@ -482,27 +467,47 @@
       </div>
     </div>
 
+    <section id="update-versions" class="ui-card squircle" aria-labelledby="update-versions-title">
+      <div class="upd-panel">
+        <div class="upd-head">
+          <h2 class="card-title" id="update-versions-title" data-i18n="历史版本与安装包">历史版本与安装包</h2>
+          <span class="row-caption" id="update-versions-platform"></span>
+          <button type="button" id="update-versions-refresh" class="ghost-icon-btn" aria-label="刷新" data-i18n-aria-label="刷新" data-i18n-title="刷新">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
+          </button>
+        </div>
+        <div class="update-version-fields">
+          <label class="ui-field-block"><span class="ui-field-label" data-i18n="发布渠道">发布渠道</span><select class="ui-textfield squircle" id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label>
+          <label class="ui-field-block"><span class="ui-field-label" data-i18n="版本">版本</span><select class="ui-textfield squircle" id="update-versions-version" disabled></select></label>
+          <label class="ui-field-block"><span class="ui-field-label" data-i18n="安装包格式">安装包格式</span><select class="ui-textfield squircle" id="update-versions-asset" disabled></select></label>
+        </div>
+        <p id="update-versions-state" class="ui-field-help" role="status"></p>
+        <p id="update-versions-package" class="ui-field-help is-mono"></p>
+        <div class="upd-actions">
+          <button id="update-versions-download" type="button" class="btn is-surface squircle" disabled data-i18n="下载到缓存">下载到缓存</button>
+          <button id="update-versions-install" type="button" class="btn is-primary squircle" disabled></button>
+        </div>
+      </div>
+    </section>
+    <section id="update-cache" class="ui-card squircle" aria-labelledby="update-cache-title">
+      <div class="upd-panel">
+        <div class="upd-head">
+          <h2 class="card-title" id="update-cache-title" data-i18n="下载缓存">下载缓存</h2>
+          <span class="row-caption tabular" id="cache-summary"></span>
+        </div>
+        <div class="update-cache-toolbar">
+          <label class="cache-select-all"><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label>
+          <button id="update-cache-refresh" class="btn is-soft is-pill" type="button" data-i18n="刷新">刷新</button>
+        </div>
+        <div id="update-cache-list" class="update-cache-list"></div>
+        <p id="update-cache-state" class="ui-field-help" role="status"></p>
+        <div class="update-cache-toolbar">
+          <span id="update-cache-summary" class="ui-field-help"></span>
+          <button id="update-cache-delete" type="button" class="btn is-danger squircle" disabled data-i18n="删除所选">删除所选</button>
+        </div>
+      </div>
+    </section>
     <div class="ui-card squircle">
-      <button type="button" class="entity-row" id="row-versions" aria-haspopup="dialog" aria-controls="update-versions">
-        <span class="row-text">
-          <span class="row-title" data-i18n="历史版本与安装包">历史版本与安装包</span>
-        </span>
-        <span class="row-end">
-          <span class="row-value" id="update-versions-platform"></span>
-          <span class="chevron" aria-hidden="true">›</span>
-        </span>
-      </button>
-
-      <button type="button" class="entity-row" id="row-cache" aria-haspopup="dialog" aria-controls="update-cache">
-        <span class="row-text">
-          <span class="row-title" data-i18n="下载缓存">下载缓存</span>
-        </span>
-        <span class="row-end">
-          <span class="row-value tabular" id="cache-summary"></span>
-          <span class="chevron" aria-hidden="true">›</span>
-        </span>
-      </button>
-
       <button type="button" class="entity-row" id="update-releases">
         <span class="row-text">
           <span class="row-title" data-i18n="更新发布页">更新发布页</span>
@@ -513,11 +518,7 @@
     </div>
 
   </section>
-<section data-panel="logs" class="maintenance ui-scope ui-stack" hidden>
-    <div class="logs-toolbar">
-      <button type="button" class="btn is-pill is-surface" id="copy-logs" disabled data-i18n="复制">复制</button>
-      <button type="button" class="btn is-pill is-soft" id="refresh-logs" data-i18n="刷新日志">刷新日志</button>
-    </div>
+<section id="maintenance-logs" data-panel="logs" class="maintenance ui-scope ui-stack" hidden>
     <div class="ui-card squircle log-card">
       <pre id="log-output" class="log-viewport" tabindex="0"></pre>
     </div>
@@ -535,7 +536,7 @@
   <div id="network-pairing-content" class="qr-stage squircle">
     <p class="qr-url tabular" id="network-pairing-address"></p>
   </div>
-  <p class="dialog-note" id="network-pairing-note" data-i18n="使用 Bridge App 或手机相机扫码登录">使用 Bridge App 或手机相机扫码登录</p>
+  <p class="dialog-note" id="network-pairing-note" data-i18n="使用 Bridge App 或手机相机扫码登录。">使用 Bridge App 或手机相机扫码登录。</p>
   <div class="dialog-actions">
     <button type="button" id="pairing-download" class="btn is-secondary squircle" data-i18n="下载 App">下载 App</button>
     <button type="button" id="pairing-copy" class="btn is-primary squircle" data-i18n="复制地址">复制地址</button>
@@ -596,10 +597,10 @@
 <div class="actions"><button class="btn is-soft is-pill" id="test-notification" type="button"><span data-i18n="发送 ntfy 测试通知">发送 ntfy 测试通知</span></button><button class="btn is-soft is-pill" id="ntfy-help" type="button"><span data-i18n="ntfy 手机安装说明 ↗">ntfy 手机安装说明 ↗</span></button></div><p id="notification-detail" class="hint" role="status"></p>
 </div>
 <div class="notice-block" data-editor="pushplus" hidden>
-<label class="check"><input class="ui-switch" role="switch" id="pushplus-enabled" type="checkbox"><span data-i18n="启用 PushPlus">启用 PushPlus</span></label><label class="ui-field-block">Token<input class="ui-textfield squircle" id="pushplus-token" type="password" autocomplete="new-password" maxlength="2000"></label><label class="check"><input class="ui-switch" role="switch" id="clear-pushplus-token" type="checkbox"><span data-i18n="清除已保存的 Token">清除已保存的 Token</span></label><button class="btn is-soft is-pill" id="test-pushplus" type="button" data-i18n="发送 PushPlus 测试通知">发送 PushPlus 测试通知</button><p id="pushplus-detail" class="hint" role="status"></p><details><summary data-i18n="接入指南">接入指南</summary><p class="hint" data-i18n="使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。">使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。</p><p class="hint" data-i18n="PushPlus 需付费实名认证，最低 3.9 元；认证后可使用基础额度，无需另购会员。费用以官方页面为准。">PushPlus 需付费实名认证，最低 3.9 元；认证后可使用基础额度，无需另购会员。费用以官方页面为准。</p><p class="hint" data-i18n="微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。">微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。</p><div class="actions"><button class="btn is-soft is-pill" id="pushplus-home" type="button" data-i18n="PushPlus 官网与 Token ↗">PushPlus 官网与 Token ↗</button><button class="btn is-soft is-pill" id="pushplus-verify" type="button" data-i18n="实名认证与费用 ↗">实名认证与费用 ↗</button><button class="btn is-soft is-pill" id="pushplus-limits" type="button" data-i18n="额度与频率限制 ↗">额度与频率限制 ↗</button></div></details>
+<label class="check"><input class="ui-switch" role="switch" id="pushplus-enabled" type="checkbox"><span data-i18n="启用 PushPlus">启用 PushPlus</span></label><label class="ui-field-block">Token<input class="ui-textfield squircle" id="pushplus-token" type="password" autocomplete="new-password" maxlength="2000"></label><label class="check"><input class="ui-switch" role="switch" id="clear-pushplus-token" type="checkbox"><span data-i18n="清除已保存的 Token">清除已保存的 Token</span></label><button class="btn is-soft is-pill" id="test-pushplus" type="button" data-i18n="发送 PushPlus 测试通知">发送 PushPlus 测试通知</button><p id="pushplus-detail" class="hint" role="status"></p><details><summary data-i18n="接入指南">接入指南</summary><p class="hint" data-i18n="使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。">使用微信登录 PushPlus、关注服务号并完成实名认证，复制个人资料中的 Token。勾选启用并保存后发送测试通知，再在需要提醒的聊天中开启提醒。</p><p class="hint" data-i18n="PushPlus 需付费实名认证，认证后可使用基础额度。具体费用请查看官网。">PushPlus 需付费实名认证，认证后可使用基础额度。具体费用请查看官网。</p><p class="hint" data-i18n="微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。">微信渠道普通实名用户每天 200 次请求、每分钟 5 次；相同内容每小时最多 3 条，失败请求也计入额度。超限可能暂停推送。</p><div class="actions"><button class="btn is-soft is-pill" id="pushplus-home" type="button" data-i18n="PushPlus 官网与 Token ↗">PushPlus 官网与 Token ↗</button><button class="btn is-soft is-pill" id="pushplus-verify" type="button" data-i18n="实名认证与费用 ↗">实名认证与费用 ↗</button><button class="btn is-soft is-pill" id="pushplus-limits" type="button" data-i18n="额度与频率限制 ↗">额度与频率限制 ↗</button></div></details>
 </div>
 <div class="notice-block" data-editor="webhook" hidden>
-<div id="webhook-editor"><label class="ui-field-block"><span data-i18n="配置名称">配置名称</span><input class="ui-textfield squircle" id="webhook-name" maxlength="80" autocomplete="off"></label><label class="check"><input class="ui-switch" role="switch" id="webhook-enabled" type="checkbox"><span data-i18n="启用 Webhook">启用 Webhook</span></label><p class="hint" data-i18n="向 HTTPS Webhook 服务发送通知。">向 HTTPS Webhook 服务发送通知。</p><div class="webhook-provider-field"><div class="webhook-provider-title"><label for="webhook-provider" data-i18n="服务类型">服务类型</label><button class="btn is-soft is-pill" id="webhook-use-template" type="button" data-i18n="使用所选模板">使用所选模板</button></div><select class="ui-textfield squircle" id="webhook-provider"><option value="auto" data-i18n="自动识别">自动识别</option><option value="generic" data-i18n="自定义 Webhook">自定义 Webhook</option><option value="feishu" data-i18n="飞书群机器人">飞书群机器人</option><option value="dingtalk" data-i18n="钉钉群机器人">钉钉群机器人</option><option value="discord">Discord</option><option value="telegram">Telegram</option></select></div><p id="webhook-provider-hint" class="hint"></p><label class="ui-field-block"><span data-i18n="接收地址">接收地址</span><div class="webhook-url-row"><input class="ui-textfield squircle" id="webhook-url" type="password" autocomplete="off" maxlength="4096" placeholder="输入 HTTPS 地址" data-i18n-placeholder="输入 HTTPS 地址"><button class="btn is-soft is-pill" id="webhook-url-eye" type="button" aria-label="显示地址" data-i18n-aria-label="显示地址" data-i18n="显示地址">显示地址</button></div></label><p id="webhook-url-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-url" type="checkbox"><span data-i18n="清除已保存的地址">清除已保存的地址</span></label><label class="check"><input class="ui-switch" role="switch" id="webhook-sign-enabled" type="checkbox"><span data-i18n="启用签名校验">启用签名校验</span></label><p class="hint" data-i18n="签名仅适用于飞书和钉钉机器人。">签名仅适用于飞书和钉钉机器人。</p><label class="ui-field-block"><span data-i18n="签名密钥">签名密钥</span><input class="ui-textfield squircle" id="webhook-sign-secret" type="password" autocomplete="new-password" spellcheck="false"></label><p id="webhook-sign-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-sign-secret" type="checkbox"><span data-i18n="清除已保存的签名密钥">清除已保存的签名密钥</span></label><details><summary data-i18n="高级设置">高级设置</summary><label class="ui-field-block"><span data-i18n="请求头 JSON（可选）">请求头 JSON（可选）</span><textarea class="ui-textfield squircle" id="webhook-headers" rows="3" spellcheck="false" autocomplete="off" placeholder='{"Authorization":"Bearer …"}'></textarea></label><p id="webhook-headers-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-headers" type="checkbox"><span data-i18n="清除已保存的请求头">清除已保存的请求头</span></label><label class="ui-field-block"><span data-i18n="JSON 正文模板">JSON 正文模板</span><textarea class="ui-textfield squircle" id="webhook-body-template" rows="6" spellcheck="false"></textarea></label><details><summary data-i18n="可用变量">可用变量</summary><p data-i18n="变量仅用于 JSON 字符串值。">变量仅用于 JSON 字符串值。</p><dl class="webhook-fields"><dt>{{event}}</dt><dd data-i18n="事件类型">事件类型</dd><dt>{{event_id}}</dt><dd data-i18n="事件编号">事件编号</dd><dt>{{title}}</dt><dd data-i18n="聊天标题（可能包含私人信息）">聊天标题（可能包含私人信息）</dd><dt>{{body}}</dt><dd data-i18n="通知正文">通知正文</dd><dt>{{session_name}}</dt><dd data-i18n="会话名称">会话名称</dd><dt>{{url}}</dt><dd data-i18n="访问链接">访问链接</dd><dt>{{client}}</dt><dd data-i18n="客户端">客户端</dd><dt>{{host}}</dt><dd data-i18n="主机">主机</dd><dt>{{count}}</dt><dd data-i18n="数量">数量</dd></dl></details></details><p class="hint" data-i18n="测试只使用已保存配置；HTTP 接受请求不代表下游已收到通知。">测试只使用已保存配置；HTTP 接受请求不代表下游已收到通知。</p><p id="webhook-detail" class="hint" role="status"></p><div class="dialog-actions webhook-actions"><button class="btn is-primary" id="webhook-save" type="button" data-i18n="保存此 Webhook">保存此 Webhook</button><button class="btn is-soft is-pill" id="test-webhook" type="button" data-i18n="发送 Webhook 测试请求">发送 Webhook 测试请求</button><button class="btn is-soft is-pill" id="webhook-cancel" type="button" data-i18n="取消">取消</button><button class="btn is-danger" id="webhook-delete" type="button" data-i18n="删除配置">删除配置</button></div></div>
+<div id="webhook-editor"><label class="ui-field-block"><span data-i18n="配置名称">配置名称</span><input class="ui-textfield squircle" id="webhook-name" maxlength="80" autocomplete="off"></label><label class="check"><input class="ui-switch" role="switch" id="webhook-enabled" type="checkbox"><span data-i18n="启用 Webhook">启用 Webhook</span></label><p class="hint" data-i18n="向 HTTPS Webhook 服务发送通知。">向 HTTPS Webhook 服务发送通知。</p><div class="webhook-provider-field"><div class="webhook-provider-title"><label for="webhook-provider" data-i18n="服务类型">服务类型</label><button class="btn is-soft is-pill" id="webhook-use-template" type="button" data-i18n="使用所选模板">使用所选模板</button></div><select class="ui-textfield squircle" id="webhook-provider"><option value="auto" data-i18n="自动识别">自动识别</option><option value="generic" data-i18n="自定义 Webhook">自定义 Webhook</option><option value="feishu" data-i18n="飞书群机器人">飞书群机器人</option><option value="dingtalk" data-i18n="钉钉群机器人">钉钉群机器人</option><option value="discord">Discord</option><option value="telegram">Telegram</option></select></div><p id="webhook-provider-hint" class="hint"></p><label class="ui-field-block"><span data-i18n="接收地址">接收地址</span><div class="webhook-url-row"><input class="ui-textfield squircle" id="webhook-url" type="password" autocomplete="off" maxlength="4096" placeholder="输入 HTTPS 地址" data-i18n-placeholder="输入 HTTPS 地址"><button class="btn is-soft is-pill" id="webhook-url-eye" type="button" aria-label="显示地址" data-i18n-aria-label="显示地址" data-i18n="显示地址">显示地址</button></div></label><p id="webhook-url-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-url" type="checkbox"><span data-i18n="清除已保存的地址">清除已保存的地址</span></label><label class="check"><input class="ui-switch" role="switch" id="webhook-sign-enabled" type="checkbox"><span data-i18n="启用签名校验">启用签名校验</span></label><p class="hint" data-i18n="签名仅适用于飞书和钉钉机器人。">签名仅适用于飞书和钉钉机器人。</p><label class="ui-field-block"><span data-i18n="签名密钥">签名密钥</span><input class="ui-textfield squircle" id="webhook-sign-secret" type="password" autocomplete="new-password" spellcheck="false"></label><p id="webhook-sign-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-sign-secret" type="checkbox"><span data-i18n="清除已保存的签名密钥">清除已保存的签名密钥</span></label><details><summary data-i18n="高级设置">高级设置</summary><label class="ui-field-block"><span data-i18n="请求头 JSON（可选）">请求头 JSON（可选）</span><textarea class="ui-textfield squircle" id="webhook-headers" rows="3" spellcheck="false" autocomplete="off" placeholder='{"Authorization":"Bearer …"}'></textarea></label><p id="webhook-headers-saved" class="hint"></p><label class="check"><input class="ui-switch" role="switch" id="clear-webhook-headers" type="checkbox"><span data-i18n="清除已保存的请求头">清除已保存的请求头</span></label><label class="ui-field-block"><span data-i18n="JSON 正文模板">JSON 正文模板</span><textarea class="ui-textfield squircle" id="webhook-body-template" rows="6" spellcheck="false"></textarea></label><details><summary data-i18n="可用变量">可用变量</summary><p data-i18n="变量仅用于 JSON 字符串值。">变量仅用于 JSON 字符串值。</p><dl class="webhook-fields"><dt>{{event}}</dt><dd data-i18n="事件类型">事件类型</dd><dt>{{event_id}}</dt><dd data-i18n="事件编号">事件编号</dd><dt>{{title}}</dt><dd data-i18n="聊天标题（可能包含私人信息）">聊天标题（可能包含私人信息）</dd><dt>{{body}}</dt><dd data-i18n="通知正文">通知正文</dd><dt>{{session_name}}</dt><dd data-i18n="会话名称">会话名称</dd><dt>{{url}}</dt><dd data-i18n="访问链接">访问链接</dd><dt>{{client}}</dt><dd data-i18n="客户端">客户端</dd><dt>{{host}}</dt><dd data-i18n="主机">主机</dd><dt>{{count}}</dt><dd data-i18n="数量">数量</dd></dl></details></details><p class="hint" data-i18n="保存配置后再测试。请在接收端确认通知是否送达。">保存配置后再测试。请在接收端确认通知是否送达。</p><p id="webhook-detail" class="hint" role="status"></p><div class="dialog-actions webhook-actions"><button class="btn is-primary" id="webhook-save" type="button" data-i18n="保存此 Webhook">保存此 Webhook</button><button class="btn is-soft is-pill" id="test-webhook" type="button" data-i18n="发送 Webhook 测试请求">发送 Webhook 测试请求</button><button class="btn is-soft is-pill" id="webhook-cancel" type="button" data-i18n="取消">取消</button><button class="btn is-danger" id="webhook-delete" type="button" data-i18n="删除配置">删除配置</button></div></div>
 </div>
     <button type="button" class="btn is-danger" id="notice-remove" data-i18n="移除通道" hidden>移除通道</button>
   </form>
@@ -668,7 +669,7 @@
     <div class="dialog-head"><h2 class="ui-form-title" id="data-dir-dialog-title" data-i18n="网关数据目录">网关数据目录</h2>
       <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
     <div id="directory-path" class="upd-notes"></div>
-    <p class="ui-field-help" data-i18n="保存网关配置、凭据与运行日志。切换目录不影响原网关进程。">保存网关配置、凭据与运行日志。切换目录不影响原网关进程。</p>
+    <p class="ui-field-help" data-i18n="保存网关配置、凭据与运行日志。切换后，已启动的网关将继续运行。">保存网关配置、凭据与运行日志。切换后，已启动的网关将继续运行。</p>
     <div class="dialog-actions">
       <button type="button" class="btn is-surface squircle" id="choose-data" data-i18n="切换目录">切换目录</button>
       <button type="button" class="btn is-primary squircle" id="open-data" data-i18n="打开目录">打开目录</button>
@@ -680,43 +681,6 @@
     <div class="dialog-head"><h2 class="ui-form-title" id="file-limit-dialog-title" data-i18n="文件传输大小阈值">文件传输大小阈值</h2>
       <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
     <form id="file-limit-form" class="ui-stack"></form>
-  </div>
-</dialog>
-<dialog id="update-versions" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-versions-title">
-  <div class="ui-stack">
-    <div class="dialog-head"><h2 class="ui-form-title" id="update-versions-title" data-i18n="历史版本与安装包">历史版本与安装包</h2>
-      <button type="button" id="update-versions-refresh" class="ghost-icon-btn" aria-label="刷新" data-i18n-aria-label="刷新" data-i18n-title="刷新">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8M20 3v5h-5"/></svg>
-      </button>
-      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button>
-    </div>
-    <div class="update-version-fields">
-      <label class="ui-field-block"><span class="ui-field-label" data-i18n="发布渠道">发布渠道</span><select class="ui-textfield squircle" id="update-versions-channel"><option value="all" data-i18n="全部渠道">全部渠道</option><option value="stable" data-i18n="稳定版（Stable）">稳定版（Stable）</option><option value="preview" data-i18n="预览版（Preview）">预览版（Preview）</option></select></label>
-      <label class="ui-field-block"><span class="ui-field-label" data-i18n="版本">版本</span><select class="ui-textfield squircle" id="update-versions-version" disabled></select></label>
-      <label class="ui-field-block"><span class="ui-field-label" data-i18n="安装包格式">安装包格式</span><select class="ui-textfield squircle" id="update-versions-asset" disabled></select></label>
-    </div>
-    <p id="update-versions-state" class="ui-field-help" role="status"></p>
-    <p id="update-versions-package" class="ui-field-help is-mono"></p>
-    <div class="dialog-actions">
-      <button id="update-versions-download" type="button" class="btn is-surface squircle" disabled data-i18n="下载到缓存">下载到缓存</button>
-      <button id="update-versions-install" type="button" class="btn is-primary squircle" disabled></button>
-    </div>
-  </div>
-</dialog>
-<dialog id="update-cache" class="ui-dialog ui-form-dialog ui-scope squircle maintenance-dialog" aria-labelledby="update-cache-title">
-  <div class="ui-stack">
-    <div class="dialog-head"><h2 class="ui-form-title" id="update-cache-title" data-i18n="下载缓存">下载缓存</h2>
-      <button type="button" class="dialog-close" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
-    <div class="update-cache-toolbar">
-      <label><input id="update-cache-all" type="checkbox" disabled><span data-i18n="全选可删项">全选可删项</span></label>
-      <button id="update-cache-refresh" class="btn is-soft is-pill" type="button" data-i18n="刷新">刷新</button>
-    </div>
-    <div id="update-cache-list" class="update-cache-list"></div>
-    <p id="update-cache-state" class="ui-field-help" role="status"></p>
-    <div class="update-cache-toolbar">
-      <span id="update-cache-summary" class="ui-field-help"></span>
-      <button id="update-cache-delete" type="button" class="btn is-danger squircle" disabled data-i18n="删除所选">删除所选</button>
-    </div>
   </div>
 </dialog>
 </body></html>

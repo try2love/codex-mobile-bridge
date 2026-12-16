@@ -108,6 +108,33 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} releases take
  assert.match(ui.panel.runtimeStatus.textContent,/不会自动重新准备/);
  assert.equal(ui.panel.runtimeRegistration.hidden,true);assert.equal(ui.panel.runtimeRegistration.textContent,'');
 });
+for(const desktop of [false,true])test(`${desktop?'desktop':'web'} switches only the selected SSH host and restores a rejected change`,async()=>{
+ const ui=fixture(desktop),host={label:'Server',host:'one',identity:'same',state:'offline',enabled:true};
+ ui.setValue({...ui.value(),sshHosts:[host]});await ui.panel.refresh();
+ const toggle=()=>ui.all().find(node=>node.attributes.role==='switch'&&node.className==='account-ssh-toggle');
+ assert.equal(toggle().checked,true);
+ ui.setRequest(async()=>{throw new Error('rejected');});
+ toggle().checked=false;await toggle().onchange();
+ assert.equal(toggle().checked,true);
+ ui.setRequest(async()=>({...ui.value(),sshHosts:[{...host,state:'disabled',enabled:false}]}));
+ toggle().checked=false;await toggle().onchange();
+ assert.deepEqual({...ui.requests[1]},{action:'setSshEnabled',host:'one',identity:'same',enabled:false});
+ assert.equal(toggle().checked,false);
+ assert.equal(ui.all().some(n=>n.textContent==='重试 SSH 连接'),false);
+ if(!desktop){
+   ui.panel.accept({...ui.value(),canManageDesktop:false});
+   ui.setRequest(async()=>({...ui.value(),canManageDesktop:true}));
+   await ui.panel.perform({action:'retrySsh',host:'one'});
+   assert.equal(toggle().disabled,true);
+ }
+});
+test('desktop recovery only appears for an interrupted default account switch',()=>{
+ const ui=fixture(true);ui.panel.accept(ui.value());assert.equal(ui.panel.recover.hidden,true);
+ const interrupted={...ui.value(),switch:{phase:'interrupted'}};
+ ui.panel.accept(interrupted);assert.equal(ui.panel.recover.hidden,false);assert.equal(ui.panel.recover.disabled,false);
+ ui.panel.accept({...interrupted,scope:'profile'});assert.equal(ui.panel.recover.hidden,true);
+ ui.panel.accept({...interrupted,management:{external:true}});assert.equal(ui.panel.recover.hidden,true);
+});
 test('automatic native preparation stays passive and offers unknown-task recovery',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'checking'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/自动检查/);assert.equal(ui.requests.length,0);
@@ -115,7 +142,17 @@ test('automatic native preparation stays passive and offers unknown-task recover
  assert.match(ui.panel.runtimeStatus.textContent,/空闲后自动准备/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.disabled,true);
+ assert.equal(ui.panel.releaseRuntime.disabled,false);
  assert.equal(ui.requests.length,0);
+ ui.language();assert.equal(ui.panel.runtimeStatus.textContent,'Native side chat is ready');
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'ready'}},
+   switch:{operation:'desktopRuntime',phase:'failed',taskStateUnavailable:true}});
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.forceInitializeRuntime.disabled,true);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true}});
+ assert.match(ui.panel.runtimeStatus.textContent,/gateway sets up native side chat/);
+ assert.equal(ui.panel.initializeRuntime.textContent,'Set up connection again');
 });
 
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates current connection from persistent launch registration`,()=>{
@@ -124,6 +161,7 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates cur
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);
  assert.match(ui.panel.runtimeRegistration.textContent,/当前连接可用.*自动接入尚未就绪/);
  assert.match(ui.panel.runtimeRegistration.textContent,/fixture registration conflict/);
+ assert.equal(ui.panel.initializeRuntime.textContent,'修复自动接入');assert.equal(ui.panel.initializeRuntime.disabled,false);
  assert.equal(ui.panel.runtimeRegistration.hidden,false);
  ui.language();assert.match(ui.panel.runtimeRegistration.textContent,/current connection works.*not ready/);
  ui.panel.accept({...base,desktopRuntime:{...base.desktopRuntime,preparation:{state:'waiting',taskStateUnavailable:true},launchRegistration:{state:'ready'}}});
@@ -306,6 +344,9 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} groups reset 
 test('official credits retain zero and unlimited balances and omit missing values',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),accounts:[{id:'official',kind:'chatgpt',name:'Official',details:{usage:{status:'ready',limits:[{name:'Missing',credits:{balance:null}},{name:'Empty',credits:{balance:' '}},{name:'Zero',credits:{balance:0}},{name:'Paid',credits:{balance:'12.5'}},{name:'Unlimited',credits:{unlimited:true}}]}}}]});
  assert.doesNotMatch(ui.text(),/Missing · Credits:|Empty · Credits:/);assert.match(ui.text(),/Zero · Credits: 0/);assert.match(ui.text(),/Paid · Credits: 12.5/);assert.match(ui.text(),/Unlimited · Credits: 不限量/);
+ const credits=ui.all().filter(node=>node.className==='accounts-credit');
+ assert.equal(credits.length,3);
+ for(const credit of credits)assert.equal(credit.parent.className,'accounts-name-heading');
 });
 test('viewed quotas refresh at five minutes only while the account page is visible',async()=>{
  const ui=fixture();const official={id:'official',kind:'chatgpt',name:'Official',details:{usage:{status:'ready',checkedAt:Date.now()/1000-299,limits:[]}}};
@@ -416,8 +457,8 @@ test('both saved-account views treat stale subscription claims as unknown',()=>{
   assert.equal(ui.all().filter(n=>n.textContent==='订阅有效期暂未确认').length,2);
   assert.doesNotMatch(ui.text(),/当前订阅周期|已到记录日期|后结束/);
   accounts[0].details.usage.subscription.periodEndsAt=ui.now()/1000+86400;ui.panel.render();
-  assert.match(ui.text(),/登录记录中的订阅日期（非实时）：/);assert.match(ui.text(),/请以 ChatGPT 订阅页面为准/);
-  ui.language();assert.match(ui.text(),/Subscription date in login record \(not live\):/);
+  assert.match(ui.text(),/订阅日期 .+ · 来自登录记录/);assert.doesNotMatch(ui.text(),/续订与扣费/);
+  ui.language();assert.match(ui.text(),/Subscription date .+ · From sign-in record/);
   ui.advance(86401000);ui.panel.render();assert.equal(ui.all().filter(n=>n.textContent==='Subscription end date is unconfirmed').length,2);
  }
 });

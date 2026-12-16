@@ -10,7 +10,11 @@ Status: implemented
 
 主网关持有一个 `DisplayPreferences` 实例，保存于数据目录的 `display-preferences.json`。共享 HTTP listener 和各云 listener 复用该实例与更新 broker；云登录、Cookie、CSRF、历史、草稿及配对权限继续独立。稳定显示身份沿用主网关的 `displayPreferences.gatewayId`，不使用云账号设备 UUID 或地址相等推断身份。
 
-已认证 `/api/auth` 的 `displayPreferences` 在 `version: 1` 与 `gatewayId` 之外声明 `sync: true`。只有声明该能力的网关启用服务端同步。已认证 GET `/api/display-preferences` 返回 `{gatewayId, revision, values}`；POST 接收 `{key, value, ifAbsent?}`，并返回相同结构。键仅允许 `appearance` 与 `composer-preferences`，值必须为 JSON 对象。缺失键表示尚无服务端值，空对象是有效的已保存值。
+已认证 `/api/auth` 的 `displayPreferences` 在 `version: 1` 与 `gatewayId` 之外声明 `sync: true`。只有声明该能力的网关启用服务端同步。已认证 GET `/api/display-preferences` 返回 `{gatewayId, revision, values}`，POST 接收 `{key, value, ifAbsent?}` 并返回相同结构。`appearance` 与 `composer-preferences` 接受 JSON 对象，空对象是有效的已保存值。
+
+网关另用 `sessionLists: true` 声明[会话列表偏好](https://github.com/try2love/codex-mobile-bridge/issues/336)。`list-source:<客户端 ID>` 和 `list-mode:<客户端 ID>` 各保存一个 `{value}`，同一客户端的来源与显示方式可以分别更新。默认和独立配置使用客户端列表中的完整 ID。来源只接受对应客户端的筛选项，显示方式只接受 `recent` 和 `project`。搜索、归档条件、会话、滚动位置不进入偏好。用户选中即保存，不依赖列表缓存。列表暂缺该来源时只回退当前显示，数据恢复后沿用原选择。打开 WSL 链接临时定位来源，不改写默认 Codex。
+
+旧 Codex 的 `codex-source-filter` 和 `list-mode` 仅在同一网关或首次绑定时尝试填空。旧桌面列表快照仅用于本机显示回退。旧网关没有会话列表能力时，本机仍按已知网关身份保存，不向旧接口提交新键，也不把这些键交给只支持外观和工具栏的原生存储。
 
 写入在同一锁内合并单个键、校验总大小、原子替换文件、递增 revision，再唤醒订阅。持久化后的整个 JSON 不超过 64 KiB；拒绝非有限数字、非法 Unicode 和超过 16 层的值。保存失败保留原文件、内存及 revision。已有存储格式无效时初始化明确失败，且不先启动其他网关资源。内存模式只用于无数据目录的调用者和隔离测试。
 
@@ -36,6 +40,6 @@ Status: implemented
 
 ## 影响
 
-同一网关的已授权客户端共用两类显示设置；不同网关的数据目录与显示身份相互隔离。请求保留现有认证、Origin 和 CSRF 校验。退出一个云或直连登录不会注销其他通道；网关设置本身继续保留。旧网关没有 `sync` 能力时，原有按地址及原生已验证电脑分区的行为保持。
+同一网关的已授权客户端共用显示设置。不同网关的数据目录与显示身份相互隔离。请求保留现有认证、Origin 和 CSRF 校验。退出一个云或直连登录不会注销其他通道，网关设置本身继续保留。旧网关没有 `sync` 能力时，原有按地址及原生已验证电脑分区的行为保持。
 
 隔离回归使用真实 HTTP listener 和合成会话，验证认证、跨站及 CSRF 拒绝，直连与云共享值但不共享登录，独立网关隔离、重启持久化、并发首次导入、原子写失败和真实 SSE 通知。`tests/browser/display-preferences-fixture.py` 提供三个独立 origin 的真实服务端，运行资产只在项目 `.tmp/`，不接原生客户端或真实账号；浏览器端验证 UI 保存、跨地址恢复和更新。此类隔离验证不等于真实手机或真实云服务端到端验收。

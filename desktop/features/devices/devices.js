@@ -9,6 +9,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   let current = {screen: 'home'},
     rows = new Map(),
     visible = false,
+    pendingDevice,
     pendingFocus,
     lastSignature,
     usage;
@@ -143,15 +144,17 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function describe({clientInfo: i, name, ip, source, trustedDevice, remembered}) {
     i ||= {};
-    const app = i.kind === 'app',
+    const app = i.kind === 'app' || trustedDevice,
       tablet = i.platform === 'iPadOS' || /ipad|tablet/i.test(i.model);
     const phone = app || ['iOS', 'Android', 'HarmonyOS'].includes(i.platform);
+    const version = app ? join(i.appVersion, i.build && '(' + i.build + ')') : '';
     return {
       title: name || i.model || i.browser || ip,
       platform: join(i.platform, i.osVersion),
+      version,
       icon: tablet ? 'tablet' : phone ? 'phone' : i.browser ? 'browser' : 'unknown',
       client: app
-        ? join(t('手机 App'), i.appVersion, i.build && '(' + i.build + ')')
+        ? join(t('手机 App'), version)
         : join(i.browser || t('浏览器'), i.browserVersion),
       source: t(
         source === 'proxy' ? '代理 IP（未提供客户端地址）' : source === 'forwarded' ? '经可信代理转发' : '直连地址',
@@ -192,7 +195,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       kind.classList.toggle('is-jade', !!s.trustedDevice);
       setText(kind.lastElementChild, info.kind);
       setText(node.querySelector('.row-title span'), info.title);
-      setText(node.querySelector('small span'), s.source === 'proxy' ? t('代理 IP') : info.platform || info.client);
+      const meta = [info.platform, info.version && join('App', info.version), s.source === 'proxy' && t('代理 IP')];
+      setText(node.querySelector('small span'), meta.filter(Boolean).join(' · ') || info.client);
       setText(node.querySelector('.device-break'), s.ip);
       setText(node.querySelector('.value'), recent(s.lastSeen));
       const before = list.children[index] || null;
@@ -221,19 +225,25 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       ? esc(t(error)) + '<small>' + t('设备列表读取失败') + '</small>'
       : t(busy ? '正在读取…' : '暂无有效登录记录。');
     return [
-      `<div class="ui-small-title-row"><h2 class="ui-small-title">${t('登录设备')}${available ? ' · ' + data.sessions.length : ''}</h2><div class="ui-small-title-actions">${refresh}</div></div>`,
-      card(available && data.sessions.length ? '' : `<div class="empty" role="status">${empty}</div>`, 'home-devices'),
       `<h2 class="ui-small-title caption">${t('安全设置')}</h2>`,
       card(
         row(saved && 'auth', '登录验证', 'lock', method) +
           row(available && 'ip', 'IP 访问管理', 'shield', status(), dirty ? blocked : '', access),
         'security',
       ),
+      `<div class="ui-small-title-row"><h2 class="ui-small-title">${t('登录设备')}${available ? ' · ' + data.sessions.length : ''}</h2><div class="ui-small-title-actions">${refresh}</div></div>`,
+      card(available && data.sessions.length ? '' : `<div class="empty" role="status">${empty}</div>`, 'home-devices'),
     ];
   }
   function detail({policy, device: d}) {
     const info = describe(d),
-      model = d.clientInfo?.model;
+      client = d.clientInfo || {},
+      app = client.kind === 'app' || d.trustedDevice;
+    const identity = [
+      ...(app || client.model ? [['设备型号', client.model]] : []),
+      ['操作系统', info.platform],
+      app ? ['App 版本', info.version] : ['浏览器', join(client.browser, client.browserVersion)],
+    ].map(([key, value]) => `<div><small>${t(key)}</small><b>${esc(value || t('未上报'))}</b></div>`).join('');
     const props = [
       [info.source, d.ip],
       [t('最近访问'), recent(d.lastSeen)],
@@ -241,7 +251,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       [t('有效期至'), d.expires ? date(d.expires) : t('不自动过期')],
     ];
     if (d.source === 'forwarded' && d.peer) props.push([t('直连代理'), d.peer]);
-    const meta = [d.name && model !== d.name && model, info.platform, info.client, info.kind]
+    const meta = [...new Set([app ? t('手机 App') : t('网页登录'), info.kind])]
       .filter(Boolean)
       .map((text) => `<span>${esc(text)}</span>`)
       .join('');
@@ -252,7 +262,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       d.source === 'proxy' ? notice(proxyNote) : '',
       card(
         `<div class="ui-field-row summary">${portrait(info)}<div class="grow"><h3>${esc(info.title)}</h3>
-        <small class="device-meta ui-field-row">${meta}</small></div>${button('rename', '重命名')}</div><div class="pair">${grid}</div>`,
+        <small class="device-meta ui-field-row">${meta}</small></div>${button('rename', '重命名')}</div><div class="pair identity">${identity}</div><div class="pair">${grid}</div>`,
         'box',
       ),
       card(
@@ -260,28 +270,41 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
           row('allow', policy.allowlist.includes(d.ip) ? '查看白名单' : '加入白名单', 'shield', d.ip),
       ),
       card(
-        row('revoke', d.trustedDevice ? '解除绑定' : '撤销登录', 'exit', '', '撤销后需要重新登录。', 'risk') +
+        row('revoke', d.trustedDevice ? '解除绑定' : '撤销登录', 'exit', '', revokeHint(d), 'risk') +
           row('block', '封禁此 IP', 'ban', d.ip, '所有共用此 IP 的设备都将退出登录。', 'risk'),
       ),
     ];
   }
+  const lifetimes = {
+    hours: {key: 'sessionHours', fallback: 12, title: '网页登录有效期',
+      hint: '默认 12 小时，最多 87600 小时。填 0 表示网关不设到期时间，浏览器仍可能清理登录凭据。'},
+    rememberHours: {key: 'rememberHours', fallback: 168, title: '记住登录有效期',
+      hint: '按闲置时间计算，访问网页时自动续期。默认 168 小时（7 天），最多 87600 小时。填 0 表示不自动过期。'},
+    mobileHours: {key: 'mobileHours', fallback: 0, title: '手机 App 登录有效期',
+      hint: '从登录或扫码绑定时起算，使用中也会到期。到期后需重新登录或扫码。最多 87600 小时，默认 0 表示不自动过期。'},
+  };
   function auth({login: {saved, funnel}}) {
-    const {mode, username, sessionHours: hours} = saved.auth;
+    const {mode, username} = saved.auth;
+    const duration = ({key, fallback}) => BridgeI18n.loginDuration(saved.auth[key] ?? fallback);
     const none = mode === 'none';
     return [
       group(
         '登录设置',
         row('mode', '登录方式', 'lock', t(none ? '免密访问' : '账号密码'), funnel ? funnelNote : '') +
-          (none ? '' : row('username', '账号', 'user', username) + row('password', '设置新密码', 'key')) +
-          (saved.credentialsAvailable ? row('creds', '查看首次登录凭据', 'file') : ''),
+          (none ? '' :
+            row('username', '账号', 'user', username) +
+            (saved.credentialsAvailable ? row('creds', '查看密码', 'key') : '') +
+            row('password', '设置新密码', 'lock', '', saved.credentialsAvailable ? '' : '当前密码未保留，无法查看。可设置新密码。')),
         (none ? t('能访问网关的人无需密码即可登录。') + ' ' : '') +
           t('登录方式、账号和有效期保存后，在下次启动网关时生效。'),
       ),
       group(
         '登录有效期',
-        row('hours', '普通网页登录', 'clock', Number(hours) ? count('{n} 小时', hours) : t('不自动过期')) +
-          row('', '记住登录', 'pc', t('闲置 7 天后过期'), '访问网页时自动续期') +
-          row('', '手机 App', 'phone', t('持续信任'), '登录或扫码绑定后生效'),
+        row('hours', '普通网页登录', 'clock', duration(lifetimes.hours)) +
+          row('rememberHours', '记住登录', 'pc', duration(lifetimes.rememberHours),
+            saved.auth.rememberHours === 0 ? '' : '访问网页时自动续期') +
+          row('mobileHours', '手机 App', 'phone', duration(lifetimes.mobileHours), '从登录或扫码绑定时起算'),
+        t('新有效期适用于网关重启后的新登录和新绑定。'),
       ),
     ];
   }
@@ -355,8 +378,14 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function draw() {
     if (!visible) return;
-    const state = devices.state(),
-      active = document.activeElement,
+    const state = devices.state();
+    if (pendingDevice && !state.busy) {
+      const id = pendingDevice;
+      pendingDevice = null;
+      if (!state.error && state.data?.sessions.some((item) => item.id === id)) return go('device', id);
+      if (!state.error) feedback('登录设备已失效', true);
+    }
+    const active = document.activeElement,
       d = current.screen === 'device' && session();
     const released = active === document.body || (!modal.open && modal.contains(active));
     let focus = released ? pendingFocus : root.contains(active) ? active.dataset.act || active : null;
@@ -379,7 +408,7 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     restore(focus);
   }
   const signature = ({saved, saving, ...draft}) =>
-    JSON.stringify([draft, saved?.auth, saved?.credentialsAvailable, BridgeI18n.language()]);
+    JSON.stringify([draft, saved?.auth, saved?.credentialsAvailable, saved?.passwordRevision, BridgeI18n.language()]);
   function go(screen, id, focus = screen) {
     current = {screen, id, parent: current, focus, y: window.scrollY};
     draw();
@@ -398,12 +427,13 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     modal.close();
     clearDialog();
     rows.clear();
-    pendingFocus = usage = null;
+    pendingDevice = pendingFocus = usage = null;
     current = {screen: 'home'};
     root.replaceChildren();
   }
   function clearDialog() {
     devices.cancelUsage();
+    clearRevealedPassword();
     modal.replaceChildren();
     modal.onclose = null;
   }
@@ -458,15 +488,17 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
   }
   function editLogin(name, saved) {
     const isName = name === 'username';
+    const duration = lifetimes[name];
+    const current = isName ? saved.auth.username : saved.auth[duration.key] ?? duration.fallback;
     const attrs = isName
-      ? {required: true, maxlength: 200, autocomplete: 'off', value: saved.auth.username || ''}
-      : {type: 'number', min: 0, max: 87600, step: 1, required: true, value: String(saved.auth.sessionHours ?? 12)};
+      ? {required: true, maxlength: 200, autocomplete: 'off', value: current || ''}
+      : {type: 'number', min: 0, max: 87600, step: 1, required: true, value: String(current)};
     const hint = isName
       ? '修改账号会使现有登录失效，包括已绑定的手机。'
-      : '默认 12 小时，最多 87600 小时。填 0 表示网关不设到期时间，浏览器仍可能清理登录凭据。';
+      : duration.hint;
     const block = field(name, isName ? '账号' : '登录有效期（小时）', attrs);
     const input = block.querySelector('input');
-    ask(isName ? '修改账号' : '网页登录有效期', [block, sub(hint)], '保存', (form) => {
+    ask(isName ? '修改账号' : duration.title, [block, sub(hint)], '保存', (form) => {
       const raw = form.elements[name].value.trim();
       if (isName) {
         if (!raw) return t('请填写账号');
@@ -475,18 +507,53 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       }
       const hours = Number(raw);
       if (!raw || !Number.isInteger(hours) || hours < 0 || hours > 87600) return t('请输入 0～87600 之间的整数');
-      if (hours === (saved.auth.sessionHours ?? 12)) return;
-      return login.saveAuth(saved, {sessionHours: hours});
+      if (hours === current) return;
+      return login.saveAuth(saved, {[duration.key]: hours});
     });
     input.focus();
     input.select();
   }
+  let reveal;
+  function clearRevealedPassword() {
+    if (!reveal) return;
+    reveal.input.value = '';
+    reveal = null;
+  }
+  function hidePassword() {
+    if (!reveal) return;
+    clearRevealedPassword();
+    modal.close();
+  }
+  window.addEventListener('blur', hidePassword);
+  function stillCurrent(saved) {
+    const current = login.read().saved;
+    return current?.dataDir === saved.dataDir && current.passwordRevision === saved.passwordRevision &&
+      current.credentialsAvailable && current.auth.mode === 'password';
+  }
+  async function viewPassword(saved) {
+    const form = ask('查看密码', field('initial', '密码', {
+      readOnly: true, autocomplete: 'off', spellcheck: false, placeholder: t('正在读取…'),
+    }));
+    const input = form.elements.initial;
+    reveal = {saved, input};
+    try {
+      const {password} = await login.credentials(saved);
+      if (!password) throw Error();
+      if (reveal?.input !== input || !modal.open) return;
+      if (!stillCurrent(saved)) return hidePassword();
+      input.value = password;
+      input.select();
+    } catch {
+      if (reveal?.input !== input || !modal.open) return;
+      hidePassword();
+      feedback('无法读取当前密码，请刷新登录设置后重试。', true);
+    }
+  }
   function authAction(action) {
     const {saving, saved, funnel} = login.read();
     if (saving || !saved) return;
-    if (action === 'creds' && saved.credentialsAvailable)
-      return login.credentials().catch((e) => feedback(e.message, true));
-    if (action === 'username' || action === 'hours') return editLogin(action, saved);
+    if (action === 'creds' && saved.credentialsAvailable && saved.auth.mode === 'password') return viewPassword(saved);
+    if (action === 'username' || Object.hasOwn(lifetimes, action)) return editLogin(action, saved);
     if (action === 'mode') {
       const mode = saved.auth.mode;
       const hint = funnel ? funnelNote : '切换登录方式会使现有登录失效。免密访问时，能访问网关的人无需密码即可登录。';
@@ -646,6 +713,11 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
       impact.manual,
     );
   }
+  function revokeHint(d) {
+    return d.trustedDevice
+      ? '这台设备下次访问时需要重新登录或扫码绑定。'
+      : '仅撤销这次网页登录，其他登录不受影响。';
+  }
   function deviceAction(action, {policy, dirty}) {
     const d = session();
     if (!d) return;
@@ -666,11 +738,8 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     if (action === 'revoke') {
       const label = trustedDevice ? '解除绑定' : '撤销登录',
         info = describe(d);
-      const hint = trustedDevice
-        ? '这台设备下次访问时需要重新登录或扫码绑定。'
-        : '仅撤销这次网页登录，其他登录不受影响。';
-      const body = target(info.title, info.client + ' · ' + ip, hint);
-      return ask(label, body, label, () => write({action, id}, '登录已撤销。'), true);
+      const body = target(info.title, info.client + ' · ' + ip, revokeHint(d));
+      return ask(label, body, label, () => write({action, id}, trustedDevice ? '已解除绑定。' : '登录已撤销。'), true);
     }
     if (action !== 'block') return;
     const payload = {action, id},
@@ -704,10 +773,12 @@ function DesktopDevices({$, t, request, setWriting, navigate, feedback, formatSi
     hasDraft: () => devices.state().dirty,
     home: clearNavigation,
     sync() {
+      if (reveal && !stillCurrent(reveal.saved)) hidePassword();
       if (visible && signature(login.read()) !== lastSignature) draw();
     },
-    enter() {
+    enter(deviceId) {
       visible = true;
+      pendingDevice = deviceId;
       if (devices.state().busy) draw();
       else void load();
     },

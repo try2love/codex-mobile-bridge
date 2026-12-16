@@ -42,7 +42,7 @@ class WatchPanel {
       const actions=node('div',null,'watch-actions'),label=node('label',null,'check'),input=node('input');input.type='checkbox';input.checked=!!watch.notifyOnCompletion;
       input.onchange=event=>{event.stopPropagation();this.submit(watch,{action:'update',notifyOnCompletion:input.checked});};
       label.append(input,node('span',t('运行完成后通知')));
-      const remove=node('button',t('删除监控'),'watch-remove');remove.type='button';remove.onclick=()=>this.submit(watch,{action:'remove'});
+      const remove=node('button',t('停止监控'),'watch-remove');remove.type='button';remove.onclick=()=>this.submit(watch,{action:'remove'});
       actions.append(label,remove);row.append(info,actions);this.root.append(row);
     }
   }

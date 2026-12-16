@@ -27,6 +27,16 @@ def regular(path, directory=False):
     return info
 
 
+def credential_scope(value):
+    """Identify the native envelope without opening or copying a system key."""
+    if not isinstance(value, str):
+        return None
+    if value.startswith('enc:v1:') and value[7:]:
+        return 'v1'
+    match = re.fullmatch(r'enc:v2:((?:os|env):[a-f0-9]{24}):[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]+', value)
+    return match[1] if match else None
+
+
 def login_generation(home):
     """Pin reads to one original official login without decrypting its material."""
     path = home / 'credentials.json'
@@ -42,13 +52,14 @@ def login_generation(home):
                 or before.st_ctime_ns != after.st_ctime_ns or not isinstance(fields, dict)):
             return None
         active = fields.get('oauth:active_provider')
-        if not isinstance(active, str) or not active.startswith('enc:v1:'):
+        scope = credential_scope(active)
+        if not scope:
             return None
         families = {k.split(':')[1] for k in fields if re.fullmatch(r'oauth:[^:]+:(access_token|user_info)', k)}
         if len(families) == 1:
             family = families.pop()
             login = [fields.get('oauth:'+family+':'+key) for key in ('access_token', 'user_info')]
-            if family in ('bigmodel', 'zai') and all(isinstance(v, str) and v.startswith('enc:v1:') for v in login):
+            if family in ('bigmodel', 'zai') and all(credential_scope(v) == scope for v in login):
                 # A fast in-place account switch can preserve both filesystem timestamps.
                 identity = hashlib.sha256(json.dumps([active, *login]).encode()).digest()
                 return (family, identity, after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns)

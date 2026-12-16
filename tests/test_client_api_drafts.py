@@ -4,10 +4,68 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from bridge.clients.manager import DesktopSessions
 from bridge.clients.zcode.accounts import ZCodeAccounts
+
+
+class LoginClientTests(unittest.TestCase):
+    def setUp(self):
+        manager = self.manager = object.__new__(DesktopSessions)
+        manager.instance = None
+        manager._require_client_settings = Mock()
+        manager.config = {}
+        manager.client_lock = threading.RLock()
+        manager._changing = Mock(side_effect=lambda *args, **kwargs: nullcontext())
+        manager._descriptor = Mock(side_effect=lambda provider: {'id': provider, 'installed': True})
+        self.request = {'action': 'accounts', 'operation': 'open-client', 'provider': 'claude'}
+
+    def test_open_uses_the_exact_descriptor_without_switching_or_restarting(self):
+        with patch('bridge.clients.lifecycle.inspect_client') as inspect, patch('bridge.clients.lifecycle.launch_client') as launch:
+            inspect.return_value = {'running': True}
+            self.assertEqual(self.manager.control(self.request), {'launched': False})
+            inspect.return_value = {'running': False, 'unknown': True}
+            with self.assertRaises(ValueError):
+                self.manager.control(self.request)
+            for change in ({'provider': 'codex'}, {'executable': '/other'}, {'restart': True}):
+                with self.assertRaises(ValueError):
+                    self.manager.control({**self.request, **change})
+            launch.assert_not_called()
+            inspect.return_value = {'running': False}
+            launch.return_value = {'launched': True}
+            for provider in ('claude', 'zcode', 'deepseek'):
+                self.assertEqual(self.manager.control({**self.request, 'provider': provider}), {'launched': True})
+                launch.assert_called_with({'id': provider, 'installed': True})
+                self.manager._changing.assert_called_with(provider, rebind=False)
+            self.manager.config['deepseekManualBinding'] = True
+            with self.assertRaises(ValueError):
+                self.manager.control({**self.request, 'provider': 'deepseek'})
+            self.assertEqual(launch.call_count, 3)
+
+    def test_explicit_entry_uses_child_and_antigravity_requires_matching_gui_metadata(self):
+        child = Mock()
+        self.manager.resolve_instance = Mock(return_value=child)
+        self.manager.control({**self.request, 'entry': 'claude:test'})
+        child.control.assert_called_once_with(self.request)
+        row = {'application': '/fixture/client', 'executable': '/fixture/client/app', 'surface': 'app'}
+        self.manager._descriptor = lambda _: {'id': 'antigravity', 'installed': True, 'installations': {'app': row}}
+        self.manager.adapters = {'antigravity': SimpleNamespace(home=Path.home().resolve())}
+        request = {**self.request, 'provider': 'antigravity'}
+        with patch('bridge.platforms.antigravity.login_processes', return_value=[]) as owners, \
+             patch('bridge.platforms.antigravity.installation', return_value={**row, 'surface': 'cli'}) as check, \
+             patch('bridge.platforms.desktop') as desktop:
+            with self.assertRaises(ValueError):
+                self.manager.control(request)
+            check.return_value = row
+            owners.return_value = [42]
+            self.assertEqual(self.manager.control(request), {'launched': False})
+            desktop.assert_not_called()
+            owners.return_value = []
+            self.assertEqual(self.manager.control(request), {'launched': True})
+            desktop.return_value.start.assert_called_once_with(Path(row['executable']), Path.home(), {})
 
 
 class DraftTests(unittest.TestCase):

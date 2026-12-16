@@ -289,6 +289,38 @@ class DeepSeekAccounts:
         return {'id': 'current-'+kind, 'kind': kind, 'provider': PROVIDERS[kind], 'saved': False,
                 'name': 'DeepSeek Harness' if kind == 'official' else 'DeepSeek API', 'fingerprint': stamp}
 
+    def add_login(self, name, result):
+        """Save only the new browser grant. Keep the selected route and device untouched."""
+        grant = {'kind': 'grant', 'payload': {'version': 1, 'token': result.get('token'), 'issuer': ORIGIN}}
+        value = _credential({'records': {GRANT_KEY: grant}}, 'official')
+        stamp = _fingerprint('official', value)
+        profile = result.get('user')
+        identity = {}
+        if isinstance(profile, dict):
+            for source, target in (('email', 'email'), ('id', 'accountId')):
+                field = profile.get(source)
+                if isinstance(field, str) and 0 < len(field) <= 320 and field.isprintable():
+                    identity[target] = field
+        with self.lock:
+            for row in self.index['accounts']:
+                if row['kind'] == 'official' and (row['fingerprint'] == stamp or
+                        identity.get('accountId') and row.get('accountId') == identity['accountId']):
+                    return row['id']
+            identifier = uuid.uuid4().hex
+            path = self.directory/(identifier+'.json')
+            row = {'id': identifier, 'name': name or identity.get('email') or 'DeepSeek Harness',
+                   'provider': PROVIDERS['official'], 'kind': 'official', 'fingerprint': stamp, **identity}
+            previous = self.index
+            try:
+                private_json(path, {'kind': 'official', 'credential': value})
+                self.index = {**previous, 'accounts': [*previous['accounts'], row]}
+                self._save()
+            except Exception:
+                self.index = previous
+                path.unlink(missing_ok=True)
+                raise
+            return identifier
+
     def import_current(self, name='', kind=''):
         with self.lock:
             document = _document(_read(self.path))

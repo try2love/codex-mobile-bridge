@@ -28,17 +28,17 @@ async function openClients(page, browserName) {
     document.addEventListener('securitypolicyviolation', event => fixture.csp.push(event.sample));
     const baseClient = {installed:true, configured:true, enabled:true, connected:true, running:true};
     const clients = [
-      {...baseClient,id:'codex',name:'Codex',canInitializeDesktop:true},
+      {...baseClient,id:'codex',name:'Codex',cliAvailable:true,canInitializeDesktop:true},
       {...baseClient,id:'deepseek',name:'DeepSeek'},
       {...baseClient,id:'claude',name:'Claude',connected:false,setupStatus:'failed',connectionState:'error',
         reason:'连接回执没有完成，原会话未被修改。请在电脑上检查用户桌面，然后再试。'},
-      {...baseClient,id:'zcode',name:'ZCode',enabled:false,connected:false,running:false},
+      {...baseClient,id:'zcode',name:'ZCode',enabled:false,connected:false,running:false,capabilities:{accounts:true}},
       {...baseClient,id:wslId,name:'Ubuntu Codex',kind:'wsl-cli',icon:'codex',connected:false,distributionRunning:false},
     ];
     const snapshot = {dataDir:'/fixture', runtime:{running:true, instanceId:'fixture', supportsNotifications:true},
       preferences:{port:8787,lan:true,autoStart:false,connections:[]},auth:{mode:'password',username:'fixture'},
       notifications:{enabled:false},notificationStatus:{},origins:[],notificationUrls:[],urls:['http://127.0.0.1:8787/']};
-    const account = {id:'official-fixture',kind:'chatgpt',name:'Fixture',details:{usage:{status:'ready',limits:[{id:'codex',name:'Codex',windows:[
+    const account = {id:'official-fixture',kind:'chatgpt',name:'Fixture',details:{usage:{status:'ready',limits:[{id:'codex',name:'Codex',credits:{balance:0},windows:[
       {windowDurationMins:10080,remainingPercent:64},{windowDurationMins:300,remainingPercent:82},
     ]}]}}};
     const capabilities = [
@@ -49,8 +49,8 @@ async function openClients(page, browserName) {
       {family:'zcode',kind:'default-application',supported:false,reason:'已使用默认接入'},
     ];
     const catalog = () => ({instances:[],capabilities:structuredClone(capabilities)});
-    const calls = {inventory:0, profile:[], choose:[], toggle:[], scan:[], accounts:[], cli:[], theme:[], language:[]};
-    const wallet = {id:'wallet',kind:'api',name:'Fixture wallet',usage:{balance:{wallets:[{currency:'USD',remaining:8.25}]}}};
+    const calls = {providers:[],inventory:0, profile:[], choose:[], toggle:[], scan:[], accounts:[], cli:[], theme:[], language:[]};
+    const wallet = {id:'wallet',kind:'api',name:'Fixture wallet',usage:{balance:{wallets:[{currency:'USD',remaining:'8.25000000'}]}}};
     let publish, theme = 'system';
     const inventory = () => ({clients:structuredClone(clients),gatewayRunning:snapshot.runtime.running,inventoryAvailable:true,
       ...(fixture.windowsSession?{windowsSession:fixture.windowsSession}:{})});
@@ -70,18 +70,40 @@ async function openClients(page, browserName) {
         calls.accounts.push(request);
         if(request.action==='quotaContinuation')return {enabled:false,tasks:[]};
         return {activeId:account.id,current:{name:account.name,kind:account.kind,status:'ready'},loginAccount:structuredClone(account),
-          accounts:[structuredClone(account)],desktopRuntime:{supported:true,configured:true},canManageDesktop:true};
+          accounts:[structuredClone(account)],desktopRuntime:{supported:true,configured:true},canManageDesktop:true,...fixture.accountState};
       },
       account:async () => structuredClone(account.details.usage),
-      cliAccess:async request => { calls.cli.push(request); return {accounts:[],capabilities:{}}; },
+      cliAccess:async request => {
+        calls.cli.push(request);
+        if(request.operation==='environments')return {environments:fixture.environments||[]};
+        if(request.operation==='list')return {entry:request.entry,provider:request.provider,available:true,
+          identity:'fixture',target:{distribution:'Ubuntu',user:'fixture',configDir:'/home/fixture/.codex'},
+          accounts:[],capabilities:{save:true},...fixture.wslState};
+        return {claude:{accounts:[]}};
+      },
       choose:async kind => { calls.choose.push(kind); return kind==='file'?'/fixture/Antigravity.app':'C:\\Fixture\\chosen'; },
       devices:async () => ({sessions:[],policy:{}}),
+      harness:async () => ({state:'stopped',config:{home:'',executable:'',workspace:''},logs:[]}),
       cloudStatus:async () => ({profiles:[]}),
       readCredentials:async () => ({}),
       transferSettings:async () => ({clickDownloadMiB:60}),
       desktopSessions:async request => {
         if(request.action==='status')return {backends:{}};
         if(request.action==='list'||request.action==='clients'){calls.inventory++;return inventory();}
+        if(request.action==='accounts')calls.providers.push(structuredClone(request));
+        if(request.action==='accounts'&&request.operation?.startsWith('login-')){
+          const {provider,operation,id,name}=request;
+          const logins=fixture.logins??={};
+          if(operation==='login-start')return logins[provider]={phase:'waiting',id:provider+'-1',name,
+            loginMethod:request.loginMethod||provider,canOpen:provider==='deepseek'||provider==='zcode'};
+          if(operation==='login-open')return {opened:true};
+          if(operation==='login-cancel')return logins[provider]={phase:'cancelled',id};
+          if(operation==='login-desktop')return {...logins[provider],desktopApplied:true};
+          if(operation==='login-apply')Object.assign(logins[provider].accounts.find(a=>a.id===id),{inUse:true,canRefresh:false});
+          if(operation==='login-remove')logins[provider].accounts=logins[provider].accounts.filter(a=>a.id!==id);
+          return logins[provider]||{};
+        }
+        if(request.action==='accounts'&&fixture.providerState?.[request.provider])return fixture.providerState[request.provider];
         if(request.action==='accounts')return request.provider==='deepseek'?{accounts:[wallet],activeIds:[wallet.id],capabilities:{quota:true}}:{accounts:[],activeIds:[],capabilities:{quota:false}};
         if(request.action==='scan'){
           calls.scan.push(request);
@@ -89,11 +111,13 @@ async function openClients(page, browserName) {
           if(fixture.inventoryError)throw Error(fixture.inventoryError);
           return {...inventory(),errors:fixture.inventoryIssues||[]};
         }
+        if(request.action==='zcode-official-state')return {configured:true,connected:false,link:''};
         if(request.action==='toggle-client'){
           calls.toggle.push(request);
           if(fixture.holdToggle)await deferred('Toggle');
           const client=clients.find(item=>item.id===request.provider);
           if(client)client.enabled=request.enabled;
+          if(client&&request.connectionMode)client.connectionMode=request.connectionMode;
           return inventory();
         }
         if(request.action==='client-profiles'){
@@ -167,7 +191,20 @@ test('client card keeps identity, quota, actions and controls in distinct and re
   await expect(page.locator('#client-scan-status')).toHaveText('');
   await expect(page.locator('#client-scan-status')).toBeHidden();
   await expect(page.locator('.module-description')).toBeHidden();
-  await expect(page.locator('#client-overview table')).toHaveCount(0);
+  await expect(page.locator('#client-overview table, #client-overview [role=columnheader]')).toHaveCount(0);
+  const routes=codex.locator('.client-row-routes');
+  await expect(routes.locator('span')).toHaveText(['Codex App','Codex CLI']);
+  await expect(wsl.locator('.client-row-routes')).toHaveText('WSL Codex CLI');
+  await expect(deepseek.locator('.client-row-routes')).toHaveText('DeepSeek Harness');
+  for(const width of [820,960,1100]){
+    await page.setViewportSize({width,height:850});
+    const label=await bounds(codex.locator('.client-row-leading')), types=await bounds(routes);
+    expect(types.x).toBeGreaterThanOrEqual(label.right);
+    expect(types.right).toBeLessThanOrEqual((await bounds(quota)).x);
+    expect(Math.abs(types.x-(await bounds(deepseek.locator('.client-row-routes'))).x)).toBeLessThan(2);
+    expect(await page.locator('.client-row').evaluateAll(rows=>rows.every(el=>el.scrollWidth<=el.clientWidth+1))).toBe(true);
+    if(width===820)await page.screenshot({path:info.outputPath('clients-home-minimum.png')});
+  }
   await expect(status).toHaveText('已连接');
   await expect(status).toHaveClass(/\bis-jade\b/);
   await expect(claude.getByRole('status')).toHaveText('连接失败：连接回执没有完成，原会话未被修改。请在电脑上检查用户桌面，然后再试。');
@@ -177,7 +214,8 @@ test('client card keeps identity, quota, actions and controls in distinct and re
   await expect(codex.getByRole('button',{name:'重新初始化连接',exact:true})).toHaveCount(0);
   await expect(quota.locator('.row-quota-metric')).toHaveText([/5\s*小时.*82%/,/7\s*天.*64%/]);
   const balance=deepseek.locator('.client-row-extra .is-balance');
-  await expect(balance).toContainText(/8\.25/);
+  await expect(balance).toHaveText('USD 8.25');
+  await expect(balance.locator('..')).not.toHaveAttribute('aria-label',/8\.250/);
   await expect(balance).toHaveCSS('font-weight','550');
   await expect(codex).toHaveCSS('min-height','66px');
   const beforeColor=await codex.evaluate(node=>getComputedStyle(node).backgroundColor);
@@ -215,7 +253,13 @@ test('client card keeps identity, quota, actions and controls in distinct and re
 
   await page.evaluate(() => {
     const client=fixture.clients.find(client=>client.id==='codex');
-    Object.assign(client,{connected:false,setupStatus:'needs-initialization',connectionState:'needs-initialization'});
+    client.installed=false;
+    fixture.pushClients();
+  });
+  await expect(routes.locator('span')).toHaveText(['Codex CLI']);
+  await page.evaluate(() => {
+    const client=fixture.clients.find(client=>client.id==='codex');
+    Object.assign(client,{installed:true,connected:false,setupStatus:'needs-initialization',connectionState:'needs-initialization'});
     fixture.pushClients();
   });
   await expect(codex.locator('.client-inline-actions').getByRole('button',{name:'初始化连接',exact:true})).toBeVisible();
@@ -226,6 +270,44 @@ test('client card keeps identity, quota, actions and controls in distinct and re
   await page.evaluate(() => { fixture.snapshot.runtime.running=false;fixture.publish();fixture.pushClients(); });
   await expect(codex.getByRole('status')).toHaveText('随网关启动');
   await expect(zcode.getByRole('status')).toHaveText('未启用');
+  await done();
+});
+
+test('ZCode retains both connection methods when capability details arrive after opening',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await row(page,'zcode').locator('[data-manage-client]').click();
+  const panel=page.locator('[data-client-config="zcode"]'), local=panel.locator('[data-connection-mode="private-pipe"]'),
+    remote=panel.locator('[data-connection-mode="official-remote"]');
+  await expect(panel.locator('[data-zcode-official] h3')).toHaveText('官方远控');
+  await expect(local).toBeDisabled();
+  await expect(remote).toBeDisabled();
+  await expect(panel).not.toContainText('实验');
+  await page.evaluate(()=>{
+    const client=fixture.clients.find(c=>c.id==='zcode');
+    Object.assign(client,{connectionMode:'private-pipe',connectionModes:[
+      {id:'private-pipe',label:'本机连接',available:true,configured:true,description:'由网关启动 ZCode。'},
+      {id:'official-remote',label:'官方远控',available:true,configured:true,description:'使用官方远控。'},
+    ]});
+    fixture.pushClients();
+  });
+  await expect(local).toHaveAttribute('aria-pressed','true');
+  await expect(remote).toBeEnabled();
+  await expect(page.locator('#client-config-header').getByRole('button',{name:'连接方式'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('zcode-settings.png')});
+  await remote.click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog).toContainText('切换为：官方远控');
+  await dialog.getByRole('button',{name:'取消'}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  for(const [button,mode] of [[remote,'official-remote'],[local,'private-pipe']]){
+    await button.click();
+    await dialog.getByRole('button',{name:'确认切换'}).click();
+    await expect(button).toHaveAttribute('aria-pressed','true');
+    expect(await page.evaluate(()=>fixture.calls.toggle.at(-1))).toEqual({
+      action:'toggle-client',provider:'zcode',enabled:true,connectionMode:mode,
+    });
+  }
   await done();
 });
 
@@ -294,6 +376,802 @@ test('idle home stays quiet but scanning, failures and desktop restrictions rema
   await done();
 });
 
+test('disabled clients keep settings and switches without initialization prompts', async ({page,browserName}) => {
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    for(const client of fixture.clients.filter(c=>['codex','claude','deepseek','zcode'].includes(c.id))){
+      Object.assign(client,{enabled:false,running:false,connected:false,canInitializeDesktop:true,pipeSupported:true,
+        setupStatus:client.id==='deepseek'?'restart-required':'needs-initialization',connectionState:'needs-initialization',reason:'需要初始化连接'});
+    }
+    fixture.pushClients();
+  });
+  for(const id of ['codex','claude','deepseek','zcode']){
+    const client=row(page,id);
+    await expect(client.getByRole('status')).toHaveText('未启用');
+    await expect(client.getByRole('switch')).toBeEnabled();
+    await expect(client.locator('.client-inline-actions')).toHaveCount(0);
+  }
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab="connection"]').click();
+  await expect(page.locator('#accounts-content .accounts-native-runtime')).toBeVisible();
+  await expect(page.locator('#accounts-content .accounts-runtime-setup:visible')).toHaveCount(0);
+  await expect(page.locator('#client-config-header')).not.toContainText('需要初始化连接');
+  await page.locator('.client-config-back').click();
+  await row(page,'claude').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab="connection"]').click();
+  await expect(page.locator('[data-desktop-action="setup-claude"]')).toBeHidden();
+  await expect(page.locator('[data-desktop-status="claude"]')).toHaveText('未启用');
+  await page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    fixture.clients.find(client=>client.id==='claude').enabled=true;
+    fixture.pushClients();
+  });
+  await expect(row(page,'claude').getByRole('status')).toHaveText('尚未连接');
+  await expect(row(page,'claude').getByRole('button',{name:'初始化连接',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+
+test('desktop Codex file import shows a scoped preview and requires explicit confirmation',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.accounts;
+    window.bridgeDesktop.accounts=async request=>{
+      if(request.action==='chooseAuthFile')fixture.accountState={discovery:{source:'auth.json',loginFile:true,candidates:[
+        {id:'candidate',kind:'chatgpt',name:'Review login',email:'demo@example.com',canImport:true}
+      ]}};
+      return original(request);
+    };
+  });
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-add]').click();
+  const box=page.locator('#accounts-content .enroll-panel');
+  await box.locator('[data-enroll=native]').click();
+  const choose=box.getByRole('button',{name:'选择 auth.json'});
+  await choose.click();
+  await expect(box.getByRole('heading',{name:'Review login'})).toBeVisible();
+  await expect(box.getByRole('button',{name:'保存配置'})).toBeHidden();
+  const requests=()=>page.evaluate(()=>fixture.calls.accounts.filter(r=>!['list','details','quotaContinuation'].includes(r.action)));
+  expect(await requests()).toEqual([{entry:'desktop',action:'chooseAuthFile'}]);
+  await box.locator('.enroll-path input').fill('/fixture/other');
+  await expect(box.getByRole('heading',{name:'Review login'})).toBeHidden();
+  await choose.click();
+  await page.screenshot({path:info.outputPath('official-import.png')});
+  await box.getByRole('button',{name:'导入账号'}).click();
+  expect((await requests()).at(-1)).toEqual({entry:'desktop',action:'import',candidateId:'candidate'});
+  await expect(box).toBeHidden();
+  await done();
+});
+
+test('desktop Claude CLI browser sign-in can be cancelled and saves a separate inactive profile',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.cliAccess;
+    let login={},attempt=0;
+    window.bridgeDesktop.cliAccess=async request=>{
+      const result=await original(structuredClone(request));
+      if(request.action==='login')return login={name:request.name,id:'login-'+(++attempt),phase:'starting'};
+      if(request.action==='cancelLogin')return login={...login,phase:'cancelled'};
+      if(request.action==='loginStatus')return login={...login,phase:attempt===1?'waiting':'complete'};
+      if(request.action==='list')return {...result,claudeLogin:login,claude:{accounts:login.phase==='complete'?
+        [{kind:'native',name:login.name,id:login.id,active:false}]:[]}};
+      return result;
+    };
+  });
+  await row(page,'claude').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab=cli]').click();
+  const root=page.locator('#cli-access-claude-content'),box=root.locator('.enroll-panel');
+  await page.locator('[data-client-add]').click();
+  await expect(box.locator('[data-enroll]')).toHaveText(['官方账号','API 配置','从本机导入','导入配置']);
+  const launch=box.getByRole('button',{name:'登录新账号'});
+  const name=box.locator('.enroll-claude-login input');
+  await name.fill('Work 1');
+  await launch.click();
+  await expect(name).toBeDisabled();
+  await box.locator('summary').click();
+  await page.locator('[data-client-add]').click();
+  await expect(launch).toBeHidden();
+  await box.getByRole('button',{name:'取消登录'}).click();
+  await expect(box.getByText('登录已取消')).toBeVisible();
+  await box.locator('[data-method=console]').click();
+  await expect(box.getByText(/API 用量计费/)).toBeVisible();
+  await box.locator('[data-method=sso]').click();
+  await name.fill('Work 2');
+  await launch.click();
+  await page.screenshot({path:info.outputPath('claude-browser.png')});
+  await expect(box.getByText('账号已保存，可在列表中切换。')).toBeVisible({timeout:7000});
+  await expect(root.getByText('Work 2',{exact:true})).toBeVisible();
+  const calls=await page.evaluate(()=>fixture.calls.cli.filter(r=>r.provider==='claude'&&!['loginStatus','wslAccounts'].includes(r.action)));
+  expect(calls).toEqual([{provider:'claude',action:'login',name:'Work 1',loginMethod:'browser'},{provider:'claude',action:'cancelLogin',id:'login-1'},
+    {provider:'claude',action:'login',name:'Work 2',loginMethod:'sso'}]);
+  await done();
+});
+
+test('desktop enrollment discards a previous profile draft and ignores late selection results',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.accounts;
+    window.bridgeDesktop.accounts=async request=>{
+      if(request.action==='chooseAuthFile'){
+        await new Promise(resolve=>{fixture.resolveChoice=resolve;});
+        return {...await original(request),discovery:{loginFile:true,source:'auth.json',candidates:[
+          {id:'old',kind:'chatgpt',name:'Previous login',canImport:true}]}};
+      }
+      return original(request);
+    };
+  });
+  const open=async()=>{
+    await row(page,'codex').locator('[data-manage-client]').click();
+    await page.locator('[data-client-add]').click();
+  };
+  await open();
+  const box=page.locator('#accounts-content .enroll-panel');
+  await box.locator('[data-enroll=api]').click();
+  await box.locator('[data-preset=openai]').click();
+  await box.locator('input[type=password]').fill('fixture-secret');
+  await box.locator('[data-enroll=native]').click();
+  await box.getByRole('button',{name:'选择 auth.json'}).click();
+  await page.waitForFunction(()=>!!fixture.resolveChoice);
+  await page.evaluate(()=>{fixture.snapshot.dataDir='/fixture-new';fixture.publish();});
+  await expect(box).toBeHidden();
+  await page.evaluate(()=>fixture.resolveChoice());
+  await open();
+  await box.locator('[data-enroll=native]').click();
+  await expect(box).not.toContainText('Previous login');
+  await box.locator('[data-enroll=api]').click();
+  await expect(box.locator('input[type=password]')).toHaveValue('');
+  await expect(box.locator('form input').nth(1)).toHaveValue('');
+  expect(await page.evaluate(()=>fixture.calls.accounts.filter(v=>['switch','login','import','addApi'].includes(v.action)))).toEqual([]);
+  await done();
+});
+
+test('desktop Codex enrollment keeps device codes private and sends no implicit model or login requests',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.accounts;
+    window.bridgeDesktop.accounts=async request=>{
+      if(request.action==='login')fixture.accountState={enrollment:{phase:'waiting',id:'fixture',loginMethod:request.loginMethod,
+        userCode:'DEMO-1234',authUrl:'https://auth.openai.com/codex/device'}};
+      if(request.action==='cancelLogin')fixture.accountState={enrollment:{phase:'failed',cancelled:true}};
+      return original(request);
+    };
+  });
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-add]').click();
+  const box=page.locator('#accounts-content .enroll-panel');
+  await expect(box.locator('[data-enroll]')).toHaveText(['官方账号','API 配置','本机配置','导入配置']);
+  await box.getByRole('button',{name:'设备码登录'}).click();
+  await expect(box.locator('button[type=submit]:visible')).toHaveText('获取设备码',{timeout:900});
+  await box.getByRole('button',{name:'浏览器登录'}).click();
+  await expect(box.locator('button[type=submit]:visible')).toHaveText('开始登录',{timeout:900});
+  await box.getByRole('button',{name:'设备码登录'}).click();
+  await box.locator('form input:visible').fill('Work');
+  expect(await page.evaluate(()=>fixture.calls.accounts.some(r=>r.action==='login'))).toBe(false);
+  await box.getByRole('button',{name:'获取设备码'}).click();
+  await expect(box.locator('code')).toHaveText('DEMO-1234');
+  await expect(box.locator('code')).toBeVisible();
+  await expect(box.locator('form')).toBeHidden();
+  await expect(box.locator('[data-enroll=api]')).toBeHidden();
+  await box.getByRole('button',{name:'复制设备码'}).click();
+  await expect(box.getByText('设备码已复制')).toBeVisible();
+  await page.screenshot({path:info.outputPath('device-code.png')});
+  await box.getByRole('button',{name:'取消登录'}).click();
+  await expect(box.locator('code')).toBeEmpty();
+  await expect(box.getByText('登录已取消')).toBeVisible();
+  await box.getByRole('button',{name:'浏览器登录'}).click();
+  await expect(box.getByText('登录已取消')).toHaveCount(0);
+  await expect(box.getByText('在这台电脑的浏览器中完成 ChatGPT 授权。')).toBeVisible();
+  await box.getByRole('button',{name:'本机配置'}).click();
+  await box.getByRole('button',{name:'选择文件夹'}).click();
+  await expect(box.locator('.enroll-path input')).toHaveValue('C:\\Fixture\\chosen');
+  const calls=await page.evaluate(()=>fixture.calls.accounts.filter(v=>!['list','details','quotaContinuation'].includes(v.action)));
+  expect(calls.map(r=>r.action)).toEqual(['login','copyLoginCode','cancelLogin']);
+  expect(calls[0]).toMatchObject({loginMethod:'chatgptDeviceCode',name:'Work',entry:'desktop'});
+  expect(calls[1].loginId).toBe('fixture');
+  expect(calls[2].loginId).toBe('fixture');
+  expect(JSON.stringify(calls)).not.toContain('DEMO-1234');
+  await done();
+});
+
+async function previewBatch(box,entries){
+  await box.locator('[data-enroll=json]').click();
+  await box.locator('.enroll-import textarea').fill(JSON.stringify(entries));
+  await box.getByRole('button',{name:'预览配置'}).click();
+  await box.getByRole('button',{name:'批量添加'}).click();
+  return box.locator('.enroll-batch');
+}
+
+test('desktop enrollment batch confirms each saved ID, stops on errors and never retries uncertain entries',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.accounts;
+    window.bridgeDesktop.accounts=async request=>{
+      const result=await original(structuredClone(request));
+      if(request.action==='addApi'){
+        if(request.name==='Second')throw Error(request.apiKey);
+        result.accounts.push({name:request.name,id:'fixture-'+request.name,kind:'api',model:request.model,baseUrl:request.baseUrl});
+        fixture.accountState=result;
+      }
+      return result;
+    };
+  });
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-add]').click();
+  const box=page.locator('#accounts-content .enroll-panel');
+  const batch=await previewBatch(box,['First','Second','Third','No model'].map((name,i)=>({
+    name,baseUrl:'https://example.invalid/v1',apiKey:'fixture-secret-'+i,models:i===3?[]:['primary','alt']
+  })));
+  const inputs=batch.getByRole('checkbox'),confirm=batch.getByRole('button',{name:'保存所选'});
+  const saved=()=>page.evaluate(()=>fixture.calls.accounts.filter(r=>['switch','addApi','models','login'].includes(r.action)).map(r=>r.name));
+  await expect(inputs).toHaveCount(4);
+  await expect(confirm).toBeDisabled();
+  await expect(inputs.last()).toBeDisabled();
+  for(const i of [0,1,2])await inputs.nth(i).check();
+  await expect(batch).toContainText('primary');
+  await expect(batch).not.toContainText('alt');
+  expect(await saved()).toEqual([]);
+  await page.screenshot({path:info.outputPath('batch-review.png')});
+  await confirm.click();
+  await expect(batch).toContainText('请先刷新账号列表核对');
+  await expect(inputs.first()).toBeDisabled();
+  await expect(inputs.nth(1)).toBeDisabled();
+  await expect(inputs.nth(2)).toBeChecked();
+  await expect(box).not.toContainText('fixture-secret');
+  expect(await saved()).toEqual(['First','Second']);
+  await confirm.click();
+  await expect(batch.getByText('接入已保存')).toHaveCount(2);
+  expect(await saved()).toEqual(['First','Second','Third']);
+  await box.getByRole('button',{name:'单条预览'}).click();
+  await expect(box.locator('.enroll-preview dd').first()).toHaveText('No model');
+  await expect(box.locator('.enroll-preview select').first().locator('option:disabled')).toHaveCount(3);
+  await done();
+});
+
+test('desktop enrollment allows missing default models to be completed in an exported Codex account',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.accounts;
+    window.bridgeDesktop.accounts=async request=>{
+      const result=await original(structuredClone(request));
+      if(request.action==='addApi')result.accounts.push({name:request.name,id:request.name,kind:'api'});
+      return result;
+    };
+  });
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-add]').click();
+  const box=page.locator('#accounts-content .enroll-panel');
+  const batch=await previewBatch(box,['One','Two','Three'].map(name=>({
+    auth_mode:'apikey',api_provider_name:name,openai_api_key:'test-key-'+name,tokens:{access_token:'',id_token:''}
+  })));
+  const fields=batch.getByRole('textbox'),all=batch.getByRole('button',{name:'全选可添加项'});
+  await expect(all).toBeDisabled();
+  await fields.nth(0).fill('in valid');
+  await expect(batch.getByRole('checkbox').first()).toBeDisabled();
+  await fields.nth(0).fill('first');
+  await fields.nth(1).fill('second');
+  await all.click();
+  await expect(batch.getByRole('checkbox').last()).not.toBeChecked();
+  await page.screenshot({path:info.outputPath('batch-codex.png')});
+  await batch.getByRole('button',{name:'保存所选'}).click();
+  await expect(batch.getByText('接入已保存')).toHaveCount(2);
+  expect(await page.evaluate(()=>fixture.calls.accounts.filter(r=>r.action==='addApi').map(r=>[r.name,r.model]))).toEqual([['One','first'],['Two','second']]);
+  await done();
+});
+
+test('desktop enrollment batch respects Claude Code receipts and abandons remaining rows when the editor closes',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.cliAccess;
+    window.bridgeDesktop.cliAccess=async request=>{
+      if(request.action!=='saveApi')return original(request);
+      await original(structuredClone(request));
+      const id='test-'+request.name;
+      if(request.name==='B')await new Promise(resolve=>fixture.releaseSave=resolve);
+      return {claude:{accounts:[{name:request.name,id,kind:'api'}]},savedId:id};
+    };
+  });
+  await row(page,'claude').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab=cli]').click();
+  await page.locator('[data-client-add]').click();
+  const box=page.locator('#cli-access-claude-content .enroll-panel');
+  const batch=await previewBatch(box,['A','B','C'].map(name=>({name,env:{ANTHROPIC_AUTH_TOKEN:'test-key-'+name}})));
+  for(const input of await batch.getByRole('checkbox').all())await input.check();
+  await batch.getByRole('button',{name:'保存所选'}).click();
+  await expect(batch).toContainText('接入已保存');
+  await page.waitForFunction(()=>!!fixture.releaseSave);
+  await box.locator('summary').click();
+  await expect(box).toBeHidden();
+  await page.evaluate(()=>fixture.releaseSave());
+  await page.locator('[data-client-add]').click();
+  await box.locator('[data-enroll=json]').click();
+  await expect(box.locator('.enroll-preview')).toBeHidden();
+  const calls=await page.evaluate(()=>fixture.calls.cli.filter(r=>r.action==='saveApi'));
+  expect(calls.map(r=>r.name)).toEqual(['A','B']);
+  expect(calls[0]).toMatchObject({authScheme:'bearer',provider:'claude',model:'',apiKey:'test-key-A'});
+  await done();
+});
+
+test('desktop Codex API previews a batch without disclosing keys, then fills one draft before an explicit save',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-add]').click();
+  const box=page.locator('#accounts-content .enroll-panel');
+  await box.locator('[data-enroll=json]').click();
+  const area=box.locator('.enroll-import textarea');
+  await area.fill('{"refresh_token":"fixture-secret"}');
+  await box.getByRole('button',{name:'预览配置'}).click();
+  await expect(area).toHaveValue('');
+  await expect(box.locator('.enroll-import [role=alert]')).toContainText('官方账号');
+  await box.locator('input[type=file]').setInputFiles({name:'fixture.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify([
+    {auth_mode:'apikey',api_provider_name:'One',openai_api_key:'fixture-only',tokens:{id_token:'',access_token:''}},
+    {auth_mode:'oauth',tokens:{id_token:'private-account'}},
+    {name:'Work',baseUrl:'https://example.invalid/v1',apiKey:'fixture-secret',models:['one','two']}
+  ]))});
+  await expect(box.locator('.enroll-preview')).toBeVisible();
+  await expect(box.locator('.enroll-preview')).toContainText('跳过的配置 · 1');
+  await expect(box).not.toContainText('private-account');
+  await box.locator('.enroll-preview select').first().selectOption({index:1});
+  await expect(box.locator('.enroll-preview')).toContainText('https://example.invalid/v1');
+  await expect(box).not.toContainText('fixture-secret');
+  await box.locator('.enroll-preview select').last().selectOption('two');
+  await page.screenshot({path:info.outputPath('config-preview.png')});
+  await box.getByRole('button',{name:'填入 API 配置'}).click();
+  await expect(box.locator('input[type=password]')).toHaveValue('fixture-secret');
+  await expect(box.locator('form input').last()).toHaveValue('two');
+  expect(await page.evaluate(()=>fixture.calls.accounts.filter(r=>['addApi','switch','models','login'].includes(r.action)))).toEqual([]);
+  await box.getByRole('button',{name:'保存 API 接入'}).click();
+  await expect(box).toBeHidden();
+  expect(await page.evaluate(()=>fixture.calls.accounts.find(r=>r.action==='addApi'))).toMatchObject({
+    entry:'desktop',name:'Work',apiKey:'fixture-secret',baseUrl:'https://example.invalid/v1',model:'two'});
+  await page.locator('[data-client-add]').click();
+  await box.locator('[data-enroll=api]').click();
+  await expect(box.locator('input[type=password]')).toHaveValue('');
+  await box.locator('[data-preset=openai]').click();
+  await expect(box.locator('form input').nth(1)).toHaveValue('https://api.openai.com/v1');
+  await box.locator('input[type=password]').fill('other-provider-key');
+  await box.locator('[data-preset=router]').click();
+  await expect(box.locator('input[type=password]')).toHaveValue('');
+  await expect(box.locator('form input').first()).toHaveValue('OpenRouter');
+  await box.locator('[data-preset=ollama]').click();
+  await expect(box.locator('input[type=password]')).toHaveValue('ollama');
+  await expect(box.locator('form input').nth(1)).toHaveValue('http://localhost:11434/v1');
+  await box.locator('form input').nth(1).fill('https://example.invalid/v1');
+  await expect(box.locator('input[type=password]')).toHaveValue('');
+  await box.locator('input[type=password]').fill('draft-key');
+  await box.locator('form input').nth(1).fill('https://different.invalid/v1');
+  await expect(box.locator('input[type=password]')).toHaveValue('');
+  await expect(box.getByText(/服务地址或认证方式已更改/)).toBeVisible();
+  await box.locator('input[type=password]').fill('local-text');
+  await box.locator('.secret-eye').click();
+  await box.locator('summary').click();
+  await expect(box.locator('input[type=password]')).toHaveValue('');
+  await done();
+});
+
+test('desktop Claude CLI supports native path, verified desktop import and draft model selection without changing desktop',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.providerState={claude:{accounts:[{id:'saved',kind:'api',saved:true,name:'Work gateway'}],activeId:'saved',current:{kind:'api'}}};
+    const original=window.bridgeDesktop.cliAccess;
+    window.bridgeDesktop.cliAccess=async request=>{
+      const result=await original(structuredClone(request));
+      return request.action==='modelsDraft'?{models:['first','second']}:result;
+    };
+  });
+  await row(page,'claude').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab=cli]').click();
+  const add=page.locator('[data-client-add]'),box=page.locator('#cli-access-claude-content .enroll-panel');
+  await add.click();
+  await box.locator('[data-enroll=native]').click();
+  await box.getByRole('button',{name:'选择文件夹'}).click();
+  await box.getByRole('button',{name:'保存当前原生接入'}).click();
+  await expect(box).toBeHidden();
+  await add.click();
+  await box.locator('[data-enroll=native]').click();
+  await box.getByRole('button',{name:'读取桌面配置'}).click();
+  await expect(box.getByText('Work gateway',{exact:true})).toBeVisible();
+  await box.getByRole('button',{name:'导入桌面 API'}).click();
+  await expect(box).toBeHidden();
+  await add.click();
+  await box.locator('[data-enroll=json]').click();
+  await box.locator('.enroll-import textarea').fill(JSON.stringify({env:{ANTHROPIC_BASE_URL:'https://claude.invalid',ANTHROPIC_AUTH_TOKEN:'fixture-token'}}));
+  await box.getByRole('button',{name:'预览配置'}).click();
+  await box.getByRole('button',{name:'填入 API 配置'}).click();
+  await expect(box.locator('.api-access-connection select')).toHaveValue('bearer');
+  await box.getByRole('button',{name:'获取上游模型'}).click();
+  await box.locator('.api-access-models select').selectOption('second');
+  await page.screenshot({path:info.outputPath('claude-models.png')});
+  await box.getByRole('button',{name:'保存 API 接入'}).click();
+  const calls=await page.evaluate(()=>fixture.calls.cli.filter(r=>r.provider==='claude'&&r.action!=='wslAccounts'));
+  expect(calls.map(r=>r.action)).toEqual(['importCurrent','importDesktop','modelsDraft','saveApi']);
+  expect(calls[0].directory).toBe('C:\\Fixture\\chosen');
+  expect(calls[1].desktopId).toBe('saved');
+  expect(calls[2]).toMatchObject({authScheme:'bearer',apiKey:'fixture-token',baseUrl:'https://claude.invalid'});
+  expect(calls[3]).toMatchObject({model:'second',authScheme:'bearer',apiKey:'fixture-token'});
+  expect(await page.evaluate(()=>fixture.calls.providers.some(v=>v.operation==='switch'))).toBe(false);
+  await done();
+});
+
+test('desktop enrollment respects each client protocol, native sign-in and read-only capability',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
+    fixture.providerState={
+      antigravity:{accounts:[],activeIds:[],canImport:true,capabilities:{addApi:false}},
+      zcode:{accounts:[],activeIds:[],canImport:true,capabilities:{addApi:true,apiFormats:[
+        {value:'anthropic-messages',label:'Anthropic Messages'},{value:'openai-responses',label:'OpenAI Responses'},
+        {value:'openai-chat-completions',label:'OpenAI Chat Completions'}]}},
+    };
+    fixture.pushClients();
+  });
+  const manage=async id=>{
+    await row(page,id).locator('[data-manage-client]').click();
+    if(id==='zcode')await page.locator('[data-client-tab=accounts]').click();
+    await page.locator('[data-client-add]').click();
+    return page.locator('[data-client-config="'+id+'"] .accounts-management .enroll-panel');
+  };
+  const back=()=>page.locator('.client-config-back').click();
+  const ds=await manage('deepseek');
+  await expect(ds.locator('[data-enroll=official]')).toHaveAttribute('aria-pressed','true');
+  await ds.locator('[data-enroll=native]').click();
+  await ds.getByRole('button',{name:'打开客户端'}).click();
+  await expect(ds.getByText('客户端已在运行，请在原客户端登录。')).toBeVisible();
+  await ds.getByRole('button',{name:'已登录，刷新'}).click();
+  await ds.getByRole('button',{name:'保存当前账号'}).click();
+  await expect(ds).toBeHidden();
+  await page.locator('[data-client-add]').click();
+  await ds.locator('[data-enroll=api]').click();
+  await expect(ds.locator('input[type=url]')).toBeHidden();
+  await expect(ds.locator('.enroll-import')).toBeHidden();
+  await back();
+  const z=await manage('zcode');
+  await z.locator('[data-enroll=api]').click();
+  await z.locator('[data-preset=openai]').click();
+  await z.locator('input[type=password]').fill('fixture-one');
+  await z.locator('[data-preset=deepseek]').click();
+  await expect(z.locator('input[type=password]')).toHaveValue('');
+  await z.locator('input[type=password]').fill('fixture-one');
+  await z.locator('form select:visible').first().selectOption('anthropic-messages');
+  await expect(z.locator('input[type=password]')).toHaveValue('');
+  await z.locator('[data-enroll=json]').click();
+  await z.locator('.enroll-import textarea').fill(JSON.stringify({name:'Work',apiKey:'fixture-two',apiFormat:'openai-responses',baseUrl:'https://zcode.invalid/v1',models:['m1','m2']}));
+  await z.getByRole('button',{name:'预览配置'}).click();
+  await z.getByRole('button',{name:'填入 API 配置'}).click();
+  await expect(z.locator('.api-access-models textarea')).toHaveValue('m1\nm2');
+  await page.setViewportSize({width:820,height:860});
+  await page.locator('[data-set-theme=dark]').click();
+  await page.locator('[data-set-language=en]').click();
+  await expect(z.locator('[data-enroll=api]')).toHaveText('API setup');
+  await expect(z.locator('[data-enroll=json]')).toHaveText('Import JSON');
+  await expect(z.locator('.secret-eye')).toHaveAccessibleName('Show credential');
+  expect(await z.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('zcode-api.png')});
+  await page.locator('[data-set-language=zh]').click();
+  await expect(z.locator('.secret-eye')).toHaveAccessibleName('显示凭据');
+  await z.getByRole('button',{name:'保存 API 接入'}).click();
+  await expect(z).toBeHidden();
+  await back();
+  const ag=await manage('antigravity');
+  await expect(ag.locator('[data-enroll=api]')).toBeHidden();
+  await expect(ag.locator('[data-enroll=json]')).toBeHidden();
+  await expect(ag.locator('[data-enroll=official]')).toBeHidden();
+  await expect(ag.getByText(/Google/)).toBeVisible();
+  await ag.getByRole('button',{name:'保存当前账号'}).click();
+  const changes=await page.evaluate(()=>fixture.calls.providers.filter(v=>!['details','list','login-status'].includes(v.operation)));
+  expect(changes).toMatchObject([
+    {action:'accounts',provider:'deepseek',operation:'open-client'},
+    {provider:'deepseek',operation:'import-current',kind:'official'},
+    {provider:'zcode',operation:'save-api',models:['m1','m2'],apiFormat:'openai-responses',baseUrl:'https://zcode.invalid/v1',apiKey:'fixture-two'},
+    {provider:'antigravity',operation:'import-current'}
+  ]);
+  await done();
+});
+
+test('account setup, sign-in, recovery and update actions stay separated when wrapping',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.accountState={
+      enrollment:{phase:'waiting',authUrl:'https://example.invalid/'},
+      desktopUpdate:{state:'available',canRequest:true,currentBuild:1},
+      desktopRuntime:{supported:true,configured:true,releaseSupported:true,preparation:{state:'waiting',taskStateUnavailable:true}},
+    };
+  });
+  for(const id of ['codex','deepseek','claude']){
+    await row(page,id).locator('[data-manage-client]').click();
+    const root=page.locator(id==='codex'?'#accounts-content':'[data-client-config="'+id+'"]');
+    if(id!=='codex')await page.locator('[data-client-add]').click();
+    await expect(root.locator('.accounts-management').first()).toBeVisible();
+    await root.locator('details').evaluateAll(nodes=>nodes.forEach(node=>{node.open=true;}));
+    const panes=id==='codex'?['accounts','connection','program']:['accounts'];
+    for(const [width,language] of [[1100,'zh'],[820,'en']]){
+      await page.setViewportSize({width,height:920});
+      await page.locator('[data-set-language="'+language+'"]').click();
+      const distances=[];
+      for(const key of panes){
+        await page.locator('[data-client-tab="'+key+'"]').click();
+        if(key==='connection'){
+          await expect(root.locator('[data-client-pane=connection] > button:visible')).toHaveCount(0);
+          await expect(root.locator('.accounts-native-runtime')).toBeVisible();
+        }
+        distances.push(...await root.locator('.accounts-native-runtime button:visible, .accounts-management button:visible, .account-actions button:visible').evaluateAll(nodes=>{
+          const gaps=[];
+          for(const button of nodes){
+            const next=nodes.find(node=>node!==button&&node.parentElement===button.parentElement&&
+              (button.compareDocumentPosition(node)&Node.DOCUMENT_POSITION_FOLLOWING));
+            if(!next||button.closest('form,.accounts-card-footer'))continue;
+            const a=button.getBoundingClientRect(),b=next.getBoundingClientRect();
+            gaps.push({first:button.innerText,second:next.innerText,gap:Math.max(b.left-a.right,b.top-a.bottom)});
+          }
+          return gaps;
+        }));
+      }
+      if(id==='claude'){
+        await page.locator('[data-client-tab="cli"]').click();
+        const title=await bounds(root.locator('.cli-access-panel h2'));
+        const refresh=await bounds(page.locator('[data-client-refresh]'));
+        expect(title.y-refresh.bottom).toBeGreaterThanOrEqual(8);
+      }else{
+        expect(distances.length).toBeGreaterThanOrEqual(id==='codex'?6:1);
+        for(const pair of distances)expect(pair.gap,pair.first+' / '+pair.second).toBeGreaterThanOrEqual(8);
+      }
+      await page.locator('[data-client-tab="accounts"]').click();
+      if(id==='codex'&&language==='zh')await root.locator('.accounts-management').screenshot({path:info.outputPath('access-actions.png')});
+    }
+    await page.locator('.client-config-back').click();
+    await page.locator('[data-set-language="zh"]').click();
+  }
+  await done();
+});
+
+test('interrupted account recovery is next to its status on every pane and never reruns healthy setup',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{fixture.accountState={switch:{phase:'interrupted'},
+    desktopRuntime:{supported:true,configured:true,releaseSupported:true,preparation:{state:'ready'},launchRegistration:{state:'ready'}}};});
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const root=page.locator('#accounts-content'),restore=root.getByRole('button',{name:'恢复原接入',exact:true});
+  await expect(restore).toBeEnabled();
+  await expect(root.locator('p[role=status] + button').filter({hasText:'恢复原接入'})).toBeVisible();
+  await page.locator('[data-client-tab=connection]').click();
+  await expect(restore).toBeEnabled();
+  await expect(root.getByRole('button',{name:'重新准备连接'})).toHaveCount(0);
+  page.once('dialog',dialog=>dialog.dismiss());await restore.click();
+  expect(await page.evaluate(()=>fixture.calls.accounts.some(v=>v.action==='recover'))).toBe(false);
+  await done();
+});
+test('client settings switch panes without rebuilding editors, changing modes or losing keyboard focus',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  const header=page.locator('#client-config-header'),tabs=header.locator('[data-client-tab]');
+  const select=key=>header.locator('[data-client-tab="'+key+'"]').click();
+  const manage=id=>row(page,id).locator('[data-manage-client]').click();
+  const back=()=>page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    fixture.accountState={
+      desktopRuntime:{supported:true,currentLaunch:{state:'loaded'},launchRegistration:{state:'failed',error:'fixture error'}},
+      sshHosts:[{host:'fixture',label:'Fixture SSH',state:'offline',enabled:true,identity:'stable'}],
+    };
+  });
+  await manage('codex');
+  await expect(tabs).toHaveText(['账号与 API','连接','额度与提醒','程序与路径']);
+  await expect(tabs.first()).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#codex-home')).toBeHidden();
+  await expect(page.locator('#quota-continue-setting')).toBeHidden();
+  const editor=page.locator('#accounts-content .accounts-management form input').first();
+  await expect(editor).toBeHidden();
+  await header.getByRole('button',{name:'添加接入'}).click();
+  await editor.fill('draft');
+  await page.locator('[data-client-alert]').click();
+  await expect(page.getByText('Fixture SSH',{exact:true})).toBeVisible();
+  await expect(page.getByRole('switch',{name:'Fixture SSH'})).toBeChecked();
+  await expect(page.locator('#accounts-content .accounts-list')).toBeHidden();
+  await expect(page.locator('#accounts-content .accounts-native-runtime')).toContainText('fixture error');
+  await expect(page.locator('#accounts-content').getByRole('button',{name:'恢复原接入'})).toHaveCount(0);
+  await tabs.nth(1).focus();
+  await page.evaluate(()=>{fixture.pushClients();});
+  await expect(tabs.nth(1)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tabs.nth(2)).toBeFocused();
+  await expect(page.locator('#quota-continue-setting')).toBeVisible();
+  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveCount(5);
+  await expect(page.getByText('Fixture SSH',{exact:true})).toBeHidden();
+  await page.screenshot({path:info.outputPath('codex-quota.png')});
+  await select('program');
+  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveText('Codex Desktop 新版本提醒');
+  await expect(page.locator('#codex-home')).toBeVisible();
+  await expect(page.locator('#quota-continue-setting')).toBeHidden();
+  await expect(page.getByRole('button',{name:'扫描桌面程序'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('codex-paths.png')});
+  await select('accounts');
+  await page.locator('[data-set-language="en"]').click();
+  await expect(editor).toHaveValue('draft');
+  await expect(tabs).toHaveText(['Accounts & API','Connection','Quota & alerts','App & paths']);
+  await page.setViewportSize({width:820,height:790});
+  await page.locator('[data-set-theme="dark"]').click();
+  await expect(header.getByRole('button',{name:'Add access'})).toBeHidden();
+  await page.locator('#accounts-content [data-client-editor] summary').click();
+  await expect(header.getByRole('button',{name:'Add access'})).toBeVisible();
+  await header.getByRole('button',{name:'Add access'}).click();
+  await expect(editor).toHaveValue('draft');
+  await expect(page.locator('#accounts-content [data-client-editor] form input:visible')).toHaveCount(1);
+  expect(await header.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('codex-en.png')});
+  await back();
+  await page.locator('[data-set-language="zh"]').click();
+  await manage('zcode');
+  await expect(tabs).toHaveText(['连接方式','账号与 API']);
+  const link=page.locator('[data-zcode-official] input').first();
+  await link.fill('https://example.invalid/draft');
+  await select('accounts');
+  await expect(page.locator('[data-client-connection-modes]')).toBeHidden();
+  await expect(page.locator('[data-client-config=zcode] [data-client-accounts]')).toBeVisible();
+  await select('connection');
+  await expect(link).toHaveValue('https://example.invalid/draft');
+  await page.locator('[data-set-language="en"]').click();
+  await expect(page.locator('[data-official-action="login"]')).toHaveText('Sign in to official account');
+  await expect(link).toHaveAttribute('placeholder',"Paste this computer's Web Remote Control link");
+  await expect(link).toHaveValue('https://example.invalid/draft');
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('WSL entry and runtime picker keep their own environment and never target a local profile',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  const select=key=>page.locator('[data-client-tab="'+key+'"]').click();
+  const header=page.locator('#client-config-header');
+  const profile='codex:'+'c'.repeat(32);
+  await page.evaluate(({wslId,profile})=>{
+    const codex=fixture.clients.find(row=>row.id==='codex');
+    codex.entries=[{...codex,id:'desktop',kind:'desktop'},{...codex,id:profile,kind:'codex-local',name:'Work',icon:'codex'}];
+    fixture.environments=[{id:wslId,distribution:'Ubuntu',user:'fixture'}];
+    fixture.wslState={accounts:[{id:'native',kind:'native',active:true,name:'原生登录'}],verification:{status:'ok'}};
+    fixture.pushClients();
+  },{wslId,profile});
+  const target=page.locator('.wsl-accounts-panel:visible');
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const picker=page.locator('.client-runtime select').first();
+  await picker.selectOption(wslId);
+  await expect(header.locator('h2')).toHaveText('Ubuntu Codex');
+  await expect(header.locator('.client-identity p')).toContainText('WSL Codex CLI');
+  await expect(header.locator('[data-client-tab]')).toHaveText(['账号与 API','运行环境']);
+  await expect(page.locator('#accounts-content')).toBeHidden();
+  await expect(page.locator('#codex-home')).toBeHidden();
+  await expect(target.locator('.wsl-account-row')).toBeVisible();
+  await expect(target.locator('.wsl-account-target')).toBeHidden();
+  await header.locator('[data-client-add]').click();
+  const name=target.locator('form input').first();
+  await expect(target.locator('[data-preset=ollama]')).toHaveCount(0);
+  await target.locator('[data-enroll=json]').click();
+  await target.locator('.enroll-import textarea').fill(JSON.stringify({name:'Ubuntu test',baseUrl:'https://example.invalid/v1',model:'remote'}));
+  await target.getByRole('button',{name:'预览配置'}).click();
+  await target.getByRole('button',{name:'填入 API 配置'}).click();
+  await expect(name).toHaveValue('Ubuntu test');
+  await select('environment');
+  await expect(target.locator('.wsl-account-target')).toHaveText('Ubuntu · fixture · /home/fixture/.codex');
+  await expect(target.locator('form')).toBeHidden();
+  await expect(target.locator('.wsl-account-row')).toBeHidden();
+  await expect(header.locator('[data-client-add]')).toBeHidden();
+  await page.screenshot({path:info.outputPath('wsl-environment.png')});
+  await page.evaluate(()=>fixture.pushClients());
+  await select('accounts');
+  await expect(name).toHaveValue('Ubuntu test');
+  const secret=target.locator('input[type=password]');
+  await secret.fill('fixture-only');
+  await header.locator('[data-client-refresh]').click();
+  await expect(name).toBeVisible();
+  await expect(name).toHaveValue('Ubuntu test');
+  await page.locator('[data-set-language="en"]').click();
+  await expect(secret).toHaveValue('fixture-only');
+  await page.locator('[data-set-language="zh"]').click();
+  await page.evaluate(()=>{fixture.wslState.identity='other-fixture';});
+  await header.locator('[data-client-refresh]').click();
+  await expect(secret).toHaveValue('');
+  await expect(name).toHaveValue('');
+  await page.locator('.client-config-back').click();
+  await row(page,profile).locator('[data-manage-client]').click();
+  await expect(picker).toBeHidden();
+  await expect(target).toHaveCount(0);
+  await expect(page.locator('#accounts-content')).toBeVisible();
+  await expect(header.locator('[data-client-tab]')).toHaveText(['账号与 API','额度与提醒']);
+  await expect(header).not.toContainText('Ubuntu');
+  await select('quota');
+  await expect(page.locator('#quota-continue-setting')).toBeHidden();
+  await expect(page.locator('[data-remove-client]:visible')).toHaveCount(1);
+  await page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    fixture.wslState={available:false,capabilities:{connect:true}};
+  });
+  await row(page,wslId).locator('[data-manage-client]').click();
+  await expect(header.locator('[data-client-tab]')).toHaveText(['账号与 API','运行环境']);
+  await header.locator('[data-client-alert]').click();
+  await expect(target.getByRole('button',{name:'启动并连接 WSL'})).toBeVisible();
+  await expect(page.locator('#codex-home')).toBeHidden();
+  expect(await page.evaluate(()=>fixture.calls.cli.filter(r=>r.operation&&!['list','environments'].includes(r.operation)))).toEqual([]);
+  await done();
+});
+
+test('Codex CLI settings keep SSH controls without offering desktop initialization',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients.find(c=>c.id==='codex').installed=false;
+    fixture.accountState={sshHosts:[{host:'fixture',label:'Fixture SSH',state:'offline'}]};
+    fixture.pushClients();
+  });
+  await expect(row(page,'codex').locator('.client-row-routes span')).toHaveText('Codex CLI');
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab=connection]').click();
+  await expect(page.getByText('Fixture SSH',{exact:true})).toBeVisible();
+  await expect(page.locator('#accounts-content .accounts-native-runtime')).toBeHidden();
+  await expect(page.locator('#accounts-content [data-client-initialize]')).toBeHidden();
+  await page.evaluate(()=>{fixture.accountState.sshHosts=[];});
+  await page.locator('#client-config-header [data-client-refresh]').click();
+  await expect(page.locator('[data-client-tab=connection]')).toHaveCount(0);
+  await expect(page.locator('[data-client-tab=accounts]')).toHaveAttribute('aria-pressed','true');
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('client panes reflect installed surfaces and read-only account permissions',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  const header=page.locator('#client-config-header'),tabs=header.locator('[data-client-tab]');
+  const manage=id=>row(page,id).locator('[data-manage-client]').click();
+  const back=()=>page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    const claude=fixture.clients.find(c=>c.id==='claude');
+    Object.assign(claude,{installed:false,localCliAvailable:true,cliAvailable:true});
+    Object.assign(fixture.clients.find(c=>c.id==='deepseek'),{bindingMode:'manual'});
+    fixture.providerState={deepseek:{accounts:[],activeIds:[],readOnly:true},antigravity:{accounts:[],activeIds:[],capabilities:{addApi:false}}};
+    fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
+    fixture.pushClients();
+  });
+  await expect(row(page,'antigravity')).toBeVisible();
+  await manage('claude');
+  await expect(header.locator('.ui-segment')).toBeHidden();
+  const cli=page.locator('#cli-access-claude-content');
+  await expect(cli).toBeVisible();
+  await expect(page.locator('[data-desktop-action="setup-claude"]')).toBeHidden();
+  await expect(page.locator('[data-client-config=claude] [data-client-accounts]')).toBeHidden();
+  await expect(cli.locator('form')).toBeHidden();
+  await header.locator('[data-client-add]').click();
+  await cli.locator('[data-enroll=api]').click();
+  await expect(cli.locator('form')).toBeVisible();
+  await cli.locator('[data-preset=deepseekClaude]').click();
+  await expect(cli.locator('.api-access-connection select')).toHaveValue('bearer');
+  await expect(cli.locator('.api-access-connection input').nth(1)).toHaveValue('https://api.deepseek.com/anthropic');
+  await back();
+  await manage('deepseek');
+  await expect(tabs).toHaveText(['账号与 API','连接与插件','手动绑定','官方 Web']);
+  await expect(header.locator('[data-client-add]')).toBeHidden();
+  await expect(page.locator('[data-client-config=deepseek] .accounts-management:visible')).toHaveCount(0);
+  await expect(page.locator('[data-deepseek-manual]')).toBeHidden();
+  await tabs.last().click();
+  await expect(page.locator('#harness-panel')).toBeVisible();
+  await expect(page.locator('[data-client-config=deepseek] .accounts-panel')).toBeHidden();
+  await expect(header.locator('[data-client-refresh]')).toBeVisible();
+  await back();
+  await manage('antigravity');
+  await expect(tabs).toHaveText(['账号与额度','会话设置']);
+  await expect(header.locator('[data-client-add]')).toBeHidden();
+  await tabs.last().click();
+  await expect(page.locator('[data-antigravity-management]')).toBeVisible();
+  await expect(page.locator('[data-client-config=antigravity] [data-client-accounts]')).toBeHidden();
+  await page.screenshot({path:info.outputPath('antigravity-session.png')});
+  await back();
+  await page.evaluate(()=>{
+    Object.assign(fixture.clients.find(c=>c.id==='claude'),{installed:true,enabled:true,setupStatus:'needs-initialization',connectionState:'needs-initialization'});
+    fixture.pushClients();
+  });
+  await expect(row(page,'claude').getByRole('button',{name:'初始化连接'})).toBeVisible();
+  await manage('claude');
+  await expect(tabs).toHaveText(['桌面账号','CLI 账号','桌面连接']);
+  await expect(cli).toBeHidden();
+  await tabs.last().click();
+  await expect(page.locator('[data-claude-workspace]')).toBeAttached();
+  await expect(page.locator('[data-client-config=claude]').getByRole('button',{name:'初始化连接'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('claude-connection.png')});
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
 test('gear and identity retain the local access header and the shared account controls', async ({page,browserName}) => {
   const done=await openClients(page,browserName), codex=row(page,'codex');
   const gear=codex.locator('[data-manage-client="codex"][data-manage-kind="settings"]');
@@ -306,6 +1184,11 @@ test('gear and identity retain the local access header and the shared account co
   await expect(page.locator('#client-config-header h2')).toHaveText('Codex');
   await expect(page.locator('#client-config-header')).toContainText('手机接入');
   await expect(detail).toBeVisible();
+  const heading=detail.locator('.accounts-name-heading').first();
+  await expect(heading.locator('.accounts-credit')).toHaveText('Codex · Credits: 0');
+  await expect(detail.locator('.accounts-usage')).not.toContainText('Credits:');
+  expect(Math.abs((await bounds(heading.locator('.accounts-credit'))).y-(await bounds(heading.locator('h3'))).y)).toBeLessThan(10);
+  await page.locator('[data-client-tab="connection"]').click();
   await expect(detail.locator('.accounts-native-runtime').getByRole('button',{name:'重新准备连接',exact:true})).toBeVisible();
   await expect(page.locator('.client-config-back')).toBeVisible();
   expect(await detail.evaluate(node=>Boolean(node.closest('.ui-scope, .client-add-dialog')))).toBe(false);
@@ -511,5 +1394,99 @@ test('inventory refresh updates only changed rows without losing focus', async (
   await expect(row(page,'claude')).toHaveCount(0);await expect(row(page,'antigravity')).toBeVisible();
   await expect(gear).toBeFocused();
   expect(await page.locator('#client-overview li').last().getAttribute('data-client-id')).toBe('codex');
+  await done();
+});
+
+test('official desktop sign-in keeps existing accounts and activates remote access only on request',async({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
+    window.bridgeDesktop.platform='darwin';
+    fixture.providerState={};
+    for(const id of ['deepseek','claude','zcode','antigravity']){
+      fixture.providerState[id]={accounts:[{id:'first',kind:'official',name:'Current',saved:true,canReadQuota:false}],
+        activeIds:['first'],canImport:true,capabilities:{addApi:id!=='antigravity',quota:false}};
+    }
+    fixture.pushClients();
+  });
+  for(const id of ['deepseek','claude','antigravity','zcode']){
+    await row(page,id).locator('[data-manage-client]').click();
+    if(id==='zcode')await page.locator('[data-client-tab=accounts]').click();
+    const context=page.locator('[data-client-config="'+id+'"]'),add=page.locator('[data-client-add]');
+    await add.click();
+    const box=context.locator('.accounts-management .enroll-official');
+    await expect(box).toBeVisible();
+    if(id==='zcode')await box.locator('[data-method=bigmodel]').click();
+    await box.locator('input').fill('Secondary');
+    await box.getByRole('button',{name:'登录新账号'}).click();
+    await expect(box.getByRole('button',{name:'取消登录'})).toBeEnabled();
+    if(id==='deepseek'||id==='zcode'){
+      await expect.poll(()=>page.evaluate(id=>fixture.calls.providers.filter(v=>v.provider===id&&v.operation==='login-open').length,id)).toBe(1);
+      await expect(box.getByRole('button',{name:'重新打开登录页'})).toBeEnabled();
+    }else await expect(box.getByRole('button',{name:'重新打开登录页'})).toBeHidden();
+    if(id==='claude'){
+      await expect(box.getByRole('status')).toContainText('只退出新开的 Claude');
+      await box.getByRole('button',{name:'取消登录'}).click();
+      await expect(box.getByRole('button',{name:'登录新账号'})).toBeEnabled();
+    }else{
+      if(id==='deepseek'){
+        await context.locator('.accounts-management .enroll-panel > summary').click();
+        await add.click();
+        await expect(box.getByRole('button',{name:'取消登录'})).toBeEnabled();
+        await expect(box.locator('input')).toHaveValue('Secondary');
+      }
+      await page.evaluate(id=>{
+        const state=fixture.logins[id];
+        Object.assign(state,{phase:'complete',savedId:'added',canOpen:false});
+        if(id==='zcode')state.accounts=[{id:'added',provider:'bigmodel',name:'Work',canUseDesktop:true},
+          {id:'legacy',provider:'zai',name:'Legacy',inUse:true,canUseDesktop:false}];
+        else fixture.providerState[id].accounts.push({id:'added',kind:'official',name:'Secondary',saved:true,canReadQuota:false});
+      },id);
+      if(id==='zcode'){
+        const saved=context.locator('.enroll-remotes');
+        await expect(saved.getByText('Work · BigModel')).toBeVisible();
+        await expect(saved.getByText('重新授权后可用于桌面端')).toBeVisible();
+        await expect(saved.getByRole('button',{name:'切换到桌面端'})).toHaveCount(1);
+        expect(await page.evaluate(()=>fixture.calls.providers.some(v=>v.operation==='login-desktop'))).toBe(false);
+        await context.locator('.accounts-management .enroll-panel > summary').click();
+        await saved.getByRole('button',{name:'切换到桌面端'}).click();
+        await expect(saved.getByRole('status')).toContainText('桌面端已切换');
+        expect(await page.evaluate(()=>fixture.calls.providers.some(v=>v.operation==='login-apply'))).toBe(false);
+        await expect(saved.getByRole('button',{name:'用于官方远控'})).toBeEnabled();
+        page.once('dialog',dialog=>dialog.accept());
+        await saved.getByRole('button',{name:'用于官方远控'}).click();
+        await expect(saved.getByText('官方远控已选用',{exact:true})).toHaveCount(2);
+        await page.evaluate(()=>{fixture.logins.zcode.accounts[0].canRefresh=true;});
+        await add.click();
+        const renew=saved.getByRole('button',{name:'更新授权'});
+        await expect(renew).toBeEnabled();
+        await expect(saved.getByRole('button',{name:'移除账号'})).toHaveCount(0);
+        page.once('dialog',dialog=>dialog.dismiss());
+        await renew.click();
+        await expect(renew).toBeEnabled();
+        page.once('dialog',dialog=>dialog.accept());
+        await renew.click();
+        await expect(renew).toHaveCount(0);
+      }else{
+        await expect(box.getByRole('status')).toContainText('已保存');
+        await expect(context.locator('.accounts-client-card.is-current').getByText('Current',{exact:true})).toBeVisible();
+        await expect(context.locator('.accounts-client-card').getByText('Secondary',{exact:true})).toBeVisible();
+      }
+    }
+    await page.setViewportSize({width:820,height:850});
+    await page.locator('[data-set-language=en]').click();
+    await expect(box.getByRole('button',{name:'Sign in to a new account'})).toBeVisible();
+    expect(await box.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({path:info.outputPath(id+'-official.png')});
+    await page.locator('[data-set-language=zh]').click();
+    await page.locator('.client-config-back').click();
+  }
+  const calls=await page.evaluate(()=>fixture.calls.providers);
+  expect(calls.filter(c=>c.operation==='login-start').map(c=>c.provider)).toEqual(['deepseek','claude','antigravity','zcode']);
+  expect(calls.filter(c=>c.operation==='login-open').map(c=>c.provider)).toEqual(['deepseek','zcode']);
+  expect(calls.find(c=>c.operation==='login-start'&&c.provider==='zcode').loginMethod).toEqual('bigmodel');
+  expect(calls.filter(c=>c.operation==='login-desktop').map(c=>c.id)).toEqual(['added']);
+  expect(calls.filter(c=>c.operation==='login-apply')).toHaveLength(2);
+  expect(calls.some(c=>['switch','import-current','save-api'].includes(c.operation))).toBe(false);
   await done();
 });

@@ -118,7 +118,6 @@ function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDir
       if (revision !== logRevision) return;
       $('log-output').textContent = text || t('暂无运行日志');
       $('log-output').scrollTop = 0;
-      $('copy-logs').disabled = !text;
     } catch (e) {
       if (revision === logRevision) feedback(e.message, true);
     } finally {
@@ -126,15 +125,6 @@ function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDir
     }
   }
   $('refresh-logs').onclick = logs;
-  $('copy-logs').onclick = async () => {
-    const revision = generation;
-    try {
-      await navigator.clipboard.writeText($('log-output').textContent);
-      if (revision === generation) feedback('已复制');
-    } catch (e) {
-      if (revision === generation) feedback(e.message, true);
-    }
-  };
 
   function reset() {
     generation++;
@@ -144,7 +134,6 @@ function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDir
     writing = false;
     for (const dialog of document.querySelectorAll('.maintenance-dialog[open]')) dialog.close();
     input.value = $('file-limit-value').textContent = $('log-output').textContent = '';
-    $('copy-logs').disabled = true;
     $('refresh-logs').disabled = false;
   }
   return { render, reset, logs, transfer };

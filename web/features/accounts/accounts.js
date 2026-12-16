@@ -50,6 +50,7 @@ class AccountsPanel {
     this.initializeRuntime=this.button('初始化连接',()=>{if(window.confirm(this.text('确认所有 Codex 桌面任务已结束，并初始化原生连接？正在运行的 App 会正常退出并重新启动；账号和聊天记录保持不变。')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true});});
     this.forceInitializeRuntime=this.button('强制继续初始化',()=>{if(window.confirm(this.text('部分任务状态无法核验。继续会正常重启 Codex App，可能中断这些任务或待确认操作；聊天记录保留，可稍后继续。是否继续？')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true});});this.forceInitializeRuntime.hidden=true;
     this.releaseRuntime=this.button('解除桌面 App 接管',()=>{if(window.confirm(this.text('解除 Codex 桌面 App 接管并停止自动准备？当前桌面任务继续运行；完全退出并重开 Codex 后恢复普通启动。')))return this.perform({action:'releaseDesktopRuntime',confirmed:true});});this.releaseRuntime.hidden=true;
+    for(const button of [this.initializeRuntime,this.forceInitializeRuntime])button.classList.add('accounts-runtime-setup');
     this.desktopRuntime.append(this.node('h3','Codex 原生会话连接'),this.runtimeStatus,this.runtimeRegistration,this.initializeRuntime,this.forceInitializeRuntime,this.releaseRuntime);this.root.insertBefore(this.desktopRuntime,this.root.children[0]||null);
     if(!this.desktop){this.root.append(this.node('p','官方账号登录请在电脑端完成。','account-muted'));return;}
     const scanDetails=this.node('details');scanDetails.append(this.node('summary','扫描本机配置'));
@@ -84,7 +85,7 @@ class AccountsPanel {
       draftModelContext:()=>JSON.stringify([this.generation,this.importId,this.editId,this.kind.value,this.url.input.value,this.key.input.value]),
       draftModelRequest:()=>this.importId?{action:'models',candidateId:this.importId}:{action:'models',id:this.editId,baseUrl:this.url.input.value,apiKey:this.key.input.value},
       onDraftStart:()=>{this.operationError=false;this.error.textContent='';},onDraftError:error=>{this.operationError=true;this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));},
-      draftModelSuccess:'模型列表不保证支持 Responses API，请选择可用于对话的模型。'};
+      draftModelSuccess:'请选择支持 Responses API 的对话模型。'};
     const clearModels=()=>ApiAccessEditor.clear(this.apiEditor);
     this.url.input.oninput=clearModels;this.key.input.oninput=clearModels;this.clearModels=clearModels;
     const fields=()=>{this.modelsButton.hidden=this.kind.value!=='api';if(this.kind.value!=='api')clearModels();for(const field of [this.url,this.key,this.model])field.wrap.hidden=this.kind.value!=='api';};this.kind.onchange=fields;fields();
@@ -102,9 +103,11 @@ class AccountsPanel {
     const settings=this.node('details');settings.append(this.node('summary','桌面程序与恢复'));
     this.executable=this.field('桌面程序路径');this.executable.input.placeholder=this.text('可选择 .app 应用程序包或桌面可执行文件');
     this.scanDesktop=this.button('扫描桌面程序',()=>this.perform({action:'scanDesktop'}));
-    this.desktopSettings=settings;settings.append(this.executable.wrap,this.scanDesktop,this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value})));
+    this.desktopSettings=settings;
+    const desktopActions=this.node('div',undefined,'account-actions');
+    desktopActions.append(this.scanDesktop,this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value})));
     this.recover=this.button('恢复原接入',()=>{if(window.confirm(this.text('确认恢复原接入并重启 Codex 桌面应用？')))this.perform({action:'recover',confirmed:true});});
-    settings.append(this.recover);this.management.append(settings);
+    desktopActions.append(this.recover);settings.append(this.executable.wrap,desktopActions);this.management.append(settings);
   }
   resetForm(){this.editId=null;this.importId=null;this.form.reset();this.key.input.value='';this.kind.disabled=false;this.url.input.disabled=false;this.key.input.disabled=false;this.clearModels();}
   scanCandidates(){return this.scannedSource===this.scanSource.input.value?(this.value?.discovery?.candidates||[]).filter(row=>row.canImport&&!row.imported):[];}
@@ -115,7 +118,7 @@ class AccountsPanel {
   }
   async perform(payload){
     if(this.busy)return false;const focused=[...this.modelBoxes.values()].find(box=>box.refresh===document.activeElement);clearTimeout(this.timer);this.generation++;this.loading=false;this.busy=true;this.operationError=false;this.error.textContent='';this.render();const generation=this.generation;
-    try{const value=await this.request(payload);if(generation===this.generation){this.accept(value);return true;}return false;}
+    try{const value=await this.request(payload);if(generation===this.generation){if(!this.desktop&&this.value?.canManageDesktop===false)value.canManageDesktop=false;this.accept(value);return true;}return false;}
     catch(error){if(generation===this.generation){this.operationError=true;this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));}return false;}
     finally{if(generation===this.generation){this.busy=false;this.render();if(this.resumePending&&this.visible()){this.resumePending=false;this.refresh();}else this.schedule();if(focused?.refresh.isConnected&&(document.activeElement===document.body||document.activeElement===focused.refresh)&&!focused.touching)focused.refresh.focus({preventScroll:true});}}
   }
@@ -161,7 +164,7 @@ class AccountsPanel {
     if(!timeOnly||date.toDateString()!==now.toDateString())Object.assign(options,{month:'short',day:'numeric',...(date.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});
     return date.toLocaleString(BridgeI18n.locale(),options);
   }
-  accountUsage(card,row){
+  accountUsage(card,row,title){
     if(row.kind==='chatgpt'){
       const usage=row.details?.usage,box=this.node('div',undefined,'accounts-usage');
       if(usage?.status==='loading'&&!usage.limits)box.append(this.node('span','查询中…','account-query'));
@@ -170,7 +173,12 @@ class AccountsPanel {
       if(usage?.limits){
         box.append(QuotaDisplay.pools(usage.limits,{stale:usage.status==='error'}));
         if(!usage.limits?.length)box.append(this.node('span','暂未提供额度信息','account-muted'));
-        for(const bucket of usage.limits||[])if(bucket.credits){const credit=bucket.credits;if(credit.unlimited||credit.balance!=null&&String(credit.balance).trim()!=='')box.append(this.node('p',bucket.name+' · Credits: '+(credit.unlimited?this.text('不限量'):credit.balance),'account-muted'));}
+        for(const bucket of usage.limits){
+          const credit=bucket.credits;
+          if(!credit?.unlimited&&!String(credit?.balance??'').trim())continue;
+          const label=bucket.name||bucket.id;
+          title.append(this.node('span',(label?label+' · ':'')+'Credits: '+(credit.unlimited?this.text('不限量'):credit.balance),'accounts-credit'));
+        }
         if(usage.status==='error')box.append(this.node('small','保留上次结果，数据尚未更新','account-muted'));
       }
       card.append(box);
@@ -181,12 +189,15 @@ class AccountsPanel {
     const period=usage.subscription?.periodEndsAt,online=usage.subscription?.source==='online',hasDate=Number.isFinite(period)&&(online||period>Date.now()/1000);
     const date=hasDate?new Date(period*1000):null,fullDate=date?.toLocaleString(BridgeI18n.locale());
     const shortDate=date?.toLocaleDateString(BridgeI18n.locale(),{month:'short',day:'numeric',...(date.getFullYear()!==new Date(Date.now()).getFullYear()?{year:'numeric'}:{})});
-    const label=hasDate?this.text(online?'订阅周期至 ':'登录记录中的订阅日期（非实时）：')+shortDate:this.text('订阅有效期暂未确认');
-    const source=this.text(online?'订阅日期来自在线查询，续订与扣费状态请以 ChatGPT 订阅页面为准。':'登录记录可能滞后，请以 ChatGPT 订阅页面为准。');
-    const note=this.node('p',(hasDate?this.text(online?'订阅周期截至：':'登录记录中的订阅日期（非实时）：')+fullDate+' · ':'')+source,'account-muted account-subscription-note');note.hidden=!this.expandedSubscriptions.has(row.id);
-    const info=this.button(label,()=>{note.hidden=!note.hidden;if(note.hidden)this.expandedSubscriptions.delete(row.id);else this.expandedSubscriptions.add(row.id);info.setAttribute('aria-expanded',String(!note.hidden));});
-    info.className='account-subscription-info';info.title=note.textContent;info.setAttribute('aria-label',this.text('订阅日期说明'));info.setAttribute('aria-expanded',String(!note.hidden));
-    const subscription=this.node('div',undefined,'account-subscription');subscription.append(info);card.append(subscription,note);
+    const label=!hasDate?this.text('订阅有效期暂未确认'):online?this.text('订阅周期至 ')+shortDate:this.text('订阅日期 {date} · 来自登录记录').replace('{date}',shortDate);
+    const detail=online?(hasDate?this.text('订阅周期截至：')+fullDate+' · ':'')+this.text('续订与扣费详情请查看 ChatGPT 订阅页。'):fullDate;
+    const subscription=this.node('div',undefined,'account-subscription');card.append(subscription);
+    if(detail){
+      const note=this.node('p',detail,'account-muted account-subscription-note');note.hidden=!this.expandedSubscriptions.has(row.id);
+      const info=this.button(label,()=>{note.hidden=!note.hidden;if(note.hidden)this.expandedSubscriptions.delete(row.id);else this.expandedSubscriptions.add(row.id);info.setAttribute('aria-expanded',String(!note.hidden));});
+      info.className='account-subscription-info';info.title=note.textContent;info.setAttribute('aria-label',this.text('订阅日期说明'));info.setAttribute('aria-expanded',String(!note.hidden));
+      subscription.append(info);card.append(note);
+    }else subscription.append(this.node('span',label,'account-muted'));
     if(usage.subscription?.error)card.append(this.node('p',usage.subscription.error,'account-muted'));
   }
   accountReset(card,row,switching){
@@ -264,11 +275,13 @@ class AccountsPanel {
   renderTools(){
     const value=this.value;if(!value)return;
     this.reminders.replaceChildren();
+    this.desktopUpdateReminder?.replaceChildren();
     this.reminders.append(this.node('p','提醒通过电脑端已配置的 Bark、ntfy 或 PushPlus 发送，电脑与网关需要保持运行。','account-muted'));
     const labels={globalReset:'重置动态提醒',lowQuota:'额度不足 10% 时提醒',quotaReset:'确认额度恢复后提醒',resetExpiry:'重置卡到期前 24 小时提醒',subscriptionExpiry:'订阅周期截止前 7／3／1 天提醒',desktopUpdate:'Codex Desktop 新版本提醒'};
     for(const [key,label] of Object.entries(labels)){if(value.scope==='profile'&&key==='desktopUpdate')continue;
       const wrap=this.node('label',undefined,'account-reminder'),input=document.createElement('input');input.type='checkbox';input.checked=!!value.reminders?.[key];input.disabled=this.busy;
-      input.onchange=()=>this.perform({action:'reminders',preferences:{[key]:input.checked}});wrap.append(input,this.node('span',label));this.reminders.append(wrap);
+      input.onchange=()=>this.perform({action:'reminders',preferences:{[key]:input.checked}});wrap.append(input,this.node('span',label));
+      (key==='desktopUpdate'&&this.desktopUpdateReminder||this.reminders).append(wrap);
     }
     if(value.reminderError)this.reminders.append(this.node('p',value.reminderError,'error'));
     const update=value.desktopUpdate||{state:'idle'},labelsUpdate={idle:'尚未检查',checking:'正在检查官方更新渠道…',available:'官方渠道有新版本',checked:'本次未发现更高的公开版本',unsupported:'需要在电脑端检查',error:'更新检查失败',requesting:'正在打开原生更新器…',needsDesktop:'等待电脑端确认'};
@@ -279,11 +292,12 @@ class AccountsPanel {
     if(update.message)this.updates.append(this.node('p',update.message,'account-muted'));
     if(update.checkedAt)this.updates.append(this.node('small',this.text('检查于：')+new Date(update.checkedAt*1000).toLocaleString(BridgeI18n.locale()),'account-muted'));
     const checking=['checking','requesting'].includes(update.state),denied=!this.desktop&&(value.canManageDesktop??value.canSwitch)===false;
-    const check=this.button('查看 Codex 新版本',()=>this.perform({action:'checkDesktopUpdate'}));check.disabled=this.busy||checking||denied;this.updates.append(check);
+    const updateActions=this.node('div',undefined,'account-actions');this.updates.append(updateActions);
+    const check=this.button('查看 Codex 新版本',()=>this.perform({action:'checkDesktopUpdate'}));check.disabled=this.busy||checking||denied;updateActions.append(check);
     if(update.canRequest&&update.currentBuild){const request=this.button('打开电脑端更新窗口',()=>{
       if(window.confirm(this.text('确认所有桌面任务（包括未在网页显示的任务）已结束，并在电脑上打开 Codex 的“检查更新”界面？后续检查、下载与安装由 Codex 自行处理。')))
         this.perform({action:'requestDesktopUpdate',requestId:this.requestId(),currentBuild:update.currentBuild,confirmed:true,tasksConfirmed:true});
-    });request.disabled=this.busy||checking||denied;this.updates.append(request);}
+    });request.disabled=this.busy||checking||denied;updateActions.append(request);}
   }
   reconcileRows(cards){
     const previous=new Map([...this.rows.children].filter(card=>card.accountRowId).map(card=>[card.accountRowId,card]));
@@ -340,7 +354,7 @@ class AccountsPanel {
     reminder.className='accounts-global-reminder';reminder.disabled=this.busy;reminder.title=this.text(reminderEnabled?'关闭重置动态提醒':'开启重置动态提醒');reminder.setAttribute('aria-label',reminder.title);reminder.setAttribute('aria-pressed',String(reminderEnabled));reminder.setAttribute('data-enabled',String(reminderEnabled));
     reminder.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path class="accounts-global-bell" d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></svg>';
     reminder.append(this.node('span',reminderEnabled?'提醒已开启':'提醒已关闭'));
-    header.append(this.node('h3','Tibo 重置动态'),reminder);this.globalReset.append(header,this.node('p','第三方统计与预测，仅供参考；个人额度以账号卡片为准。','account-muted'));
+    header.append(this.node('h3','Tibo 重置动态'),reminder);this.globalReset.append(header,this.node('p','数据来自第三方统计与预测。','account-muted'));
     const today=new Date(Date.now()),now=today.getTime()/1000;
     const {stale,resetToday,status,showAnnouncement,showForecast}=resetCardState(value,today);
     clearTimeout(this.resetMidnightTimer);this.resetMidnightTimer=null;
@@ -420,11 +434,22 @@ class AccountsPanel {
     this.sshHosts.append(this.node('h3','SSH 连接'));
     for(const host of hosts){
       const row=this.node('div',undefined,'account-bucket'),name=this.node('strong');name.textContent=host.label;
-      const status=this.node('p',undefined,'account-muted'),labels={online:'可连接',offline:'连接不可用',checking:'正在重试连接…',unknown:'尚未检查'};
+      const status=this.node('p',undefined,'account-muted'),labels={online:'可连接',offline:'连接不可用',checking:'正在重试连接…',unknown:'尚未检查',disabled:'已关闭'};
       status.textContent=this.text(labels[host.state]||labels.unknown);
       if(host.state==='offline'&&host.nextRetryAt)status.textContent+=' · '+this.text('下次自动重试：')+this.shortTime(host.nextRetryAt,true);
-      const retry=this.button('重试 SSH 连接',()=>this.perform({action:'retrySsh',host:host.host}));retry.disabled=this.busy||host.state==='checking';
-      row.append(name,status,retry);this.sshHosts.append(row);
+      if(typeof host.enabled==='boolean'&&host.identity){
+        const label=this.node('label',undefined,'account-ssh-label'),toggle=this.node('input',undefined,'account-ssh-toggle');
+        toggle.type='checkbox';toggle.setAttribute('role','switch');toggle.checked=host.enabled;
+        toggle.disabled=this.busy||(!this.desktop&&this.value.canManageDesktop===false)||!['idle','complete','restored','failed'].includes(this.value.switch?.phase||'idle');
+        toggle.onchange=()=>this.perform({action:'setSshEnabled',host:host.host,identity:host.identity,enabled:toggle.checked});
+        label.append(name,toggle);row.append(label);
+      }else row.append(name);
+      row.append(status);
+      if(host.enabled!==false){
+        const retry=this.button('重试 SSH 连接',()=>this.perform({action:'retrySsh',host:host.host}));retry.disabled=this.busy||host.state==='checking';
+        row.append(retry);
+      }
+      this.sshHosts.append(row);
     }
   }
   render(){
@@ -437,7 +462,7 @@ class AccountsPanel {
     this.toolsTitle.textContent=this.text(value.scope==='profile'?'账号提醒':'提醒与 Codex Desktop 更新');
     this.updates.hidden=value.scope==='profile';
     if(this.desktopSettings)this.desktopSettings.hidden=value.scope==='profile';
-    if(this.recover)this.recover.hidden=value.scope==='profile';
+    if(this.recover)this.recover.hidden=value.scope==='profile'||external||value.switch?.phase!=='interrupted';
     this.tools.hidden=value.scope==='wsl';
     this.managementNotice.textContent=[value.scopeLabel,value.scope==='profile'?value.codexHome:'',this.text(value.management?.reason||'')].filter(Boolean).join(' · ');this.managementNotice.hidden=!external&&value.scope!=='profile';
     if(this.managementMode){this.managementMode.value=value.management?.mode||'auto';this.managementMode.disabled=this.busy;}
@@ -458,12 +483,15 @@ class AccountsPanel {
       const loaded=({loaded:'本次 Codex 已加载接入组件。','not-loaded':'接入组件尚未加载；下次启动 Codex 时生效。',starting:'正在加载 Codex 接入组件。',unavailable:'本次 Codex 接入尚未核验，请检查连接状态。'})[runtime.currentLaunch.state];
       if(loaded){this.runtimeRegistration.hidden=false;this.runtimeRegistration.textContent+=' '+this.text(loaded);}
     }
-    this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':'重新准备连接');
-    this.initializeRuntime.disabled=this.busy||switching||(!this.desktop&&value.canManageDesktop===false);
-    this.forceInitializeRuntime.hidden=!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
-    this.forceInitializeRuntime.disabled=this.initializeRuntime.disabled;
+    const blocked=this.busy||switching||(!this.desktop&&value.canManageDesktop===false);
+    const repair=registrationError||registration?.state==='failed'||runtime.currentLaunch?.state==='not-loaded';
+    this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':repair&&preparation.state==='ready'?'修复自动接入':'重新准备连接');
+    this.initializeRuntime.hidden=!runtime.disabled&&!runtime.error&&preparation.state==='ready'&&!repair;
+    this.initializeRuntime.disabled=blocked||this.initializeRuntime.hidden||(!runtime.disabled&&['preparing','checking','waiting'].includes(preparation.state));
+    this.forceInitializeRuntime.hidden=runtime.disabled===true||preparation.state==='ready'||!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
+    this.forceInitializeRuntime.disabled=blocked||this.forceInitializeRuntime.hidden;
     this.releaseRuntime.hidden=runtime.releaseSupported!==true||runtime.disabled===true||runtime.configured!==true;
-    this.releaseRuntime.disabled=this.initializeRuntime.disabled;
+    this.releaseRuntime.disabled=blocked;
     const resetAccount=this.accountRows().find(row=>row.id===this.resetAccountId);
     if(this.resetDialog?.open&&(switching||!resetAccount||this.resetAccountKey&&this.resetAccountKey!==resetAccount.accountKey))this.resetDialog.close();
     this.status.textContent=this.text(labels[phase]||phase)+(value.switch?.error?' · '+this.text(value.switch.error):'');
@@ -496,7 +524,7 @@ class AccountsPanel {
       }
       name.append(title,this.node('p',row.kind==='chatgpt'?(row.email||this.text('官方 ChatGPT 账号')):(row.baseUrl+' · '+row.model),'account-muted'));
       if(row.kind==='chatgpt')this.accountSubscription(name,row);
-      identity.append(name);this.accountUsage(identity,row);card.append(identity);
+      identity.append(name);this.accountUsage(identity,row,title);card.append(identity);
       if(row.kind==='chatgpt')this.accountReset(card,row,switching);
       if(!row.transient){const verifyAuth=value.switch?.operation==='cliAuth'&&phase==='authUnknown'&&value.switch.targetId===row.id;const choose=this.button(verifyAuth?'核验账号同步':active?'当前接入':'切换到此接入',()=>this.choose(row));choose.disabled=this.busy||switching&&!verifyAuth||active||external||(!this.desktop&&value.canSwitch===false);actions.append(choose);}
 
@@ -536,8 +564,12 @@ class AccountsPanel {
       this.loginBox.replaceChildren();const login=value.enrollment;
       if(login){
         this.loginBox.append(this.node('p',({starting:'正在准备登录',waiting:'请在此电脑的浏览器完成官方登录',complete:'账号已添加',failed:'登录未完成，请重新添加'})[login.phase]||''));
-        if(login.phase==='waiting'&&login.authUrl){this.loginBox.append(this.button('打开官方登录',()=>this.perform({action:'openLogin'})));}
-        if(['starting','waiting'].includes(login.phase))this.loginBox.append(this.button('取消登录',()=>this.perform({action:'cancelLogin'})));
+        if(['starting','waiting'].includes(login.phase)){
+          const actions=this.node('div',undefined,'account-actions');
+          if(login.phase==='waiting'&&login.authUrl){actions.append(this.button('打开官方登录',()=>this.perform({action:'openLogin'})));}
+          actions.append(this.button('取消登录',()=>this.perform({action:'cancelLogin'})));
+          this.loginBox.append(actions);
+        }
       }
     }
   }

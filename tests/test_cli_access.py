@@ -61,6 +61,99 @@ class CliAccessTests(unittest.TestCase):
         self.assertEqual(json.loads((directory/'api.json').read_text())['key'], 'private-fixture-key')
         self.assertEqual(self.manager.index['claude'][0]['directory'], str(self.native))
 
+    def test_desktop_only_claude_login_verifies_isolated_profile_without_switching(self):
+        action = {'action': 'login', 'provider': 'claude', 'name': 'Work'}
+        process = Mock(returncode=0)
+        process.poll.return_value = 0
+        logged_out = SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false,"authMethod":"none"}')
+        with patch.dict('os.environ', {'ANTHROPIC_API_KEY': 'ambient', 'CLAUDE_CODE_OAUTH_TOKEN': 'ambient'}), \
+             patch('bridge.features.accounts.claude_login.subprocess.run', return_value=logged_out), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process) as spawn, \
+             patch.object(LocalCliSync, '_claude_auth', return_value={'loggedIn': True}) as verify:
+            with self.assertRaises(ValueError):
+                self.manager.change(action)  # The HTTP surface must not start a login.
+            spawn.assert_not_called()
+            started = self.manager.control(action)
+            self.manager.login.thread.join(2)
+            status = self.manager.control({'action': 'loginStatus', 'provider': 'claude'})
+            self.assertEqual(status['phase'], 'complete')
+            self.assertEqual(status['id'], started['id'])
+            directory = self.root/'cli-access'/'claude-logins'/started['id']
+            self.assertEqual(spawn.call_args.args[0], ['/fixture/claude', 'auth', 'login'])
+            self.assertEqual(spawn.call_args.kwargs['cwd'], directory)
+            env = spawn.call_args.kwargs['env']
+            self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(directory))
+            self.assertNotIn('ANTHROPIC_API_KEY', env)
+            self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
+            verify.assert_called_once_with(directory, None, isolated=True)
+            self.assertIsNone(self.manager.index['activeClaude'])
+            self.assertEqual(self.manager.claude_profile(), self.profile)
+            self.assertEqual(list(self.native.iterdir()), [])
+            self.assertEqual(self.manager.index['claude'][0]['directory'], str(directory))
+            self.assertNotIn('claudeLogin', self.manager.public())
+            self.assertNotIn('ambient', json.dumps(self.manager.control({'action': 'list'})))
+
+    def test_claude_sign_in_methods_are_fixed_commands_and_never_replayed_as_api_settings(self):
+        action = {'provider': 'claude', 'action': 'login', 'name': 'Work'}
+        logged_out = SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false,"authMethod":"none"}')
+        process = Mock(returncode=0)
+        process.poll.return_value = 0
+        with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=logged_out), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process) as spawn, \
+             patch.object(LocalCliSync, '_claude_auth', return_value={'loggedIn': True}):
+            for bad in ({'loginMethod': 'custom'}, {'loginMethod': []}, {'args': ['--version']},
+                        {'loginMethod': 'console', 'directory': '/other'}):
+                with self.assertRaises(ValueError):
+                    self.manager.control({**action, **bad})
+            spawn.assert_not_called()
+            for method in ('sso', 'console'):
+                self.manager.control({**action, 'loginMethod': method})
+                self.manager.login.thread.join(2)
+                self.assertEqual(spawn.call_args.args[0], ['/fixture/claude', 'auth', 'login', '--'+method])
+                receipt = self.manager.control({'action': 'list'})['claudeLogin']
+                self.assertEqual((receipt['loginMethod'], receipt['phase']), (method, 'complete'))
+        self.assertEqual(len({row['directory'] for row in self.manager.index['claude']}), 2)
+        self.assertIsNone(self.manager.index['activeClaude'])
+
+    def test_claude_login_does_not_replace_shared_login_or_save_an_unverified_profile(self):
+        request = {'action': 'login', 'provider': 'claude', 'name': 'Work'}
+        for before in (b'{"loggedIn":true}', b'{}', b'{"loggedIn":false,"configDirectory":"/other"}', b'bad'):
+            with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=before)), \
+                 patch('bridge.features.accounts.claude_login.subprocess.Popen') as spawn:
+                self.manager.control(request)
+                self.manager.login.thread.join(2)
+                spawn.assert_not_called()
+                self.assertEqual(self.manager.login.state['phase'], 'failed')
+        process = Mock(returncode=0)
+        process.poll.return_value = 0
+        with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false}')), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process), \
+             patch.object(LocalCliSync, '_claude_auth', side_effect=ValueError('fixture private error')):
+            self.manager.control(request)
+            self.manager.login.thread.join(2)
+            self.assertEqual(self.manager.login.state['phase'], 'failed')
+            self.assertNotIn('private', json.dumps(self.manager.login.state))
+            self.assertFalse(self.manager.index['claude'])
+
+    def test_claude_login_cancels_only_the_matching_pending_child(self):
+        entered = threading.Event()
+        process = Mock()
+        process.poll.side_effect = lambda: entered.set()
+        request = {'action': 'login', 'provider': 'claude', 'name': 'Work'}
+        with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false}')), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process):
+            login = self.manager.control(request)
+            self.assertTrue(entered.wait(2))
+            with self.assertRaises(ValueError):
+                self.manager.control(request)
+            with self.assertRaises(ValueError):
+                self.manager.control({'action': 'cancelLogin', 'provider': 'claude', 'id': 'stale'})
+            self.manager.control({'action': 'cancelLogin', 'provider': 'claude', 'id': login['id']})
+            self.manager.login.thread.join(2)
+            process.terminate.assert_called_once_with()
+            self.assertEqual(self.manager.login.state['phase'], 'cancelled')
+            self.assertFalse(self.manager.index['claude'])
+
     def test_api_can_be_saved_before_default_native_directory_exists(self):
         self.native.rmdir()
         identifier = self.save_api()
@@ -101,6 +194,14 @@ class CliAccessTests(unittest.TestCase):
         self.assertNotIn('saved-private-key', json.dumps(result))
         self.assertFalse(self.manager.codex_switch)
 
+    def test_codex_save_passes_blank_key_through_account_validation(self):
+        self.accounts.add_api = Mock()
+        self.accounts.directory = Mock(side_effect=AssertionError('must never preload an existing key'))
+        value = {'provider': 'codex', 'action': 'saveApi', 'id': 'saved', 'apiKey': '',
+                 'baseUrl': 'https://new.invalid/v1', 'model': 'test', 'name': 'fixture'}
+        self.manager.change(value)
+        self.accounts.add_api.assert_called_once_with(value)
+
     def test_codex_draft_models_validate_credentials_without_saving_or_switching(self):
         self.accounts.assert_editable = Mock()
         self.accounts.api_url = Accounts.api_url
@@ -118,6 +219,26 @@ class CliAccessTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                     self.manager.change({**request, **invalid})
             models.assert_not_called()
+
+    def test_claude_model_draft_binds_key_to_endpoint_and_scheme_without_saving(self):
+        identifier = self.save_api()
+        before = {path: path.read_bytes() for path in self.root.rglob('*') if path.is_file()}
+        request = {'provider': 'claude', 'action': 'modelsDraft', 'baseUrl': 'https://fixture.invalid',
+                   'authScheme': 'bearer', 'id': identifier, 'apiKey': ''}
+        with patch('bridge.features.accounts.api_drafts.model_ids', return_value=['model-a']) as models:
+            self.assertEqual(self.manager.change(request), {'models': ['model-a']})
+            models.assert_called_once_with('https://fixture.invalid/v1', 'private-fixture-key',
+                                          headers={'Authorization': 'Bearer private-fixture-key', 'anthropic-version': '2023-06-01'})
+            self.manager.change({**request, 'id': None, 'authScheme': 'x-api-key', 'apiKey': 'draft'})
+            self.assertEqual(models.call_args.kwargs['headers']['x-api-key'], 'draft')
+            for change in ({'baseUrl': 'https://different.invalid'}, {'authScheme': 'x-api-key'},
+                           {'provider': 'codex'}, {'apiFormat': 'openai-responses'}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    self.manager.change({**request, **change})
+            self.assertEqual(models.call_count, 2)
+        with self.assertRaises(ValueError):
+            self.save_api(id=identifier, apiKey='', baseUrl='https://different.invalid')
+        self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob('*') if path.is_file()})
 
     def test_draft_models_cannot_send_a_saved_key_to_a_changed_url(self):
         self.accounts.assert_editable = Mock()

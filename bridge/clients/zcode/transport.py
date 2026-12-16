@@ -82,6 +82,8 @@ def bind_workspace_registry(rpc, request):
 
 
 def request_native(request):
+    if request.get('action') in ('login-prepare', 'login-commit', 'login-verify'):
+        raise ValueError('请使用 ZCode 本机连接')
     port = request['port']
     if type(port) is not int or not 1024 <= port <= 65535:
         raise ValueError('Invalid loopback port')

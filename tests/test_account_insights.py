@@ -22,12 +22,12 @@ class InsightsTests(unittest.TestCase):
         self.assertNotIn('secret',str(result))
         self.assertIsNone(normalize_limits({'rateLimits':{}})['limits'][0]['credits'])
 
-    def test_subscription_reminder_is_explicitly_a_nonlive_login_record(self):
+    def test_subscription_reminder_identifies_estimate_from_sign_in_record(self):
         now = 1791400000
         reminders = events({'subscription':{'periodEndsAt':now+86400,'source':'login'}}, {}, now,
                            {**DEFAULTS, 'subscriptionExpiry':True})
         self.assertEqual(len(reminders), 1)
-        self.assertIn('并非实时账单信息', reminders[0][3])
+        self.assertIn('根据登录记录，订阅周期预计将在 1 天内结束', reminders[0][3])
         self.assertNotIn('当前订阅周期', reminders[0][3])
         self.assertEqual(events({'subscription':{'periodEndsAt':now-1,'source':'login'}}, {}, now,
                                 {**DEFAULTS, 'subscriptionExpiry':True}), [])

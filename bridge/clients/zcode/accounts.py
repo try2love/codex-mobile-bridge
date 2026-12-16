@@ -45,12 +45,34 @@ class ZCodeAccounts:
     def index(self):
         return read(self.directory/'index.json').get('accounts', [])
 
+    def _binding(self, credentials):
+        scopes = {quota.credential_scope(value) for value in credentials.values()}
+        if not credentials or None in scopes or len(scopes) != 1:
+            raise ValueError('请先在 ZCode 登录账号')
+        scope = scopes.pop()
+        if scope == 'v1':
+            return {}
+        quota.regular(self.home, directory=True)
+        revision = self.home/'credentials.json.recovery-generation'
+        generation = None
+        if revision.is_symlink() or revision.exists():
+            if quota.regular(revision).st_size > 4096:
+                raise ValueError('ZCode 登录目录已变化，请重新保存账号')
+            generation = hashlib.sha256(revision.read_bytes()).hexdigest()
+        return {'binding': stamp([str(self.home.resolve()), scope, generation])}
+
     def snapshot(self):
         credentials = {k: v for k, v in read(self.home/'credentials.json').items() if account_key(k)}
-        if not credentials or any(not isinstance(v, str) or not v.startswith('enc:v1:') for v in credentials.values()):
-            raise ValueError('请先在 ZCode 登录账号')
+        binding = self._binding(credentials)
         settings = read(self.home/'setting.json')
-        return {'credentials': credentials, 'settings': {k: settings[k] for k in SETTINGS if k in settings}}
+        return {**binding, 'credentials': credentials, 'settings': {k: settings[k] for k in SETTINGS if k in settings}}
+
+    def _check_binding(self, selected, current):
+        credentials = {k: v for k, v in current.items() if account_key(k)}
+        binding = self._binding(selected['credentials']).get('binding')
+        if (binding != selected.get('binding') or (credentials or binding)
+                and self._binding(credentials).get('binding') != binding):
+            raise ValueError('ZCode 登录目录或密钥已变化，请重新保存账号')
 
     def _row(self, identifier):
         row = next((r for r in self.index() if r['id'] == identifier), None)
@@ -127,7 +149,7 @@ class ZCodeAccounts:
                     'current': {'name': current.get('name')}, 'canImport': bool(current.get('identity')),
                     'capabilities': {'addApi': True, 'quota': bool(scope), 'apiFormats': list(api_config.API_FORMATS),
                                      'switchRequiresStopped': True},
-                    'enrollmentHint': '官方账号请先在 ZCode 登录，再保存当前接入。API 可在此保存；停用手机接入并正常退出原 App 后应用，重新启动后在聊天中选择对应模型。'}
+                    'enrollmentHint': '在电脑网关添加官方账号后，可选择切换到桌面端或用于官方远控。应用 API 配置或本机快照前，请停用手机接入并退出 ZCode。'}
 
     def _native_quota(self, current, refresh=False):
         previous = quota.unexpired(self.quota_cache[2], time.time()) if self.quota_cache else {}
@@ -252,7 +274,10 @@ class ZCodeAccounts:
 
     def validate_saved(self, identifier):
         with self.lock:
-            self._saved(self._row(identifier))
+            row = self._row(identifier)
+            selected = self._saved(row)
+            if row['kind'] == 'official':
+                self._check_binding(selected, read(self.home/'credentials.json'))
 
     def restore(self, identifier):
         with self.lock:
@@ -266,6 +291,7 @@ class ZCodeAccounts:
                 after = {api_config.FILE: api_config.apply(native, selected['provider'])}
                 return self._restore_files(before, after)
             before = {name: read(self.home/name) for name in ('credentials.json', 'setting.json')}
+            self._check_binding(selected, before['credentials.json'])
             after = {name: dict(value) for name, value in before.items()}
             # Drop account-derived project keys, retaining independent API/plugin credentials.
             after['credentials.json'] = {k: v for k, v in before['credentials.json'].items()

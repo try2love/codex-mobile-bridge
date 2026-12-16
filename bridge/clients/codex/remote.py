@@ -589,8 +589,9 @@ def project_path_name(path):
 
 
 class AppHosts:
-    def __init__(self, home):
+    def __init__(self, home, *, preferences=None):
         self.home = Path(home)
+        self.preferences = preferences
         self._hosts_lock = threading.Lock()
         self._hosts_cache = None
 
@@ -619,8 +620,52 @@ class AppHosts:
             return self._observed_hosts()
         return self._enabled_hosts(self.state())
 
+    def _disabled(self):
+        if self.preferences is None:
+            return set()
+        try:
+            data = json.loads(self.preferences.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return set()
+        if not isinstance(data, list) or not all(isinstance(host, str) and host for host in data):
+            raise ValueError('SSH 连接设置损坏，请检查网关数据目录')
+        return set(data)
+
+    def _enabled_hosts(self, state):
+        try:
+            disabled = self._disabled()
+        except (OSError, ValueError):
+            return {}
+        return {key: row for key, row in self._native_hosts(state).items() if key not in disabled}
+
+    def manageable(self):
+        state = self.state()
+        try:
+            disabled = self._disabled()
+        except (OSError, ValueError):
+            return {}
+        owner = state.get('electron-renderer-content-owner')
+        return {key: dict(row, enabled=key not in disabled, identity=hashlib.sha256(
+                    json.dumps([key, row['alias'], owner]).encode()).hexdigest())
+                for key, row in self._native_hosts(state).items()}
+
+    def set_enabled(self, host, enabled, identity, save):
+        if self.preferences is None or type(enabled) is not bool or not isinstance(host, str):
+            raise ValueError('SSH 连接设置无效')
+        with self._hosts_lock:
+            row = self.manageable().get(host)
+            if not row or row['identity'] != identity:
+                raise ValueError('SSH 主机配置已变化，请刷新后重试')
+            disabled = self._disabled()
+            if enabled:
+                disabled.discard(host)
+            else:
+                disabled.add(host)
+            save(self.preferences, sorted(disabled))
+            self._hosts_cache = None
+
     @staticmethod
-    def _enabled_hosts(state):
+    def _native_hosts(state):
         # Registration is shared, but the App's switch is per content owner.
         # Never borrow a different account's (or signed-out) preferences.
         setting = 'remote-connection-auto-connect-by-host-id'
@@ -677,6 +722,8 @@ class AppHosts:
         database = self.home / '.codex-global-state.sqlite'
         paths = (database, database.with_name(database.name + '-wal')) if database.exists() else (
             self.home / '.codex-global-state.json',)
+        if self.preferences is not None:
+            paths += (self.preferences,)
         values = []
         for path in paths:
             try:

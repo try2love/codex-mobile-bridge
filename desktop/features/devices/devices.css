@@ -51,7 +51,7 @@
   & .ui-small-title-row {
     padding: 0 0 9px 16px;
   }
-  & :is(.home-devices, .group, .save-row) {
+  & :is(.security, .group, .save-row) {
     margin-bottom: 18px;
   }
   & .grow {
@@ -143,6 +143,12 @@
     border-top: 1px solid var(--ui-hairline);
     padding-top: 14px;
   }
+  & .pair.identity {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr);
+    &:has(> :last-child:nth-child(2)) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
   & .pair:where(:has(> :nth-child(5))) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -223,6 +229,10 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       column-gap: 10px;
     }
+    & .pair.identity {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    & .pair.identity > :nth-child(3),
     & .pair .ip-address {
       grid-column: 1/-1;
     }

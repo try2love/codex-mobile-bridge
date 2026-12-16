@@ -1,226 +1,43 @@
 'use strict';
 
 const {test, expect} = require('@playwright/test');
-const fs = require('node:fs');
-const path = require('node:path');
 const {qrImage} = require('../../desktop/features/connections/qr.cjs');
-
-const root = path.resolve(__dirname, '../..');
-const local = 'http://127.0.0.1:8787/';
-const lan = 'http://192.168.1.24:8787/';
-const remote = 'https://bridge.example.test:8443/';
-const tailscale = 'https://macbook-pro.tailnet.ts.net/';
-const profile = 'codex:' + 'a'.repeat(32);
-
-async function openOverview(page, browserName, {populated = false} = {}) {
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('console', message => {
-    if (message.type() !== 'error') return;
-    // WebKit reports its own select shadow style and Playwright's screenshot style.
-    if (browserName === 'webkit' && message.text().startsWith('Refused to apply a stylesheet')) return;
-    errors.push(message.text());
-  });
-  await page.emulateMedia({colorScheme: 'light', reducedMotion: 'reduce'});
-  await page.addInitScript(({local, lan, remote, tailscale, profile, qrImage, populated}) => {
-    window.overviewCspViolations = [];
-    document.addEventListener('securitypolicyviolation', event => overviewCspViolations.push(event.sample));
-    const snapshot = {
-      runtime: {running: false, portOccupied: false, supportsNotifications: true},
-      preferences: {port: 8787, lan: true, autoStart: false, connections: [
-        {id: 'tailnet', accessMode: 'tailscale', enabled: true, publicUrl: tailscale.slice(0, -1)},
-      ]},
-      auth: {mode: 'password', username: 'fixture'}, passwordRevision: 'initial',
-      notifications: {enabled: false, server: 'https://ntfy.sh', topic: ''},
-      notificationStatus: {}, origins: [], urls: [local, lan, remote, tailscale], notificationUrls: [remote, tailscale],
-      dataDir: '/fixture',
-    };
-    let publish, completeStart, theme = 'light';
-    const calls = {open: [], copy: [], pairing: [], clients: [], network: [], quota: [], themes: [], accounts: [], account: [],
-      devices: [], passwords: [], logins: [], cloudStatus: [], cloud: [], credentials: [], unsubscribed: 0};
-    const clients = [
-      {id: 'codex', name: 'Codex', entries: [
-        {id: 'desktop', name: 'Codex', kind: 'desktop', installed: true, enabled: true, connected: true, icon: 'codex'},
-        {id: profile, name: '工作 · Codex', kind: 'codex-local', installed: true, enabled: true, connected: true, icon: 'codex'},
-      ]},
-      {id: 'claude', name: 'Claude Code', installed: true, enabled: true, connected: true},
-      {id: 'deepseek', name: 'DeepSeek', installed: true, enabled: false, connected: false},
-    ];
-    const now = Math.floor(Date.now() / 1000);
-    const loginAccount = {id: 'current-login', kind: 'chatgpt', transient: true, name: 'ChatGPT', email: 'dev@example.com', planType: 'plus', accountKey: 'fixture-account'};
-    const accountQuota = {visible: true, accountKey: loginAccount.accountKey, updatedAt: now, limits: [
-      {id: 'codex', windows: [
-        {windowDurationMins: 300, remainingPercent: 82, resetsAt: now + 7200},
-        {windowDurationMins: 10080, remainingPercent: 64, resetsAt: now + 345600},
-      ]},
-    ]};
-    const sessions = [
-      {id: 'iphone', name: 'iPhone · 16 Pro', ip: '192.168.1.40', created: now - 800, lastSeen: now - 30, clientInfo: {kind: 'app', platform: 'iOS'}},
-      {id: 'safari', ip: '192.168.1.44', created: now - 900, lastSeen: now - 720, clientInfo: {kind: 'browser', browser: 'Safari', platform: 'macOS'}},
-      {id: 'ipad', ip: '192.168.1.41', created: now - 920, lastSeen: now - 10, clientInfo: {kind: 'app', model: 'iPad Pro', platform: 'iOS'}},
-    ];
-    if (populated) Object.assign(snapshot.runtime, {running: true, instanceId: 'running'});
-    window.overviewFixture = {
-      snapshot, calls, clients, accountQuota, sessions: populated ? sessions : [], conflict: true,
-      accountsValue: {accounts: [], canManageDesktop: true, ...(populated
-        ? {current: {status: 'ready', kind: 'chatgpt', name: 'dev@example.com'}, loginAccount, managementRevision: 'official'}
-        : {current: {status: 'ready', kind: 'signedOut'}})},
-      push: () => publish({snapshot: structuredClone(snapshot)}),
-      pushClients: () => publish({clients: true}),
-      pushAccounts: () => publish({accounts: true}),
-      finishStart: () => {
-        snapshot.runtime.running = true;
-        snapshot.runtime.instanceId = 'running';
-        completeStart({started: true, message: '正在启动网关'});
-        publish({snapshot: structuredClone(snapshot)});
-      },
-    };
-    const policies = new Map();
-    window.bridgeDesktop = {
-      platform: 'darwin',
-      harness: async () => ({state:'stopped', config:{}, logs:[]}),
-      notificationWatches: async () => ({watches: [{id:'fixture-watch',host:'local',title:'Preview watch'}]}),
-      onEvents: callback => { publish = callback; return () => { calls.unsubscribed++; }; },
-      snapshot: async () => structuredClone(snapshot),
-      language: async () => 'zh-CN',
-      setLanguage: async language => language,
-      appearance: async preference => {
-        if (preference) { theme = preference; calls.themes.push(preference); }
-        return {theme};
-      },
-      start: async () => {
-        if (overviewFixture.conflict) return {validationError: {field: 'port', message: '端口已被占用，请更换监听端口后重试'}};
-        return new Promise(resolve => { completeStart = resolve; });
-      },
-      stop: async () => {
-        snapshot.runtime.running = false;
-        delete snapshot.runtime.instanceId;
-        return {message: '网关已停止'};
-      },
-      networkSettings: async request => {
-        calls.network.push(request);
-        snapshot.preferences.port = request.value;
-        snapshot.urls = snapshot.urls.map(url => url.startsWith('http:') ? url.replace(':8787', ':' + request.value) : url);
-        overviewFixture.conflict = false;
-        return {applied: true};
-      },
-      desktopSessions: async request => {
-        calls.clients.push(request.action);
-        if (['list', 'clients'].includes(request.action)) return {clients: structuredClone(overviewFixture.clients), gatewayRunning: snapshot.runtime.running};
-        return {};
-      },
-      accounts: async request => {
-        if (request.action === 'quotaContinuation') { calls.quota.push(request); return {enabled: false, tasks: []}; }
-        calls.accounts.push(request);
-        if (request.action === 'details' && request.section === 'usage' && overviewFixture.accountsValue.loginAccount) {
-          overviewFixture.accountsValue.loginAccount.details = {
-            ...overviewFixture.accountsValue.loginAccount.details,
-            usage: {...overviewFixture.accountQuota, status: 'ready', checkedAt: Date.now() / 1000},
-          };
-        }
-        return structuredClone(overviewFixture.accountsValue);
-      },
-      account: async request => { calls.account.push(request); return structuredClone(overviewFixture.accountQuota); },
-      devices: async (request, directory) => {
-        if (request.action !== 'list' && directory !== snapshot.dataDir) throw Error('Unexpected device directory');
-        calls.devices.push(request);
-        const {action,id,policy,name} = request, {sessions,autoBlocks=[]} = overviewFixture;
-        if (overviewFixture.expire && ['usage','rename'].includes(action)) {
-          sessions.shift();
-          throw Error('登录设备已失效');
-        }
-        if (action==='usage') return {totalBytes:1024,totalReusedBytes:512,
-          sessions:[{title:'<script>test</script>',provider:'codex',method:'app',host:'local',bytes:1024}]};
-        if (action==='save') {
-          if (overviewFixture.failSave) throw Error('save failed');
-          policies.set(snapshot.dataDir,policy);
-        }
-        const rules = policies.get(snapshot.dataDir) || {allowlist:[],blocklist:autoBlocks.map(b=>b.ip),trustedProxies:[]};
-        const result = structuredClone({sessions,policy:rules,autoBlocks});
-        const selected = sessions.find(s=>s.id===id);
-        if (action==='rename') {
-          selected.name = name;
-          result.sessions = structuredClone([sessions[1],sessions[0],sessions[2]]);
-        }
-        if (action==='block') result.sessions = sessions.filter(s=>s.ip!==selected.ip);
-        if (action==='unblock') {
-          overviewFixture.autoBlocks = result.autoBlocks = [];
-          result.policy.blocklist = [];
-        }
-        return result;
-      },
-      changePassword: async data=>{
-        calls.passwords.push(data);
-        snapshot.passwordRevision = 'changed';
-        if (snapshot.runtime.running) snapshot.runtime.instanceId = 'new-instance';
-        return {saved:true,passwordRevision:'changed'};
-      },
-      authSettings: async (changes, dataDir) => {
-        if (overviewFixture.rejectLogin) return {validationError:{field:'session-hours',message:'请修改登录有效期'}};
-        calls.logins.push({changes, dataDir});
-        snapshot.auth = {...snapshot.auth, ...changes};
-        return {auth: structuredClone(snapshot.auth), passwordRevision: snapshot.passwordRevision};
-      },
-      save: async ({preferences})=>{
-        if (preferences) snapshot.preferences = {...snapshot.preferences, ...preferences};
-        return structuredClone(snapshot);
-      },
-      cloudStatus: async dataDir => {
-        calls.cloudStatus.push(dataDir);
-        return overviewFixture.readCloudStatus?.() || {profiles: []};
-      },
-      cloud: async request => {
-        calls.cloud.push(request);
-        return overviewFixture.cloudResponses?.[request.action] || {};
-      },
-      readCredentials: async request => {
-        calls.credentials.push(request);
-        return overviewFixture.readCredentials?.() || {};
-      },
-      logs: async () => ({text: 'fixture log'}),
-      cliAccess: async () => ({accounts: []}),
-      startupSettings: async (value, dataDir) => {
-        (calls.startup ||= []).push({value, dataDir});
-        snapshot.preferences.autoStart = value.autoStart;
-        if ('loginStartup' in value) snapshot.loginStartup.enabled = value.loginStartup;
-        return structuredClone({autoStart:value.autoStart, loginStartup:snapshot.loginStartup});
-      },
-      transferSettings: async (value, dataDir) => {
-        if (value) (calls.transfer ||= []).push({value, dataDir});
-        return value || {clickDownloadMiB: 60};
-      },
-      pairing: async request => {
-        calls.pairing.push(request);
-        if (request.action === 'create') return {id: 'live-qr', state: 'active', image: qrImage, expires: Date.now()/1000 + 298};
-        return {states: {'live-qr': 'active'}};
-      },
-      open: async url => { calls.open.push(url); },
-      copy: async url => { calls.copy.push(url); },
-    };
-  }, {local, lan, remote, tailscale, profile, populated, qrImage: await qrImage(tailscale)});
-
-  const contentType = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png'};
-  await page.route(/\/(?:desktop|web)\//, route => {
-    const filename = path.resolve(root, '.' + new URL(route.request().url()).pathname);
-    if (!filename.startsWith(root + path.sep) || !fs.existsSync(filename)) return route.abort();
-    if (browserName === 'webkit' && filename === path.join(root, 'desktop', 'index.html')) {
-      const body = fs.readFileSync(filename, 'utf8').replace("style-src 'self'", "style-src 'self' 'report-sample'");
-      return route.fulfill({body, contentType: 'text/html'});
-    }
-    return route.fulfill({path: filename, contentType: contentType[path.extname(filename)]});
-  });
-  await page.goto('/desktop/index.html');
-  await expect(page.locator('#hero-port-chip')).toContainText('8787');
-  return async () => {
-    expect(errors).toEqual([]);
-    const violations = await page.evaluate(() => overviewCspViolations);
-    expect(violations.filter(sample => browserName !== 'webkit' || !['text-overflow:inherit', 'body {}'].includes(sample))).toEqual([]);
-  };
-}
+const {openOverview, local, lan, remote, tailscale, profile} = require('./desktop-renderer.cjs');
 
 async function expectNoOverflow(locator) {
   expect(await locator.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
 }
+
+test('manual appearance overrides the system across pages and automatic mode follows it again', async ({page, browserName}, info) => {
+  const verify = await openOverview(page, browserName);
+  const root = page.locator('html');
+  const set = async theme => {
+    await page.locator('[data-set-theme=' + theme + ']').click();
+    await expect(page.locator('[data-set-theme=' + theme + ']')).toHaveAttribute('aria-pressed','true');
+  };
+  await expect(root).toHaveCSS('background-color','rgb(245, 245, 247)');
+  await set('dark');
+  await expect(root).toHaveCSS('background-color','rgb(16, 16, 18)');
+  await expect(page.locator('.brand-mark')).toHaveAttribute('src','assets/icon-dark.png');
+  for (const name of ['devices','notifications','advanced','accounts','overview']) {
+    const tab = page.locator('[data-tab=' + name + ']');
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-current','page');
+    await expect(tab).toHaveCSS('box-shadow','none');
+    await expect(root).toHaveCSS('color-scheme','dark');
+    await expectNoOverflow(root);
+  }
+  await page.screenshot({path:info.outputPath('forced-dark.png')});
+  await page.emulateMedia({colorScheme:'dark'});
+  await set('light');
+  await expect(root).toHaveCSS('background-color','rgb(245, 245, 247)');
+  await expect(page.locator('.brand-mark')).toHaveAttribute('src','assets/icon.png');
+  await set('system');
+  await expect(root).toHaveCSS('color-scheme','dark');
+  await page.emulateMedia({colorScheme:'light'});
+  await expect(root).toHaveCSS('color-scheme','light');
+  await verify();
+});
 
 test('leaving the desktop document releases its subscription once without treating visibility as departure', async ({page, browserName}) => {
   const check = await openOverview(page, browserName);
@@ -939,6 +756,7 @@ test('overview renders live clients and addresses, copies in place and reuses th
   await expect(page.locator('#quota-continue-setting')).toBeHidden();
   await page.locator('[data-tab="overview"]').click();
   await panel.locator('[data-client-id="codex"]').click();
+  await page.locator('[data-client-tab="quota"]').click();
   await expect(page.locator('#quota-continue-setting')).toBeVisible();
   await expect.poll(() => page.evaluate(() => overviewFixture.calls.quota.length)).toBeGreaterThan(0);
 
@@ -996,6 +814,131 @@ function deviceTest(name, run, populated = true) {
 const devicesTab = '[data-tab=devices]',
   english = '[data-set-language=en]';
 deviceTest(
+  'initial password is disclosed on demand and cleared on blur, change or dismissal',
+  async ({page, click, action, dialog, field, content}) => {
+    await page.evaluate(() => {
+      overviewFixture.snapshot.credentialsAvailable = true;
+      overviewFixture.readCredentials = () => ({password: 'fixture-only-password'});
+      overviewFixture.push();
+    });
+    await click(devicesTab, 'auth');
+    await expect(action('creds')).toContainText('查看密码');
+    expect(await page.evaluate(() => overviewFixture.calls.credentials)).toEqual([]);
+    await click('creds');
+    await expect(field).toHaveValue('fixture-only-password');
+    await expect(field).toHaveJSProperty('readOnly', true);
+    expect(await page.evaluate(() => overviewFixture.calls.credentials)).toEqual([
+      {channel: 'login', dataDir: '/fixture', passwordRevision: 'initial'},
+    ]);
+    expect(await dialog.innerHTML()).not.toContain('fixture-only-password');
+    const input = await field.elementHandle();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(dialog).toBeHidden();
+    expect(await input.evaluate((node) => node.value)).toBe('');
+    await page.evaluate(() => {
+      overviewFixture.readCredentials = () => new Promise(resolve => { overviewFixture.finishReveal = resolve; });
+    });
+    await click('creds');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await click('password');
+    await page.evaluate(() => overviewFixture.finishReveal({password: 'late-password'}));
+    await expect(field).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await click('creds');
+    await page.evaluate(() => {
+      Object.assign(overviewFixture.snapshot, {credentialsAvailable: false, passwordRevision: 'new'});
+      overviewFixture.push();
+      overviewFixture.finishReveal({password: 'invalidated'});
+    });
+    await expect(dialog).toBeHidden();
+    await expect(action('creds')).toHaveCount(0);
+    await expect(content).toContainText('当前密码未保留');
+    await expect(action('password')).toBeVisible();
+    expect(await page.evaluate(() => overviewFixture.calls.passwords)).toEqual([]);
+  },
+);
+deviceTest(
+  'security settings precede device rows and app versions follow refreshed records',
+  async ({page, click, rows, find, content, shot}) => {
+    await page.evaluate(() => {
+      const [app, browser] = overviewFixture.sessions;
+      Object.assign(app, {trustedDevice: true, source: 'proxy'});
+      Object.assign(app.clientInfo, {appVersion: '2.2.3-preview.2026121602', build: '166', osVersion: '26.2'});
+      browser.clientInfo.browserVersion = '26.1';
+    });
+    await click(devicesTab);
+    await expect(content.locator('h2')).toHaveText(['安全设置', '登录设备 · 3']);
+    await expect(rows.first()).toContainText('2.2.3-preview.2026121602 (166)');
+    await expect(rows.first()).toContainText('代理 IP');
+    await expect(rows.first()).toContainText('192.168.1.40');
+    await expect(rows.nth(1)).not.toContainText('App');
+    await expect(rows.nth(2)).not.toContainText('undefined');
+    await shot('versions');
+    await page.evaluate(() => {
+      const [app] = overviewFixture.sessions;
+      app.source = 'direct';
+      Object.assign(app.clientInfo, {appVersion: '2.2.3', build: '167'});
+    });
+    await click('refresh');
+    await expect(rows.first()).toContainText('iOS 26.2');
+    await expect(rows.first()).toContainText('2.2.3 (167)');
+    await expect(rows.first()).not.toContainText('166');
+    await expectNoOverflow(find('html'));
+    await expectNoOverflow(rows.first());
+    await click(english);
+    await expect(rows.first()).toContainText('2.2.3 (167)');
+    await expectNoOverflow(content);
+  },
+);
+deviceTest(
+  'overview opens the precise binding or browser login and skips expired records',
+  async ({page, click, rows, dialog, find, content, action, shot, writes}) => {
+    await page.evaluate(() => {
+      const {sessions, snapshot} = overviewFixture;
+      sessions[0].name = sessions[1].name = '工作手机';
+      Object.assign(sessions[0], {trustedDevice: true, clientInfo: {
+        kind: 'app', platform: 'iOS', osVersion: '26.2', model: 'iPhone 17 Pro', appVersion: '2.2.3-preview.2026121602', build: '166',
+      }});
+      sessions[1].clientInfo = {kind: 'browser', platform: 'iOS', browser: 'Safari', browserVersion: '26.2'};
+      snapshot.runtime.instanceId = 'second';
+      overviewFixture.push();
+    });
+    const phones = find('.device-pill').filter({hasText: '工作手机'});
+    await expect(phones).toHaveCount(2);
+    await phones.first().click();
+    await expect(content.locator('h3')).toHaveText('工作手机');
+    await expect(content).toContainText('设备型号iPhone 17 Pro');
+    await expect(content).toContainText('操作系统iOS 26.2');
+    await expect(content).toContainText('App 版本2.2.3-preview.2026121602 (166)');
+    await expect(action('revoke')).toContainText('解除绑定');
+    await expect(content).not.toContainText('撤销登录');
+    await expectNoOverflow(content);
+    await shot('app-binding');
+    await click('revoke');
+    await expect(dialog).toContainText('扫码绑定');
+    await page.keyboard.press('Escape');
+    await click('back');
+    await expect(rows.first()).toBeFocused();
+    await click('[data-tab=overview]');
+    await phones.last().click();
+    await expect(content).toContainText('Safari 26.2');
+    await expect(content).not.toContainText('App 版本');
+    await expect(action('revoke')).toContainText('撤销登录');
+    await expect(content).not.toContainText('解除绑定');
+    await click('revoke');
+    await expect(dialog).toContainText('仅撤销这次网页登录');
+    await page.keyboard.press('Escape');
+    await click('[data-tab=overview]');
+    await expect(phones).toHaveCount(2);
+    await page.evaluate(() => overviewFixture.sessions.shift());
+    await phones.first().click();
+    await expect(rows).toHaveCount(2);
+    await expect(action('revoke')).toHaveCount(0);
+    expect(await writes()).toEqual([]);
+  },
+);
+deviceTest(
   'details read usage on demand and scope writes to the selected login',
   async ({page, click, rows, dialog, find, content, action, shot, fill, writes}) => {
     await page.evaluate(() => {
@@ -1042,6 +985,39 @@ deviceTest(
       {action: 'usage', id: 'iphone'},
       {action: 'rename', id: 'iphone', name: 'Phone <test>'},
       {action: 'block', id: 'safari'},
+    ]);
+  },
+);
+deviceTest(
+  'session duration rows save independently and preserve zero and validation boundaries',
+  async ({page, click, action, dialog, field, fill, content, shot}) => {
+    await click(devicesTab, 'auth');
+    await expect(action('hours')).toContainText('12 小时');
+    await expect(action('rememberHours')).toContainText('7 天');
+    await expect(action('mobileHours')).toContainText('不自动过期');
+    await click('rememberHours');
+    await expect(field).toHaveValue('168');
+    await fill('1.5');
+    await expect(dialog).toBeVisible();
+    await fill('87601');
+    await expect(dialog).toBeVisible();
+    await fill('36');
+    await expect(action('rememberHours')).toContainText('36 小时');
+    await click('mobileHours');
+    await expect(field).toHaveValue('0');
+    await fill('24');
+    await expect(action('mobileHours')).toContainText('1 天');
+    await expect(action('hours')).toContainText('12 小时');
+    await click('back', 'auth', 'rememberHours');
+    await expect(field).toHaveValue('36');
+    await fill('0');
+    await expect(action('rememberHours')).toContainText('不自动过期');
+    await shot('durations');
+    await click(english);
+    await expect(action('mobileHours')).toContainText('1 day');
+    await expectNoOverflow(content);
+    expect(await page.evaluate(() => overviewFixture.calls.logins.map(item => item.changes))).toEqual([
+      {rememberHours: 36}, {mobileHours: 24}, {rememberHours: 0},
     ]);
   },
 );
@@ -1342,6 +1318,27 @@ test('notification preferences keep the old watch list accessible on demand', as
   await page.locator('#notice-watches summary').click();
   await expect(page.locator('#watches')).toContainText('Preview watch');
   await expect(page.locator('#watches .watch-remove')).toBeVisible();
+  const actions = page.locator('#watches .watch-actions');
+  const centers = await actions.locator('label, button').evaluateAll(items => items.map(item => {
+    const box = item.getBoundingClientRect();
+    return box.top + box.height / 2;
+  }));
+  expect(Math.abs(centers[0]-centers[1])).toBeLessThan(1);
+  await expectNoOverflow(page.locator('#watches'));
+  await page.locator('#notice-help').click();
+  const guide = page.locator('#notice-dialog [data-editor=guide]');
+  await guide.locator('summary').first().click();
+  const rows = await guide.locator('summary').evaluateAll(items => items.map(item => {
+    const box = item.getBoundingClientRect();
+    return [box.top, box.bottom];
+  }));
+  for (let i=1; i<rows.length; i++) {
+    expect(rows[i][0]-rows[i-1][1]).toBeLessThanOrEqual(2);
+    expect(rows[i][1]-rows[i][0]).toBeGreaterThanOrEqual(32);
+  }
+  await guide.locator('summary').last().click();
+  await expect(guide.locator('.guide-checks')).toBeVisible();
+  await expectNoOverflow(guide);
   await finish();
 });
 
@@ -1627,7 +1624,7 @@ test('notification channels save independently, repeat tests and keep inactive e
   await check();
 });
 
-test('maintenance saves independently, drills into updates and logs and isolates profiles', async ({page, browserName, viewport}, info) => {
+test('maintenance saves independently, switches among general, updates and logs and isolates profiles', async ({page, browserName, viewport}, info) => {
   const verify = await openOverview(page, browserName);
   const find = selector => page.locator(selector);
   const click = selector => find(selector).click();
@@ -1644,11 +1641,21 @@ test('maintenance saves independently, drills into updates and logs and isolates
     bridgeDesktop.checkUpdate = async ({channel}) => {
       snapshot.update = {current:'2.2.3', state:'current', channel};
     };
-    Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>window.copied=text}});
     render(structuredClone(snapshot));
   });
   await click('[data-tab=advanced]');
-  await expect(find('[data-panel=advanced] .ui-card')).toHaveCount(2);
+  const segments = find('#maintenance-tabs [data-jump]');
+  await expect(segments).toHaveText(['常规', '更新', '日志']);
+  await expect(find('#refresh-logs')).toBeHidden();
+  const centered = () => segments.evaluateAll(items => items.every(button => {
+    const range = document.createRange();
+    range.selectNodeContents(button.firstChild);
+    const label = range.getBoundingClientRect(), box = button.getBoundingClientRect();
+    return Math.abs(label.left + label.width/2 - box.left - box.width/2) <= 1;
+  }));
+  expect(await centered()).toBe(true);
+  await expect(find('#maintenance-tabs [data-jump=advanced]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(find('[data-panel=advanced] .ui-card')).toHaveCount(1);
   await click('#login-startup');
   await expect(find('#auto-start')).toBeChecked();
   await expect(find('#auto-start')).toBeDisabled();
@@ -1675,7 +1682,12 @@ test('maintenance saves independently, drills into updates and logs and isolates
   expect(await page.evaluate(()=>overviewFixture.calls.transfer)).toEqual([{value:{clickDownloadMiB:123},dataDir:'/fixture'}]);
   await click('[data-tab=overview]');
   await click('#update-banner');
-  await expect(find('#page-title')).toHaveText('软件更新');
+  await expect(find('#page-title')).toHaveText('应用与维护');
+  await expect(find('#page-back')).toBeHidden();
+  await expect(find('#maintenance-tabs [data-jump=updates]')).toBeFocused();
+  await expect(find('#update-versions')).toBeVisible();
+  await expect(find('#update-cache')).toBeVisible();
+  await expect(find('#maintenance-updates dialog, #maintenance-updates details')).toHaveCount(0);
   await expect(find('#check-update')).toBeHidden();
   await expect(find('#install-update')).toBeVisible();
   await shot('available');
@@ -1685,28 +1697,43 @@ test('maintenance saves independently, drills into updates and logs and isolates
   await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloading',received:35,total:100};updates.render();});
   await expect(find('#refresh-update')).toBeDisabled();
   await expect(find('#update-progress')).toHaveJSProperty('value',35);
-  await expect(find('.upd-actions')).toBeHidden();
+  await expect(find('.upd-actions:has(#install-update)')).toBeHidden();
+  await expect(find('#update-versions-download')).toBeDisabled();
   await page.evaluate(()=>{snapshot.update={...snapshot.update,state:'downloaded',version:'2.3.0'};updates.render();});
   await expect(find('#install-update')).toHaveText('重启并安装');
   await click('#update-releases');
   expect(await page.evaluate(()=>opened)).toEqual(['data','releases']);
-  await click('#page-back');
+  await click('#maintenance-tabs [data-jump=logs]');
+  await expect(find('#log-output')).toHaveText('fixture log');
+  await expect(find('#copy-logs')).toHaveCount(0);
+  const aligned = () => page.evaluate(() => {
+    const center = node => { const box = node.getBoundingClientRect(); return box.y + box.height/2; };
+    return Math.abs(center(document.querySelector('#maintenance-tabs [data-jump=logs]')) -
+      center(document.querySelector('#refresh-logs'))) <= 1;
+  });
+  expect(await aligned()).toBe(true);
+  await click('#maintenance-tabs [data-jump=advanced]');
+  await expect(find('#refresh-logs')).toBeHidden();
+  await expect(find('#row-data-dir')).toBeVisible();
+  await click('#maintenance-tabs [data-jump=updates]');
+  await expect(find('#update-cache-list')).toBeAttached();
   await click('[data-tab=overview]');
   await click('[data-jump=logs]:visible');
   await expect(find('#log-output')).toHaveText('fixture log');
   await page.evaluate(()=>bridgeDesktop.logs=async()=>({text:'new log'}));
   await click('#refresh-logs');
-  await click('#copy-logs');
-  expect(await page.evaluate(()=>copied)).toBe('new log');
+  await expect(find('#log-output')).toHaveText('new log');
+  expect(await find('#log-output').evaluate(node => getComputedStyle(node).userSelect)).not.toBe('none');
   await click('[data-set-language=en]');
+  expect(await aligned()).toBe(true);
+  expect(await centered()).toBe(true);
   await click('[data-set-theme=dark]');
   await page.emulateMedia({colorScheme:'dark'});
   await expect(find('.log-card')).toHaveCSS('border-radius','22px');
   await expect(find('#log-output')).toHaveCSS('border-radius','14px');
   await expect(find('.log-card')).not.toHaveCSS('background-color','rgb(255, 255, 255)');
-  await click('#toast-close');
   await shot('logs-dark');
-  await click('#page-back');
+  await click('#maintenance-tabs [data-jump=advanced]');
   await expect(find('#row-file-limit')).toContainText('File transfer size limit');
   await shot('home-dark');
   await click('#row-file-limit');
@@ -1752,18 +1779,24 @@ test('client directory shows phone scope and CLI-only access with the home summa
     await page.screenshot({path: info.outputPath('clients-' + language + '.png')});
   }
   await list.locator('[data-manage-client="codex"]').last().click();
+  await expect(page.locator('[data-client-tab]')).toHaveText(['Accounts & API','Quota & alerts','App & paths']);
+  await page.locator('[data-client-tab="quota"]').click();
   await expect(page.locator('#quota-continue-setting')).toBeVisible();
   const header = page.locator('#client-config-header');
   await expect(header).toContainText('VS Code');
   await expectNoOverflow(header);
-  await header.getByRole('button', {name:'Advanced paths'}).click();
+  await header.getByRole('button', {name:'App & paths'}).click();
   await expect(page.locator('#codex-home')).toBeVisible();
   await page.locator('.client-config-back').click();
   await expect(list).toBeVisible();
   await expect(list.locator('[data-manage-client="codex"]')).toBeFocused();
   await list.locator('[data-manage-client^="codex:"]').click();
   await expect(header.locator('h2')).toHaveText('工作 · Codex');
-  await expect(header.getByRole('button', {name:'Advanced paths'})).toHaveCount(0);
+  await expect(header.locator('[data-client-tab]')).toHaveText(['Accounts & API','Quota & alerts']);
+  await page.locator('[data-client-tab="quota"]').click();
+  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveCount(5);
+  await expect(page.locator('#codex-home')).toBeHidden();
+  await expect(header.getByRole('button', {name:'App & paths'})).toHaveCount(0);
   await expect(page.locator('#quota-continue-setting')).toBeHidden();
   await finish();
 });
@@ -1779,10 +1812,10 @@ test('each client opens only its own management sections and preserves edits whe
   await page.locator('[data-tab="accounts"]').click();
   const header = page.locator('#client-config-header');
   for (const [id, name, jump, target] of [
-    ['claude','Claude Code','Claude Code CLI 接入','#cli-access-claude-content'],
+    ['claude','Claude Code','CLI 账号','#cli-access-claude-content'],
     ['deepseek','DeepSeek','手动绑定','[data-desktop-action="bind-deepseek-plugin"]'],
-    ['zcode','ZCode','官方远控','[data-zcode-official]'],
-    ['antigravity','Antigravity','聊天与模型','[data-antigravity-management]'],
+    ['zcode','ZCode','连接方式','[data-zcode-official]'],
+    ['antigravity','Antigravity','会话设置','[data-antigravity-management]'],
   ]) {
     const manage = page.locator('[data-manage-client="'+id+'"]');
     await manage.click();
@@ -1790,10 +1823,13 @@ test('each client opens only its own management sections and preserves edits whe
     await header.getByRole('button', {name:jump, exact:true}).click();
     await expect(page.locator(target)).toBeVisible();
     if (id === 'deepseek') {
-      await header.getByRole('button', {name:'连接诊断'}).click();
+      await header.getByRole('button', {name:'连接与插件'}).click();
       await page.locator('[data-deepseek-home]').fill('/fixture/test');
       await header.getByRole('button', {name:'官方 Web'}).click();
       await expect(page.locator('[data-harness-state]')).toBeVisible();
+      await expect(page.locator('[data-deepseek-home]')).toBeHidden();
+      await page.evaluate(()=>desktopConnections.refresh());
+      await header.getByRole('button',{name:'连接与插件'}).click();
       await expect(page.locator('[data-deepseek-home]')).toHaveValue('/fixture/test');
     }
     await expectNoOverflow(header);

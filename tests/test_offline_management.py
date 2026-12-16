@@ -166,7 +166,8 @@ class OfflineManagement(unittest.TestCase):
         rpc.__enter__ = Mock(return_value=rpc)
         rpc.__exit__ = Mock(return_value=False)
         rpc.request.return_value = {'authUrl': 'https://auth.openai.com/fixture', 'loginId': 'fixture'}
-        def finish(cancel):
+        def finish(cancel, login_id):
+            self.assertEqual(login_id, 'fixture')
             entered.set()
             release.wait(3)
             return False

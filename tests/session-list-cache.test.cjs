@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('../web/shell/app.js'),'utf8');
 const functions=source.slice(source.indexOf('function codexListEnabled('),source.indexOf('function codexListVisible('))+
-  source.slice(source.indexOf('function listSnapshotKey('),source.indexOf("$('list-mode').value="))+
+  source.slice(source.indexOf('function listSnapshotKey('),source.indexOf('function restoreCodexFilters('))+
   source.slice(source.indexOf('function renderHostErrors('),source.indexOf('function clearListSnapshot('))+
   source.slice(source.indexOf('let listReadDone='),source.indexOf('function loadMoreSessions('));
 const tick=()=>new Promise(setImmediate);

@@ -453,12 +453,28 @@ class ClaudeAccounts:
 
     def import_current(self, name=''):
         """Save the current desktop login after the manager verifies native exit."""
+        self._save_profile(name)
+        return self.public()
+
+    def add_login(self, name, profile):
+        """Only read the dedicated, closed sign-in profile. Never inspect the active login."""
+        with self.lock:
+            if profile.home in (self.home, self.threep, self.mode_home):
+                raise ValueError('登录目录不匹配')
+            source = ClaudeAccounts(self.directory, profile.home, native_profile=profile)
+            return source._save_profile(name, new_login=True)
+
+    def _save_profile(self, name, *, new_login=False):
         with self.lock:
             if not isinstance(name, str) or len(name) > 120:
                 raise ValueError('账号名称不能超过 120 字')
             kind, fingerprint, gateway = self._current()
+            if new_login and kind != 'official':
+                raise ValueError('请在独立窗口登录 Claude 官方账号')
             index = self._index()
             existing = next((row for row in index['accounts'] if row['kind'] == kind and row.get('fingerprint') == fingerprint), None)
+            if new_login and existing:
+                return existing['id']
             identifier = existing['id'] if existing else uuid.uuid4().hex
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             self.directory.chmod(0o700)
@@ -498,7 +514,7 @@ class ClaudeAccounts:
                 _remove(previous)
             finally:
                 _remove(staged)
-            return self.public()
+            return identifier
 
     def edit(self, identifier):
         """Desktop-only editor data; never return a saved credential."""
@@ -569,6 +585,9 @@ class ClaudeAccounts:
                 raise ValueError('API 地址须使用 HTTPS（本机可使用 HTTP），且不能包含凭据、查询参数或片段')
             key = value.get('apiKey', '')
             if key == '' and old:
+                if (url.rstrip('/') != old['config']['inferenceGatewayBaseUrl'].rstrip('/') or
+                        value.get('authScheme', 'bearer') != old['config'].get('inferenceGatewayAuthScheme', 'bearer')):
+                    raise ValueError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
                 key = old['config'].get('inferenceGatewayApiKey')
             if not isinstance(key, str) or not re.fullmatch(r'[\x21-\x7e]{1,8192}', key):
                 raise ValueError('请输入有效的 API Key')

@@ -2,6 +2,7 @@
 
 // Runs inside the packaged renderer. Only the readiness checks poll, never the save.
 module.exports = async function saveAllowlist(ip) {
+  const {dataDir} = await window.bridgeDesktop.snapshot();
   const root = document.getElementById('device-content');
   const dialog = document.getElementById('device-dialog');
   const action = (name) => root.querySelector('[data-act="' + name + '"]');
@@ -21,5 +22,5 @@ module.exports = async function saveAllowlist(ip) {
   dialog.querySelector('[type=submit]').click();
   await ready();
   if (action('save') || dialog.open) throw Error('IP rules were not saved');
-  return (await window.bridgeDesktop.devices({action: 'list'})).policy;
+  return (await window.bridgeDesktop.devices({action: 'list'}, dataDir)).policy;
 };

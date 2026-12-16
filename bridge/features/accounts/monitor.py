@@ -3,10 +3,11 @@ import copy
 import hashlib
 import json
 import math
+from pathlib import Path
 import threading
 import time
 
-from bridge.features.notifications.channels import channels, publish, publish_bark, publish_pushplus, publish_webhook, read_json, settings, write_json, webhook_channel_config
+from bridge.features.notifications.channels import channels, publish, publish_bark, publish_pushplus, publish_webhook, read_json, read_status_json, settings, write_json, webhook_channel_config
 from bridge.features.sessions.quota_continue import QuotaContinuation
 
 
@@ -21,7 +22,20 @@ def account_identity(owner, fallback):
     return 'account:' + hashlib.sha256(json.dumps(owner, separators=(',', ':')).encode()).hexdigest() if owner else fallback
 
 
-def events(account, previous, now, preferences):
+def subscription_reminder(days, online, language):
+    if language == 'en':
+        duration = '1 day' if days == 1 else f'{days} days'
+        if online:
+            return ('Subscription period reminder',
+                    f'Your current subscription period ends within {duration}. Check your renewal status in ChatGPT.')
+        return ('Subscription reminder from sign-in record',
+                f'Your sign-in record suggests your subscription period will end within {duration}. Check your current subscription status in ChatGPT.')
+    if online:
+        return '订阅周期提醒', f'当前订阅周期将在 {days} 天内结束。可前往 ChatGPT 查看续订状态。'
+    return '订阅登录记录提醒', f'根据登录记录，订阅周期预计将在 {days} 天内结束。请前往 ChatGPT 查看最新订阅状态。'
+
+
+def events(account, previous, now, preferences, *, language='zh'):
     result = []
     provider = str(account.get('providerLabel') or 'Codex').strip() or 'Codex'
     for bucket in account.get('limits', []):
@@ -62,10 +76,8 @@ def events(account, previous, now, preferences):
         if period and 0 < period-now <= 7*86400:
             days = math.ceil((period-now)/86400)
             stage = 1 if days <= 1 else 3 if days <= 3 else 7
-            result.append(('subscriptionExpiry', f'{period}:{stage}', '订阅周期提醒' if account['subscription'].get('source') == 'online' else '订阅登录记录提醒',
-                           (f'在线查询的订阅周期将在 {days} 天内截止，续订状态请以 ChatGPT 订阅页面为准。'
-                            if account['subscription'].get('source') == 'online' else
-                            f'登录记录中的订阅日期将在 {days} 天内到达。该记录并非实时账单信息，请以 ChatGPT 订阅页面为准。')))
+            title, body = subscription_reminder(days, account['subscription'].get('source') == 'online', language)
+            result.append(('subscriptionExpiry', f'{period}:{stage}', title, body))
     return result
 
 
@@ -112,7 +124,10 @@ class AccountMonitor:
         self.adopt_identity(identity, aliases)
         before = self.previous.get(identity, {})
         delivered = True
-        for event in events(value, before, time.time(), self.preferences):
+        language = 'zh'
+        if self.preferences['subscriptionExpiry'] and value.get('subscription'):
+            language = read_status_json(Path(self.notification_data_dir) / 'ui-language.json', {}).get('language', 'zh')
+        for event in events(value, before, time.time(), self.preferences, language=language):
             delivered = self.deliver(identity, event) and delivered
         if delivered:
             self.previous[identity] = {b['id']+':'+w['kind']:w for b in value.get('limits', []) for w in b['windows']}

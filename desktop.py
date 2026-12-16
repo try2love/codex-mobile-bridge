@@ -63,7 +63,7 @@ if sys.argv[1:2] == ['zcode-pipe-host']:
 if sys.argv[1:2] == ['local-service-host']:
     parser = argparse.ArgumentParser()
     parser.add_argument('--data-dir', required=True)
-    parser.add_argument('--name', choices=['zcode-official'], required=True)
+    parser.add_argument('--name', choices=['zcode-official', 'zcode-desktop'], required=True)
     parser.add_argument('--parent-pid', type=int, required=True)
     options = parser.parse_args(sys.argv[2:])
     from bridge.clients.local_rpc_host import serve

@@ -71,7 +71,7 @@ test('first Claude setup guides both permissions without launching, trusting or 
 });
 
 test('English Claude preparation stays translated and initialization keeps the foreground confirmation',async()=>{
-  const ui=fixture();ui.english();ui.panel.clients=[{id:'claude',installed:true,connected:false}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
+  const ui=fixture();ui.english();ui.panel.clients=[{id:'claude',installed:true,enabled:true,connected:false}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
   ui.setHandler(async()=>({supported:true,platform:'win32',workspace:'/fixture',gatewayRunning:true,developerMode:true,accessibility:{setupState:'not-required'}}));
   await ui.panel.showClaudeSetup();const dialog=ui.document.body.children[0],buttons=dialog.children.at(-1).children;
   assert.equal(buttons[0].hidden,true);assert.equal(buttons[3].disabled,false);
@@ -82,7 +82,7 @@ test('English Claude preparation stays translated and initialization keeps the f
 
 test('connected and unsupported Claude do not interrupt startup with a setup dialog',async()=>{
   for(const extra of [{connected:true},{installed:false},{setupStatus:'unsupported'}]){
-    const ui=fixture();ui.panel.clients=[{id:'claude',installed:true,...extra}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
+    const ui=fixture();ui.panel.clients=[{id:'claude',installed:true,enabled:true,...extra}];ui.panel.connectionValue={claudeWorkspace:'/fixture'};
     await ui.panel.showClaudeSetup(true);assert.equal(ui.calls.length,0);assert.equal(ui.document.body.children.length,0);
   }
 });
@@ -288,35 +288,55 @@ test('failed automatic scan reports failure, then can recover through the same r
 });
 
 test('DSH restart button requires explicit confirmation and never starts the public gateway',async()=>{
-  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:false,setupStatus:'restart-required',reason:'请结束当前任务后重启 Harness 完成接入'}];
+  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'restart-required',reason:'请结束当前任务后重启 Harness 完成接入'}];
   ui.panel.clients=clients;ui.panel.renderClients();ui.confirm(false);await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls.length,0);assert.equal(ui.prompts.length,1);
   ui.confirm(true);ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients});await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls[0].action,'restart-deepseek');assert.equal(ui.calls.some(c=>c.action==='start'),false);assert.ok(ui.errors.includes('正在等待 Harness 连接'));
 });
 test('DSH first-open action triggers a follow-up scan and uses no manual directory',async()=>{
-  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:false,setupStatus:'needs-first-launch',reason:'请先打开 Harness 完成首次设置，再重新扫描'}];
+  const ui=fixture(),clients=[{id:'deepseek',name:'DSH',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'needs-first-launch',reason:'请先打开 Harness 完成首次设置，再重新扫描'}];
   ui.panel.clients=clients;ui.panel.renderClients();ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients});await ui.all().find(n=>n.textContent==='打开并接入').onclick();
   assert.equal(ui.calls[0].action,'connect-deepseek');assert.equal(ui.calls[0].home,undefined);assert.equal(ui.calls.some(c=>c.action==='scan'&&c.setup===false),true);
 });
 
 test('Claude setup exposes native permission and developer confirmation without enabling an unverified connection',async()=>{
-  const ui=fixture();ui.english();const client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'needs-permission',reason:'请在系统设置中允许 Claude 连接组件使用辅助功能，授权后会继续连接'};
+  const ui=fixture();ui.english();const client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:true,selectable:true,connectionState:'needs-initialization',setupStatus:'needs-permission',reason:'请在系统设置中允许 Claude 连接组件使用辅助功能，授权后会继续连接'};
   ui.panel.clients=[client];ui.panel.renderClients();
-  assert.match(ui.text(),/Permission required/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);assert.equal(ui.all().find(n=>n.tag==='input').disabled,true);
+  assert.match(ui.text(),/Permission required/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);assert.equal(ui.all().find(n=>n.tag==='input').disabled,false);
   ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[client]});await ui.all().find(n=>n.textContent==='Authorize & connect').onclick();assert.equal(ui.calls[0].action,'connect-claude');
   client.setupStatus='needs-developer-mode';client.reason='请确认 Claude 的开发者模式提示，完成后会继续连接';ui.panel.renderClients();
   assert.match(ui.text(),/Developer mode confirmation required/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);
   await ui.all().find(n=>n.textContent==='Retry initialization').onclick();assert.ok(ui.calls.some(c=>c.action==='connect-claude'));
-  client.setupStatus='connecting';ui.panel.renderClients();await ui.all().find(n=>n.textContent==='Cancel connection').onclick();assert.ok(ui.calls.some(c=>c.action==='cancel-claude'));
+  client.connectionState=client.setupStatus='connecting';ui.panel.renderClients();await ui.all().find(n=>n.textContent==='Cancel connection').onclick();assert.ok(ui.calls.some(c=>c.action==='cancel-claude'));
 });
 
-test('Claude connection recovery waits for an explicit initialization click and explains foreground use',async()=>{
+test('disabled desktop clients do not offer setup, even when a sibling entry is enabled',async()=>{
+  for(const id of ['codex','claude','zcode','deepseek']){
+    const ui=fixture(),client={id,name:id,installed:true,configured:true,enabled:false,connected:false,canInitializeDesktop:true,
+      pipeSupported:true,setupStatus:id==='deepseek'?'restart-required':'needs-initialization',reason:'请点击初始化连接'};
+    if(id==='claude')Object.assign(client,{enabled:true,nativeEnabled:false,entries:[{id:'wsl:other',kind:'wsl-claude-cli',name:'Claude Code',enabled:true,connected:true}]});
+    ui.panel.clients=[client];ui.panel.connectionValue={claudeWorkspace:'/fixture'};ui.panel.renderClients();
+    const view=ui.panel.homeClientView(ui.panel.managementClients()[0]);
+    assert.equal(view.status,'未启用',id);assert.equal(view.toggleDisabled,false,id);assert.equal(view.toggleTitle,'',id);
+    assert.deepEqual(Array.from(view.actions,a=>a.id),[],id);
+    if(id==='claude'){
+      assert.equal(ui.statuses.claude.textContent,'未启用');
+      client.connectionState='idle';client.setupStatus='needs-unlock';
+      const dormant=ui.panel.homeClientView(ui.panel.managementClients()[0]);
+      assert.equal(dormant.statusBusy,'false');assert.equal(dormant.actions.length,0);
+      await ui.panel.showClaudeSetup();await ui.panel.action('connect-claude');
+    }
+    assert.deepEqual(ui.calls,[]);assert.deepEqual(ui.initializations,[]);
+  }
+});
+
+test('Claude recovery uses a single initialization action and keeps foreground confirmation on click',async()=>{
   const ui=fixture();const client={id:'claude',name:'Claude',installed:true,configured:true,connected:false,running:false,enabled:true,setupStatus:'needs-initialization',reason:'Claude 未恢复已有连接；请点击“初始化连接”。初始化会使用电脑前台，请保持桌面可交互。'};
   ui.panel.clients=[client];ui.panel.renderClients();ui.panel.renderScan();
-  assert.match(ui.text(),/需要初始化连接/);assert.match(ui.text(),/初始化会使用电脑前台/);assert.doesNotMatch(ui.text(),/连接失败/);
+  assert.match(ui.text(),/尚未连接/);assert.doesNotMatch(ui.text(),/需要初始化连接|初始化会使用电脑前台|连接失败/);
   ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[client]});await ui.poll();
   assert.equal(ui.calls.some(call=>call.action==='connect-claude'),false);
   await ui.all().find(node=>node.tag==='button'&&node.textContent==='初始化连接').onclick();assert.ok(ui.calls.some(call=>call.action==='connect-claude'));assert.deepEqual(ui.initializations,['claude']);
-  ui.english();assert.match(ui.text(),/Connection initialization required/);assert.match(ui.text(),/Initialization uses the foreground window/);assert.doesNotMatch(ui.text(),/[\u4e00-\u9fff]/);
+  ui.english();assert.match(ui.text(),/Not connected/);assert.doesNotMatch(ui.text(),/Connection initialization required|Initialization uses the foreground window|[\u4e00-\u9fff]/);
 });
 
 test('desktop ZCode access switch stays separate from private-pipe initialization',async()=>{
@@ -375,13 +395,13 @@ test('desktop pending initialization choice blocks duplicate actions and stale s
 });
 
 test('Claude restart requires confirmation and connected clients no longer offer setup actions',async()=>{
-  const ui=fixture(),client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'restart-required',reason:'未找到 Claude Console，请在结束当前任务后重启 Claude 再连接'};
+  const ui=fixture(),client={id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'restart-required',reason:'未找到 Claude Console，请在结束当前任务后重启 Claude 再连接'};
   ui.panel.clients=[client];ui.panel.renderClients();ui.confirm(false);await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls.length,0);
   ui.confirm(true);ui.setHandler(async body=>body.action==='status'?{backends:{}}:{clients:[client]});await ui.all().find(n=>n.textContent==='重启并接入').onclick();assert.equal(ui.calls[0].action,'restart-claude');
   Object.assign(client,{configured:true,connected:true,enabled:true,setupStatus:'connected',reason:'桌面连接可用'});ui.panel.renderClients();assert.equal(ui.all().find(n=>n.tag==='input').disabled,false);assert.ok(!ui.all().some(n=>n.tag==='button'&&/连接|接入/.test(n.textContent)));
 });
 
-const clientState=reason=>({id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:false,setupStatus:'failed',reason});
+const clientState=reason=>({id:'claude',name:'Claude',installed:true,configured:false,connected:false,enabled:true,selectable:true,setupStatus:'failed',reason});
 test('status invalidation keeps list and open detail on the same snapshot',async()=>{
   const ui=fixture();ui.panel.clients=[clientState('正在等待 Claude 连接')];ui.panel.renderClients();await ui.panel.refresh();
   ui.setHandler(async()=>({clients:[clientState('未收到 Claude 连接确认，请检查登录和目录信任后重试')]}));await ui.panel.readVisibleClients();

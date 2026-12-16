@@ -86,6 +86,21 @@ class AccountsHttpTests(unittest.TestCase):
             {**value, 'sharedDaemonConfirmed': 'true'},headers)[0],400)
         manager.switch.assert_not_called()
 
+    def test_ssh_switch_requires_login_csrf_and_returns_public_accounts(self):
+        manager = self.manager()
+        manager.set_ssh_enabled = Mock()
+        path = '/api/accounts/ssh-enabled'
+        value = {'host': 'one', 'identity': 'identity', 'enabled': False}
+        self.assertEqual(self.request('POST', path, value)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', path, value, {'Cookie': headers['Cookie']})[0], 403)
+        self.assertEqual(self.request('POST', path, value, headers)[0], 200)
+        manager.set_ssh_enabled.assert_called_once_with(value)
+        manager.public.assert_called_once()
+        self.server.auth.config['mode'] = 'none'
+        self.assertIn(self.request('POST', path, value, headers)[0], (400, 403))
+        manager.set_ssh_enabled.assert_called_once()
+
     def test_ssh_retry_requires_auth_csrf_and_registered_host(self):
         self.manager()
         self.server.bridge.retry_ssh = Mock()

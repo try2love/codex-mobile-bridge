@@ -80,6 +80,52 @@ class LoginSecurityTests(unittest.TestCase):
             self.auth.manage({'action': 'revoke', 'id': self.auth.key(token)})
             self.assertIsNone(Auth(CONFIG, self.directory).get(token))
 
+    def test_custom_lifetimes_are_independent_and_keep_the_issued_policy(self):
+        client = {'ip': IP, 'peer': IP, 'source': 'direct'}
+        config = {**CONFIG, 'sessionHours': 4, 'rememberHours': 2, 'mobileHours': 3}
+        with patch('bridge.features.auth.auth.time.time', return_value=1000):
+            auth = Auth(config, self.directory)
+            web, _ = auth.new_session(IP, 'Safari', remember=False)
+            remembered, _ = auth.new_session(IP, 'Safari', remember=True)
+            phones = [auth.login('tester', 'correct-password', IP, 'BridgeMobile/1-' + os, remember=True)[0]
+                      for os in ('Android', 'HarmonyOS', 'iOS')]
+            self.assertIsNone(auth.cookie_age(web))
+            self.assertEqual(auth.cookie_age(remembered), 7200)
+            for token in phones:
+                self.assertEqual(auth.cookie_age(token), 10800)
+        with patch('bridge.features.auth.auth.time.time', return_value=4600):
+            auth = Auth({**config, 'rememberHours': 0, 'mobileHours': 0}, self.directory)
+            self.assertEqual(auth.get(web, client, 'Safari')['expires'], 15400)
+            self.assertEqual(auth.get(remembered, client, 'Safari')['expires'], 11800)
+            for token in phones:
+                self.assertTrue(auth.get(token, client)['trustedDevice'])
+                self.assertEqual(auth.get(token)['expires'], 11800)
+            indefinite, _ = auth.new_session(IP, 'Firefox', remember=True)
+            phone, _ = auth.new_session(IP, 'BridgeMobile/2-Android')
+        with patch('bridge.features.auth.auth.time.time', return_value=11800):
+            auth = Auth(config, self.directory)
+            for token in [remembered, *phones]:
+                self.assertIsNone(auth.get(token, client))
+            self.assertEqual(auth.get(indefinite, client, 'Firefox')['expires'], 0)
+            self.assertEqual(auth.get(phone, client)['expires'], 0)
+            self.assertEqual(auth.get(web)['expires'], 15400)
+
+    def test_finite_mobile_upgrade_and_legacy_remembered_session(self):
+        auth = Auth({**CONFIG, 'mobileHours': 2, 'rememberHours': 3}, self.directory)
+        client = {'ip': IP, 'peer': IP, 'source': 'direct'}
+        with patch('bridge.features.auth.auth.time.time', return_value=1000):
+            token, _ = auth.new_session(IP)
+            old, session = auth.new_session(IP, 'Safari', remember=True)
+            session.pop('rememberHours', None)
+            session.pop('remembered')
+            session['expires'] = 1000 + 7 * 86400
+            auth.persist()
+        with patch('bridge.features.auth.auth.time.time', return_value=1800):
+            self.assertEqual(auth.get(token, client, 'BridgeMobile/1-iOS')['expires'], 8200)
+            self.assertEqual(auth.get(old, client, 'Safari')['expires'], 1800 + 7 * 86400)
+        with patch('bridge.features.auth.auth.time.time', return_value=8200):
+            self.assertIsNone(auth.get(token, client, 'BridgeMobile/1-iOS'))
+
     def test_remembered_browser_renews_on_use_and_expires_after_inactivity(self):
         with patch('bridge.features.auth.auth.time.time', return_value=1000):
             token, _ = self.auth.login('tester', 'correct-password', IP, remember=True)
@@ -201,6 +247,18 @@ class LoginHttpTests(unittest.TestCase):
         client.close()
         return result
 
+    def test_login_reports_the_configured_web_idle_timeout_and_issues_matching_cookies(self):
+        self.server.auth = Auth({**CONFIG, 'rememberHours': 6, 'mobileHours': 48})
+        value = self.request('/api/auth')[2]
+        self.assertEqual(value['rememberHours'], 6)
+        self.assertNotIn('mobileHours', value)
+        body = {'username': 'tester', 'password': 'correct-password', 'remember': True}
+        for agent, hours in [('Safari', 6), ('BridgeMobile/1-Android', 48)]:
+            with patch('bridge.features.auth.auth.time.time', return_value=1000):
+                status, headers, _ = self.request('/api/login', body, {'User-Agent': agent})
+                self.assertEqual(status, 200)
+                self.assertIn('Max-Age=' + str(hours * 3600), headers['Set-Cookie'])
+
     def test_display_identity_is_authenticated_and_independent_of_session_namespace(self):
         self.assertNotIn('displayPreferences', self.request('/api/auth')[2])
         token, _ = self.server.auth.new_session('127.0.0.1', 'BridgeMobile/0.1-Android')
@@ -208,7 +266,7 @@ class LoginHttpTests(unittest.TestCase):
         identity = self.server.display_gateway_id
         self.server.auth.session_sync = {'version': 1, 'gatewayId': 'separate-cloud-history'}
         auth = self.request('/api/auth', headers={'Cookie': cookie})[2]
-        self.assertEqual(auth['displayPreferences'], {'version': 1, 'gatewayId': identity, 'sync': True})
+        self.assertEqual(auth['displayPreferences'], {'version': 1, 'gatewayId': identity, 'sync': True, 'sessionLists': True})
         self.assertEqual(auth['sessionSync']['gatewayId'], 'separate-cloud-history')
         self.assertNotIn('displayPreferences', self.request('/api/auth', headers={'Cookie': cookie + 'invalid'})[2])
 

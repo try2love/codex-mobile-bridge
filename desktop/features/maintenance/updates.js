@@ -364,7 +364,6 @@ function DesktopUpdates({ $, api, t, feedback, refresh, read, visible, hideBanne
       return;
     updateBusy = true;
     renderUpdate();
-    $('update-versions').close();
     try {
       await api.downloadUpdate({ candidateId: updateVersionsState.candidateId });
       await refresh();
@@ -379,14 +378,6 @@ function DesktopUpdates({ $, api, t, feedback, refresh, read, visible, hideBanne
   $('update-versions-install').onclick = () => {
     if (updateVersionsState.candidateId && updateVersionsState.candidateId === read()?.update?.candidateId)
       return $('install-update').onclick();
-  };
-  $('row-versions').onclick = () => {
-    $('update-versions').showModal();
-    return loadUpdateVersions();
-  };
-  $('row-cache').onclick = () => {
-    $('update-cache').showModal();
-    return loadUpdateCache();
   };
   function renderUpdateBanner(value) {
     if (!value) return;
@@ -486,13 +477,11 @@ function DesktopUpdates({ $, api, t, feedback, refresh, read, visible, hideBanne
     if (updateCacheBusy() || updateCacheState.deleting || read()?.update?.canInstall === false) return;
     const blocked = installBlocker();
     if (blocked) {
-      $('update-versions').close();
       feedback(blocked, true);
       return;
     }
     updateBusy = true;
     renderUpdate();
-    $('update-versions').close();
     try {
       await api.installUpdate({ candidateId: read()?.update?.candidateId });
       await refresh();
@@ -557,10 +546,8 @@ function renderMaintenanceUpdate($, t, value, channel, busy, size) {
   badge.textContent = t(labels[state] || '');
   badge.className = 'ui-badge ' + (state === 'current' ? 'is-jade' : state === 'error' ? 'is-amber' : 'is-blue');
   $('update-version').textContent = 'v' + current + (version && version !== current ? ' → v' + version : '');
-  $('home-upd-caption').textContent = t('当前版本：') + 'v' + current;
   $('home-upd-badge').hidden = !available || !!selected;
-  $('home-upd-badge').textContent = t('有新版本');
-  $('home-upd-value').textContent = available && version ? 'v' + version : badge.textContent;
+  $('home-upd-badge').setAttribute('aria-label', t('有新版本'));
   for (const key of ['stable', 'preview']) {
     const button = $('channel-' + key);
     button.disabled = locked;

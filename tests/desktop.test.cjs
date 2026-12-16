@@ -1559,14 +1559,14 @@ test('gateway changes invalidate home quota without touching the account detail'
  assert.deepEqual(results,['reset']);
 });
 
-test('update reminder opens the update page and returns to maintenance',async()=>{
+test('update reminder selects the update tab within maintenance',async()=>{
  const fs=require('node:fs'),vm=require('node:vm'),ui=await renderer();
  const panels=Object.fromEntries(['advanced','updates','logs'].map(name=>[name,{dataset:{panel:name},hidden:false}]));
  const banner=ui.nodes.get('update-banner'),html=fs.readFileSync(path.join(__dirname,'../desktop/index.html'),'utf8');banner.dataset.jump=html.match(/id="update-banner" data-jump="([^"]+)"/)[1];
  ui.context.document.querySelectorAll=selector=>selector==='[data-panel]'?Object.values(panels):selector==='[data-jump]'?[banner]:[];
  const code=fs.readFileSync(path.join(__dirname,'../desktop/shell/renderer.js'),'utf8');ui.run(code.split('\n').find(line=>line.startsWith("document.querySelectorAll('[data-jump]')")));
- banner.onclick();assert.equal(ui.run('activeTab'),'advanced');assert.equal(panels.updates.hidden,false);assert.equal(panels.advanced.hidden,true);assert.equal(panels.logs.hidden,true);assert.equal(ui.nodes.get('page-title').textContent,'软件更新');
- assert.equal(ui.nodes.get('page-back').hidden,false);
+ banner.onclick();assert.equal(ui.run('activeTab'),'advanced');assert.equal(panels.updates.hidden,false);assert.equal(panels.advanced.hidden,true);assert.equal(panels.logs.hidden,true);assert.equal(ui.nodes.get('page-title').textContent,'应用与维护');
+ assert.equal(ui.nodes.get('page-back').hidden,true);
  ui.run("tab('logs')");assert.equal(panels.logs.hidden,false);assert.equal(panels.updates.hidden,true);
- ui.nodes.get('page-back').click();assert.equal(panels.advanced.hidden,false);assert.equal(panels.updates.hidden,true);assert.equal(ui.nodes.get('page-back').hidden,true);
+ ui.run("tab('advanced')");assert.equal(panels.advanced.hidden,false);assert.equal(panels.updates.hidden,true);assert.equal(ui.nodes.get('page-back').hidden,true);
 });

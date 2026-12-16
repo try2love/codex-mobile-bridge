@@ -33,6 +33,9 @@ ACTIONS = frozenset(
         "projects",
         "target",
         "account",
+        "login-prepare",
+        "login-commit",
+        "login-verify",
         "quota",
         "lifecycle",
         "attach",
@@ -209,6 +212,8 @@ class PipeTransport:
             return self._rpc(method, params, deadline, session)
 
         try:
+            if request["action"] in ("login-prepare", "login-commit", "login-verify"):
+                return self._desktop_login(page, request)
             if needs_workspace_registry(request):
                 bind_workspace_registry(page, request)
             result = page(
@@ -228,6 +233,41 @@ class PipeTransport:
                 self._rpc("Target.detachFromTarget", {"sessionId": session}, time.monotonic() + 0.5)
             except (OSError, EOFError, ValueError, KeyError):
                 pass
+
+    def _desktop_login(self, page, request):
+        # Keep sign-in data out of evaluated source, script URLs and exceptions.
+        # Use only the original local page in the pinned, private pipe session.
+        from bridge.clients.zcode.transport import renderer_source
+        failed = "未能核验桌面登录，请在 ZCode 中检查当前账号"
+        try:
+            target = page("Runtime.evaluate", {"expression": "globalThis", "returnByValue": False})
+            obj = target["result"]["objectId"]
+            reply = page("Runtime.callFunctionOn", {
+                "objectId": obj, "awaitPromise": True, "returnByValue": True, "silent": True,
+                "functionDeclaration": "function(input){if(location.href.split('?')[0].split('#')[0]!=="
+                    + json.dumps(self.window_url) + ")return;return (" + renderer_source() + ")(input)}",
+                "arguments": [{"value": request}],
+            })
+            result = reply["result"]["value"]
+            allowed = {
+                "login-prepare": ("prepared", "busy", "unsupported"),
+                "login-commit": ("applied", "restored", "changed", "busy", "unsupported", "unknown"),
+                "login-verify": ("verified", "waiting", "changed", "unsupported"),
+            }
+            if not isinstance(result, dict) or result.get("state") not in allowed[request["action"]]:
+                raise ValueError(failed)
+            if result["state"] == "applied":
+                page("Page.reload", {})
+            if result["state"] == "prepared" and type(result.get("hasRuntime")) is bool:
+                receipt = {"state": "prepared", "hasRuntime": result["hasRuntime"]}
+                if result.get("audited") is True:
+                    receipt["audited"] = True
+                return receipt
+            if result["state"] == "verified":
+                return {"state": "verified", "canCreate": result.get("canCreate") is True}
+            return {"state": result["state"]}
+        except Exception:
+            raise ValueError(failed) from None
 
     def call(self, request):
         if not isinstance(request, dict) or request.get("action") not in ACTIONS:

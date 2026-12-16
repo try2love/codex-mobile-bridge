@@ -215,6 +215,20 @@ class AntigravityAccounts:
                 raise ValueError('已保存的登录快照不完整，请重新保存')
             return row['email']
 
+    def add_login(self, name, raw):
+        """Keep the new CLI grant inactive, including when a different Google login is running."""
+        with self.lock:
+            self._check(stopped=False)
+            email = identity(raw)
+            # The isolated file is transport only. Publish through the native
+            # vault on explicit switch; never seed plaintext fallback files.
+            snapshot = {'keyring': raw, 'files': dict.fromkeys(TOKEN_FILES)}
+            rows = self._index()
+            for item in rows:
+                if item['email'].casefold() == email.casefold():
+                    return item['id']
+            return self._save_login(name, snapshot, email, rows)
+
     def import_current(self, name=''):
         if not isinstance(name, str) or len(name.strip()) > 100:
             raise ValueError('名称长度不能超过 100 字')
@@ -227,22 +241,25 @@ class AntigravityAccounts:
                 self._check()
                 if self._snapshot(vault) != snapshot:
                     raise ValueError('原生登录正在变化，请稍后重新保存')
-                rows = self._index()
-                # A new private snapshot replaces the prior entry only after both writes succeed.
-                identifier = uuid.uuid4().hex
-                path = self.directory/(identifier+'.json')
-                row = {'id': identifier, 'name': name.strip() or email, 'email': email,
-                       'fingerprint': fingerprint(snapshot)}
-                previous = [item for item in rows if item['email'] == email]
-                try:
-                    private_json(path, snapshot)
-                    private_json(self.directory/'index.json', {'accounts': [item for item in rows if item['email'] != email]+[row]})
-                except Exception:
-                    path.unlink(missing_ok=True)
-                    raise
-                for item in previous:
-                    (self.directory/(item['id']+'.json')).unlink(missing_ok=True)
+                self._save_login(name, snapshot, email, self._index())
                 return self.public()
+
+    def _save_login(self, name, snapshot, email, rows):
+        # A new private snapshot replaces the prior entry only after both writes succeed.
+        identifier = uuid.uuid4().hex
+        path = self.directory/(identifier+'.json')
+        row = {'id': identifier, 'name': name.strip() or email, 'email': email,
+               'fingerprint': fingerprint(snapshot)}
+        previous = [item for item in rows if item['email'] == email]
+        try:
+            private_json(path, snapshot)
+            private_json(self.directory/'index.json', {'accounts': [item for item in rows if item['email'] != email]+[row]})
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        for item in previous:
+            (self.directory/(item['id']+'.json')).unlink(missing_ok=True)
+        return identifier
 
     def _write_file(self, name, value):
         path = self.home/'.gemini'/name

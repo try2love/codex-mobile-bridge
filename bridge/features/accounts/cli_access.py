@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from bridge.clients.claude.cli_session import _auth_ready, _profile
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.features.accounts.accounts import private_json
+from bridge.features.accounts.claude_login import ClaudeLogin
 from bridge.features.accounts.models import model_ids
 from bridge.features.notifications.channels import read_json
 
@@ -34,6 +35,7 @@ class CliAccess:
         self.model_closed = False
         self.codex_switch = None
         self.claude_verification = None
+        self.login = ClaudeLogin(self)
         self.index = read_json(self.root/'index.json', {'claude': [], 'activeClaude': None})
 
     def _save(self):
@@ -69,7 +71,7 @@ class CliAccess:
                 digest = 'none'
             return {**native, 'directory': directory,
                     'origin': row['originBase']+':'+digest,
-                    'managedApi': row['kind'] == 'api'}
+                    'managedApi': row['kind'] == 'api' or bool(row.get('isolated'))}
 
     def _claude_cli(self):
         manager = getattr(self.bridge, 'desktop_sessions', None)
@@ -139,6 +141,8 @@ class CliAccess:
         secret_path = private_dir/'api.json'
         key = value.get('apiKey', '')
         if not key and existing:
+            if url != Accounts.api_url(existing['baseUrl']) or scheme != existing['authScheme']:
+                raise ValueError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
             key = read_json(secret_path, {}).get('key', '')
         if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(c in key for c in '\r\n\x00'):
             raise ValueError('请填写有效 API Key')
@@ -186,9 +190,22 @@ class CliAccess:
             raise ValueError('CLI 接入请求无效')
         provider, action = value['provider'], value.get('action')
         if action == 'modelsDraft':
-            if provider != 'codex' or set(value) - {'provider', 'action', 'id', 'baseUrl', 'apiKey'}:
-                raise ValueError('API 模型查询参数无效')
             from bridge.features.accounts.api_drafts import model_draft
+            allowed = {'provider', 'action', 'id', 'baseUrl', 'apiKey'}
+            if provider == 'claude':
+                if 'authScheme' not in value or set(value) - allowed - {'authScheme'}:
+                    raise ValueError('API 模型查询参数无效')
+                def saved_claude(identifier):
+                    from bridge.features.accounts.cli_sync import LocalCliSync
+                    with self.lock:
+                        row = self._claude_row(identifier)
+                        if row['kind'] != 'api':
+                            raise ValueError('请选择已保存的 API 接入')
+                        return {'baseUrl': row['baseUrl'], 'authScheme': row['authScheme'],
+                                'apiFormat': 'anthropic-messages', 'apiKey': LocalCliSync(self.bridge)._claude_key(row)}
+                return model_draft(value, protocol='anthropic-messages', saved=saved_claude)
+            if set(value) - allowed:
+                raise ValueError('API 模型查询参数无效')
             accounts = self.bridge.accounts
             with accounts.lock:
                 accounts.assert_editable()
@@ -216,10 +233,7 @@ class CliAccess:
             if provider == 'codex':
                 accounts = self.bridge.accounts
                 if action == 'saveApi':
-                    request = dict(value)
-                    if request.get('id') and not request.get('apiKey'):
-                        request['apiKey'] = read_json(accounts.directory(request['id'])/'api.json', {}).get('key', '')
-                    accounts.add_api(request)
+                    accounts.add_api(value)
                 elif action == 'importCurrent':
                     accounts.scan({'source': str(accounts.home)})
                     identity = accounts.info.read_identity()
@@ -394,6 +408,7 @@ class CliAccess:
             timer.start()
 
     def close(self):
+        self.login.close()
         with self.model_lock:
             self.model_closed = True
             for timer in self.model_timers.values():
@@ -401,7 +416,20 @@ class CliAccess:
             self.model_timers.clear()
 
     def control(self, value):
-        return self.public() if value.get('action') == 'list' else self.change(value)
+        # Only the local desktop IPC can initiate a login or see its state.
+        action = value.get('action')
+        if action == 'list':
+            with self.lock:
+                return {**self.public(), 'claudeLogin': dict(self.login.state)}
+        if value.get('provider') == 'claude':
+            if action == 'login' and set(value) - {'loginMethod'} == {'provider', 'action', 'name'}:
+                return self.login.start(_profile(), self._name(value), value.get('loginMethod', 'browser'))
+            if action == 'cancelLogin' and set(value) == {'provider', 'action', 'id'}:
+                return self.login.cancel(value['id'])
+            if action == 'loginStatus' and set(value) == {'provider', 'action'}:
+                with self.lock:
+                    return dict(self.login.state)
+        return self.change(value)
 
     def _switch(self, provider, row, value):
         if value.get('confirmed') is not True:

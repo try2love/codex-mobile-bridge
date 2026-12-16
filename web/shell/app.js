@@ -254,9 +254,11 @@ function refreshEntryAccounts(){
   accountsPanel?.clear();if($('accounts-dialog').open){renderAccountEntries();refreshSelectedAccounts();}
 }
 clientNavigation.onApplicationChange=(previous,provider,{host,loadList:readList=true}={})=>{
-  if(provider==='codex')selectedCodexEntry=host?.startsWith('codex:')?host:null;
-  if(host?.startsWith('codex:')){preferredWslEntry=host;listSource='all';}
-  if(host?.startsWith('wsl:')){preferredWslEntry=host;listSource='wsl';localStorage.setItem('codex-source-filter',listSource);}
+  if(provider==='codex'){
+    selectedCodexEntry=host?.startsWith('codex:')?host:null;
+    if(isCodexEntry(host))preferredWslEntry=host;
+    restoreCodexFilters(host);
+  }
   listGeneration++;saveDraft();if(host==='local'||isCodexEntry(host))currentHost=host;listRows=[];availableSources=[];listOffset=0;listHasMore=true;listComplete=false;listReadFinished=false;listFilterKey='';listRenderStamp='';sourceFilterStamp='';
   $('sessions').replaceChildren();$('host-errors').hidden=true;chatTimeline?.dispose();chatTimeline=null;currentId=null;state=null;renderCodexContext(null);workbench.reset();$('chat').hidden=true;$('welcome').hidden=false;$('app').classList.remove('chat-open');if(!browserNavigation.enabled())history.replaceState(null,'',location.pathname);browserNavigation.sync();
   $('new-chat').hidden=false;refreshEntryAccounts();renderSourceFilter();clientNavigation.syncReadAction?.();
@@ -264,7 +266,10 @@ clientNavigation.onApplicationChange=(previous,provider,{host,loadList:readList=
   if(provider==='codex'&&readList&&!$('app').hidden)return loadList(true).catch(e=>toast(e));
 };
 clientNavigation.onClientStates=clients=>{
-  const previousSource=listSource;renderSourceFilter();
+  const previousSource=listSource;
+  if(clientNavigation.provider==='codex'&&clientNavigation.wslSupported===true&&
+     (clientNavigation.codexEntry?.startsWith('wsl:')||window.BridgeDisplayPreferences?.getList(selectedCodexEntry||'codex','source')==='wsl'))listSource='wsl';
+  renderSourceFilter();
   if(previousSource!==listSource&&clientNavigation.provider==='codex'&&!$('app').hidden)loadList(true).catch(error=>toast(error));
   if(!currentId||clientNavigation.provider!=='codex')return;
   const codex=clients.find(row=>row.id==='codex'),entry=isCodexEntry(currentHost)?codexEntries().find(row=>row.id===currentHost):codex?.entries?.find(row=>row.id==='desktop')||codex;
@@ -347,8 +352,11 @@ new MutationObserver(()=>window.BridgeUpdates?.sync()).observe($('app'),{attribu
 window.addEventListener('resize',()=>window.BridgeUpdates?.sync());
 for(const event of ['bridge-logged-out','bridge-auth-lost'])document.addEventListener(event,()=>window.BridgeUpdates?.suspend());
 let loginStatus={attemptsRemaining:5,attemptLimit:5,blocked:false};
+let rememberHours=168;
 function renderLoginStatus(status=loginStatus){
   loginStatus=status||loginStatus;
+  $('remember-duration').textContent=rememberHours===0?t('记住登录（不自动过期）'):
+    t('记住登录（闲置 {duration}后过期）').replace('{duration}',BridgeI18n.loginDuration(rememberHours));
   $('login-attempts').textContent=loginStatus.blocked?t('此 IP 已被封禁，请在电脑网关 App 的“登录设备”中解除。'):t('剩余尝试次数：')+loginStatus.attemptsRemaining+'/'+loginStatus.attemptLimit+t('；连续输错 5 次将封禁此 IP。');
   $('login-button').disabled=loginStatus.blocked;
 }
@@ -369,6 +377,7 @@ async function start(pairingToken=null){
   if(passwordLogin){address.searchParams.delete('login');history.replaceState(null,'',address.pathname+address.search+address.hash);}
   if(!passwordLogin&&pairingToken===null&&await window.BridgeHotOffline?.startCloud())return;
   const auth=window.BridgeBootstrap?.readAuth?await window.BridgeBootstrap.readAuth(signal=>api('/api/auth',undefined,signal)):await api('/api/auth');
+  rememberHours=auth.rememberHours??168;
   const language=window.BridgeNativeLanguage?.value||auth.uiLanguage;
   if(['en','zh'].includes(language)){$('phone-language').value=language;$('phone-language').onchange();}
   if(passwordLogin){csrf=auth.csrf;showLogin(auth.passwordless,auth.loginStatus);return;}
@@ -554,15 +563,39 @@ function saveListSnapshot(filter){
     for(const old of keys.slice(0,-7))(window.BridgeLocalStateStorage||localStorage).removeItem(old);
   }catch{try{sessionStorage.setItem(key,snapshot);}catch{}}
 }
-$('list-mode').value=localStorage.getItem('list-mode')||'recent';
-$('list-mode').onchange=()=>{localStorage.setItem('list-mode',$('list-mode').value);loadList(true).catch(e=>toast(e));};
-listSource=clientNavigation.initialHost?.startsWith('wsl:')?'wsl':localStorage.getItem('codex-source-filter')||'all';
-if(!['all','desktop','cli','ide','wsl'].includes(listSource))listSource='all';
-$('source-filter').onchange=()=>{listSource=$('source-filter').value;localStorage.setItem('codex-source-filter',listSource);return loadList(true).catch(e=>toast(e));};
+function restoreCodexFilters(host){
+  const client=selectedCodexEntry||'codex',preferences=window.BridgeDisplayPreferences;
+  $('list-mode').value=preferences?.getList(client,'mode')||'recent';
+  listSource=host?.startsWith('wsl:')?'wsl':preferences?.getList(client,'source')||'all';
+  renderSourceFilter();
+}
+restoreCodexFilters(clientNavigation.initialHost);
+document.addEventListener('bridge-session-lists-restored',()=>{
+  if(clientNavigation.provider!=='codex'){
+    if(desktopSessions.provider!=='codex'){
+      desktopSessions.restoreListFilters(desktopSessions.providerViews.get(desktopSessions.provider));
+      desktopSessions.renderList();
+    }
+    return;
+  }
+  const before=currentListFilter();
+  restoreCodexFilters(clientNavigation.codexEntry);
+  if(before!==currentListFilter()&&!$('app').hidden)loadList(true).catch(e=>toast(e));
+});
+$('list-mode').onchange=()=>{
+  window.BridgeDisplayPreferences?.saveList(selectedCodexEntry||'codex','mode',$('list-mode').value);
+  return loadList(true).catch(e=>toast(e));
+};
+$('source-filter').onchange=()=>{
+  listSource=$('source-filter').value;
+  if(clientNavigation.codexEntry?.startsWith('wsl:'))clientNavigation.codexEntry=null;
+  window.BridgeDisplayPreferences?.saveList(selectedCodexEntry||'codex','source',listSource);
+  return loadList(true).catch(e=>toast(e));
+};
 function renderSourceFilter(){
   $('source-filter-label').hidden=false;
   const wsl=clientNavigation.wslSupported===true,stamp=BridgeI18n.locale()+':'+wsl;
-  if(clientNavigation.wslSupported===false&&listSource==='wsl'){listSource='all';localStorage.setItem('codex-source-filter',listSource);}
+  if(clientNavigation.wslSupported===false&&listSource==='wsl')listSource='all';
   if(stamp!==sourceFilterStamp){
     const options=[['all',t('全部会话')],['cli','CLI'],['ide','VS Code'],['desktop','APP'],...(wsl?[['wsl','WSL']]:[])];
     $('source-filter').replaceChildren(...options.map(([value,label])=>{const option=el('option','',label);option.value=value;return option;}));
@@ -2385,7 +2418,7 @@ function renderAccountEntries(){
   if(codexCliDetails.hidden)codexCliAccessPanel?.clear();
 }
 
-const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='undefined'?null:new AccountsPanel({root:$('accounts-content'),toolbar:$('accounts-heading'),read:force=>api(accountUrl('/api/accounts'+(accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?'?resetForecast='+(force?'refresh':'1'):''))),request:({action,...value})=>action==='ignoreSubmission'?ignoreSubmission(value):api(accountUrl(action==='initializeDesktopRuntime'||action==='releaseDesktopRuntime'?'/api/accounts/desktop-runtime':action==='retrySsh'?'/api/accounts/ssh-retry':action==='account'?'/api/accounts/account':action==='details'?'/api/accounts/details':action==='reminders'?'/api/accounts/reminders':action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?'/api/accounts/desktop-update':'/api/accounts/switch'),action==='releaseDesktopRuntime'?{action:'release',...value}:action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?{action,...value}:value),onChanged:value=>{
+const accountsPanel=BridgeHost.isLegacySharedRelay()||typeof AccountsPanel==='undefined'?null:new AccountsPanel({root:$('accounts-content'),toolbar:$('accounts-heading'),read:force=>api(accountUrl('/api/accounts'+(accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?'?resetForecast='+(force?'refresh':'1'):''))),request:({action,...value})=>action==='ignoreSubmission'?ignoreSubmission(value):api(accountUrl(action==='initializeDesktopRuntime'||action==='releaseDesktopRuntime'?'/api/accounts/desktop-runtime':action==='setSshEnabled'?'/api/accounts/ssh-enabled':action==='retrySsh'?'/api/accounts/ssh-retry':action==='account'?'/api/accounts/account':action==='details'?'/api/accounts/details':action==='reminders'?'/api/accounts/reminders':action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?'/api/accounts/desktop-update':'/api/accounts/switch'),action==='releaseDesktopRuntime'?{action:'release',...value}:action==='checkDesktopUpdate'||action==='requestDesktopUpdate'?{action,...value}:value).then(result=>{if(action==='setSshEnabled')void loadList(true);return result;}),onChanged:value=>{
   if(codexActiveAccountId!==undefined&&codexActiveAccountId!==value.activeId){
     const host=codexAccountEntry==='desktop'?'local':codexAccountEntry;
     if(currentHost===host){saveDraft();renderCodexContext(null);codexQuota.clear();window.BridgeOfflineReads?.current?.close();}

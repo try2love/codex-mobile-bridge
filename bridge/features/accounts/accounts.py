@@ -73,8 +73,36 @@ def token_owner(auth):
         claims = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
         # These are local native-login records, not independent token validation.
         return [tokens.get('account_id'), claims.get('sub'), claims.get('email')]
-    except (ValueError, KeyError, IndexError, TypeError):
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
+
+
+def official_candidate(auth):
+    if not isinstance(auth, dict) or not isinstance(auth.get('tokens'), dict):
+        return None
+    tokens, owner = auth['tokens'], token_owner(auth)
+    if (not owner or not all(isinstance(v, str) and v.strip() for v in owner)
+            or not all(isinstance(tokens.get(k), str) and tokens[k] for k in ('access_token', 'refresh_token'))):
+        return None
+    return {'kind': 'chatgpt', 'name': owner[2][:80], 'email': owner[2], 'tokenOwner': owner,
+            'accountId': tokens['account_id'],
+            'auth': {'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': tokens,
+                     **({'last_refresh': auth['last_refresh']} if auth.get('last_refresh') else {})}}
+
+
+def selected_login(path):
+    """Read only the user-picked native login. Never scan sibling files or load project settings."""
+    try:
+        if path.is_absolute() and not path.is_symlink() and path.is_file() and path.suffix.lower() == '.json':
+            with path.open('rb') as stream:
+                data = stream.read(256*1024+1)
+            if len(data) <= 256*1024:
+                candidate = official_candidate(json.loads(data))
+                if candidate:
+                    return candidate, hashlib.sha256(data).hexdigest()
+    except (OSError, ValueError, RecursionError):
+        pass
+    raise ValueError('请选择包含 ChatGPT 登录的 Codex auth.json 文件')
 
 
 def operation(method=None, *, host=None, project=None, entry_only=False):
@@ -118,6 +146,28 @@ def operation(method=None, *, host=None, project=None, entry_only=False):
     return call
 
 
+def login_challenge(method, flow):
+    """Expose only the official browser link and the one-time code to the desktop."""
+    device = method == 'chatgptDeviceCode'
+    if not isinstance(flow, dict) or flow.get('type', 'chatgpt') != method:
+        raise ValueError('登录方式未通过验证')
+    url = flow.get('verificationUrl' if device else 'authUrl')
+    if not isinstance(url, str) or re.search(r'[\x00-\x20\\\x7f]', url):
+        raise ValueError('登录地址未通过验证')
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.hostname not in ('auth.openai.com', 'chatgpt.com', 'auth0.openai.com')
+            or parsed.username is not None or parsed.port not in (None, 443)):
+        raise ValueError('登录地址未通过验证')
+    result = {'authUrl': url}
+    if device:
+        code = flow.get('userCode')
+        if (not isinstance(flow.get('loginId'), str) or not flow['loginId']
+                or not isinstance(code, str) or not re.fullmatch('[A-Za-z0-9-]{4,32}', code)):
+            raise ValueError('登录码未通过验证')
+        result['userCode'] = code
+    return result
+
+
 class ManagedRPC(AccountRPC):
     METHODS = AccountRPC.METHODS | {'account/login/start', 'account/login/cancel', 'config/batchWrite', 'model/list'}
 
@@ -146,7 +196,7 @@ class ManagedRPC(AccountRPC):
             self.notifications.append(value)
         raise AccountError('账号服务超时或已断开')
 
-    def login_finished(self, cancel):
+    def login_finished(self, cancel, login_id):
         end = time.monotonic() + 600
         while time.monotonic() < end and not cancel.is_set():
             if self.notifications:
@@ -159,7 +209,9 @@ class ManagedRPC(AccountRPC):
             if value is None:
                 break
             if value.get('method') == 'account/login/completed':
-                return value.get('params', {}).get('success') is True
+                params = value.get('params') or {}
+                if not login_id or params.get('loginId') == login_id:
+                    return params.get('success') is True
         return False
 
 
@@ -438,6 +490,8 @@ class Accounts:
         if key == '' and value.get('id'):
             old = self.row(value['id'])
             if old['kind'] == 'api':
+                if url != self.api_url(old['baseUrl']):
+                    raise ValueError('修改 API 地址后，请重新填写 API Key')
                 key = read_json(self.directory(old['id'])/'api.json', {}).get('key', '')
         if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(c in key for c in '\r\n\x00'):
             raise ValueError('请填写有效 API Key')
@@ -447,6 +501,21 @@ class Accounts:
     def source_stamp(source):
         return [hashlib.sha256((source/name).read_bytes()).hexdigest() if (source/name).is_file() else None
                 for name in ('config.toml', 'auth.json')]
+
+    def scan_auth(self, value):
+        with self.lock:
+            self.assert_editable()
+            self.require_managed_writes()
+            path = Path(value.get('source') or '')
+            candidate, stamp = selected_login(path)
+            identifier = uuid.uuid4().hex
+            # Reread after confirmation. No access or refresh token in the pending record.
+            del candidate['auth']
+            candidate.update(id=identifier, loginFile=path, stamp=stamp)
+            self.candidates = {identifier: candidate}
+            self.discovery = {'source': path.name, 'candidates': [], 'loginFile': True}
+            self.update_discovery()
+            return self.desktop_status()
 
     def scan(self, value):
         with self.gate, self.bridge.account.lock, self.lock:
@@ -464,12 +533,9 @@ class Accounts:
             if stamp != self.source_stamp(source):
                 raise ValueError('本机配置已变化，请重新扫描')
             candidates = []
-            tokens, owner = auth.get('tokens') or {}, token_owner(auth)
-            if owner and owner[1] and owner[2] and all(tokens.get(k) for k in ('access_token', 'refresh_token', 'account_id')):
-                candidates.append({'kind': 'chatgpt', 'name': owner[2][:80], 'email': owner[2], 'tokenOwner': owner,
-                                   'accountId': tokens['account_id'],
-                                   'auth': {'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': tokens,
-                                            **({'last_refresh': auth['last_refresh']} if auth.get('last_refresh') else {})}})
+            login = official_candidate(auth)
+            if login:
+                candidates.append(login)
             definitions = dict(config.get('model_providers') or {})
             if auth.get('OPENAI_API_KEY') or os.environ.get('OPENAI_API_KEY'):
                 definitions.setdefault('openai', {'name': 'OpenAI API', 'base_url': config.get('openai_base_url') or 'https://api.openai.com/v1', 'requires_openai_auth': True})
@@ -507,7 +573,7 @@ class Accounts:
                 self.candidates[candidate['id']] = candidate
             self.discovery = {'source': str(source), 'candidates': [],
                               'notice': ('系统凭据库中的官方登录不能直接复制，请使用官方登录添加'
-                                         if not owner and config.get('cli_auth_credentials_store') in ('keyring', 'auto') else None)}
+                                         if not login and config.get('cli_auth_credentials_store') in ('keyring', 'auto') else None)}
             self.update_discovery()
             return self.desktop_status()
 
@@ -532,6 +598,12 @@ class Accounts:
         row = self.candidates.get(identifier)
         if not row or row.get('reason'):
             raise ValueError('请重新扫描并选择可导入的配置')
+        if 'loginFile' in row:
+            self.require_managed_writes()
+            current, stamp = selected_login(row['loginFile'])
+            if stamp != row['stamp']:
+                raise ValueError('所选登录文件已变化，请重新选择')
+            return {**row, 'auth': current['auth']}
         if row['stamp'] != self.source_stamp(row['source']):
             raise ValueError('本机配置已变化，请重新扫描')
         return row
@@ -738,6 +810,9 @@ class Accounts:
         with self.lock:
             self.assert_editable()
             name = self.name(value)
+            method = value.get('loginMethod', 'chatgpt')
+            if method not in ('chatgpt', 'chatgptDeviceCode'):
+                raise ValueError('登录方式未通过验证')
             replacing = self.row(value['replaceId']) if value.get('replaceId') else None
             if replacing and (replacing['kind'] != 'chatgpt' or replacing['id'] == self.info.current().get('id')):
                 raise ValueError('请先切换到其他接入，再重新登录此账号')
@@ -745,20 +820,18 @@ class Accounts:
             folder = self.directory(identifier)
             folder.mkdir(parents=True, mode=0o700)
             private_bytes(folder/'config.toml', b'cli_auth_credentials_store = "file"\n')
-            self.enrollment = {'phase': 'starting', 'id': identifier, 'name': name}
+            self.enrollment = {'phase': 'starting', 'id': identifier, 'name': name, 'loginMethod': method}
             self.login_cancel = threading.Event()
             def run():
                 accepted = False
                 try:
                     with ManagedRPC(folder, self.runtime) as rpc:
-                        flow = rpc.request('account/login/start', {'type': 'chatgpt'})
-                        url = flow.get('authUrl', '')
-                        parsed = urlsplit(url)
-                        if parsed.scheme != 'https' or parsed.hostname not in ('auth.openai.com', 'chatgpt.com', 'auth0.openai.com'):
-                            raise ValueError('登录地址未通过验证')
+                        flow = rpc.request('account/login/start', {'type': method})
+                        challenge = login_challenge(method, flow)
                         with self.lock:
-                            self.enrollment.update(phase='waiting', authUrl=url)
-                        if not rpc.login_finished(self.login_cancel):
+                            if not self.login_cancel.is_set():
+                                self.enrollment = {**self.enrollment, 'phase': 'waiting', **challenge}
+                        if self.login_cancel.is_set() or not rpc.login_finished(self.login_cancel, flow.get('loginId')):
                             if flow.get('loginId'):
                                 rpc.request('account/login/cancel', {'loginId': flow['loginId']})
                             raise ValueError('登录已取消或过期，请重新登录')
@@ -790,7 +863,9 @@ class Accounts:
                             self.enrollment = {'phase': 'complete', 'name': name}
                 except Exception:
                     with self.lock:
-                        self.enrollment = {'phase': 'failed', 'error': '登录未完成、已取消或账号已存在，请重新添加'}
+                        self.enrollment = {'phase': 'failed', 'loginMethod': method,
+                                           'cancelled': self.login_cancel.is_set(),
+                                           'error': '登录未完成、已取消或账号已存在，请重新添加'}
                 finally:
                     if not accepted:
                         shutil.rmtree(folder, ignore_errors=True)
@@ -880,8 +955,18 @@ class Accounts:
             self.info.entries.get(value['id'], {}).pop('usage', None)
             return result
 
+    def set_ssh_enabled(self, value):
+        if self.independent or not isinstance(value, dict) or set(value) != {'host', 'enabled', 'identity'}:
+            raise ValueError('SSH 连接设置无效')
+        with self.gate, self.lock:
+            self.assert_editable()
+            self.bridge.set_ssh_enabled(**value)
+
     def control(self, value):
         action = value.get('action', 'list')
+        if action == 'setSshEnabled':
+            self.set_ssh_enabled({k: v for k, v in value.items() if k != 'action'})
+            return self.desktop_status()
         if self.independent and action in ('retrySsh', 'checkDesktopUpdate', 'requestDesktopUpdate', 'scanDesktop', 'configure', 'recover', 'initializeDesktopRuntime', 'releaseDesktopRuntime'):
             raise ValueError('独立配置不管理默认 Codex Desktop')
         if action == 'initializeDesktopRuntime':
@@ -924,6 +1009,8 @@ class Accounts:
             if self.reset_dynamic_enabled and value.get('resetForecast') in (True, 'refresh'):
                 self.reset_forecast.request(refresh=value.get('resetForecast') == 'refresh')
             return self.desktop_status()
+        if action == 'scanAuth':
+            return self.scan_auth(value)
         if action in ('scan', 'import', 'models'):
             return {'scan': self.scan, 'import': self.import_account, 'models': self.models}[action](value)
         if action == 'addApi':
@@ -931,8 +1018,13 @@ class Accounts:
         if action == 'login':
             return self.login(value)
         if action == 'cancelLogin':
-            self.login_cancel.set()
-            return self.desktop_status()
+            with self.lock:
+                if 'loginId' in value and value['loginId'] != (self.enrollment or {}).get('id'):
+                    raise ValueError('登录已过期，请重新登录')
+                self.login_cancel.set()
+                if self.enrollment and self.enrollment['phase'] in ('starting', 'waiting'):
+                    self.enrollment = {'phase': 'starting', 'cancelled': True}
+                return self.desktop_status()
         if action == 'switch':
             return self.switch(value)
         if action == 'recover':
