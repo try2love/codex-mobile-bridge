@@ -404,7 +404,7 @@ class Bridge:
     def observation_enabled(self):
         return True
 
-    def __init__(self, codex_home, data_dir, host="local", alias=None, ipc_path=None, codex_bin=None, goal_rpc=None, owner_goal=None, cli_sessions=None, entry_label=None, owner_guard=None, observation_enabled=None, *, desktop_account_events=False):
+    def __init__(self, codex_home, data_dir, host="local", alias=None, ipc_path=None, codex_bin=None, goal_rpc=None, owner_goal=None, cli_sessions=None, entry_label=None, owner_guard=None, observation_enabled=None, *, desktop_account_events=False, app_hosts=None):
         self.host = host
         if observation_enabled is not None:
             self.observation_enabled = observation_enabled
@@ -426,7 +426,7 @@ class Bridge:
         self.cli_force = CliForce(self, private_json)
         self.cli_scope = CliScope(self, private_json)
         self.organization_commands = OrganizationCommands(data_dir, private_json)
-        self.hosts = AppHosts(codex_home)
+        self.hosts = app_hosts or AppHosts(codex_home, preferences=self.data_dir / 'ssh-disabled-hosts.json')
         self.directory_projects = Projects(data_dir)
         if host == 'local':
             from bridge.features.endpoints.registry import Entries
@@ -1433,7 +1433,7 @@ class Bridge:
             if host not in self.remote_bridges:
                 folder = self.data_dir / 'hosts' / hashlib.sha256(host.encode()).hexdigest()[:16]
                 self.remote_bridges[host] = Bridge(self.codex_home, folder, host, available[host]['alias'], ipc_path=self.ipc.original_path,
-                                                  observation_enabled=lambda: self.observation_enabled())
+                                                  observation_enabled=lambda: self.observation_enabled(), app_hosts=self.hosts)
                 from bridge.clients.codex.remote_desktop import RemoteDesktopIPC
                 target = self.remote_bridges[host]
                 target.ipc = RemoteDesktopIPC(self.ipc.original_path, self.codex_home, host,
@@ -1446,8 +1446,20 @@ class Bridge:
 
     def ssh_status(self):
         return [{'host': host, 'label': info.get('displayName') or info['alias'],
-                 **ssh_connection(info['alias']).status()}
-                for host, info in self.hosts.hosts().items()]
+                 'enabled': info['enabled'], 'identity': info['identity'],
+                 **(ssh_connection(info['alias']).status() if info['enabled'] else {'state': 'disabled'})}
+                for host, info in self.hosts.manageable().items()]
+
+    def set_ssh_enabled(self, host, enabled, identity):
+        self.hosts.set_enabled(host, enabled, identity, private_json)
+        if not enabled:
+            with self.lock:
+                self.host_errors = [row for row in self.host_errors if row.get('host') != host]
+                target = self.remote_bridges.get(host)
+            if target:
+                target.store.retire_reads()
+                with target.store.poll_lock:
+                    target.store.poll_results.clear()
 
     def retry_ssh(self, host):
         info = self.hosts.hosts().get(host) if isinstance(host, str) else None

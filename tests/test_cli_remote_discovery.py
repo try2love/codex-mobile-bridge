@@ -26,6 +26,55 @@ class RemoteDiscoveryTests(unittest.TestCase):
             item.organization_commands = SimpleNamespace(native_memberships=lambda: [])
         return root, remote
 
+    def test_gateway_switch_is_persistent_and_never_overrides_native_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            path = home / '.codex-global-state.json'
+            prefs = home / 'gateway.json'
+            state = {'codex-managed-remote-connections': [{'hostId': 'one', 'alias': 'fixture'}],
+                     'remote-connection-auto-connect-by-host-id': {'one': True}}
+            path.write_text(json.dumps(state))
+            root, remote = self._ssh_bridges(home)
+            root.hosts = remote.hosts = AppHosts(home, preferences=prefs)
+            root.host_errors = [{'host': 'one'}]
+            remote.store.poll_results['list'] = ('key', 1, None, 'stale')
+            identity = root.ssh_status()[0]['identity']
+            self.assertTrue(remote._ssh_enabled())
+            with self.assertRaises(ValueError):
+                root.set_ssh_enabled('one', 'false', identity)
+            root.set_ssh_enabled('one', False, identity)
+            self.assertEqual(root.host_errors, [])
+            self.assertFalse(remote._ssh_enabled())
+            self.assertFalse(remote.store.poll_results)
+            self.assertEqual(json.loads(path.read_text()), state)
+            self.assertEqual(AppHosts(home, preferences=prefs).hosts(), {})
+            self.assertIn('one', AppHosts(home).hosts())
+            with patch('bridge.app.service.ssh_connection') as connect, patch.object(remote.store, 'poll') as poll:
+                self.assertEqual(root.ssh_status()[0]['state'], 'disabled')
+                self.assertEqual(root.list(), [])
+                with self.assertRaises(ValueError):
+                    root.retry_ssh('one')
+                with self.assertRaises(KeyError):
+                    root.for_host('one', cached=True)
+                poll.assert_not_called()
+                connect.assert_not_called()
+            state['codex-managed-remote-connections'][0]['alias'] = 'other'
+            path.write_text(json.dumps(state))
+            with self.assertRaises(ValueError):
+                root.set_ssh_enabled('one', True, identity)
+            state['remote-connection-auto-connect-by-host-id']['one'] = False
+            path.write_text(json.dumps(state))
+            self.assertEqual(root.ssh_status(), [])
+            with self.assertRaises(ValueError):
+                root.set_ssh_enabled('one', True, identity)
+            state['remote-connection-auto-connect-by-host-id']['one'] = True
+            state['codex-managed-remote-connections'][0]['alias'] = 'fixture'
+            path.write_text(json.dumps(state))
+            root.set_ssh_enabled('one', True, identity)
+            self.assertTrue(remote._ssh_enabled())
+            prefs.write_text('invalid')
+            self.assertFalse(remote._ssh_enabled())
+
     def test_disabling_during_list_hides_late_failure_and_stops_open_subscription(self):
         from bridge.api.update_sources import source_for
         with tempfile.TemporaryDirectory() as directory:

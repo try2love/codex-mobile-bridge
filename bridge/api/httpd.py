@@ -1128,6 +1128,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self.output(200, {'visible': False, 'reason': 'WSL 接入由原环境管理'})
                     raise ValueError('WSL 接入由原环境管理，不能对它执行桌面账号操作')
                 account_bridge = self.server.bridge if entry == 'desktop' else self.server.bridge.account_target(entry)
+            if write and path == '/api/accounts/ssh-enabled':
+                if self.server.auth.config.get('mode') == 'none':
+                    raise PermissionError('请先启用登录验证')
+                if account_bridge is not self.server.bridge:
+                    raise ValueError('独立配置不管理默认 SSH 连接')
+                account_bridge.accounts.set_ssh_enabled(self.read_json())
+                return self.output(200, account_bridge.accounts.public())
             if write and path == '/api/accounts/ssh-retry':
                 if account_bridge is not self.server.bridge:
                     raise ValueError('独立配置不管理默认 SSH 连接')

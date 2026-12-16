@@ -955,8 +955,18 @@ class Accounts:
             self.info.entries.get(value['id'], {}).pop('usage', None)
             return result
 
+    def set_ssh_enabled(self, value):
+        if self.independent or not isinstance(value, dict) or set(value) != {'host', 'enabled', 'identity'}:
+            raise ValueError('SSH 连接设置无效')
+        with self.gate, self.lock:
+            self.assert_editable()
+            self.bridge.set_ssh_enabled(**value)
+
     def control(self, value):
         action = value.get('action', 'list')
+        if action == 'setSshEnabled':
+            self.set_ssh_enabled({k: v for k, v in value.items() if k != 'action'})
+            return self.desktop_status()
         if self.independent and action in ('retrySsh', 'checkDesktopUpdate', 'requestDesktopUpdate', 'scanDesktop', 'configure', 'recover', 'initializeDesktopRuntime', 'releaseDesktopRuntime'):
             raise ValueError('独立配置不管理默认 Codex Desktop')
         if action == 'initializeDesktopRuntime':
