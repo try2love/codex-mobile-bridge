@@ -4362,6 +4362,41 @@ class DesktopSessions:
         return usage if (self.gateway_running and not self.closed.is_set() and self.enabled(provider)
                          and self.adapters.get(provider) is adapter) else []
 
+    def open_login_client(self, provider):
+        """Open only the installed client for this profile. No toggles, restarts or login writes."""
+        from bridge.clients.lifecycle import inspect_client, launch_client
+        if provider not in ('claude', 'deepseek', 'zcode', 'antigravity'):
+            raise ValueError('当前接入请在原客户端登录')
+        if provider == 'deepseek' and self.config.get('deepseekManualBinding'):
+            raise ValueError('手动绑定的账号和 API 请在第三方客户端中管理')
+        with self.client_lock, self._changing(provider, rebind=False):
+            descriptor = self._descriptor(provider)
+            if descriptor.get('id') != provider or not descriptor.get('installed'):
+                raise ValueError('未找到已配置的桌面应用，请重新扫描')
+            if provider == 'antigravity':
+                from bridge.platforms import desktop
+                from bridge.platforms.antigravity import installation, login_processes
+                if self.adapters[provider].home != Path.home().resolve():
+                    raise ValueError('当前接入请在原客户端登录')
+                if login_processes():
+                    return {'launched': False}
+                installed = descriptor.get('installations') or {}
+                for surface in ('app', 'ide'):
+                    selected = installed.get(surface) or {}
+                    found = installation(selected['application']) if selected.get('application') else None
+                    if (found and found.get('surface') == surface and found.get('executable')
+                            and found['executable'] == selected.get('executable')):
+                        desktop(sys.platform).start(Path(found['executable']), Path.home(), {})
+                        return {'launched': True}
+                raise ValueError('当前接入请在原客户端登录')
+            state = inspect_client(descriptor)
+            if state.get('unknown'):
+                raise ValueError('无法核对客户端状态，请在原客户端登录')
+            if state.get('running'):
+                return {'launched': False}
+            result = launch_client(descriptor)
+            return {'launched': bool(result.get('launched'))}
+
     def client_accounts(self, provider, value):
         operation = value.get('operation', 'list')
         if provider == 'antigravity':
@@ -4676,6 +4711,10 @@ class DesktopSessions:
         if action in ('deepseek-recovery-preview', 'deepseek-recovery-confirm'):
             return self.recover_deepseek(value)
         if action == 'accounts':
+            if value.get('operation') == 'open-client':
+                if set(value) != {'action', 'provider', 'operation'}:
+                    raise ValueError('当前接入请在原客户端登录')
+                return self.open_login_client(value.get('provider'))
             return self.client_accounts(value.get('provider'), value)
         if action == 'antigravity-management':
             return self.antigravity_management(value)
