@@ -488,8 +488,8 @@ class AccountsPanel {
     this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':repair&&preparation.state==='ready'?'修复自动接入':'重新准备连接');
     this.initializeRuntime.hidden=!runtime.disabled&&!runtime.error&&preparation.state==='ready'&&!repair;
     this.initializeRuntime.disabled=blocked||this.initializeRuntime.hidden||(!runtime.disabled&&['preparing','checking','waiting'].includes(preparation.state));
-    this.forceInitializeRuntime.hidden=!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
-    this.forceInitializeRuntime.disabled=blocked;
+    this.forceInitializeRuntime.hidden=runtime.disabled===true||preparation.state==='ready'||!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
+    this.forceInitializeRuntime.disabled=blocked||this.forceInitializeRuntime.hidden;
     this.releaseRuntime.hidden=runtime.releaseSupported!==true||runtime.disabled===true||runtime.configured!==true;
     this.releaseRuntime.disabled=blocked;
     const resetAccount=this.accountRows().find(row=>row.id===this.resetAccountId);

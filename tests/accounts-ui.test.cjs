@@ -145,6 +145,14 @@ test('automatic native preparation stays passive and offers unknown-task recover
  assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.disabled,true);
  assert.equal(ui.panel.releaseRuntime.disabled,false);
  assert.equal(ui.requests.length,0);
+ ui.language();assert.equal(ui.panel.runtimeStatus.textContent,'Native side chat is ready');
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'ready'}},
+   switch:{operation:'desktopRuntime',phase:'failed',taskStateUnavailable:true}});
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.forceInitializeRuntime.disabled,true);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true}});
+ assert.match(ui.panel.runtimeStatus.textContent,/gateway sets up native side chat/);
+ assert.equal(ui.panel.initializeRuntime.textContent,'Set up connection again');
 });
 
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} separates current connection from persistent launch registration`,()=>{
