@@ -795,9 +795,12 @@ class EnrollmentTests(unittest.TestCase):
             self.assertTrue(waiting.wait(2))
             view = manager.desktop_status()['enrollment']
             self.assertEqual(view['userCode'], 'TEST-1234')
+            with self.assertRaises(ValueError):
+                manager.control({'action': 'cancelLogin', 'loginId': 'old'})
+            self.assertFalse(manager.login_cancel.is_set())
             self.assertEqual(view['authUrl'], 'https://auth.openai.com/codex/device')
             self.assertNotIn('TEST-1234', json.dumps(manager.public()))
-            self.assertNotIn('userCode', manager.control({'action': 'cancelLogin'})['enrollment'])
+            self.assertNotIn('userCode', manager.control({'action': 'cancelLogin', 'loginId': view['id']})['enrollment'])
             self.assertTrue(finished.wait(2))
         self.assertEqual(requests, [('account/login/start', {'type': 'chatgptDeviceCode'}),
                                     ('wait', 'job'), ('account/login/cancel', {'loginId': 'job'})])

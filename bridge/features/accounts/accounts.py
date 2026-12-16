@@ -1009,6 +1009,8 @@ class Accounts:
             return self.login(value)
         if action == 'cancelLogin':
             with self.lock:
+                if 'loginId' in value and value['loginId'] != (self.enrollment or {}).get('id'):
+                    raise ValueError('登录已过期，请重新登录')
                 self.login_cancel.set()
                 if self.enrollment and self.enrollment['phase'] in ('starting', 'waiting'):
                     self.enrollment = {'phase': 'starting', 'cancelled': True}
