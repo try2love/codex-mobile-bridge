@@ -674,6 +674,16 @@ class Notifications:
         result.update(channels(config))
         return result
 
+    def quota_notice(self, provider, kind, identity, title, body):
+        # Account reminders have no conversation. Keep the account identifier
+        # and chat content out of the payload and deduplicate across restarts.
+        if (self.closed.is_set() or kind not in ('lowQuota', 'quotaReset')
+                or not settings(self.data_dir).get('mobileEnabled')
+                or self.desktop_sessions is None or not self.desktop_sessions.enabled(provider)):
+            return
+        host = 'desktop:antigravity' if provider == 'antigravity' else 'local'
+        self.mobile.append([identity], {'id': '', 'host': host}, title, body, False, quota_kind=kind)
+
     def mobile_snapshot(self, after=0, *, wait=0, stream=None, revision=None):
         started = time.monotonic()
         deadline = started + wait
@@ -713,6 +723,8 @@ class Notifications:
         def allowed(event):
             if not enabled or self.mobile.client(event) not in active:
                 return False
+            if event['kind'] in ('lowQuota', 'quotaReset'):
+                return True
             key = (event['host'], event['threadId'])
             if key not in effective:
                 effective[key] = self._effective({'id': event['threadId'], 'host': event['host']}, policies, legacy)
@@ -1506,6 +1518,8 @@ class Notifications:
         provider = self.desktop_provider(event['host'])
         if provider and (self.desktop_sessions is None or not self.desktop_sessions.enabled(desktop_client(event['host']))):
             return False
+        if event['kind'] in ('lowQuota', 'quotaReset'):
+            return self.desktop_sessions is not None and self.desktop_sessions.enabled(provider or 'codex')
         policy = self._effective({'id': event['threadId'], 'host': event['host']})
         if event['kind'] == 'state':
             return policy['notifyOnRequest'] or policy['notifyOnCompletion']

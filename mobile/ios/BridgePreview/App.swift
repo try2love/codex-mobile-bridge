@@ -3060,7 +3060,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             var items: [UIView] = [self.label(event["title"] as? String ?? MobileStrings.text("任务提醒"), size: 17, weight: .semibold)]
             if let body = event["body"] as? String, !body.isEmpty { items.append(self.label(body, secondary: true)) }
             if let timestamp = event["createdAt"] as? Double { items.append(self.label(date.string(from: Date(timeIntervalSince1970: timestamp)), size: 12, secondary: true)) }
-            if let thread = event["threadId"] as? String, let host = event["host"] as? String {
+            if let thread = event["threadId"] as? String, !thread.isEmpty, let host = event["host"] as? String {
                 items.append(self.button(MobileStrings.text("查看聊天"), symbol: "arrow.up.right") { [weak self, weak sheet] in
                     sheet?.dismiss(animated: true) { self?.openNotification(address, thread: thread, host: host) }
                 })
@@ -3402,7 +3402,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             let key = [event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
             return seen.insert(key).inserted && event["unread"] as? Bool != false && (event["ageMs"] as? Int ?? 0) < 3_600_000
         }
-        let waiting = latest.filter { $0["kind"] as? String != "completion" }
+        let waiting = latest.filter { !["completion", "lowQuota", "quotaReset"].contains($0["kind"] as? String ?? "") }
         if waiting.isEmpty { return (Array(latest.prefix(1)), 0) }
         return (Array(waiting.prefix(3).reversed()), max(0, waiting.count - 3))
     }
@@ -3413,6 +3413,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             let title = (event["sessionTitle"] as? String ?? "").prefix(120).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             content.title = title.isEmpty ? MobileStrings.text("任务提醒") : title
             switch event["kind"] as? String {
+            case "lowQuota": content.body = MobileStrings.text("额度不足")
+            case "quotaReset": content.body = MobileStrings.text("额度已恢复")
             case "completion": content.body = MobileStrings.text("本轮已结束")
             case "request": content.body = MobileStrings.text("有任务等待你确认")
             default: content.body = MobileStrings.text("有任务需要处理")
@@ -4968,6 +4970,8 @@ enum MobileStrings {
         "暂无通知": "No notifications yet",
         "在聊天中开启“提醒”，任务完成或需要你处理时，会记录在这里。": "Enable chat notifications to see completed tasks and requests that need your attention here.",
         "任务提醒": "Task notification",
+        "额度不足": "Low quota",
+        "额度已恢复": "Quota restored",
         "后台任务提醒": "Background task notifications",
         "由 iOS 决定刷新时间，提醒可能延迟。强制退出后请重新打开 App。": "iOS schedules refreshes, so alerts may be delayed. Reopen the app after force quitting.",
         "系统后台刷新不可用，打开 App 可查看通知。": "Background App Refresh is unavailable. Open the app to check notifications.",
