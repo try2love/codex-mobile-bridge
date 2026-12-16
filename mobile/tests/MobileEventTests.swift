@@ -438,15 +438,15 @@ _ = control(first, "cursor=501")
 spin { control(first).count == stateReads + 4 && handoff.defaults.integer(forKey: key) == 501 }
 _ = control(first, "cursor=506")
 spin { handoff.defaults.integer(forKey: key) == 506 }
-precondition(notices.delivered.count == priorHandoff + 3)
-precondition(notices.titles.suffix(3) == ["Chat 501", "Chat a", "任务提醒"])
-precondition(notices.bodies.suffix(3) == ["本轮已结束", "有任务等待你确认", "有任务需要处理"])
-precondition(notices.delivered.suffix(3).map { String($0.split(separator: ":").last!) } == ["event-501","event-503","event-504"])
+precondition(notices.delivered.count == priorHandoff + 4)
+precondition(notices.titles.suffix(4) == ["Chat 501", "Chat a", "任务提醒", "Chat c"])
+precondition(notices.bodies.suffix(4) == ["本轮已结束", "有任务等待你确认", "有任务需要处理", "本轮已结束"])
+precondition(notices.delivered.suffix(4).map { String($0.split(separator: ":").last!) } == ["event-501","event-503","event-504","event-506"])
 app.expire?()
 let expiredHandoff = control(first).count
 _ = control(first, "change=1")
 idle()
-precondition(control(first).count == expiredHandoff && notices.delivered.count == priorHandoff + 3)
+precondition(control(first).count == expiredHandoff && notices.delivered.count == priorHandoff + 4)
 notices.rejectSequence = 508
 _ = control(first, "cursor=508")
 var accepted: Bool?
@@ -457,20 +457,20 @@ accepted = nil
 handoff.runInboxRefresh { accepted = $0 }
 spin { accepted != nil }
 precondition(accepted == true && handoff.defaults.integer(forKey: key) == 508)
-precondition(notices.titles.suffix(2) == ["Chat 507", "Chat 508"] && notices.delivered.count == priorHandoff + 5)
+precondition(notices.titles.suffix(2) == ["Chat 507", "Chat 508"] && notices.delivered.count == priorHandoff + 6)
 _ = control(first, "cursor=514")
 accepted = nil
 handoff.runInboxRefresh { accepted = $0 }
 spin { accepted != nil }
 precondition(accepted == true && handoff.defaults.integer(forKey: key) == 514)
-precondition(notices.delivered.count == priorHandoff + 8 && notices.bodies.suffix(3).first!.contains("3"))
-precondition(!notices.bodies.suffix(8).joined().contains("Private answer"))
+precondition(notices.delivered.count == priorHandoff + 9 && notices.bodies.suffix(3).first!.contains("3"))
+precondition(!notices.bodies.suffix(9).joined().contains("Private answer"))
 _ = control(first, "cursor=516")
 accepted = nil
 notices.onSubmit = { handoff.retireLogin(first) }
 handoff.runInboxRefresh { accepted = $0 }
 spin { accepted != nil }
 notices.onSubmit = nil
-precondition(accepted == false && handoff.defaults.integer(forKey: key) == 514 && notices.delivered.count == priorHandoff + 9,
+precondition(accepted == false && handoff.defaults.integer(forKey: key) == 514 && notices.delivered.count == priorHandoff + 10,
              "An individual login retired during notification submission must stop the batch and preserve its cursor")
 print("PASS iOS background handoff across in-flight and state-only changes, latest pending per chat, private previews, partial delivery retry and bounded catch-up")

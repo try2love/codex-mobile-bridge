@@ -48,7 +48,7 @@
 1. 在 Apple 项目中配置 App ID、Push Notifications 和 APNs Token Key。
 2. 为本地推送构建配置 `BridgePreview/Push.entitlements`，重新生成匹配的 provisioning profile。该文件默认使用开发环境；生产签名需要使用匹配的环境。
 3. 在该构建的 Info.plist 中增加 Boolean `BridgePushEnabled=true`。默认预览不添加这个开关。
-4. 配置电脑端 APNs 参数，在手机设置启用系统后台推送。普通通知注册 Device Token；开启聊天实时活动后单独注册 Activity Token。
+4. 配置电脑端 APNs 参数。直连登录、开启该电脑的通知来源后，在手机设置中打开“这台电脑的 Apple 推送”。网关确认登记后开关才会保留。开启聊天实时活动后单独注册 Activity Token。关闭推送或停用该来源时，请先直连原电脑，以撤销两种登记。
 5. 只有已开启提醒、且网关正在跟踪的聊天会更新灵动岛：执行状态、等待确认或本轮结束。运行状态采用变化时更新及低频保鲜，App 重启后重新订阅已有活动 Token。平台会控制投递频率，仍需要真机验证，不承诺逐秒实时。
 
 ## Android

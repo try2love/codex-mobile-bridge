@@ -101,10 +101,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         return true
     }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        UserDefaults.standard.set(deviceToken.map { String(format: "%02x", $0) }.joined(), forKey: "apnsToken")
-        controller.registerNativePush()
+        controller.receivedPushToken(deviceToken)
     }
-    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) { controller.info(MobileStrings.text("系统推送注册失败，请检查推送签名与网络。")) }
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) { controller.pushFailed() }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completion: @escaping () -> Void) {
         DispatchQueue.main.async { self.receiveNotification(response, fromScene: false) }
         completion()
@@ -3399,12 +3398,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func catchUpEvents(_ events: [[String: Any]]) -> (events: [[String: Any]], extra: Int) {
         var seen = Set<[String]>()
         let latest = events.reversed().filter { event in
-            let key = [event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
+            let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
             return seen.insert(key).inserted && event["unread"] as? Bool != false && (event["ageMs"] as? Int ?? 0) < 3_600_000
         }
-        let waiting = latest.filter { !["completion", "lowQuota", "quotaReset"].contains($0["kind"] as? String ?? "") }
-        if waiting.isEmpty { return (Array(latest.prefix(1)), 0) }
-        return (Array(waiting.prefix(3).reversed()), max(0, waiting.count - 3))
+        func needsAction(_ event: [String: Any]) -> Bool {
+            !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
+        }
+        let waiting = latest.filter(needsAction)
+        // Fill spare slots without displacing requests. Submit in cursor order so a
+        // failed system post never commits a later sequence ahead of an earlier one.
+        let spare = max(0, 3 - waiting.count)
+        let selected = waiting.prefix(3) + latest.filter { !needsAction($0) }.prefix(spare)
+        return (selected.sorted { ($0["sequence"] as? Int ?? 0) < ($1["sequence"] as? Int ?? 0) },
+                max(0, waiting.count - 3))
     }
     private func inboxNotice(_ event: [String: Any], address: String, stream: String, catchingUp: Bool, extra: Int = 0) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
@@ -3589,9 +3595,18 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 status?.textColor = state == .signIn ? .systemRed : .secondaryLabel
             }
             inboxStateUpdates[address]?(inboxStates[address] ?? .waiting)
-            content.addArrangedSubview(sourceSwitch(text,name:computerName(address)+", "+detail,on:notificationSourceEnabled(address)){[weak self] on in
-                self?.setNotificationSource(address,enabled:on)
-            })
+            let row = switchRow(text,name:computerName(address)+", "+detail,on:notificationSourceEnabled(address)) { [weak self] toggle in
+                guard let self else { return }
+                if !toggle.isOn, self.defaults.bool(forKey: "apnsEnabled:" + address) {
+                    toggle.isEnabled = false
+                    self.changePush(address, enabled: false) { [weak toggle] ok in
+                        toggle?.isEnabled = true
+                        toggle?.setOn(!ok, animated: true)
+                        if ok { self.setNotificationSource(address, enabled: false) }
+                    }
+                } else { self.setNotificationSource(address, enabled: toggle.isOn) }
+            }
+            content.addArrangedSubview(card([row]))
         }
     }
     private func requestStartupNotifications() {
@@ -4201,6 +4216,20 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         for row in [taskSwitch, backgroundSwitch, updateSwitch] { row.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true }
         content.addArrangedSubview(settingsSection("通知", items: [taskSwitch, backgroundSwitch, updateSwitch]))
+        if let address = pushAddress, notificationSourceEnabled(address), channelEnabled(address) {
+            let name = MobileStrings.text("这台电脑的 Apple 推送")
+            let enabled = defaults.bool(forKey: "apnsEnabled:" + address)
+            let pushSwitch = switchRow(label(name, size: 17), name: name, on: enabled) { [weak self] toggle in
+                guard let self, self.pushAddress == address else { toggle.isOn.toggle(); return }
+                let desired = toggle.isOn
+                toggle.isEnabled = false
+                self.changePush(address, enabled: desired) { [weak toggle] success in
+                    toggle?.isEnabled = true
+                    toggle?.setOn(success ? desired : !desired, animated: true)
+                }
+            }
+            content.addArrangedSubview(self.card([pushSwitch]))
+        }
         content.addArrangedSubview(permissions)
         refreshPermissions(false)
 
@@ -4478,29 +4507,101 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         presenter.present(navigation, animated: true) { self.appUpdates.shown(release) }
     }
     private var pushSupported: Bool { Bundle.main.object(forInfoDictionaryKey: "BridgePushEnabled") as? Bool == true }
-    private func enableNativePush() {
-        guard pushSupported else { info(MobileStrings.text("此预览尚未配置 Apple 推送签名。可在设置中开启后台任务提醒，接收时间由 iOS 安排。")); return }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { allowed, _ in DispatchQueue.main.async {
-            guard allowed else { self.info(MobileStrings.text("请在系统设置中允许通知。")); return }
-            self.defaults.set(true, forKey: "nativePushEnabled"); UIApplication.shared.registerForRemoteNotifications()
-        } }
+    private var pushAddress: String? {
+        guard pushSupported, !cloudView, pageReady, saved.contains(origin), let url = web?.url,
+              GatewayURL.same(url, documentAddress), GatewayURL.same(url, origin) else { return nil }
+        return origin
     }
-    func registerNativePush() {
-        guard pushSupported, defaults.bool(forKey: "nativePushEnabled"), let token = defaults.string(forKey: "apnsToken") else { return }
-        sendPushRegistration(["kind": "apns", "token": token], address: origin)
-        if #available(iOS 16.2, *) {
-            LiveActivityController.shared.pushAvailable = true
-            LiveActivityController.shared.onPushToken = { [weak self] attributes, token in
-                self?.sendPushRegistration(["kind": "activity", "token": token, "thread": attributes.thread, "host": attributes.host], address: attributes.origin)
+    private var currentPushToken: String?
+    private var pushRequest: (address: String, generation: Int, completion: (Bool) -> Void)?
+    private var registeredPush: (address: String, token: String, generation: Int)?
+    func receivedPushToken(_ data: Data) {
+        currentPushToken = data.map { String(format: "%02x", $0) }.joined()
+        registerNativePush()
+    }
+    func pushFailed() {
+        pushRequest?.completion(false)
+        pushRequest = nil
+        info(MobileStrings.text("系统推送注册失败，请检查推送签名与网络。"))
+    }
+    private func changePush(_ address: String, enabled: Bool, completion: @escaping (Bool) -> Void) {
+        guard enabled else {
+            sendPushRegistration(["kind": "apns", "enabled": false], address: address) { ok in
+                if ok {
+                    self.registeredPush = nil
+                    self.defaults.removeObject(forKey: "apnsEnabled:" + address)
+                }
+                else { self.info(MobileStrings.text("未能关闭推送，请连接原电脑后重试。")) }
+                completion(ok)
             }
-            LiveActivityController.shared.recoverPushTokens()
+            return
+        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { allowed, _ in
+            DispatchQueue.main.async {
+                guard allowed, self.pushAddress == address else {
+                    completion(false)
+                    if !allowed { self.info(MobileStrings.text("请在系统设置中允许通知。")) }
+                    return
+                }
+                self.pushRequest = (address, self.generation, completion)
+                UIApplication.shared.registerForRemoteNotifications()
+            }
         }
     }
-    private func sendPushRegistration(_ body: [String: String], address: String) {
-        guard let web, address == origin, let url = web.url, GatewayURL.same(url, documentAddress) else { return }
-        let device = defaults.string(forKey: "pushDeviceID") ?? UUID().uuidString; defaults.set(device, forKey: "pushDeviceID")
-        var value = body; value["deviceId"] = device
-        web.callAsyncJavaScript("const a = await (await fetch('/api/auth')).json(); if (!a.authenticated) return false; const r = await fetch('/api/mobile/push', {method:'POST', headers:{'Content-Type':'application/json', 'X-CSRF-Token':a.csrf}, body:JSON.stringify(body)}); return r.ok;", arguments: ["body": value], in: nil, in: .page) { _ in }
+    func registerNativePush() {
+        if let pending = pushRequest, pending.address != pushAddress || pending.generation != generation {
+            pushRequest = nil
+            pending.completion(false)
+        }
+        guard let address = pushAddress else { return }
+        let requested = pushRequest != nil
+        guard (requested || defaults.bool(forKey: "apnsEnabled:" + address)),
+              channelEnabled(address), notificationSourceEnabled(address) else {
+            if requested { pushFailed() }
+            return
+        }
+        guard let token = currentPushToken else { UIApplication.shared.registerForRemoteNotifications(); return }
+        if !requested, let last = registeredPush, last == (address, token, generation) { return }
+        let done = requested ? pushRequest?.completion : nil
+        if requested { pushRequest = nil }
+        let ticket = generation
+        sendPushRegistration(["kind": "apns", "token": token], address: address) { ok in
+            guard ok, self.generation == ticket, self.pushAddress == address else {
+                done?(false)
+                if requested { self.info(MobileStrings.text("网关未确认推送，请检查电脑的 APNs 设置。")) }
+                return
+            }
+            self.defaults.set(true, forKey: "apnsEnabled:" + address)
+            self.registeredPush = (address, token, ticket)
+            done?(true)
+            if #available(iOS 16.2, *) {
+                LiveActivityController.shared.pushAvailable = true
+                LiveActivityController.shared.onPushToken = { [weak self] attributes, token in
+                    guard let self, self.defaults.bool(forKey: "apnsEnabled:" + attributes.origin) else { return }
+                    self.sendPushRegistration(["kind": "activity", "token": token, "thread": attributes.thread,
+                                               "host": attributes.host], address: attributes.origin)
+                }
+                LiveActivityController.shared.recoverPushTokens()
+            }
+        }
+    }
+    private func sendPushRegistration(_ body: [String: Any], address: String, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard address == pushAddress else { completion(false); return }
+        let device = defaults.string(forKey: "pushDeviceID") ?? UUID().uuidString
+        defaults.set(device, forKey: "pushDeviceID")
+        var value = body
+        value["deviceId"] = device
+        let expected = body["enabled"] as? Bool ?? true
+        fetch(address: address, route: "/api/auth") { result in
+            guard self.pushAddress == address, case .success(let auth) = result,
+                  auth["authenticated"] as? Bool == true, let csrf = auth["csrf"] as? String, !csrf.isEmpty else {
+                completion(false); return
+            }
+            self.fetch(address: address, route: "/api/mobile/push", body: value, csrf: csrf) { reply in
+                guard case .success(let response) = reply else { completion(false); return }
+                completion(response["registered"] as? Bool == expected)
+            }
+        }
     }
     private func testNotification() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert,.sound,.badge]) { allowed, _ in
@@ -4569,6 +4670,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func finishRemoveConnection(_ target: String, revision: Int, offlineAddresses: [String], webLogins: [HTTPCookie]) {
         revokeConnection(target) {
+            self.defaults.removeObject(forKey: "apnsEnabled:" + target)
             self.clearChannels(target);DeviceBinding.clear(target)
             if target == self.origin, #available(iOS 16.2, *) { Task { await LiveActivityController.shared.stop() } }
             self.defaults.set(self.saved.filter { $0 != target }, forKey: "origins"); self.computerSnapshots.removeValue(forKey: target)
@@ -4972,6 +5074,9 @@ enum MobileStrings {
         "任务提醒": "Task notification",
         "额度不足": "Low quota",
         "额度已恢复": "Quota restored",
+        "这台电脑的 Apple 推送": "Apple push for this computer",
+        "未能关闭推送，请连接原电脑后重试。": "Unable to turn off push. Reconnect to the original computer and try again.",
+        "网关未确认推送，请检查电脑的 APNs 设置。": "The gateway did not confirm push registration. Check its APNs settings.",
         "后台任务提醒": "Background task notifications",
         "由 iOS 决定刷新时间，提醒可能延迟。强制退出后请重新打开 App。": "iOS schedules refreshes, so alerts may be delayed. Reopen the app after force quitting.",
         "系统后台刷新不可用，打开 App 可查看通知。": "Background App Refresh is unavailable. Open the app to check notifications.",

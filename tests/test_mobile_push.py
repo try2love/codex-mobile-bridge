@@ -19,6 +19,31 @@ class NativePushTests(unittest.TestCase):
     def event(self, completed=False):
         self.feed.append([str(self.feed.read()['cursor'])], {'id': THREAD, 'host': 'local'}, 'private title', 'private text', completed)
     def register(self): self.push.register(self.body, 'owner', 'https://codex.try2love.com')
+    def test_worker_wakes_for_append_while_another_notification_is_sending(self):
+        from bridge.features.notifications.channels import Notifications
+        manager = Notifications(None, self.path)
+        self.addCleanup(manager.close)
+        manager.mobile = self.feed
+        manager.mobile_push = self.push
+        write_json(self.path/'notifications.json', {'mobileEnabled': True})
+        self.register()
+        self.event()
+        def send(config, device, event):
+            if event['sequence'] == 1:
+                self.event(True)
+            else:
+                manager.closed.set()
+        self.sender.side_effect = send
+        waits = []
+        def wait(version, timeout):
+            waits.append((version, self.feed.version()))
+            if len(waits) > 2:
+                self.fail('notification worker stalled')
+        with unittest.mock.patch.object(self.feed, 'wait', side_effect=wait):
+            manager._push_run()
+        self.assertLess(*waits[0])
+        self.assertEqual([call.args[2]['kind'] for call in self.sender.call_args_list], ['request', 'completion'])
+
     def test_skip_history_retry_persist_no_duplicate(self):
         self.event(); self.register(); self.push.drain(True); self.sender.assert_not_called()
         self.event(); self.sender.side_effect = OSError('secret provider failure'); self.push.drain(True)
