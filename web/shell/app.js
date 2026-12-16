@@ -367,6 +367,7 @@ function showLogin(passwordless=false,status){window.BridgeOfflineComposer?.susp
 async function start(pairingToken=null){
   if(window.OfflineChatReader?.cold){
     const archive=await window.OfflineChatReader.openArchive();
+    composerToolbar.preferences.restoreOfflinePreferences();
     const language=window.BridgeNativeLanguage?.value||archive.uiLanguage;
     if(['en','zh'].includes(language)){$('phone-language').value=language;$('phone-language').onchange();}
     csrf=archive.csrf;
