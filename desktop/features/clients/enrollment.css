@@ -65,6 +65,11 @@
 }
 [data-client-config] .enroll-panel .enroll-presets button:hover { background:var(--ui-primary-soft); }
 .enroll-panel .enroll-import label,.enroll-panel .enroll-native label { margin:12px 0; }
+.enroll-remotes { margin-top:16px; border-top:1px solid var(--ui-hairline); }
+.enroll-remotes .account-actions { display:flex; gap:9px; flex-wrap:wrap; align-items:center; }
+.enroll-remotes .account-actions button { margin:0; }
+.enroll-remotes strong { flex:1 1 150px; overflow-wrap:anywhere; font-size:13px; }
+.enroll-remotes .account-actions + .account-actions { margin-top:10px; }
 [data-client-config] .enroll-import textarea { width:100%; resize:vertical; min-height:96px; font:13px/1.45 var(--ui-font-mono); }
 .enroll-preview { margin-top:16px; padding-top:4px; border-top:1px solid var(--ui-hairline); }
 .enroll-preview dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 18px; font-size:13px; }

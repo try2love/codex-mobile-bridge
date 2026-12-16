@@ -662,6 +662,7 @@ class DesktopConnectionsPanel {
             readModels:refresh=>this.api.desktopSessions({action:'account',provider,...scope,refresh}),
             visible:()=>!document.hidden&&!page.hidden&&!page.classList.contains('client-config-hidden'),
             onUpdate:provider==='deepseek'?this.walletIdentityObserver(client.id):undefined,onChanged:()=>this.refreshClients(true)});
+          if(provider==='zcode')panel.remoteChanged=()=>this.zcodeOfficial?.refresh();
           layout.settings?.mountAccounts(panel);
           this.accountPanels[client.id]=panel;this.managementPages.set(client.id,{panel,open:()=>panel.resume()});
         }
