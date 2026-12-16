@@ -1,5 +1,8 @@
 """Personal Google enrollment through an isolated, official CLI login."""
+import json
 import mmap
+import select
+import time
 import os
 from pathlib import Path
 import subprocess
@@ -55,6 +58,44 @@ def _new_identity(directory):
     return result
 
 
+def _call(process, attempt, number, method, params):
+    """Only initialization and browser sign-in. No editor tools or session RPC."""
+    attempt.check()
+    message = {'jsonrpc': '2.0', 'id': number, 'method': method, 'params': params}
+    process.stdin.write(json.dumps(message).encode()+b'\n')
+    process.stdin.flush()
+    deadline = time.monotonic()+15 if method == 'initialize' else attempt.deadline
+    buffer = bytearray()
+    while time.monotonic() < deadline:
+        attempt.check()
+        if not select.select([process.stdout], [], [], .25)[0]:
+            continue
+        data = os.read(process.stdout.fileno(), 16384)
+        if not data or len(buffer)+len(data) > 262144:
+            break
+        buffer.extend(data)
+        while b'\n' in buffer:
+            raw, _, buffer = buffer.partition(b'\n')
+            reply = json.loads(raw)
+            if not isinstance(reply, dict) or reply.get('jsonrpc') != '2.0':
+                raise ValueError()
+            if 'method' in reply and 'id' not in reply:
+                continue
+            if ('method' in reply or type(reply.get('id')) is not int or reply['id'] != number
+                    or 'error' in reply or not isinstance(reply.get('result'), dict)):
+                raise ValueError()
+            return reply['result']
+    raise LoginUnavailable('未收到独立 Google 登录，请重试')
+
+
+def _initialize(process, attempt):
+    hello = _call(process, attempt, 1, 'initialize', {'protocolVersion': 1, 'clientCapabilities': {}})
+    methods = hello.get('authMethods') or []
+    if hello.get('protocolVersion') != 1 or not any(
+            isinstance(m, dict) and m.get('id') == 'oauth-personal' for m in methods):
+        raise LoginUnavailable('未找到支持独立登录的 Antigravity CLI')
+
+
 def authorize(attempt, descriptor, directory):
     base = directory/'sign-in'
     safe(base)
@@ -66,27 +107,32 @@ def authorize(attempt, descriptor, directory):
         check = subprocess.run([*prefix, 'acp', '--help'], stdin=subprocess.DEVNULL, cwd=root, env=env,
                                timeout=10, capture_output=True)
         options = check.stdout+check.stderr
-        flags = ['--login', '--disable-telemetry', '--gemini-dir', '--app-data-dir']
+        flags = ['--disable-telemetry', '--gemini-dir', '--app-data-dir']
         if check.returncode or not all(flag.encode() in options for flag in flags):
             raise LoginUnavailable('未找到支持独立登录的 Antigravity CLI')
         attempt.check()
-        args = [*prefix, 'acp', '--login', '--disable-telemetry', '--gemini-dir', '.gemini',
+        args = [*prefix, 'acp', '--disable-telemetry', '--gemini-dir', '.gemini',
                 '--app-data-dir', 'antigravity-cli']
-        process = subprocess.Popen(args, env=env, cwd=root, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            attempt.waiting()
-            while process.poll() is None:
-                attempt.wait(.35)
-            attempt.checking()
-            if process.returncode:
-                raise LoginUnavailable('未收到独立 Google 登录，请重试')
-            return _new_identity(root)
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=3)
+        # --login expects a human to paste a code into a terminal. The ACP
+        # browser method is the interactive flow for an editor without a TTY.
+        with subprocess.Popen(args, env=env, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process:
+            try:
+                _initialize(process, attempt)
+                attempt.waiting()
+                _call(process, attempt, 2, 'authenticate', {'methodId': 'oauth-personal'})
+                attempt.checking()
+            finally:
+                process.stdin.close()
+                if process.poll() is None:
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=3)
+        attempt.check()
+        return _new_identity(root)

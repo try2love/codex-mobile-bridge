@@ -4,7 +4,9 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
+import os
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -243,6 +245,73 @@ class LoginTests(unittest.TestCase):
             self.assertNotIn('private-token', str(state))
             self.assertFalse(saved)
 
+    @unittest.skipUnless(os.name == 'posix', 'The isolated provider uses POSIX pipes')
+    def test_google_authenticates_only_with_advertised_browser_method_and_cleans_up(self):
+        from bridge.clients.antigravity import login
+        from bridge.features.accounts.desktop_login import Attempt, LoginUnavailable
+        fixture = self.root/'fake-cli.py'
+        fixture.write_text("""import json,os,sys
+from pathlib import Path
+if '--help' in sys.argv:
+    print('--gemini-dir --app-data-dir --disable-telemetry')
+    sys.exit()
+assert '--login' not in sys.argv and '--disable-telemetry' in sys.argv
+assert os.environ['AGY_CLI_FORCE_FILE_TOKEN_STORAGE']=='true'
+assert Path.home()==Path.cwd()
+def reply(request,result):
+    print(json.dumps(dict(jsonrpc='2.0',method='info',params={})))
+    print(json.dumps(dict(jsonrpc='2.0',id=request['id'],result=result)),flush=True)
+start=json.loads(input())
+assert start['method']=='initialize' and start['params']=={'protocolVersion':1,'clientCapabilities':{}}
+mode=sys.argv[1]
+method='oauth-personal' if mode=='cancel' else mode
+reply(start,dict(protocolVersion=1,authMethods=[dict(id=method)]))
+line=sys.stdin.readline()
+if method!='oauth-personal':
+    assert not line
+    sys.exit()
+request=json.loads(line)
+assert request['method']=='authenticate' and request['params']=={'methodId':'oauth-personal'}
+target=Path('.gemini/antigravity-cli/antigravity-oauth-token')
+target.parent.mkdir(parents=True)
+target.write_text(json.dumps({'auth_method':'consumer','token':{'refresh_token':'fake'},'id_token_email':'test@example.invalid'}))
+if mode=='cancel':
+    Path('waiting').touch()
+    assert sys.stdin.read()==''
+    sys.exit()
+reply(request,{})
+assert sys.stdin.read()==''
+""")
+        for method in ('terminal-login', 'cancel', 'oauth-personal'):
+            with self.subTest(method=method), patch.object(login, 'command', return_value=[
+                    sys.executable, '-I', '-B', str(fixture), method]):
+                attempt = Attempt('antigravity', '', 'antigravity')
+                if method == 'terminal-login':
+                    with self.assertRaisesRegex(LoginUnavailable, '未找到'):
+                        login.authorize(attempt, {}, self.root)
+                elif method == 'cancel':
+                    saved = []
+                    worker = threading.Thread(target=attempt.run, args=(
+                        lambda task: login.authorize(task, {}, self.root), saved.append, threading.Lock()))
+                    worker.start()
+                    try:
+                        deadline = time.monotonic() + 5
+                        while not list((self.root/'sign-in').glob('google-*/waiting')):
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(.02)
+                    finally:
+                        attempt.cancel()
+                        worker.join(5)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(attempt.phase, 'cancelled')
+                    self.assertEqual(saved, [])
+                else:
+                    result = login.authorize(attempt, {}, self.root)
+                    self.assertEqual(login.identity(result), 'test@example.invalid')
+                    self.assertEqual(attempt.phase, 'checking')
+                self.assertFalse(list((self.root/'sign-in').iterdir()))
+                self.unchanged()
+
     def test_google_uses_only_private_grant_until_explicit_switch(self):
         from bridge.clients.antigravity import accounts, login
         with patch('pathlib.Path.home', return_value=self.home), \
@@ -275,6 +344,30 @@ class LoginTests(unittest.TestCase):
                 login._new_identity(directory)
             with self.assertRaises(ValueError):
                 store.add_login('test', token.replace('consumer', 'enterprise'))
+
+    def test_claude_waits_for_its_own_window_to_close_and_rechecks_before_save(self):
+        from bridge.clients.claude import login
+        from bridge.features.accounts.desktop_login import Attempt, LoginUnavailable
+        app = {'executable': '/fixture/Claude', 'dataDirectory': str(self.home)}
+        attempt = Attempt('claude', '', 'claude')
+        stopped = {'running': False}
+        running = {'running': True, 'mainPids': [101]}
+        with patch.object(login.sys, 'platform', 'darwin'), \
+                patch('bridge.platforms.macos.discovery.candidate', return_value=app), \
+                patch.object(login, 'launch_profile', return_value={'launched': True, 'running': True}) as launch, \
+                patch.object(login, 'require_owned') as owned, patch.object(attempt, 'wait'), \
+                patch.object(login, 'inspect_client', side_effect=[running, stopped, stopped, running, stopped]), \
+                attempt.resources:
+            grant = login.authorize(attempt, app, self.root)
+            selected = launch.call_args.args[0]
+            owned.assert_called_once_with(selected, running)
+            profile = selected['nativeProfile']
+            self.assertTrue(profile.home.is_relative_to(self.root/'sign-in'))
+            self.assertNotEqual(profile.home, self.home)
+            with self.assertRaises(LoginUnavailable):
+                grant()
+        self.assertFalse(profile.home.exists())
+        self.unchanged()
 
     def test_claude_saves_only_closed_new_desktop_profile(self):
         from bridge.clients.claude.accounts import ClaudeAccounts
