@@ -103,9 +103,11 @@ class AccountsPanel {
     const settings=this.node('details');settings.append(this.node('summary','桌面程序与恢复'));
     this.executable=this.field('桌面程序路径');this.executable.input.placeholder=this.text('可选择 .app 应用程序包或桌面可执行文件');
     this.scanDesktop=this.button('扫描桌面程序',()=>this.perform({action:'scanDesktop'}));
-    this.desktopSettings=settings;settings.append(this.executable.wrap,this.scanDesktop,this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value})));
+    this.desktopSettings=settings;
+    const desktopActions=this.node('div',undefined,'account-actions');
+    desktopActions.append(this.scanDesktop,this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value})));
     this.recover=this.button('恢复原接入',()=>{if(window.confirm(this.text('确认恢复原接入并重启 Codex 桌面应用？')))this.perform({action:'recover',confirmed:true});});
-    settings.append(this.recover);this.management.append(settings);
+    desktopActions.append(this.recover);settings.append(this.executable.wrap,desktopActions);this.management.append(settings);
   }
   resetForm(){this.editId=null;this.importId=null;this.form.reset();this.key.input.value='';this.kind.disabled=false;this.url.input.disabled=false;this.key.input.disabled=false;this.clearModels();}
   scanCandidates(){return this.scannedSource===this.scanSource.input.value?(this.value?.discovery?.candidates||[]).filter(row=>row.canImport&&!row.imported):[];}
@@ -285,11 +287,12 @@ class AccountsPanel {
     if(update.message)this.updates.append(this.node('p',update.message,'account-muted'));
     if(update.checkedAt)this.updates.append(this.node('small',this.text('检查于：')+new Date(update.checkedAt*1000).toLocaleString(BridgeI18n.locale()),'account-muted'));
     const checking=['checking','requesting'].includes(update.state),denied=!this.desktop&&(value.canManageDesktop??value.canSwitch)===false;
-    const check=this.button('查看 Codex 新版本',()=>this.perform({action:'checkDesktopUpdate'}));check.disabled=this.busy||checking||denied;this.updates.append(check);
+    const updateActions=this.node('div',undefined,'account-actions');this.updates.append(updateActions);
+    const check=this.button('查看 Codex 新版本',()=>this.perform({action:'checkDesktopUpdate'}));check.disabled=this.busy||checking||denied;updateActions.append(check);
     if(update.canRequest&&update.currentBuild){const request=this.button('打开电脑端更新窗口',()=>{
       if(window.confirm(this.text('确认所有桌面任务（包括未在网页显示的任务）已结束，并在电脑上打开 Codex 的“检查更新”界面？后续检查、下载与安装由 Codex 自行处理。')))
         this.perform({action:'requestDesktopUpdate',requestId:this.requestId(),currentBuild:update.currentBuild,confirmed:true,tasksConfirmed:true});
-    });request.disabled=this.busy||checking||denied;this.updates.append(request);}
+    });request.disabled=this.busy||checking||denied;updateActions.append(request);}
   }
   reconcileRows(cards){
     const previous=new Map([...this.rows.children].filter(card=>card.accountRowId).map(card=>[card.accountRowId,card]));
@@ -542,8 +545,12 @@ class AccountsPanel {
       this.loginBox.replaceChildren();const login=value.enrollment;
       if(login){
         this.loginBox.append(this.node('p',({starting:'正在准备登录',waiting:'请在此电脑的浏览器完成官方登录',complete:'账号已添加',failed:'登录未完成，请重新添加'})[login.phase]||''));
-        if(login.phase==='waiting'&&login.authUrl){this.loginBox.append(this.button('打开官方登录',()=>this.perform({action:'openLogin'})));}
-        if(['starting','waiting'].includes(login.phase))this.loginBox.append(this.button('取消登录',()=>this.perform({action:'cancelLogin'})));
+        if(['starting','waiting'].includes(login.phase)){
+          const actions=this.node('div',undefined,'account-actions');
+          if(login.phase==='waiting'&&login.authUrl){actions.append(this.button('打开官方登录',()=>this.perform({action:'openLogin'})));}
+          actions.append(this.button('取消登录',()=>this.perform({action:'cancelLogin'})));
+          this.loginBox.append(actions);
+        }
       }
     }
   }

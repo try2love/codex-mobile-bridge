@@ -80,5 +80,8 @@ body[data-active-tab="accounts"] [data-antigravity-management] { border-top:1px 
   #client-config-header:not([hidden],:empty) { grid-template-columns:minmax(0,1fr) }
 }
 body[data-active-tab="accounts"] [data-client-config]>article, body[data-active-tab="accounts"] article[data-client-config] { border:0; border-radius:var(--ui-radius-card); background:var(--ui-surface); padding:20px; margin-bottom:16px }
+.account-compact > .cli-access-panel { padding-top:8px }
+#accounts-content .accounts-native-runtime:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+#accounts-content .accounts-native-runtime > :is(h3,p) { flex-basis:100%; min-width:0; margin:0; overflow-wrap:anywhere }
 #accounts-content.access-disabled .accounts-runtime-setup { display:none; }
 body[data-active-tab="accounts"] #accounts-content .accounts-quota-continuation .check { display:flex; align-items:center; flex-wrap:wrap; gap:8px }

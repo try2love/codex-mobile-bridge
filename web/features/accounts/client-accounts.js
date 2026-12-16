@@ -26,8 +26,10 @@ class DesktopClientAccountsPanel {
       this.buildEditor();
       this.scanDetails=ApiAccessEditor.section(this.management,this.node.bind(this),'扫描本机配置');
       const name=this.node('label',undefined,'accounts-import-name');this.importName=name;this.nameInput=this.node('input');this.nameInput.type='text';this.nameInput.maxLength=80;name.append(this.node('span','接入名称（可选）'),this.nameInput);
-      this.importButton=this.button(this.provider==='deepseek'?'保存当前账号':'保存当前接入',()=>this.importCurrent());this.scanDetails.append(name,this.importButton);
-      if(this.provider==='deepseek'){this.importApiButton=this.button('保存当前 API',()=>this.importCurrent('api'));this.scanDetails.append(this.importApiButton);}this.scanDetails.append(this.hint);
+      const actions=this.node('div',undefined,'account-actions');
+      this.importButton=this.button(this.provider==='deepseek'?'保存当前账号':'保存当前接入',()=>this.importCurrent());actions.append(this.importButton);
+      if(this.provider==='deepseek'){this.importApiButton=this.button('保存当前 API',()=>this.importCurrent('api'));actions.append(this.importApiButton);}
+      this.scanDetails.append(name,actions,this.hint);
     }else this.root.append(this.hint);
   }
   setManagementAction(value){

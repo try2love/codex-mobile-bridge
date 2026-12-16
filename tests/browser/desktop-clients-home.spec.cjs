@@ -70,7 +70,7 @@ async function openClients(page, browserName) {
         calls.accounts.push(request);
         if(request.action==='quotaContinuation')return {enabled:false,tasks:[]};
         return {activeId:account.id,current:{name:account.name,kind:account.kind,status:'ready'},loginAccount:structuredClone(account),
-          accounts:[structuredClone(account)],desktopRuntime:{supported:true,configured:true},canManageDesktop:true};
+          accounts:[structuredClone(account)],desktopRuntime:{supported:true,configured:true},canManageDesktop:true,...fixture.accountState};
       },
       account:async () => structuredClone(account.details.usage),
       cliAccess:async request => { calls.cli.push(request); return {accounts:[],capabilities:{}}; },
@@ -385,6 +385,51 @@ test('disabled clients keep settings and switches without initialization prompts
   await expect(row(page,'claude').getByRole('status')).toHaveText('尚未连接');
   await expect(row(page,'claude').getByRole('button',{name:'初始化连接',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('account setup, sign-in, recovery and update actions stay separated when wrapping',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.accountState={
+      enrollment:{phase:'waiting',authUrl:'https://example.invalid/'},
+      desktopUpdate:{state:'available',canRequest:true,currentBuild:1},
+      desktopRuntime:{supported:true,configured:true,releaseSupported:true,preparation:{state:'waiting',taskStateUnavailable:true}},
+    };
+  });
+  for(const id of ['codex','deepseek','claude']){
+    await row(page,id).locator('[data-manage-client]').click();
+    const root=page.locator(id==='codex'?'#accounts-content':'[data-client-config="'+id+'"]');
+    await expect(root.locator('.accounts-management').first()).toBeVisible();
+    await root.locator('details').evaluateAll(nodes=>nodes.forEach(node=>{node.open=true;}));
+    const pages=id==='codex'?['.accounts-native-runtime','.accounts-management']:['.accounts-management'];
+    for(const [width,language] of [[1100,'zh'],[820,'en']]){
+      await page.setViewportSize({width,height:920});
+      await page.locator('[data-set-language="'+language+'"]').click();
+      const distances=await root.locator(pages.map(scope=>scope+' button:visible').join(',')).evaluateAll(nodes=>{
+        const gaps=[];
+        for(const button of nodes){
+          const next=nodes.find(node=>node!==button&&node.parentElement===button.parentElement&&
+            (button.compareDocumentPosition(node)&Node.DOCUMENT_POSITION_FOLLOWING));
+          if(!next||button.closest('form,.accounts-card-footer'))continue;
+          const a=button.getBoundingClientRect(),b=next.getBoundingClientRect();
+          gaps.push({first:button.innerText,second:next.innerText,gap:Math.max(b.left-a.right,b.top-a.bottom)});
+        }
+        return gaps;
+      });
+      if(id==='claude'){
+        const title=await bounds(root.locator('details.account-compact > summary').first());
+        const refresh=await bounds(root.locator('.cli-access-panel > button').first());
+        expect(refresh.y-title.bottom).toBeGreaterThanOrEqual(8);
+      }else{
+        expect(distances.length).toBeGreaterThanOrEqual(id==='codex'?7:1);
+        for(const pair of distances)expect(pair.gap,pair.first+' / '+pair.second).toBeGreaterThanOrEqual(8);
+      }
+      if(id==='codex'&&language==='zh')await root.locator('.accounts-management').screenshot({path:info.outputPath('access-actions.png')});
+    }
+    await page.locator('.client-config-back').click();
+    await page.locator('[data-set-language="zh"]').click();
+  }
   await done();
 });
 
