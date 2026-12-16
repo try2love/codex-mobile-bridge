@@ -169,7 +169,7 @@ class CloudSessionLifetimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['values'], {'appearance': {'fontSize': 22}})
         self.assertEqual(self.gateway.display_preferences.snapshot()['values'], result['values'])
         self.assertEqual((await self.forward())['displayPreferences'],
-                         {'version': 1, 'gatewayId': self.gateway.auth.gateway_id, 'sync': True})
+                         {'version': 1, 'gatewayId': self.gateway.auth.gateway_id, 'sync': True, 'sessionLists': True})
         self.set_access(False)
         with self.assertRaises(PermissionError):
             await self.forward('POST', path, payload)

@@ -264,7 +264,8 @@ class SavedAsyncQuestionTests(unittest.TestCase):
     def test_ssh_injected_store_reads_same_evidence_without_installed_package(self):
         self.question()
         self.save()
-        def read(alias, source, timeout):
+        def read(alias, source, timeout, *, control=None):
+            self.assertIsNone(control)
             source = 'import os\nos.environ["CODEX_HOME"]=' + repr(str(self.root)) + '\n' + source
             result = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-I', '-'], input=source,
                                     capture_output=True, text=True, encoding='utf-8', check=True)

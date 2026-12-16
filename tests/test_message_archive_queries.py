@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class MessageArchiveQueries(unittest.TestCase):
     def test_retained_storage_measures_payload_per_account(self):
-        swift = (ROOT / 'mobile/ios/BridgePreview/OfflineArchive.swift').read_text()
-        java = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/OfflineArchive.java').read_text()
+        swift = (ROOT / 'mobile/ios/BridgePreview/OfflineArchive.swift').read_text(encoding='utf-8')
+        java = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/OfflineArchive.java').read_text(encoding='utf-8')
         schema = [s for s in swift.splitlines() if s.strip().startswith('CREATE ') and 'IF NOT EXISTS' in s]
         ios = swift.split('func summary(', 1)[1].split('let bytes = try rows("""', 1)[1].split('"""', 1)[0]
         android = ''.join(re.findall(r'"([^"]+)"', java.split('long bytes=DatabaseUtils.longForQuery(db,', 1)[1].split(',new String[]', 1)[0]))
@@ -27,8 +27,8 @@ class MessageArchiveQueries(unittest.TestCase):
                 self.assertEqual(db.execute(query, (3,) * 4).fetchone(), (0,))
 
     def test_native_schema_and_bounded_recent_lookup(self):
-        swift = (ROOT / 'mobile/ios/BridgePreview/OfflineArchive.swift').read_text()
-        java = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/OfflineArchive.java').read_text()
+        swift = (ROOT / 'mobile/ios/BridgePreview/OfflineArchive.swift').read_text(encoding='utf-8')
+        java = (ROOT / 'mobile/android/src/io/github/try2love/codexbridge/OfflineArchive.java').read_text(encoding='utf-8')
         schema = [line.strip() for line in swift.splitlines()
                   if line.strip().startswith('CREATE ') and 'IF NOT EXISTS' in line]
         names = ('archive_records', 'archive_parts', 'archive_deleted', 'turns_recent', 'turns_legacy')

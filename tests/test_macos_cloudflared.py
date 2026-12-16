@@ -57,10 +57,12 @@ class MacCloudflaredTests(unittest.TestCase):
 
     def test_compiled_binary_with_a_newer_floor_is_rejected(self):
         with patch.object(build, 'urlopen', return_value=io.BytesIO(self.data)), \
+                patch.object(build, 'minimum_version', return_value='13.0'), \
                 patch.object(build.subprocess, 'run'), \
-                patch.object(build, 'verify_binary', side_effect=ValueError('requires macOS 15.0')):
+                patch.object(build, 'verify_binary', side_effect=ValueError('requires macOS 15.0')) as verify:
             with self.assertRaisesRegex(ValueError, 'requires macOS 15.0'):
                 build.build(self.lock, 'amd64', self.root/'cache', self.target)
+        verify.assert_called_once_with(self.target, '13.0')
 
 
 if __name__ == '__main__':

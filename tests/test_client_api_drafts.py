@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from bridge.clients.manager import DesktopSessions
 from bridge.clients.zcode.accounts import ZCodeAccounts
+from bridge.features.accounts.desktop_login import DesktopLogins
 
 
 class LoginClientTests(unittest.TestCase):
@@ -19,6 +20,7 @@ class LoginClientTests(unittest.TestCase):
         manager._require_client_settings = Mock()
         manager.config = {}
         manager.client_lock = threading.RLock()
+        manager.desktop_logins = DesktopLogins()
         manager._changing = Mock(side_effect=lambda *args, **kwargs: nullcontext())
         manager._descriptor = Mock(side_effect=lambda provider: {'id': provider, 'installed': True})
         self.request = {'action': 'accounts', 'operation': 'open-client', 'provider': 'claude'}

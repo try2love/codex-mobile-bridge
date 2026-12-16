@@ -2,6 +2,7 @@ import base64
 import copy
 import http.client
 import json
+import os
 import time
 import unittest
 import uuid
@@ -375,6 +376,8 @@ class UploadActivityTests(unittest.TestCase):
         workspace.mkdir(exist_ok=True)
         image = workspace / 'earlier.png'
         image.write_bytes(PNG)
+        # Artifact IDs use host-normalized paths. Desktop previews use the resolved path spelling.
+        artifact_id = hashlib.sha256(os.path.normcase(str(image.resolve())).encode()).hexdigest()
         identifier = hashlib.sha256(str(image.resolve()).encode()).hexdigest()
         viewed = self.root / 'viewed.png'
         viewed.write_bytes(PNG)
@@ -389,14 +392,14 @@ class UploadActivityTests(unittest.TestCase):
                              'turnsPagination': {'hasLoadedOldest': False}}
             session.set_history({'id': THREAD, 'cwd': str(workspace), 'turns': [saved, last]})
             session.changed()
-        self.assertEqual(self.bridge.artifact(THREAD, identifier)['path'], image)
+        self.assertEqual(self.bridge.artifact(THREAD, artifact_id)['path'], image)
         for key, target in ((identifier, image), (view_id, viewed)):
             self.assertEqual(Path(self.bridge.desktop_image_preview(THREAD, key)[0]['previewPath']), target)
         with session.condition:
             session.state['turns'].insert(0, dict(saved, items=[]))
             session.changed()
         with self.assertRaises(KeyError):
-            self.bridge.artifact(THREAD, identifier)
+            self.bridge.artifact(THREAD, artifact_id)
         for key in (view_id, identifier):
             with self.assertRaises(KeyError):
                 self.bridge.desktop_image_preview(THREAD, key)

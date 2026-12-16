@@ -26,6 +26,7 @@ class PrivateCallerTests(unittest.TestCase):
             with patch.object(host.sys, 'platform', 'linux'), \
                     patch.object(host, 'platform_pipe', return_value=native), \
                     patch.object(host.os, 'getuid', return_value=501, create=True), \
+                    patch.object(socket, 'AF_UNIX', 1, create=True), \
                     patch.object(socket, 'SO_PEERCRED', 17, create=True), \
                     patch.object(socket, 'fromfd', create=True) as fromfd, \
                     patch.object(Path, 'read_bytes', return_value=('\0'.join(argv) + '\0').encode()) as cmdline:

@@ -323,6 +323,13 @@ assert sys.stdin.read()==''
             path = directory/'.gemini'/accounts.TOKEN_FILES[1]
             path.parent.mkdir(parents=True)
             path.write_text(token)
+            if not hasattr(os, 'getuid'):
+                uid = patch.object(os, 'getuid', return_value=path.stat().st_uid, create=True)
+                uid.start()
+                self.addCleanup(uid.stop)
+            with patch.object(os, 'getuid', return_value=path.stat().st_uid + 1):
+                with self.assertRaises(ValueError):
+                    login._new_identity(directory)
             grant = login._new_identity(directory)
             identifier = store.add_login('test', grant)
             self.assertEqual(identifier, store.add_login('different', grant))

@@ -17,6 +17,7 @@ from unittest import mock
 import uuid
 from pathlib import Path, PureWindowsPath
 
+from bridge.clients.antigravity.accounts import AntigravityAccounts
 from bridge.clients.antigravity.adapter import Antigravity
 from bridge.clients.antigravity.hook_ipc import HookIPCServer, _write_frame
 from bridge.clients.antigravity.setup import PRE_TOOL_MATCHER, disable_plugin, ensure_plugin, inspect_plugin
@@ -388,14 +389,17 @@ class AntigravitySafetyTests(unittest.TestCase):
         manager = DesktopSessions(self.directory)
         self.addCleanup(manager.close)
         with mock.patch.object(manager.adapters['antigravity'].cli, 'available', return_value=False), \
-                mock.patch.object(manager, '_account_store', side_effect=AssertionError('wrong account store')):
+                mock.patch.object(manager, '_account_store', wraps=manager._account_store) as lookup:
             value = manager.client_accounts('antigravity', {'operation': 'list'})
+            lookup.assert_called_once_with('antigravity')
+            self.assertIsInstance(manager.account_stores[('antigravity', str(self.home))], AntigravityAccounts)
             self.assertEqual(value['accounts'], [])
             self.assertEqual(value['provider'], 'antigravity')
             self.assertFalse(value['canSwitch'])
             for operation in ('import-current', 'save-api'):
                 with self.assertRaisesRegex(ValueError, '原客户端'):
                     manager.client_accounts('antigravity', {'operation': operation})
+            self.assertTrue(all(call == mock.call('antigravity') for call in lookup.call_args_list))
 
     def test_account_model_directory_groups_sources_without_history(self):
         adapter = self.adapter()

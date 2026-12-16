@@ -55,7 +55,7 @@ class ClaudeCliHistory(unittest.TestCase):
     def test_live_recent_page_does_not_reappend_persisted_stream_prefix(self):
         self.write(1000)
         events = [json.loads(line) for line in self.path.read_text().splitlines()][1:]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events, pending={}, active=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
@@ -89,7 +89,7 @@ class ClaudeCliHistory(unittest.TestCase):
                      'input': {'taskId': '7', 'status': 'completed'}}]}},
             {'type': 'result', 'uuid': 'finished', 'subtype': 'success', 'is_error': False,
              'num_turns': 1, 'modelUsage': {'model-a': {'contextWindow': 200}}}]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events,
             pending={'approval': {'request': {'tool_name': 'Bash'}}}, active=True,
             catalog={}, model=None, permission=None)
@@ -108,7 +108,7 @@ class ClaudeCliHistory(unittest.TestCase):
     def test_live_events_without_a_saved_identity_match_are_preserved(self):
         self.write(80)
         events = [{'type': 'assistant', 'message': {'role': 'assistant', 'content': 'not saved'}}]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events, pending={}, active=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
@@ -126,7 +126,7 @@ class ClaudeCliHistory(unittest.TestCase):
         result = lambda rid: {'type': 'result', 'uuid': rid, 'subtype': 'success',
                               'is_error': False, 'num_turns': 1}
         events = [saved[0], result('R1'), saved[1], result('R2')]
-        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None,
+        owned = SimpleNamespace(origin=self.origin, process=Mock(), error=None, finished=False,
             condition=threading.Condition(), events=events, pending={}, active=False,
             catalog={}, model=None, permission=None)
         owned.process.poll.return_value = None
