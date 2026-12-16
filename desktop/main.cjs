@@ -412,6 +412,30 @@ function register(){
         action==='devices'&&(directory!==undefined||payload?.action!=='list'))&&directory!==dataDir)
       throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='save'&&(payload?.passwordChange||payload?.auth?.password))throw Error('请在登录验证中单独修改密码。');
+    if(action==='desktop-sessions'&&payload?.action==='accounts'&&typeof payload.operation==='string'&&payload.operation.startsWith('login-')){
+      if(updater?.busy)throw Error('正在更新应用，请稍候。');
+      if(payload.provider==='zcode'){
+        const service=officialService();
+        try{
+          const result=await service.enrollment(payload);
+          if(service!==officialRemote||service.disposed||directory!==dataDir)throw Error('官方远控配置已变化，请刷新后重试');
+          return result;
+        }catch(error){
+          const safe=['登录方式未通过验证','登录已过期，请重新登录','请先完成或取消正在进行的登录','官方远控配置已变化，请刷新后重试',
+            '请先在连接设置中保存本机官方远控链接','请先断开官方远控并关闭登录窗口','此账号下未找到链接对应的本机设备'];
+          throw Error(safe.includes(error.message)?error.message:'官方远控账号操作失败，请重试');
+        }
+      }
+      if(payload.operation==='login-open'){
+        if(payload.provider!=='deepseek')throw Error('登录方式未通过验证');
+        const result=await worker(action,payload);
+        if(directory!==dataDir||typeof result?.url!=='string'||result.url.length>8192||
+           !/^https:\/\/platform\.deepseek\.com\/dsh\/authorize(?:\?[^\\#\s]*)?$/.test(result.url))
+          throw Error('登录方式未通过验证');
+        try{await shell.openExternal(result.url);}catch{throw Error('无法打开登录页，请重试');}
+        return {opened:true};
+      }
+    }
     if(action==='desktop-sessions'&&payload?.action?.startsWith('zcode-official-')){
       if(updater?.busy)throw Error('正在更新应用，请稍候。');
       const service=officialService();

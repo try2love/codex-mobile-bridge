@@ -91,6 +91,17 @@ async function openClients(page, browserName) {
         if(request.action==='status')return {backends:{}};
         if(request.action==='list'||request.action==='clients'){calls.inventory++;return inventory();}
         if(request.action==='accounts')calls.providers.push(structuredClone(request));
+        if(request.action==='accounts'&&request.operation?.startsWith('login-')){
+          const {provider,operation,id,name}=request;
+          const logins=fixture.logins??={};
+          if(operation==='login-start')return logins[provider]={phase:'waiting',id:provider+'-1',name,
+            loginMethod:request.loginMethod||provider,canOpen:provider==='deepseek'||provider==='zcode'};
+          if(operation==='login-open')return {opened:true};
+          if(operation==='login-cancel')return logins[provider]={phase:'cancelled',id};
+          if(operation==='login-apply')Object.assign(logins[provider].accounts.find(a=>a.id===id),{inUse:true,canRefresh:false});
+          if(operation==='login-remove')logins[provider].accounts=logins[provider].accounts.filter(a=>a.id!==id);
+          return logins[provider]||{};
+        }
         if(request.action==='accounts'&&fixture.providerState?.[request.provider])return fixture.providerState[request.provider];
         if(request.action==='accounts')return request.provider==='deepseek'?{accounts:[wallet],activeIds:[wallet.id],capabilities:{quota:true}}:{accounts:[],activeIds:[],capabilities:{quota:false}};
         if(request.action==='scan'){
@@ -801,6 +812,8 @@ test('desktop enrollment respects each client protocol, native sign-in and read-
   };
   const back=()=>page.locator('.client-config-back').click();
   const ds=await manage('deepseek');
+  await expect(ds.locator('[data-enroll=official]')).toHaveAttribute('aria-pressed','true');
+  await ds.locator('[data-enroll=native]').click();
   await ds.getByRole('button',{name:'打开客户端'}).click();
   await expect(ds.getByText('客户端已在运行，请在原客户端登录。')).toBeVisible();
   await ds.getByRole('button',{name:'已登录，刷新'}).click();
@@ -841,9 +854,10 @@ test('desktop enrollment respects each client protocol, native sign-in and read-
   const ag=await manage('antigravity');
   await expect(ag.locator('[data-enroll=api]')).toBeHidden();
   await expect(ag.locator('[data-enroll=json]')).toBeHidden();
+  await expect(ag.locator('[data-enroll=official]')).toBeHidden();
   await expect(ag.getByText(/Google/)).toBeVisible();
   await ag.getByRole('button',{name:'保存当前账号'}).click();
-  const changes=await page.evaluate(()=>fixture.calls.providers.filter(v=>!['details','list'].includes(v.operation)));
+  const changes=await page.evaluate(()=>fixture.calls.providers.filter(v=>!['details','list','login-status'].includes(v.operation)));
   expect(changes).toMatchObject([
     {action:'accounts',provider:'deepseek',operation:'open-client'},
     {provider:'deepseek',operation:'import-current',kind:'official'},
@@ -1364,5 +1378,91 @@ test('inventory refresh updates only changed rows without losing focus', async (
   await expect(row(page,'claude')).toHaveCount(0);await expect(row(page,'antigravity')).toBeVisible();
   await expect(gear).toBeFocused();
   expect(await page.locator('#client-overview li').last().getAttribute('data-client-id')).toBe('codex');
+  await done();
+});
+
+test('official desktop sign-in keeps existing accounts and activates remote access only on request',async({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
+    window.bridgeDesktop.platform='darwin';
+    fixture.providerState={};
+    for(const id of ['deepseek','claude','zcode','antigravity']){
+      fixture.providerState[id]={accounts:[{id:'first',kind:'official',name:'Current',saved:true,canReadQuota:false}],
+        activeIds:['first'],canImport:true,capabilities:{addApi:id!=='antigravity',quota:false}};
+    }
+    fixture.pushClients();
+  });
+  for(const id of ['deepseek','claude','antigravity','zcode']){
+    await row(page,id).locator('[data-manage-client]').click();
+    if(id==='zcode')await page.locator('[data-client-tab=accounts]').click();
+    const context=page.locator('[data-client-config="'+id+'"]'),add=page.locator('[data-client-add]');
+    await add.click();
+    const box=context.locator('.accounts-management .enroll-official');
+    await expect(box).toBeVisible();
+    if(id==='zcode')await box.locator('[data-method=bigmodel]').click();
+    await box.locator('input').fill('Secondary');
+    await box.getByRole('button',{name:'登录新账号'}).click();
+    await expect(box.getByRole('button',{name:'取消登录'})).toBeEnabled();
+    if(id==='deepseek'||id==='zcode'){
+      await expect.poll(()=>page.evaluate(id=>fixture.calls.providers.filter(v=>v.provider===id&&v.operation==='login-open').length,id)).toBe(1);
+      await expect(box.getByRole('button',{name:'重新打开登录页'})).toBeEnabled();
+    }else await expect(box.getByRole('button',{name:'重新打开登录页'})).toBeHidden();
+    if(id==='claude'){
+      await expect(box.getByRole('status')).toContainText('只退出新开的 Claude');
+      await box.getByRole('button',{name:'取消登录'}).click();
+      await expect(box.getByRole('button',{name:'登录新账号'})).toBeEnabled();
+    }else{
+      if(id==='deepseek'){
+        await context.locator('.accounts-management .enroll-panel > summary').click();
+        await add.click();
+        await expect(box.getByRole('button',{name:'取消登录'})).toBeEnabled();
+        await expect(box.locator('input')).toHaveValue('Secondary');
+      }
+      await page.evaluate(id=>{
+        const state=fixture.logins[id];
+        Object.assign(state,{phase:'complete',savedId:'added',canOpen:false});
+        if(id==='zcode')state.accounts=[{id:'added',provider:'bigmodel',name:'Remote test'}];
+        else fixture.providerState[id].accounts.push({id:'added',kind:'official',name:'Secondary',saved:true,canReadQuota:false});
+      },id);
+      if(id==='zcode'){
+        const saved=context.locator('.enroll-remotes');
+        await expect(saved.getByText('Remote test · BigModel')).toBeVisible();
+        await context.locator('.accounts-management .enroll-panel > summary').click();
+        await expect(saved.getByRole('button',{name:'用于官方远控'})).toBeEnabled();
+        page.once('dialog',dialog=>dialog.accept());
+        await saved.getByRole('button',{name:'用于官方远控'}).click();
+        await expect(saved.getByText('已选择',{exact:true})).toBeVisible();
+        await page.evaluate(()=>{fixture.logins.zcode.accounts[0].canRefresh=true;});
+        await add.click();
+        const renew=saved.getByRole('button',{name:'更新授权'});
+        await expect(renew).toBeEnabled();
+        await expect(saved.getByRole('button',{name:'移除账号'})).toHaveCount(0);
+        page.once('dialog',dialog=>dialog.dismiss());
+        await renew.click();
+        await expect(renew).toBeEnabled();
+        page.once('dialog',dialog=>dialog.accept());
+        await renew.click();
+        await expect(renew).toHaveCount(0);
+      }else{
+        await expect(box.getByRole('status')).toContainText('已保存');
+        await expect(context.locator('.accounts-client-card.is-current').getByText('Current',{exact:true})).toBeVisible();
+        await expect(context.locator('.accounts-client-card').getByText('Secondary',{exact:true})).toBeVisible();
+      }
+    }
+    await page.setViewportSize({width:820,height:850});
+    await page.locator('[data-set-language=en]').click();
+    await expect(box.getByRole('button',{name:'Sign in to a new account'})).toBeVisible();
+    expect(await box.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+    await page.screenshot({path:info.outputPath(id+'-official.png')});
+    await page.locator('[data-set-language=zh]').click();
+    await page.locator('.client-config-back').click();
+  }
+  const calls=await page.evaluate(()=>fixture.calls.providers);
+  expect(calls.filter(c=>c.operation==='login-start').map(c=>c.provider)).toEqual(['deepseek','claude','antigravity','zcode']);
+  expect(calls.filter(c=>c.operation==='login-open').map(c=>c.provider)).toEqual(['deepseek','zcode']);
+  expect(calls.find(c=>c.operation==='login-start'&&c.provider==='zcode').loginMethod).toEqual('bigmodel');
+  expect(calls.filter(c=>c.operation==='login-apply')).toHaveLength(2);
+  expect(calls.some(c=>['switch','import-current','save-api'].includes(c.operation))).toBe(false);
   await done();
 });

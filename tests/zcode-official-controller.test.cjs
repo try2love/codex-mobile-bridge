@@ -368,3 +368,145 @@ test('Mac migration preserves an externally replaced key and the original login 
  await assert.rejects(c.migrateLogin());assert.deepEqual(fs.readFileSync(c.authFile),original);assert.equal(c.auth,null);
  assert.deepEqual(fs.readFileSync(path.join(c.profile,'.credential-vault/key')),foreign);
 });
+
+function relayFixture(t,options={}){
+ const {RelayAccounts}=require('../desktop/features/zcode-official/accounts.cjs');
+ const service=fixture(t),links=[],requests=[];
+ service.electron.shell={openExternal:async url=>{links.push(url);}};
+ const ready={status:'ready',user:{user_id:'secondary',name:'Remote'},token:'fixture-new',zai:{access_token:'not-needed'}};
+ const remote=options.devices||[{device_sid:'native-session',device_mid:'this-machine'}];
+ const start={authorize_url:'https://chat.z.ai/api/oauth/authorize?state=nonce&redirect_uri='+encodeURIComponent('https://zcode.z.ai/api/v1/oauth/cli/callback/zai'),
+   flow_id:'current',server_time:100,expires_at:240,poll_interval_sec:2};
+ const fetcher=async(url,init)=>{
+   assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');assert.equal(init.credentials,'omit');
+   requests.push({url,init});
+   let data;
+   if(url.endsWith('/init'))data={...start,...options.start};
+   else if(url.endsWith('/device'))data=options.verify?await options.verify():remote;
+   else if(url.endsWith('/poll/current'))data=options.poll?await options.poll():ready;
+   else throw Error('unexpected request');
+   return Response.json({code:0,data});
+ };
+ const accounts=service.enrollments=new RelayAccounts(service,{fetcher,wait:async()=>{}});
+ const request=(operation,values={})=>service.enrollment({action:'accounts',provider:'zcode',operation,...values});
+ t.after(()=>service.dispose());
+ return {request,accounts,service,requests,links,ready,start};
+}
+test('relay authorization saves a private inactive account and checks the exact local link on selection',async t=>{
+ let finish;
+ const paused=new Promise(resolve=>{finish=resolve;});
+ const {request,service,requests,links,accounts,ready}=relayFixture(t,{poll:()=>paused});
+ service.save(link);
+ const current={jwt:'fixture-current',provider:'zai',link};
+ service.auth=current;
+ const previous=await service.electron.safeStorage.encryptStringAsync(JSON.stringify(current));
+ fs.writeFileSync(service.authFile,previous);
+ const runtime=service.runtime={dispose(){throw Error('must not disconnect');}};
+ const attempt=await request('login-start',{name:'Second',loginMethod:'zai'});
+ await new Promise(setImmediate);
+ assert.equal((await request('login-status')).phase,'waiting');
+ assert.equal(links.length,0);
+ await request('login-open',{id:attempt.id});
+ assert.equal(links.length,1);
+ await assert.rejects(request('login-start',{loginMethod:'zai'}),/正在进行/);
+ finish(ready);await accounts.task.done;
+ const status=await request('login-status',{id:attempt.id});
+ assert.equal(status.phase,'complete');
+ assert.equal(status.accounts[0].name,'Second');
+ assert.equal(status.accounts[0].inUse,false);
+ assert.doesNotMatch(JSON.stringify([attempt,status]),/nonce|fixture-|not-needed|authorize_url|secondary/);
+ assert.doesNotMatch(fs.readFileSync(accounts.file,'utf8'),/not-needed/);
+ assert.deepEqual(fs.readFileSync(service.authFile),previous);
+ assert.equal(service.auth,current);assert.equal(service.runtime,runtime);
+ const entry={id:status.savedId};
+ await assert.rejects(request('login-apply',entry),/断开/);
+ assert.equal(requests.length,2);
+ assert.match(requests[0].init.headers.Authorization,/^Bearer [a-f0-9]{64}$/);
+ assert.equal(requests[1].init.headers.Authorization,requests[0].init.headers.Authorization);
+ assert.deepEqual(JSON.parse(requests[0].init.body),{provider:'zai'});
+ service.runtime=null;
+ const reloaded=new service.constructor({profile:service.profile,electron:service.electron});
+ assert.equal((await reloaded.enrollment({action:'accounts',provider:'zcode',operation:'login-status'})).accounts.length,1);
+ const result=await request('login-apply',entry);
+ assert.equal(result.accounts[0].inUse,true);assert.equal(service.auth.jwt,ready.token);
+ assert.equal(requests[2].url,'https://zcode.z.ai/api/v1/remote/device');
+ assert.equal(requests[2].init.headers.Authorization,'Bearer fixture-new');assert.equal(requests.length,3);
+ assert.equal(service.runtime,null);
+ await assert.rejects(request('login-remove',entry),/变化/);
+ await service.forget();
+ assert.equal((await request('login-remove',entry)).accounts.length,0);
+});
+test('renewing the selected account requires explicit verification before using the new authorization',async t=>{
+ const {request,service,accounts,ready}=relayFixture(t);
+ service.save(link);
+ await request('login-start',{loginMethod:'zai'});await accounts.task.done;
+ const {savedId:id}=await request('login-status');
+ await request('login-apply',{id});
+ const previous=fs.readFileSync(service.authFile);
+ ready.token='fixture-refreshed';
+ await request('login-start',{loginMethod:'zai'});await accounts.task.done;
+ const updated=await request('login-status');
+ assert.equal(updated.accounts.length,1);
+ assert.equal(updated.accounts[0].id,id);
+ assert.equal(updated.accounts[0].inUse,true);
+ assert.equal(updated.accounts[0].canRefresh,true);
+ assert.doesNotMatch(JSON.stringify(updated),/fixture-/);
+ assert.deepEqual(fs.readFileSync(service.authFile),previous);
+ assert.equal(service.auth.jwt,'fixture-new');
+ await assert.rejects(request('login-remove',{id}),/变化/);
+ assert.equal((await request('login-apply',{id})).accounts[0].canRefresh,false);
+ assert.equal(service.auth.jwt,ready.token);
+});
+test('relay profile rejects invalid callbacks and expired flow data before opening a browser',async t=>{
+ const {service,start}=relayFixture(t);
+ const big='https://bigmodel.cn/login?state=n&redirect='+encodeURIComponent('https://zcode.z.ai/api/v1/oauth/cli/callback/bigmodel');
+ assert.equal(service.loginPage(big,'bigmodel'),big);
+ for(const value of [big,start.authorize_url.replace('chat.z.ai','elsewhere.invalid'),
+    start.authorize_url.replace('zcode.z.ai','elsewhere.invalid'),start.authorize_url+'&state=other',
+    start.authorize_url.replace('callback%2Fzai','callback%2Fbigmodel')]){
+   assert.throws(()=>service.loginPage(value,'zai'),/未通过/);
+ }
+ for(const options of [{expires_at:100},{poll_interval_sec:0},{authorize_url:big},{flow_id:'..'}]){
+   const {request,links,accounts,requests}=relayFixture(t,{start:options});
+   await request('login-start',{loginMethod:'zai'});await accounts.task.done;
+   assert.equal((await request('login-status')).phase,'failed');
+   assert.deepEqual(links,[]);assert.equal(requests.length,1);
+   assert.equal(fs.existsSync(accounts.file),false);
+ }
+});
+test('relay sign-in cancellation and a late callback never persist credentials',async t=>{
+ let finish;
+ const paused=new Promise(resolve=>{finish=resolve;});
+ const {request,accounts,ready}=relayFixture(t,{poll:()=>paused});
+ const {id}=await request('login-start',{loginMethod:'zai'});
+ await new Promise(setImmediate);
+ await assert.rejects(request('login-cancel',{id:'old'}),/过期/);
+ await request('login-cancel',{id});
+ finish(ready);await accounts.task.done;
+ assert.equal((await request('login-status')).phase,'cancelled');
+ assert.equal(fs.existsSync(accounts.file),false);
+ await assert.rejects(request('login-open',{id}),/过期/);
+ await assert.rejects(request('login-start',{loginMethod:'zai',entry:'foreign'}),/未通过/);
+});
+test('relay credentials and device ownership cannot cross profiles or override a live connection',async t=>{
+ for(const devices of [[],[{device_sid:'other',device_mid:'this-machine'}],
+      [{device_sid:'native-session',device_mid:'this-machine'},{device_sid:'native-session',device_mid:'this-machine'}]]){
+   const {service,request,accounts}=relayFixture(t,{devices});
+   await request('login-start',{loginMethod:'zai'});await accounts.task.done;
+   const {savedId:id}=await request('login-status');
+   await assert.rejects(request('login-apply',{id}),/保存本机/);
+   service.save(link);
+   await assert.rejects(request('login-apply',{id}),/本机设备/);
+   assert.equal(fs.existsSync(service.authFile),false);assert.equal(service.auth,null);
+ }
+ let change;
+ const {service,request,accounts}=relayFixture(t,{verify:()=>{change();return [{device_sid:'native-session',device_mid:'this-machine'}];}});
+ service.save(link);
+ await request('login-start',{loginMethod:'zai'});await accounts.task.done;
+ const {savedId:id}=await request('login-status');
+ change=()=>service.save(link+'&name=new');
+ await assert.rejects(request('login-apply',{id}),/变化/);
+ change=()=>{service.connecting=Promise.resolve();};
+ await assert.rejects(request('login-apply',{id}),/断开/);
+ assert.equal(fs.existsSync(service.authFile),false);
+});

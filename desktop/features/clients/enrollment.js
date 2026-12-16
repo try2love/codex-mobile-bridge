@@ -3,6 +3,36 @@
 // Desktop-only enrollment controls, mounted on the existing account and switch transactions.
 const ClientEnrollment=(()=>{
   Object.assign(BridgeI18n.dictionary,{
+    '用此电脑的浏览器授权 DeepSeek。登录完成后，当前接入保持不变。':'Authorize DeepSeek in your browser. Your current account stays active.',
+    '在独立窗口登录 Claude，建议使用邮箱验证码。登录完成后，只退出新窗口所属的 Claude 实例。':'Sign in to the new Claude window, preferably with an email code. When done, quit only that instance.',
+    '在浏览器中登录个人 Google 账号。此方式使用本机 Antigravity CLI，现有登录保持不变。':'Sign in to a personal Google account in your browser using the installed Antigravity CLI. Your current sign-in stays active.',
+    '添加用于官方远控的账号。桌面应用的登录可在“当前接入”中保存。':'Add an account for Official Remote. Save your desktop sign-in under Current access.',
+    '登录后只退出新开的 Claude 实例，网关将自动保存。':'After signing in, quit only the new Claude instance to save it automatically.',
+    '在浏览器中完成授权，返回后可继续使用当前账号。':'Finish authorization in your browser. Your current account will stay active.',
+    '已保存远控账号，当前连接保持不变。':'Remote account saved. Your current connection is unchanged.',
+    '已选择远控账号，可在连接设置中连接。':'Remote account selected. Connect in Connection settings.',
+    '用于官方远控':'Use for Official Remote','远控账号':'Remote accounts','已选择':'Selected',
+    '更新授权':'Update authorization',
+    '使用新授权连接官方远控？网关将先验证本机设备。':'Use the new authorization for Official Remote? The gateway will verify this device first.',
+    '从网关移除此远控账号？':'Remove this remote account from the gateway?',
+    '切换官方远控使用的账号？网关将先验证本机设备。':'Change the account for Official Remote? The gateway will verify this device first.',
+    '重新打开登录页':'Reopen sign-in page','检查登录状态':'Check sign-in status','移除账号':'Remove account',
+    '未能打开独立登录窗口，请重试':'Could not open a separate sign-in window. Try again.',
+    '请正常退出独立登录窗口后重试':'Quit the separate sign-in window and try again.',
+    '此系统暂不支持独立 Claude 登录窗口':'Separate Claude sign-in windows are unavailable on this system.',
+    '此系统暂不支持隔离 Google 登录':'Isolated Google sign-in is unavailable on this system.',
+    '未找到支持独立登录的 Antigravity CLI':'An Antigravity CLI with isolated sign-in was not found.',
+    '未收到独立 Google 登录，请重试':'No new Google sign-in was received. Try again.',
+    '账号操作正在进行，请稍后重试':'Another account operation is in progress. Try again shortly.',
+    '登录未完成，请重新添加':'Sign-in did not finish. Add the account again.',
+    '无法打开登录页，请重试':'Unable to open the sign-in page. Try again.',
+    '官方远控配置已变化，请刷新后重试':'Official Remote settings changed. Refresh and try again.',
+    '请先在连接设置中保存本机官方远控链接':'Save the Official Remote link for this computer in Connection settings first.',
+    '请先断开官方远控并关闭登录窗口':'Disconnect Official Remote and close the sign-in window first.',
+    '此账号下未找到链接对应的本机设备':'The device in this link was not found in this account.',
+    '官方远控账号操作失败，请重试':'The remote account operation failed. Try again.',
+    'ZCode 登录目录或密钥已变化，请重新保存账号':'The ZCode profile or its key changed. Save the account again.',
+    'ZCode 登录目录已变化，请重新保存账号':'The ZCode profile changed. Save the account again.',
     '添加方式':'Add using','API 配置':'API setup','从本机导入':'Local import','本机配置':'Local profile','导入配置':'Import JSON',
     '快速填写':'Presets','使用 DeepSeek 官方 API · api.deepseek.com':'DeepSeek API · api.deepseek.com',
     '选择配置':'Choose configuration','填入 API 配置':'Fill API settings','当前接入已变化，请重新选择配置':'The active profile changed. Select the configuration again.',
@@ -488,6 +518,163 @@ const ClientEnrollment=(()=>{
     }};
   }
 
+  function setupDesktopLogin(panel,editor){
+    const provider=panel.provider,relay=provider==='zcode';
+    const hints={
+      claude:'在独立窗口登录 Claude，建议使用邮箱验证码。登录完成后，只退出新窗口所属的 Claude 实例。',
+      deepseek:'用此电脑的浏览器授权 DeepSeek。登录完成后，当前接入保持不变。',
+      antigravity:'在浏览器中登录个人 Google 账号。此方式使用本机 Antigravity CLI，现有登录保持不变。',
+      zcode:'添加用于官方远控的账号。桌面应用的登录可在“当前接入”中保存。'
+    };
+    const box=node('div',null,'enroll-native enroll-official');
+    const name=node('input'),status=node('p',null,'account-muted'),actions=node('div',null,'account-actions');
+    name.maxLength=80;name.autocomplete='off';
+    status.setAttribute('role','status');
+    let login={},revision=0,timer,loaded=false,busy=false,opened='',failure='',message='',method='zai';
+    const pendingPhase=phase=>['starting','waiting','checking'].includes(phase);
+    const pending=()=>pendingPhase(login.phase);
+    const active=()=>!panel.disposed&&editor.open&&box.isConnected&&!box.classList.contains('enroll-hidden');
+    const methods=group('授权方式'),accounts=node('div',null,'enroll-remotes');
+    if(relay){
+      for(const [id,title] of [['zai','Z.AI'],['bigmodel','BigModel']]){
+        const btn=button(title,()=>{method=id;failure='';message='';render();});
+        btn.dataset.method=id;methods.append(btn);
+      }
+      box.append(methods);
+    }
+    const start=button('登录新账号',()=>request('login-start',{
+      name:name.value.trim(),language:BridgeI18n.language()==='en'?'en':'zh',...(relay?{loginMethod:method}:{})
+    }),'primary');
+    const open=button('重新打开登录页',()=>request('login-open',{id:login.id}));
+    const cancel=button('取消登录',()=>request('login-cancel',{id:login.id}));
+    const refresh=button('检查登录状态',()=>request('login-status'));
+    actions.append(start,open,cancel,refresh);
+    box.append(node('p',hints[provider],'account-muted'),label('接入名称（可选）',name),actions,status);
+    const remoteStatus=node('p',null,'account-muted');
+    if(relay){
+      remoteStatus.setAttribute('role','status');
+      accounts.hidden=true;
+      panel.rows.after(accounts);
+    }
+    editor.append(box);
+    let remoteRead=null;
+    function loadRemotes(){
+      if(!relay||panel.disposed||!panel.value||!panel.root.getClientRects().length||
+          panel.root.closest('.client-pane-hidden')||editor.open||remoteRead===panel.value)return;
+      const expected=remoteRead=panel.value,current=revision;
+      panel.request({action:'login-status'}).then(result=>{
+        if(!panel.disposed&&expected===remoteRead&&current===revision&&!editor.open)remoteRows(result?.accounts);
+      }).catch(()=>{
+        if(current===revision&&expected===remoteRead&&!panel.disposed)remoteRows([],true);
+      });
+    }
+
+    function remoteRows(rows,failed=false){
+      const hide=!rows?.length&&!failed;
+      if(accounts.hidden!==hide)accounts.hidden=hide;
+      accounts.replaceChildren();
+      if(hide)return;
+      if(failed){accounts.append(node('p','官方远控账号操作失败，请重试','account-muted'));return;}
+      accounts.append(node('h4','远控账号'));
+      for(const row of rows){
+        const line=node('div',null,'account-actions'),title=node('strong');
+        title.textContent=row.name+' · '+(row.provider==='zai'?'Z.AI':'BigModel');
+        line.append(title);
+        if(row.inUse){
+          line.append(node('span','已选择','account-muted'));
+          if(row.canRefresh)line.append(button('更新授权',()=>{
+            if(window.confirm(t('使用新授权连接官方远控？网关将先验证本机设备。')))request('login-apply',{id:row.id});
+          }));
+        }else{
+          line.append(button('用于官方远控',()=>{
+            if(window.confirm(t('切换官方远控使用的账号？网关将先验证本机设备。')))request('login-apply',{id:row.id});
+          }),button('移除账号',()=>{
+            if(window.confirm(t('从网关移除此远控账号？')))request('login-remove',{id:row.id});
+          }));
+        }
+        accounts.append(line);
+      }
+      accounts.append(remoteStatus);
+    }
+    function stopTimer(){clearTimeout(timer);timer=null;}
+    async function request(action,fields={}){
+      const remoteAction=relay&&['login-apply','login-remove'].includes(action);
+      const available=()=>remoteAction?!panel.disposed&&accounts.isConnected&&accounts.getClientRects().length:active();
+      if(busy||!available())return;
+      stopTimer();busy=true;loaded=active();failure='';message='';
+      if(relay)text(remoteStatus,'');
+      const current=++revision,generation=panel.generation;
+      const valid=()=>current===revision&&generation===panel.generation&&available();
+      render();
+      try{
+        const next=await panel.request({action,...fields});
+        if(!valid()||action==='login-open')return;
+        const previous=login;
+        login={...next};
+        if(relay){remoteRead=panel.value;remoteRows(login.accounts);}
+        if(action==='login-status'&&!fields.id&&!pending()&&!previous.id&&
+           (login.phase!=='complete'||relay||panel.value?.accounts?.some(row=>row.id===login.savedId)))login={};
+        if(pending()){
+          name.value=login.name||'';
+          if(relay)method=login.loginMethod;
+          if(action==='login-cancel')message='正在取消登录…';
+          else if(login.canOpen&&opened!==login.id&&(action==='login-start'||previous.id===login.id&&opened==='pending')){
+            opened=login.id;
+            await panel.request({action:'login-open',id:login.id});
+          }else if(action==='login-start')opened='pending';
+        }else if(action==='login-apply'){
+          message='已选择远控账号，可在连接设置中连接。';
+          panel.remoteChanged?.();
+        }else if(login.phase==='complete'&&(pendingPhase(previous.phase)||action==='login-start'||login.savedId&&!panel.value?.accounts?.some(row=>row.id===login.savedId))){
+          name.value='';
+          if(!relay){
+            const result=await panel.read();
+            if(valid()&&!panel.busy)panel.accept(result,false);
+          }
+        }
+      }catch(error){
+        if(valid())failure=action==='login-status'?'无法获取登录状态，请刷新后重试':error.message;
+      }finally{
+        if(current===revision){
+          if(remoteAction)text(remoteStatus,failure||message);
+          busy=false;render();
+        }
+      }
+    }
+    function render(){
+      const waiting=pending(),disabled=busy||panel.busy||panel.loading||!panel.value;
+      disable(name,disabled||waiting);disable(start,disabled||waiting);
+      for(const btn of methods.children){
+        disable(btn,disabled||waiting);
+        btn.setAttribute('aria-pressed',String(btn.dataset.method===method));
+      }
+      for(const btn of accounts.querySelectorAll('button'))disable(btn,disabled||waiting);
+      visible(start,!waiting);visible(cancel,waiting);visible(open,waiting&&!!login.canOpen);
+      visible(refresh,!!failure);disable(open,busy);disable(cancel,busy);disable(refresh,busy);
+      const messages={starting:'正在准备登录',checking:'正在核验登录…',cancelled:'登录已取消',
+        waiting:provider==='claude'?'登录后只退出新开的 Claude 实例，网关将自动保存。':'在浏览器中完成授权，返回后可继续使用当前账号。',
+        failed:login.error||'登录未完成，请重新添加',
+        complete:relay?'已保存远控账号，当前连接保持不变。':'账号已保存，可在列表中切换。'};
+      text(status,relay&&remoteStatus.textContent?'':failure||message||messages[login.phase]||'');
+      if(!waiting||busy||!active()){stopTimer();return;}
+      if(!timer)timer=setTimeout(()=>{
+        timer=null;
+        if(!document.hidden&&box.getClientRects().length)request('login-status',{id:login.id});
+        else if(active())render();
+      },failure?3500:1100);
+    }
+    function clear(){
+      revision++;stopTimer();busy=loaded=false;failure=message=opened='';login={};name.value='';method='zai';
+      if(relay){remoteRead=null;text(remoteStatus,'');loadRemotes();}
+    }
+    return {loadRemotes,sync:mode=>{
+      visible(box,mode==='official');
+      if(!active()){if(loaded)clear();return;}
+      if(!loaded&&panel.value)request('login-status');
+      else render();
+    },clear};
+  }
+
   function setupNativeApp(panel,local,guide){
     let busy=false,revision=0;
     const actions=node('div',null,'account-actions'),message=node('p',null,'account-muted');
@@ -632,8 +819,7 @@ const ClientEnrollment=(()=>{
     const native=button(cli?'从本机导入':codex?'本机配置':'当前接入',()=>select('native'));
     const json=button('导入配置',()=>select('json'));
     for(const [name,btn] of Object.entries({official,api,native,json}))btn.dataset.enroll=name;
-    if(codex||cli)options.append(official,api,native,json);
-    else options.append(official,api,json);
+    options.append(official,api,native,json);
     summary.after(options);
     const instructions={
       claude:'在 Claude Desktop 登录后保存当前接入。若使用网关模式，将保存当前 API。',
@@ -641,7 +827,12 @@ const ClientEnrollment=(()=>{
       zcode:'先在 ZCode 登录，回到这里保存官方账号。',deepseek:'先在 DeepSeek 中登录，回到这里保存账号。'
     };
     const nativeApp=!cli&&!codex?setupNativeApp(panel,local,instructions[provider]):null;
-    let active='official',editing='',pendingId='';
+    const platform=window.bridgeDesktop?.platform;
+    const supported=provider==='antigravity'?platform==='darwin':provider!=='claude'||['darwin','win32'].includes(platform);
+    const desktopLogin=nativeApp&&supported?setupDesktopLogin(panel,editor):null;
+    const defaultMode=nativeApp&&!desktopLogin?'native':'official';
+    official.hidden=defaultMode==='native';
+    let active=defaultMode,editing='',pendingId='';
     const isEditing=()=>panel.editId||panel.importId||panel.editing?.id||'';
     const canImport=row=>editor.open&&editor.isConnected&&!editor.hidden&&!isEditing()&&!panel.busy&&!panel.loading&&
       active==='json'&&!!panel.value&&!panel.value.readOnly&&!panel.value.management?.external&&
@@ -701,7 +892,7 @@ const ClientEnrollment=(()=>{
       }
       if(edit!==editing){
         editing=edit;draft.clear();hideKey(fields.key);resetKey();
-        active=edit&&(!codex||panel.kind.value!=='chatgpt')?'api':'official';
+        active=edit&&(!codex||panel.kind.value!=='chatgpt')?'api':defaultMode;
         if(edit)editor.scrollIntoView({block:'nearest'});
       }
       const loginState=value?.enrollment;
@@ -711,17 +902,18 @@ const ClientEnrollment=(()=>{
       }
       if(!pending)pendingId='';
       if(codex&&!pending&&active==='api'&&panel.kind.value!=='api')active='official';
-      if(!canAddApi&&!edit)active='official';
+      if(!canAddApi&&!edit&&active!=='native')active='official';
       if(panel.hint)visible(panel.hint,!!value?.readOnly);
-      if(!editor.open)return;
+      if(!editor.open){desktopLogin?.loadRemotes();return;}
       text(summary,edit?(codex&&panel.kind.value==='chatgpt'?'重新登录':'编辑接入'):'添加接入');
-      visible(options,!edit&&canAddApi&&!pending);
+      visible(options,!edit&&(canAddApi||!!desktopLogin)&&!pending);
+      if(api.hidden===canAddApi)api.hidden=json.hidden=!canAddApi;
       for(const b of options.children){
         b.setAttribute('aria-pressed',String(b.dataset.enroll===active));
         disable(b,panel.busy||draft.busy()||panel.loading&&!codex||pending);
       }
       draft.sync();
-      visible(local,active===(codex||cli?'native':'official'));
+      visible(local,active==='native');
       visible(draft.box,active==='json');
       visible(preset,active==='api'&&!edit);
       if(codex){
@@ -736,13 +928,13 @@ const ClientEnrollment=(()=>{
         cliSource.update();cliLogin.sync(active);
       }
       if(!codex&&!cli){
-        nativeApp.sync();
+        nativeApp.sync();desktopLogin?.sync(active);
         if(panel.importButton)text(panel.importButton,provider==='claude'&&value?.current?.kind==='api'?'保存当前 API':'保存当前账号');
       }
     }
     function clear(){
       draft.clear();hideKey(fields.key);fields.key.value='';resetKey();
-      cliSource?.clear();cliLogin?.clear();login?.clear();nativeApp?.clear();
+      cliSource?.clear();cliLogin?.clear();login?.clear();nativeApp?.clear();desktopLogin?.clear();
       if(codex){
         panel.clearModels();panel.scanSource.input.value='';panel.scanSelection='';panel.scannedSource=null;
         if(isEditing()){panel.resetForm();panel.kind.onchange();}
@@ -753,7 +945,7 @@ const ClientEnrollment=(()=>{
         panel.nameInput.value='';
         if(panel.editing)panel.closeEditor();
       }
-      if(active==='json'||isEditing()||!codex)active='official';
+      if(active==='json'||isEditing()||!codex)active=defaultMode;
       editing='';
     }
     editor.addEventListener('toggle',()=>{
