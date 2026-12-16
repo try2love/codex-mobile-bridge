@@ -353,6 +353,40 @@ test('idle home stays quiet but scanning, failures and desktop restrictions rema
   await done();
 });
 
+test('disabled clients keep settings and switches without initialization prompts', async ({page,browserName}) => {
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    for(const client of fixture.clients.filter(c=>['codex','claude','deepseek','zcode'].includes(c.id))){
+      Object.assign(client,{enabled:false,running:false,connected:false,canInitializeDesktop:true,pipeSupported:true,
+        setupStatus:client.id==='deepseek'?'restart-required':'needs-initialization',connectionState:'needs-initialization',reason:'需要初始化连接'});
+    }
+    fixture.pushClients();
+  });
+  for(const id of ['codex','claude','deepseek','zcode']){
+    const client=row(page,id);
+    await expect(client.getByRole('status')).toHaveText('未启用');
+    await expect(client.getByRole('switch')).toBeEnabled();
+    await expect(client.locator('.client-inline-actions')).toHaveCount(0);
+  }
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await expect(page.locator('#accounts-content .accounts-native-runtime')).toBeVisible();
+  await expect(page.locator('#accounts-content .accounts-runtime-setup:visible')).toHaveCount(0);
+  await expect(page.locator('#client-config-header')).not.toContainText('需要初始化连接');
+  await page.locator('.client-config-back').click();
+  await row(page,'claude').locator('[data-manage-client]').click();
+  await expect(page.locator('[data-desktop-action="setup-claude"]')).toBeHidden();
+  await expect(page.locator('[data-desktop-status="claude"]')).toHaveText('未启用');
+  await page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    fixture.clients.find(client=>client.id==='claude').enabled=true;
+    fixture.pushClients();
+  });
+  await expect(row(page,'claude').getByRole('status')).toHaveText('尚未连接');
+  await expect(row(page,'claude').getByRole('button',{name:'初始化连接',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
 test('gear and identity retain the local access header and the shared account controls', async ({page,browserName}) => {
   const done=await openClients(page,browserName), codex=row(page,'codex');
   const gear=codex.locator('[data-manage-client="codex"][data-manage-kind="settings"]');
