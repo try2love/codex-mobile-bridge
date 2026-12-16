@@ -435,10 +435,18 @@ function register(){
     }
     if(action==='accounts'){
       if(updater?.busy&&payload?.action!=='list')throw Error('正在更新应用，请稍候。');
-      if(payload?.action==='openLogin'){
-        const value=await worker('accounts',{action:'list',...(payload.entry?{entry:payload.entry}:{})}),url=new URL(value.enrollment?.authUrl||'');
-        if(value.enrollment?.phase!=='waiting'||url.protocol!=='https:'||!['auth.openai.com','chatgpt.com','auth0.openai.com'].includes(url.hostname))throw Error('登录已过期，请重新登录');
-        await shell.openExternal(url.href);return value;
+      if(['openLogin','copyLoginCode','copyLoginLink'].includes(payload?.action)){
+        const value=await worker('accounts',{action:'list',...(payload.entry?{entry:payload.entry}:{})});
+        const login=value.enrollment;
+        if(login?.phase!=='waiting'||!login.authUrl||(payload.loginId&&payload.loginId!==login.id))throw Error('登录已过期，请重新登录');
+        const url=new URL(login.authUrl);
+        if(url.protocol!=='https:'||url.username||url.password||url.port||!['auth.openai.com','chatgpt.com','auth0.openai.com'].includes(url.hostname))throw Error('登录已过期，请重新登录');
+        if(payload.action==='copyLoginCode'){
+          if(login.loginMethod!=='chatgptDeviceCode'||!/^[A-Za-z0-9-]{4,32}$/.test(login.userCode||''))throw Error('登录已过期，请重新登录');
+          clipboard.writeText(login.userCode);
+        }else if(payload.action==='copyLoginLink')clipboard.writeText(url.href);
+        else await shell.openExternal(url.href);
+        return value;
       }
     }
     if(action==='desktop-sessions'&&payload?.action==='copy-claude-workspace'){const value=await worker(action,{action:'status'});clipboard.writeText(value.claudeWorkspace);return {copied:true};}

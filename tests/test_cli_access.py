@@ -119,6 +119,26 @@ class CliAccessTests(unittest.TestCase):
                     self.manager.change({**request, **invalid})
             models.assert_not_called()
 
+    def test_claude_model_draft_binds_key_to_endpoint_and_scheme_without_saving(self):
+        identifier = self.save_api()
+        before = {path: path.read_bytes() for path in self.root.rglob('*') if path.is_file()}
+        request = {'provider': 'claude', 'action': 'modelsDraft', 'baseUrl': 'https://fixture.invalid',
+                   'authScheme': 'bearer', 'id': identifier, 'apiKey': ''}
+        with patch('bridge.features.accounts.api_drafts.model_ids', return_value=['model-a']) as models:
+            self.assertEqual(self.manager.change(request), {'models': ['model-a']})
+            models.assert_called_once_with('https://fixture.invalid/v1', 'private-fixture-key',
+                                          headers={'Authorization': 'Bearer private-fixture-key', 'anthropic-version': '2023-06-01'})
+            self.manager.change({**request, 'id': None, 'authScheme': 'x-api-key', 'apiKey': 'draft'})
+            self.assertEqual(models.call_args.kwargs['headers']['x-api-key'], 'draft')
+            for change in ({'baseUrl': 'https://different.invalid'}, {'authScheme': 'x-api-key'},
+                           {'provider': 'codex'}, {'apiFormat': 'openai-responses'}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    self.manager.change({**request, **change})
+            self.assertEqual(models.call_count, 2)
+        with self.assertRaises(ValueError):
+            self.save_api(id=identifier, apiKey='', baseUrl='https://different.invalid')
+        self.assertEqual(before, {path: path.read_bytes() for path in self.root.rglob('*') if path.is_file()})
+
     def test_draft_models_cannot_send_a_saved_key_to_a_changed_url(self):
         self.accounts.assert_editable = Mock()
         self.accounts.api_url = Accounts.api_url

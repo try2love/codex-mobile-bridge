@@ -139,6 +139,8 @@ class CliAccess:
         secret_path = private_dir/'api.json'
         key = value.get('apiKey', '')
         if not key and existing:
+            if url != Accounts.api_url(existing['baseUrl']) or scheme != existing['authScheme']:
+                raise ValueError('修改 API 地址、协议或认证方式后，请重新填写 API Key')
             key = read_json(secret_path, {}).get('key', '')
         if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(c in key for c in '\r\n\x00'):
             raise ValueError('请填写有效 API Key')
@@ -186,9 +188,22 @@ class CliAccess:
             raise ValueError('CLI 接入请求无效')
         provider, action = value['provider'], value.get('action')
         if action == 'modelsDraft':
-            if provider != 'codex' or set(value) - {'provider', 'action', 'id', 'baseUrl', 'apiKey'}:
-                raise ValueError('API 模型查询参数无效')
             from bridge.features.accounts.api_drafts import model_draft
+            allowed = {'provider', 'action', 'id', 'baseUrl', 'apiKey'}
+            if provider == 'claude':
+                if 'authScheme' not in value or set(value) - allowed - {'authScheme'}:
+                    raise ValueError('API 模型查询参数无效')
+                def saved_claude(identifier):
+                    from bridge.features.accounts.cli_sync import LocalCliSync
+                    with self.lock:
+                        row = self._claude_row(identifier)
+                        if row['kind'] != 'api':
+                            raise ValueError('请选择已保存的 API 接入')
+                        return {'baseUrl': row['baseUrl'], 'authScheme': row['authScheme'],
+                                'apiFormat': 'anthropic-messages', 'apiKey': LocalCliSync(self.bridge)._claude_key(row)}
+                return model_draft(value, protocol='anthropic-messages', saved=saved_claude)
+            if set(value) - allowed:
+                raise ValueError('API 模型查询参数无效')
             accounts = self.bridge.accounts
             with accounts.lock:
                 accounts.assert_editable()

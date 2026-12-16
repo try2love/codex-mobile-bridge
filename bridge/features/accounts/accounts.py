@@ -118,6 +118,28 @@ def operation(method=None, *, host=None, project=None, entry_only=False):
     return call
 
 
+def login_challenge(method, flow):
+    """Expose only the official browser link and the one-time code to the desktop."""
+    device = method == 'chatgptDeviceCode'
+    if not isinstance(flow, dict) or flow.get('type', 'chatgpt') != method:
+        raise ValueError('登录方式未通过验证')
+    url = flow.get('verificationUrl' if device else 'authUrl')
+    if not isinstance(url, str) or re.search(r'[\x00-\x20\\\x7f]', url):
+        raise ValueError('登录地址未通过验证')
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.hostname not in ('auth.openai.com', 'chatgpt.com', 'auth0.openai.com')
+            or parsed.username is not None or parsed.port not in (None, 443)):
+        raise ValueError('登录地址未通过验证')
+    result = {'authUrl': url}
+    if device:
+        code = flow.get('userCode')
+        if (not isinstance(flow.get('loginId'), str) or not flow['loginId']
+                or not isinstance(code, str) or not re.fullmatch('[A-Za-z0-9-]{4,32}', code)):
+            raise ValueError('登录码未通过验证')
+        result['userCode'] = code
+    return result
+
+
 class ManagedRPC(AccountRPC):
     METHODS = AccountRPC.METHODS | {'account/login/start', 'account/login/cancel', 'config/batchWrite', 'model/list'}
 
@@ -146,7 +168,7 @@ class ManagedRPC(AccountRPC):
             self.notifications.append(value)
         raise AccountError('账号服务超时或已断开')
 
-    def login_finished(self, cancel):
+    def login_finished(self, cancel, login_id):
         end = time.monotonic() + 600
         while time.monotonic() < end and not cancel.is_set():
             if self.notifications:
@@ -159,7 +181,9 @@ class ManagedRPC(AccountRPC):
             if value is None:
                 break
             if value.get('method') == 'account/login/completed':
-                return value.get('params', {}).get('success') is True
+                params = value.get('params') or {}
+                if not login_id or params.get('loginId') == login_id:
+                    return params.get('success') is True
         return False
 
 
@@ -438,6 +462,8 @@ class Accounts:
         if key == '' and value.get('id'):
             old = self.row(value['id'])
             if old['kind'] == 'api':
+                if url != self.api_url(old['baseUrl']):
+                    raise ValueError('修改 API 地址后，请重新填写 API Key')
                 key = read_json(self.directory(old['id'])/'api.json', {}).get('key', '')
         if not isinstance(key, str) or not 1 <= len(key) <= 8192 or any(c in key for c in '\r\n\x00'):
             raise ValueError('请填写有效 API Key')
@@ -738,6 +764,9 @@ class Accounts:
         with self.lock:
             self.assert_editable()
             name = self.name(value)
+            method = value.get('loginMethod', 'chatgpt')
+            if method not in ('chatgpt', 'chatgptDeviceCode'):
+                raise ValueError('登录方式未通过验证')
             replacing = self.row(value['replaceId']) if value.get('replaceId') else None
             if replacing and (replacing['kind'] != 'chatgpt' or replacing['id'] == self.info.current().get('id')):
                 raise ValueError('请先切换到其他接入，再重新登录此账号')
@@ -745,20 +774,18 @@ class Accounts:
             folder = self.directory(identifier)
             folder.mkdir(parents=True, mode=0o700)
             private_bytes(folder/'config.toml', b'cli_auth_credentials_store = "file"\n')
-            self.enrollment = {'phase': 'starting', 'id': identifier, 'name': name}
+            self.enrollment = {'phase': 'starting', 'id': identifier, 'name': name, 'loginMethod': method}
             self.login_cancel = threading.Event()
             def run():
                 accepted = False
                 try:
                     with ManagedRPC(folder, self.runtime) as rpc:
-                        flow = rpc.request('account/login/start', {'type': 'chatgpt'})
-                        url = flow.get('authUrl', '')
-                        parsed = urlsplit(url)
-                        if parsed.scheme != 'https' or parsed.hostname not in ('auth.openai.com', 'chatgpt.com', 'auth0.openai.com'):
-                            raise ValueError('登录地址未通过验证')
+                        flow = rpc.request('account/login/start', {'type': method})
+                        challenge = login_challenge(method, flow)
                         with self.lock:
-                            self.enrollment.update(phase='waiting', authUrl=url)
-                        if not rpc.login_finished(self.login_cancel):
+                            if not self.login_cancel.is_set():
+                                self.enrollment = {**self.enrollment, 'phase': 'waiting', **challenge}
+                        if self.login_cancel.is_set() or not rpc.login_finished(self.login_cancel, flow.get('loginId')):
                             if flow.get('loginId'):
                                 rpc.request('account/login/cancel', {'loginId': flow['loginId']})
                             raise ValueError('登录已取消或过期，请重新登录')
@@ -790,7 +817,9 @@ class Accounts:
                             self.enrollment = {'phase': 'complete', 'name': name}
                 except Exception:
                     with self.lock:
-                        self.enrollment = {'phase': 'failed', 'error': '登录未完成、已取消或账号已存在，请重新添加'}
+                        self.enrollment = {'phase': 'failed', 'loginMethod': method,
+                                           'cancelled': self.login_cancel.is_set(),
+                                           'error': '登录未完成、已取消或账号已存在，请重新添加'}
                 finally:
                     if not accepted:
                         shutil.rmtree(folder, ignore_errors=True)
@@ -931,8 +960,11 @@ class Accounts:
         if action == 'login':
             return self.login(value)
         if action == 'cancelLogin':
-            self.login_cancel.set()
-            return self.desktop_status()
+            with self.lock:
+                self.login_cancel.set()
+                if self.enrollment and self.enrollment['phase'] in ('starting', 'waiting'):
+                    self.enrollment = {'phase': 'starting', 'cancelled': True}
+                return self.desktop_status()
         if action == 'switch':
             return self.switch(value)
         if action == 'recover':
