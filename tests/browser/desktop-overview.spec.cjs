@@ -756,6 +756,7 @@ test('overview renders live clients and addresses, copies in place and reuses th
   await expect(page.locator('#quota-continue-setting')).toBeHidden();
   await page.locator('[data-tab="overview"]').click();
   await panel.locator('[data-client-id="codex"]').click();
+  await page.locator('[data-client-tab="quota"]').click();
   await expect(page.locator('#quota-continue-setting')).toBeVisible();
   await expect.poll(() => page.evaluate(() => overviewFixture.calls.quota.length)).toBeGreaterThan(0);
 
@@ -1778,18 +1779,24 @@ test('client directory shows phone scope and CLI-only access with the home summa
     await page.screenshot({path: info.outputPath('clients-' + language + '.png')});
   }
   await list.locator('[data-manage-client="codex"]').last().click();
+  await expect(page.locator('[data-client-tab]')).toHaveText(['Accounts & API','Quota & alerts','App & paths']);
+  await page.locator('[data-client-tab="quota"]').click();
   await expect(page.locator('#quota-continue-setting')).toBeVisible();
   const header = page.locator('#client-config-header');
   await expect(header).toContainText('VS Code');
   await expectNoOverflow(header);
-  await header.getByRole('button', {name:'Advanced paths'}).click();
+  await header.getByRole('button', {name:'App & paths'}).click();
   await expect(page.locator('#codex-home')).toBeVisible();
   await page.locator('.client-config-back').click();
   await expect(list).toBeVisible();
   await expect(list.locator('[data-manage-client="codex"]')).toBeFocused();
   await list.locator('[data-manage-client^="codex:"]').click();
   await expect(header.locator('h2')).toHaveText('工作 · Codex');
-  await expect(header.getByRole('button', {name:'Advanced paths'})).toHaveCount(0);
+  await expect(header.locator('[data-client-tab]')).toHaveText(['Accounts & API','Quota & alerts']);
+  await page.locator('[data-client-tab="quota"]').click();
+  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveCount(5);
+  await expect(page.locator('#codex-home')).toBeHidden();
+  await expect(header.getByRole('button', {name:'App & paths'})).toHaveCount(0);
   await expect(page.locator('#quota-continue-setting')).toBeHidden();
   await finish();
 });
@@ -1805,10 +1812,10 @@ test('each client opens only its own management sections and preserves edits whe
   await page.locator('[data-tab="accounts"]').click();
   const header = page.locator('#client-config-header');
   for (const [id, name, jump, target] of [
-    ['claude','Claude Code','Claude Code CLI 接入','#cli-access-claude-content'],
+    ['claude','Claude Code','CLI 账号','#cli-access-claude-content'],
     ['deepseek','DeepSeek','手动绑定','[data-desktop-action="bind-deepseek-plugin"]'],
-    ['zcode','ZCode','官方远控','[data-zcode-official]'],
-    ['antigravity','Antigravity','聊天与模型','[data-antigravity-management]'],
+    ['zcode','ZCode','连接方式','[data-zcode-official]'],
+    ['antigravity','Antigravity','会话设置','[data-antigravity-management]'],
   ]) {
     const manage = page.locator('[data-manage-client="'+id+'"]');
     await manage.click();
@@ -1816,10 +1823,13 @@ test('each client opens only its own management sections and preserves edits whe
     await header.getByRole('button', {name:jump, exact:true}).click();
     await expect(page.locator(target)).toBeVisible();
     if (id === 'deepseek') {
-      await header.getByRole('button', {name:'连接诊断'}).click();
+      await header.getByRole('button', {name:'连接与插件'}).click();
       await page.locator('[data-deepseek-home]').fill('/fixture/test');
       await header.getByRole('button', {name:'官方 Web'}).click();
       await expect(page.locator('[data-harness-state]')).toBeVisible();
+      await expect(page.locator('[data-deepseek-home]')).toBeHidden();
+      await page.evaluate(()=>desktopConnections.refresh());
+      await header.getByRole('button',{name:'连接与插件'}).click();
       await expect(page.locator('[data-deepseek-home]')).toHaveValue('/fixture/test');
     }
     await expectNoOverflow(header);

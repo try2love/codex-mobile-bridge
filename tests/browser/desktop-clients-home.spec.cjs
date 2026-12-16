@@ -32,7 +32,7 @@ async function openClients(page, browserName) {
       {...baseClient,id:'deepseek',name:'DeepSeek'},
       {...baseClient,id:'claude',name:'Claude',connected:false,setupStatus:'failed',connectionState:'error',
         reason:'连接回执没有完成，原会话未被修改。请在电脑上检查用户桌面，然后再试。'},
-      {...baseClient,id:'zcode',name:'ZCode',enabled:false,connected:false,running:false},
+      {...baseClient,id:'zcode',name:'ZCode',enabled:false,connected:false,running:false,capabilities:{accounts:true}},
       {...baseClient,id:wslId,name:'Ubuntu Codex',kind:'wsl-cli',icon:'codex',connected:false,distributionRunning:false},
     ];
     const snapshot = {dataDir:'/fixture', runtime:{running:true, instanceId:'fixture', supportsNotifications:true},
@@ -73,15 +73,24 @@ async function openClients(page, browserName) {
           accounts:[structuredClone(account)],desktopRuntime:{supported:true,configured:true},canManageDesktop:true,...fixture.accountState};
       },
       account:async () => structuredClone(account.details.usage),
-      cliAccess:async request => { calls.cli.push(request); return {accounts:[],capabilities:{}}; },
+      cliAccess:async request => {
+        calls.cli.push(request);
+        if(request.operation==='environments')return {environments:fixture.environments||[]};
+        if(request.operation==='list')return {entry:request.entry,provider:request.provider,available:true,
+          identity:'fixture',target:{distribution:'Ubuntu',user:'fixture',configDir:'/home/fixture/.codex'},
+          accounts:[],capabilities:{save:true},...fixture.wslState};
+        return {claude:{accounts:[]}};
+      },
       choose:async kind => { calls.choose.push(kind); return kind==='file'?'/fixture/Antigravity.app':'C:\\Fixture\\chosen'; },
       devices:async () => ({sessions:[],policy:{}}),
+      harness:async () => ({state:'stopped',config:{home:'',executable:'',workspace:''},logs:[]}),
       cloudStatus:async () => ({profiles:[]}),
       readCredentials:async () => ({}),
       transferSettings:async () => ({clickDownloadMiB:60}),
       desktopSessions:async request => {
         if(request.action==='status')return {backends:{}};
         if(request.action==='list'||request.action==='clients'){calls.inventory++;return inventory();}
+        if(request.action==='accounts'&&fixture.providerState?.[request.provider])return fixture.providerState[request.provider];
         if(request.action==='accounts')return request.provider==='deepseek'?{accounts:[wallet],activeIds:[wallet.id],capabilities:{quota:true}}:{accounts:[],activeIds:[],capabilities:{quota:false}};
         if(request.action==='scan'){
           calls.scan.push(request);
@@ -370,11 +379,13 @@ test('disabled clients keep settings and switches without initialization prompts
     await expect(client.locator('.client-inline-actions')).toHaveCount(0);
   }
   await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab="connection"]').click();
   await expect(page.locator('#accounts-content .accounts-native-runtime')).toBeVisible();
   await expect(page.locator('#accounts-content .accounts-runtime-setup:visible')).toHaveCount(0);
   await expect(page.locator('#client-config-header')).not.toContainText('需要初始化连接');
   await page.locator('.client-config-back').click();
   await row(page,'claude').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab="connection"]').click();
   await expect(page.locator('[data-desktop-action="setup-claude"]')).toBeHidden();
   await expect(page.locator('[data-desktop-status="claude"]')).toHaveText('未启用');
   await page.locator('.client-config-back').click();
@@ -402,34 +413,267 @@ test('account setup, sign-in, recovery and update actions stay separated when wr
     const root=page.locator(id==='codex'?'#accounts-content':'[data-client-config="'+id+'"]');
     await expect(root.locator('.accounts-management').first()).toBeVisible();
     await root.locator('details').evaluateAll(nodes=>nodes.forEach(node=>{node.open=true;}));
-    const pages=id==='codex'?['.accounts-native-runtime','.accounts-management']:['.accounts-management'];
+    const panes=id==='codex'?['accounts','connection','program']:['accounts'];
     for(const [width,language] of [[1100,'zh'],[820,'en']]){
       await page.setViewportSize({width,height:920});
       await page.locator('[data-set-language="'+language+'"]').click();
-      const distances=await root.locator(pages.map(scope=>scope+' button:visible').join(',')).evaluateAll(nodes=>{
-        const gaps=[];
-        for(const button of nodes){
-          const next=nodes.find(node=>node!==button&&node.parentElement===button.parentElement&&
-            (button.compareDocumentPosition(node)&Node.DOCUMENT_POSITION_FOLLOWING));
-          if(!next||button.closest('form,.accounts-card-footer'))continue;
-          const a=button.getBoundingClientRect(),b=next.getBoundingClientRect();
-          gaps.push({first:button.innerText,second:next.innerText,gap:Math.max(b.left-a.right,b.top-a.bottom)});
+      const distances=[];
+      for(const key of panes){
+        await page.locator('[data-client-tab="'+key+'"]').click();
+        if(key==='connection'){
+          const recovery=await bounds(root.locator('[data-client-pane=connection] > button:visible').last());
+          const runtime=await bounds(root.locator('.accounts-native-runtime'));
+          distances.push({first:'Runtime',second:'Restore',gap:recovery.y-runtime.bottom});
         }
-        return gaps;
-      });
+        distances.push(...await root.locator('.accounts-native-runtime button:visible, .accounts-management button:visible, .account-actions button:visible').evaluateAll(nodes=>{
+          const gaps=[];
+          for(const button of nodes){
+            const next=nodes.find(node=>node!==button&&node.parentElement===button.parentElement&&
+              (button.compareDocumentPosition(node)&Node.DOCUMENT_POSITION_FOLLOWING));
+            if(!next||button.closest('form,.accounts-card-footer'))continue;
+            const a=button.getBoundingClientRect(),b=next.getBoundingClientRect();
+            gaps.push({first:button.innerText,second:next.innerText,gap:Math.max(b.left-a.right,b.top-a.bottom)});
+          }
+          return gaps;
+        }));
+      }
       if(id==='claude'){
-        const title=await bounds(root.locator('details.account-compact > summary').first());
-        const refresh=await bounds(root.locator('.cli-access-panel > button').first());
-        expect(refresh.y-title.bottom).toBeGreaterThanOrEqual(8);
+        await page.locator('[data-client-tab="cli"]').click();
+        const title=await bounds(root.locator('.cli-access-panel h2'));
+        const refresh=await bounds(page.locator('[data-client-refresh]'));
+        expect(title.y-refresh.bottom).toBeGreaterThanOrEqual(8);
       }else{
         expect(distances.length).toBeGreaterThanOrEqual(id==='codex'?7:1);
         for(const pair of distances)expect(pair.gap,pair.first+' / '+pair.second).toBeGreaterThanOrEqual(8);
       }
+      await page.locator('[data-client-tab="accounts"]').click();
       if(id==='codex'&&language==='zh')await root.locator('.accounts-management').screenshot({path:info.outputPath('access-actions.png')});
     }
     await page.locator('.client-config-back').click();
     await page.locator('[data-set-language="zh"]').click();
   }
+  await done();
+});
+
+test('client settings switch panes without rebuilding editors, changing modes or losing keyboard focus',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  const header=page.locator('#client-config-header'),tabs=header.locator('[data-client-tab]');
+  const select=key=>header.locator('[data-client-tab="'+key+'"]').click();
+  const manage=id=>row(page,id).locator('[data-manage-client]').click();
+  const back=()=>page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    fixture.accountState={
+      desktopRuntime:{supported:true,currentLaunch:{state:'loaded'},launchRegistration:{state:'failed',error:'fixture error'}},
+      sshHosts:[{host:'fixture',label:'Fixture SSH',state:'offline'}],
+    };
+  });
+  await manage('codex');
+  await expect(tabs).toHaveText(['账号与 API','连接','额度与提醒','程序与路径']);
+  await expect(tabs.first()).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#codex-home')).toBeHidden();
+  await expect(page.locator('#quota-continue-setting')).toBeHidden();
+  const editor=page.locator('#accounts-content .accounts-management form input').first();
+  await expect(editor).toBeHidden();
+  await header.getByRole('button',{name:'添加接入'}).click();
+  await editor.fill('draft');
+  await page.locator('[data-client-alert]').click();
+  await expect(page.getByText('Fixture SSH',{exact:true})).toBeVisible();
+  await expect(page.locator('#accounts-content .accounts-list')).toBeHidden();
+  await expect(page.locator('#accounts-content .accounts-native-runtime')).toContainText('fixture error');
+  await expect(page.locator('#accounts-content').getByRole('button',{name:'恢复原接入'})).toBeVisible();
+  await tabs.nth(1).focus();
+  await page.evaluate(()=>{fixture.pushClients();});
+  await expect(tabs.nth(1)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tabs.nth(2)).toBeFocused();
+  await expect(page.locator('#quota-continue-setting')).toBeVisible();
+  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveCount(5);
+  await expect(page.getByText('Fixture SSH',{exact:true})).toBeHidden();
+  await page.screenshot({path:info.outputPath('codex-quota.png')});
+  await select('program');
+  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveText('Codex Desktop 新版本提醒');
+  await expect(page.locator('#codex-home')).toBeVisible();
+  await expect(page.locator('#quota-continue-setting')).toBeHidden();
+  await expect(page.getByRole('button',{name:'扫描桌面程序'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('codex-paths.png')});
+  await select('accounts');
+  await page.locator('[data-set-language="en"]').click();
+  await expect(editor).toHaveValue('draft');
+  await expect(tabs).toHaveText(['Accounts & API','Connection','Quota & alerts','App & paths']);
+  await page.setViewportSize({width:820,height:790});
+  await page.locator('[data-set-theme="dark"]').click();
+  await expect(header.getByRole('button',{name:'Add access'})).toBeHidden();
+  await page.locator('#accounts-content [data-client-editor] summary').click();
+  await expect(header.getByRole('button',{name:'Add access'})).toBeVisible();
+  await header.getByRole('button',{name:'Add access'}).click();
+  await expect(editor).toHaveValue('draft');
+  expect(await header.evaluate(n=>n.scrollWidth-n.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('codex-en.png')});
+  await back();
+  await page.locator('[data-set-language="zh"]').click();
+  await manage('zcode');
+  await expect(tabs).toHaveText(['连接方式','账号与 API']);
+  const link=page.locator('[data-zcode-official] input').first();
+  await link.fill('https://example.invalid/draft');
+  await select('accounts');
+  await expect(page.locator('[data-client-connection-modes]')).toBeHidden();
+  await expect(page.locator('[data-client-config=zcode] [data-client-accounts]')).toBeVisible();
+  await select('connection');
+  await expect(link).toHaveValue('https://example.invalid/draft');
+  await page.locator('[data-set-language="en"]').click();
+  await expect(page.locator('[data-official-action="login"]')).toHaveText('Sign in to official account');
+  await expect(link).toHaveAttribute('placeholder',"Paste this computer's Web Remote Control link");
+  await expect(link).toHaveValue('https://example.invalid/draft');
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('WSL entry and runtime picker keep their own environment and never target a local profile',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  const select=key=>page.locator('[data-client-tab="'+key+'"]').click();
+  const header=page.locator('#client-config-header');
+  const profile='codex:'+'c'.repeat(32);
+  await page.evaluate(({wslId,profile})=>{
+    const codex=fixture.clients.find(row=>row.id==='codex');
+    codex.entries=[{...codex,id:'desktop',kind:'desktop'},{...codex,id:profile,kind:'codex-local',name:'Work',icon:'codex'}];
+    fixture.environments=[{id:wslId,distribution:'Ubuntu',user:'fixture'}];
+    fixture.wslState={accounts:[{id:'native',kind:'native',active:true,name:'原生登录'}],verification:{status:'ok'}};
+    fixture.pushClients();
+  },{wslId,profile});
+  const target=page.locator('.wsl-accounts-panel:visible');
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const picker=page.locator('.client-runtime select').first();
+  await picker.selectOption(wslId);
+  await expect(header.locator('h2')).toHaveText('Ubuntu Codex');
+  await expect(header.locator('.client-identity p')).toContainText('WSL Codex CLI');
+  await expect(header.locator('[data-client-tab]')).toHaveText(['账号与 API','运行环境']);
+  await expect(page.locator('#accounts-content')).toBeHidden();
+  await expect(page.locator('#codex-home')).toBeHidden();
+  await expect(target.locator('.wsl-account-row')).toBeVisible();
+  await expect(target.locator('.wsl-account-target')).toBeHidden();
+  await header.locator('[data-client-add]').click();
+  const name=target.locator('form input').first();
+  await name.fill('Ubuntu test');
+  await select('environment');
+  await expect(target.locator('.wsl-account-target')).toHaveText('Ubuntu · fixture · /home/fixture/.codex');
+  await expect(target.locator('form')).toBeHidden();
+  await expect(target.locator('.wsl-account-row')).toBeHidden();
+  await expect(header.locator('[data-client-add]')).toBeHidden();
+  await page.screenshot({path:info.outputPath('wsl-environment.png')});
+  await page.evaluate(()=>fixture.pushClients());
+  await select('accounts');
+  await expect(name).toHaveValue('Ubuntu test');
+  const secret=target.locator('input[type=password]');
+  await secret.fill('fixture-only');
+  await header.locator('[data-client-refresh]').click();
+  await expect(name).toBeVisible();
+  await expect(name).toHaveValue('Ubuntu test');
+  await page.locator('[data-set-language="en"]').click();
+  await expect(secret).toHaveValue('fixture-only');
+  await page.locator('[data-set-language="zh"]').click();
+  await page.evaluate(()=>{fixture.wslState.identity='other-fixture';});
+  await header.locator('[data-client-refresh]').click();
+  await expect(secret).toHaveValue('');
+  await expect(name).toHaveValue('');
+  await page.locator('.client-config-back').click();
+  await row(page,profile).locator('[data-manage-client]').click();
+  await expect(picker).toBeHidden();
+  await expect(target).toHaveCount(0);
+  await expect(page.locator('#accounts-content')).toBeVisible();
+  await expect(header.locator('[data-client-tab]')).toHaveText(['账号与 API','额度与提醒']);
+  await expect(header).not.toContainText('Ubuntu');
+  await select('quota');
+  await expect(page.locator('#quota-continue-setting')).toBeHidden();
+  await expect(page.locator('[data-remove-client]:visible')).toHaveCount(1);
+  await page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    fixture.wslState={available:false,capabilities:{connect:true}};
+  });
+  await row(page,wslId).locator('[data-manage-client]').click();
+  await expect(header.locator('[data-client-tab]')).toHaveText(['账号与 API','运行环境']);
+  await header.locator('[data-client-alert]').click();
+  await expect(target.getByRole('button',{name:'启动并连接 WSL'})).toBeVisible();
+  await expect(page.locator('#codex-home')).toBeHidden();
+  expect(await page.evaluate(()=>fixture.calls.cli.filter(r=>r.operation&&!['list','environments'].includes(r.operation)))).toEqual([]);
+  await done();
+});
+
+test('Codex CLI settings keep SSH controls without offering desktop initialization',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    fixture.clients.find(c=>c.id==='codex').installed=false;
+    fixture.accountState={sshHosts:[{host:'fixture',label:'Fixture SSH',state:'offline'}]};
+    fixture.pushClients();
+  });
+  await expect(row(page,'codex').locator('.client-row-routes span')).toHaveText('Codex CLI');
+  await row(page,'codex').locator('[data-manage-client]').click();
+  await page.locator('[data-client-tab=connection]').click();
+  await expect(page.getByText('Fixture SSH',{exact:true})).toBeVisible();
+  await expect(page.locator('#accounts-content .accounts-native-runtime')).toBeHidden();
+  await expect(page.locator('#accounts-content [data-client-initialize]')).toBeHidden();
+  await page.evaluate(()=>{fixture.accountState.sshHosts=[];});
+  await page.locator('#client-config-header [data-client-refresh]').click();
+  await expect(page.locator('[data-client-tab=connection]')).toHaveCount(0);
+  await expect(page.locator('[data-client-tab=accounts]')).toHaveAttribute('aria-pressed','true');
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('client panes reflect installed surfaces and read-only account permissions',async ({page,browserName},info)=>{
+  const done=await openClients(page,browserName);
+  const header=page.locator('#client-config-header'),tabs=header.locator('[data-client-tab]');
+  const manage=id=>row(page,id).locator('[data-manage-client]').click();
+  const back=()=>page.locator('.client-config-back').click();
+  await page.evaluate(()=>{
+    const claude=fixture.clients.find(c=>c.id==='claude');
+    Object.assign(claude,{installed:false,localCliAvailable:true,cliAvailable:true});
+    Object.assign(fixture.clients.find(c=>c.id==='deepseek'),{bindingMode:'manual'});
+    fixture.providerState={deepseek:{accounts:[],activeIds:[],readOnly:true},antigravity:{accounts:[],activeIds:[],capabilities:{addApi:false}}};
+    fixture.clients.push({id:'antigravity',icon:'antigravity',name:'Antigravity',installed:true,configured:true,capabilities:{accounts:true,management:true}});
+    fixture.pushClients();
+  });
+  await expect(row(page,'antigravity')).toBeVisible();
+  await manage('claude');
+  await expect(header.locator('.ui-segment')).toBeHidden();
+  const cli=page.locator('#cli-access-claude-content');
+  await expect(cli).toBeVisible();
+  await expect(page.locator('[data-desktop-action="setup-claude"]')).toBeHidden();
+  await expect(page.locator('[data-client-config=claude] [data-client-accounts]')).toBeHidden();
+  await expect(cli.locator('form')).toBeHidden();
+  await header.locator('[data-client-add]').click();
+  await expect(cli.locator('form')).toBeVisible();
+  await back();
+  await manage('deepseek');
+  await expect(tabs).toHaveText(['账号与 API','连接与插件','手动绑定','官方 Web']);
+  await expect(header.locator('[data-client-add]')).toBeHidden();
+  await expect(page.locator('[data-client-config=deepseek] .accounts-management:visible')).toHaveCount(0);
+  await expect(page.locator('[data-deepseek-manual]')).toBeHidden();
+  await tabs.last().click();
+  await expect(page.locator('#harness-panel')).toBeVisible();
+  await expect(page.locator('[data-client-config=deepseek] .accounts-panel')).toBeHidden();
+  await expect(header.locator('[data-client-refresh]')).toBeVisible();
+  await back();
+  await manage('antigravity');
+  await expect(tabs).toHaveText(['账号与额度','会话设置']);
+  await expect(header.locator('[data-client-add]')).toBeHidden();
+  await tabs.last().click();
+  await expect(page.locator('[data-antigravity-management]')).toBeVisible();
+  await expect(page.locator('[data-client-config=antigravity] [data-client-accounts]')).toBeHidden();
+  await page.screenshot({path:info.outputPath('antigravity-session.png')});
+  await back();
+  await page.evaluate(()=>{
+    Object.assign(fixture.clients.find(c=>c.id==='claude'),{installed:true,enabled:true,setupStatus:'needs-initialization',connectionState:'needs-initialization'});
+    fixture.pushClients();
+  });
+  await expect(row(page,'claude').getByRole('button',{name:'初始化连接'})).toBeVisible();
+  await manage('claude');
+  await expect(tabs).toHaveText(['桌面账号','CLI 账号','桌面连接']);
+  await expect(cli).toBeHidden();
+  await tabs.last().click();
+  await expect(page.locator('[data-claude-workspace]')).toBeAttached();
+  await expect(page.locator('[data-client-config=claude]').getByRole('button',{name:'初始化连接'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('claude-connection.png')});
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
   await done();
 });
 
@@ -449,6 +693,7 @@ test('gear and identity retain the local access header and the shared account co
   await expect(heading.locator('.accounts-credit')).toHaveText('Codex · Credits: 0');
   await expect(detail.locator('.accounts-usage')).not.toContainText('Credits:');
   expect(Math.abs((await bounds(heading.locator('.accounts-credit'))).y-(await bounds(heading.locator('h3'))).y)).toBeLessThan(10);
+  await page.locator('[data-client-tab="connection"]').click();
   await expect(detail.locator('.accounts-native-runtime').getByRole('button',{name:'重新准备连接',exact:true})).toBeVisible();
   await expect(page.locator('.client-config-back')).toBeVisible();
   expect(await detail.evaluate(node=>Boolean(node.closest('.ui-scope, .client-add-dialog')))).toBe(false);

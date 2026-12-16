@@ -241,7 +241,10 @@ function revealField(node,message){
   if(!node)return;
   const panel=node.closest('[data-panel]');if(panel)tab(panel.dataset.panel);
   const client=node.closest('[data-client-config]')?.dataset.clientConfig;
-  if(client)window.GatewayLayout?.selectClient(client);
+  if(client){
+    window.GatewayLayout?.selectClient(client);
+    window.GatewayLayout?.settings?.show(node.closest('[data-client-pane]')?.dataset.clientPane);
+  }
   for(let parent=node.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
   const dialog=node.closest('dialog');if(dialog&&!dialog.open)dialog.showModal();
   node.scrollIntoView({block:'center',behavior:'instant'});node.focus({preventScroll:true});
@@ -303,6 +306,7 @@ function tab(name,deviceId){const requested=name,previous=activeTab;name=moduleN
     if(!desktopConnections?.clients)desktopConnections?.loadClients();
     else {desktopConnections.refresh();desktopConnections.refreshClients();}
     if(!$('harness-panel').classList.contains('client-config-hidden'))harnessPanel?.refresh();
+    if(activeClientConfig==='claude'&&previous!=='accounts'&&!$('cli-access-claude-content').hidden)claudeCliAccessPanel?.refresh();
     if(typeof wslAccountScopes!=='undefined')for(const scope of wslAccountScopes)scope.loadVisible();
   }
   if(name==='accounts'&&!$('accounts-content').hidden&&!$('accounts-content').closest('[data-client-config]')?.classList.contains('client-config-hidden'))accountsPanel?.refresh();else accountsPanel?.resume();
@@ -423,6 +427,7 @@ function render(value){
   snapshot=value;
   if(accountScopeChanged){
     desktopConnections?.resetHomeWallets?.();
+    if(desktopConnections)desktopConnections.deepseekHomeEdited=false;
     if(activeTab==='accounts'&&!$('clients-page').classList.contains('configuration-open'))void desktopConnections?.readVisibleClients?.(true);
   }
   if(appearanceChanged)void updateAppearance();const running=value.runtime.running;
@@ -862,8 +867,10 @@ const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({
   root:$('accounts-content'),desktop:true,configurationPlaceholder:codexPathExample,
   read:force=>api.accounts({entry:codexAccountEntry,action:'list',resetForecast:accountsPanel?.visible()&&accountsPanel?.value?.resetDynamicEnabled?(force?'refresh':true):false}),
   request:value=>api.accounts({...value,entry:codexAccountEntry}),
+  onUpdate:()=>{if(activeClientConfig==='codex'&&window.GatewayLayout?.settings?.cliOnly)desktopConnections?.renderClientHeader?.();},
 });
-if(accountsPanel&&quotaContinuationSetting)accountsPanel.desktopRuntime?.after(quotaContinuationSetting);
+window.GatewayLayout?.settings?.mountCodex(accountsPanel,quotaContinuationSetting);
+window.GatewayLayout?.settings?.mountClaudeCli(claudeCliAccessPanel);
 
 let wslAccountsLoading;
 window.loadWslAccounts=()=>{
@@ -882,18 +889,49 @@ for(const provider of ['codex','claude']){
   const localRoot=provider==='codex'?$('accounts-content'):desktopConnections?.accountPanels?.claude?.root;
   if(!localRoot||wslAccountScopes.some(scope=>scope.provider===provider))continue;
   const wrapper=document.createElement('div'),label=document.createElement('label'),select=document.createElement('select'),caption=document.createElement('span'),root=document.createElement('div');
-  caption.dataset.i18n='运行环境';caption.textContent=t('运行环境');label.append(caption,select);wrapper.append(label,root);localRoot.before(wrapper);
+  wrapper.className='client-runtime';caption.dataset.i18n='运行环境';caption.textContent=t('运行环境');label.append(caption,select);wrapper.append(label,root);localRoot.before(wrapper);
   const request=value=>api.cliAccess({action:'wslAccounts',provider,entry:select.value,operation:value.action,...Object.fromEntries(Object.entries(value).filter(([key])=>key!=='action'))});
   const panel=new WslAccountsPanel({root,provider,desktop:true,read:entry=>api.cliAccess({action:'wslAccounts',provider,entry,operation:'list'}),request});
   const localPanel=provider==='codex'?accountsPanel:desktopConnections?.accountPanels?.claude;
   if(localPanel){const visible=localPanel.visible.bind(localPanel);localPanel.visible=()=>!localRoot.hidden&&visible();}
   const localCli=provider==='codex'?null:$('cli-access-claude-content');
-  let selectedWsl=false;
-  const choose=()=>{const local=select.value==='local',returning=local&&selectedWsl;selectedWsl=!local;localRoot.hidden=!local;if(localCli)localCli.hidden=!local;if(local){panel.clear();if(returning){localPanel?.refresh();if(localCli&&!localCli.hidden)(provider==='claude'?claudeCliAccessPanel:null)?.refresh();}}else {(provider==='claude'?claudeCliAccessPanel:null)?.clear();if(localPanel){if(localPanel.clear)localPanel.clear();else{localPanel.generation++;localPanel.modelsRevision++;localPanel.loading=false;localPanel.busy=false;localPanel.closeEditor?.();clearTimeout(localPanel.timer);}}panel.select(select.value);}};
-  let revision=0;
+  let selectedWsl=false,revision=0;
+  const choose=()=>{
+    const local=select.value==='local',returning=local&&selectedWsl;
+    selectedWsl=!local;localRoot.hidden=!local;root.hidden=local;
+    if(localCli)localCli.hidden=!local;
+    if(local){
+      panel.clear();
+      if(returning){
+        window.GatewayLayout?.settings?.setEnvironment(provider,null);
+        desktopConnections?.renderClientHeader?.();
+      }
+      if(returning){localPanel?.refresh();if(localCli)claudeCliAccessPanel?.refresh();}
+      return;
+    }
+    if(panel.entry===select.value)return;
+    if(localCli)claudeCliAccessPanel?.clear();
+    if(localPanel){
+      if(localPanel.clear)localPanel.clear();
+      else{localPanel.generation++;localPanel.modelsRevision++;localPanel.loading=false;localPanel.busy=false;localPanel.closeEditor?.();clearTimeout(localPanel.timer);}
+    }
+    panel.select(select.value);
+    window.GatewayLayout?.settings?.setEnvironment(provider,panel);
+    desktopConnections?.renderClientHeader?.();
+  };
   const load=async()=>{const current=++revision;try{const value=await api.cliAccess({action:'wslAccounts',provider,operation:'environments'});if(current!==revision)return;const previous=select.value||'local';select.replaceChildren(new Option(t('此电脑'),'local'),...(value.environments||[]).map(row=>new Option([row.label||row.distribution,row.user,row.configDir].filter(Boolean).join(' · '),row.id)));select.value=[...select.options].some(row=>row.value===previous)?previous:'local';label.hidden=!(value.environments||[]).length;choose();}catch(error){if(current===revision){label.hidden=true;select.replaceChildren(new Option(t('此电脑'),'local'));choose();}}};
-  select.onchange=choose;select.append(new Option(t('此电脑'),'local'));root.hidden=true;label.hidden=true;wslAccountScopes.push({provider,panel,load,loadVisible(){if(activeTab==='accounts'&&!localRoot.closest('[data-client-config]')?.classList.contains('client-config-hidden'))return load();}});
+  select.onchange=choose;select.append(new Option(t('此电脑'),'local'));root.hidden=true;label.hidden=true;
+  wslAccountScopes.push({provider,panel,load,
+    reset(){
+      revision++;panel.clear();selectedWsl=false;
+      select.value='local';label.hidden=root.hidden=true;localRoot.hidden=false;
+      if(localCli)localCli.hidden=false;
+    },
+    loadVisible(){
+      if(activeTab==='accounts'&&activeClientConfig===provider)return load();
+    },
+  });
 }
 }
 if(api.platform==='win32')window.loadWslAccounts().then(()=>{createWslAccountScopes();if(activeTab==='accounts')for(const scope of wslAccountScopes)scope.loadVisible();}).catch(error=>feedback(error.message,true));
-document.addEventListener('bridge-client-config',event=>{if(api.platform==='win32'&&typeof WslAccountsPanel!=='undefined')createWslAccountScopes();for(const scope of wslAccountScopes){scope.panel.clear();scope.loadVisible();}});
+document.addEventListener('bridge-client-config',event=>{if(api.platform==='win32'&&typeof WslAccountsPanel!=='undefined')createWslAccountScopes();for(const scope of wslAccountScopes){scope.reset();scope.loadVisible();}});
