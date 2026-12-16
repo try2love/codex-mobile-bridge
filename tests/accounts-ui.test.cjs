@@ -306,6 +306,9 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} groups reset 
 test('official credits retain zero and unlimited balances and omit missing values',()=>{
  const ui=fixture();ui.panel.accept({...ui.value(),accounts:[{id:'official',kind:'chatgpt',name:'Official',details:{usage:{status:'ready',limits:[{name:'Missing',credits:{balance:null}},{name:'Empty',credits:{balance:' '}},{name:'Zero',credits:{balance:0}},{name:'Paid',credits:{balance:'12.5'}},{name:'Unlimited',credits:{unlimited:true}}]}}}]});
  assert.doesNotMatch(ui.text(),/Missing · Credits:|Empty · Credits:/);assert.match(ui.text(),/Zero · Credits: 0/);assert.match(ui.text(),/Paid · Credits: 12.5/);assert.match(ui.text(),/Unlimited · Credits: 不限量/);
+ const credits=ui.all().filter(node=>node.className==='accounts-credit');
+ assert.equal(credits.length,3);
+ for(const credit of credits)assert.equal(credit.parent.className,'accounts-name-heading');
 });
 test('viewed quotas refresh at five minutes only while the account page is visible',async()=>{
  const ui=fixture();const official={id:'official',kind:'chatgpt',name:'Official',details:{usage:{status:'ready',checkedAt:Date.now()/1000-299,limits:[]}}};

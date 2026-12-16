@@ -26,8 +26,10 @@ class DesktopClientAccountsPanel {
       this.buildEditor();
       this.scanDetails=ApiAccessEditor.section(this.management,this.node.bind(this),'扫描本机配置');
       const name=this.node('label',undefined,'accounts-import-name');this.importName=name;this.nameInput=this.node('input');this.nameInput.type='text';this.nameInput.maxLength=80;name.append(this.node('span','接入名称（可选）'),this.nameInput);
-      this.importButton=this.button(this.provider==='deepseek'?'保存当前账号':'保存当前接入',()=>this.importCurrent());this.scanDetails.append(name,this.importButton);
-      if(this.provider==='deepseek'){this.importApiButton=this.button('保存当前 API',()=>this.importCurrent('api'));this.scanDetails.append(this.importApiButton);}this.scanDetails.append(this.hint);
+      const actions=this.node('div',undefined,'account-actions');
+      this.importButton=this.button(this.provider==='deepseek'?'保存当前账号':'保存当前接入',()=>this.importCurrent());actions.append(this.importButton);
+      if(this.provider==='deepseek'){this.importApiButton=this.button('保存当前 API',()=>this.importCurrent('api'));actions.append(this.importApiButton);}
+      this.scanDetails.append(name,actions,this.hint);
     }else this.root.append(this.hint);
   }
   setManagementAction(value){
@@ -159,8 +161,8 @@ class DesktopClientAccountsPanel {
     let shown=false;
     if(usage?.limits?.some(bucket=>bucket.windows?.length)){results.append(QuotaDisplay.pools(usage.limits,{stale:usage.status==='error'}));shown=true;}
     for(const wallet of usage?.balance?.wallets||[]){
-      const line=this.node('div',undefined,'accounts-window');line.append(this.node('span','账户余额'),this.node('strong',[wallet.currency,wallet.remaining].filter(value=>value!=null).join(' ')));
-      if(wallet.toppedUp!=null||wallet.granted!=null)line.append(this.node('small',[wallet.toppedUp!=null?this.text('充值余额：')+wallet.toppedUp:'',wallet.granted!=null?this.text('赠送余额：')+wallet.granted:''].filter(Boolean).join(' · '),'account-reset-time'));
+      const line=this.node('div',undefined,'accounts-window');line.append(this.node('span','账户余额'),this.node('strong',[wallet.currency,QuotaDisplay.walletAmount(wallet.remaining)].filter(Boolean).join(' ')));
+      if(wallet.toppedUp!=null||wallet.granted!=null)line.append(this.node('small',[wallet.toppedUp!=null?this.text('充值余额：')+QuotaDisplay.walletAmount(wallet.toppedUp):'',wallet.granted!=null?this.text('赠送余额：')+QuotaDisplay.walletAmount(wallet.granted):''].filter(Boolean).join(' · '),'account-reset-time'));
       results.append(line);shown=true;
     }
     const quotaLike=this.provider==='claude'||this.provider==='antigravity';

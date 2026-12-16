@@ -858,6 +858,39 @@ deviceTest(
   },
 );
 deviceTest(
+  'security settings precede device rows and app versions follow refreshed records',
+  async ({page, click, rows, find, content, shot}) => {
+    await page.evaluate(() => {
+      const [app, browser] = overviewFixture.sessions;
+      Object.assign(app, {trustedDevice: true, source: 'proxy'});
+      Object.assign(app.clientInfo, {appVersion: '2.2.3-preview.2026121602', build: '166', osVersion: '26.2'});
+      browser.clientInfo.browserVersion = '26.1';
+    });
+    await click(devicesTab);
+    await expect(content.locator('h2')).toHaveText(['安全设置', '登录设备 · 3']);
+    await expect(rows.first()).toContainText('2.2.3-preview.2026121602 (166)');
+    await expect(rows.first()).toContainText('代理 IP');
+    await expect(rows.first()).toContainText('192.168.1.40');
+    await expect(rows.nth(1)).not.toContainText('App');
+    await expect(rows.nth(2)).not.toContainText('undefined');
+    await shot('versions');
+    await page.evaluate(() => {
+      const [app] = overviewFixture.sessions;
+      app.source = 'direct';
+      Object.assign(app.clientInfo, {appVersion: '2.2.3', build: '167'});
+    });
+    await click('refresh');
+    await expect(rows.first()).toContainText('iOS 26.2');
+    await expect(rows.first()).toContainText('2.2.3 (167)');
+    await expect(rows.first()).not.toContainText('166');
+    await expectNoOverflow(find('html'));
+    await expectNoOverflow(rows.first());
+    await click(english);
+    await expect(rows.first()).toContainText('2.2.3 (167)');
+    await expectNoOverflow(content);
+  },
+);
+deviceTest(
   'overview opens the precise binding or browser login and skips expired records',
   async ({page, click, rows, dialog, find, content, action, shot, writes}) => {
     await page.evaluate(() => {
@@ -1607,11 +1640,19 @@ test('maintenance saves independently, switches among general, updates and logs 
     bridgeDesktop.checkUpdate = async ({channel}) => {
       snapshot.update = {current:'2.2.3', state:'current', channel};
     };
-    Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>window.copied=text}});
     render(structuredClone(snapshot));
   });
   await click('[data-tab=advanced]');
-  await expect(find('#maintenance-tabs button')).toHaveText(['常规', '更新', '日志']);
+  const segments = find('#maintenance-tabs [data-jump]');
+  await expect(segments).toHaveText(['常规', '更新', '日志']);
+  await expect(find('#refresh-logs')).toBeHidden();
+  const centered = () => segments.evaluateAll(items => items.every(button => {
+    const range = document.createRange();
+    range.selectNodeContents(button.firstChild);
+    const label = range.getBoundingClientRect(), box = button.getBoundingClientRect();
+    return Math.abs(label.left + label.width/2 - box.left - box.width/2) <= 1;
+  }));
+  expect(await centered()).toBe(true);
   await expect(find('#maintenance-tabs [data-jump=advanced]')).toHaveAttribute('aria-pressed', 'true');
   await expect(find('[data-panel=advanced] .ui-card')).toHaveCount(1);
   await click('#login-startup');
@@ -1663,7 +1704,15 @@ test('maintenance saves independently, switches among general, updates and logs 
   expect(await page.evaluate(()=>opened)).toEqual(['data','releases']);
   await click('#maintenance-tabs [data-jump=logs]');
   await expect(find('#log-output')).toHaveText('fixture log');
+  await expect(find('#copy-logs')).toHaveCount(0);
+  const aligned = () => page.evaluate(() => {
+    const center = node => { const box = node.getBoundingClientRect(); return box.y + box.height/2; };
+    return Math.abs(center(document.querySelector('#maintenance-tabs [data-jump=logs]')) -
+      center(document.querySelector('#refresh-logs'))) <= 1;
+  });
+  expect(await aligned()).toBe(true);
   await click('#maintenance-tabs [data-jump=advanced]');
+  await expect(find('#refresh-logs')).toBeHidden();
   await expect(find('#row-data-dir')).toBeVisible();
   await click('#maintenance-tabs [data-jump=updates]');
   await expect(find('#update-cache-list')).toBeAttached();
@@ -1672,15 +1721,16 @@ test('maintenance saves independently, switches among general, updates and logs 
   await expect(find('#log-output')).toHaveText('fixture log');
   await page.evaluate(()=>bridgeDesktop.logs=async()=>({text:'new log'}));
   await click('#refresh-logs');
-  await click('#copy-logs');
-  expect(await page.evaluate(()=>copied)).toBe('new log');
+  await expect(find('#log-output')).toHaveText('new log');
+  expect(await find('#log-output').evaluate(node => getComputedStyle(node).userSelect)).not.toBe('none');
   await click('[data-set-language=en]');
+  expect(await aligned()).toBe(true);
+  expect(await centered()).toBe(true);
   await click('[data-set-theme=dark]');
   await page.emulateMedia({colorScheme:'dark'});
   await expect(find('.log-card')).toHaveCSS('border-radius','22px');
   await expect(find('#log-output')).toHaveCSS('border-radius','14px');
   await expect(find('.log-card')).not.toHaveCSS('background-color','rgb(255, 255, 255)');
-  await click('#toast-close');
   await shot('logs-dark');
   await click('#maintenance-tabs [data-jump=advanced]');
   await expect(find('#row-file-limit')).toContainText('File transfer size limit');

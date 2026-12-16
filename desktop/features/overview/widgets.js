@@ -367,7 +367,7 @@ class OverviewWidgets {
       bars = this.clientQuotaBars(usage);
       wallets = (usage?.balance?.wallets || []).slice(0, 2).map(w => ({
         currency: this.clean(w.currency),
-        remaining: this.clean(String(w.remaining ?? '')),
+        remaining: this.clean(QuotaDisplay.walletAmount(w.remaining)),
       }));
       emptyCopy = entry?.error ? '额度暂不可用'
         : !entry || entry.loading || (!value && entry.reading) ? '正在读取…'

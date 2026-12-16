@@ -315,6 +315,7 @@ function tab(name,deviceId){const requested=name,previous=activeTab;name=moduleN
   if(previous==='devices'&&name!=='devices')devicePage?.leave();
   pageHeader(t(titles[name]));
   $('maintenance-tabs').hidden=name!=='advanced';
+  $('refresh-logs').hidden=requested!=='logs';
   if(name==='advanced')for(const button of document.querySelectorAll('#maintenance-tabs [data-jump]')){
     const selected=button.dataset.jump===requested;
     button.setAttribute('aria-pressed',String(selected));

@@ -62,6 +62,7 @@
 .accounts-panel .account-updated{min-width:0;flex-basis:auto;margin:0;font-size:12px}
 .accounts-usage-controls .account-updated{max-width:100%;text-align:right;overflow-wrap:anywhere;line-height:1.4}
 @media(pointer:coarse){.accounts-panel .accounts-reset-summary .accounts-reset,.accounts-panel .account-subscription-info{min-height:44px}.accounts-panel .accounts-usage-controls .accounts-usage-refresh{width:44px;height:44px}}
+.accounts-management .account-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .accounts-management{border-top:1px solid var(--line,#dfe3eb);padding-top:4px}
 .accounts-management>details{border-bottom:1px solid var(--line,#dfe3eb);padding:0 0 16px}
 .accounts-management summary{font-size:14px}.accounts-management .account-reminder{display:flex}
