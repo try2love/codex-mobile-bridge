@@ -412,17 +412,31 @@ function register(){
         action==='devices'&&(directory!==undefined||payload?.action!=='list'))&&directory!==dataDir)
       throw Error('网关资料目录已变化，请重新打开管理页。');
     if(action==='save'&&(payload?.passwordChange||payload?.auth?.password))throw Error('请在登录验证中单独修改密码。');
+    if(action==='desktop-sessions'&&payload?.action==='activate-zcode-desktop')throw Error('登录方式未通过验证');
     if(action==='desktop-sessions'&&payload?.action==='accounts'&&typeof payload.operation==='string'&&payload.operation.startsWith('login-')){
       if(updater?.busy)throw Error('正在更新应用，请稍候。');
       if(payload.provider==='zcode'){
         const service=officialService();
         try{
-          const result=await service.enrollment(payload);
+          const result=await service.enrollment(payload,async(ticket,name)=>{
+            const choice=await dialog.showMessageBox(window,{type:'question',buttons:[t('取消'),t('切换到桌面端')],
+              defaultId:0,cancelId:0,message:t('切换 ZCode 桌面账号？'),detail:name+'\n'+t('将打开或刷新 ZCode 窗口，请先保存草稿。官方远控账号保持不变。')});
+            if(choice.response!==1)return {cancelled:true};
+            if(service!==officialRemote||service.disposed||directory!==dataDir)throw Error('官方远控配置已变化，请刷新后重试');
+            return worker(action,{action:'activate-zcode-desktop',ticket});
+          });
           if(service!==officialRemote||service.disposed||directory!==dataDir)throw Error('官方远控配置已变化，请刷新后重试');
           return result;
         }catch(error){
           const safe=['登录方式未通过验证','登录已过期，请重新登录','请先完成或取消正在进行的登录','官方远控配置已变化，请刷新后重试',
             '请先在连接设置中保存本机官方远控链接','请先断开官方远控并关闭登录窗口','此账号下未找到链接对应的本机设备'];
+          if(payload.operation==='login-desktop'){
+            safe.push('请重新授权此账号以用于桌面端','请先启动网关，再切换 ZCode 桌面账号',
+              '请先正常退出 ZCode，再切换桌面账号','无法核验 ZCode 的本机连接，请检查安装后重试',
+              'ZCode 有任务运行或任务状态尚未确认，请稍后重试','ZCode 登录状态有变化，请刷新后重试',
+              '此 ZCode 暂不支持桌面登录切换','切换未完成，已恢复原桌面登录');
+            throw Error(safe.includes(error.message)?error.message:'未能核验桌面登录，请在 ZCode 中检查当前账号');
+          }
           throw Error(safe.includes(error.message)?error.message:'官方远控账号操作失败，请重试');
         }
       }

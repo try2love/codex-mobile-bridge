@@ -4731,6 +4731,13 @@ class DesktopSessions:
         action = value.get('action', 'status')
         if action not in ('scan', 'clients', 'status'):
             self._require_client_settings()
+        if action == 'activate-zcode-desktop':
+            if self.instance is not None or set(value) != {'action', 'ticket'}:
+                raise ValueError('登录方式未通过验证')
+            from bridge.clients.zcode.desktop_login import activate
+            with self.client_lock, self._changing('zcode'):
+                self._require_login_idle('zcode')
+                return activate(self, value['ticket'])
         if action == 'client-profiles':
             return self.instance_control(value)
         entry = value.get('entry')

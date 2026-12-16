@@ -143,3 +143,8 @@ class LocalService:
 
     def call(self, request):
         return self._exchange({'command':'call','request':request})
+
+    def redeem_desktop_login(self, ticket):
+        if self.name != 'zcode-desktop' or not isinstance(ticket, str) or not re.fullmatch('[a-f0-9]{64}', ticket):
+            raise ValueError('登录方式未通过验证')
+        return self._exchange({'ticket': ticket}, timeout=5)

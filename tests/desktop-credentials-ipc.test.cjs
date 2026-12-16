@@ -89,6 +89,20 @@ test('notification mutations and tests reject stale directories before worker di
  assert.deepEqual(calls,[{action:'notification-settings',payload:{includeTitle:false}}]);
 });
 
+test('desktop ZCode activation is a main-only operation with profile-bound confirmation',async()=>{
+ const {scope,handlers,event,calls}=boot(),call=handlers['bridge:desktop-sessions'];
+ vm.runInContext("dataDir='/fixture';officialRemote={enrollment:async(payload,activate)=>activate('ticket','Work')};dialog.showMessageBox=async()=>({response:0})",scope);
+ const input={action:'accounts',provider:'zcode',operation:'login-desktop',id:'saved'};
+ await assert.rejects(call(event,{action:'activate-zcode-desktop',ticket:'forged'},'/fixture'),/未通过/);
+ await assert.rejects(call(event,input,'/old'),/目录已变化/);
+ assert.equal((await call(event,input,'/fixture')).cancelled,true);
+ assert.equal(calls.length,0);
+ vm.runInContext("dialog.showMessageBox=async()=>({response:1})",scope);
+ await call(event,input,'/fixture');
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{action:'desktop-sessions',payload:{action:'activate-zcode-desktop',ticket:'ticket'}}]);
+ vm.runInContext("dialog.showMessageBox=async()=>{dataDir='/other';return {response:1}}",scope);
+ await assert.rejects(call(event,input,'/fixture'),/配置已变化/);assert.equal(calls.length,1);
+});
 test('official desktop sign-ins stay on the displayed profile and only open worker-provided DeepSeek pages',async()=>{
  const {scope,handlers,event,links}=boot(),call=handlers['bridge:desktop-sessions'];
  vm.runInContext("dataDir='/fixture'",scope);

@@ -1,6 +1,8 @@
 // Development-only bridge to the existing renderer service. Never starts a CLI.
 // Kept as a self-contained function so CDP can execute it without altering app.asar.
 export async function nativeRequest(request, environment) {
+  if (environment && ['login-prepare', 'login-commit', 'login-verify'].includes(request.action))
+    throw Error('Desktop sign-in requires the private desktop connection');
   // The official relay supplies the same native services and lease store. The
   // trusted runtime passes this argument; request data cannot select a transport.
   if (environment && environment.clientMode !== 'web-remote-replayable')
@@ -148,6 +150,105 @@ export async function nativeRequest(request, environment) {
     return { identity: digest ? [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('') : '',
       provider, name: profile.name || profile.displayName || profile.email || 'ZCode', email: profile.email || '' };
   };
+  if (['login-prepare', 'login-commit', 'login-verify'].includes(request.action)) {
+    const { oauthService: oauth, credentialService: vault } = services;
+    const body = request.body, slot = key + 'DesktopLogin';
+    const unavailable = { state: 'unsupported' };
+    await handshake();
+    if (!body || !['zai','bigmodel'].includes(body.provider) ||
+        !['getProviders','getAccountAvailability','restoreCachedSessionState'].every(k => typeof oauth?.[k] === 'function') ||
+        !['load','save','delete','inspectStore'].every(k => typeof vault?.[k] === 'function')) return unavailable;
+    const provider = body.provider;
+    if (!(await oauth.getProviders()).some(item => item.id === provider && item.enabled === true) ||
+        (await vault.inspectStore())?.status !== 'healthy') return unavailable;
+    const matches = async () => {
+      const restored = await oauth.restoreCachedSessionState();
+      const current = await oauth.getAccountAvailability();
+      return restored?.status === 'authenticated' && restored.userInfo?.id === body.user &&
+        current?.loginProvider === provider && current.userId === body.user &&
+        current.sessionRevision === body.revision && current.families?.includes(provider);
+    };
+    if (request.action === 'login-verify') {
+      if (window[slot]) return { state: 'waiting' };
+      return { state: await matches() ? 'verified' : 'changed' };
+    }
+    const pending = () => [...(window[key]?.sessions?.values() || (window[key] ? [window[key]] : []))].some(item => {
+      const live = item.lease.store.getState(), snap = live?.snapshot;
+      return live?.status !== 'live' || snap.queue.items.length || snap.pendingInteractions.length ||
+        snap.control.activeWorks.length || snap.pendingCommands?.length || snap.backgroundWorks?.length;
+    });
+    const inventory = async () => {
+      const processes = await agent.collectLocalRuntimeChildProcesses();
+      if (pending() || !Array.isArray(processes) || processes.length > 1 || processes.some(p => !Number.isInteger(p.pid))) return null;
+      return processes.map(p => p.pid);
+    };
+    const owner = await oauth.getAccountAvailability();
+    const previous = JSON.stringify([owner.loginProvider, owner.userId, owner.sessionRevision]);
+    const runtime = await inventory();
+    if (!runtime) return { state: 'busy' };
+    if (request.action === 'login-prepare') {
+      if (window[slot]?.writing) return { state: 'busy' };
+      window[slot] = { revision: body.revision, previous, runtime, agent, provider, expiresAt: Date.now()+30000 };
+      return { state: 'prepared', hasRuntime: !!runtime.length };
+    }
+    const intent = window[slot];
+    if (!intent || intent.writing || intent.revision !== body.revision || intent.agent !== agent ||
+        intent.provider !== provider || intent.previous !== previous || Date.now() >= intent.expiresAt ||
+        JSON.stringify(intent.runtime) !== JSON.stringify(runtime)) return { state: 'changed' };
+    intent.writing = true;
+    try {
+      const { user, jwt, desktop } = body;
+      const token = value => typeof value === 'string' && value.length > 0 && value.length <= 16384 && !/\s/.test(value);
+      if (!token(jwt) || !token(desktop?.access) || !token(user) || !token(body.revision) ||
+          (desktop.refresh && !token(desktop.refresh)) || (desktop.linked && (provider !== 'zai' ||
+          !token(desktop.linked.customerId) || !token(desktop.linked.accessToken)))) return unavailable;
+      const username = desktop.name || desktop.email || user;
+      const profile = { user_id: user, name: username, ...(desktop.email ? { email: desktop.email } : {}) };
+      const target = { 'oauth:session_revision': body.revision, 'zcodejwttoken': jwt,
+        'oauth:linked_bigmodel': desktop.linked ? JSON.stringify({ userId: user, customerId: desktop.linked.customerId,
+          accessToken: desktop.linked.accessToken }) : null };
+      for (const family of ['zai','bigmodel','zai_cn']) {
+        const prefix = 'oauth:' + family + ':';
+        target[prefix+'access_token'] = family === provider ? desktop.access : null;
+        target[prefix+'refresh_token'] = family === provider ? desktop.refresh || null : null;
+        target[prefix+'user_info'] = family !== provider ? null : JSON.stringify(provider === 'zai' ? profile :
+          { id: user, username, displayName: username, rawProfile: profile });
+      }
+      target['oauth:active_provider'] = provider;
+      const keys = Object.keys(target), before = new Map(), written = [];
+      // This rollback image stays inside the original desktop process. Neither
+      // login values nor errors from the credential service cross the pipe.
+      const put = (k,v) => v === null ? vault.delete(k) : vault.save(k,v);
+      const same = async () => {
+        const now = await oauth.getAccountAvailability();
+        return JSON.stringify([now.loginProvider, now.userId, now.sessionRevision]) === previous;
+      };
+      for (const k of keys) before.set(k, await vault.load(k));
+      if (!await same() || pending() || JSON.stringify(await inventory()) !== JSON.stringify(runtime)) return { state: 'changed' };
+      try {
+        for (const k of keys) {
+          if (target[k] === before.get(k)) continue;
+          checkDeadline();
+          if (pending() || await vault.load(k) !== before.get(k) ||
+              (written.length && await vault.load('oauth:session_revision') !== body.revision)) throw Error();
+          written.push(k);
+          await put(k,target[k]);
+        }
+        for (const k of keys) if (await vault.load(k) !== target[k]) throw Error();
+        if (!await matches()) throw Error();
+        return { state: 'applied' };
+      } catch {
+        for (const k of written.reverse()) {
+          const value = await vault.load(k);
+          if (value === before.get(k)) continue;
+          if (value !== target[k] || await vault.load('oauth:session_revision') !== body.revision) return { state: 'unknown' };
+          await put(k,before.get(k));
+        }
+        return { state: await same() ? 'restored' : 'unknown' };
+      } finally { before.clear(); }
+    } catch { return { state: 'unknown' }; }
+    finally { if (window[slot] === intent) window[slot] = { writing: false }; }
+  }
   const models = async (knownView) => {
     if (!hasModels) throw Error('ZCode 原 App 未提供模型目录');
     const view = knownView || await services.modelSelectionService.getView();

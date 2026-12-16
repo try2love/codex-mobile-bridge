@@ -1,10 +1,11 @@
 'use strict';
-// Standalone authorization for the gateway relay. No desktop model keys or
-// terminal tickets are requested. Applying an account is a separate action.
+// Saving a browser sign-in does not change either the desktop or the relay.
+// Only the main process can redeem the saved sign-in for a desktop switch.
 const {randomBytes,randomUUID}=require('node:crypto');
 const {setTimeout:delay}=require('node:timers/promises');
 const fs=require('node:fs'),path=require('node:path');
 const {ORIGIN}=require('./link.cjs');
+const {serveLocal}=require('../../shared/local-service.cjs');
 const pending=state=>['starting','waiting','checking'].includes(state?.phase);
 const validText=(s,n)=>typeof s==='string'&&s.trim()&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
 const validToken=s=>validText(s,16384)&&!/\s/.test(s);
@@ -13,6 +14,21 @@ const signInFailed='登录未完成，请重新添加';
 const expired='登录已过期，请重新登录';
 const changed='官方远控配置已变化，请刷新后重试';
 const invalid='登录方式未通过验证';
+const unavailable='请重新授权此账号以用于桌面端';
+const unknown='未能核验桌面登录，请在 ZCode 中检查当前账号';
+
+function validDesktop(row){
+  const session=row.desktop;
+  return !!session&&validToken(session.access)&&(!session.refresh||validToken(session.refresh))&&
+    (!session.linked||row.provider==='zai'&&validToken(session.linked.accessToken)&&validText(session.linked.customerId,320));
+}
+
+function expiredJwt(value){
+  try{
+    const payload=JSON.parse(Buffer.from(value.split('.')[1],'base64url').toString('utf8'));
+    return Number.isFinite(payload.exp)&&payload.exp<=Date.now()/1000+30;
+  }catch{return false;}
+}
 
 class RelayAccounts{
   constructor(service,{fetcher=globalThis.fetch,wait=delay}={}){
@@ -31,9 +47,10 @@ class RelayAccounts{
     this.applyAbort?.abort();
   }
   async call(endpoint,token,signal,body){
-    const response=await this.fetcher(ORIGIN+endpoint,{
+    const exchange=endpoint==='/api/auth/z/login';
+    const response=await this.fetcher((exchange?'https://api.z.ai':ORIGIN)+endpoint,{
       method:body?'POST':'GET',redirect:'error',cache:'no-store',credentials:'omit',
-      headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},
+      headers:{...(!exchange?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},
       ...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])
     });
     if(!response.ok)throw Error(signInFailed);
@@ -48,8 +65,26 @@ class RelayAccounts{
       }
     }finally{await reader.cancel().catch(()=>{});}
     const envelope=JSON.parse(Buffer.concat(parts).toString('utf8'));
-    if(envelope?.code!==0||!envelope.data)throw Error(signInFailed);
+    if(!envelope?.data||(exchange?envelope.success===false||![undefined,null,0,200,'0','200'].includes(envelope.code):envelope.code!==0))
+      throw Error(signInFailed);
     return envelope.data;
+  }
+  async desktopLogin(task,result){
+    const zai=task.provider==='zai',source=zai?result.zai:result.bigmodel;
+    let access=source?.access_token||(!zai&&source?.accessToken);
+    if(!validToken(access))throw Error(signInFailed);
+    const desktop={};
+    if(zai){
+      // Desktop expects a business token, never the OAuth grant returned by polling.
+      const value=await this.call('/api/auth/z/login',null,task.abort.signal,{token:access});
+      this.ensure(task);
+      access=value.access_token||value.accessToken;
+      if(result.bigmodel!=null)desktop.linked={customerId:result.bigmodel.customer_id,accessToken:result.bigmodel.access_token};
+    }else if(source.refresh_token||source.refreshToken)desktop.refresh=source.refresh_token||source.refreshToken;
+    desktop.access=access;
+    if(!validDesktop({desktop,provider:task.provider})||expiredJwt(access)||expiredJwt(result.token))throw Error(signInFailed);
+    for(const key of ['name','email'])if(validText(result.user[key],320))desktop[key]=result.user[key];
+    return desktop;
   }
   async read(){
     const s=this.service,image=s.fileIdentity(this.file);
@@ -81,11 +116,13 @@ class RelayAccounts{
   async save(task,result){
     const user=result.user?.user_id,provider=task.provider;
     if(!validText(user,320)||!validToken(result.token)||result.provider&&result.provider!==provider)throw Error(signInFailed);
+    const desktop=await this.desktopLogin(task,result);
+    this.ensure(task);
     const saved=await this.read();
     const existing=saved.rows.find(row=>row.provider===provider&&row.user===user);
     const name=[task.name,existing?.name,result.user.name,result.user.email,user].find(v=>validText(v,100))||
       (provider==='zai'?'Z.AI':'BigModel');
-    const row={id:existing?.id||randomUUID(),provider,user,name,jwt:result.token};
+    const row={id:existing?.id||randomUUID(),provider,user,name,jwt:result.token,desktop};
     saved.rows=saved.rows.filter(i=>i.id!==row.id).concat(row);
     await this.write(saved,task);
     return row.id;
@@ -125,6 +162,36 @@ class RelayAccounts{
       if(task.phase==='failed')task.error=performance.now()>=task.deadline?expired:signInFailed;
     }finally{task.url='';}
   }
+  async applyDesktop(id,activate){
+    if(typeof activate!=='function')throw Error(invalid);
+    const service=this.service,{rows,image}=await this.read();
+    const row=rows.find(item=>item.id===id);
+    if(!row||!validDesktop(row)||expiredJwt(row.jwt)||expiredJwt(row.desktop.access))throw Error(unavailable);
+    const check=()=>{
+      this.ensure();
+      if(service.fileIdentity(this.file)!==image)throw Error(changed);
+      if(service.runtime||service.connecting||service.restorePending||service.loginWindow)
+        throw Error('请先断开官方远控并关闭登录窗口');
+    };
+    check();
+    // The management mailbox persists requests on disk. Deliver the grant only
+    // once over the private local channel, never in a mailbox or renderer reply.
+    const ticket=randomBytes(32).toString('hex'),deadline=performance.now()+90000;
+    let used=false;
+    const stop=await serveLocal(service.profile,'zcode-desktop',request=>{
+      check();
+      if(used||performance.now()>=deadline||request?.ticket!==ticket||Object.keys(request).length!==1)throw Error(expired);
+      used=true;
+      return {provider:row.provider,user:row.user,jwt:row.jwt,desktop:row.desktop};
+    },{worker:service.localServiceWorker});
+    try{
+      check();
+      const reply=await activate(ticket,row.name);
+      if(reply?.cancelled&&!used)return false;
+      if(!used||reply?.verified!==true)throw Error(unknown);
+      return true;
+    }finally{used=true;stop();}
+  }
   async apply(id){
     const s=this.service,target=s.targetLink();
     if(!target)throw Error('请先在连接设置中保存本机官方远控链接');
@@ -158,14 +225,16 @@ class RelayAccounts{
     const t=this.task;
     if(id!==undefined&&id!==t?.id)throw Error(expired);
     const active=this.service.auth;
-    const accounts=rows.map(({id,name,provider,jwt})=>{
+    const accounts=rows.map(row=>{
+      const {id,name,provider,jwt}=row;
       const inUse=active?.savedId===id;
-      return {id,name,provider,inUse,canRefresh:inUse&&active.jwt!==jwt};
+      return {id,name,provider,inUse,canRefresh:inUse&&active.jwt!==jwt,
+        canUseDesktop:validDesktop(row)&&!expiredJwt(jwt)&&!expiredJwt(row.desktop.access)};
     });
     return {accounts,...(t?{id:t.id,phase:t.phase,name:t.name,loginMethod:t.provider,
       savedId:t.savedId||'',canOpen:!!t.url&&!t.abort.signal.aborted&&performance.now()<t.deadline,error:t.error||''}:{})};
   }
-  async request(input){
+  async request(input,activate){
     const {operation,id,name='',loginMethod}=input;
     this.ensure();
     const start=operation==='login-start';
@@ -182,11 +251,14 @@ class RelayAccounts{
       this.task.done=this.enroll(this.task);
       return this.status(this.task.id);
     }
-    if(['login-apply','login-remove'].includes(operation)){
+    if(['login-apply','login-desktop','login-remove'].includes(operation)){
       if(this.saving||pending(this.task))throw Error('请先完成或取消正在进行的登录');
       this.saving=true;
       try{
-        if(operation==='login-apply')await this.apply(id);
+        if(operation==='login-desktop'){
+          const desktopApplied=await this.applyDesktop(id,activate);
+          return {...await this.status(),desktopApplied};
+        }else if(operation==='login-apply')await this.apply(id);
         else{
           const saved=await this.read();
           if(!saved.rows.some(item=>item.id===id)||this.service.auth?.savedId===id)throw Error(changed);

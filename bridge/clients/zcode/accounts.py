@@ -149,7 +149,7 @@ class ZCodeAccounts:
                     'current': {'name': current.get('name')}, 'canImport': bool(current.get('identity')),
                     'capabilities': {'addApi': True, 'quota': bool(scope), 'apiFormats': list(api_config.API_FORMATS),
                                      'switchRequiresStopped': True},
-                    'enrollmentHint': '官方账号请先在 ZCode 登录，再保存当前接入。API 可在此保存；停用手机接入并正常退出原 App 后应用，重新启动后在聊天中选择对应模型。'}
+                    'enrollmentHint': '在电脑网关添加官方账号后，可选择切换到桌面端或用于官方远控。应用 API 配置或本机快照前，请停用手机接入并退出 ZCode。'}
 
     def _native_quota(self, current, refresh=False):
         previous = quota.unexpired(self.quota_cache[2], time.time()) if self.quota_cache else {}

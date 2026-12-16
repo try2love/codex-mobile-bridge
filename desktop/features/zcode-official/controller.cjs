@@ -71,10 +71,10 @@ class OfficialRemote {
     if(!request||!provider)throw failure('登录方式未通过验证');
     return request.url;
   }
-  async enrollment(value){
+  async enrollment(value,activate){
     const {RelayAccounts}=require('./accounts.cjs');
     this.enrollments??=new RelayAccounts(this);
-    return this.enrollments.request(value);
+    return this.enrollments.request(value,activate);
   }
   writeAuth(data,previous,authIdentity,settingsIdentity){
     if(this.localStorage&&previous&&!PrivateCredentials.encrypted(previous)){

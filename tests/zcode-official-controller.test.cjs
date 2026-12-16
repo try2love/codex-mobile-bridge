@@ -384,6 +384,11 @@ function relayFixture(t,options={}){
    if(url.endsWith('/init'))data={...start,...options.start};
    else if(url.endsWith('/device'))data=options.verify?await options.verify():remote;
    else if(url.endsWith('/poll/current'))data=options.poll?await options.poll():ready;
+   else if(url==='https://api.z.ai/api/auth/z/login'){
+     assert.equal(init.headers.Authorization,undefined);
+     assert.deepEqual(JSON.parse(init.body),{token:'not-needed'});
+     return Response.json(options.exchange||{code:200,data:{access_token:'fixture-desktop'}});
+   }
    else throw Error('unexpected request');
    return Response.json({code:0,data});
  };
@@ -420,7 +425,8 @@ test('relay authorization saves a private inactive account and checks the exact 
  assert.equal(service.auth,current);assert.equal(service.runtime,runtime);
  const entry={id:status.savedId};
  await assert.rejects(request('login-apply',entry),/断开/);
- assert.equal(requests.length,2);
+ assert.equal(requests.length,3);
+ assert.equal(status.accounts[0].canUseDesktop,true);
  assert.match(requests[0].init.headers.Authorization,/^Bearer [a-f0-9]{64}$/);
  assert.equal(requests[1].init.headers.Authorization,requests[0].init.headers.Authorization);
  assert.deepEqual(JSON.parse(requests[0].init.body),{provider:'zai'});
@@ -429,12 +435,53 @@ test('relay authorization saves a private inactive account and checks the exact 
  assert.equal((await reloaded.enrollment({action:'accounts',provider:'zcode',operation:'login-status'})).accounts.length,1);
  const result=await request('login-apply',entry);
  assert.equal(result.accounts[0].inUse,true);assert.equal(service.auth.jwt,ready.token);
- assert.equal(requests[2].url,'https://zcode.z.ai/api/v1/remote/device');
- assert.equal(requests[2].init.headers.Authorization,'Bearer fixture-new');assert.equal(requests.length,3);
+ assert.equal(requests[3].url,'https://zcode.z.ai/api/v1/remote/device');
+ assert.equal(requests[3].init.headers.Authorization,'Bearer fixture-new');assert.equal(requests.length,4);
  assert.equal(service.runtime,null);
  await assert.rejects(request('login-remove',entry),/变化/);
  await service.forget();
  assert.equal((await request('login-remove',entry)).accounts.length,0);
+});
+for(const provider of ['zai','bigmodel'])test(provider+' desktop handoff needs no relay and can be redeemed only once',
+ {skip:process.platform==='win32'},async t=>{
+ const big=provider==='bigmodel';
+ const {request:enroll,service,accounts,ready,requests}=relayFixture(t,big?{start:{
+   authorize_url:'https://bigmodel.cn/login?state=n&redirect='+encodeURIComponent('https://zcode.z.ai/api/v1/oauth/cli/callback/bigmodel')}}:{});
+ ready.bigmodel=big?{accessToken:'fixture-plan',refreshToken:'fixture-refresh'}:{customer_id:'linked',access_token:'fixture-link'};
+ await enroll('login-start',{loginMethod:provider});await accounts.task.done;
+ const status=await enroll('login-status'),id=status.savedId;
+ assert.equal(status.phase,'complete');
+ assert.equal(requests.length,big?2:3);
+ const payload={action:'accounts',operation:'login-desktop',provider:'zcode',id};
+ await assert.rejects(service.enrollment({...payload,desktop:'supplied'}),/未通过/);
+ const file=path.join(service.profile,'zcode-desktop-ipc.json');
+ const cancelled=await service.enrollment(payload,async()=>({cancelled:true}));
+ assert.equal(cancelled.desktopApplied,false);assert.equal(fs.existsSync(file),false);
+ const result=await service.enrollment(payload,async ticket=>{
+   const record=JSON.parse(fs.readFileSync(file));
+   assert.equal((await request(record,record.token,{ticket:'wrong'})).ok,false);
+   const {ok,value}=await request(record,record.token,{ticket});
+   assert.equal(ok,true);assert.equal(value.provider,provider);
+   assert.equal(value.desktop.access,big?'fixture-plan':'fixture-desktop');
+   if(big)assert.equal(value.desktop.refresh,'fixture-refresh');
+   else assert.deepEqual(value.desktop.linked,{customerId:'linked',accessToken:'fixture-link'});
+   assert.equal((await request(record,record.token,{ticket})).ok,false);
+   return {verified:true};
+ });
+ assert.equal(result.desktopApplied,true);assert.equal(fs.existsSync(file),false);
+ assert.doesNotMatch(JSON.stringify([result,status]),/fixture-|secondary|not-needed/);
+ assert.equal(fs.existsSync(service.authFile),false);
+});
+test('failed business exchange never replaces a saved account and legacy grants need fresh authorization',async t=>{
+ const {request,service,accounts}=relayFixture(t,{exchange:{code:401,data:{access_token:'fixture-wrong'}}});
+ const old={id:'old',name:'Legacy',provider:'zai',user:'secondary',jwt:'fixture-legacy'};
+ await accounts.write({image:null,rows:[old]});
+ const before=fs.readFileSync(accounts.file);
+ await request('login-start',{loginMethod:'zai'});await accounts.task.done;
+ const result=await request('login-status');
+ assert.equal(result.phase,'failed');assert.equal(result.accounts[0].canUseDesktop,false);
+ assert.deepEqual(fs.readFileSync(accounts.file),before);
+ await assert.rejects(service.enrollment({action:'accounts',provider:'zcode',operation:'login-desktop',id:'old'},()=>assert.fail()),/重新授权/);
 });
 test('renewing the selected account requires explicit verification before using the new authorization',async t=>{
  const {request,service,accounts,ready}=relayFixture(t);
