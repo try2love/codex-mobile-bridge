@@ -30,6 +30,40 @@ class AccountTests(unittest.TestCase):
         if os.name == 'posix':
             self.assertEqual((self.home/'credentials.json').stat().st_mode & 0o777,0o600)
         self.store.rollback(token);self.assertEqual(json.loads((self.home/'credentials.json').read_text())['oauth:test:access_token'],'enc:v1:B')
+    def test_native_v2_login_requires_the_original_key_directory_and_recovery_generation(self):
+        from bridge.clients.zcode.quota import login_generation
+        def credentials(key='a', login='QQ', source='os'):
+            header = 'enc:v2:'+source+':'+key*24+':'+'a'*16+'.'+'b'*22+'.'
+            return {name: header+login for name in ('oauth:active_provider', 'oauth:zai:access_token', 'oauth:zai:user_info')}
+        self.write('credentials.json', credentials())
+        self.assertEqual(login_generation(self.home)[0], 'zai')
+        selected = self.store.import_current()['activeId']
+        self.assertNotIn('enc:v2:', json.dumps(self.store.public()))
+        self.write('credentials.json', credentials(login='Qg'))
+        self.store.validate_saved(selected)
+        receipt = self.store.restore(selected)
+        self.assertEqual(json.loads((self.home/'credentials.json').read_bytes()), credentials())
+        self.store.rollback(receipt)
+        for current in (credentials('b'), credentials(source='env'), {}, {'oauth:active_provider':'enc:v1:old'},
+                        {**credentials(), 'oauth:zai:user_info': 'enc:v2:malformed'}):
+            self.write('credentials.json', current)
+            for action in (self.store.restore, self.store.validate_saved):
+                with self.assertRaises(ValueError):
+                    action(selected)
+                self.assertEqual(json.loads((self.home/'credentials.json').read_bytes()), current)
+        self.assertIsNone(login_generation(self.home))
+        with self.assertRaises(ValueError):
+            self.store.import_current()
+        other = self.root/'second'
+        other.mkdir()
+        (other/'credentials.json').write_text(json.dumps(credentials()))
+        with self.assertRaises(ValueError):
+            ZCodeAccounts(self.store.directory, other, lambda: self.current).restore(selected)
+        self.write('credentials.json', credentials())
+        self.write('credentials.json.recovery-generation', 'replacement')
+        with self.assertRaises(ValueError):
+            self.store.restore(selected)
+
     def test_drift_and_symlink_fail_without_overwriting(self):
         a=self.store.import_current()['activeId'];token=self.store.restore(a)
         self.write('setting.json',{'external':True})
