@@ -88,3 +88,25 @@ test('notification mutations and tests reject stale directories before worker di
  await handlers['bridge:notification-settings'](event,{includeTitle:false},'/current');
  assert.deepEqual(calls,[{action:'notification-settings',payload:{includeTitle:false}}]);
 });
+
+test('official desktop sign-ins stay on the displayed profile and only open worker-provided DeepSeek pages',async()=>{
+ const {scope,handlers,event,links}=boot(),call=handlers['bridge:desktop-sessions'];
+ vm.runInContext("dataDir='/fixture'",scope);
+ const payload={action:'accounts',operation:'login-open',provider:'deepseek',id:'job'};
+ const page='https://platform.deepseek.com/dsh/authorize?id=fixture';
+ let url=page;
+ scope.worker=async()=>({url});
+ await assert.rejects(call(event,payload,'/old'),/目录已变化/);
+ await assert.rejects(call(event,{...payload,provider:'claude'},'/fixture'),/未通过/);
+ for(url of ['https://evil.invalid/dsh/authorize',page+'#fragment','https://platform.deepseek.com@evil.invalid/dsh/authorize',
+   'https://platform.deepseek.com/api/redirect','http://platform.deepseek.com/dsh/authorize']){
+   await assert.rejects(call(event,payload,'/fixture'),/未通过/);
+ }
+ assert.deepEqual(links,[]);
+ url=page;
+ const result=await call(event,payload,'/fixture');
+ assert.deepEqual(links,[page]);assert.equal(JSON.stringify(result),'{"opened":true}');
+ scope.worker=async()=>{vm.runInContext("dataDir='/changed'",scope);return {url:page};};
+ await assert.rejects(call(event,payload,'/fixture'),/未通过/);
+ assert.equal(links.length,1);
+});

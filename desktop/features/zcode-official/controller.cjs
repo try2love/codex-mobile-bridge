@@ -9,7 +9,7 @@ const {serveLocal}=require('../../shared/local-service.cjs');
 const ACTIONS=new Set(['application','projects','target','account','quota','lifecycle','attach','detach','list','create','detail','history','receipt','tasks','stop-task','catalog','send','stop','respond','settings','access','work-mode','goal','compact','fork','edit-message','rename']);
 const failure=message=>Object.assign(Error(message),{publicMessage:message});
 const LOGIN_PROVIDERS=['zai','zai_cn','bigmodel'];
-function authorizationRequest(value){
+function authorizationRequest(value,provider){
   try{
     const url=new URL(value),zai=['https://chat.z.ai','https://zchat.z.ai'].includes(url.origin)&&url.pathname==='/api/oauth/authorize';
     const bigmodel=['https://bigmodel.cn','https://open.bigmodel.cn'].includes(url.origin)&&url.pathname==='/login';
@@ -17,8 +17,10 @@ function authorizationRequest(value){
     if((!zai&&!bigmodel)||url.protocol!=='https:'||url.username||url.password||url.hash||
       url.searchParams.getAll('state').length!==1||!state||state.length>8192||url.searchParams.getAll(redirectKey).length!==1)return null;
     const redirect=new URL(url.searchParams.get(redirectKey));
-    if(redirect.origin!==ORIGIN||redirect.protocol!=='https:'||redirect.username||redirect.password||redirect.hash||
-      !['/remote/v4','/web-remote/callback','/api/v1/oauth/cli/callback/zai','/api/v1/oauth/cli/callback/zai_cn'].includes(redirect.pathname))return null;
+    if(redirect.origin!==ORIGIN||redirect.protocol!=='https:'||redirect.username||redirect.password||redirect.hash)return null;
+    if(provider){
+      if(provider!==(zai?'zai':'bigmodel')||redirect.pathname!=='/api/v1/oauth/cli/callback/'+provider||redirect.search)return null;
+    }else if(!['/remote/v4','/web-remote/callback','/api/v1/oauth/cli/callback/zai','/api/v1/oauth/cli/callback/zai_cn'].includes(redirect.pathname))return null;
     return {url:url.href,state,redirect:redirect.href};
   }catch{return null;}
 }
@@ -64,6 +66,16 @@ class OfficialRemote {
     accountName:this.auth?.name||'',provider:this.auth?.provider||'',reason:this.reason,
     link:this.targetLink(),selected:config.zcodeConnectionMode==='official-remote'||!config.zcodeConnectionMode&&config.zcodeOfficialRemote===true};}
   credentialStorage(){return this.localStorage||this.electron.safeStorage;}
+  loginPage(value,provider){
+    const request=authorizationRequest(value,provider);
+    if(!request||!provider)throw failure('登录方式未通过验证');
+    return request.url;
+  }
+  async enrollment(value){
+    const {RelayAccounts}=require('./accounts.cjs');
+    this.enrollments??=new RelayAccounts(this);
+    return this.enrollments.request(value);
+  }
   writeAuth(data,previous,authIdentity,settingsIdentity){
     if(this.localStorage&&previous&&!PrivateCredentials.encrypted(previous)){
       if(fs.existsSync(this.legacyAuthFile)){if(!fs.readFileSync(this.legacyAuthFile).equals(previous))throw failure('旧登录备份已存在，请先检查资料目录。');}
@@ -342,6 +354,6 @@ class OfficialRemote {
     await win.loadURL(parsed.url);return this.status();
   }
   async forget(){this.authGeneration++;this.loginWindow?.destroy();this.loginWindow=null;await this.disconnect();this.auth=null;for(const file of [this.authFile,this.legacyAuthFile])try{fs.unlinkSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}this.legacyLoginSaved=false;return this.status();}
-  dispose(){this.disposed=true;this.authGeneration++;this.serviceAvailable=false;this.disconnect();this.loginWindow?.destroy();this.stopServer?.();}
+  dispose(){this.disposed=true;this.enrollments?.dispose();this.authGeneration++;this.serviceAvailable=false;this.disconnect();this.loginWindow?.destroy();this.stopServer?.();}
 }
 module.exports={OfficialRemote};
