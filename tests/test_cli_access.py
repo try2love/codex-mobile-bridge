@@ -61,6 +61,77 @@ class CliAccessTests(unittest.TestCase):
         self.assertEqual(json.loads((directory/'api.json').read_text())['key'], 'private-fixture-key')
         self.assertEqual(self.manager.index['claude'][0]['directory'], str(self.native))
 
+    def test_desktop_only_claude_login_verifies_isolated_profile_without_switching(self):
+        action = {'action': 'login', 'provider': 'claude', 'name': 'Work'}
+        process = Mock(returncode=0)
+        process.poll.return_value = 0
+        logged_out = SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false,"authMethod":"none"}')
+        with patch.dict('os.environ', {'ANTHROPIC_API_KEY': 'ambient', 'CLAUDE_CODE_OAUTH_TOKEN': 'ambient'}), \
+             patch('bridge.features.accounts.claude_login.subprocess.run', return_value=logged_out), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process) as spawn, \
+             patch.object(LocalCliSync, '_claude_auth', return_value={'loggedIn': True}) as verify:
+            with self.assertRaises(ValueError):
+                self.manager.change(action)  # The HTTP surface must not start a login.
+            spawn.assert_not_called()
+            started = self.manager.control(action)
+            self.manager.login.thread.join(2)
+            status = self.manager.control({'action': 'loginStatus', 'provider': 'claude'})
+            self.assertEqual(status['phase'], 'complete')
+            self.assertEqual(status['id'], started['id'])
+            directory = self.root/'cli-access'/'claude-logins'/started['id']
+            self.assertEqual(spawn.call_args.args[0], ['/fixture/claude', 'auth', 'login'])
+            self.assertEqual(spawn.call_args.kwargs['cwd'], directory)
+            env = spawn.call_args.kwargs['env']
+            self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(directory))
+            self.assertNotIn('ANTHROPIC_API_KEY', env)
+            self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', env)
+            verify.assert_called_once_with(directory, None, isolated=True)
+            self.assertIsNone(self.manager.index['activeClaude'])
+            self.assertEqual(self.manager.claude_profile(), self.profile)
+            self.assertEqual(list(self.native.iterdir()), [])
+            self.assertEqual(self.manager.index['claude'][0]['directory'], str(directory))
+            self.assertNotIn('claudeLogin', self.manager.public())
+            self.assertNotIn('ambient', json.dumps(self.manager.control({'action': 'list'})))
+
+    def test_claude_login_does_not_replace_shared_login_or_save_an_unverified_profile(self):
+        request = {'action': 'login', 'provider': 'claude', 'name': 'Work'}
+        for before in (b'{"loggedIn":true}', b'{}', b'{"loggedIn":false,"configDirectory":"/other"}', b'bad'):
+            with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=before)), \
+                 patch('bridge.features.accounts.claude_login.subprocess.Popen') as spawn:
+                self.manager.control(request)
+                self.manager.login.thread.join(2)
+                spawn.assert_not_called()
+                self.assertEqual(self.manager.login.state['phase'], 'failed')
+        process = Mock(returncode=0)
+        process.poll.return_value = 0
+        with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false}')), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process), \
+             patch.object(LocalCliSync, '_claude_auth', side_effect=ValueError('fixture private error')):
+            self.manager.control(request)
+            self.manager.login.thread.join(2)
+            self.assertEqual(self.manager.login.state['phase'], 'failed')
+            self.assertNotIn('private', json.dumps(self.manager.login.state))
+            self.assertFalse(self.manager.index['claude'])
+
+    def test_claude_login_cancels_only_the_matching_pending_child(self):
+        entered = threading.Event()
+        process = Mock()
+        process.poll.side_effect = lambda: entered.set()
+        request = {'action': 'login', 'provider': 'claude', 'name': 'Work'}
+        with patch('bridge.features.accounts.claude_login.subprocess.run', return_value=SimpleNamespace(returncode=1, stdout=b'{"loggedIn":false}')), \
+             patch('bridge.features.accounts.claude_login.subprocess.Popen', return_value=process):
+            login = self.manager.control(request)
+            self.assertTrue(entered.wait(2))
+            with self.assertRaises(ValueError):
+                self.manager.control(request)
+            with self.assertRaises(ValueError):
+                self.manager.control({'action': 'cancelLogin', 'provider': 'claude', 'id': 'stale'})
+            self.manager.control({'action': 'cancelLogin', 'provider': 'claude', 'id': login['id']})
+            self.manager.login.thread.join(2)
+            process.terminate.assert_called_once_with()
+            self.assertEqual(self.manager.login.state['phase'], 'cancelled')
+            self.assertFalse(self.manager.index['claude'])
+
     def test_api_can_be_saved_before_default_native_directory_exists(self):
         self.native.rmdir()
         identifier = self.save_api()

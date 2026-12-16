@@ -409,19 +409,20 @@ class LocalCliSync:
             cli.auth_cache = None
 
     @staticmethod
-    def _claude_auth(directory, expected):
+    def _claude_auth(directory, expected, *, isolated=False):
         from bridge.clients.claude.cli_session import _profile, managed_api_env
         profile = _profile()
         if not profile:
             raise ValueError('找不到 Claude Code CLI')
-        env = managed_api_env() if expected else None
+        env = managed_api_env() if expected or isolated else None
         if env is None:
             import os
             env = os.environ.copy()
         env['CLAUDE_CONFIG_DIR'] = str(directory)
         try:
             result = subprocess.run([profile['binary'], 'auth', 'status', '--json'],
-                                    env=env, capture_output=True, text=True, encoding='utf-8', timeout=10)
+                                    env=env, cwd=directory if isolated else None,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=10)
             status = json.loads(result.stdout)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             raise ValueError('Claude Code CLI 认证状态无法核验') from exc
@@ -438,7 +439,8 @@ class LocalCliSync:
                 with tempfile.TemporaryDirectory(prefix='.cmb-claude-auth-', dir=directory.parent) as control_dir:
                     control_env = {**env, 'CLAUDE_CONFIG_DIR': control_dir}
                     control = subprocess.run([profile['binary'], 'auth', 'status', '--json'],
-                                             env=control_env, capture_output=True, text=True, encoding='utf-8', timeout=10)
+                                             env=control_env, cwd=control_dir if isolated else None,
+                                             capture_output=True, text=True, encoding='utf-8', timeout=10)
                     control_status = json.loads(control.stdout)
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 raise ValueError('Claude Code CLI 认证状态无法核验') from exc
@@ -585,7 +587,7 @@ class LocalCliSync:
         if provider == 'claude':
             directory = self._claude_dir(row)
             if row['kind'] == 'native':
-                self._claude_auth(directory, None)
+                self._claude_auth(directory, None, isolated=bool(row.get('isolated')))
                 baseline = self._claude_baseline(directory)
                 baseline.unlink(missing_ok=True)
                 return {'status': 'configured', 'directory': str(directory),

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from bridge.clients.claude.cli_session import _auth_ready, _profile
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
 from bridge.features.accounts.accounts import private_json
+from bridge.features.accounts.claude_login import ClaudeLogin
 from bridge.features.accounts.models import model_ids
 from bridge.features.notifications.channels import read_json
 
@@ -34,6 +35,7 @@ class CliAccess:
         self.model_closed = False
         self.codex_switch = None
         self.claude_verification = None
+        self.login = ClaudeLogin(self)
         self.index = read_json(self.root/'index.json', {'claude': [], 'activeClaude': None})
 
     def _save(self):
@@ -69,7 +71,7 @@ class CliAccess:
                 digest = 'none'
             return {**native, 'directory': directory,
                     'origin': row['originBase']+':'+digest,
-                    'managedApi': row['kind'] == 'api'}
+                    'managedApi': row['kind'] == 'api' or bool(row.get('isolated'))}
 
     def _claude_cli(self):
         manager = getattr(self.bridge, 'desktop_sessions', None)
@@ -406,6 +408,7 @@ class CliAccess:
             timer.start()
 
     def close(self):
+        self.login.close()
         with self.model_lock:
             self.model_closed = True
             for timer in self.model_timers.values():
@@ -413,7 +416,20 @@ class CliAccess:
             self.model_timers.clear()
 
     def control(self, value):
-        return self.public() if value.get('action') == 'list' else self.change(value)
+        # Only the local desktop IPC can initiate a login or see its state.
+        action = value.get('action')
+        if action == 'list':
+            with self.lock:
+                return {**self.public(), 'claudeLogin': dict(self.login.state)}
+        if value.get('provider') == 'claude':
+            if action == 'login' and set(value) == {'provider', 'action', 'name'}:
+                return self.login.start(_profile(), self._name(value))
+            if action == 'cancelLogin' and set(value) == {'provider', 'action', 'id'}:
+                return self.login.cancel(value['id'])
+            if action == 'loginStatus' and set(value) == {'provider', 'action'}:
+                with self.lock:
+                    return dict(self.login.state)
+        return self.change(value)
 
     def _switch(self, provider, row, value):
         if value.get('confirmed') is not True:
