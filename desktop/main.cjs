@@ -435,6 +435,15 @@ function register(){
     }
     if(action==='accounts'){
       if(updater?.busy&&payload?.action!=='list')throw Error('正在更新应用，请稍候。');
+      if(payload?.action==='scanAuth')throw Error('请通过文件选择器导入登录');
+      if(payload?.action==='chooseAuthFile'){
+        const revision=profileRevision;
+        const result=await dialog.showOpenDialog(window,{properties:['openFile','showHiddenFiles'],filters:[{name:'Codex auth.json',extensions:['json']}]});
+        if(profileRevision!==revision)throw Error('网关资料目录已变化，请重新打开管理页。');
+        const entry=payload.entry||'desktop';
+        if(result.canceled||!result.filePaths[0])return worker('accounts',{action:'list',entry});
+        return worker('accounts',{action:'scanAuth',entry,source:result.filePaths[0]});
+      }
       if(['openLogin','copyLoginCode','copyLoginLink'].includes(payload?.action)){
         const value=await worker('accounts',{action:'list',...(payload.entry?{entry:payload.entry}:{})});
         const login=value.enrollment;

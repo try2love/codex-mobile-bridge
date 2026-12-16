@@ -73,8 +73,36 @@ def token_owner(auth):
         claims = json.loads(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
         # These are local native-login records, not independent token validation.
         return [tokens.get('account_id'), claims.get('sub'), claims.get('email')]
-    except (ValueError, KeyError, IndexError, TypeError):
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
+
+
+def official_candidate(auth):
+    if not isinstance(auth, dict) or not isinstance(auth.get('tokens'), dict):
+        return None
+    tokens, owner = auth['tokens'], token_owner(auth)
+    if (not owner or not all(isinstance(v, str) and v.strip() for v in owner)
+            or not all(isinstance(tokens.get(k), str) and tokens[k] for k in ('access_token', 'refresh_token'))):
+        return None
+    return {'kind': 'chatgpt', 'name': owner[2][:80], 'email': owner[2], 'tokenOwner': owner,
+            'accountId': tokens['account_id'],
+            'auth': {'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': tokens,
+                     **({'last_refresh': auth['last_refresh']} if auth.get('last_refresh') else {})}}
+
+
+def selected_login(path):
+    """Read only the user-picked native login. Never scan sibling files or load project settings."""
+    try:
+        if path.is_absolute() and not path.is_symlink() and path.is_file() and path.suffix.lower() == '.json':
+            with path.open('rb') as stream:
+                data = stream.read(256*1024+1)
+            if len(data) <= 256*1024:
+                candidate = official_candidate(json.loads(data))
+                if candidate:
+                    return candidate, hashlib.sha256(data).hexdigest()
+    except (OSError, ValueError, RecursionError):
+        pass
+    raise ValueError('请选择包含 ChatGPT 登录的 Codex auth.json 文件')
 
 
 def operation(method=None, *, host=None, project=None, entry_only=False):
@@ -474,6 +502,21 @@ class Accounts:
         return [hashlib.sha256((source/name).read_bytes()).hexdigest() if (source/name).is_file() else None
                 for name in ('config.toml', 'auth.json')]
 
+    def scan_auth(self, value):
+        with self.lock:
+            self.assert_editable()
+            self.require_managed_writes()
+            path = Path(value.get('source') or '')
+            candidate, stamp = selected_login(path)
+            identifier = uuid.uuid4().hex
+            # Reread after confirmation. No access or refresh token in the pending record.
+            del candidate['auth']
+            candidate.update(id=identifier, loginFile=path, stamp=stamp)
+            self.candidates = {identifier: candidate}
+            self.discovery = {'source': path.name, 'candidates': [], 'loginFile': True}
+            self.update_discovery()
+            return self.desktop_status()
+
     def scan(self, value):
         with self.gate, self.bridge.account.lock, self.lock:
             self.assert_editable()
@@ -490,12 +533,9 @@ class Accounts:
             if stamp != self.source_stamp(source):
                 raise ValueError('本机配置已变化，请重新扫描')
             candidates = []
-            tokens, owner = auth.get('tokens') or {}, token_owner(auth)
-            if owner and owner[1] and owner[2] and all(tokens.get(k) for k in ('access_token', 'refresh_token', 'account_id')):
-                candidates.append({'kind': 'chatgpt', 'name': owner[2][:80], 'email': owner[2], 'tokenOwner': owner,
-                                   'accountId': tokens['account_id'],
-                                   'auth': {'auth_mode': 'chatgpt', 'OPENAI_API_KEY': None, 'tokens': tokens,
-                                            **({'last_refresh': auth['last_refresh']} if auth.get('last_refresh') else {})}})
+            login = official_candidate(auth)
+            if login:
+                candidates.append(login)
             definitions = dict(config.get('model_providers') or {})
             if auth.get('OPENAI_API_KEY') or os.environ.get('OPENAI_API_KEY'):
                 definitions.setdefault('openai', {'name': 'OpenAI API', 'base_url': config.get('openai_base_url') or 'https://api.openai.com/v1', 'requires_openai_auth': True})
@@ -533,7 +573,7 @@ class Accounts:
                 self.candidates[candidate['id']] = candidate
             self.discovery = {'source': str(source), 'candidates': [],
                               'notice': ('系统凭据库中的官方登录不能直接复制，请使用官方登录添加'
-                                         if not owner and config.get('cli_auth_credentials_store') in ('keyring', 'auto') else None)}
+                                         if not login and config.get('cli_auth_credentials_store') in ('keyring', 'auto') else None)}
             self.update_discovery()
             return self.desktop_status()
 
@@ -558,6 +598,12 @@ class Accounts:
         row = self.candidates.get(identifier)
         if not row or row.get('reason'):
             raise ValueError('请重新扫描并选择可导入的配置')
+        if 'loginFile' in row:
+            self.require_managed_writes()
+            current, stamp = selected_login(row['loginFile'])
+            if stamp != row['stamp']:
+                raise ValueError('所选登录文件已变化，请重新选择')
+            return {**row, 'auth': current['auth']}
         if row['stamp'] != self.source_stamp(row['source']):
             raise ValueError('本机配置已变化，请重新扫描')
         return row
@@ -953,6 +999,8 @@ class Accounts:
             if self.reset_dynamic_enabled and value.get('resetForecast') in (True, 'refresh'):
                 self.reset_forecast.request(refresh=value.get('resetForecast') == 'refresh')
             return self.desktop_status()
+        if action == 'scanAuth':
+            return self.scan_auth(value)
         if action in ('scan', 'import', 'models'):
             return {'scan': self.scan, 'import': self.import_account, 'models': self.models}[action](value)
         if action == 'addApi':

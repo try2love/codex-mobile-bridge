@@ -2,16 +2,34 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const main=path.resolve(__dirname,'../desktop/main.cjs'),requireMain=require('node:module').createRequire(main);
 function boot(){
- const handlers={},calls=[];let instance;
+ const handlers={},calls=[],clipboard=[],links=[];let instance;
  class Window{constructor(){instance=this;this.webContents={mainFrame:{url:require('node:url').pathToFileURL(path.resolve(__dirname,'../desktop/index.html')).href},setWindowOpenHandler(){},on(){},once(){}};}on(){}loadFile(){}}
- const scope=vm.createContext({__dirname:path.dirname(main),process:{env:{},platform:'darwin'},require(name){
-  if(name==='electron')return {app:{requestSingleInstanceLock:()=>true,whenReady:()=>({then(){}}),on(){},getPath:()=>'.tmp'},nativeTheme:{shouldUseDarkColors:false},BrowserWindow:Window,ipcMain:{handle:(name,handler)=>handlers[name]=handler}};
+ const scope=vm.createContext({URL,__dirname:path.dirname(main),process:{env:{},platform:'darwin'},require(name){
+  if(name==='electron')return {clipboard:{writeText:value=>clipboard.push(value)},shell:{openExternal:url=>links.push(url)},dialog:{showOpenDialog:async()=>({filePaths:['/chosen/auth.json']})},app:{requestSingleInstanceLock:()=>true,whenReady:()=>({then(){}}),on(){},getPath:()=>'.tmp'},nativeTheme:{shouldUseDarkColors:false},BrowserWindow:Window,ipcMain:{handle:(name,handler)=>handlers[name]=handler}};
   if(name==='./features/connections/qr.cjs')return {};return requireMain(name);
  }});
  vm.runInContext(fs.readFileSync(main,'utf8'),scope);scope.createWindow();scope.register();
  scope.worker=async(action,payload)=>{calls.push({action,payload});if(action==='snapshot')return {preferences:{connections:[{id:'saved'}]}};if(action==='read-credentials')return {password:'stored'};return {message:'migrated'};};
- return {scope,handlers,calls,event:{sender:instance.webContents,senderFrame:instance.webContents.mainFrame}};
+ return {scope,handlers,calls,clipboard,links,event:{sender:instance.webContents,senderFrame:instance.webContents.mainFrame}};
 }
+test('sign-in actions use the local file picker and the pending challenge for the selected Codex profile',async()=>{
+ const {scope,handlers,event,clipboard,links}=boot(),request=handlers['bridge:accounts'],calls=[];
+ const login={id:'job',phase:'waiting',authUrl:'https://auth.openai.com/codex/device',loginMethod:'chatgptDeviceCode',userCode:'TEST-1234'};
+ scope.worker=async(action,payload)=>{calls.push({...payload});return {enrollment:login};};
+ const call=action=>request(event,{action,entry:'profile',source:'/ignored',loginId:'job',userCode:'forged'});
+ await assert.rejects(call('scanAuth'),/文件选择器/);
+ await call('chooseAuthFile');
+ assert.deepEqual(calls.shift(),{action:'scanAuth',entry:'profile',source:'/chosen/auth.json'});
+ await call('copyLoginCode');await call('copyLoginLink');await call('openLogin');
+ assert.ok(calls.every(v=>v.action==='list'&&v.entry==='profile'&&!v.userCode));
+ assert.deepEqual(clipboard,['TEST-1234',login.authUrl]);assert.deepEqual(links,[login.authUrl]);
+ await assert.rejects(request(event,{action:'copyLoginCode',loginId:'old'}),/过期/);
+ login.authUrl='https://auth.openai.com@evil.invalid/device';
+ await assert.rejects(call('openLogin'),/过期/);
+ login.phase='complete';
+ await assert.rejects(call('copyLoginCode'),/过期/);
+ assert.equal(clipboard.length,2);assert.equal(links.length,1);
+});
 test('explicit credential migration traverses the real registered IPC and clears only the old memory value',async()=>{
  const {scope,handlers,calls,event}=boot(),write=handlers['bridge:connection-credentials'],read=handlers['bridge:read-credentials'];
  await write(event,{id:'saved',remember:false,secrets:{password:'memory'}});assert.equal((await read(event,{id:'saved'})).password,'memory');calls.length=0;
