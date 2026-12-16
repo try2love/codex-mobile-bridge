@@ -121,6 +121,12 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} switches only
  assert.deepEqual({...ui.requests[1]},{action:'setSshEnabled',host:'one',identity:'same',enabled:false});
  assert.equal(toggle().checked,false);
  assert.equal(ui.all().some(n=>n.textContent==='重试 SSH 连接'),false);
+ if(!desktop){
+   ui.panel.accept({...ui.value(),canManageDesktop:false});
+   ui.setRequest(async()=>({...ui.value(),canManageDesktop:true}));
+   await ui.panel.perform({action:'retrySsh',host:'one'});
+   assert.equal(toggle().disabled,true);
+ }
 });
 test('desktop recovery only appears for an interrupted default account switch',()=>{
  const ui=fixture(true);ui.panel.accept(ui.value());assert.equal(ui.panel.recover.hidden,true);
