@@ -832,6 +832,13 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await expect(jump).toBeInViewport();
     await jump.click();
     await expect(final).toBeInViewport();
+    const wide=info.project.name.endsWith('wide');
+    if(wide){
+      await expect(finished).toHaveAttribute('aria-expanded','true');
+      await expect(contents.first()).toBeVisible();
+      await expect(contents.last()).toBeVisible();
+      await finished.click();
+    }
     await expect(finished).toHaveAttribute('aria-expanded','false');
     await expect(contents.first()).toBeHidden();
     await expect(contents.last()).toBeHidden();
@@ -876,7 +883,6 @@ test('a reopened running turn reuses 100 committed steps with deterministic cach
     await append([event('task_complete',3809000,follow)]);
     const followDone=page.getByRole('button',{name:'已完成，用时 9 秒',exact:true});
     await expect(followDone).toBeInViewport();
-    const wide=info.project.name.endsWith('wide');
     await expect(followDone).toHaveAttribute('aria-expanded',String(wide));
     if(wide){await followDone.click();await expect(followContents.first()).toBeHidden();}
     await followDone.click();

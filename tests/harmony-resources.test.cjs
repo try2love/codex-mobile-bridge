@@ -4,7 +4,7 @@ const {execFileSync}=require('node:child_process'),{stripTypeScriptTypes}=requir
 test('Harmony prepares the shared phone scripts and serves the complete offline shell from an exact allowlist',()=>{
  fs.mkdirSync('.tmp',{recursive:true});const temporary=fs.mkdtempSync('.tmp/harmony-resource-test-');
  try{
-  execFileSync('python3',['-B','scripts/prepare-harmony.py','--destination',temporary],{env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},stdio:'pipe'});
+  execFileSync('python3',['-X','utf8','-B','scripts/prepare-harmony.py','--destination',temporary],{env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},stdio:'pipe'});
   for(const name of ['channel-link.js','mobile-ui.js','mobile-clipboard.js','mobile-system-bars.js','mobile-offline.js'])
    assert.deepEqual(fs.readFileSync(path.join(temporary,name)),fs.readFileSync('mobile/shared/web/'+name));
   assert.equal(fs.existsSync(path.join(temporary,'mobile-session.js')),false);
