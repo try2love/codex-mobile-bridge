@@ -29,6 +29,7 @@ def _process_api():
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, dword_ptr]
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, dword_ptr]
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     return kernel
 
@@ -58,7 +59,14 @@ def _process_paths():
                 continue
             length = wintypes.DWORD(len(image))
             if not kernel.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(length)):
-                raise ctypes.WinError(ctypes.get_last_error())
+                error = ctypes.get_last_error()
+                # An image may disappear while its process handle is still valid.
+                # Never treat a generic failure on a live process as proof of exit.
+                if error == 31:  # ERROR_GEN_FAILURE
+                    code = wintypes.DWORD()
+                    if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:  # STILL_ACTIVE
+                        continue
+                raise ctypes.WinError(error)
             paths[pid] = image.value
         except OSError as error:
             # Protected processes and processes that exited during enumeration have no usable path.
@@ -73,6 +81,17 @@ def _process_paths():
 
 
 def _rows(commands=False, timeout=15):
+    """Shared by desktop matching and Antigravity's direct candidate discovery."""
+    if commands:
+        return _cim_rows(commands=True, timeout=timeout)
+    try:
+        paths = _process_paths()
+    except OSError:
+        return _cim_rows(timeout=timeout)
+    return [{'ProcessId': pid, 'ExecutablePath': image} for pid, image in paths.items()]
+
+
+def _cim_rows(commands=False, timeout=15):
     fields = 'ProcessId,ExecutablePath' + (',CommandLine' if commands else '')
     script = ('[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); $s=(Get-Process -Id $PID).SessionId; '
               'Get-CimInstance Win32_Process | Where-Object {$_.SessionId -eq $s -and $_.ExecutablePath} | '
@@ -109,12 +128,7 @@ def process_inventory(executables, *, timeout=None):
 
 
 def processes(matches):
-    try:
-        paths = _process_paths()
-    except OSError:
-        # Keep CIM for unavailable Windows APIs or an incomplete native snapshot.
-        return [int(row['ProcessId']) for row in _rows() if matches(row['ExecutablePath'])]
-    return [pid for pid, path in paths.items() if matches(path)]
+    return [int(row['ProcessId']) for row in _rows() if matches(row['ExecutablePath'])]
 
 
 def commands(pids):

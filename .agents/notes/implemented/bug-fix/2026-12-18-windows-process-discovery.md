@@ -8,11 +8,11 @@ Windows 上，`DesktopApp.processes()` 只需要同一会话内的 PID 和可执
 
 ## Decision
 
-`bridge/platforms/windows/desktop.py` 每次调用 `processes(matches)` 都用 `K32EnumProcesses` 读取新的 PID 列表。按网关进程所在的 Windows 会话筛选，读取完整 Unicode 路径，继续由调用方判断路径是否匹配。需要命令行的查询仍走原来的 CIM 路径。
+`bridge/platforms/windows/desktop.py` 在 `_rows(commands=False)` 中用 `K32EnumProcesses` 读取新的 PID 列表。`DesktopApp.processes()` 和 Antigravity 的 `_candidates()` 都从这里读取路径。后者直接调用 `_rows()`，只优化 `processes(matches)` 会漏掉这条后台查询。按网关进程所在的 Windows 会话筛选，读取完整 Unicode 路径，继续由调用方判断路径是否匹配。需要命令行的查询仍走原来的 CIM 路径。
 
 使用 `PROCESS_QUERY_INFORMATION` 打开进程。在 Windows 10 的非提升权限对照中，较宽松的 `PROCESS_QUERY_LIMITED_INFORMATION` 还能读到 9 个 CIM 未提供路径的进程。保留较严格的访问要求，避免把这些进程也当成可操作的客户端。
 
-进程受保护或在查询期间退出时跳过该条。原生接口不可用、无法核验网关自身或出现意外的系统错误时，丢弃本次结果，重新用 CIM 查询。匹配函数只在取得清单后调用，匹配异常和 CIM 错误都向上传递。
+进程受保护或在查询期间退出时跳过该条。读取路径返回 `ERROR_GEN_FAILURE` 时，只有进程句柄确认目标已经退出才跳过。原生接口不可用、无法核验网关自身或出现意外的系统错误时，丢弃本次结果，重新用 CIM 查询。匹配函数只在取得清单后调用，匹配异常和 CIM 错误都向上传递。
 
 ## Alternatives considered
 
@@ -25,7 +25,7 @@ Windows 上，`DesktopApp.processes()` 只需要同一会话内的 PID 和可执
 
 ## Verification
 
-运行 `python -B -m unittest discover -s tests -p test_windows_processes.py` 检查会话隔离、完整路径、缓冲区重试、句柄释放和失败回退。Windows 实机用相同的完整路径匹配函数交替调用两版 `processes()`，分别预热一次后各测 20 次。对比稳定 PID 的路径时，只统计前后两次查询中 PID 和路径均未变化的进程。
+运行 `python -B -m unittest discover -s tests -p test_windows_processes.py` 检查会话隔离、完整路径、缓冲区重试、句柄释放、失败回退和 Antigravity 候选发现。真实 Windows 验证需分别覆盖两个调用入口和打包网关的后台运行。按父进程统计每 150 秒新建的 PowerShell 进程，用启动日志区分路径查询和需要命令行的查询。对比稳定 PID 的路径时，只统计前后两次查询中 PID 和路径均未变化的进程。
 
 ## 既有笔记
 
