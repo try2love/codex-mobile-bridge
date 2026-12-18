@@ -1,8 +1,75 @@
 """Windows process inventory and graceful desktop lifecycle primitives."""
+import ctypes
 import json
 import os
 import subprocess
+from ctypes import wintypes
 from pathlib import Path
+
+
+def _process_ids(kernel):
+    capacity = 1024
+    used = wintypes.DWORD()
+    while True:
+        pids = (wintypes.DWORD * capacity)()
+        size = ctypes.sizeof(pids)
+        if not kernel.K32EnumProcesses(pids, size, ctypes.byref(used)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # A full buffer can be truncated without an error.
+        if used.value < size:
+            return pids[:used.value // ctypes.sizeof(wintypes.DWORD)]
+        capacity *= 2
+
+
+def _process_api():
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    dword_ptr = ctypes.POINTER(wintypes.DWORD)
+    kernel.K32EnumProcesses.argtypes = [dword_ptr, wintypes.DWORD, dword_ptr]
+    kernel.ProcessIdToSessionId.argtypes = [wintypes.DWORD, dword_ptr]
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, dword_ptr]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel
+
+
+def _process_paths():
+    """Fresh PID and image pairs for this desktop session, without command lines."""
+    try:
+        kernel = _process_api()
+    except AttributeError as error:
+        raise OSError('Windows 进程查询接口不可用') from error
+    current = os.getpid()
+    own_session, session = wintypes.DWORD(), wintypes.DWORD()
+    if not kernel.ProcessIdToSessionId(current, ctypes.byref(own_session)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    image = ctypes.create_unicode_buffer(32768)
+    paths = {}
+    for pid in _process_ids(kernel):
+        if not pid:
+            continue
+        # PROCESS_QUERY_INFORMATION. Limited query rights can expose elevated
+        # images whose ExecutablePath was unavailable to the CIM caller.
+        handle = kernel.OpenProcess(0x0400, False, pid)
+        try:
+            if not handle or not kernel.ProcessIdToSessionId(pid, ctypes.byref(session)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if session.value != own_session.value:
+                continue
+            length = wintypes.DWORD(len(image))
+            if not kernel.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(length)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            paths[pid] = image.value
+        except OSError as error:
+            # Protected processes and processes that exited during enumeration have no usable path.
+            if getattr(error, 'winerror', None) not in (5, 6, 87, 299, 1168):
+                raise
+        finally:
+            if handle:
+                kernel.CloseHandle(handle)
+    if current not in paths:
+        raise OSError('无法核验当前进程清单')
+    return paths
 
 
 def _rows(commands=False, timeout=15):
@@ -42,7 +109,12 @@ def process_inventory(executables, *, timeout=None):
 
 
 def processes(matches):
-    return [int(row['ProcessId']) for row in _rows() if matches(row['ExecutablePath'])]
+    try:
+        paths = _process_paths()
+    except OSError:
+        # Keep CIM for unavailable Windows APIs or an incomplete native snapshot.
+        return [int(row['ProcessId']) for row in _rows() if matches(row['ExecutablePath'])]
+    return [pid for pid, path in paths.items() if matches(path)]
 
 
 def commands(pids):
