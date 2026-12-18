@@ -4692,6 +4692,8 @@ const en={
   "Codex 退出确认已过期或已使用，请重新检查": "The Codex quit confirmation expired or was already used. Check again.",
   "Codex 正常退出确认无效，请重新检查": "The Codex normal quit confirmation is invalid. Check again.",
   "Codex 任务核验缺口已变化，请重新检查后再确认退出": "The unavailable Codex task evidence changed. Check again before confirming quit.",
+  "尚未发送退出命令，请在电脑端将 Codex 窗口切到前台后重试": "No quit command was sent. Bring Codex to the foreground on your computer and try again.",
+  "ZCode 退出菜单尚未就绪，请在电脑端检查后重试": "The ZCode Quit menu is not ready. Check it on your computer and try again.",
   "上次 Codex 正常退出结果尚未确认，请先在电脑端检查；不会再次发送退出命令": "The previous Codex normal quit is still unconfirmed. Check the desktop app first; the quit command will not be sent again.",
   "未找到已配置的桌面应用，请重新扫描": "Configured desktop app not found. Scan again.",
   "桌面应用或数据目录不可用，请重新扫描": "The desktop app or its data directory is unavailable. Scan again.",

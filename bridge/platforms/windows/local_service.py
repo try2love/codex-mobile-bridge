@@ -129,17 +129,17 @@ def directory(path, *, create=False):
     return path
 
 
-def read_record(path):
+def read_record(path, *, max_bytes=4096):
     import msvcrt
     path = Path(path);directory(path.parent.parent);directory(path.parent)
     handle = _open(path)
     try:
         _check(handle, directory=False)
         fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY);handle = None
-        with os.fdopen(fd, 'rb') as stream:raw = stream.read(4097)
+        with os.fdopen(fd, 'rb') as stream:raw = stream.read(max_bytes + 1)
     finally:
         if handle is not None:_native().close(handle)
-    if len(raw) > 4096:raise ValueError('本机服务记录无效')
+    if len(raw) > max_bytes:raise ValueError('本机服务记录无效')
     return json.loads(raw)
 
 

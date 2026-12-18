@@ -1,6 +1,10 @@
 """Native OS operations; application policies remain in their feature modules."""
 
 
+class QuitNotDispatched(ValueError):
+    """The native helper proved it exited before sending the quit command."""
+
+
 def desktop(platform):
     if platform == 'win32':
         from .windows import desktop as native

@@ -14,7 +14,9 @@ Windows 的正常退出因“无法读取 Codex 桌面和 SSH 会话”被拒绝
 
 `quit_confirmation.py` 复用 Claude 已有的短时内存确认语义：随机 token 五分钟有效，绑定本次原因、App 可执行文件、原生进程出生身份、共享 runtime generation、config/auth 摘要以及该客户端安装和启用状态。无关客户端设置、诊断心跳与 `_changing` epoch 不参与指纹。client settings 沿用 UTF-8 BOM 兼容读取。取消撤销 token；确认先消费，再重新核验任务、目标与配置，任何变化均要求重新开始。未签发的裸确认、重放、过期以及另一个网关的 token 无效。
 
-原生调用前，在同 home 的 `initialization_lock` 中写入私有 `normal-quit.json`：Windows 位于 `bridge-desktop-runtime/records/`，macOS/Linux 位于 `bridge-desktop-runtime/`。复用现有 owner、symlink/reparse、原子 JSON 写入约束。记录只有 version、submitted phase 和目标进程身份；包含已验证 active record 中的 App、host、dispatcher、adapter、supervisor、runtime。派发失败或结果未知也不删除，原 App 消失但旧 writer 仍活着时继续拒绝。只有原代进程完整退出或已证明为新代，后续新操作才能继续。已完成的正常退出保持该记录作为事实，不把它当永久许可。
+原生调用前，在同 home 的 `initialization_lock` 中写入私有 `normal-quit.json`。Windows 位于 `bridge-desktop-runtime/records/`，macOS/Linux 位于 `bridge-desktop-runtime/`。复用现有 owner、symlink/reparse、原子 JSON 写入约束。记录包含版本、提交阶段和已验证的目标进程身份。Windows 按系统路径规则比较镜像，允许完整多进程记录，读写上限一致。
+
+只有原生助手明确证明退出尚未派发，且磁盘回执和本次提交逐项相同时，才撤销本次提交。后续重试重新验证身份、任务和授权。助手回执截断、额外输出、已经派发或结果未知时保留记录。原 App 消失但旧 writer 仍活着时继续拒绝，只有原代进程完整退出或已证明为新代才能继续。
 
 重新初始化入口在相同共享锁首行检查该记录，早于 preparation、stop、configure 和 start，避免已有未知退出通过另一网关的初始化再次发送。旧客户端正常退出路径也检查已有记录。`release_takeover` 只处理普通启动登记，保留此记录原字节；备份与部署保全不得把它归为可丢弃诊断。未新增通用账本，也不改聊天写入回执。
 
@@ -25,6 +27,8 @@ Windows 的正常退出因“无法读取 Codex 桌面和 SSH 会话”被拒绝
 跳过不可达 SSH 可减少阻塞，但不能证明其没有 App-owned 任务；延长超时不能修复认证前 TCP 不可达。沿用裸 `acknowledgeUnavailable` 最简单，却无法绑定失败操作、当前目标或一次使用，因此仅保留其旧恢复范围。只保存内存 token 能避免本进程重放，但换网关或重启会丢失已派发事实，所以增加最小共享退出记录。强制结束进程与全局快捷键不满足正常保存、准确目标和用户授权范围，未采用。
 
 ## 验证
+
+Windows 交互桌面验证 Electron 菜单响应延迟、派发前失败、取消和错误进程。真实 Codex 经任务审计正常退出，随后从系统入口打开新进程并恢复原生接入。回归覆盖超过旧记录上限的多进程身份、路径大小写和回执内容变化。
 
 定向红绿覆盖来源诊断、UTF-8 BOM 和初始化绕过：初始化旧实现会在已有 submitted 同代记录下完成第二次 stop，新实现在任何生命周期副作用前拒绝。后端覆盖正常空闲、失败后确认、取消、过期/重复/未签发 token、身份/config/auth 漂移、原因变化、最终检查期间新增未知写入、已知 busy/审批和核验不完整，以及 native 返回未知后不签发新的确认。共享锁竞争、两个管理器和全新 Python 进程读取同一回执均有隔离覆盖；新进程用测试进程的真实出生身份核验存活，不停止该进程或打开 App。
 

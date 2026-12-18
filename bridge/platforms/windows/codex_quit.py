@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+from bridge.platforms import QuitNotDispatched
 from .desktop import process_inventory
 
 
@@ -124,24 +125,19 @@ def _receipt(output, pid):
     if isinstance(output, bytes):
         output = output.decode('utf-8', errors='replace')
     lines = output.splitlines() if isinstance(output, str) else []
-    dispatched = False
-    for line in lines:
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if (isinstance(value, dict) and value.get('quitPhase') == 'dispatching'
-                and type(value.get('pid')) is int and value['pid'] == pid):
-            dispatched = True
     try:
         value = json.loads(lines[-1])
         if (not isinstance(value, dict) or type(value.get('pid')) is not int or value['pid'] != pid
                 or value.get('quitState') not in ('submitted', 'exited', 'pending', 'failed')
                 or not isinstance(value.get('reason'), str)):
             raise ValueError('invalid receipt')
-        return value, dispatched
+        # Only the optional, single menu-open marker may precede a definitive
+        # failure. Truncation, extra lines and any dispatch marker stay unknown.
+        before_dispatch = len(lines) == 1 or (len(lines) == 2 and
+            json.loads(lines[0]) == {'quitPhase': 'opening-menu', 'pid': pid})
+        return value, before_dispatch and set(value) == {'quitState', 'pid', 'reason'}
     except (ValueError, IndexError):
-        return None, dispatched
+        return None, False
 
 
 def _check_same(state, original):
@@ -229,7 +225,7 @@ def _stop_menu(app, gui_pids, mode):
     _check_same(current, original)
     if current['main'] is None:
         return _observe(executable, original, deadline)
-    receipt, dispatched, interrupted = None, False, False
+    receipt, definite_failure, interrupted = None, False, False
     try:
         remaining = _remaining(deadline)
         helper_timeout = remaining - min(3, remaining / 2)
@@ -237,12 +233,13 @@ def _stop_menu(app, gui_pids, mode):
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding='utf-8', errors='replace', timeout=helper_timeout,
             creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True, check=False)
-        receipt, dispatched = _receipt(result.stdout, pid)
+        receipt, before_dispatch = _receipt(result.stdout, pid)
+        definite_failure = (result.returncode == 1 and before_dispatch and receipt['quitState'] == 'failed')
         interrupted = result.returncode != 0 and (receipt is None or receipt['quitState'] != 'failed')
     except subprocess.TimeoutExpired as exc:
         # subprocess.run stops only this dedicated helper on timeout, never the
         # selected desktop. Its flushed marker may be the sole dispatch proof.
-        receipt, dispatched = _receipt(exc.stdout, pid)
+        receipt, _ = _receipt(exc.stdout, pid)
         interrupted = True
     except OSError:
         return _observe(executable, original, deadline,
@@ -250,6 +247,13 @@ def _stop_menu(app, gui_pids, mode):
     # Even a successful receipt is not evidence that Electron children exited.
     reason = receipt['reason'].strip() if receipt is not None else ''
     reason = reason[:1000] or PENDING
-    definite_failure = not interrupted and not dispatched and receipt is not None and receipt['quitState'] == 'failed'
+    if definite_failure and mode == '--quit':
+        state = _snapshot(executable, deadline)
+        if not state['pids']:
+            return
+        _check_same(state, original)
+        if state['main'] is not None:
+            raise QuitNotDispatched(reason)
+        return _observe(executable, original, deadline)
     needs_confirmation = not interrupted and receipt is not None and receipt['quitState'] == 'pending'
     return _observe(executable, original, deadline, reason, wait=not (definite_failure or needs_confirmation))

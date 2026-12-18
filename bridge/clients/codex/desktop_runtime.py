@@ -133,13 +133,19 @@ def initialization_lock(home):
     return exclusive_lock(home, 'initialize')
 
 
+RECORD_LIMIT = 65536
+
+
 def _read(path):
     if sys.platform == 'win32':
         from bridge.platforms.windows.local_service import read_record
+        # A quit receipt binds the identities of every renderer and writer.
+        if path.name == 'normal-quit.json':
+            return read_record(path, max_bytes=RECORD_LIMIT)
         return read_record(path)
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
-            info.st_mode & 0o077 or info.st_size > 65536):
+            info.st_mode & 0o077 or info.st_size > RECORD_LIMIT):
         raise ValueError('共享接入文件身份无法确认')
     return json.loads(path.read_text(encoding='utf-8'))
 

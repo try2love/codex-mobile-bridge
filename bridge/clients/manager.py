@@ -3138,7 +3138,7 @@ class DesktopSessions:
                         if guard.snapshot(descriptor) != snapshot:
                             raise ValueError(CHANGED)
                         self.bridge.accounts.idle()
-                        guard.submit(snapshot)
+                        return guard.submitting(snapshot)
                     return self._stop_client(provider, descriptor, state, native_confirmation=native_confirmation,
                         acknowledge_unavailable=acknowledge_unavailable, before_stop=submit)
         try:
@@ -3153,13 +3153,11 @@ class DesktopSessions:
             elif not (acknowledge_unavailable and provider in ('codex', 'zcode') or
                     native_confirmation and provider == 'claude' and sys.platform == 'win32'):
                 raise
-        if before_stop is not None:
-            before_stop()
         if provider == 'claude':
             # Cancel the monitor before native quit, so it cannot relaunch Claude.
             self.adapters[provider].cancel(persist=False)
         try:
-            with _lifecycle_phase(provider, 'native-stop'):
+            with (before_stop() if before_stop is not None else nullcontext()), _lifecycle_phase(provider, 'native-stop'):
                 if force:
                     from bridge.clients.lifecycle import force_stop_client
                     force_stop_client(descriptor, state=state)
@@ -3417,7 +3415,7 @@ class DesktopSessions:
                 if confirmation.snapshot(descriptor) != snapshot:
                     raise ValueError(CHANGED)
                 self.bridge.accounts.idle()
-                confirmation.submit(snapshot)
+                return confirmation.submitting(snapshot)
 
             try:
                 self._stop_client('codex', descriptor, snapshot['state'],
