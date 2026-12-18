@@ -14,6 +14,8 @@ def _native():
 
 def process_inventory(executables):
     """One uncached display snapshot; control operations perform fresh checks."""
+    if sys.platform == 'win32':
+        return _native().process_inventory(executables, strict=True)
     result = {Path(executable): {'pids': [], 'commands': {}} for executable in executables}
     targets = {os.path.normcase(str(path)): value for path, value in result.items()}
     if not targets:
@@ -86,8 +88,10 @@ class DesktopApp:
             raise ValueError('请选择桌面程序的实际可执行文件，而不是启动脚本')
 
     def processes(self):
-        expected = os.path.normcase(str(self.executable))
-        return _native().processes(lambda path: os.path.normcase(str(Path(path).resolve())) == expected)
+        native = _native()
+        key = native.image_key if sys.platform == 'win32' else os.path.normcase
+        expected = key(str(self.executable))
+        return native.processes(lambda path: key(str(Path(path).resolve())) == expected)
 
     def stop(self, *, runtime_pids=(), gui_pids=None, provider=None, selected_pids=None):
         if sys.platform == 'win32' and provider in ('codex', 'zcode'):

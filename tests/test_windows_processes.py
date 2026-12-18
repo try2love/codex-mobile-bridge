@@ -3,14 +3,65 @@ import ctypes
 import ntpath
 import os
 import sys
+import tempfile
 import unittest
 from ctypes import wintypes
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from bridge.platforms.windows import desktop
 
 
 class WindowsProcessTests(unittest.TestCase):
+    def test_invalid_display_row_cannot_make_a_running_client_look_stopped(self):
+        from bridge.clients.desktop_app import process_inventory
+
+        path = Path(sys.executable).resolve()
+        row = {'ProcessId': 'unknown', 'ExecutablePath': str(path)}
+        with patch.object(sys, 'platform', 'win32'), patch.object(desktop, '_cim_rows', return_value=[row]):
+            with self.assertRaises(ValueError):
+                process_inventory([path])
+
+    def test_only_verified_local_drive_aliases_share_an_image_key(self):
+        plain = r'F:\程序\ChatGPT.exe'
+        extended = '\\\\?\\' + plain
+        with patch.object(desktop.os.path, 'samefile', return_value=True) as same:
+            self.assertEqual(desktop.image_key(extended), desktop.image_key(plain))
+            same.assert_called_once_with(extended, plain)
+        for outcome in (False, OSError('cannot verify')):
+            with self.subTest(outcome=outcome), patch.object(desktop.os.path, 'samefile', side_effect=[outcome]):
+                self.assertNotEqual(desktop.image_key(extended), desktop.image_key(plain))
+        with patch.object(desktop.os.path, 'samefile') as same:
+            for name in (r'\\?\UNC\host\share\app.exe', r'\\?\Volume{test}\app.exe',
+                         r'\\.\C:\app.exe', r'\\?\C:relative.exe', plain):
+                self.assertEqual(desktop.image_key(name), os.path.normcase(name))
+            same.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows paths')
+    def test_extended_and_plain_image_spellings_agree_across_fresh_inventories(self):
+        from bridge.clients.desktop_app import DesktopApp, process_inventory
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            plain = home/'桌面 程序.exe'
+            other = home/'other'/plain.name
+            other.parent.mkdir()
+            for path in (plain, other):
+                path.touch()
+            extended = Path('\\\\?\\' + str(plain))
+            rows = [{'ProcessId': i, 'ExecutablePath': str(path), 'CommandLine': str(path)}
+                    for i, path in enumerate((plain, extended, other), 1)]
+            with patch.object(desktop, '_process_paths', return_value={1: str(plain), 3: str(other)}), \
+                    patch.object(desktop, '_cim_rows', return_value=rows) as cim:
+                self.assertEqual(DesktopApp(extended, home).processes(), [1])
+                cim.assert_not_called()
+                for scan in (process_inventory, desktop.process_inventory):
+                    by_path = scan([plain, extended, other])
+                    for selected in (plain, extended):
+                        self.assertEqual(by_path[selected]['pids'], [1, 2])
+                        self.assertEqual(by_path[selected]['commands'][2], str(extended))
+                    self.assertEqual(by_path[other]['pids'], [3])
+
     def test_full_pid_buffer_is_retried_instead_of_reporting_an_incomplete_list(self):
         kernel = Mock()
 

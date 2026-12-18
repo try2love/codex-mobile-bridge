@@ -2,9 +2,24 @@
 import ctypes
 import json
 import os
+import re
 import subprocess
 from ctypes import wintypes
 from pathlib import Path
+
+
+def image_key(path):
+    """Compare resolved Win32 and CIM images without changing the launch path."""
+    name = os.fspath(path)
+    # CIM can preserve the extended drive prefix that the native query drops.
+    # Removing it unconditionally can change the meaning of a path on Windows.
+    if re.match(r'^\\\\\?\\[A-Za-z]:\\', name):
+        try:
+            if os.path.samefile(name, name[4:]):
+                name = name[4:]
+        except OSError:
+            pass
+    return os.path.normcase(name)
 
 
 def _process_ids(kernel):
@@ -103,27 +118,23 @@ def _cim_rows(commands=False, timeout=15):
     return [rows] if isinstance(rows, dict) else rows
 
 
-def inventory(result, match):
-    for row in _rows(commands=True):
-        state = match(row['ExecutablePath'])
-        if state is not None:
-            pid = int(row['ProcessId']); state['pids'].append(pid)
-            state['commands'][pid] = row.get('CommandLine') or ''
-
-
-def process_inventory(executables, *, timeout=None):
-    """One same-session snapshot for exact Windows executables."""
+def process_inventory(executables, *, timeout=None, strict=False):
+    """Use one CIM snapshot. Display callers require a fully readable inventory."""
     result = {Path(path): {'pids': [], 'commands': {}} for path in executables}
-    targets = {os.path.normcase(str(path.resolve())): state for path, state in result.items()}
+    if not result:
+        return result
+    targets = {}
+    for path, state in result.items():
+        targets.setdefault(image_key(path.resolve()), []).append(state)
     for row in _rows(commands=True, timeout=15 if timeout is None else timeout):
         try:
-            state = targets.get(os.path.normcase(str(Path(row['ExecutablePath']).resolve())))
-            if state is not None:
+            for state in targets.get(image_key(Path(row['ExecutablePath']).resolve()), ()):
                 pid = int(row['ProcessId'])
                 state['pids'].append(pid)
                 state['commands'][pid] = row.get('CommandLine') or ''
         except (KeyError, TypeError, ValueError, OSError):
-            continue
+            if strict:
+                raise
     return result
 
 
