@@ -1789,6 +1789,16 @@ const en={
 "WSL 会话已卸载，点击重新连接即可恢复":"The WSL conversation was unloaded. Reconnect to resume it.",
 "扫描 WSL":"Scan WSL",
 "扫描 WSL 应用":"Scan WSL applications",
+"启动并扫描":"Start and scan",
+"WSL 已启动":"WSL is running",
+"请选择已安装的 WSL 发行版":"Choose an installed WSL distribution.",
+"请启用密码保护后再启动 WSL":"Enable password protection before starting WSL.",
+"正在启动 WSL，请稍后重试":"WSL is starting. Try again shortly.",
+"未发现可接入的 Codex 或 Claude Code 配置":"No available Codex or Claude Code profile was found.",
+"未找到可读取的 Codex 环境或 Python":"No readable Codex environment or Python installation was found.",
+"未找到可读取的 Claude Code 环境或 Python":"No readable Claude Code environment or Python installation was found.",
+"WSL 读取超时":"The WSL request timed out.",
+"WSL 读取失败，请检查发行版中的 Python 和用户权限":"Could not read WSL. Check Python and user permissions in the distribution.",
 "使用原终端的 Codex 会话；账号与模型接入由 WSL 中的原工具管理。":"Use the original terminal's Codex sessions. Accounts and model providers are managed by the original tools in WSL.",
 "WSL 发行版未运行，请先在电脑打开原终端。":"The WSL distribution is stopped. Open its original terminal on your computer first.",
 "在 WSL 的原工具中管理接入":"Manage providers with the original tools in WSL",
@@ -5138,6 +5148,8 @@ const zh=Object.fromEntries(Object.entries(en).filter(([,value])=>value!=='').ma
 function translateEnglish(source){
   if(typeof source==='string')source=source.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
   if(Object.hasOwn(en,source))return en[source];
+  const wslFailure=/^WSL 启动失败，系统错误：(Wsl\/[\w/]+)$/.exec(source);
+  if(wslFailure)return 'WSL failed to start. System error: '+wslFailure[1];
   const sshIndex=/^读取 SSH 主机“([\s\S]+)”的会话索引(失败|超时)，请检查该主机的 SSH 连接后重试$/.exec(source);
   if(sshIndex)return (sshIndex[2]==='超时'?'Reading the chat index on SSH host “'+sshIndex[1]+'” timed out.':'Cannot read the chat index on SSH host “'+sshIndex[1]+'”.')+' Check this host’s SSH connection and try again.';
   const sshSettings=/^无法读取 SSH 主机“([\s\S]+)”的连接设置，请检查该主机后重试$/.exec(source);

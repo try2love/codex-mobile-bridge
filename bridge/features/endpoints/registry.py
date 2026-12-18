@@ -100,12 +100,14 @@ class Entries:
                     'entries': [{'id': 'desktop', 'label': '桌面 Codex', 'kind': 'desktop',
                                  'enabled': True, 'running': True}, *values.values()]}
 
-    def scan(self):
+    def scan(self, *, target=None):
         # First full inventory or explicit scan only; never periodic probing.
         if not self.wsl:
             raise ValueError('当前电脑不支持 WSL 应用')
         candidates, errors = {}, []
         for distribution in self.wsl.running_distributions():
+            if target is not None and distribution != target:
+                continue
             try:
                 info = self.wsl.probe(distribution)
                 for item in info.get('homes', []):
@@ -118,6 +120,8 @@ class Entries:
             except (OSError, ValueError, TimeoutError):
                 errors.append({'distribution': distribution, 'error': '未找到可读取的 Codex 环境或 Python'})
         with self.lock:
+            if target is not None:
+                candidates.update({key: row for key, row in self.candidates.items() if row['distribution'] != target})
             self.candidates = candidates
         return {**self.public(), 'errors': errors}
 
@@ -241,7 +245,8 @@ class Entries:
                 server = bridge.server if bridge else None
                 connected = bool(server and not server.closed and row['enabled'])
             rows.append({'id': row['id'], 'name': 'WSL Codex · ' + row['label'].removeprefix('WSL · '),
-                         'kind': 'wsl-cli', 'icon': 'codex', 'installed': True, 'configured': True,
+                         'kind': 'wsl-cli', 'icon': 'codex', 'distribution': row['distribution'],
+                         'installed': True, 'configured': True,
                          'enabled': row['enabled'], 'selectable': True, 'connected': connected,
                          'running': True if connected else False if row['running'] is False else None,
                          'distributionRunning': row['running'],

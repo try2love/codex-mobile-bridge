@@ -829,6 +829,16 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('网络变化自动恢复请求无效')
                     return self.output(200, {**adaptation.control({'action': 'set', **value}), 'canEdit': True})
                 return self.output(200, {**adaptation.public(), 'canEdit': self.server.auth.config.get('mode') != 'none'})
+            if path == '/api/clients/wsl/start' and write:
+                if self.server.auth.config.get('mode') == 'none':
+                    raise PermissionError('请启用密码保护后再启动 WSL')
+                manager = self.server.desktop_sessions
+                if manager is None:
+                    return self.output(503, {'error': '应用管理不可用'})
+                value = self.read_json()
+                if query or not isinstance(value, dict) or set(value) != {'distribution'}:
+                    raise ValueError('请选择已安装的 WSL 发行版')
+                return self.output(200, manager.start_wsl(value['distribution']))
             if path == '/api/clients':
                 manager = self.server.desktop_sessions
                 if manager is None:

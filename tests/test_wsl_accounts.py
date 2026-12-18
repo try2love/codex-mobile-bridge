@@ -30,7 +30,7 @@ class WslExplicitStartTests(unittest.TestCase):
                 accounts = WslAccounts(bridge)
                 self.addCleanup(accounts.close)
                 with patch('bridge.features.accounts.wsl_accounts.wsl.running_distributions', return_value=[]), \
-                     patch('bridge.features.accounts.wsl_accounts.wsl.read') as read:
+                     patch('bridge.features.accounts.wsl_accounts.wsl.read', return_value={'ok': True}) as read:
                     stopped = accounts.read(provider, row['id'])
                     self.assertFalse(stopped['available'])
                     self.assertTrue(stopped['capabilities']['connect'])

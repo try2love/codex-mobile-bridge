@@ -263,6 +263,8 @@ class DesktopSessions:
         self.claude_wsl = None
         self.wsl_inventory_scanned = False
         self.wsl_inventory_errors = []
+        self.wsl_distributions = []
+        self.wsl_start_lock = threading.Lock()
         if sys.platform == 'win32' and instance is None:
             from bridge.clients.claude.wsl import WslClaudeEntries
             self.claude_wsl = WslClaudeEntries(self.directory)
@@ -3892,6 +3894,9 @@ class DesktopSessions:
                               inventoryAvailable=bool(discovered))
             if sys.platform == 'win32':
                 result['windowsSession'] = windows_session.status()
+                known = {entry.get('distribution') for client in rows for entry in client.get('entries', [])}
+                result['wslDistributions'] = [dict(row) for row in self.wsl_distributions
+                                              if row['distribution'] not in known]
             self.client_cache = (time.monotonic(), result)
             with self.client_snapshot_lock:
                 if not self.closed.is_set():
@@ -4813,6 +4818,8 @@ class DesktopSessions:
             raise ValueError('Codex 配置请求无效')
         if action == 'scan-wsl':
             return self.scan_wsl()
+        if action == 'start-wsl' and set(value) == {'action', 'distribution'}:
+            return self.start_wsl(value['distribution'])
         if action == 'claude-prerequisites':
             result = self.adapters['claude'].prerequisites(request_permission=value.get('requestPermission') is True)
             return {**result, 'gatewayRunning': self.gateway_running}
@@ -4921,19 +4928,51 @@ class DesktopSessions:
                 return self.adapters['deepseek'].uninstall()
         raise ValueError('不支持的接入操作')
 
-    def _scan_wsl_inventory(self):
+    def _scan_wsl_inventory(self, *, target=None):
         # One attempt per manager's first full inventory, including a failed
         # attempt. Only an explicit scan retries; registries keep saved entries.
-        self.wsl_inventory_scanned = True
-        self.wsl_inventory_errors = []
+        from bridge.platforms.windows import wsl
+        if target is None:
+            self.wsl_inventory_scanned = True
+            self.wsl_inventory_errors = []
+        else:
+            self.wsl_inventory_errors = [item for item in self.wsl_inventory_errors if item['distribution'] != target]
+        try:
+            installed = wsl.installed_distributions()
+            running = set(wsl.running_distributions(strict=True)) if installed else set()
+            self.wsl_distributions = [{'distribution': name, 'running': name in running} for name in installed]
+        except (OSError, UnicodeError):
+            self.wsl_inventory_errors.append({'distribution':'WSL', 'error':'WSL 状态暂未确认，请刷新后重试'})
         for name, registry in (('Codex', getattr(self.bridge, 'entries', None)), ('Claude Code', self.claude_wsl)):
             if registry is None:
                 continue
             try:
-                self.wsl_inventory_errors.extend(registry.scan().get('errors', []))
+                result = registry.scan() if target is None else registry.scan(target=target)
+                self.wsl_inventory_errors.extend(result.get('errors', []))
             except (OSError, ValueError, TimeoutError, KeyError, subprocess.SubprocessError) as error:
                 self.wsl_inventory_errors.append({'distribution': 'WSL '+name, 'error': str(error)})
         self.client_cache = None
+
+    def start_wsl(self, distribution):
+        from bridge.platforms.windows import wsl
+        self._require_client_settings()
+        if self.claude_wsl is None or not getattr(self.bridge, 'entries', None) or not self.gateway_running:
+            raise ValueError('请先启动网关')
+        if not isinstance(distribution, str) or not any(row['distribution'] == distribution for row in self.wsl_distributions):
+            raise ValueError('请选择已安装的 WSL 发行版')
+        if not self.wsl_start_lock.acquire(blocking=False):
+            raise ValueError('正在启动 WSL，请稍后重试')
+        try:
+            # Do not hold the client lifecycle lock across a cold OS boot.
+            wsl.start(distribution)
+            with self.client_lock:
+                if self.closed.is_set() or not self.gateway_running:
+                    raise ValueError('网关正在停止')
+                self._scan_wsl_inventory(target=distribution)
+                return {**self.clients(refresh=True), 'errors': [
+                    item for item in self.wsl_inventory_errors if item['distribution'] == distribution]}
+        finally:
+            self.wsl_start_lock.release()
 
     def scan_wsl(self):
         entries = getattr(self.bridge, 'entries', None)

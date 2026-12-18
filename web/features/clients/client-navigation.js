@@ -232,6 +232,7 @@ class ClientNavigation {
     if(data.instanceError&&data.instanceError!==this.instanceError)this.notify(data.instanceError);this.instanceError=data.instanceError||'';
     this.clientsKnown=true;
     this.clients=data.clients;this.wslSupported=data.wslSupported??this.wslSupported;this.gatewayRunning=data.gatewayRunning??this.gatewayRunning;
+    this.wslDistributions=data.wslDistributions??this.wslDistributions;
     this.enabledClients=this.managementClients().filter(client=>client.enabled).map(client=>client.id);
     this.windowsSession=data.windowsSession??this.windowsSession;
     this.syncViewClients();
@@ -251,7 +252,20 @@ class ClientNavigation {
     catch(error){if(!(silent&&this.clientsKnown))this.notify(error.message);return false;}finally{this.loading=false;this.paint();}
     if(this.clientsKnown&&this.pendingChatLink&&!document.getElementById('app').hidden){const {hash,openCodex}=this.pendingChatLink;this.pendingChatLink=null;try{await this.openChatLink(hash,openCodex);}catch(error){this.notify(error.message);}}
   }
-  clear(){this.revision++;this.clients=[];this.clientsKnown=false;this.enabledClients=null;this.pendingChatLink=null;this.choosing=null;this.pending.clear();this.operationFailures?.clear();this.swipeSnapshots.clear();}
+  clear(){this.revision++;this.clients=[];this.clientsKnown=false;this.enabledClients=null;this.pendingChatLink=null;this.choosing=null;this.startingWsl=null;this.wslDistributions=[];this.pending.clear();this.operationFailures?.clear();this.swipeSnapshots.clear();}
+  async startWsl(distribution){
+    if(window.BridgeSharedRelay||!this.gatewayRunning||this.pending.size||this.choosing||this.hasUncertain()||
+        !this.wslDistributions?.some(row=>row.distribution===distribution))return;
+    this.choosing='start-wsl';this.startingWsl=distribution;const revision=++this.revision;this.paint();
+    try{
+      const value=await ClientLifecycle.request(signal=>this.request('/api/clients/wsl/start',{distribution},signal),{timeout:this.lifecycleTimeout??120000});
+      if(revision!==this.revision)return;
+      this.applyClients(value);
+      if(value.errors?.length)this.notify(value.errors.map(row=>BridgeI18n.t(row.error)).join('\n'));
+      else if(value.wslDistributions?.some(row=>row.distribution===distribution))this.notify(BridgeI18n.t('未发现可接入的 Codex 或 Claude Code 配置'));
+    }catch(error){if(revision===this.revision)this.notify(BridgeI18n.t(error.message));}
+    finally{if(revision===this.revision){this.startingWsl=null;this.choosing=null;this.revision++;this.paint();}}
+  }
   async scanWsl(button){
     if(this.pending.size||this.choosing||this.hasUncertain())return;
     this.choosing='scan-wsl';const revision=++this.revision;button.disabled=true;this.paint();
@@ -417,7 +431,7 @@ class ClientNavigation {
     if(window.BridgeSharedRelay||!client||this.pending.size||this.choosing||this.hasUncertain()||this.gatewayRunning===false||!this.connection(client).canConnectWsl)return;
     this.operationFailures??=new Map();this.operationFailures.delete(id);
     this.pending.add(id);this.connectingWsl=id;++this.revision;this.paint();
-    try{await ClientLifecycle.connectWsl(client,(payload,signal)=>this.request('/api/wsl-accounts',payload,signal),{timeout:this.lifecycleTimeout??45000});}
+    try{await ClientLifecycle.connectWsl(client,(payload,signal)=>this.request('/api/wsl-accounts',payload,signal),{timeout:this.lifecycleTimeout??120000});}
     catch(error){this.operationFailures.set(id,ClientLifecycle.failure('connect-wsl',error));throw error;}
     finally{this.pending.delete(id);this.connectingWsl=null;++this.revision;this.paint();await this.refresh();}
   }
@@ -518,6 +532,14 @@ class ClientNavigation {
       if(!failure&&state.canReconnect&&this.gatewayRunning!==false){const reconnect=document.createElement('button');reconnect.type='button';reconnect.textContent=BridgeI18n.t('重新连接');reconnect.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();reconnect.onclick=()=>this.reconnect(client.id).catch(error=>this.notify(error.message));actions.append(reconnect);}
       if(!failure&&state.canInitialize&&this.gatewayRunning!==false){const initialize=document.createElement('button');initialize.type='button';initialize.textContent=BridgeI18n.t(state.initializeLabel);initialize.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();initialize.onclick=()=>this.initialize(client.id).catch(error=>this.notify(error.message));actions.append(initialize);}
       if(!failure&&state.canStartDesktop&&this.gatewayRunning!==false){const start=document.createElement('button');start.type='button';start.textContent=BridgeI18n.t('启动 Desktop');start.disabled=this.pending.size>0||!!this.choosing||this.hasUncertain();start.onclick=()=>this.initialize(client.id).catch(error=>this.notify(error.message));actions.append(start);}
+    }
+    for(const item of ClientLifecycle.wslDiscovery(this.wslDistributions,{starting:this.startingWsl,running:this.gatewayRunning,
+      relay:window.BridgeSharedRelay,blocked:this.pending.size>0||!!this.choosing||this.hasUncertain()})){
+      const row=document.createElement('div'),text=document.createElement('span'),status=document.createElement('small'),button=document.createElement('button');
+      row.className='client-management-row wsl-distribution';text.textContent=item.distribution;
+      status.textContent=BridgeI18n.t(item.label);text.append(status);button.type='button';button.textContent=BridgeI18n.t(item.action);
+      button.disabled=item.disabled;button.setAttribute('aria-label',button.textContent+' '+item.distribution);
+      button.onclick=()=>this.startWsl(item.distribution);row.append(text,button);list.append(row);
     }
     if(note.parentElement&&this.gatewayRunning===false)note.parentElement.open=true;
     note.textContent=BridgeI18n.t(this.gatewayRunning===false?'网关未启动，开关仅保存下次启动时的选择，不会打开或退出应用。':'安装和登录请在电脑端完成。关闭接入可保留或退出电脑 App。macOS Claude 默认后台启动并尝试恢复已有连接；“初始化连接”经确认后使用电脑前台。Windows 优先尝试后台初始化。')+' '+BridgeI18n.t(ClientLifecycle.sessionNotice(this.windowsSession));

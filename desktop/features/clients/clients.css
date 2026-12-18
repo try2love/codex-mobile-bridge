@@ -55,6 +55,13 @@
   padding: 12px var(--client-row-padding);
   transition: background-color var(--ui-dur-fast) var(--ui-ease-out);
 }
+#clients-page .wsl-distributions { margin-top: 12px; }
+#clients-page .wsl-distributions .client-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: none;
+  --client-text-inset: 0px;
+  overflow-wrap: anywhere;
+}
 #clients-page .client-row:hover {
   background: color-mix(in srgb, var(--ui-ink-primary) 2%, transparent);
 }

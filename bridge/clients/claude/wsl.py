@@ -65,9 +65,11 @@ class WslClaudeEntries:
                 if row.get('id') != entry_id(row['distribution'], row['user'], row['configDir']):
                     raise ValueError('WSL Claude Code 身份不匹配')
 
-    def scan(self):
+    def scan(self, *, target=None):
         candidates, errors = {}, []
         for distribution in wsl.running_distributions():
+            if target is not None and distribution != target:
+                continue
             try:
                 info = wsl.read(distribution, '__name__="wsl_claude_probe"\n'+worker_source()+PROBE)
                 for profile in info.get('profiles', []):
@@ -79,6 +81,8 @@ class WslClaudeEntries:
             except (OSError, ValueError, TimeoutError, KeyError):
                 errors.append({'distribution': distribution, 'error': '未找到可读取的 Claude Code 环境或 Python'})
         with self.lock:
+            if target is not None:
+                candidates.update({key: row for key, row in self.candidates.items() if row['distribution'] != target})
             self.candidates = candidates
         return {'errors': errors}
 

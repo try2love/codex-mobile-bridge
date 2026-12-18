@@ -590,6 +590,17 @@ function codexEntries({native=true,wsl=true,nativeSelectable=true}={}){
   {id:entry,kind:'wsl-cli',icon:'codex',name:'WSL Codex · Ubuntu',enabled:wsl,configured:true,selectable:true,installed:true,running:wsl,connected:wsl,canQuitDesktop:false}
  ]};
 }
+test('desktop lists stopped distributions without treating them as applications or starting them on refresh',async()=>{
+ const ui=fixture(),{panel}=ui,distribution='NVIDIA Ubuntu';
+ panel.applyClientSnapshot({clients:[],gatewayRunning:true,wslDistributions:[{distribution,running:false}]});
+ panel.renderClients();assert.match(ui.text(),/NVIDIA Ubuntu/);assert.equal(panel.managementClients().length,0);
+ const start=()=>ui.all().find(row=>row.textContent==='启动并扫描');
+ assert.ok(start());assert.equal(ui.calls.length,0);
+ ui.setHandler(async body=>({clients:[],gatewayRunning:true,wslDistributions:[]}));
+ const action=start().onclick();await panel.startWsl(distribution);await action;
+ assert.deepEqual(ui.calls.map(row=>[row.action,row.distribution]),[['start-wsl',distribution]]);
+ assert.equal(start(),undefined);
+});
 test('desktop client management keeps native and WSL rows without redundant provider headings',()=>{
  const ui=fixture();ui.panel.clients=[codexEntries()];ui.panel.renderClients();
  const rows=ui.all().filter(node=>node.tag==='li'&&node.dataset.clientId);

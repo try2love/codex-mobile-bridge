@@ -363,6 +363,18 @@ function managerFixture(){
  ui.document.createElement=node;ui.nav.icon=()=>node('img');ui.nav.manager={dialog:{open:true},list:node('div'),note:node('p')};
  const all=root=>[root,...root.children.flatMap(all)];ui.controls=()=>all(ui.nav.manager.list);return ui;
 }
+test('remote stopped distribution is not a client and only explicit direct actions may start it',async()=>{
+ const ui=managerFixture(),nav=ui.nav,calls=[],distribution='NVIDIA Ubuntu';
+ nav.wslDistributions=[{distribution,running:false}];nav.gatewayRunning=true;
+ nav.request=async(url,body)=>{calls.push([url,body.distribution]);return {clients:nav.clients,wslDistributions:[]};};
+ nav.renderManager();
+ const start=()=>ui.controls().find(row=>row.tag==='button'&&row.textContent==='启动并扫描');
+ assert.ok(start());assert.equal(nav.managementClients().length,3);assert.deepEqual(calls,[]);
+ const action=start().onclick();await nav.startWsl(distribution);await action;nav.renderManager();
+ assert.deepEqual(calls,[['/api/clients/wsl/start',distribution]]);assert.equal(start(),undefined);
+ ui.window.BridgeSharedRelay=true;nav.wslDistributions=[{distribution,running:false}];nav.renderManager();
+ assert.equal(start(),undefined);await nav.startWsl(distribution);assert.equal(calls.length,1);
+});
 test('remote main list shares WSL connect routing and blocks concurrent starts for both clients',async(t)=>{
  for(const [provider,kind,prefix] of [['codex','wsl-cli','wsl:'],['claude','wsl-claude-cli','wsl-claude:']]){
   const ui=managerFixture(),nav=ui.nav,client={id:prefix+'b'.repeat(32),kind,name:'WSL fixture',enabled:true,configured:true,distributionRunning:false,connected:false};

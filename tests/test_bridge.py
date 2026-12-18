@@ -1620,6 +1620,23 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/clients', {'action': 'scan-wsl'}, headers)[0], 200)
         manager.scan_wsl.assert_called_once_with()
 
+    def test_wsl_environment_start_requires_protected_session_csrf_and_exact_target(self):
+        from unittest.mock import Mock
+        manager = self.server.desktop_sessions = Mock()
+        manager.start_wsl.return_value = {'clients': []}
+        route, body = '/api/clients/wsl/start', {'distribution': 'Ubuntu'}
+        self.assertEqual(self.request('POST', route, body)[0], 401)
+        headers = self.login()
+        self.assertEqual(self.request('POST', route, body, {'Cookie':headers['Cookie']})[0], 403)
+        self.assertEqual(self.request('POST', route, {**body,'command':'other'}, headers)[0], 400)
+        self.assertEqual(self.request('POST', route+'?start=all', body, headers)[0], 400)
+        manager.start_wsl.assert_not_called()
+        self.assertEqual(self.request('POST', route, body, headers)[0], 200)
+        manager.start_wsl.assert_called_once_with('Ubuntu')
+        with patch.dict(self.server.auth.config, mode='none'):
+            self.assertEqual(self.request('POST', route, body, headers)[0], 403)
+        manager.start_wsl.assert_called_once()
+
     def test_wsl_session_routes_require_its_app_instead_of_windows_codex(self):
         from unittest.mock import Mock
         identifier = 'wsl:' + 'a' * 32

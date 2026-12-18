@@ -9,6 +9,10 @@
 .client-management-group .client-management-row+.client-management-row{border-top:1px solid var(--line)}
 .client-manager .client-management-row{display:grid;grid-template-columns:26px minmax(0,1fr) auto;align-items:center;gap:7px 10px;padding:14px;text-align:start}
 .client-management-row>.client-icon{width:25px;height:25px;margin:0}
+.client-manager .client-management-row.wsl-distribution{grid-template-columns:minmax(0,1fr) auto}
+.wsl-distribution>span{overflow-wrap:anywhere;font-size:15px;font-weight:600}
+.wsl-distribution small{font-weight:400}
+.wsl-distribution>button{max-width:130px;min-height:40px;white-space:normal}
 .client-management-row>span:nth-child(2){min-width:0;overflow-wrap:anywhere;font-size:15px}
 .client-management-row small:not([hidden]){display:block;color:var(--muted);font-size:12px;line-height:1.45;margin-top:3px}
 .client-management-control{grid-column:3;grid-row:1;display:flex;flex-direction:column;align-items:center;gap:5px;max-width:80px}

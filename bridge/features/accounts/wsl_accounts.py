@@ -243,11 +243,7 @@ class WslAccounts:
             if action == 'connect':
                 with registry.lock:
                     row = self._row(provider, entry, enabled=True)
-                    try:
-                        wsl.read(row['distribution'], 'import json\nprint(json.dumps({"ok": True}))',
-                                 row['user'], timeout=25, allow_start=True)
-                    except OSError as exc:
-                        raise ValueError(str(exc)) from exc
+                    wsl.start(row['distribution'], row['user'])
                 return self.read(provider, entry)
             with self._change_scope(provider, entry, action) as release:
                 row = self._row(provider, entry, enabled=action != 'read')

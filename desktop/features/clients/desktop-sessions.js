@@ -92,6 +92,7 @@ class DesktopConnectionsPanel {
     if(scope===this.summaryScope()&&clients===value.clients&&!this.clientsPending&&!this.clientsError)this.homeScopePending=false;
     this.clients=clients;this.instanceError=value.instanceError||'';
     this.inventoryAvailable=value.inventoryAvailable??this.inventoryAvailable;
+    this.wslDistributions=value.wslDistributions??this.wslDistributions;
     this.gatewayRunning=value.gatewayRunning??this.gatewayRunning;this.windowsSession=value.windowsSession??this.windowsSession;
   }
   async loadClients(){
@@ -278,12 +279,25 @@ class DesktopConnectionsPanel {
     catch(error){this.operationFailures.set(id,{...ClientLifecycle.failure(initializeDesktop?'initialize':enabled?'enable':forceDesktop?'force':quitDesktop?'quit':'disable',error,'desktop'),connectionMode:intent.connectionMode});this.clients=before;this.feedback(error.message,true);}
     finally{this.busy=false;this.pendingClient=null;this.renderClients();this.renderScan();await this.refreshClients(true);}
   }
+  async startWsl(distribution){
+    if(!this.gatewayRunning||this.busy||this.scanning||this.choosingClient||this.hasUncertain()||
+        !this.wslDistributions?.some(row=>row.distribution===distribution))return;
+    this.startingWsl=distribution;this.busy=true;this.clientsRevision++;this.statusRevision++;
+    this.scanMessage='';this.scanIssues=null;this.renderClients();this.renderScan();
+    try{
+      const value=await ClientLifecycle.request(()=>this.api.desktopSessions({action:'start-wsl',distribution}),{timeout:this.lifecycleTimeout??120000});
+      this.applyClientSnapshot(value);this.scanIssues=value.errors;this.scanError=!!this.scanIssues?.length;
+      if(!this.scanError&&this.wslDistributions?.some(row=>row.distribution===distribution))
+        this.feedback(BridgeI18n.t('未发现可接入的 Codex 或 Claude Code 配置'));
+    }catch(error){this.scanMessage=error.message;this.scanError=true;this.feedback(BridgeI18n.t(error.message),true);}
+    finally{this.busy=false;this.startingWsl=null;this.renderClients();this.renderScan();}
+  }
   async connectWsl(id){
     const client=this.managementClients().find(row=>row.id===id);
     if(!client||this.busy||this.scanning||this.choosingClient||this.hasUncertain()||this.gatewayRunning===false||!this.connection(client).canConnectWsl)return;
     this.operationFailures??=new Map();this.operationFailures.delete(id);
     this.busy=true;this.connectingWsl=id;this.clientsRevision++;this.statusRevision++;this.renderClients();this.renderScan();
-    try{await ClientLifecycle.connectWsl(client,({action,...fields})=>this.api.cliAccess({action:'wslAccounts',...fields,operation:action}),{timeout:this.lifecycleTimeout??45000});}
+    try{await ClientLifecycle.connectWsl(client,({action,...fields})=>this.api.cliAccess({action:'wslAccounts',...fields,operation:action}),{timeout:this.lifecycleTimeout??120000});}
     catch(error){this.operationFailures.set(id,ClientLifecycle.failure('connect-wsl',error,'desktop'));this.feedback(error.message,true);}
     finally{this.busy=false;this.connectingWsl=null;this.renderClients();this.renderScan();await this.refreshClients(true);}
   }
@@ -624,10 +638,28 @@ class DesktopConnectionsPanel {
     });
     if(restoreFocus&&focused.isConnected&&!focused.disabled&&document.activeElement===document.body)focused.focus({preventScroll:true});
   }
+  renderWslDistributions(root){
+    const rows=ClientLifecycle.wslDiscovery(this.wslDistributions,{starting:this.startingWsl,running:this.gatewayRunning,
+      blocked:!!this.busy||!!this.scanning||!!this.choosingClient||this.hasUncertain()});
+    if(!rows.length){this.distributionList?.remove();this.distributionList=null;return;}
+    const {node}=DesktopUI,list=this.distributionList??=node('ul','client-list ui-card squircle wsl-distributions');
+    if(list.parentNode!==root)root.append(list);
+    const signature=JSON.stringify([BridgeI18n.language(),rows]);
+    if(list.dataset.snapshot===signature)return;
+    list.dataset.snapshot=signature;list.replaceChildren();
+    for(const item of rows){
+      const row=node('li','client-row'),text=node('span','client-row-text'),title=node('strong','',item.distribution);
+      const button=node('button','btn is-pill is-soft',BridgeI18n.t(item.action));
+      text.append(title,node('span','client-row-status',BridgeI18n.t(item.label)));
+      button.type='button';button.disabled=item.disabled;button.setAttribute('aria-label',button.textContent+' '+item.distribution);
+      button.onclick=()=>this.startWsl(item.distribution);row.append(text,button);list.append(row);
+    }
+  }
   renderClients(){
     this.renderDetails();
     const root=document.getElementById('client-overview');if(!root||!this.clients)return;
     this.reconcileHomeRows(root,this.visibleClients());
+    this.renderWslDistributions(root);
     this.renderClientHeader();
     for(const [id,panel] of this.connectionModePanels||[])panel.render(this.managementClients().find(row=>row.id===id));
     this.resumeAccounts();this.syncPolling();

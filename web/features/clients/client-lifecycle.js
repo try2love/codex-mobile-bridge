@@ -52,6 +52,15 @@ const ClientLifecycle=(()=>{
     const canConnectWsl=['wsl-cli','wsl-claude-cli'].includes(client.kind)&&client.enabled===true&&!ready&&!pending&&client.distributionRunning!==true;
     return {label,modeLabel:connectionModeLabel(client),reason,ready,waiting:pending,action:action||setup==='recovery-required',retryable:!!retryable,canReconnect:!!canReconnect,canInitialize:!!canInitialize,initializeLabel,canStartDesktop:!!canStartDesktop,canConnectWsl,error:!pending&&!ready&&(['error','timeout'].includes(stage)||setup==='failed')};
   }
+  function wslDiscovery(environments,{starting,blocked,running,relay=false}){
+    if(relay||!Array.isArray(environments))return [];
+    return environments.map(({distribution,running:active})=>({
+      distribution,
+      label:active?'WSL 已启动':'WSL 未启动',
+      action:starting===distribution?'正在扫描…':active?'重新扫描':'启动并扫描',
+      disabled:blocked||!!starting||running!==true
+    }));
+  }
   function connectWsl(client,operation,options){
     if(!connection(client).canConnectWsl)return Promise.resolve();
     const payload={provider:client.kind==='wsl-claude-cli'?'claude':'codex',entry:client.id,action:'connect'};
@@ -219,6 +228,6 @@ const ClientLifecycle=(()=>{
       dialog.addEventListener('cancel',event=>{event.preventDefault();finish(null);});dialog.addEventListener('close',()=>{dialog.remove();resolve(choice);},{once:true});document.body.append(dialog);dialog.showModal();cancel.focus();
     });
   }
-  return {chooseDisable,chooseForce,chooseInitialize,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,connectWsl,request,toggleRequest,failure,failureMessage,retryLabel,reconcile,sessionNotice};
+  return {chooseDisable,chooseForce,chooseInitialize,mountConnectionModes,confirmConnectionMode,connectionModes,connectionModeLabel,initializationFields,codexInitialization,connection,connectWsl,wslDiscovery,request,toggleRequest,failure,failureMessage,retryLabel,reconcile,sessionNotice};
 })();
 if(typeof module!=='undefined')module.exports={...ClientLifecycle,ClientIdentity};
