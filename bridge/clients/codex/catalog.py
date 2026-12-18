@@ -397,7 +397,9 @@ class Catalog:
                 return self._executable
             if not available or stamp != self._runtime_directory_stamp or source_stamp != self._runtime_source_stamp:
                 discovered = self._discover_runtime()
-                if discovered or not available:
+                # A previously usable native download may now be incompatible
+                # with a changed installation or a partially replaced group.
+                if discovered or not available or (os.name == 'nt' and self._native_download()):
                     self._executable = discovered
                 self._runtime_directory_stamp = self._windows_runtime_stamp()
                 self._runtime_source_stamp = source_stamp
@@ -414,9 +416,16 @@ class Catalog:
     def follow_runtime(self, previous, current):
         """Adopt a known installation update without replacing an explicit path."""
         previous = Path(previous) if previous else None
-        if not self._automatic_runtime or self._executable != previous or not current:
+        if not self._automatic_runtime or self._executable != previous:
             return False
         from .desktop_runtime_selection import active_cli
+        if not current:
+            # Replacing an installed App can invalidate an executable mirror
+            # without changing that file. Never retire a verified live owner.
+            if not self._native_download() or active_cli(self.home) is not None:
+                return False
+            self._executable = self._runtime_directory_stamp = None
+            return True
         current = active_cli(self.home) or Path(current)
         try:
             available = current.is_file()
@@ -428,6 +437,12 @@ class Catalog:
         self._runtime_directory_stamp = self._windows_runtime_stamp()
         self._runtime_source_stamp = self._desktop_runtime_stamp()
         return True
+
+    def _native_download(self):
+        if os.name != 'nt' or not self._executable:
+            return False
+        from bridge.platforms.windows.discovery import is_cached_runtime
+        return is_cached_runtime(self._executable, env=os.environ)
 
     def _discover_runtime(self):
         from .desktop_runtime_selection import active_cli
@@ -580,13 +595,13 @@ class Catalog:
         if sys.platform == 'linux':
             return Catalog.find_linux_runtime()
         if os.name == 'nt':
-            from bridge.platforms.windows.discovery import cached_runtime_candidates
+            from bridge.platforms.windows.discovery import cached_runtime_candidates, installed_runtime, can_execute
             local = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData/Local')))
             candidates = [local / 'Programs/Codex/resources/codex.exe',
                           local / 'Programs/ChatGPT/resources/codex.exe']
             for candidate in candidates:
                 if candidate.is_file():
-                    return candidate
+                    return installed_runtime(candidate, env=os.environ)
             try:
                 result = subprocess.run(
                     ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
@@ -597,11 +612,11 @@ class Catalog:
                 for folder in result.stdout.splitlines():
                     candidate = Path(folder.strip()) / 'app/resources/codex.exe'
                     if candidate.is_file():
-                        return candidate
+                        return installed_runtime(candidate, env=os.environ)
             except (OSError, subprocess.TimeoutExpired):
                 pass
             for candidate in cached_runtime_candidates():
-                if candidate.is_file():
+                if candidate.is_file() and can_execute(candidate):
                     return candidate
             executable = shutil.which('codex.exe')
             return Path(executable) if executable else None

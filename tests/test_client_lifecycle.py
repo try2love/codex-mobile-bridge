@@ -735,13 +735,70 @@ class ClientLifecycleTests(unittest.TestCase):
                 self.delay = delay
                 return len(checks) >= 2
         def ready(app, **options):
-            checks.append(options['allow_cold_start'])
+            checks.append((options['allow_cold_start'],app.executable))
+            self.manager.config['discovered']['codex'] = {**original, 'executable':str(replacement)}
             return False
+        original = self.manager.config['discovered']['codex']
+        replacement = Path(original['executable']).with_name('replacement')
         self.accounts.prepare_desktop_runtime.side_effect = ready
         with patch.object(module, 'threading', SimpleNamespace(Event=lambda: MonitorEvent(), Thread=threading.Thread)):
             self.manager._prepare_codex_runtime(self.manager.config['discovered']['codex'])
             self.manager.runtime_preparation_thread.join(2)
-        self.assertEqual(checks, [True, False])
+        self.assertEqual(checks, [(True,Path(original['executable']).resolve()), (False,replacement.resolve())])
+
+    def test_store_upgrade_is_detected_without_visiting_client_management(self):
+        from bridge.clients import manager as module
+        original = self.manager.config['discovered']['codex']
+        family = 'OpenAI.Codex_fixture'
+        original.update(packageFamilyName=family, applicationUserModelId=family+'!App')
+        self.manager.config['discoveryPackages'] = {family:['before']}
+        new = self.root/'updated'/'ChatGPT.exe'
+        replacement = {**original, 'executable':str(new), 'runtime':''}
+        def refresh():
+            self.manager.config['discovered']['codex'] = {**original,'pendingInstallation':replacement}
+        def observe(*args, **kwargs):
+            self.manager.runtime_preparation_cancel.set()
+        self.accounts.prepare_desktop_runtime.side_effect = observe
+        with patch.object(module,'sys',SimpleNamespace(platform='win32')), \
+                patch('bridge.platforms.windows.discovery.package_registration_fingerprint',
+                      return_value={family:['after']}), \
+                patch.object(self.manager,'_refresh_installation_inventory',side_effect=refresh) as scan, \
+                patch('bridge.clients.codex.desktop_runtime.reconcile_store_runtime',create=True) as reconcile:
+            self.manager._prepare_codex_runtime(original,allow_cold_start=False)
+            self.manager.runtime_preparation_thread.join(3)
+            scan.assert_called_once_with()
+            reconcile.assert_called_once()
+            self.assertEqual(reconcile.call_args.args, (str(self.root), replacement))
+        self.assertEqual(self.accounts.prepare_desktop_runtime.call_args.args[0].executable,
+                         Path(original['executable']).resolve())
+        self.launch.assert_not_called()
+
+    def test_store_runtime_verification_does_not_block_other_clients_and_can_be_cancelled(self):
+        from bridge.clients import manager as module
+        row = self.manager.config['discovered']['codex']
+        family = 'OpenAI.Codex_fixture'
+        row.update(packageFamilyName=family, applicationUserModelId=family+'!App')
+        self.manager.config['discoveryPackages'] = {family:['same']}
+        entered, finish = threading.Event(), threading.Event()
+        def verify(*args, **kwargs):
+            entered.set()
+            finish.wait(3)
+        with patch.object(module,'sys',SimpleNamespace(platform='win32')), \
+                patch('bridge.platforms.windows.discovery.package_registration_fingerprint',
+                      return_value={family:['same']}), \
+                patch('bridge.clients.codex.desktop_runtime.reconcile_store_runtime',side_effect=verify):
+            self.manager._prepare_codex_runtime(row)
+            try:
+                self.assertTrue(entered.wait(2))
+                available = self.manager.client_lock.acquire(timeout=.3)
+                if available:
+                    self.manager.client_lock.release()
+                self.assertTrue(available)
+            finally:
+                self.manager.runtime_preparation_cancel.set()
+                finish.set()
+                self.manager.runtime_preparation_thread.join(3)
+        self.accounts.prepare_desktop_runtime.assert_not_called()
 
     def test_codex_disable_cancels_preparation_before_waiting_for_its_gate(self):
         entered, cancelled = threading.Event(), threading.Event()

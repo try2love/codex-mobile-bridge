@@ -100,7 +100,7 @@ class _Native:
             raise ctypes.WinError(ctypes.get_last_error())
         return session.value
 
-    def _ancestors(self):
+    def process_parents(self):
         class Entry(ctypes.Structure):
             _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
                         ('th32ProcessID', wintypes.DWORD), ('th32DefaultHeapID', ctypes.c_size_t),
@@ -126,6 +126,10 @@ class _Native:
                     break
         finally:
             self.close(snapshot)
+        return parents
+
+    def _ancestors(self):
+        parents = self.process_parents()
         protected, pid = set(), os.getpid()
         while pid and pid not in protected:
             protected.add(pid)

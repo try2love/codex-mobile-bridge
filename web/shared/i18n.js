@@ -2,6 +2,13 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+  "Codex 运行时已变化，请重新准备连接": "The Codex runtime changed. Prepare the connection again.",
+  "Codex 运行时文件身份已变化": "The Codex runtime files changed during verification.",
+  "未找到可用的 Codex 运行时，请先从原 App 完成更新": "No usable Codex runtime was found. Open the original app to finish updating.",
+  "系统拒绝执行 Codex 运行时，请先从原 App 完成更新": "The system denied permission to run Codex. Open the original app to finish updating.",
+  "Codex 共享接入能力核验超时，原 App 保持不变": "The Codex connection check timed out. The original app is unchanged.",
+  "无法核验 Codex 共享接入能力，原 App 保持不变": "Could not verify shared access to Codex. The original app is unchanged.",
+  "此 Codex 版本不支持共享接入，请先更新原 App": "This Codex version lacks shared access. Update the original app first.",
   "1 个更新包，{size}": "1 package, {size}",
   "登录电脑后自动启动网关": "Start the gateway when I sign in to this computer",
   "打开应用时自动启动网关": "Start the gateway when I open the app",

@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -47,7 +48,7 @@ class CodexLauncher {
         } finally { Marshal.FreeHGlobal(buffer); }
     }
 
-    static int Run(string executable, IEnumerable<string> arguments, bool native = false) {
+    static int Run(string executable, IEnumerable<string> arguments, bool native = false, Func<string> fallback = null) {
         var info = new ProcessStartInfo(executable, String.Join(" ", arguments.Select(Quote)));
         info.UseShellExecute = false; info.CreateNoWindow = true;
         info.EnvironmentVariables.Remove("CMB_CODEX_DESKTOP_CONFIGURATION");
@@ -57,7 +58,17 @@ class CodexLauncher {
         // Keep stdin/stdout on their original byte handles; drain stderr as
         // bytes concurrently so neither the handshake nor diagnostics block.
         info.RedirectStandardError = true;
-        using (var child = Process.Start(info)) {
+        Process started;
+        try { started = Process.Start(info); }
+        catch (System.ComponentModel.Win32Exception error) {
+            // No process received stdin. Never replay a call after creation.
+            if (fallback == null || (error.NativeErrorCode != 2 && error.NativeErrorCode != 3 && error.NativeErrorCode != 5))
+                throw;
+            string alternate = fallback();
+            if (alternate == null) throw;
+            return Run(alternate, arguments, true);
+        }
+        using (var child = started) {
             var errors = child.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError());
             child.WaitForExit(); errors.GetAwaiter().GetResult(); return child.ExitCode;
         }
@@ -74,20 +85,42 @@ class CodexLauncher {
         return null;
     }
 
+    static bool MatchesBundle(string source, string target) {
+        using (var sha = SHA256.Create()) {
+            foreach (string name in new[] { "codex-command-runner.exe", "codex-code-mode-host.exe",
+                                            "codex-windows-sandbox-setup.exe", "codex.exe" }) {
+                string first = Path.Combine(Path.GetDirectoryName(source), name);
+                string second = Path.Combine(Path.GetDirectoryName(target), name);
+                if (name != "codex.exe" && !File.Exists(first) && !File.Exists(second)) continue;
+                if (!File.Exists(first) || !File.Exists(second) ||
+                        (File.GetAttributes(second) & FileAttributes.ReparsePoint) != 0 ||
+                        new FileInfo(first).Length != new FileInfo(second).Length) return false;
+                using (var a = File.OpenRead(first))
+                using (var b = File.OpenRead(second))
+                    if (!sha.ComputeHash(a).SequenceEqual(sha.ComputeHash(b))) return false;
+            }
+        }
+        return true;
+    }
+
     static string RegisteredCli(Dictionary<string, object> record) {
         if (record == null || !record.ContainsKey("cli") || !(record["cli"] is string)) return null;
         string cli = Path.GetFullPath((string)record["cli"]);
-        string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OpenAI\Codex\bin");
-        var parent = Directory.GetParent(Path.GetDirectoryName(cli));
-        if (String.Equals(Path.GetFileName(cli), "codex.exe", StringComparison.OrdinalIgnoreCase) &&
-                parent != null && String.Equals(parent.FullName, cache, StringComparison.OrdinalIgnoreCase) && Directory.Exists(cache)) {
-            // Match the native downloaded-runtime policy; never substitute a
-            // different outside CLI or guess a version/hash directory.
-            string latest = Directory.GetDirectories(cache).Select(folder => Path.Combine(folder, "codex.exe"))
-                .Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-            if (latest != null) return latest;
-        }
         return File.Exists(cli) ? cli : null;
+    }
+
+    static string MatchingCli(string bundle) {
+        string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"OpenAI\Codex\bin");
+        if (!Directory.Exists(cache) || (File.GetAttributes(cache) & FileAttributes.ReparsePoint) != 0) return null;
+        foreach (string folder in Directory.GetDirectories(cache)) {
+            try {
+                if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) continue;
+                string candidate = Path.Combine(folder, "codex.exe");
+                if (MatchesBundle(bundle, candidate)) return candidate;
+            } catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
+        }
+        return null;
     }
 
     static int Main(string[] args) {
@@ -127,7 +160,7 @@ class CodexLauncher {
                 foreach (string relative in new[] { @"resources\codex.exe", @"resources\codex-cli\bin\codex.exe" }) {
                     string native = Path.Combine(folder, relative);
                     if (File.Exists(native) && !String.Equals(native, own, StringComparison.OrdinalIgnoreCase))
-                        return Run(native, args, true);
+                        return Run(native, args, true, () => MatchingCli(native));
                 }
             }
             string registered = RegisteredCli(record);

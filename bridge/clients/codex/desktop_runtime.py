@@ -293,6 +293,8 @@ def takeover_disabled(home):
 
 def _record_environment(home, platform, launcher):
     state = takeover_state(home)
+    if state:
+        state.pop('storeUpdateGeneration', None)
     if state is None or 'originalEnvironment' not in state:
         original = platform.capture_environment()
         previous = platform.get_environment()
@@ -301,6 +303,104 @@ def _record_environment(home, platform, launcher):
         state = {'version':VERSION, 'home':str(Path(home).resolve()), 'enabled':True,
                  'originalEnvironment':original}
     _write(directory(home)/'takeover.json', json.dumps({**state,'installedEnvironment':str(launcher)}))
+
+
+def reconcile_store_runtime(home, target, *, cancelled=lambda: False):
+    """Follow the registered Store package without touching a live writer."""
+    entry, application = target.get('applicationUserModelId'), target.get('executable')
+    if (sys.platform != 'win32' or cancelled() or not application or not entry
+            or not target.get('dataDirectory') or Path(target['dataDirectory']) != Path(home)):
+        return
+    state = takeover_state(home)
+    if (not state or not state['enabled'] or
+            target.get('runtime') and 'storeUpdateGeneration' not in state):
+        return
+    from bridge.platforms.windows import codex_launch, discovery
+    app = Path(application)
+    if not app.is_file():
+        return
+    for candidate in discovery.runtime_candidates(app):
+        if candidate != app and candidate.is_file():
+            available = discovery.installed_runtime(candidate)
+            if bool(available) != ('storeUpdateGeneration' in state):
+                return  # Already registered, or still waiting for the native download.
+            if cancelled() or codex_launch.application_user_model_id(app) != entry or cancelled():
+                return
+            if not available:
+                prepare_store_update(home, entry)
+            else:
+                _resume_store_launch(home, entry, state)
+            return
+
+
+def _resume_store_launch(home, entry, state):
+    """Re-arm only the verified dispatcher that yielded to the native App."""
+    from bridge.platforms.windows import codex_launch
+    with exclusive_lock(home, 'ordinary-launch'):
+        if takeover_state(home) != state or not state['enabled'] or state.get('originalEnvironment') is not None:
+            return
+        expected = state.get('installedEnvironment')
+        record = _read(directory(home)/'ordinary-launch.json')
+        if (not expected or record.get('dispatcher') != expected or record.get('enabled') is False
+                or record.get('home') != state['home'] or record.get('applicationUserModelId') != entry
+                or not owned_cli_override(home, expected, ())):
+            return
+        value = settings(home)
+        if not value or value.get('sandboxFamily') != entry.partition('!')[0]:
+            return
+        if record.get('command') != _windows_dispatch_command(home, value) or codex_launch.capture_environment() is not None:
+            return
+        codex_launch.set_environment(expected)
+        _record_environment(home, codex_launch, expected)
+
+
+def prepare_store_update(home, entry):
+    """Let the Store App populate its own runtime on its next ordinary launch.
+
+    Only restore our exact user override. Do not disable sharing, mutate
+    installation files, or stop/restart the App that owns the current writer.
+    """
+    if sys.platform != 'win32' or not entry or not directory(home).is_dir():
+        return False
+    from bridge.platforms.windows import codex_launch
+    with exclusive_lock(home, 'ordinary-launch'):
+        state = takeover_state(home)
+        if not state or not state['enabled']:
+            return False
+        expected = state.get('installedEnvironment')
+        if not expected or not codex_launch.owned_launcher(expected, directory(home)):
+            return False
+        record = _read(directory(home)/'ordinary-launch.json')
+        if (record.get('applicationUserModelId') != entry or record.get('dispatcher') != expected
+                or record.get('home') != state.get('home') or record.get('enabled') is False):
+            return False
+        active = directory(home)/'active.json'
+        generation = _read(active).get('generation') if active.exists() else None
+        if not codex_launch.restore_environment(expected, state.get('originalEnvironment')):
+            return False
+        _write(directory(home)/'takeover.json', json.dumps({**state,'storeUpdateGeneration':generation}))
+        return True
+
+
+def waiting_for_store_update(home, state):
+    # Older gateways could hand off on opening the Store even if no upgrade
+    # followed. Only recover this generation if the same registered App and
+    # its own executable runtime are both still available.
+    generation = (state or {}).get('storeUpdateGeneration')
+    path = directory(home)/'active.json'
+    if not generation or not path.exists() or _read(path).get('generation') != generation:
+        return False
+    from bridge.platforms.windows import codex_launch
+    record = _read(directory(home)/'ordinary-launch.json')
+    entry = record.get('applicationUserModelId')
+    if (not entry or record.get('home') != state.get('home') or record.get('enabled') is False
+            or record.get('dispatcher') != state.get('installedEnvironment')
+            or codex_launch.application_user_model_id(record['application']) != entry):
+        return True
+    try:
+        return Path(codex_launch.registered_cli(record)) != Path(record['cli'])
+    except (OSError, ValueError):
+        return True
 
 
 def release_takeover(home):
@@ -421,6 +521,11 @@ def _windows_runtime_command(home, value):
     return [sys.executable] + ([] if getattr(sys, 'frozen', False) else [str(project_root() / 'desktop.py')])
 
 
+def _windows_dispatch_command(home, value):
+    return _windows_runtime_command(home, value) + [
+        'codex-desktop-launch', '--configuration', str(directory(home)/'settings.json'), '--']
+
+
 def _shell_launcher_script(home, cli, *, command=None):
     command = list(command) if command is not None else (
         [sys.executable] if getattr(sys, 'frozen', False) else
@@ -499,17 +604,28 @@ def launcher_settings(application):
 
 def validate_runtime(cli):
     """Read native capabilities before any App exit; no model or daemon starts."""
+    if not cli:
+        raise ValueError('未找到可用的 Codex 运行时，请先从原 App 完成更新')
+    # Windows owns the native stdio stream, including the legacy metadata
+    # adapter. Only the POSIX fallback uses a Unix socket and app-server proxy.
+    checks = ((['app-server', '--help'], ('stdio://', '--stdio')),) if sys.platform == 'win32' else (
+        (['app-server', '--help'], ('unix://',)), (['app-server', 'proxy', '--help'], ('--sock',)))
     try:
-        for arguments, required in ((['app-server', '--help'], 'unix://'),
-                                    (['app-server', 'proxy', '--help'], '--sock')):
+        for arguments, required in checks:
             options = {'creationflags': subprocess.CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
             result = subprocess.run([str(cli), *arguments], stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, timeout=10, check=True, **options)
-            if required not in result.stdout:
+                                    encoding='utf-8', errors='replace', timeout=10, check=True, **options)
+            if not any(token in result.stdout for token in required):
                 raise ValueError('此 Codex 版本不支持共享接入，请先更新原 App')
+    except PermissionError as exc:
+        raise ValueError('系统拒绝执行 Codex 运行时，请先从原 App 完成更新') from exc
+    except FileNotFoundError as exc:
+        raise ValueError('未找到可用的 Codex 运行时，请先从原 App 完成更新') from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError('Codex 共享接入能力核验超时，原 App 保持不变') from exc
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError('无法核验 Codex 共享接入能力；原 App 保持不变') from exc
+        raise ValueError('无法核验 Codex 共享接入能力，原 App 保持不变') from exc
 
 
 def launch_environment(home, application):
@@ -521,12 +637,11 @@ def launch_environment(home, application):
     if value['application'] != os.path.normcase(str(Path(application).resolve())):
         raise DesktopRuntimeOutdated('Codex 程序已变化，请重新初始化共享接入')
     if sys.platform == 'win32':
-        command = _windows_runtime_command(home, value)
+        command = _windows_dispatch_command(home, value)
         from bridge.platforms.windows.codex_launch import install
         with exclusive_lock(home, 'ordinary-launch'):
             if takeover_disabled(home):
                 return {}
-            command += ['codex-desktop-launch', '--configuration', str(directory(home)/'settings.json'), '--']
             launcher = install(directory(home), value, ordinary_launch_helper(), command, register_environment=False)
         return {'CODEX_CLI_PATH': str(launcher),
                 'CODEX_APP_SERVER_WS_URL': '', 'CODEX_APP_SERVER_FORCE_CLI': '0'}
@@ -559,11 +674,12 @@ def enable_ordinary_launch(home, application, *, cancelled=lambda: False):
         with exclusive_lock(home, 'ordinary-launch'):
             if takeover_disabled(home):
                 return False
+            if waiting_for_store_update(home, takeover_state(home)):
+                return False
             for previous in (codex_launch.get_environment(), os.environ.get(codex_launch.KEY)):
                 if previous and not codex_launch.owned_launcher(previous,directory(home)):
                     raise ValueError('已有其他 Codex 启动配置，保留原配置；当前连接不受影响')
-            command = _windows_runtime_command(home, value)
-            command += ['codex-desktop-launch', '--configuration', str(directory(home)/'settings.json'), '--']
+            command = _windows_dispatch_command(home, value)
             # Capture the original registry value/type before first install.
             launcher = codex_launch.install(directory(home), value, ordinary_launch_helper(), command,
                                             register_environment=False)
@@ -821,6 +937,10 @@ def require_inactive(record):
     """A failed launch is not permission to create an untracked second writer."""
     identity = record.get('runtime')
     if not identity:
+        if sys.platform == 'win32':
+            from bridge.platforms.windows.codex_launch import abandoned_reservation
+            if abandoned_reservation(record):
+                return
         raise ValueError('原共享运行时启动结果待核对，请在电脑端检查；不会重复启动')
     if record.get('ready') is True or sys.platform == 'win32':
         alive = runtime_alive(identity)

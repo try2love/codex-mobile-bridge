@@ -1253,17 +1253,19 @@ class Accounts:
                                      and self.desktop_preparation.get('taskStateUnavailable') is True):
                 raise ValueError('请先核验原生连接初始化的任务状态，再确认是否继续')
             self.idle(pending_only=True)
-            executable = self.index.get('desktopExecutable') or DesktopApp.discover(self.runtime)
+            runtime = self.runtime
+            executable = self.index.get('desktopExecutable') or DesktopApp.discover(runtime)
             if not executable:
-                executable = DesktopApp.scan(self.runtime, self.home)
+                executable = DesktopApp.scan(runtime, self.home)
             app = DesktopApp(executable, self.home)
-            app.validate(self.runtime)
+            app.validate(runtime)
             from bridge.clients.codex.desktop_runtime import validate_runtime, launcher_settings
-            validate_runtime(self.runtime)
+            validate_runtime(runtime)
             launcher_settings(app.executable)
             self.state = {'phase': 'preparing', 'operation': 'desktopRuntime', 'requestId': request_id, 'error': None}
             self.phase('preparing')
-            self.thread = threading.Thread(target=self._initialize_desktop_runtime, args=(app, acknowledged), daemon=True)
+            self.thread = threading.Thread(target=self._initialize_desktop_runtime, args=(app, acknowledged),
+                                           kwargs={'runtime':runtime}, daemon=True)
             self.thread.start()
             return self.public()
 
@@ -1309,7 +1311,7 @@ class Accounts:
         finally:
             self.gate.release()
 
-    def _initialize_desktop_runtime(self, app, acknowledged=False, *, automatic=False, cancelled=lambda: False,
+    def _initialize_desktop_runtime(self, app, acknowledged=False, *, runtime=None, automatic=False, cancelled=lambda: False,
                                     allow_cold_start=True):
         from bridge.clients.codex.desktop_runtime import configure, connect, initialization_lock, process_identity, DesktopRuntimeBusy
         from bridge.clients.codex.desktop_runtime import preparation, record_preparation, settings
@@ -1400,10 +1402,11 @@ class Accounts:
                     if prior and prior['state'] == 'pending':
                         self.desktop_preparation = {'state': 'failed', 'reason': '上次原生连接准备结果待核对，请在账号管理中重新准备；不会自动重复重启'}
                         return False
-                    app.validate(self.runtime)
+                    runtime = self.runtime
+                    app.validate(runtime)
                     from bridge.clients.codex.desktop_runtime import validate_runtime, launcher_settings
                     try:
-                        validate_runtime(self.runtime)
+                        validate_runtime(runtime)
                         launcher_settings(app.executable)
                     except ValueError as exc:
                         # An unsupported shared transport must not prevent an
@@ -1443,6 +1446,8 @@ class Accounts:
                 current, current_identities = observed()
                 if identities != current_identities or set(state['pids']) != set(current['pids']):
                     raise ValueError('Codex 桌面进程已变化，请重新初始化连接')
+                if not preparation_error and self.runtime != runtime:
+                    raise ValueError('Codex 运行时已变化，请重新准备连接')
                 from bridge.clients.codex.desktop_runtime import legacy_cli_paths
                 prior_cli_paths = legacy_cli_paths(self.home, app.executable) if not automatic else ()
                 if automatic:
@@ -1466,7 +1471,7 @@ class Accounts:
                     raise ValueError('网关已停止准备，原生连接尚未完成；请在账号管理中重新准备')
                 if not preparation_error:
                     self.phase('applying')
-                    configure(self.home, app.executable, self.runtime)
+                    configure(self.home, app.executable, runtime)
                     if not automatic:
                         self.repair_native_cli_environment(prior_cli_paths)
                 if automatic and (self.bridge.closed.is_set() or cancelled()):

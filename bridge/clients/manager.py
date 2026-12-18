@@ -26,6 +26,7 @@ from bridge.clients.claude.accounts import ClaudeLoginDatabaseUnavailable
 from bridge.clients.deepseek.adapter import DeepSeek, BRIDGE_REVISION, LIFECYCLE_REVISIONS, UPDATE_REASON
 from bridge.clients.errors import BridgeUnavailable, TaskStateUnavailable, ResumePreflightBlocked
 from bridge.clients.codex.catalog import ModelStore, MODEL_REFRESH_SECONDS
+from bridge.clients.discovery import DISCOVERY_REVISION
 from bridge.features.accounts.draft_identity import draft_identity
 from bridge.features.auth.auth import replace_session_file
 from bridge.app.lifecycle import private_json
@@ -2770,7 +2771,7 @@ class DesktopSessions:
         # Discovery only: neither a GUI refresh nor a manual rescan launches apps.
         # Keep the old setup argument for callers from older desktop packages.
         from bridge.clients.discovery import (discover_clients, inventory_current, inventory_preferences,
-                                              inventory_fingerprint, inventory_registration, DISCOVERY_REVISION)
+                                              inventory_fingerprint, inventory_registration)
         with self.client_lock:
             preferences = self._discovery_preferences()
             if self.settings_unavailable:
@@ -2890,6 +2891,19 @@ class DesktopSessions:
             return True
         return False
 
+    def _codex_preparation_target(self, descriptor):
+        """Observe registered updates even when no client list is open."""
+        current = self.config.get('discovered', {}).get('codex', descriptor)
+        family = current.get('packageFamilyName')
+        if sys.platform == 'win32' and family:
+            from bridge.platforms.windows.discovery import package_registration_fingerprint
+            if (current.get('pendingInstallation') or
+                    self.config.get('discoveryPackages', {}).get(family) !=
+                    package_registration_fingerprint({family}).get(family)):
+                self._refresh_installation_inventory()
+                current = self.config['discovered']['codex']
+        return current
+
     def start_enabled(self):
         """Start selected clients only after the gateway service has started."""
         if not self.gateway_running or self.closed.is_set():
@@ -2937,15 +2951,32 @@ class DesktopSessions:
             return
         cancelled = self.runtime_preparation_cancel = threading.Event()
         from bridge.clients.desktop_app import DesktopApp
-        app = DesktopApp(descriptor['executable'], descriptor['dataDirectory'])
+        def stopping():
+            return self.closed.is_set() or cancelled.is_set()
         def prepare():
             cold_start = allow_cold_start
-            while not self.closed.is_set() and not cancelled.is_set():
-                with self.client_lock:
-                    if not self.config.get('enabled', {}).get('codex', True):
+            while not stopping():
+                try:
+                    with self.client_lock:
+                        if stopping() or not self.config.get('enabled', {}).get('codex', True):
+                            return
+                        current = self._codex_preparation_target(descriptor)
+                        if current.get('dataDirectory') != descriptor['dataDirectory']:
+                            return
+                    if sys.platform == 'win32' and current.get('packageFamilyName'):
+                        # Only the next ordinary launch follows the new package.
+                        # Check its files outside the lock shared by all clients.
+                        from bridge.clients.codex.desktop_runtime import reconcile_store_runtime
+                        reconcile_store_runtime(descriptor['dataDirectory'],
+                                                current.get('pendingInstallation') or current, cancelled=stopping)
+                    elif not current.get('executable'):
                         return
-                self.bridge.accounts.prepare_desktop_runtime(app,
-                    cancelled=lambda: self.closed.is_set() or cancelled.is_set(), allow_cold_start=cold_start)
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    logging.getLogger(__name__).warning('Codex installation check failed (%s)', type(exc).__name__)
+                    current = None
+                if current and current.get('executable') and not stopping():
+                    app = DesktopApp(current['executable'], current['dataDirectory'])
+                    self.bridge.accounts.prepare_desktop_runtime(app, cancelled=stopping, allow_cold_start=cold_start)
                 # Continue observing after success, including a later ordinary
                 # App launch. Only gateway startup may open a stopped App.
                 cold_start = False
@@ -3852,7 +3883,7 @@ class DesktopSessions:
                 rows.extend(self.instance_rows())
             result = {'clients': rows, 'computer': socket.gethostname(), 'gatewayRunning': self.gateway_running,
                       'wslSupported': entries is not None and sys.platform == 'win32',
-                      'inventoryAvailable': self.config.get('discoveryRevision') == 1 and bool(discovered) and
+                      'inventoryAvailable': self.config.get('discoveryRevision') == DISCOVERY_REVISION and bool(discovered) and
                           (sys.platform != 'win32' or self.instance is not None or self.wsl_inventory_scanned)}
             if self.instances is not None and self.instances.error:
                 result['instanceError'] = self.instances.error

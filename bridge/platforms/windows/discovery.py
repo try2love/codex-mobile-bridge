@@ -1,6 +1,9 @@
 """Windows user, Squirrel and Store installation paths."""
+from functools import lru_cache
+import hashlib
 import os
 import re
+import stat
 from pathlib import Path
 from .discovery_ext import (registered_candidates, windows_installations, launch_windows_desktop,
                             package_registration_fingerprint)
@@ -42,6 +45,22 @@ def candidates(provider, app_names, home, env):
 
 
 def codex_candidates(runtime):
+    if is_cached_runtime(runtime):
+        # The download directory is not an installation. Bind a cache hit to
+        # the GUI that shipped these bytes, never a nearby namesake.
+        rows = list(registered_candidates('codex', windows_installations()))
+        registered = {row.get('packageFamilyName') for row in rows if row.get('applicationUserModelId')}
+        matches = set()
+        for row in rows:
+            if row.get('packageFamilyName') in registered and not row.get('applicationUserModelId'):
+                continue  # Store shims can live next to the registered GUI.
+            app = Path(row['executable'])
+            if app.is_file() and any(p != app and p.is_file() and matching_runtime(p, selected=runtime)
+                                     for p in runtime_candidates(app)):
+                matches.add(app.resolve())
+        if len(matches) == 1:
+            yield matches.pop()
+        return
     for parent in list(runtime.parents)[:4]:
         yield parent/'ChatGPT.exe'
     for parent in list(runtime.parents)[:4]:
@@ -52,6 +71,76 @@ def runtime_candidates(executable):
     for folder in (executable.parent/'resources', executable.parent):
         for name in ('codex.exe', 'codex-cli/bin/codex.exe'):
             yield folder/name
+
+
+def can_execute(path):
+    """Check FILE_EXECUTE without running a program. Windows X_OK tests existence."""
+    if os.name != 'nt':
+        return Path(path).is_file()  # Cross-platform inventory fixtures.
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    api.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                               wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    api.CreateFileW.restype = wintypes.HANDLE
+    api.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = api.CreateFileW(str(path), 0x20, 7, None, 3, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        return False
+    api.CloseHandle(handle)
+    return True
+
+
+def _stamp(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError('Codex 运行时文件身份已变化')
+    return info.st_size, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=64)
+def _digest(path, stamp):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    if _stamp(path) != stamp:
+        raise ValueError('Codex 运行时文件身份已变化')
+    return digest.digest()
+
+
+RUNTIME_COMPANIONS = ('codex-code-mode-host.exe', 'codex-windows-sandbox-setup.exe', 'codex-command-runner.exe')
+
+
+def matching_runtime(source, *, env=None, selected=None):
+    """An installed but protected package can have a native, executable mirror.
+
+    Timestamps alone cannot bind a download to this installation. Compare the
+    CLI and the companion programs shipped with it, including after an update.
+    """
+    companions = {n for n in RUNTIME_COMPANIONS if source.with_name(n).is_file()}
+    for path in ([selected] if selected else cached_runtime_candidates(env=env)):
+        try:
+            if (not is_cached_runtime(path, env=env) or path.resolve(strict=True) != path.absolute()
+                    or not can_execute(path)):
+                continue
+            if companions != {n for n in RUNTIME_COMPANIONS if path.with_name(n).exists()}:
+                continue
+            pairs = [(source.with_name(n), path.with_name(n)) for n in sorted(companions)] + [(source, path)]
+            stamps = {p: _stamp(p) for pair in pairs for p in pair}
+            if (all(stamps[a][0] == stamps[b][0] for a, b in pairs)
+                    and all(_digest(a, stamps[a]) == _digest(b, stamps[b]) for a, b in pairs)
+                    and all(_stamp(p) == stamp for p, stamp in stamps.items())):
+                return path
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return None
+
+
+def installed_runtime(path, *, env=None):
+    if not path.is_file():
+        return None
+    return path if can_execute(path) else matching_runtime(path, env=env)
 
 
 def runtime_cache_root(env=None):
@@ -94,9 +183,9 @@ def codex_runtime_stamp(executable, previous=None, env=None):
             if not folder.is_dir():
                 continue
             try:
-                value = (folder/'codex.exe').stat()
-                identity = value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
-            except FileNotFoundError:
+                identity = tuple(_stamp(p) if p.exists() else None for p in
+                                 (folder/name for name in ('codex.exe', *RUNTIME_COMPANIONS)))
+            except (FileNotFoundError, ValueError):
                 identity = None
             versions.append((folder.name, identity))
         return directory, tuple(versions)

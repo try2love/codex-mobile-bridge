@@ -12,6 +12,32 @@ from .discovery_ext import application_user_model_id
 KEY = 'CODEX_CLI_PATH'
 
 
+def abandoned_reservation(record):
+    """An old dispatcher can exit before publishing its native child PID.
+
+    Windows preserves the creator PID after exit. Only a complete process
+    snapshot taken *after* every launch owner is gone can exclude a child
+    created in the gap between CreateProcess and publishing its identity.
+    """
+    from .codex_daemon_env import recorded_process_absent
+    from .force_exit import _Native
+    if (record.get('version') != 1 or record.get('ready') is not False or 'runtime' not in record
+            or record['runtime'] is not None or 'app' not in record or 'adapter' not in record):
+        return False
+    try:
+        chain = [record[key] for key in ('app', 'host', 'dispatcher', 'adapter') if key in record]
+        if (len({p['pid'] for p in chain}) != len(chain)
+                or any(type(p['pid']) is not int or type(p['created']) is not int for p in chain)
+                or any(child['parent'] != parent['pid'] or child['created'] < parent['created']
+                       or child['session'] != parent['session'] for parent, child in zip(chain, chain[1:]))):
+            return False
+        if not all(recorded_process_absent(p['pid'], {'processStartTime':str(p['created'])}) for p in chain):
+            return False
+        return chain[-1]['pid'] not in _Native().process_parents().values()
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def get_environment():
     snapshot = capture_environment()
     if snapshot is None:
@@ -73,6 +99,11 @@ def install(root, value, helper, command, *, register_environment=True):
     for previous in (get_environment(), os.environ.get(KEY)) if register_environment else ():
         if previous and not owned_launcher(previous, root):
             raise ValueError('已有其他 Codex 启动配置，保留原配置；可使用手动初始化连接')
+    application, cli = Path(value['application']), Path(value['cli'])
+    entry = application_user_model_id(application)
+    if value.get('sandboxFamily') and entry.partition('!')[0] != value['sandboxFamily']:
+        # A live, superseded package must not erase the stable Store identity.
+        raise ValueError('无法核验 Codex 安装包身份；尚未改变原生连接设置')
     helper = Path(helper)
     raw = helper.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
@@ -89,13 +120,12 @@ def install(root, value, helper, command, *, register_environment=True):
             raise ValueError('普通启动组件身份已变化')
     else:
         local_service.write_private(launcher, raw)
-    application, cli = Path(value['application']), Path(value['cli'])
     try:
         relative = str(cli.relative_to(application.parent))
     except ValueError:
         relative = None  # The native App also uses its downloaded CLI cache.
     record = {**value, 'command': list(command), 'dispatcher': str(launcher),
-              'cliRelative': relative, 'applicationUserModelId': application_user_model_id(application)}
+              'cliRelative': relative, 'applicationUserModelId': entry}
     local_service.write_record(root/'ordinary-launch.json', record)
     if register_environment:
         set_environment(launcher)
@@ -103,13 +133,17 @@ def install(root, value, helper, command, *, register_environment=True):
 
 
 def bundled_cli(application, relative=None):
+    from .discovery import installed_runtime
     root = Path(application).resolve().parent
     candidates = ([root/relative] if relative else []) + [
         root/'resources/codex.exe', root/'resources/codex-cli/bin/codex.exe']
     for path in candidates:
         resolved = path.resolve()
-        if resolved.is_relative_to(root) and resolved.is_file():
-            return str(resolved)
+        if resolved.is_relative_to(root) and resolved != Path(application).resolve() and resolved.is_file():
+            selected = installed_runtime(resolved)
+            if selected:
+                return str(selected)
+            raise PermissionError('系统拒绝执行 Codex 运行时，请先从原 App 完成更新')
     raise ValueError('调用 App 的原生 Codex CLI 不可用')
 
 

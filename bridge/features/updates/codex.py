@@ -152,6 +152,13 @@ def appcast(raw, current, system_version):
     return max(candidates, key=lambda row:version(row['targetBuild'])) if candidates else None
 
 
+def store_entry(executable, meta):
+    if sys.platform == 'win32' and meta.get('storeProductId'):
+        from bridge.platforms.windows.discovery_ext import application_user_model_id
+        return application_user_model_id(executable)
+    return ''
+
+
 class DesktopUpdates:
     def __init__(self, manager):
         self.manager = manager
@@ -193,14 +200,16 @@ class DesktopUpdates:
             result.update(currentVersion=meta['version'], currentBuild=meta['build'], channel=meta['codexBuildFlavor'])
             with self.lock:
                 # The updater runs outside this gateway. Only a newer installed
-                # build at the same selected executable proves a version change.
+                # build of the same executable or registered Store entry counts.
                 # A different account-selected installation cannot settle it.
                 pending = self.pending
                 selected = os.path.normcase(str(Path(executable).resolve()))
                 if (self.verified_executable == selected and
                         self.value.get('installation', {}).get('currentBuild') == meta['build']):
                     result['installation'] = copy.deepcopy(self.value['installation'])
-                if (isinstance(pending, dict) and pending.get('executable') == selected
+                if (isinstance(pending, dict)
+                        and (pending['storeEntry'] == store_entry(executable, meta) if pending.get('storeEntry')
+                             else pending.get('executable') == selected)
                         and version(meta['build']) > version(pending.get('build'))):
                     result['installation'] = {'state':'verified', 'previousBuild':pending['build'],
                                               'currentBuild':meta['build'], 'verifiedAt':time.time()}
@@ -264,13 +273,16 @@ class DesktopUpdates:
                 return
             self.manager.check_ready()
             self.manager.idle()
-            meta = installed(self.executable())
+            executable = self.executable()
+            meta = installed(executable)
             if (sys.platform not in ('darwin', 'win32') or not self.value.get('canRequest')
                     or sys.platform == 'win32' and not meta.get('storeProductId') or meta['build'] != value['currentBuild']):
                 raise ValueError('当前版本或更新能力已变化，请重新检查')
             self.requests[request_id] = meta['build']
             write_json(self.attempts_path, self.requests)
-            pending = {'build':meta['build'], 'executable':os.path.normcase(str(Path(self.executable()).resolve()))}
+            pending = {'build':meta['build'], 'executable':os.path.normcase(str(Path(executable).resolve()))}
+            if entry := store_entry(executable, meta):
+                pending['storeEntry'] = entry
             write_json(self.pending_path, pending)
             self.pending = pending
             self.value.pop('installation', None)
@@ -286,6 +298,8 @@ class DesktopUpdates:
             if sys.platform == 'win32':
                 if meta.get('storeProductId') not in STORE_PRODUCTS.values():
                     raise ValueError('商店产品标识无效')
+                # The Store can open offline, or decline an update for this device.
+                # Only a verified installation change can affect future launches.
                 os.startfile('ms-windows-store://pdp/?PRODUCTID='+meta['storeProductId'])
                 message = '已请求打开 Microsoft Store 的应用页面，请在电脑端检查和确认更新'
             else:

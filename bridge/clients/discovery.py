@@ -9,7 +9,7 @@ from bridge.platforms import discovery as native_discovery
 from bridge.platforms.windows.discovery_ext import windows_installations
 from bridge.platforms.antigravity import installation as antigravity_installation
 
-DISCOVERY_REVISION = 1
+DISCOVERY_REVISION = 2
 
 NAMES = {'codex': 'Codex', 'claude': 'Claude Desktop', 'deepseek': 'DeepSeek Harness', 'zcode': 'ZCode'}
 BUNDLE_IDS = {'codex': 'com.openai.codex', 'claude': 'com.anthropic.claudefordesktop',
@@ -124,10 +124,12 @@ def _candidate(path, provider, platform):
     return None
 
 
-def _runtime(executable, platform):
+def _runtime(executable, platform, env=None):
     native = native_discovery(platform)
     for candidate in native.runtime_candidates(Path(executable)):
         if candidate.is_file() and candidate.resolve() != Path(executable).resolve():
+            if platform == 'win32':
+                return str(native.installed_runtime(candidate, env=env) or '')
             return str(candidate)
     return ''
 
@@ -197,7 +199,7 @@ def discover_clients(preferences=None, *, platform=None, home=None, env=None, ap
         row = {'id': provider, 'name': name, 'installed': bool(found), 'application': '', 'executable': '',
                'dataDirectory': str(homes[provider]), **found}
         if provider == 'codex':
-            row['runtime'] = _runtime(row['executable'], platform) if found else ''
+            row['runtime'] = _runtime(row['executable'], platform, env) if found else ''
         elif provider == 'deepseek':
             row['desktopProfileReady'] = (homes[provider]/'profiles/desktop/cordis.patch.yml').is_file()
         elif provider == 'claude':

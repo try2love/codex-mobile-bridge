@@ -115,6 +115,55 @@ class UpdateTests(unittest.TestCase):
         with patch('bridge.features.updates.codex.sys.platform','win32'),patch('bridge.features.updates.codex.installed',return_value=meta),patch.object(updater,'fetch',return_value=json.dumps(manifest).encode()):
             updater._check();self.assertEqual(updater.status()['state'],'error')
 
+    def test_opening_store_is_not_an_install_and_never_disables_ordinary_launch(self):
+        updater = self.manager.updates
+        meta = {'version':'1','build':'1.0','codexBuildFlavor':'prod','storeProductId':'9PLM9XGG6VKS',
+                'packageIdentity':'OpenAI.Fixture'}
+        with patch('bridge.features.updates.codex.sys.platform','win32'), \
+                patch.object(updater,'executable',return_value='/fixture/ChatGPT.exe'), \
+                patch('bridge.features.updates.codex.installed',return_value=meta), \
+                patch('bridge.platforms.windows.discovery_ext.application_user_model_id',return_value='family!App'), \
+                patch('bridge.features.updates.codex.threading.Thread') as worker, \
+                patch('bridge.features.updates.codex.os.startfile',create=True) as launch, \
+                patch('bridge.clients.codex.desktop_runtime.prepare_store_update') as prepare:
+            for state, target, error in [('checked','2.0',None), ('available','1.0',None),
+                                         ('available','2.0',OSError()), ('available','2.0',None)]:
+                with self.subTest(state=state, target=target, launch_error=bool(error)):
+                    updater.value = {'state':state,'canRequest':True,'targetBuild':target}
+                    updater.request({'requestId':str(uuid.uuid4()),'confirmed':True,'tasksConfirmed':True,'currentBuild':'1.0'})
+                    launch.side_effect = error
+                    updater._request(*worker.call_args.kwargs['args'])
+                    prepare.assert_not_called()
+                    self.assertNotIn('installation', updater.status())
+                    self.assertEqual(updater.pending['storeEntry'], 'family!App')
+                    launch.assert_called_with('ms-windows-store://pdp/?PRODUCTID=9PLM9XGG6VKS')
+
+    def test_store_update_follows_verified_package_entry_across_version_directories(self):
+        import json
+        updater = self.manager.updates
+        meta = {'version':'1','build':'1.0','codexBuildFlavor':'prod','storeProductId':'9PLM9XGG6VKS',
+                'packageIdentity':'OpenAI.Fixture'}
+        manifest = {'buildVersion':'2.0','storeProductId':meta['storeProductId'],'packageIdentity':meta['packageIdentity']}
+        updater.value = {'state':'available','canRequest':True}
+        payload = {'requestId':str(uuid.uuid4()),'confirmed':True,'tasksConfirmed':True,'currentBuild':'1.0'}
+        with patch('bridge.features.updates.codex.sys.platform','win32'), \
+                patch.object(updater,'executable',return_value='/fixture/before/ChatGPT.exe') as exe, \
+                patch('bridge.features.updates.codex.installed',return_value=meta) as current, \
+                patch('bridge.platforms.windows.discovery_ext.application_user_model_id',return_value='family!App') as identity, \
+                patch.object(updater,'fetch',return_value=json.dumps(manifest).encode()), \
+                patch('bridge.features.updates.codex.threading.Thread'):
+            updater.request(payload)
+            exe.return_value = '/fixture/after/ChatGPT.exe'
+            current.return_value = {**meta,'build':'2.0'}
+            for other in ('family!Other','different!App',''):
+                identity.return_value = other
+                updater._check()
+                self.assertNotIn('installation',updater.status())
+            identity.return_value = 'family!App'
+            updater._check()
+            self.assertEqual(updater.status()['installation']['state'],'verified')
+            self.assertFalse(updater.pending)
+
     def test_installation_is_only_verified_by_newer_build_of_same_selected_app(self):
         from pathlib import Path
         import os

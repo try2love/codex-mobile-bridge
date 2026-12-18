@@ -100,6 +100,28 @@ class DesktopRuntimeTests(unittest.TestCase):
         with patch.object(runtime.subprocess, 'run', side_effect=subprocess.TimeoutExpired('help', 10)):
             with self.assertRaisesRegex(ValueError, '原 App 保持不变'): runtime.validate_runtime(self.cli)
 
+    def test_windows_stdio_probe_does_not_require_the_posix_proxy(self):
+        with patch.object(runtime, 'sys', SimpleNamespace(platform='win32')), \
+                patch.object(runtime.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(stdout='--listen stdio://')) as run:
+            runtime.validate_runtime(self.cli)
+            self.assertEqual(run.call_count, 1)
+            run.return_value.stdout = 'proxy --sock SOCKET'
+            with self.assertRaisesRegex(ValueError, '共享接入'):
+                runtime.validate_runtime(self.cli)
+
+    def test_probe_failure_reason_preserves_app_and_does_not_echo_a_path(self):
+        for problem, reason in ((PermissionError('sensitive'), '拒绝'), (FileNotFoundError('sensitive'), '未找到'),
+                                (subprocess.TimeoutExpired('sensitive', 10), '超时')):
+            with self.subTest(problem=type(problem)), patch.object(runtime.subprocess, 'run', side_effect=problem):
+                with self.assertRaisesRegex(ValueError, reason) as failure:
+                    runtime.validate_runtime(self.cli)
+                self.assertNotIn('sensitive', str(failure.exception))
+        with patch.object(runtime.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, '未找到'):
+                runtime.validate_runtime(None)
+            run.assert_not_called()
+
     @unittest.skipIf(os.name == 'nt', 'POSIX private lock')
     def test_initializers_and_runtime_generations_have_distinct_exclusive_locks(self):
         with runtime.initialization_lock(self.home):

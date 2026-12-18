@@ -125,18 +125,28 @@ def ordinary_run(configuration, arguments):
     from .desktop_runtime import takeover_disabled
     disabled = takeover_disabled(home)
     from .desktop_runtime_selection import active_cli
+    current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
+    sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
     if selected_app:
         active = active_cli(home, application=parent['image'])
-        cli = str(active) if active is not None else codex_launch.registered_cli(
-            {**record, 'application': parent['image']})
+        try:
+            cli = str(active) if active is not None else codex_launch.registered_cli(
+                {**record, 'application': parent['image']})
+        except PermissionError:
+            # A direct Store update can bypass the gateway's handoff. Do not
+            # run an unverified older CLI or consume/replay any App input.
+            entry = record.get('applicationUserModelId')
+            if (not disabled and home == current_home == sqlite_home and entry
+                    and codex_launch.application_user_model_id(parent['image']) == entry):
+                from .desktop_runtime import prepare_store_update
+                prepare_store_update(home, entry)
+            raise
     else:
         try:
             cli = codex_launch.bundled_cli(parent['image'])
         except ValueError:
             active = active_cli(home)
             cli = str(active) if active is not None else codex_launch.registered_cli(record)
-    current_home = Path(os.environ.get('CODEX_HOME') or Path(os.environ['USERPROFILE'])/'.codex').resolve()
-    sqlite_home = Path(os.environ.get('CODEX_SQLITE_HOME') or current_home).resolve()
     if current_home != home or sqlite_home != home or not selected_app or disabled:
         env = {k:v for k,v in os.environ.items() if k != 'CMB_CODEX_DESKTOP_CONFIGURATION'}
         env['CODEX_CLI_PATH'] = cli
