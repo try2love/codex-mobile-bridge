@@ -5,7 +5,8 @@ window.BridgeUpdates=(()=>{
   const listeners=new Set(),path='/api/updates';
   const legacyTopics=['clients','notifications','activity','list','session','queue','agents','terminal'];
   let context,connection,timer,desired='',failures=0,hidden=false,preferStream=false,unsupported=false;
-  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&navigator.onLine!==false&&!window.OfflineChatReader?.enabled;
+  const visible=()=>context&&!hidden&&!document.hidden&&window.BridgeChatForeground!==false&&window.BridgePageLifecycle?.canRead()!==false&&
+    !window.OfflineChatReader?.enabled&&(window.BridgeHotOffline?.canReadOnline?.()??navigator.onLine!==false);
   function stop(){
     clearTimeout(timer);timer=null;
     for(const listener of listeners){clearTimeout(listener.retry);listener.retry=null;}

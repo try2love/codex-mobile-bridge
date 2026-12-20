@@ -208,6 +208,27 @@ test('cached first screen stays readable under slow refresh and failed retry',as
   expect(await page.locator('#timeline').evaluate(n=>n.scrollWidth<=n.clientWidth+1)).toBe(true);expect(errors).toEqual([]);
 });
 
+test('native online reports let the selected chat retry despite a stale WebView offline flag',async({page})=>{
+  await mount(page);
+  await expect(page.locator('#messages')).toContainText('缓存里的完整回答。');
+  await page.evaluate(async()=>{
+    const f=readingFixture;f.fail();await f.start;
+    window.CodexBridgeNativeOffline={request:async()=>({recordPages:1})};
+    window.BridgeChatForeground=true;
+    Object.defineProperty(navigator,'onLine',{value:false,configurable:true});
+    window.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{foreground:true,networkAvailable:true}}));
+    f.page.rows[1]={...f.page.rows[1],version:'v2',text:'已取回最新回复。'};
+  });
+  const hint=page.locator('#timeline > .chat-reading-feedback');
+  await expect(hint.locator('button')).toHaveText('暂未更新，点击重试');
+  await hint.getByRole('button').click();
+  await expect.poll(()=>page.evaluate(()=>readingFixture.calls.map(call=>call.mode))).toEqual(['recent']);
+  await expect(page.locator('#messages')).toContainText('已取回最新回复。');
+  await expect(hint).not.toHaveClass(/is-visible/);
+  expect(await page.evaluate(()=>readingFixture.timeline.sync.watching())).toBe(true);
+  await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
+});
+
 test('a cache miss has a small initial hint and a quick response never flashes it',async({page})=>{
   await mount(page,{cached:false});const hint=page.locator('#timeline > .chat-reading-feedback');
   await expect(hint.locator('button')).toHaveText('正在加载…');await expect(hint).toHaveClass(/is-visible/);

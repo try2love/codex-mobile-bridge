@@ -4,6 +4,11 @@
   if(!reader||reader.cold)return;
   let visit,opening,proof,retry,networkAvailable,health;
   const foreground=()=>!document.hidden&&window.BridgeChatForeground!==false;
+  // A WebView can keep reporting offline after the phone has regained a route.
+  // Only allow a read attempt. The gateway still validates the session and owner.
+  const nativeRoute=()=>!!window.CodexBridgeNativeOffline&&
+    (networkAvailable??window.BridgeChatSyncCache?.nativeState?.networkAvailable)===true;
+  const canReadOnline=()=>networkAvailable!==false&&(navigator.onLine!==false||nativeRoute());
 
   function route(){return typeof browserNavigation==='undefined'?null:browserNavigation.read();}
   function timeline(selected){
@@ -59,7 +64,7 @@
   }
   function schedule(){
     clearTimeout(retry);
-    if(visit&&foreground()&&networkAvailable!==false&&navigator.onLine!==false)
+    if(visit&&foreground()&&canReadOnline())
       retry=setTimeout(()=>{void reconnect().catch(()=>{});},8000);
   }
   async function enterOffline(){
@@ -126,7 +131,7 @@
     if(signal?.aborted)throw error;
     const owner=window.BridgeChatSyncCache?.owner;
     const gatewayError=[502,503,504,522,523,524,530].includes(error.status);
-    if(!visit && owner && networkAvailable!==false && navigator.onLine!==false && gatewayError && path!=='/api/auth'){
+    if(!visit && owner && canReadOnline() && gatewayError && path!=='/api/auth'){
       const reachable=await gatewayResponds(owner);
       if(signal?.aborted||window.BridgeChatSyncCache?.owner!==owner||reachable&&!visit)throw error;
     }
@@ -187,12 +192,23 @@
     return pending.promise;
   }
   function change(available){
+    const wasOnline=canReadOnline();
     networkAvailable=available;
     if(!foreground())return;
     if(!available){clearTimeout(retry);void enterOffline();}
     else if(visit)void reconnect();
+    else if(!wasOnline&&canReadOnline())window.BridgeUpdates?.sync();
   }
-  window.addEventListener('offline',()=>change(false));
+  window.addEventListener('offline',async()=>{
+    const owner=window.BridgeChatSyncCache?.owner;
+    if(!owner||!nativeRoute())return change(false);
+    if(visit||!foreground()||window.BridgePageLifecycle?.canRead()===false)return;
+    // An offline event can arrive after the native route was restored.
+    // Check that gateway only, without replaying the interrupted operation.
+    const reachable=await gatewayResponds(owner);
+    if(!reachable&&foreground()&&window.BridgePageLifecycle?.canRead()!==false&&
+       window.BridgeChatSyncCache?.owner===owner&&nativeRoute()&&navigator.onLine===false)void enterOffline();
+  });
   window.addEventListener('online',()=>change(true));
   window.addEventListener('codexbridge-native-offline-state',event=>{
     const available=event.detail?.networkAvailable;
@@ -203,7 +219,7 @@
       clearTimeout(retry);retry=null;
       const previous=proof;proof=null;previous?.abort.abort();return;
     }
-    if(networkAvailable===false||navigator.onLine===false)void enterOffline();
+    if(!canReadOnline())void enterOffline();
     else if(visit)void reconnect();
   }
   document.addEventListener('visibilitychange',resume);
@@ -288,5 +304,5 @@
       throw error;
     }finally{stopped=true;wake();clearTimeout(deadline);}
   }
-  window.BridgeHotOffline={fallback,reconnect,startCloud,rememberCloud,forgetCloud,get cloudPreview(){return visit?.preview===true;}};
+  window.BridgeHotOffline={canReadOnline,fallback,reconnect,startCloud,rememberCloud,forgetCloud,get cloudPreview(){return visit?.preview===true;}};
 })();

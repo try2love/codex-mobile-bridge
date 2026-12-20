@@ -37,6 +37,37 @@ test('a foreground network report retries even when the network flag did not cha
   await tick();assert.equal(f.reader.enabled,false);assert.equal(f.calls.filter(x=>x==='/api/auth').length,1);
 });
 
+test('a stale WebView flag cannot cancel a native foreground read or its subscription',async()=>{
+  const f=offlineFixture(),w=f.window;
+  w.CodexBridgeNativeOffline={};f.context.navigator.onLine=false;
+  const report=networkAvailable=>w.dispatchEvent(new CustomEvent('codexbridge-native-offline-state',{detail:{networkAvailable}}));
+  const resume=()=>w.dispatchEvent(new Event('bridge-chat-foreground'));
+  w.BridgeUpdates.sync=()=>f.calls.push('sync');
+  assert.equal(w.BridgeHotOffline.canReadOnline(),false);
+  report(true);resume();report(true);await tick();
+  assert.equal(w.BridgeHotOffline.canReadOnline(),true);
+  assert.equal(f.reader.enabled,false);
+  assert.deepEqual(f.calls,['sync'],'the same state must not keep restarting reads');
+  report(false);await tick();
+  assert.equal(f.reader.enabled,true);assert.equal(f.timers.size,0);
+  w.BridgeChatForeground=false;report(true);await tick();
+  assert.equal(f.reader.enabled,true);assert.deepEqual(f.calls,['sync']);
+  w.BridgeChatForeground=true;resume();await tick();
+  assert.equal(f.reader.enabled,false);assert.deepEqual(f.calls,['sync','/api/auth','bind:fresh-csrf']);
+});
+
+test('native state received before the page loads survives a late browser offline event',async()=>{
+  const f=offlineFixture(),w=f.window;
+  w.CodexBridgeNativeOffline={};f.context.navigator.onLine=false;
+  w.BridgeChatSyncCache.nativeState={networkAvailable:true};
+  assert.equal(w.BridgeHotOffline.canReadOnline(),true);
+  w.dispatchEvent(new Event('offline'));await tick();
+  assert.equal(f.reader.enabled,false);assert.deepEqual(f.calls,['/api/auth']);
+  f.context.api=async()=>{throw Error('gateway unavailable');};
+  w.dispatchEvent(new Event('offline'));await tick();
+  assert.equal(f.reader.enabled,true);
+});
+
 test('a suspended proof cannot block or overwrite the new foreground connection',async()=>{
   const f=offlineFixture();await f.offline();let finish;
   const old=f.context.api;f.context.api=()=>new Promise(resolve=>finish=resolve);
