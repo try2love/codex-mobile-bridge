@@ -253,7 +253,18 @@ class Workbench {
     return this.endpoint(session,'workspace'+(operation?'/'+operation:''))+'&path='+encodeURIComponent(path)+
       (scope==='host'&&['','info','preview','download','upload'].includes(operation)?'&scope=host':'');
   }
-  rememberScroll() { const timeline=this.chat.querySelector('.timeline');if (this.current && !this.chat.classList.contains('workbench-active') && timeline.clientHeight) {this.current.scroll = timeline.scrollTop;(this.current.chatScroll ||= new Map()).set(this.current.chatId||this.current.id,timeline.scrollTop);} }
+  rememberScroll() {
+    const timeline=this.chat.querySelector('.timeline'),session=this.current;
+    if(!session||this.chat.classList.contains('workbench-active')||!timeline.clientHeight)return;
+    // A split-layout resize may run before the first page arrives. Only a
+    // scrollable transcript can supply a position to restore on a later open.
+    const bottom=timeline.scrollHeight-timeline.clientHeight;
+    if(bottom<=0)return;
+    const id=session.chatId||session.id;
+    session.scroll=timeline.scrollTop;
+    if(bottom-session.scroll<=1)session.chatScroll?.delete(id);
+    else (session.chatScroll||=new Map()).set(id,session.scroll);
+  }
   select(id) {
     if (!this.current) return;
     const target = id === 'chat' ? this.current.id : this.current.files.find(tab => tab.id === id)?.chatId;

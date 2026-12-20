@@ -327,9 +327,15 @@ class ChatTimelineSync {
       if(!group)continue;
       const marker={...row,role:'activity',kind:'syncProcessPage',id:undefined,processKey:row.key};
       const filling=group.open&&!group.error&&(group.loading||group.filling)&&!!(group.previous||group.next);
-      append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:!!group.previous&&!filling});
+      // A running turn is read newest-first. Keep the pager on the edge
+      // being filled so it never displaces the last visible commentary.
+      const earlier=!!group.previous||group.error==='earlier';
+      append({...marker,key:'process-earlier:'+row.key,pageDirection:'earlier',pageVisible:earlier,
+        pageLoading:!!filling&&earlier,pageError:group.error==='earlier'});
       for(const step of group.rows)append(step);
-      append({...marker,key:'process-later:'+row.key,pageDirection:'later',pageVisible:!!group.next||!!group.error||!!filling,pageError:!!group.error,pageLoading:!!filling});
+      const laterError=!!group.error&&group.error!=='earlier';
+      append({...marker,key:'process-later:'+row.key,pageDirection:'later',pageVisible:!!group.next||laterError,
+        pageLoading:!!filling&&!earlier,pageError:laterError});
     }
     return rows;
   }

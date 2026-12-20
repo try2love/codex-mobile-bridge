@@ -229,6 +229,59 @@ test('native online reports let the selected chat retry despite a stale WebView 
   await expect(page.locator('#message')).toHaveValue('保留这份未发送草稿');
 });
 
+test('workbench never remembers the empty opening frame or a moving bottom as a reading position',async({page})=>{
+  await mount(page,{cached:false,long:true});
+  const empty=await page.evaluate(async()=>{
+    const f=readingFixture,session=workbench.current;
+    f.remember=()=>{workbench.rememberScroll();return session.chatScroll?.get(session.chatId)??null;};
+    const empty=f.remember();
+    f.release();await f.start;
+    return empty;
+  });
+  expect(empty).toBeNull();
+  await expect(page.locator('#messages')).toContainText('FULL_REPLY_END');
+  const result=await page.evaluate(()=>{
+    const {remember,timeline:{viewport:v}}=readingFixture;
+    const bottom=remember();
+    v.scrollTop=0;const history=remember();
+    v.scrollTop=v.scrollHeight;const latest=remember();
+    return {bottom,history,latest};
+  });
+  expect(result).toEqual({bottom:null,history:0,latest:null});
+});
+
+test('running process backfill never pushes the newest commentary away from the bottom',async({page})=>{
+  await mount(page,{cached:false});
+  await page.evaluate(async()=>{
+    const f=readingFixture;f.release();await f.start;
+    const s=f.timeline.sync;s.clearWindow();
+    const step=i=>({role:'assistant',phase:'commentary',key:'step'+i,version:'1',turnId:'live',order:i,text:'Reading step '+i+' … '.repeat(20)});
+    s.read=async(mode,params)=>{
+      if(mode!=='process')throw Error('unexpected read');
+      if(params.before)return new Promise(resolve=>{f.earlier=()=>resolve({rows:[step(0)]});});
+      return {rows:Array.from({length:20},(_,i)=>step(i+1)),previous:'first-page'};
+    };
+    f.refresh=version=>{
+      const rows=[{key:'query',turnId:'live',role:'user',text:'检查当前进度'},{key:'steps',turnId:'live',kind:'processPage',role:'activity',version}];
+      s.accept({index:rows,rows,files:[],meta:f.page.meta,turns:[{id:'live',status:'inProgress',processes:[{key:'steps',version,processCursor:version}]}]});
+    };
+    f.position=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const t=f.timeline;resolve(t.findNode('step20').getBoundingClientRect().bottom-t.viewport.getBoundingClientRect().bottom);
+    })));
+    f.refresh('v1');
+  });
+  await page.waitForFunction(()=>!!readingFixture.earlier);
+  const loading=await page.evaluate(()=>readingFixture.position());
+  const ready=await page.evaluate(()=>{readingFixture.earlier();readingFixture.earlier=null;return readingFixture.position();});
+  await page.evaluate(()=>readingFixture.refresh('v2'));
+  await page.waitForFunction(()=>!!readingFixture.earlier);
+  const refreshed=await page.evaluate(()=>readingFixture.position());
+  expect(ready).toBeLessThanOrEqual(1);
+  expect(ready).toBeGreaterThan(-200);
+  expect(Math.abs(loading-ready)).toBeLessThanOrEqual(1);
+  expect(Math.abs(refreshed-ready)).toBeLessThanOrEqual(1);
+});
+
 test('a cache miss has a small initial hint and a quick response never flashes it',async({page})=>{
   await mount(page,{cached:false});const hint=page.locator('#timeline > .chat-reading-feedback');
   await expect(hint.locator('button')).toHaveText('正在加载…');await expect(hint).toHaveClass(/is-visible/);
