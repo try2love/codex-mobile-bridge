@@ -254,6 +254,38 @@ async function mountAgent(page,provider){
   },provider);
 }
 
+for(const provider of ['codex','claude'])test(provider+' keeps the chosen reading position across a hidden viewport scroll',async({page})=>{
+  if(provider==='codex')await mount(page,{cached:false,long:true});
+  else await mountAgent(page,provider);
+  await page.evaluate(async()=>{
+    const f=window.reopen=window.readingFixture||window.agentReading;
+    f.releaseBody?.();f.release();await f.start;
+    f.viewport=(f.timeline||f.view.syncTimeline).viewport;
+    f.frames=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    f.show=async()=>{
+      const v=f.viewport;
+      v.style.display='none';await f.frames();
+      v.style.removeProperty('display');
+      // A restored WebKit scroll can precede the first visible resize.
+      v.scrollTop-=166;v.dispatchEvent(new Event('scroll'));
+      await f.frames();
+    };
+  });
+  await page.waitForFunction(()=>reopen.viewport.textContent.includes('REPLY_END'));
+  const result=await page.evaluate(async()=>{
+    const f=reopen,v=f.viewport;
+    await f.frames();const bottom=v.scrollHeight-v.clientHeight;
+    await f.show();const restored=v.scrollTop;
+    v.scrollTop=Math.round(bottom/2);await f.frames();
+    const history=v.scrollTop;await f.show();
+    return {bottom,restored,history,after:v.scrollTop};
+  });
+  expect(result.bottom).toBeGreaterThan(1000);
+  expect(Math.abs(result.restored-result.bottom)).toBeLessThan(2);
+  expect(Math.abs(result.history-result.bottom/2)).toBeLessThan(2);
+  expect(Math.abs(result.after-result.history)).toBeLessThan(2);
+});
+
 test('a body that advances before the recent page refreshes silently catches up once',async({page})=>{
   await mount(page,{cached:false,long:true});
   await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});

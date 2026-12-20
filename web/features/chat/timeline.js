@@ -43,8 +43,8 @@ class ChatTimeline {
     this.showProcess=document.documentElement.dataset.showProcess!=='false';
     this.showToolImages=document.documentElement.dataset.showToolImages!=='false';
     this.lastViewportHeight=this.viewport.clientHeight;
-    this.onScroll=()=>{
-      if(this.suppress||!this.viewport.clientHeight)return;
+    const onScroll=()=>{
+      if(this.suppress)return;
       const upward=this.viewport.scrollTop<this.lastTop;
       // A viewport resize can clamp scrollTop upward while it remains at bottom.
       const resized=this.viewport.clientHeight!==this.lastViewportHeight;this.lastViewportHeight=this.viewport.clientHeight;
@@ -55,7 +55,6 @@ class ChatTimeline {
       else if(this.sync&&upward&&!this.turnRetained())this.syncNotice();
       if(upward&&this.nearTop()&&!this.retryCount)this.loadOlder(100);
     };
-    this.viewport.addEventListener('scroll',this.onScroll,{passive:true});
     this.onActivityClick=event=>{
       const control=event.target?.closest?.('.chat-turn-completion:not(:disabled)');
       const activity=event.target?.closest?.('summary')?.closest?.('.activity');
@@ -82,7 +81,7 @@ class ChatTimeline {
       this.anchor=this.capture();
     };
     this.compact=this.compactLayout();
-    this.resize=new ResizeObserver(()=>{
+    this.stopObserving=observeChatViewport(this.viewport,this.container,onScroll,()=>{
       const compact=this.compactLayout();
       if(this.viewport.clientWidth&&compact!==this.compact){
         this.compact=compact;const ordered=[...this.rows.values()].map(value=>value.row).sort((a,b)=>a.order-b.order);
@@ -91,11 +90,8 @@ class ChatTimeline {
       }
       this.restore(this.anchor,this.following);
     });
-    this.resize.observe(this.container);
-    // The keyboard and composer can resize the viewport without changing message content.
-    this.resize.observe(this.viewport);
   }
-  dispose(){this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.resize.disconnect();this.viewport.removeEventListener('scroll',this.onScroll);this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
+  dispose(){this.abort.abort();this.readFeedback?.dispose();this.unlisten?.();this.sync?.dispose();window.BridgeMermaidCards?.clearScope(this.mermaidScope);this.stopObserving();this.viewport.removeEventListener('click',this.onActivityClick,true);this.viewport.removeEventListener('wheel',this.onWheel);this.viewport.removeEventListener('touchstart',this.onTouchStart);this.viewport.removeEventListener('touchmove',this.onTouchMove);this.newer.hidden=true;}
   atBottom(){return chatFollowsLatest(this.viewport);}
   compactLayout(){return (this.viewport.closest?.('.chat')?.clientWidth||this.viewport.clientWidth)<=720;}
   nearTop(){return this.viewport.scrollTop<=160;}

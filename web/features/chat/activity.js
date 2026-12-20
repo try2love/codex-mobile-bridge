@@ -302,6 +302,20 @@ function chatNodesWithTurnCompletions(container,nodes,rows,{viewport,following=t
   if(responsive){container.__chatControls=controls;return groupChatProcessNodes(container,result,{compact});}
   return result;
 }
+// Reopening a hidden chat can emit a clamped scroll before the first visible
+// resize. Restore the previous reading intent before accepting scroll events.
+function observeChatViewport(viewport,content,onScroll,onResize){
+  let hidden=false;
+  const scroll=()=>{if(!hidden&&viewport.clientHeight)onScroll();};
+  const resize=new ResizeObserver(()=>{
+    hidden=!viewport.clientHeight;
+    if(!hidden)onResize();
+  });
+  viewport.addEventListener('scroll',scroll,{passive:true});
+  resize.observe(content);
+  resize.observe(viewport);
+  return ()=>{resize.disconnect();viewport.removeEventListener('scroll',scroll);};
+}
 function chatFollowsLatest(viewport){
   return viewport.scrollHeight-viewport.scrollTop-viewport.clientHeight<110;
 }

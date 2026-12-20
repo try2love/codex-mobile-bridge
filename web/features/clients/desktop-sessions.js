@@ -22,7 +22,6 @@ class DesktopSessionsView {
     const head=this.node('header','ds-head chat-head');head.append(this.back,this.clientIcon,info,this.status,this.activeTasksButton,settings);
     this.messages=this.node('div','ds-messages timeline');this.messages.tabIndex=-1;this.progress=this.node('div','working');this.progress.hidden=true;this.requests=this.node('div','ds-requests');this.notice=this.node('p','notice');this.notice.hidden=true;dismissibleChatNotice(this.notice,()=>this.writeScope());this.resumeButton=this.button('继续会话',()=>this.continueChat());this.resumeButton.hidden=true;
     this.messageList=this.node('div');this.messages.append(this.messageList);
-    this.messages.addEventListener('scroll',()=>this.rememberReading(),{passive:true});
     this.messages.addEventListener('click',event=>{
       const control=event.target?.closest?.('.chat-turn-completion:not(:disabled)');
       const activity=control||event.target?.closest?.('summary')?.closest?.('.activity');
@@ -30,13 +29,12 @@ class DesktopSessionsView {
       this.reading={top:this.messages.scrollTop,following:false,anchor:{key:activity.dataset.key,offset:activity.getBoundingClientRect().top-this.messages.getBoundingClientRect().top}};
       if(this.workbench.current)this.workbench.current.reading=this.reading;
     },true);
-    this.readingResize=new ResizeObserver(()=>{
+    observeChatViewport(this.messages,this.messageList,()=>this.rememberReading(),()=>{
       const compact=(this.conversation.clientWidth||this.messages.clientWidth)<=720;
       if(this.messages.clientWidth&&compact!==this.compact){this.compact=compact;this.renderMessages(this.lastMessages||[]);this.syncTimeline?.sync.refreshRunning?.();}
       this.restoreReading();
       if(this.resumeAttempt&&!this.resumeAttempt.timer&&!this.workbench?.isFileVisible)this.checkResume(this.resumeAttempt);
     });
-    this.readingResize.observe(this.messageList);this.readingResize.observe(this.messages);
     this.readRetry=this.button('重试读取',async()=>{
       if(this.readRetry.disabled||!this.sid)return;
       this.readRetry.disabled=true;
