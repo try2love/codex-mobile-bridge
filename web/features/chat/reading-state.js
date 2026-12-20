@@ -33,6 +33,44 @@ class ChatReadingFeedback {
   dispose(){this.disposed=true;clearTimeout(this.timer);this.root.remove();}
 }
 
+// Keep the visible reply separate from versioned chunks, copy and offline data.
+// A new preview can be much shorter than the last frame of the same reply.
+class ChatReplyDisplay {
+  constructor({node,body},previous,timeline,readText,hasFiles){
+    const row=node.__chatMessage,prior=previous?.__chatMessage,last=previous?.__replyDisplay;
+    this.text=row.text||'';
+    this.timeline=timeline;
+    this.revision=timeline.sync?.clearRevision;
+    this.account=timeline.sync?.value?.draftAccountIdentity??timeline.meta?.draftAccountIdentity;
+    this.live=!timeline.cached&&!timeline.syncTarget?.offline&&!row.offlinePartial&&!window.OfflineChatReader?.enabled;
+    this.language=window.BridgeI18n?.language?.();
+    this.body=body;
+    if(this.live&&last?.live&&last.timeline===timeline&&last.revision===this.revision&&last.account===this.account&&
+       row.truncated&&row.key&&row.key===prior.key&&row.turnId===prior.turnId&&row.kind===prior.kind&&row.phase===prior.phase&&
+       this.text&&last.text.startsWith(this.text)){
+      this.text=last.text;
+      // Move only file-independent Markdown. A code block's copy handler must
+      // follow the current reader even while its visible source stays in place.
+      if(last.fileIndependent&&!hasFiles&&!row.attachments?.length&&this.language===last.language)
+        this.body=last.body;
+    }
+    this.body.__readReply=readText;
+    this.reused=this.body!==body;
+    this.fileIndependent=this.reused;
+    node.__replyDisplay=this;
+  }
+  reader(hasFiles){
+    const {body}=this;
+    this.fileIndependent=!hasFiles&&!body.__chatAttachments?.length;
+    return ()=>body.__readReply();
+  }
+  advance({text,next}){
+    // A differing prefix is an edit. A final chunk can also confirm a deletion.
+    if(this.text===text||next!==null&&this.text.startsWith(text))return false;
+    this.text=text;return true;
+  }
+}
+
 // Transport chunks are an implementation detail. Only body identity/version and
 // the server's Unicode offsets may advance a reply; never concatenate stale edits.
 async function readCompleteChatMessage({row,read,current,initial,onPart}){
@@ -40,7 +78,12 @@ async function readCompleteChatMessage({row,read,current,initial,onPart}){
   if(result?.next===null)return result;
   let offset=result?.next||0;
   while(current()){
-    const part=await read(offset);
+    let part;
+    try{part=await read(offset);}
+    catch(error){
+      if(!current()||error.code==='sync_cursor_changed'&&error.refreshing)return null;
+      throw error;
+    }
     if(!current())return null;
     if(!part||part.key!==row.key||part.version!==row.version||part.offset!==offset||
        part.next!==null&&(!Number.isInteger(part.next)||part.next<=offset))
@@ -53,4 +96,5 @@ async function readCompleteChatMessage({row,read,current,initial,onPart}){
   return null;
 }
 
-window.BridgeChatReading={feedback:options=>new ChatReadingFeedback(options),complete:readCompleteChatMessage};
+window.BridgeChatReading={feedback:options=>new ChatReadingFeedback(options),complete:readCompleteChatMessage,
+  reply:(...args)=>new ChatReplyDisplay(...args)};

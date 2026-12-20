@@ -299,7 +299,7 @@ class ChatTimeline {
           old.node.__chatMessage=row;old.stamp=stamp;continue;
         }
       }
-      const node=this.renderRow(row);node.dataset.key=row.key;
+      const node=this.renderRow(row,undefined,old?.node);node.dataset.key=row.key;
       node.hidden=!this.rowVisible(row);changed=changed||!node.hidden;
       this.nodes.set(row.key,{node,stamp});
     }
@@ -339,18 +339,22 @@ class ChatTimeline {
     if(!page||this.abort.signal.aborted||this.rows.get(row.key)?.row.version!==row.version||page.fileIndex!==fileIndex||page.offset!==offset)throw Error(timelineText('文件变更已更新，请重新打开'));
     return page;
   }
-  renderRow(row,open){
+  renderRow(row,open,previous){
     const presentation=createChatMessagePresentation(row,{open,agentName:'CODEX',onProcess:(...args)=>this.sync.processAction(...args),onAgent:this.onAgent,onFile:(path,value,index)=>this.onFile?.(path,value,index,this),toolImages:this.rowHasProcessImages(row)});
-    const {node,content,body,activity,toolImages}=presentation;
+    const {node,content,activity,toolImages}=presentation;
     if(presentation.complete)return node;
+    const automatic=row.role==='assistant'&&!activity;
+    const readText=()=>this.fullText(row);
+    const display=automatic&&window.BridgeChatReading?.reply(presentation,previous,this,readText,this.files.size);
+    const body=display?.body||presentation.body;
     body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=row.key;
     body.__visualizeAssistant=row.role==='assistant';
     body.__visualizeContext={key:JSON.stringify([this.cacheKey,this.url('visualizations'),row.key]),url:id=>this.url('visualizations/'+id),signal:this.abort.signal,canCompose:()=>!this.cached&&!this.abort.signal.aborted&&this.active()};
     const more=document.createElement('button');more.className='plain detail-more';more.type='button';
-    const automatic=row.role==='assistant'&&!activity;
     let bodyFailed=false;
     const cached=this.details.get(row.key);
     if(cached&&cached.version!==row.version)this.details.delete(row.key);
+    const changed=display&&cached&&cached.version===row.version&&display.advance(cached);
     const paintAttachments=()=>{
       node.querySelector('.timeline-attachments')?.remove();
     renderChatAttachments(node,this.rowAttachments(row),{offlineTurnId:row.turnId,showToolImages:this.showToolImages||row.role==='user',deferOriginals:!!this.cached&&!!this.syncTarget&&!this.syncTarget.offline,fileUrl:item=>{
@@ -364,11 +368,14 @@ class ChatTimeline {
       return {preview:source,original:item.uploadId?source+'&variant=original':source};
     }});
     };
-    const paint=()=>{
+    const paint=(keepBody=false)=>{
       const reading=body.childElementCount?captureChatActivityState(node):null;
-      const detail=this.details.get(row.key),text=detail&&(!automatic||detail.next===null||detail.text.length>=(row.text||'').length)?detail.text:row.text;
+      const detail=this.details.get(row.key),text=display?display.text:detail?.text??row.text;
       if(activity)renderChatActivityBody(body,text,{...row,...detail},()=>this.fullText(row),this.container);
-      else{body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);this.renderText(body,text,[...this.files.values()],()=>this.fullText(row));}
+      else if(!keepBody){
+        body.replaceChildren();body.__chatAttachments=this.rowAttachments(row);
+        this.renderText(body,text,[...this.files.values()],display?display.reader(this.files.size):readText);
+      }
       if(activity)body.hidden=!text;
       more.hidden=automatic?!bodyFailed:detail?detail.next===null:!row.truncated||this.syncTarget?.offline&&row.offlinePartial===true;
       more.textContent=detail?timelineText('继续加载正文'):timelineText('展开完整内容');
@@ -385,9 +392,11 @@ class ChatTimeline {
           await window.BridgeChatReading.complete({row,initial:prior,read:offset=>this.readDetails(row,offset),
             current:()=>!this.abort.signal.aborted&&this.active()&&node.isConnected&&this.rows.get(row.key)?.row.version===row.version,
             onPart:(detail,part)=>{
+              this.details.set(row.key,detail);
+              if(!display.advance(detail)&&!part.files?.length&&!part.attachments)return;
               const anchor=this.capture(),bottom=this.following;
               for(const file of part.files||[])this.files.set(file.id,file);
-              this.details.set(row.key,detail);paint();this.restore(anchor,bottom);
+              paint();this.restore(anchor,bottom);
             }});
           return;
         }
@@ -410,7 +419,7 @@ class ChatTimeline {
     // need the input/output cards until its first disclosure.
     if(activity&&!toolImages&&!row.attachments?.length&&!open&&!this.details.has(row.key)){
       content.__loadActivityBody=()=>{delete content.__loadActivityBody;paint();};
-    }else paint();
+    }else paint(display?.reused&&!changed);
     if(automatic&&row.truncated){node.__loadReply=()=>{void load();};queueMicrotask(()=>{if(node.isConnected)node.__loadReply();});}
     if(row.offlinePartial)content.append(renderChatPartialOfflineNote());
     if(!activity&&['user','assistant'].includes(row.role))renderChatMessageActions(node,row,{readText:()=>this.fullText(row)});

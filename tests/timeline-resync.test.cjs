@@ -23,7 +23,7 @@ test('history expansion during catch-up restarts bounded resync without clearing
 });
 
 function syncProjection(){
- const context=vm.createContext({queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},chatTurnStopped:status=>['interrupted','failed'].includes(status)});
+ const context=vm.createContext({queueMicrotask,window:{},document:{hidden:false},navigator:{onLine:true},timelineText:text=>text,chatTurnStopped:status=>['interrupted','failed'].includes(status)});
  vm.runInContext(fs.readFileSync('web/features/chat/sync-transport.js','utf8'),context);
  vm.runInContext(fs.readFileSync('web/features/chat/timeline-sync.js','utf8'),context);
  return vm.runInContext('({mergeChatSyncRows,carryChatSyncContext,ChatTimelineSync,window,document,navigator})',context);
@@ -54,7 +54,7 @@ test('ordering never promotes steering or approval replies as original inputs',(
 function bodyReads(){
  const {ChatTimelineSync,window}=syncProjection(),calls=[];
  window.BridgeChatSync.read=(_target,mode,params,source,active,signal)=>new Promise((resolve,reject)=>calls.push({mode,params,source,active,signal,resolve,reject}));
- const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},clearRevision:0,bodyReads:new Map(),active:()=>true});
+ const sync=Object.assign(Object.create(ChatTimelineSync.prototype),{target:{},clearRevision:0,bodyReads:new Map(),rows:[],processes:new Map(),active:()=>true});
  return {sync,calls};
 }
 test('concurrent readers of the same body chunk share one request and can retry a failure',async()=>{
@@ -67,6 +67,38 @@ test('concurrent readers of the same body chunk share one request and can retry 
  const retry=sync.read('body',query);assert.equal(calls.length,2);
  calls[1].resolve({...query,text:'complete',next:null});assert.equal((await retry).text,'complete');
  assert.equal(sync.bodyReads.size,0);
+});
+test('a late body response cannot trigger another recent refresh after the row advanced',async()=>{
+ const {sync,calls}=bodyReads(),query={key:'reply',version:'v1',offset:0};
+ let refreshes=0;
+ sync.rows=[query];sync.resume=()=>refreshes++;
+ const first=sync.read('body',query),next=sync.read('body',{...query,offset:5});
+ sync.rows=[{...query,version:'v2'}];
+ calls[0].resolve({...query,version:'v2',text:'new',next:null});
+ calls[1].reject(Object.assign(Error('replaced'),{code:'sync_cursor_changed'}));
+ const results=await Promise.allSettled([first,next]);
+ assert.deepEqual(results.map(result=>result.reason.code),['sync_cursor_changed','sync_cursor_changed']);
+ assert.equal(refreshes,0);
+});
+test('a newer body shared by copy and display requests only one silent catch-up',async()=>{
+ const {sync,calls}=bodyReads(),query={key:'reply',version:'v1',offset:0};
+ let refreshes=0;
+ sync.rows=[query];sync.loop=true;sync.resume=()=>refreshes++;
+ const reads=[sync.read('body',query),sync.read('body',query)];
+ calls[0].resolve({...query,version:'v2',text:'new',next:null});
+ const results=await Promise.allSettled(reads);
+ assert.equal(refreshes,1);assert.equal(calls.length,1);
+ assert.ok(results.every(result=>result.reason.refreshing&&result.reason.code==='sync_cursor_changed'));
+});
+test('a cursor change refreshes an open process but cannot resurrect a deleted reply',async()=>{
+ const {sync,calls}=bodyReads(),query={key:'step',version:'v1',offset:0};
+ let refreshes=0;
+ sync.processes.set('group',{rows:[query]});sync.resume=()=>refreshes++;
+ const step=sync.read('body',query),deleted=sync.read('body',{...query,key:'gone'});
+ for(const call of calls)call.reject(Object.assign(Error('removed'),{code:'sync_cursor_changed'}));
+ const results=await Promise.allSettled([step,deleted]);
+ assert.equal(refreshes,1);
+ assert.ok(results.every(result=>result.reason.code==='sync_cursor_changed'&&!result.reason.refreshing));
 });
 test('body sharing never crosses offsets, versions, cache clearing, signals or file patches',async()=>{
  const {sync,calls}=bodyReads(),query={key:'reply',version:'v1',offset:0};

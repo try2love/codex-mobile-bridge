@@ -114,20 +114,32 @@ class ChatTimelineSync {
     // only that ordinary body read, never file patches or cancellable requests.
     const key=mode==='body'&&params.fileIndex===undefined&&!signal&&this.active()
       ?JSON.stringify([revision,source,Object.entries(params).sort(([a],[b])=>a.localeCompare(b))]):null;
-    let page,request=key&&this.bodyReads.get(key);
+    if(key&&this.bodyReads.has(key))return this.bodyReads.get(key);
+    const request=this.readPage(mode,params,source,signal,revision);
+    if(!key)return request;
+    this.bodyReads.set(key,request);
+    try{return await request;}
+    finally{this.bodyReads.delete(key);}
+  }
+  async readPage(mode,params,source,signal,revision){
+    const active=()=>this.active()&&revision===this.clearRevision;
     try{
-      if(!request){
-        request=window.BridgeChatSync.read(this.target,mode,params,source,()=>this.active()&&revision===this.clearRevision,signal);
-        if(key)this.bodyReads.set(key,request);
+      const page=await window.BridgeChatSync.read(this.target,mode,params,source,active,signal);
+      if(revision!==this.clearRevision)return null;
+      if(mode==='body'&&page&&page.version!==params.version&&this.active())
+        throw Object.assign(Error(timelineText('消息内容已变化，请重试')),{code:'sync_cursor_changed'});
+      return page;
+    }catch(error){
+      if(mode==='body'&&error.code==='sync_cursor_changed'&&active()){
+        // An obsolete response cannot restart the newer reply's refresh.
+        const matches=item=>item.key===params.key&&item.version===params.version;
+        if(this.rows.some(matches)||[...this.processes.values()].some(group=>group.rows.some(matches))){
+          this.resume();
+          if(this.loop)error.refreshing=true;
+        }
       }
-      page=await request;
+      throw error;
     }
-    catch(error){if(mode==='body'&&error.code==='sync_cursor_changed'&&this.active())this.resume();throw error;}
-    finally{if(key&&this.bodyReads.get(key)===request)this.bodyReads.delete(key);}
-    if(mode==='body'&&page&&page.version!==params.version&&revision===this.clearRevision&&this.active()){
-      this.resume();throw Error(timelineText('消息内容已变化，请重试'));
-    }
-    return revision===this.clearRevision?page:null;
   }
   async start(source='manual'){
     if(this.starting||this.abort.signal.aborted)return this.starting;

@@ -917,12 +917,13 @@ class DesktopSessionsView {
           await window.BridgeChatReading.complete({row:message,read:offset=>timeline.sync.read('body',{key:message.detailCursor,version:message.version,offset}),current,
             initial:offset?{version:message.version,text,next:offset}:null,
             onPart:(detail,part)=>{
-              this.rememberReading();
               text=detail.text;offset=detail.next;
+              if(offset===null)node.__completeText=text;
+              if(!node.__replyDisplay.advance(detail)&&!part.files?.length)return;
+              this.rememberReading();
               for(const file of part.files||[])timeline.sync.files.set(file.id,file);
               this.sessionFiles=Array.from(new Map([...(this.sessionFiles||[]),...(part.files||[])].map(file=>[file.id,file])).values());
-              node.__paintMessageBody(offset===null||text.length>=(message.text||'').length?text:message.text,{...message,...detail});node.__refreshAttachmentLinks?.();this.restoreReading();
-              if(offset===null)node.__completeText=text;
+              node.__paintMessageBody(node.__replyDisplay.text);node.__refreshAttachmentLinks?.();this.restoreReading();
             }});
           return;
         }
@@ -944,7 +945,7 @@ class DesktopSessionsView {
     const activity=node.tagName==='DETAILS'?node:node.querySelector('details.activity');
     if(activity)activity.addEventListener('toggle',()=>{if(activity.open&&offset===0)more.click();});
   }
-  renderMessage(message){
+  renderMessage(message,previous){
     const toolImages=message.attachments?.some(item=>item.type==='toolImage'||message.role==='activity'&&['localImage','image'].includes(item.type));
     const timeline=this.syncTimeline,session=this.workbench.current;
     const presentation=createChatMessagePresentation(message,{provider:ClientIdentity.family(this.provider),agentName:this.clientStates?.find(client=>client.id===this.provider)?.name||this.provider,
@@ -959,13 +960,19 @@ class DesktopSessionsView {
           return page;
         }});
       }:undefined});
-    const {node,content,body,activity}=presentation;if(presentation.complete)return node;
-    body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=String(message.id);body.__visualizeAssistant=message.role==='assistant';
+    const {node,content,activity}=presentation;if(presentation.complete)return node;
     const readText=()=>this.syncMessageText(message);
+    const display=!activity&&message.role==='assistant'&&timeline&&window.BridgeChatReading?.reply(presentation,previous,timeline,readText,this.sessionFiles?.length);
+    const body=display?.body||presentation.body;
+    body.__mermaidScope=this.mermaidScope;body.__mermaidIdentity=String(message.id);body.__visualizeAssistant=message.role==='assistant';
     node.__paintMessageBody=(text,meta=message)=>{
       const reading=captureChatActivityState(node);
       if(activity)renderChatActivityBody(body,text,meta,readText,this.messageList);
-      else{body.replaceChildren();body.__chatAttachments=message.attachments;renderMarkdown(body,text,this.sessionFiles||[],file=>this.workbench.url(this.workbench.current,'download',file.path),{fullText:readText});}
+      else{
+        body.replaceChildren();body.__chatAttachments=message.attachments;
+        const fullText=display?display.reader(this.sessionFiles?.length):readText;
+        renderMarkdown(body,text,this.sessionFiles||[],file=>this.workbench.url(this.workbench.current,'download',file.path),{fullText});
+      }
       if(activity)body.hidden=!text;
       restoreChatActivityState(node,reading);
     };
@@ -977,7 +984,7 @@ class DesktopSessionsView {
       content.addEventListener('toggle',()=>{if(content.open)content.__loadActivityBody();});
       animateChatDisclosure(content);
     }else{
-      node.__paintMessageBody(message.text||'');
+      if(!display?.reused)node.__paintMessageBody(display?display.text:message.text||'');
       const actions=[],disabled=!this.freshDetail||!this.canMutate()||!!this.busy;
       if(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true)actions.push({className:'message-fork',label:'从这里分支',onClick:()=>this.fork(message.forkMessageId),disabled});
       if(message.role==='user'&&message.editMessageId&&this.state?.capabilities?.editMessage===true)actions.push({className:'message-edit',label:'编辑并重新发送',onClick:()=>this.editMessage(message,readText),disabled});
@@ -991,7 +998,7 @@ class DesktopSessionsView {
     for(const [index,message] of messages.entries()){
       const hasMutableAction=!!(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true||message.role==='user'&&message.editMessageId&&this.state?.capabilities?.editMessage===true||message.role==='user'&&Number.isInteger(message.revertStepIndex)&&this.state?.capabilities?.revert===true);
       const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,hasMutableAction&&this.canMutate(),hasMutableAction&&!!this.busy,this.syncTimeline?.cached,document.documentElement.dataset.showToolImages]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;
-      if(!node)node=this.renderMessage(message);
+      if(!node)node=this.renderMessage(message,prior?.node);
       if(!prior||prior.node!==node)this.bindSyncMessageDetails(node,message);
       if(!prior||prior.node!==node)renderChatAttachments(node,message.attachments,{offlineTurnId:message.turnId,showToolImages:document.documentElement.dataset.showToolImages!=='false'||message.role==='user',deferOriginals:!!this.syncTimeline?.cached&&!this.syncTimeline.syncTarget.offline,fileUrl:item=>{const file=(this.sessionFiles||[]).find(file=>file.reference===item.path||file.references?.includes(item.path));return file?this.workbench.url(this.workbench.current,'download',file.path):null;},url:item=>{if(message.role==='activity'&&document.documentElement.dataset.showToolImages==='false')return null;if(this.syncTimeline?.syncTarget.offline)return item.offlineImage?{preview:item.offlineImage,original:item.offlineImage}:null;if(!/^[0-9a-f]{64}$/.test(item.desktopId||''))return null;const source=this.path('images/'+item.desktopId,this.sid,this.provider);return {preview:source,original:source};}});
       node.dataset.key=key;

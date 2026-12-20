@@ -36,7 +36,8 @@ async function mount(page,{cached=true,long=false,savedBody=false,native=false}=
       }
     }
     f.timeline=new ChatTimeline({url:action=>'/fixture/'+action+'?id=fixture',request:target.request,
-      renderMeta(){},renderText:renderMarkdown,status:text=>f.status.push(text),syncTarget:target,
+      renderMeta(){},renderText:(node,text,files,fullText)=>renderMarkdown(node,text,files,file=>f.timeline.fileUrl(file),{fullText}),
+      status:text=>f.status.push(text),syncTarget:target,
       initialSync:{promise:f.initial,preview:cached?Promise.resolve(f.page):null,mayPreview:()=>true,valid:()=>true,close(){},cancel(){}}});
     // No real Agent, notification, send, owner activation or draft persistence.
     document.getElementById('message').value='保留这份未发送草稿';
@@ -230,8 +231,7 @@ test('long Codex replies fill all chunks automatically without losing cached con
   await page.locator('#timeline').evaluate(n=>n.scrollTop=0);await page.screenshot({path:info.outputPath('complete-reply.png')});expect(errors).toEqual([]);
 });
 
-for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' uses the same top feedback and automatic full replies',async({page})=>{
-  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+async function mountAgent(page,provider){
   await page.evaluate(async provider=>{
     const root=document.createElement('div');root.className='app';root.dataset.agentReading='';root.style.cssText='position:fixed;inset:0;background:var(--page);z-index:20';document.body.append(root);
     const f=window.agentReading={provider,calls:[]},select=document.createElement('select');
@@ -252,6 +252,141 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
     }};
     f.start=view.startHistorySync(target,{promise,preview:Promise.resolve(f.page),valid:()=>true,mayPreview:()=>true,close(){},cancel(){}},()=>true,view.generation,view.detailRevision);
   },provider);
+}
+
+test('a body that advances before the recent page refreshes silently catches up once',async({page})=>{
+  await mount(page,{cached:false,long:true});
+  await page.evaluate(async()=>{readingFixture.release();await readingFixture.start;});
+  const reply=page.locator('#messages .assistant .message-body');
+  await expect(reply).toContainText('FULL_REPLY_END');
+  await page.evaluate(()=>{
+    const f=readingFixture,sync=f.timeline.sync;
+    const recent=version=>{
+      const rows=[f.rows[0],{...f.rows[1],version}];
+      return {...f.page,rows,index:rows};
+    };
+    f.refreshes=0;sync.loop=true;
+    sync.target.request=async url=>{
+      const query=new URL(url,location.href).searchParams;
+      if(query.get('mode')==='recent'){
+        f.refreshes++;
+        return new Promise(resolve=>{f.releaseRecent=()=>resolve(recent('v3'));});
+      }
+      return {key:'reply',version:'v3',offset:0,text:f.complete+' newest',next:null,files:[]};
+    };
+    sync.accept(recent('v2'));
+  });
+  await page.waitForFunction(()=>!!readingFixture.releaseRecent);
+  await expect(page.locator('#messages .detail-more:visible')).toHaveCount(0,{timeout:700});
+  await expect(reply).toContainText('FULL_REPLY_END');
+  await page.evaluate(()=>readingFixture.releaseRecent());
+  await expect(reply).toContainText('FULL_REPLY_END newest');
+  expect(await page.evaluate(()=>readingFixture.refreshes)).toBe(1);
+});
+
+for(const provider of ['codex','claude'])test(provider+' keeps a streaming reply visible while the new body catches up',async({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  if(provider==='codex')await mount(page,{cached:false,long:true});
+  else await mountAgent(page,provider);
+  const reply=page.locator(provider==='codex'?'#messages .assistant .message-body':'[data-agent-reading] .assistant .message-body');
+  await page.evaluate(async()=>{
+    const f=window.stream=window.readingFixture||window.agentReading;
+    f.releaseBody?.();f.release();await f.start;
+  });
+  await expect(reply).toContainText(/(FULL|AGENT)_REPLY_END/);
+  await page.evaluate(()=>{
+    const f=stream,t=f.timeline||f.view.syncTimeline,sync=t.sync;
+    f.viewport=t.viewport;
+    f.original=f.complete||f.text;
+    f.row=f.page.rows.at(-1);
+    f.pending={};
+    sync.read=async(mode,{key,version,offset})=>{
+      if(mode!=='body')throw Error('unexpected request');
+      return new Promise((resolve,reject)=>{f.pending[version]=(text,next=null)=>{
+        delete f.pending[version];
+        if(text===null)reject(Error('offline'));
+        else resolve({key,version,offset,text,next,files:[]});
+      };});
+    };
+    f.change=(version,text=f.original.slice(0,64),truncated=true)=>{
+      const row={...f.row,version,text,truncated,turnStatus:'inProgress'};
+      const rows=[...f.page.rows.slice(0,-1),row];
+      sync.accept({...f.page,index:rows,rows});
+    };
+    f.change('v2');
+  });
+  const read=async(version,operation)=>{
+    await page.waitForFunction(v=>!!stream.pending[v],version);
+    await page.evaluate(operation);
+  };
+  const visible=await reply.textContent();
+  expect(visible).toMatch(/(FULL|AGENT)_REPLY_END/);
+  const rendered=await reply.locator('.markdown-body').elementHandle();
+  await read('v2',()=>{
+    const f=stream,part=Array.from(f.original).slice(0,400).join('');
+    f.pending.v2(part,400);
+  });
+  await page.waitForFunction(()=>!!stream.pending.v2);
+  expect(await reply.textContent()).toBe(visible);
+  await page.evaluate(()=>stream.change('v3'));
+  expect(await reply.locator('.markdown-body').evaluate((body,before)=>body===before,rendered)).toBe(true);
+  await read('v3',()=>stream.pending.v3(stream.original+' updated'));
+  await expect(reply).toContainText('REPLY_END updated');
+  await read('v2',()=>stream.pending.v2('late'));
+  await expect(reply).toContainText('REPLY_END updated');
+  expect(await page.evaluate(()=>{const v=stream.viewport;return Math.abs(v.scrollHeight-v.scrollTop-v.clientHeight);})).toBeLessThan(3);
+  const top=await page.evaluate(async()=>{
+    const f=stream;
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    f.viewport.scrollTop=Math.round(f.viewport.scrollHeight/2);
+    return f.viewport.scrollTop;
+  });
+  expect(top).toBeGreaterThan(0);
+  await page.waitForFunction(()=>!(stream.timeline||stream.view.syncTimeline).following);
+  await page.evaluate(()=>stream.change('scroll'));
+  expect(Math.abs(await page.evaluate(()=>stream.viewport.scrollTop)-top)).toBeLessThan(2);
+  await read('scroll',()=>stream.pending.scroll(stream.original+' updated again'));
+  await expect(reply).toContainText('REPLY_END updated again');
+  expect(Math.abs(await page.evaluate(()=>stream.viewport.scrollTop)-top)).toBeLessThan(2);
+  // A new full response may legitimately shorten, diverge from or revoke an old one.
+  await page.evaluate(()=>stream.change('v4'));
+  await read('v4',()=>stream.pending.v4(stream.original.slice(0,300)));
+  await expect(reply).not.toContainText('REPLY_END');
+  await page.evaluate(()=>stream.change('v5'));
+  await read('v5',()=>{
+    const part=stream.original.slice(0,64)+' rewritten';
+    stream.pending.v5(part,Array.from(part).length);
+  });
+  await expect(reply).toContainText('rewritten');
+  await read('v5',()=>stream.pending.v5(null));
+  const retry=page.locator(provider==='codex'?'#messages .detail-more:visible':'[data-agent-reading] .detail-more:visible');
+  await expect(retry).toBeVisible();await retry.click();
+  await read('v5',()=>stream.pending.v5(' recovered'));
+  await expect(reply).toContainText('rewritten recovered');
+  await page.evaluate(()=>{
+    const f=stream;
+    f.change('v6','~~~js\nconst x = 1;\n~~~',false);
+    f.code=f.viewport.querySelector('.code-copy');
+    f.change('v7','~~~js\nconst ',true);
+    window.BridgeClipboard={copy:async get=>{f.copied=await get();}};
+    if(f.view)f.view.syncMessageText=async row=>'```js\n'+row.version+'\n```';
+    else f.timeline.fullText=async row=>'```js\n'+row.version+'\n```';
+    f.code.click();
+  });
+  expect(await page.evaluate(()=>[stream.code.isConnected,stream.copied])).toEqual([true,'v7\n']);
+  await read('v7',()=>stream.pending.v7('replacement'));
+  await expect(reply).toHaveText('replacement');
+  await page.evaluate(()=>{
+    const f=stream;
+    (f.timeline||f.view.syncTimeline).sync.accept({...f.page,rows:[],index:[],deleted:['reply']});
+  });
+  await expect(reply).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+' uses the same top feedback and automatic full replies',async({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await mountAgent(page,provider);
   const root=page.locator('[data-agent-reading]');await expect(root.locator('.ds-message-list,.ds-messages')).toContainText('完整模型输出');
   await expect(root.locator('.chat-reading-feedback button')).toHaveText('正在刷新…');
   expect(await page.evaluate(()=>agentReading.calls.length)).toBe(0);

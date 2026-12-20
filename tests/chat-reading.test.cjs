@@ -33,6 +33,40 @@ test('complete reply reads all Unicode chunks automatically and resumes partial 
  const result=await f.complete({row,initial,current:()=>true,read:async offset=>{calls.push(offset);return parts.find(p=>p.offset===offset);},onPart:value=>rendered.push(value.text)});
  assert.equal(result.text,texts.join(''));assert.equal(result.next,null);assert.deepEqual(calls,parts.slice(1).map(p=>p.offset));assert.equal(rendered.at(-1),texts.join(''));
 });
+test('reply display carries only a matching live prefix and never mutates body or preview data',()=>{
+ const f=fixture(),row={key:'reply',turnId:'t',role:'assistant',text:'前缀🧭',truncated:true};
+ const reply=(node,old,timeline)=>f.reply({node,body:{}},old,timeline);
+ const timeline={sync:{clearRevision:1,value:{draftAccountIdentity:'a'}}};
+ const node=(overrides={})=>({__chatMessage:{...row,...overrides}});
+ const old=node({version:'v1'}),prior=reply(old,null,timeline);
+ prior.advance({text:'前缀🧭，原有末尾',next:null});
+ const current=node({version:'v2'}),shown=reply(current,old,timeline);
+ assert.equal(shown.text,prior.text);assert.equal(current.__chatMessage.text,row.text);
+ const part={text:'前缀🧭，',next:4};
+ assert.equal(shown.advance(part),false);assert.equal(part.text,'前缀🧭，');
+ assert.equal(shown.advance({...part,next:null}),true);assert.equal(shown.text,part.text);
+ for(const change of [{turnId:'other'},{key:'other'},{kind:'other'},{truncated:false},{offlinePartial:true},{text:''},{text:'改写'}])
+   assert.equal(reply(node(change),old,timeline).text,change.text??row.text);
+ assert.equal(reply(node(),old,{...timeline}).text,row.text);
+ timeline.sync.value.draftAccountIdentity='b';assert.equal(reply(node(),old,timeline).text,row.text);
+ timeline.sync.value.draftAccountIdentity='a';timeline.sync.clearRevision++;assert.equal(reply(node(),old,timeline).text,row.text);
+ timeline.sync.clearRevision--;timeline.cached=true;assert.equal(reply(node(),old,timeline).text,row.text);
+ timeline.cached=false;timeline.syncTarget={offline:true};assert.equal(reply(node(),old,timeline).text,row.text);
+});
+test('file and attachment changes rebuild Markdown while plain code keeps the current reader',()=>{
+ const {reply}=fixture(),timeline={};
+ const make=(version,extra={})=>({node:{__chatMessage:{key:'reply',version,text:'abc',truncated:true,...extra}},body:{}});
+ const first=make('a'),initial=reply(first,null,timeline,()=>1,0);
+ const read=initial.reader(0);
+ initial.advance({text:'abcdef',next:null});
+ const next=make('b'),current=reply(next,first.node,timeline,()=>2,0);
+ assert.equal(current.body,first.body);assert.equal(read(),2);
+ assert.equal(reply(make('c'),next.node,timeline,()=>3,1).reused,false);
+ assert.equal(reply(make('c',{attachments:[{type:'file'}]}),next.node,timeline,()=>3,0).reused,false);
+ current.reader(1);
+ assert.equal(reply(make('d'),next.node,timeline,()=>4,0).reused,false);
+ assert.equal(read(),2);
+});
 test('a switched chat or changed row cannot receive late body chunks',async()=>{
  const f=fixture(),row={key:'answer',version:'v1'};let active=true,painted=0;
  const result=await f.complete({row,current:()=>active,read:async()=>{active=false;return {...row,offset:0,text:'stale',next:null};},onPart:()=>painted++});
