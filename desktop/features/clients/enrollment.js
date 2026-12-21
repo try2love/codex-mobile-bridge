@@ -938,6 +938,7 @@ const ClientEnrollment=(()=>{
       if(codex){
         login.sync(active);
         visible(panel.saveCurrent,!editor.open);
+        visible(panel.saveLogin,!editor.open);
         disable(authFile,panel.scanButton.disabled);
         visible(panel.saveScanButton,!value?.discovery?.loginFile);
         visible(panel.scanRows,panel.scannedSource===panel.scanSource.input.value);

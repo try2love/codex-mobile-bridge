@@ -267,6 +267,24 @@ for(const kind of ['api','chatgpt'])test('save current '+kind+' is desktop only 
  assert.equal(ui.requests[1].action,'import');assert.equal(ui.requests[1].candidateId,'candidate');
  assert.equal(panel.saveCurrent.hidden,true);
 });
+test('a separate official login can be saved without switching away from a saved API',async()=>{
+ const ui=fixture(true),panel=ui.panel;
+ const loginAccount={id:'current-login',kind:'chatgpt',transient:true,accountKey:'login',name:'Official'};
+ const value={...ui.value(),current:{status:'ready',name:'Test API',kind:'api',id:'a'},activeId:'a',loginAccount,managementRevision:'shown'};
+ ui.setValue(value);await panel.refresh();
+ assert.equal(panel.saveCurrent.hidden,true);
+ const save=ui.all(panel.rows).find(n=>n.textContent==='保存当前账号');
+ assert.ok(save&&!save.hidden);
+ assert.deepEqual(ui.requests.map(r=>r.action),['details']);
+ const before=ui.requests.length;
+ ui.setRequest(async request=>request.action==='scanCurrent'?
+   {...value,discovery:{candidates:[{id:'official',kind:'chatgpt',canImport:true}]}}:
+   {...value,loginAccount:{...loginAccount,id:'imported',transient:false}});
+ await save.onclick();
+ assert.deepEqual(ui.requests.slice(before).map(v=>({...v})),[{action:'scanCurrent',kind:'chatgpt',revision:'shown',accountKey:'login'},
+   {action:'import',candidateId:'official'}]);
+ assert.equal(panel.value.activeId,'a');assert.equal(panel.saveLogin.hidden,true);
+});
 test('leaving a profile before the current login preview returns prevents import',async()=>{
  const ui=fixture(true),current={status:'ready',kind:'chatgpt',name:'Personal'};
  ui.setValue({...ui.value(),current,managementRevision:'same'});await ui.panel.refresh();

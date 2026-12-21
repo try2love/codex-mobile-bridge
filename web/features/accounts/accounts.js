@@ -55,6 +55,7 @@ class AccountsPanel {
     if(!this.desktop){this.root.append(this.node('p','官方账号登录请在电脑端完成。','account-muted'));return;}
     this.currentLabel=this.node('span');
     this.saveCurrent=this.button('保存当前接入',()=>this.importCurrent());
+    this.saveLogin=this.button('保存当前账号',()=>this.importCurrent(this.value?.loginAccount));
     this.saveCurrent.hidden=true;
     this.current.append(this.currentLabel,this.saveCurrent);
     const scanDetails=this.node('details');scanDetails.append(this.node('summary','扫描本机配置'));
@@ -115,14 +116,17 @@ class AccountsPanel {
   }
   resetForm(){this.editId=null;this.importId=null;this.form.reset();this.key.input.value='';this.kind.disabled=false;this.url.input.disabled=false;this.key.input.disabled=false;this.clearModels();}
   scanCandidates(){return this.scannedSource===this.scanSource.input.value?(this.value?.discovery?.candidates||[]).filter(row=>row.canImport&&!row.imported):[];}
-  async importCurrent(){
-    if(!this.value||this.saveCurrent.hidden||this.saveCurrent.disabled||this.addDetails.open)return;
-    const {current,managementRevision:revision}=this.value,visit=this.visit;
+  async importCurrent(login=null){
+    const button=login?this.saveLogin:this.saveCurrent;
+    if(!this.value||button.hidden||button.disabled||this.addDetails.open)return;
+    const {managementRevision:revision}=this.value,kind=(login||this.value.current).kind,visit=this.visit;
+    const request={action:'scanCurrent',kind,revision};
+    if(login)request.accountKey=login.accountKey;
     this.scannedSource=null;this.scanSelection='';
-    if(!await this.perform({action:'scanCurrent',kind:current.kind,revision})||
+    if(!await this.perform(request)||
        this.visit!==visit||!this.visible()||this.addDetails.open||this.value?.managementRevision!==revision)return;
     const rows=this.value.discovery?.candidates;
-    if(rows?.length===1&&rows[0].kind===current.kind&&rows[0].canImport&&!rows[0].imported)
+    if(rows?.length===1&&rows[0].kind===kind&&rows[0].canImport&&!rows[0].imported)
       return this.importCandidate(rows[0]);
   }
   importCandidate(row){
@@ -523,9 +527,10 @@ class AccountsPanel {
     const current=value.current;
     (this.currentLabel||this.current).textContent=this.text('当前接入：')+(current?.status==='ready'?(current.kind==='signedOut'?this.text('Codex 未登录'):current.name+(current.id||current.kind==='external'?'':this.text('（未保存到列表）'))):this.text(current?.status==='checking'?'正在识别…':'暂未识别'));
     if(this.saveCurrent){
-      this.saveCurrent.hidden=!!(external||value.readOnly||!value.managementRevision||current?.status!=='ready'||
-        !['api','chatgpt'].includes(current.kind)||current.id||value.activeId);
-      this.saveCurrent.disabled=this.busy||switching||['starting','waiting'].includes(value.enrollment?.phase);
+      const canSave=!external&&!value.readOnly&&!!value.managementRevision&&current?.status==='ready';
+      this.saveCurrent.hidden=!canSave||!['api','chatgpt'].includes(current.kind)||!!current.id||!!value.activeId;
+      this.saveLogin.hidden=!canSave||current.kind!=='api'||!value.loginAccount?.transient||!value.loginAccount.accountKey;
+      this.saveLogin.disabled=this.saveCurrent.disabled=this.busy||switching||['starting','waiting'].includes(value.enrollment?.phase);
     }
     this.currentReset.hidden=!this.onReset||current?.kind!=='chatgpt'||!!value.activeId;this.currentReset.disabled=this.busy||switching;
     this.blocked.replaceChildren();for(const row of value.blockers||[]){const line=this.node('p');line.textContent=this.text(({approval:'待确认',running:'运行中',queued:'排队中',unknown:'发送结果未确认'})[row.reason]||'运行中')+' · '+row.title;if(row.reason==='unknown'&&row.submissionId){
@@ -549,6 +554,7 @@ class AccountsPanel {
       if(row.kind==='chatgpt')this.accountSubscription(name,row);
       identity.append(name);this.accountUsage(identity,row,title);card.append(identity);
       if(row.kind==='chatgpt')this.accountReset(card,row,switching);
+      if(this.desktop&&row.transient&&!this.saveLogin.hidden&&row.id===value.loginAccount.id)actions.append(this.saveLogin);
       if(!row.transient){const verifyAuth=value.switch?.operation==='cliAuth'&&phase==='authUnknown'&&value.switch.targetId===row.id;const choose=this.button(verifyAuth?'核验账号同步':active?'当前接入':'切换到此接入',()=>this.choose(row));choose.disabled=this.busy||switching&&!verifyAuth||active||external||(!this.desktop&&value.canSwitch===false);actions.append(choose);}
 
       if(this.cliAccess&&row.kind==='api'&&!row.transient){

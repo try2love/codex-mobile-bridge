@@ -28,9 +28,13 @@ class ImportTests(unittest.TestCase):
             'base_url': 'https://fixture.invalid/v1', 'experimental_bearer_token': 'fixture-key', **provider}},
             'profiles': {'second': {'model_provider': 'custom', 'model': 'model-b'}}}
 
-    def identify(self, config, account=None):
+    def identify(self, config, account=None, *, routing=None):
         rpc = Mock()
-        rpc.request.side_effect = lambda method, params: {'config': config} if method == 'config/read' else {'account': account}
+        def read(method, params):
+            if method == 'config/read':
+                return {'config': config}
+            return {'account': account, 'requiresOpenaiAuth': True, 'workspaceRouting': routing}
+        rpc.request.side_effect = read
         native = patch('bridge.features.accounts.accounts.ManagedRPC')
         self.addCleanup(native.stop)
         native.start().return_value.__enter__.return_value = rpc
@@ -60,7 +64,7 @@ class ImportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.manager.control(request)
 
-    def test_current_import_rechecks_native_login_and_rejects_changed_files(self):
+    def test_current_import_rechecks_native_login_before_saving(self):
         claims = base64.urlsafe_b64encode(b'{"sub":"native","email":"me@example.test"}').decode().rstrip('=')
         private_json(self.home/'auth.json', {'tokens': {'account_id': 'org', 'id_token': 'e30.'+claims+'.sig',
                      'access_token': 'access-secret', 'refresh_token': 'refresh-secret'}})
@@ -83,6 +87,34 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(saved['current']['id'], saved['accounts'][0]['id'])
         self.assertEqual(self.manager.snapshot_files(), before)
         self.assertNotIn('secret', json.dumps(saved))
+
+    def test_official_login_can_be_saved_separately_while_using_a_custom_api(self):
+        claims = base64.urlsafe_b64encode(b'{"sub":"native","email":"me@example.test"}').decode().rstrip('=')
+        private_json(self.home/'auth.json', {'tokens': {'account_id': 'org', 'id_token': 'e30.'+claims+'.sig',
+                     'access_token': 'access-secret', 'refresh_token': 'refresh-secret'}})
+        config = dict(self.config(), profile='second')
+        route = {'backendOrigin': 'https://chatgpt.com'}
+        request = self.identify(config, {'type': 'chatgpt', 'email': 'me@example.test'}, routing=route)
+        before = self.manager.snapshot_files()
+        api, = self.manager.control(request)['discovery']['candidates']
+        status = self.manager.control({'action': 'import', 'candidateId': api['id']})
+        self.assertEqual(status['current']['kind'], 'api')
+        self.assertTrue(status['loginAccount']['transient'])
+        official = {**request, 'kind': 'chatgpt', 'accountKey': status['loginAccount']['accountKey']}
+        with self.assertRaises(ValueError):
+            self.manager.control({**official, 'accountKey': 'old'})
+        route['backendOrigin'] = 'https://other.invalid'
+        with self.assertRaises(ValueError):
+            self.manager.control(official)
+        route['backendOrigin'] = 'https://chatgpt.com'
+        login, = self.manager.control(official)['discovery']['candidates']
+        self.assertEqual(login['kind'], 'chatgpt')
+        saved = self.manager.control({'action': 'import', 'candidateId': login['id']})
+        self.assertEqual(saved['activeId'], status['activeId'])
+        self.assertEqual(saved['loginAccount']['id'], saved['accounts'][1]['id'])
+        self.assertEqual(self.manager.snapshot_files(), before)
+        self.assertNotIn('secret', json.dumps(saved))
+        self.assertNotIn('fixture-key', json.dumps(saved))
 
     def test_current_import_blocks_unsupported_provider_stale_selection_and_external_management(self):
         config = dict(self.config(), profile='second')

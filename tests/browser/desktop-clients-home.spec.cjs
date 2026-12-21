@@ -563,6 +563,32 @@ for(const kind of ['api','chatgpt'])test('desktop saves the unsaved Codex '+kind
   await done();
 });
 
+test('desktop saves a separate official login without switching the active Codex API',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(()=>{
+    const original=window.bridgeDesktop.accounts;
+    const api={name:'My API',status:'ready',kind:'api',id:'api',baseUrl:'https://example.invalid',model:'m'};
+    const login={name:'Personal',kind:'chatgpt',id:'current-login',transient:true,accountKey:'login'};
+    const state=fixture.accountState={current:api,activeId:api.id,accounts:[api],loginAccount:login,managementRevision:'shown'};
+    window.bridgeDesktop.accounts=async request=>{
+      if(request.action==='scanCurrent')state.discovery={candidates:[{...login,id:'candidate',canImport:true}]};
+      if(request.action==='import')state.loginAccount={...login,id:'official',transient:false};
+      return original(request);
+    };
+  });
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const panel=page.locator('#accounts-content');
+  const button=panel.getByRole('button',{name:'保存当前账号',exact:true});
+  await expect(panel.getByRole('button',{name:'保存当前接入'})).toBeHidden();
+  await button.click();
+  await expect(button).toBeHidden();
+  await expect(panel.locator('.accounts-current')).toContainText('My API');
+  const calls=await page.evaluate(()=>fixture.calls.accounts.filter(r=>['switch','scanCurrent','import'].includes(r.action)));
+  expect(calls.map(r=>r.action)).toEqual(['scanCurrent','import']);
+  expect(calls[0]).toMatchObject({kind:'chatgpt',accountKey:'login'});
+  await done();
+});
+
 test('desktop Codex enrollment keeps device codes private and sends no implicit model or login requests',async ({page,browserName},info)=>{
   const done=await openClients(page,browserName);
   await page.evaluate(()=>{

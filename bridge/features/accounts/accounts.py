@@ -554,20 +554,36 @@ class Accounts:
             stamp = self.info.source_stamp()
             previous = self.info.identity
             changed = '当前接入已变化，请刷新后重新选择'
-            if (set(value) != {'action', 'kind', 'revision'} or not previous or stamp != self.info.stamp
-                    or value['revision'] != self.management_revision(stamp) or value['kind'] != previous['kind']
-                    or value['kind'] not in ('chatgpt', 'api') or self.info.match(previous)):
+            kind = value.get('kind')
+            separate_login = kind == 'chatgpt' and previous and previous['kind'] == 'api'
+            fields = {'action', 'kind', 'revision'}
+            if separate_login:
+                fields.add('accountKey')
+            if (set(value) != fields or not previous or stamp != self.info.stamp or kind not in ('chatgpt', 'api')
+                    or value['revision'] != self.management_revision(stamp)):
                 raise ValueError(changed)
-            identity = self.info.read_identity(for_import=True)
+            if separate_login:
+                login = self.info.current_login()
+                if not login or not login.get('transient') or login['accountKey'] != value['accountKey']:
+                    raise ValueError(changed)
+            elif kind != previous['kind'] or self.info.match(previous):
+                raise ValueError(changed)
+            identity = self.info.read_identity(for_import=kind)
             if any(previous.get(k) != identity.get(k) for k in ('kind', 'name', 'owner', 'baseUrl', 'model', 'key')):
                 raise ValueError(changed)
-            if identity['kind'] == 'chatgpt':
+            if kind == 'chatgpt':
                 path = self.home/'auth.json'
-                if not identity.get('owner'):
+                owner, email = identity.get('owner'), identity['name']
+                if separate_login:
+                    native = identity.get('login')
+                    if not native or native != previous.get('login'):
+                        raise ValueError(changed)
+                    owner, email = native['owner'], native['context'].get('email')
+                if not owner:
                     raise ValueError('系统凭据库中的官方登录不能直接复制，请使用官方登录添加')
                 candidate, digest = selected_login(path)
-                if (candidate['tokenOwner'] != identity['owner'] or
-                        candidate['email'].casefold() != identity['name'].casefold()):
+                if (not isinstance(email, str) or candidate['tokenOwner'] != owner or digest != stamp[1] or
+                        candidate['email'].casefold() != email.casefold()):
                     raise ValueError(changed)
                 del candidate['auth']
                 candidate.update(loginFile=path, stamp=digest)
