@@ -391,6 +391,27 @@ class Antigravity:
         except (OSError, ValueError, BridgeUnavailable):
             return {}, set()
 
+    def _reply_models(self, page, surface):
+        # The session selection applies to future sends. Each historical step
+        # has its own model, including after a switch or a transcript rewind.
+        labels = {}
+        resolve = getattr(self.cli, 'resolve_recorded_model', None)
+        for group in (page['messages'], *(turn.get('messages', []) for turn in page['turns'])):
+            for message in group:
+                raw = message.pop('_recordedModel', None)
+                if not raw or not callable(resolve):
+                    continue
+                if raw not in labels:
+                    try:
+                        labels[raw] = resolve(surface, [raw], refresh_if_unknown=False)
+                    except (OSError, ValueError, BridgeUnavailable):
+                        labels[raw] = ('', '', '')
+                model, effort, name = labels[raw]
+                if model:
+                    message['model'] = name or model
+                    if effort:
+                        message['effort'] = effort
+
     def _session(self, row, *, live=None, waiting_state=None, queued_count=None):
         key = row['id']
         cid = row['nativeId']
@@ -1163,6 +1184,7 @@ class Antigravity:
                             'measurement': 'session',
                         }
                 session.update(self.cli.current_model_quota(surface, session.get('model'), session.get('modelDisplayName')))
+            self._reply_models(page, surface)
             queued = [] if history_before else (self.hooks.get_queued_items(key) if self.hooks else [])
             session['queuedCount'] = len(queued)
             surface_scope = '' if (background or history_before) else (scope.get('surface_scopes') or {}).get(surface, '')

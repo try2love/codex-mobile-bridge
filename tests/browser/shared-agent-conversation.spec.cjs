@@ -61,6 +61,38 @@ async function reviewChat(page){
   });
 }
 
+test('Antigravity fits the active badge and chooses a switch label by available width',async({page})=>{
+  const clients=['codex','claude','deepseek','antigravity'].map(id=>({
+    id,name:id==='antigravity'?'Antigravity':id,enabled:true,connected:true,configured:true,historyAvailable:true
+  }));
+  await page.route('**/api/clients',route=>route.fulfill({json:{clients}}));
+  await page.route('**/api/desktop-sessions/*/list*',route=>route.fulfill({json:{sessions:[],complete:true}}));
+  await page.goto('/?case=session-menu');await page.waitForFunction(()=>document.getElementById('bootstrap-status')?.hidden);
+  await page.evaluate(()=>clientNavigation.choose('antigravity'));
+  const badge=page.locator('.client-badge-name'),switcher=page.locator('#client-switch');
+  await expect(badge).toHaveText('AGY');
+  const item=switcher.getByRole('button',{name:'Antigravity',exact:true});
+  await expect(item).toBeVisible();
+  for(const [width,label] of [[210,'AGY'],[520,'Antigravity'],[210,'AGY']]){
+    await switcher.evaluate((el,width)=>{el.style.flex='none';el.style.width=width+'px';},width);
+    await expect(item).toHaveText(label);
+    expect(await item.evaluate(b=>b.scrollWidth<=b.clientWidth+1)).toBe(true);
+  }
+});
+
+test('Antigravity reply headings keep the turn model as the active selection changes',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  const heading=await page.evaluate(()=>{
+    const f=agentFixture,v=f.view;
+    v.setClientStates([{id:'antigravity',name:'Antigravity',enabled:true,connected:true}]);
+    const page=f.detail();Object.assign(page.messages.at(-1),{model:'Gemini Neon',effort:'high'});
+    v.applyDetail(page);v.applyDetail({...page,session:{...page.session,model:'NEW',effort:'medium'}});
+    return v.messageList.querySelector('[data-key="answer"]').textContent;
+  });
+  expect(heading).toContain('Antigravity Gemini Neon high');
+  expect(heading).not.toContain('NEW');
+});
+
 test('Antigravity sends and applies models on one watch and reopens without a reconnect flash',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   const trace=await page.evaluate(async()=>{

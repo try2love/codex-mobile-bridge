@@ -691,6 +691,14 @@ def _step_error_text(step, default_text):
     return text or default_text
 
 
+def recorded_planner_model(step):
+    model = step.get('model')
+    planner = step.get('plannerResponse')
+    if (not isinstance(model, str) or not model.strip()) and isinstance(planner, dict):
+        model = planner.get('model')
+    return model.strip() if isinstance(model, str) else ''
+
+
 def _media_attachments(step_index, media):
     if not isinstance(media, list):
         return []
@@ -997,6 +1005,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                     'role': 'assistant', 'timestamp': step_ts,
                     'text': content.strip() if isinstance(content, str) else '',
                 }
+                recorded = recorded_planner_model(step)
+                if recorded:
+                    msg['_recordedModel'] = recorded
                 if attachments:
                     msg['attachments'] = attachments
                 messages.append(msg)

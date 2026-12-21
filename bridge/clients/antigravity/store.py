@@ -15,7 +15,7 @@ from bridge.features.workspace.paths import file_uri_path
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
     SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
-    is_user_turn_step, normalize_steps, revert_message_id,
+    is_user_turn_step, normalize_steps, recorded_planner_model, revert_message_id,
 )
 
 SURFACE_DIRS = (
@@ -1605,14 +1605,7 @@ class AntigravityStore:
             stype = str(step.get('type') or '')
             if stype not in ('PLANNER_RESPONSE', 'CORTEX_STEP_TYPE_PLANNER_RESPONSE'):
                 continue
-            raw = step.get('model')
-            if not isinstance(raw, str) or not raw.strip():
-                planner = step.get('plannerResponse')
-                if isinstance(planner, dict):
-                    raw = planner.get('model')
-            if not isinstance(raw, str):
-                continue
-            model_id = raw.strip()
+            model_id = recorded_planner_model(step)
             if not model_id or model_id in seen:
                 continue
             seen.add(model_id)

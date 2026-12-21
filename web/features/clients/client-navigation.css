@@ -35,6 +35,8 @@
 .client-picker .client-badge{min-width:0;display:inline-flex;align-items:center;gap:6px;font:inherit;line-height:1.3}
 .client-picker .client-badge-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .client-picker .client-icon{margin:0}
+.client-switch button[data-short-name]{min-width:0;overflow:hidden}
+.client-switch .client-name-measure{position:absolute;visibility:hidden;pointer-events:none;white-space:nowrap;width:max-content}
 .client-switch-dock{position:relative}
 .client-switch-dock>.client-switch-arrow{position:absolute;z-index:1;top:0;bottom:0;width:24px;padding:0;border:0;border-radius:0;color:var(--text);font-size:22px}
 .client-switch-arrow.previous{left:0;background:linear-gradient(to right,var(--surface) 50%,transparent)}

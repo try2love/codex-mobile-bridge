@@ -163,6 +163,30 @@ class AntigravityStateAndUxTests(unittest.TestCase):
             # Worker-only transcript produces blank rather than inventing a bogus model ID
             self.assertEqual(cli.resolve_recorded_model('app', ['gemini-flash-worker-agy']), ('', '', ''))
 
+    def test_each_reply_uses_its_recorded_model_even_after_switching_and_reading_from_cache(self):
+        _create_app_db(self.app_root, step_count=4)
+        _write_transcript(self.app_root, CID, [
+            {'step_index': 0, 'type': 'USER_INPUT', 'content': 'hi'},
+            {'step_index': 1, 'type': 'PLANNER_RESPONSE', 'model': 'gemini-4-neon-high', 'status': 'DONE', 'content': 'first'},
+            {'step_index': 2, 'type': 'USER_INPUT', 'content': 'again'},
+            {'step_index': 3, 'type': 'PLANNER_RESPONSE', 'plannerResponse': {'model': 'MODEL_PLACEHOLDER_M533'},
+             'status': 'DONE', 'content': 'second'},
+        ])
+        adapter = Antigravity(Path(self.temp.name) / 'gw', home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        adapter._settings[sid] = {'model': 'other'}
+        adapter.cli._build_catalog_from_status(_user_status_payload(), surface='app')
+        with mock.patch.object(adapter.cli, 'available', return_value=False), \
+                mock.patch.object(adapter.cli, 'call_ls_rpc', side_effect=AssertionError('no live service')):
+            for _ in range(2):
+                detail = adapter.call('detail', sid)
+                self.assertNotIn('_recordedModel', json.dumps(detail))
+                answers = [item for item in detail['messages'] if item['role'] == 'assistant']
+                self.assertEqual([item.get('effort') for item in answers], ['high', 'medium'])
+                self.assertEqual([item.get('model') for item in answers], ['Gemini 4 Neon · Grouped'] * 2)
+                self.assertEqual(adapter._settings[sid]['model'], 'other')
+
     def test_detail_and_catalog_display_detected_model_and_plan_without_overriding_send(self):
         _create_app_db(self.app_root, step_count=3)
         _write_transcript(self.app_root, CID, [
@@ -219,6 +243,11 @@ class AntigravityStateAndUxTests(unittest.TestCase):
             self.assertEqual(session['model'], 'gemini-4-neon')
             self.assertEqual(session['effort'], 'high')
             self.assertEqual(session['modelDisplayName'], 'Gemini 4 Neon · Grouped')
+            replies = [msg for msg in detail['messages'] if msg['role'] == 'assistant']
+            self.assertNotIn('model', replies[0], 'a worker must not inherit the session model')
+            self.assertEqual(replies[-1]['model'], 'Gemini 4 Neon · Grouped')
+            self.assertEqual(replies[-1]['effort'], 'high')
+            self.assertNotIn('_recordedModel', json.dumps(detail))
             self.assertEqual([w['remainingPercent'] for w in session['quotaWindows']], [80, 90])
             self.assertEqual(session['collaborationMode'], 'default')
             self.assertTrue(session['planExecute'])
