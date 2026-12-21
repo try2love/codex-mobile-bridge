@@ -4,8 +4,20 @@ function permissionIcon(preset){
   const names={ask:'permissions',default:'permissions','auto-review':'permission-review','full-access':'permission-full',
     bypassPermissions:'permission-full',acceptEdits:'edit',plan:'plan',desktop:'permission-desktop',
     'mobile-ask':'permission-mobile','auto-allow':'permission-full',build:'permissions',guarded:'permission-review',yolo:'permission-full',
-    'native-request-review':'permission-lock','native-auto':'permissions','native-turbo':'permission-full','native-inherit':'permission-custom'};
+    'native-request-review':'permission-lock','native-auto':'permission-shield','native-turbo':'permission-full','native-inherit':'permission-custom'};
   return ComposerIcons.create(Object.hasOwn(names,preset)?names[preset]:'permission-custom');
+}
+
+// A preset name such as Auto is also an ordinary translated UI string.
+function permissionLabel(node,preset,label){
+  if(['native-request-review','native-auto','native-turbo'].includes(preset)){
+    delete node.dataset.i18n;
+    if(node.textContent!==label)node.textContent=label;
+  }else{
+    node.dataset.i18n=label;
+    const translated=BridgeI18n.t(label);
+    if(node.textContent!==translated)node.textContent=translated;
+  }
 }
 
 function permissionOption(button,preset,label,help,selected){
@@ -13,7 +25,8 @@ function permissionOption(button,preset,label,help,selected){
   button.setAttribute('aria-pressed',String(selected));
   const svg=permissionIcon(preset);
   const copy=document.createElement('span'),title=document.createElement('strong'),description=document.createElement('small');
-  title.textContent=BridgeI18n.t(label);description.textContent=BridgeI18n.t(help);copy.append(title,description);
+  permissionLabel(title,preset,label);
+  description.dataset.i18n=help;description.textContent=BridgeI18n.t(help);copy.append(title,description);
   const check=document.createElement('span');check.className='permission-check';if(selected)check.append(ComposerIcons.create('check'));check.setAttribute('aria-hidden','true');
   button.append(svg,copy,check);return button;
 }

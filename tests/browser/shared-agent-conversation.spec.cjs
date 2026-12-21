@@ -217,6 +217,8 @@ test('Antigravity local permission presets keep inherited state and hook approva
     const f=agentFixture,v=f.view,old=v.request;
     f.permissions=[];
     v.state.capabilities.permissions=true;
+    Object.assign(v.state,{permissionMode:'native-auto',permissionLabel:'Auto'});
+    v.updateComposer();
     v.request=async(url,body,...args)=>{
       if(!url.includes('/access'))return old(url,body,...args);
       if(body)f.permissions.push([body.mode,body.confirmed]);
@@ -231,9 +233,20 @@ test('Antigravity local permission presets keep inherited state and hook approva
   const dialog=page.locator('dialog[open]').last(),options=dialog.locator('.permission-option:visible');
   await expect(options).toHaveCount(3);
   await expect(options.nth(1)).toHaveAttribute('aria-pressed','true');
+  await expect(options.nth(1).locator('strong')).toContainText('Auto');
+  expect(await options.evaluateAll(rows=>rows.map(b=>b.querySelector('svg').dataset.icon)))
+    .toEqual(['permission-lock','permission-shield','permission-full']);
+  expect(await page.evaluate(()=>agentFixture.view.permissionsButton.textContent)).toBe('Auto');
   await expect(options.nth(1)).toContainText('来自设置');
   await expect(options.first().locator('small')).toContainText('沙箱');
   await expect(dialog.getByText('手机端审批')).toBeHidden();
+  await page.evaluate(()=>{BridgeI18n.setLanguage('en');BridgeI18n.apply();});
+  await expect(options.nth(1).locator('strong')).toContainText('Auto');
+  await expect(options.nth(1)).toContainText('From settings');
+  await expect(options.first().locator('small')).toContainText('sandbox');
+  await page.evaluate(()=>{BridgeI18n.setLanguage('zh');BridgeI18n.apply();});
+  await expect(options.nth(1)).toContainText('Auto');
+  await expect(options.nth(1)).toContainText('来自设置');
   expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
   await options.last().click();
   await expect(dialog.locator('input[type="checkbox"]')).toBeVisible();

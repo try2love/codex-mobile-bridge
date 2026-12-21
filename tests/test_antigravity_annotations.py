@@ -125,9 +125,10 @@ class AntigravityAnnotationTests(unittest.TestCase):
             with self.assertRaises(ArchiveNotSent):
                 adapter.call('archive', sid, {'archived': True})
 
-    def permission_fixture(self):
-        adapter = Antigravity(self.directory, home=self.home)
-        self.addCleanup(adapter.close)
+    def permission_fixture(self, adapter=None):
+        if adapter is None:
+            adapter = Antigravity(self.directory, home=self.home)
+            self.addCleanup(adapter.close)
         sid = gateway_id('app', CID)
         identity = {'pid': 51}
         summary = {'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE', 'stepCount': 2,
@@ -162,6 +163,29 @@ class AntigravityAnnotationTests(unittest.TestCase):
         adapter.cli.source_identity = lambda surface='app': identity
         adapter.cli.available = lambda surface: True
         return adapter, sid, summary, policy, writes
+
+    def test_permission_receipt_survives_duplicate_submission_and_later_restore(self):
+        settings = self.directory / 'desktop-sessions/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'antigravityHome': str(self.home), 'enabled': {'antigravity': True}}))
+        manager = DesktopSessions(self.directory)
+        self.addCleanup(manager.close)
+        _, sid, _, _, writes = self.permission_fixture(manager.adapters['antigravity'])
+
+        def access(body=None):
+            return manager.call('antigravity', 'access', sid, body)
+
+        self.assertEqual(access()['mode'], 'native-auto')
+        change = {'id': str(uuid.uuid4()), 'mode': 'native-request-review'}
+        first = access(change)
+        self.assertEqual(first['status'], 'accepted')
+        self.assertEqual(access(change), first)
+        self.assertFalse(access()['inherited'])
+        restored = access({'id': str(uuid.uuid4()), 'mode': 'native-inherit', 'confirmed': True})
+        self.assertTrue(restored['inherited'])
+        self.assertEqual(access(change), first)
+        self.assertEqual(access()['mode'], 'native-auto')
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_REQUEST_REVIEW', 'AGENT_PERMISSION_PRESET_UNSPECIFIED'])
 
     def test_local_permissions_use_the_conversation_not_the_approval_destination(self):
         adapter, sid, summary, _, writes = self.permission_fixture()
