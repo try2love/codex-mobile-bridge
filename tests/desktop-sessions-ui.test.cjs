@@ -2127,11 +2127,16 @@ test('Antigravity live session enables native slash commands, multi-select skill
  assert.equal(ui.calls.filter(c=>c.body).at(-1).body.text,'/plan design cache');
  assert.equal(view.workMode.value,'default');
 
+ view.quotes.restore([{text:'quoted task'}]);
+ view.workMode.value='goal';
  view.input.value='/boost refactor';
  assert.equal(picker.consume(),false);
  await view.submit();
  await new Promise(setImmediate);
- assert.equal(ui.calls.filter(c=>c.body).at(-1).body.text,'/boost refactor');
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.text,'/boost > quoted task\n\nrefactor');
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.workMode,undefined);
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.nativeCommand.category,'system');
+ assert.equal(ui.calls.filter(c=>c.body).at(-1).body.nativeCommand.id,'boost');
 
  // Skill picker allows multi-selection even with backend === 'cli' when multiSkills is true
  await view.skills();
@@ -2173,6 +2178,25 @@ async function nativeCommandFixture(){
  view.draftGateway='gateway-a';view.draftScope={...view.draftScope,account:'account-a'};
  return ui;
 }
+test('native commands only offer work modes advertised for the current session',async()=>{
+ const {view,run}=await nativeCommandFixture();
+ run(require('node:fs').readFileSync(require('node:path').join(__dirname,'../web/features/chat/composer-commands.js'),'utf8'));
+ view.provider='antigravity';view.state.capabilities.plan=true;view.state.capabilities.goal=true;
+ view.workMode.hidden=false;
+ view.rememberCommands(view.nativeCommandKey(),{commands:[{id:'boost',category:'system'}]});
+ assert.deepEqual(Array.from(view.nativeCommandActions(),row=>row.id),['boost']);
+ assert.equal(view.buildCommandActions().some(row=>['goal','plan'].includes(row.id)),false);
+});
+test('legacy DeepSeek skill catalogs remain usable in the picker without claiming native slash skills',async()=>{
+ const {view}=await nativeCommandFixture();
+ view.provider='deepseek';view.state.capabilities.slashCommands=false;
+ const key=view.nativeCommandKey(),catalog={skills:[{id:'review',name:'review'}]};
+ view.rememberCommands(key,catalog);
+ assert.equal(view.nativeCommands.get(key)?.skills.length,0);
+ assert.equal(catalog.skills.length,1);
+ view.rememberCommands(key,{...catalog,nativeSkillCommands:true});
+ assert.equal(view.nativeCommands.get(key).skills[0].id,'review');
+});
 for(const field of ['model','effort','modelCatalogIdentity'])test('native command cache separates '+field+' and retains the previous scope on return',async()=>{
  const ui=await nativeCommandFixture(),view=ui.view,original=view.state[field];let reads=0;
  ui.setHandler(async()=>({commands:[{id:'command-'+(++reads)}]}));

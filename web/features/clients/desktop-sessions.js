@@ -79,7 +79,7 @@ class DesktopSessionsView {
     this.rowsRoot.addEventListener('scroll',()=>this.saveListSnapshot(this.provider),{passive:true});
     this.commands=typeof ComposerCommands==='function'?new ComposerCommands({input:this.input,
       scope:()=>this.isChatOpen&&this.sid?JSON.stringify([this.provider,this.sid,this.generation,this.draftGateway,this.draftScope?.account]):null,
-      actions:()=>this.buildCommandActions(),onError:text=>this.notify(text)}):null;
+      actions:()=>this.buildCommandActions(),onQuery:()=>this.ensureNativeCommands(),onError:text=>this.notify(text)}):null;
     this.toolbar=new ComposerToolbar({form:this.form,tools:this.tools,bottom:actions,actions:sendActions,input:this.input,body:this.composerBody,hint:this.modeHint,onPreferenceChange:()=>this.syncWorkModes(),sendState:()=>({running:this.state?.status==='active'||this.state?.capabilities?.stop===true&&this.hasPendingWrite('send'),hasDraft:!!this.input.value.trim()||this.attachments.rows.length>0||!!this.quotes?.quotes.length,pending:!!this.busy,sending:this.sendingHere()}),workMode:this.workMode,controls:{model:this.modelButton,quota:this.quotaButton,skills:this.skillsButton,permissions:this.permissionsButton,context:this.contextButton,attachments:this.attachButton,sendMode:this.mode}});
     this.offlineDraft={read:()=>this.draftFields(),restore:fields=>this.restoreOfflineDraft(fields)};
     this.attachments.onDraftChange=()=>this.toolbar.saveOfflineDraft?.();
@@ -692,22 +692,35 @@ class DesktopSessionsView {
     }
   }
   nativeCommandKey(sid=this.sid,state=this.state,provider=this.provider){
-    if(!sid||!state||state.capabilities?.slashCommands!==true)return '';
-    return JSON.stringify([this.draftGateway||'',provider,sid,state.cwd||'',this.draftScope?.account||'',state.model||'',state.effort||'',state.modelCatalogIdentity||'']);
+    const caps=state?.capabilities;
+    if(!sid||!caps||caps.slashCommands!==true&&caps.skills!==true)return '';
+    return JSON.stringify([this.draftGateway||'',provider,sid,state.cwd||'',this.draftScope?.account||'',state.model||'',state.effort||'',state.modelCatalogIdentity||'',state.backend||'',caps.slashCommands===true]);
+  }
+  rememberCommands(key,value){
+    if(!key||value?.pluginError)return;
+    const native=this.state?.capabilities?.slashCommands===true;
+    if(native&&Array.isArray(value?.commands))this.nativeCommands.set(key,{commands:value.commands});
+    if(!native&&Array.isArray(value?.skills)){
+      const legacy=ClientIdentity.family(this.provider)==='deepseek'&&value.nativeSkillCommands!==true;
+      const skills=legacy||value.capabilities?.skills===false?[]:value.skills.filter(row=>row?.id&&row.kind!=='plugin'&&row.selectable!==false&&row.enabled!==false)
+        .map(({id,name,description,displayName})=>({id,name,description,displayName}));
+      this.nativeCommands.set(key,{skills});
+    }
+    if(this.nativeCommands.size>32)this.nativeCommands.delete(this.nativeCommands.keys().next().value);
   }
   async ensureNativeCommands(force=false){
     const sid=this.sid,provider=this.provider,state=this.state,generation=this.generation;
     const key=this.nativeCommandKey(sid,state,provider);
     const epoch=this.readEpoch,providerEpoch=this.providerReadEpochs.get(provider)||0,current=()=>generation===this.generation&&epoch===this.readEpoch&&providerEpoch===(this.providerReadEpochs.get(provider)||0)&&key===this.nativeCommandKey();
-    if(!key||!this.canMutate())return null;
+    if(!key||!this.canMutate()||this.busy||this.toolbar?.localCompose)return null;
     if(!force&&this.nativeCommands.has(key))return this.nativeCommands.get(key);
     if(!force&&this.nativeCommandsLoading.has(key))return this.nativeCommandsLoading.get(key);
     const task=(async()=>{
       try{
-        const query={section:'commands',...(force?{refresh:'true'}:{})};
+        const query={section:state.capabilities.slashCommands===true?'commands':'skills',...(force?{refresh:'true'}:{})};
         const value=await this.request(this.path('catalog',sid,provider,query));
         if(!current())return null;
-        if(Array.isArray(value?.commands)&&!value?.pluginError)this.nativeCommands.set(key,{commands:value.commands});
+        this.rememberCommands(key,value);
         this.commands?.refresh();
         return this.nativeCommands.get(key)||null;
       }catch{
@@ -722,25 +735,21 @@ class DesktopSessionsView {
   nativeCommandActions(){
     if(this.state?.capabilities?.slashCommands!==true)return [];
     const cached=this.nativeCommands.get(this.nativeCommandKey());
-    const ready=this.canMutate()&&!this.busy&&this.state?.capabilities?.send===true;
+    const ready=this.canMutate()&&!this.busy&&!this.toolbar.localCompose&&this.state?.capabilities?.send===true;
     const active=this.state?.status==='active';
     const disabledReason=active?'原会话运行中，排队或插话暂不支持 /指令 与 Skill，请等待当前回复结束后直接发送':!ready?'此指令当前不可用，请使用菜单中的可用选项。':'';
     const enabled=ready&&!active;
     const rows=cached?.commands||[];
     const result=rows.map(cmd=>({
       id:cmd.id,
-      label:cmd.description||cmd.name||cmd.id,
+      label:typeof ComposerCommands==='function'?ComposerCommands.nativeLabel(cmd):cmd.description||cmd.name||cmd.id,
+      description:cmd.description,
       category:cmd.category,
       enabled,
       disabledReason,
       native:true,
       args:true,
     }));
-    const seen=new Set(result.map(row=>row.id));
-    for(const [id,fallbackLabel] of [['plan','计划模式'],['goal','目标模式']]){
-      if(seen.has(id))continue;
-      result.push({id,label:fallbackLabel,category:'system',enabled,disabledReason,native:true,args:true});
-    }
     const compact=result.find(row=>row.id==='compact');
     if(compact){
       const action=this.contextUsage.compactAction();
@@ -780,12 +789,18 @@ class DesktopSessionsView {
     }
     const reserved=new Set(review.flatMap(row=>[row.id,...(row.aliases||[])]));
     if(agy){reserved.add('side');reserved.add('btw');}
-    const native=[...review,...this.nativeCommandActions().filter(row=>!reserved.has(row.id))];
+    const native=[...review,...this.nativeCommandActions().filter(row=>!reserved.has(row.id)&&
+      (row.category==='system'||!ComposerCommands.known.has(row.id)))];
     const nativeIds=new Set(native.map(row=>row.id));
     const controls=ComposerCommands.controls({model:this.modelButton,skills:this.skillsButton,permissions:this.permissionsButton,context:this.contextUsage,workMode:this.workMode})
-      .filter(row=>!nativeIds.has(row.id));
+      .filter(row=>!nativeIds.has(row.id)&&!(this.state?.capabilities?.slashCommands===true&&['plan','goal'].includes(row.id)));
     const extra=(this.commandActions?.()||[]).filter(row=>!nativeIds.has(row.id));
-    return [...native,...controls,...extra];
+    const skills=this.nativeCommands.get(this.nativeCommandKey())?.skills;
+    const picks=ComposerCommands.skillActions(skills,{
+      enabled:this.canMutate()&&!this.busy&&!this.toolbar.localCompose&&this.state?.capabilities?.send===true,
+      select:skill=>this.selectSkill(skill,true),
+    });
+    return [...native,...controls,...extra,...picks.filter(row=>!nativeIds.has(row.id)&&!reserved.has(row.id))];
   }
   renderNotice(){
     if(this.resumeAttempt){const message=this.resumeAttempt.waitingNetwork?'正在等待网络恢复…':'正在接续原会话…';this.setStatus(message);this.notice.textContent=BridgeI18n.t(message);this.notice.hidden=false;return;}
@@ -1271,18 +1286,39 @@ class DesktopSessionsView {
     const hidden=this.state?.capabilities?.skills!==true&&this.state?.composerCapabilities?.skills!==true||!selected.size;
     if(this.skillPills.hidden!==hidden)this.skillPills.hidden=hidden;
   }
+  singleSkillOnly(){
+    const caps=this.state?.capabilities;
+    return caps?.multiSkills===false||this.state?.backend==='cli'&&caps?.multiSkills!==true;
+  }
+  selectSkill(skill,checked){
+    if(!this.canMutate()||this.busy||this.state?.capabilities?.skills!==true)return false;
+    const selected=this.selectedSkills();
+    if(checked&&this.singleSkillOnly())selected.clear();
+    else if(checked&&!selected.has(skill.id)&&selected.size>=8){this.notify(BridgeI18n.t('最多选择 8 个 Skill'));return false;}
+    if(checked)selected.set(skill.id,{id:skill.id,name:skill.name||skill.id});
+    else selected.delete(skill.id);
+    this.updateComposer();this.saveDraft();this.toolbar.saveOfflineDraft?.();
+    return true;
+  }
   async skills(){
     if(!this.sid||this.state?.capabilities?.skills!==true)return;const sid=this.sid,provider=this.provider,generation=this.generation,nativeKey=this.nativeCommandKey(),epoch=this.readEpoch,providerEpoch=this.providerReadEpochs.get(provider)||0,selected=this.selectedSkills(),dialog=this.dialog('Skill'),loading=this.translated('p','正在读取已安装 Skill…','muted');dialog.append(loading);dialog.showModal();
     const current=()=>sid===this.sid&&provider===this.provider&&generation===this.generation&&epoch===this.readEpoch&&providerEpoch===(this.providerReadEpochs.get(provider)||0)&&nativeKey===this.nativeCommandKey()&&dialog.open;
-    try{const catalog=await this.request(this.path('catalog',sid,provider));if(!current())return dialog.close();loading.remove();if(nativeKey&&Array.isArray(catalog?.commands)&&!catalog?.pluginError){this.nativeCommands.set(nativeKey,{commands:catalog.commands});this.commands?.refresh();}const rows=catalog.skills||[],offered=new Set(rows.filter(s=>s.selectable!==false&&catalog.capabilities?.skills!==false).map(s=>s.id));for(const [id,skill] of selected)skill.invalid=!offered.has(id);this.updateComposer();
-      const singleSkillOnly=this.state?.backend==='cli'&&this.state?.capabilities?.multiSkills!==true;
-      const search=this.node('input','search'),list=this.node('div','skill-list');search.placeholder=BridgeI18n.t('搜索 Skill');this.label(search,'搜索 Skill');const render=()=>{list.replaceChildren();const query=search.value.trim().toLocaleLowerCase();for(const skill of rows.filter(s=>[s.name,s.description].join(' ').toLocaleLowerCase().includes(query))){const label=this.node('label','skill-option'),check=this.node('input'),info=this.node('span');check.type='checkbox';check.checked=selected.has(skill.id);check.disabled=!offered.has(skill.id);check.onchange=()=>{if(generation!==this.generation||sid!==this.sid)return dialog.close();if(check.checked&&singleSkillOnly)selected.clear();else if(check.checked&&selected.size>=8){check.checked=false;this.notify(BridgeI18n.t('最多选择 8 个 Skill'));return;}if(check.checked)selected.set(skill.id,{id:skill.id,name:skill.name||skill.id});else selected.delete(skill.id);this.updateComposer();this.saveDraft();this.toolbar.saveOfflineDraft?.();if(singleSkillOnly)render();};info.append(this.node('strong','',skill.name||skill.id),this.node('small','',skill.description||''));if(skill.kind==='plugin')info.append(this.node('small','',BridgeI18n.t('插件')+' · '+BridgeI18n.t(skill.status||'只读')));label.append(check,info);list.append(label);}if(!list.children.length)list.append(this.translated('p','没有匹配的 Skill','muted'));};search.oninput=render;render();dialog.append(search,list);if(catalog.pluginError)dialog.append(this.node('p','error',BridgeI18n.t(catalog.pluginError)));
+    try{const catalog=await this.request(this.path('catalog',sid,provider));if(!current())return dialog.close();loading.remove();this.rememberCommands(nativeKey,catalog);this.commands?.refresh();const rows=catalog.skills||[],offered=new Set(rows.filter(s=>s.selectable!==false&&s.enabled!==false&&catalog.capabilities?.skills!==false).map(s=>s.id));for(const [id,skill] of selected)skill.invalid=!offered.has(id);this.updateComposer();
+      const singleSkillOnly=this.singleSkillOnly();
+      const search=this.node('input','search'),list=this.node('div','skill-list');search.placeholder=BridgeI18n.t('搜索 Skill');this.label(search,'搜索 Skill');const render=()=>{list.replaceChildren();const query=search.value.trim().toLocaleLowerCase();for(const skill of rows.filter(s=>[s.name,s.description].join(' ').toLocaleLowerCase().includes(query))){const label=this.node('label','skill-option'),check=this.node('input'),info=this.node('span');check.type='checkbox';check.checked=selected.has(skill.id);check.disabled=!offered.has(skill.id);check.onchange=()=>{if(!current())return dialog.close();if(!this.selectSkill(skill,check.checked))check.checked=selected.has(skill.id);if(singleSkillOnly)render();};info.append(this.node('strong','',skill.name||skill.id),this.node('small','',skill.description||''));if(skill.kind==='plugin')info.append(this.node('small','',BridgeI18n.t('插件')+' · '+BridgeI18n.t(skill.status||'只读')));label.append(check,info);list.append(label);}if(!list.children.length)list.append(this.translated('p','没有匹配的 Skill','muted'));};search.oninput=render;render();dialog.append(search,list);if(catalog.pluginError)dialog.append(this.node('p','error',BridgeI18n.t(catalog.pluginError)));
     }catch(error){if(!current())return dialog.close();loading.textContent=BridgeI18n.t(error.message);loading.className='error';}
   }
   async goalAction(operation,payload){
     const {id,...body}=payload;const result=await this.mutate('goal',{...body,operation},this.sid,id);
     if(!result)throw Error(this.error.textContent||'目标操作尚未确认');
     return result;
+  }
+  composerText(raw){
+    const command=this.commands?.nativeIntent;
+    if(!command||!this.quotes?.quotes.length)return this.quotes?.serialize(raw)??raw;
+    // The native command must remain the first token. Quotes belong to its arguments.
+    const prefix='/'+command.id;
+    return prefix+' '+this.quotes.serialize(raw.slice(prefix.length).trimStart());
   }
   async submit(){
     if(this.commands?.consume?.())return;
@@ -1312,13 +1348,15 @@ class DesktopSessionsView {
       });
     }
     const mode=this.toolbar.actionMode();
-    const raw=this.input.value,submittedQuotes=JSON.stringify(this.quotes?.quotes||[]),text=(this.quotes?this.quotes.serialize(raw):raw).trim(),ids=this.state?.capabilities?.attachments===true?this.attachments.ids():[],references=this.attachments.references(),submittedAttachmentIds=this.attachments.rows.map(row=>row.id),selected=this.selectedSkills();
+    const raw=this.input.value,submittedQuotes=JSON.stringify(this.quotes?.quotes||[]),text=this.composerText(raw).trim(),ids=this.state?.capabilities?.attachments===true?this.attachments.ids():[],references=this.attachments.references(),submittedAttachmentIds=this.attachments.rows.map(row=>row.id),selected=this.selectedSkills();
     if((!text&&!ids.length&&!references.length)||!this.sid||!this.state||!this.freshDetail||this.busy||this.stopping||this.state.capabilities.send!==true||this.state.capabilities.sendModes?.[mode]===false||mode==='queue'&&this.state.capabilities.queue!==true||mode==='steer'&&(this.state.status!=='active'||this.state.capabilities.steer!==true)||references.length&&this.state.capabilities.projectReferences!==true||ids.length&&!this.attachments.ready())return;
     if(text.length>100000){this.error.textContent=BridgeI18n.t('消息含引用超过 100000 字符，请缩短后发送');return;}
     if(this.overRequestLimit(ids.length?this.attachments.rows:[])){this.error.textContent=BridgeI18n.t(this.requestLimitMessage());return;}
     if([...selected.values()].some(s=>s.invalid)){this.error.textContent=BridgeI18n.t('已选 Skill 已失效，请刷新列表后重新选择');return;}
     const sid=this.sid,provider=this.provider,key=JSON.stringify([provider,sid]),scope=this.draftScope;
-    const body={text,mode,...!this.workMode.hidden&&!this.workMode.disabled&&mode==='send'?{workMode:this.workModes.value('send')}:{}} ,skills=this.state.capabilities.skills===true?[...selected.keys()].sort():[];
+    const body={text,mode},skills=this.state.capabilities.skills===true?[...selected.keys()].sort():[];
+    if(this.commands?.nativeIntent)body.nativeCommand=this.commands.nativeIntent;
+    else if(!this.workMode.hidden&&!this.workMode.disabled&&mode==='send')body.workMode=this.workModes.value('send');
     if(body.workMode==='goal'&&(ids.length||references.length||skills.length)){this.error.textContent=BridgeI18n.t('请先发送附件和 Skill，再单独设定目标');return;}
     if(ids.length)body.attachments=ids;if(references.length)body.references=references;if(skills.length)body.plugins=skills;
     const transientKey=this.pendingKey('send',body,sid,provider),scopedKey=this.pendingKey('send',body,sid,provider,scope?.account||''),fallbackId=this.pending.get(scopedKey)||this.pending.get(transientKey);

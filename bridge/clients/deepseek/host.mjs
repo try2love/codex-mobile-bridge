@@ -136,7 +136,7 @@ export async function apply(ctx,config){
   const localized=value=>typeof value==='string'?value:value?.['zh-CN']||value?.zh||value?.en||'';
   const catalog=async(sid,section='all')=>{
     const row=normalize(await find(sid)),result={currentModel:row.model,currentEffort:row.effort,capabilities:row.capabilities};
-    if(section!=='plugins'){
+    if(section!=='plugins'&&section!=='skills'){
       const raw=await bounded(ctx.sessionController.modelCatalog());
       result.models=raw.groups.flatMap(g=>g.models.map(m=>({id:g.id+'/'+m.id,name:m.name,efforts:(m.reasoning?.efforts||[]).map(e=>e.id),defaultEffort:m.reasoning?.defaultEffort})));
       if(!result.currentModel&&raw.default?.provider&&raw.default?.model){result.currentModel=raw.default.provider+'/'+raw.default.model;result.currentEffort=raw.default.reasoningEffort||'';}
@@ -144,7 +144,12 @@ export async function apply(ctx,config){
     }
     if(section!=='models'){
       const skills=await bounded(ctx.sessionSkillCatalog.list({sessionId:sid},signal()));
-      result.skills=skills.skills.map(s=>({id:s.name,name:s.name,kind:'skill',description:s.description,provider:s.provider,selectable:s.invocation?.userInvocable!==false}));
+      result.nativeSkillCommands=true;
+      result.skills=skills.skills.filter(s=>typeof s?.name==='string').map(s=>({
+        id:s.name,name:s.name,kind:'skill',description:s.description,provider:s.provider,
+        selectable:s.enabled!==false&&s.invocation?.userInvocable!==false&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.name),
+      }));
+      if(section==='skills')return result;
       const inventory=ctx.get?.('pluginInventory')||ctx.pluginInventory;
       if(inventory){
         try{
@@ -378,7 +383,17 @@ export async function apply(ctx,config){
     if(action==='stop'){await ctx.sessionController.cancel({sessionId:sid});return {status:'accepted'};}
     if(action==='send'){
       if(body.attachments?.length||body.resolvedFiles?.length)throw Error('此应用的消息附件仅支持图片；其他文件请使用文件传输。');
-      let text=body.text||'';if(body.plugins?.length){const c=await catalog(sid,'plugins');if(body.plugins.some(id=>!c.skills.some(s=>s.id===id&&s.selectable!==false)))throw Error('插件已不可用');text='请使用以下已安装技能：'+body.plugins.join(', ')+'\n\n'+text;}
+      let text=body.text||'';
+      if(body.plugins!=null&&!Array.isArray(body.plugins))throw Error('插件已不可用');
+      if(body.plugins?.length){
+        const selected=[...new Set(body.plugins)];
+        if(selected.length>8)throw Error('最多选择 8 个 Skill');
+        const current=await catalog(sid,'skills');
+        const offered=new Set(current.skills.filter(s=>s.selectable).map(s=>s.id));
+        if(selected.some(id=>!offered.has(id)))throw Error('技能已不可用，请刷新后选择');
+        // Harness reads whitespace-delimited skill gestures in user text blocks.
+        text=selected.map(id=>'/'+id).join(' ')+(text?'\n\n'+text:'');
+      }
       const content=text?[{type:'text',text}]:[];
       for(const image of body.resolvedImages||[]){const match=/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image.url);if(!match)throw Error('图片格式无效');content.push({type:'image',mediaType:match[1],data:match[2],...(image.name?{name:image.name}:{})});}
       if(!content.length)throw Error('请输入内容');

@@ -2,6 +2,18 @@
 // UI messages only. Never translate chat content, commands, model IDs or user input.
 const BridgeI18n=(()=>{
 const en={
+  "原生指令已变化，请重新选择": "The native command changed. Select it again.",
+  "技能 · ": "Skill · ",
+  "持续执行，直到完成指定目标": "Run until the specified goal is complete",
+  "总结聊天记录，释放上下文空间": "Summarize chat history to free up context",
+  "安排定时或周期任务": "Schedule a one-time or recurring task",
+  "使用浏览器执行任务": "Use the browser agent to complete a task",
+  "先制定计划，再执行任务": "Plan the task before starting work",
+  "通过逐项提问明确需求": "Clarify requirements one question at a time",
+  "让多个智能体协作完成任务": "Have multiple agents work together on a task",
+  "将经验整理成可复用的技能或规则": "Turn lessons into reusable skills or rules",
+  "协调多个智能体并行执行任务": "Coordinate multiple agents working in parallel",
+  "Claude 每条消息只能调用一个 Skill": "Claude accepts one skill per message.",
   "输入侧边问题，保留主聊天的上下文": "Ask a side question without interrupting the main chat",
   "侧边问题": "Side question",
   "请在在线主聊天中发起侧边提问": "Open the main chat while online to ask a side question.",
@@ -4052,6 +4064,7 @@ const en={
   "退出登录": "Sign out",
   "选择": "Browse",
   "选择 Skill": "Choose Skills",
+  "选择技能": "Choose skills",
   "选择后随下一条消息一起发送，最多 8 个。": "Selected Skills are sent with your next message. Choose up to 8.",
   "选择已有网关目录": "Choose an existing gateway directory",
   "选择电脑上的聊天，查看进度或发送消息。": "Choose a desktop chat to check progress or send a message.",

@@ -185,6 +185,40 @@ test('skill catalog preloads one page, renders full descriptions, and repeated o
   await ui.nodes.get('skills-button').onclick();
   assert.equal(ui.requests.filter(url=>url.includes('/catalog?kind=skills')).length,1);
 });
+test('Codex slash skills reuse the catalog, search later pages and never overwrite the picker or cross accounts',async()=>{
+  const rows=Array.from({length:211},(_,i)=>({id:'key-'+i,name:'skill-'+i,displayName:'Skill '+i,description:'Fixture '+i}));
+  const ui=await fixture(r=>r(official),'api',{models:[],skills:rows,modelSource:'codex',fastMode:{allowed:false}});
+  ui.run("uuid=()=>'fixture';currentId='11111111-1111-4111-8111-111111111111';currentHost='local';state={connected:true,draftAccountIdentity:'a'};desktopSessions.provider='codex';$('chat').hidden=false;$('skills-button').hidden=false;");
+  await ui.run('loadSkills()');
+  const hits=()=>ui.requests.filter(url=>url.includes('kind=skills')).length;
+  const find=id=>ui.run("composerCommands.actions().find(row=>row.id==='"+id+"')?.skillId");
+  assert.equal(find('skill-50'),'key-50');assert.equal(find('skill-209'),undefined);
+  assert.equal(hits(),1);
+  const search=async text=>{
+    ui.nodes.get('message').value='/'+text;
+    ui.run('composerCommands.onQuery(composerCommands.query())');
+    const timer=[...ui.timers.entries()].find(([,t])=>t.delay===200);assert.ok(timer);
+    ui.timers.delete(timer[0]);await timer[1].fn();
+  };
+  await search('skill-209');
+  assert.equal(find('skill-209'),'key-209');assert.equal(hits(),2);
+  assert.equal(ui.run("skillQuery.q"),'');assert.equal(ui.run("skillPages.length"),200);
+  assert.equal(ui.run("composerCommands.actions().find(s=>s.id==='skill-209').select()"),true);
+  assert.equal(ui.run("selectedSkills.has('key-209')"),true);
+  await search('skill-50');
+  assert.equal(ui.run("selectCodexSkill(skillPages[50],true)"),true);
+  assert.equal(ui.run("selectedSkills.has('key-50')"),true);
+  const previous=ui.nodes.get('skill-list').children[25].children[0];
+  const release=ui.delayNextSkill(),stale=search('skill-210');
+  ui.run("state.draftAccountIdentity='other'");
+  release();await stale;
+  assert.equal(find('skill-210'),undefined);assert.equal(find('skill-209'),undefined);
+  await ui.run('loadSkills()');
+  previous.checked=true;previous.onchange();
+  assert.equal(ui.run("selectedSkills.has('key-25')"),false);
+  ui.run("state.access={source:'history',readOnly:true}");
+  assert.equal(find('skill-50'),undefined);
+});
 test('skill search debounces to a new SQLite-backed page and refresh is explicit',async()=>{
   const rows=Array.from({length:3},(_,i)=>({id:'skill-'+i,name:'skill-'+i,displayName:'Skill '+i,description:'Fixture '+i}));
   const ui=await fixture(r=>r(official),'api',{models:[],skills:rows,modelSource:'codex',fastMode:{allowed:false}});
