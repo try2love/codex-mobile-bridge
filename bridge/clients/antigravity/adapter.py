@@ -17,7 +17,7 @@ from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
-from . import artifacts, review
+from . import artifacts, permissions, review
 from .hook_ipc import HookIPCServer
 from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id, revert_message_id
 from .quota import account_usage
@@ -1174,6 +1174,12 @@ class Antigravity:
                     )
                 except (OSError, ValueError, BridgeUnavailable):
                     ctx_meta = None
+                if surface == 'app':
+                    annotation = self.cli.annotations_for(cid, surface=surface)
+                    local = permissions.presentation(annotation.get('localPermissionMode', 'native-inherit'),
+                                                     (ctx_meta or {}).get('localPermissions', {}))
+                    session.update(permissionMode=local['mode'], permissionLabel=local['label'])
+                    session['capabilities']['permissions'] = True
                 if isinstance(ctx_meta, dict) and ctx_meta.get('contextWindow'):
                     if isinstance(session.get('contextUsage'), dict):
                         session['contextUsage']['contextWindow'] = ctx_meta['contextWindow']
@@ -1316,10 +1322,20 @@ class Antigravity:
                 raise BridgeUnavailable('请先在电脑打开原会话所属的 Antigravity 应用')
             return {'status': 'ready'}
         if action == 'access':
+            if surface == 'app' and ('mode' not in body or str(body.get('mode')).startswith('native-')):
+                if session['readOnly']:
+                    raise ResumePreflightBlocked('请先在电脑打开原会话所属的 Antigravity 应用')
+                result = permissions.access(self.cli, cid, body)
+                if self.hooks:
+                    result['approval'] = {'mode': self.hooks.permission_mode(key),
+                                          'options': [{**item, 'requiresConfirmation': item['value'] == 'auto-allow'}
+                                                      for item in PERMISSION_OPTIONS]}
+                return result
             if 'mode' in body and not self.hooks:
                 raise ValueError('请在电脑网关启用 Antigravity 接入')
             mode = self.hooks.set_permission_mode(key, body['mode']) if 'mode' in body else session['permissionMode']
-            return {'status': 'accepted', 'mode': mode, 'options': PERMISSION_OPTIONS}
+            return {'status': 'accepted', 'mode': mode, 'options': PERMISSION_OPTIONS,
+                    **({'approvalOnly': True} if surface == 'app' else {})}
         if action == 'respond':
             request_id = body.get('requestId')
             if not isinstance(request_id, str) or not request_id.strip():

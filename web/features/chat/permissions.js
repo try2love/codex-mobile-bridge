@@ -3,7 +3,8 @@
 function permissionIcon(preset){
   const names={ask:'permissions',default:'permissions','auto-review':'permission-review','full-access':'permission-full',
     bypassPermissions:'permission-full',acceptEdits:'edit',plan:'plan',desktop:'permission-desktop',
-    'mobile-ask':'permission-mobile','auto-allow':'permission-full',build:'permissions',guarded:'permission-review',yolo:'permission-full'};
+    'mobile-ask':'permission-mobile','auto-allow':'permission-full',build:'permissions',guarded:'permission-review',yolo:'permission-full',
+    'native-request-review':'permission-lock','native-auto':'permissions','native-turbo':'permission-full','native-inherit':'permission-custom'};
   return ComposerIcons.create(Object.hasOwn(names,preset)?names[preset]:'permission-custom');
 }
 

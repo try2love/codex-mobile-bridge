@@ -125,6 +125,105 @@ class AntigravityAnnotationTests(unittest.TestCase):
             with self.assertRaises(ArchiveNotSent):
                 adapter.call('archive', sid, {'archived': True})
 
+    def permission_fixture(self):
+        adapter = Antigravity(self.directory, home=self.home)
+        self.addCleanup(adapter.close)
+        sid = gateway_id('app', CID)
+        identity = {'pid': 51}
+        summary = {'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE', 'stepCount': 2,
+                   'annotations': {'title': 'kept'}, 'status': 'CASCADE_RUN_STATUS_IDLE'}
+        policy = {'permissionsV2': True, 'effectivePermissionPreset': 'AGENT_PERMISSION_PRESET_AUTO',
+                  'effectiveGrants': ['private'], 'enterpriseConfig': {'enforceWorkspaceValidation': True}}
+        writes = []
+
+        def rpc(method, payload=None, *, surface='app', expected_identity=None):
+            self.assertEqual(surface, 'app')
+            if method == 'GetAllCascadeTrajectories':
+                return {'trajectorySummaries': {CID: summary}}
+            if method == 'GetCascadeTrajectoryGeneratorMetadata':
+                self.assertEqual(payload['cascadeId'], CID)
+                return {'generatorMetadata': [{'plannerConfig': {'toolConfig': {'permissionConfig': policy}}}]}
+            self.assertEqual(method, 'UpdateConversationAnnotations')
+            self.assertEqual(expected_identity, identity)
+            self.assertEqual(payload['cascadeIds'], [CID])
+            self.assertEqual(set(payload['annotations']), {'permissionPreset'})
+            self.assertTrue(payload['mergeAnnotations'])
+            preset = payload['annotations']['permissionPreset']
+            writes.append(preset)
+            if summary.get('ignoreWrites'):
+                return {}
+            if preset == 'AGENT_PERMISSION_PRESET_UNSPECIFIED':
+                summary['annotations'].pop('permissionPreset', None)
+            else:
+                summary['annotations'].update(payload['annotations'])
+            return {}
+
+        adapter.cli.call_ls_rpc = rpc
+        adapter.cli.source_identity = lambda surface='app': identity
+        adapter.cli.available = lambda surface: True
+        return adapter, sid, summary, policy, writes
+
+    def test_local_permissions_use_the_conversation_not_the_approval_destination(self):
+        adapter, sid, summary, _, writes = self.permission_fixture()
+        access = adapter.call('access', sid)
+        self.assertEqual(access['mode'], 'native-auto')
+        self.assertTrue(access['inherited'])
+        self.assertEqual([o['label'] for o in access['options']], ['Request Review', 'Auto', 'Turbo'])
+        self.assertNotIn('private', json.dumps(access))
+        self.assertFalse(writes)
+        changed = adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertEqual(changed['mode'], 'native-request-review')
+        self.assertFalse(changed['inherited'])
+        self.assertEqual(changed['options'][-1]['value'], 'native-inherit')
+        for mode in ('native-auto', 'native-turbo', 'native-inherit'):
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('access', sid, {'mode': mode})
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_REQUEST_REVIEW'])
+        restored = adapter.call('access', sid, {'mode': 'native-inherit', 'confirmed': True})
+        self.assertTrue(restored['inherited'])
+        self.assertEqual(summary['annotations'], {'title': 'kept'})
+        self.assertEqual(writes[-1], 'AGENT_PERMISSION_PRESET_UNSPECIFIED')
+
+    def test_permission_unknown_or_managed_never_raises_privileges(self):
+        adapter, sid, summary, policy, writes = self.permission_fixture()
+        for key, value in [('adminControlsApplied', True), ('permissionsV2', False),
+                           ('effectivePermissionPreset', 'AGENT_PERMISSION_PRESET_FUTURE')]:
+            with mock.patch.dict(policy, {key: value}):
+                with self.assertRaises(ResumePreflightBlocked):
+                    adapter.call('access', sid, {'mode': 'native-turbo', 'confirmed': True})
+        with mock.patch.dict(summary['annotations'], {'permissionPreset': 'FUTURE'}):
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('access', sid, {'mode': 'native-auto', 'confirmed': True})
+        self.assertFalse(writes)
+        summary['ignoreWrites'] = True
+        with self.assertRaises(BridgeUnavailable):
+            adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_REQUEST_REVIEW'])
+
+    def test_side_question_never_writes_its_own_or_parent_preset(self):
+        adapter, sid, summary, _, writes = self.permission_fixture()
+        summary['trajectoryType'] = 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION'
+        access = adapter.call('access', sid)
+        self.assertTrue(all(item['disabled'] for item in access['options']))
+        self.assertEqual(access['mode'], 'native-auto')
+        with self.assertRaises(ResumePreflightBlocked):
+            adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertFalse(writes)
+
+    def test_permission_post_requires_bound_identity_and_a_fresh_read(self):
+        adapter, sid, summary, _, writes = self.permission_fixture()
+        cli = adapter.cli
+        with self.assertRaises(ValueError):
+            cli.update_annotations(CID, permission_preset='AGENT_PERMISSION_PRESET_TURBO')
+        with mock.patch.object(cli, 'call_ls_rpc', side_effect=BridgeUnavailable('offline')):
+            self.assertFalse(adapter.call('access', sid)['options'])
+            with self.assertRaises(ResumePreflightBlocked):
+                adapter.call('access', sid, {'mode': 'native-request-review'})
+        self.assertFalse(writes)
+        adapter.call('access', sid, {'mode': 'native-turbo', 'confirmed': True})
+        self.assertEqual(summary['annotations']['permissionPreset'], 'AGENT_PERMISSION_PRESET_TURBO')
+        self.assertEqual(writes, ['AGENT_PERMISSION_PRESET_TURBO'])
+
     def test_manager_rename_archive_unarchive_and_disconnect_flow(self):
         settings = self.directory / 'desktop-sessions' / 'settings.json'
         settings.parent.mkdir(parents=True)

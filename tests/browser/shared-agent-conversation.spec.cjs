@@ -135,6 +135,39 @@ test('Antigravity sends and applies models on one watch and reopens without a re
   expect(trace).toMatchObject({writes:2,ready:true,opens:2,closes:1});
 });
 
+test('Antigravity local permission presets keep inherited state and hook approvals separate',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(async()=>{
+    const f=agentFixture,v=f.view,old=v.request;
+    f.permissions=[];
+    v.state.capabilities.permissions=true;
+    v.request=async(url,body,...args)=>{
+      if(!url.includes('/access'))return old(url,body,...args);
+      if(body)f.permissions.push([body.mode,body.confirmed]);
+      return {title:'本地权限',status:'accepted',mode:body?.mode||'native-auto',inherited:!body,
+        options:[{value:'native-request-review',label:'Request Review',description:'在沙箱中运行命令，敏感操作前先征求确认。'},
+          {value:'native-auto',label:'Auto',description:'自动判断是否允许运行命令。',requiresConfirmation:true},
+          {value:'native-turbo',label:'Turbo',description:'不受限制地运行所有命令。',requiresConfirmation:true}],
+        approval:{mode:'desktop',options:[{value:'desktop',label:'电脑端处理'},{value:'mobile-ask',label:'手机端审批'}]}};
+    };
+    await v.permissions();
+  });
+  const dialog=page.locator('dialog[open]').last(),options=dialog.locator('.permission-option:visible');
+  await expect(options).toHaveCount(3);
+  await expect(options.nth(1)).toHaveAttribute('aria-pressed','true');
+  await expect(options.nth(1)).toContainText('来自设置');
+  await expect(options.first().locator('small')).toContainText('沙箱');
+  await expect(dialog.getByText('手机端审批')).toBeHidden();
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await options.last().click();
+  await expect(dialog.locator('input[type="checkbox"]')).toBeVisible();
+  await expect(dialog.getByText('确认启用')).toBeDisabled();
+  expect(await page.evaluate(()=>agentFixture.permissions)).toEqual([]);
+  await dialog.locator('input[type="checkbox"]').check();
+  await dialog.getByText('确认启用').click();
+  expect(await page.evaluate(()=>agentFixture.permissions)).toEqual([['native-turbo',true]]);
+});
+
 test('Antigravity undo uses the shared icon and previews the exact target before submitting',async({page})=>{
   await reviewChat(page);
   const root=page.locator('[data-agent-fixture]'),undo=root.getByRole('button',{name:'撤销',exact:true});

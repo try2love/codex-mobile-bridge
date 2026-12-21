@@ -20,7 +20,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.platforms.antigravity import endpoint, invalidate_endpoint_cache, verify_endpoint
 from .model import SURFACE_LABELS, format_tool_call, _parse_iso_seconds
 from .store import SURFACE_DIRS, local_file_path
-from . import review
+from . import permissions, review
 from .quota import quota_groups, model_windows, overlay as overlay_quota
 
 _CONFIRM_INTERACTION_LABELS = {
@@ -914,6 +914,9 @@ class AntigravityCli:
                 if used is not None:
                     found['estimatedTokensUsed'] = used
                 break
+        policy = permissions.last_policy(entries) if surface == 'app' else None
+        if policy:
+            found = {**(found or {}), 'localPermissions': policy}
         self._cache_context_window(
             cache_key, step_count, found,
             sticky=(step_count is not None and found is not None),
@@ -957,6 +960,8 @@ class AntigravityCli:
                 raw_ann = summary.get('annotations')
                 if isinstance(raw_ann, dict):
                     ann = {}
+                    if 'permissionPreset' in raw_ann or 'permission_preset' in raw_ann:
+                        ann['localPermissionMode'] = permissions.override(raw_ann)
                     if isinstance(raw_ann.get('title'), str) and raw_ann['title'].strip():
                         ann['title'] = raw_ann['title'].strip()
                     # Proto3 omits default archived: false inside a present annotations message.
@@ -1241,19 +1246,24 @@ class AntigravityCli:
                 self._tail_errors_cache.pop(oldest_key, None)
         return [dict(item) for item in results]
 
-    def update_annotations(self, conversation_id, *, title=None, archived=None, surface='app', expected_identity=None):
+    def update_annotations(self, conversation_id, *, title=None, archived=None, permission_preset=None,
+                           surface='app', expected_identity=None):
         """Update native conversation annotations via UpdateConversationAnnotations (merge)."""
         annotations = {}
         if title is not None:
             annotations['title'] = title
         if archived is not None:
             annotations['archived'] = bool(archived)
+        if permission_preset is not None:
+            if surface != 'app' or not expected_identity or annotations or permission_preset not in permissions.PRESETS.values():
+                raise ValueError('不支持的会话权限')
+            annotations['permissionPreset'] = permission_preset
         if not annotations:
             raise ValueError('缺少要更新的会话标注字段')
         result = self.call_ls_rpc(
             'UpdateConversationAnnotations',
             {
-                'cascadeId': conversation_id,
+                **({'cascadeIds': [conversation_id]} if permission_preset is not None else {'cascadeId': conversation_id}),
                 'annotations': annotations,
                 'mergeAnnotations': True,
             },
