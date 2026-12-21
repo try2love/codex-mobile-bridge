@@ -18,7 +18,7 @@
 .ds-revert-files{display:grid;gap:6px;margin:0;padding:10px 12px;list-style:none;border-radius:12px;background:var(--raised)}
 .ds-revert-files li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;font-variant-numeric:tabular-nums}
 .ds-revert-files li span:first-child{overflow-wrap:anywhere;unicode-bidi:isolate}
-.ds-added{color:var(--green)}.ds-removed,.ds-revert-warning{color:var(--red)}
+.ds-revert-warning{color:var(--error)}
 .ds-head .ds-documents{flex:none}
 .markdown-body .ds-document-link{display:inline;padding:0;background:none;border:0;color:var(--green);text-decoration:underline;text-underline-offset:.18em;font:inherit;text-align:start;overflow-wrap:anywhere;cursor:pointer}
 .picker.ds-documents-dialog[open]{display:flex;flex-direction:column;width:min(740px,calc(100vw - 24px));max-height:min(88dvh,calc(var(--visual-height,100dvh) - 24px));overflow:hidden}

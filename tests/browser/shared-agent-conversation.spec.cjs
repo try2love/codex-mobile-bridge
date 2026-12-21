@@ -65,12 +65,21 @@ test('Antigravity undo uses the shared icon and previews the exact target before
   await reviewChat(page);
   const root=page.locator('[data-agent-fixture]'),undo=root.getByRole('button',{name:'撤销',exact:true});
   await expect(undo).toBeEnabled();
+  await expect(undo).toHaveAttribute('title','撤销到这里');
   await expect(undo).toHaveCSS('text-indent','-10000px');
   const size=await undo.evaluate(button=>{
     const mask=getComputedStyle(button,'::before');
     return {width:parseFloat(mask.width),image:mask.maskImage||mask.webkitMaskImage};
   });
   expect(size.width).toBeGreaterThan(12);expect(size.image).toContain('image/svg+xml');
+  const arc=await page.evaluate(()=>{
+    const path=BridgeUIIcons.create('revert').querySelector('path'),length=path.getTotalLength();
+    const samples=Array.from({length:81},(_,i)=>path.getPointAtLength(i*length/80));
+    return [samples[0].x,samples[0].y,Math.max(...samples.map(p=>p.x)),
+      samples.some(p=>p.x<4&&p.y<10)];
+  });
+  expect(arc[0]).toBeLessThan(9);expect(arc[1]).toBeGreaterThan(16);
+  expect(arc[2]).toBeGreaterThan(19);expect(arc[3]).toBe(true);
   await undo.click();
   const form=page.locator('dialog[open] .ds-undo');
   await expect(form).toContainText('bridge-probe.txt');
@@ -80,6 +89,11 @@ test('Antigravity undo uses the shared icon and previews the exact target before
   expect(await form.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBeTruthy();
   await form.getByRole('checkbox').check();
   await expect(form.locator('.ds-revert-warning')).toBeVisible();
+  expect(await form.evaluate(node=>{
+    const color=sel=>getComputedStyle(node.querySelector(sel)).color;
+    return new Set([color('.ds-added'),color('.ds-removed'),getComputedStyle(node).color]).size===3
+      &&color('.ds-revert-warning')!==getComputedStyle(node).color;
+  })).toBe(true);
   await form.getByRole('button',{name:'取消'}).click();
   expect(await page.evaluate(()=>agentFixture.calls.filter(call=>call.body))).toEqual([]);
   await undo.click();await form.getByRole('button',{name:'确认撤销'}).click();

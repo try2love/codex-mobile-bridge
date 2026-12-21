@@ -478,6 +478,7 @@ const en={
 "主题设置无效。":"Invalid theme setting.",
 "Test 版支持下载和缓存管理，请手动安装所选版本。":"The Test app supports downloads and cache management. Install the selected version manually.",
 "撤销":"Undo",
+"撤销到这里":"Undo to this point",
 "选择要保留的提问":"Choose the prompt to keep",
 "选择分支起点":"Choose a branch point",
 "会话文档":"Chat documents",
