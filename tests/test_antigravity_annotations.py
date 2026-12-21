@@ -241,7 +241,8 @@ class AntigravityAnnotationTests(unittest.TestCase):
     def test_create_reports_unconfirmed_title_without_repeating_create(self):
         adapter = Antigravity(self.directory, home=self.home)
         self.addCleanup(adapter.close)
-        with mock.patch.object(adapter.cli, 'start_cascade', return_value=(CID, 'source')) as start, \
+        with mock.patch.object(adapter.cli, 'user_status', return_value={}), \
+                mock.patch.object(adapter.cli, 'start_cascade', return_value=(CID, 'source')) as start, \
                 mock.patch.object(adapter.cli, 'update_annotations', side_effect=BridgeUnavailable('unknown')), \
                 mock.patch.object(adapter.cli, 'send_user_message') as send:
             result = adapter.call('create', body={
@@ -282,7 +283,8 @@ class AntigravityAnnotationTests(unittest.TestCase):
         self.assertTrue(all(env['createTitle'] is True for env in envs))
         new_cid = '99999999-8888-4777-8666-555555555555'
         calls = []
-        with mock.patch.object(adapter.cli, 'start_cascade', return_value=(new_cid, 'source')), \
+        with mock.patch.object(adapter.cli, 'user_status', return_value={}), \
+                mock.patch.object(adapter.cli, 'start_cascade', return_value=(new_cid, 'source')), \
                 mock.patch.object(adapter.cli, 'update_annotations', side_effect=lambda *a, **kw: calls.append(('ann', a, kw))), \
                 mock.patch.object(adapter.cli, 'send_user_message', side_effect=lambda *a, **kw: calls.append(('send', a, kw))):
             result = adapter.call('create', body={

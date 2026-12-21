@@ -18,7 +18,7 @@ PR311 将没有匹配普通模型的原生 Orchestrator 当作失效模型。旧
 
 原补丁按 execution/offload 描述、hydrogen 名字、high 强度和 claude/opus 家族合成配置的路径移除。不提供未经确认的 orchestrator: 合成 ID，也不发送猜出的 execution_model。原生服务自行管理原生 Orchestrator 的执行器。新旧目录、显示、额度和发送复用既有同一原生索引，保持账号核验和有歧义反向映射保护。
 
-本机可执行文件中的协议描述用于核对字段形状，未读取凭据或会话。当前未找到可用且唯一的原生服务，未取得活体目录；不能据此承诺任意双层组合支持。该保守回退属于用户已接受的“无法确定关联时保留原生方案”。
+发送和新建优先用会话显式选择。未选模型时，读取本来源的 `defaultOverrideModelConfig.modelOrAlias.model`，同一次请求的指令发现、建会话和首条消息共用该原生枚举。服务没有声明默认值时保留旧协议的省略行为；声明无效或已明确停用时，发送前要求重新选择。默认值不写入会话设置。未指定规划模型导致的原生错误只投影选模提示，不展示服务端堆栈。
 
 ## Alternatives considered
 
@@ -31,6 +31,8 @@ PR311 将没有匹配普通模型的原生 Orchestrator 当作失效模型。旧
 原生模型重命名、描述插入 execution、目录重排均不会产生额外执行权限。原始 PR 的合成组合断言改为原生映射与拒绝未确认组合的协议测试，保留其缓存复用、可选数据库列和轻量后台验收。
 
 ## Verification
+
+桌面版独立测试目录复现了省略模型时原生接收请求后报 `plan model not specified`。显式采用当前服务的默认枚举、通过网关自动取默认值在分支续聊、直接新建均能写入专用文件。`test_antigravity_model_effort.py` 还覆盖默认值、无默认值、停用、指令与规划模型一致性；`test_antigravity_stop_generation.py` 验证选模期间停止不会发出旧请求。
 
 `test_antigravity_model_collisions.py` 覆盖旧平铺、分组冲突、默认强度、误导描述与行顺序、矛盾和未知类型的替换元数据；未知容器类型曾触发 TypeError，增加精确字符串验证后回归通过。`test_antigravity_238_orchestrator.py` 覆盖原生 ID 的保存、显示、额度、发送和创建，以及缓存复用、旧数据库列与轻量读取。测试使用合成协议夹具，不代表旧版 AGY 实机验收。
 

@@ -3177,6 +3177,8 @@ const en={
   "自定义 API": "Custom API",
   "API 地址": "API URL",
   "默认模型": "Default model",
+  "Antigravity 未指定可用模型，请选择模型后重新发送。": "Antigravity did not receive a usable model. Select a model and send again.",
+  "Antigravity 默认模型不可用，请选择模型后重新发送。": "The default Antigravity model is unavailable. Select a model and send again."
   "继续": "Continue",
   "取消编辑": "Cancel editing",
   "账号凭据仅保存在此电脑的私有目录中。自定义 API 需要兼容 Responses API。": "Credentials stay in a private directory on this computer. Custom APIs must support the Responses API.",

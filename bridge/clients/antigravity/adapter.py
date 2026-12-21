@@ -827,14 +827,16 @@ class Antigravity:
                 cleaned_title = self._validate_title(raw_title) if isinstance(raw_title, str) and raw_title.strip() else (
                     self._validate_title(raw_title) if raw_title not in (None, '') else '')
                 plugins = self._validate_plugins_arg(body.get('plugins'))
+                # Resolve once for command discovery, creation and the first turn.
+                send_model = model if model or effort else self.cli.default_planner_model(surface)
                 items = self._build_message_items(
                     prompt, plugins=plugins, default_command=None,
-                    surface=surface, cid=None, model=model, effort=effort, cwd=cwd,
+                    surface=surface, cid=None, model=send_model, effort=effort, cwd=cwd,
                 )
             except (ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             cid, expected_identity = self.cli.start_cascade(
-                surface=surface, model=model, effort=effort, cwd=cwd,
+                surface=surface, model=send_model, effort=effort, cwd=cwd,
             )
             title_unconfirmed = False
             if cleaned_title:
@@ -843,7 +845,7 @@ class Antigravity:
                                                 expected_identity=expected_identity)
                 except (OSError, ValueError, BridgeUnavailable):
                     title_unconfirmed = True
-            self._send_prompt_or_items(cid, prompt, model=model, effort=effort, surface=surface, items=items,
+            self._send_prompt_or_items(cid, prompt, model=send_model, effort=effort, surface=surface, items=items,
                                        expected_identity=expected_identity)
             key = gateway_id(surface, cid)
             if model:
@@ -1259,8 +1261,9 @@ class Antigravity:
                 busy_msg='请等待 Antigravity 原生会话空闲后再设定目标',
             )
             try:
+                send_model = session['model'] or self.cli.default_planner_model(surface)
                 commands = self._commands_by_name(
-                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                    surface=surface, cid=cid, model=send_model, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
                 goal_cmd = commands.get('goal')
                 if not goal_cmd:
@@ -1268,7 +1271,7 @@ class Antigravity:
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             self._send_prompt_or_items(
-                cid, f'/goal {objective}', model=session['model'] or None, effort=session['effort'] or None, surface=surface,
+                cid, f'/goal {objective}', model=send_model, effort=session['effort'] or None, surface=surface,
                 turn_generation=turn_generation, before_send=begin_turn,
                 items=[{'item': {'slashCommand': {'info': dict(goal_cmd['info'])}}}, {'text': ' ' + objective}],
             )
@@ -1280,8 +1283,9 @@ class Antigravity:
                 busy_msg='请等待 Antigravity 原生会话空闲后再压缩上下文',
             )
             try:
+                send_model = session['model'] or self.cli.default_planner_model(surface)
                 commands = self._commands_by_name(
-                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                    surface=surface, cid=cid, model=send_model, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
                 compact_cmd = commands.get('compact')
                 if not compact_cmd:
@@ -1289,7 +1293,7 @@ class Antigravity:
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             self._send_prompt_or_items(
-                cid, '/compact', model=session['model'] or None, effort=session['effort'] or None, surface=surface,
+                cid, '/compact', model=send_model, effort=session['effort'] or None, surface=surface,
                 turn_generation=turn_generation, before_send=begin_turn,
                 items=[{'item': {'slashCommand': {'info': dict(compact_cmd['info'])}}}],
             )
@@ -1378,14 +1382,15 @@ class Antigravity:
                 return {'status': 'queued', 'id': item['id'], 'delivery': 'hook-' + mode}
             default_command = 'plan' if session.get('collaborationMode') == 'plan' else None
             try:
+                send_model = session['model'] or self.cli.default_planner_model(surface)
                 items = self._build_message_items(
                     prompt, plugins=plugins, default_command=default_command, scope_items=scope_items,
-                    surface=surface, cid=cid, model=session['model'] or None, effort=session['effort'] or None, cwd=row.get('cwd'),
+                    surface=surface, cid=cid, model=send_model, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
             except (OSError, ValueError, BridgeUnavailable) as exc:
                 raise ResumePreflightBlocked(str(exc)) from exc
             before_send = begin_turn if self.hooks and not waiting_by_cid.get(cid) and not self.hooks.has_pending_approvals(key) else None
-            self._send_prompt_or_items(cid, prompt, model=session['model'] or None, effort=session['effort'] or None,
+            self._send_prompt_or_items(cid, prompt, model=send_model, effort=session['effort'] or None,
                                        surface=surface, items=items, media=media,
                                        turn_generation=turn_generation, before_send=before_send)
             return {'status': 'accepted', 'delivery': 'native'}

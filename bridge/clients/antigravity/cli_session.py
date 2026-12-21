@@ -1092,6 +1092,9 @@ class AntigravityCli:
                     or err_obj.get('message')
                     or ''
                 ).strip()
+                if any('plan model not specified' in str(err_obj.get(key) or '').lower()
+                       for key in ('shortError', 'modelErrorMessage')):
+                    text = 'Antigravity 未指定可用模型，请选择模型后重新发送。'
             elif isinstance(err_obj, str):
                 text = err_obj.strip()
             else:
@@ -1919,11 +1922,27 @@ class AntigravityCli:
         return isinstance(alias, dict) and isinstance(alias.get('model'), str) and bool(alias['model'].strip())
 
 
+    def default_planner_model(self, surface):
+        """Use only the service's declared default, never the first row or a previous worker."""
+        status = self._internal_user_status(surface)
+        data = status.get('cascadeModelConfigData') if isinstance(status, dict) else None
+        override = data.get('defaultOverrideModelConfig') if isinstance(data, dict) else None
+        if not override:
+            return None  # Older services select the default themselves.
+        alias = override.get('modelOrAlias') if isinstance(override, dict) else None
+        model = _explicit_native_model(alias.get('model')) if isinstance(alias, dict) else ''
+        configs = data.get('clientModelConfigs')
+        matches = [row for row in configs if isinstance(row, dict) and isinstance(row.get('modelOrAlias'), dict)
+                   and row['modelOrAlias'].get('model') == model] if isinstance(configs, list) else []
+        if not model or override.get('disabled') or (matches and not any(map(self._is_enabled_model_row, matches))):
+            raise ValueError('Antigravity 默认模型不可用，请选择模型后重新发送。')
+        return model
+
     def _model(self, model, surface, effort=None, *, require_effort=False):
         if model is None:
             if effort:
                 raise ValueError('请先选择模型后再设置思考强度')
-            return None  # Preserve the original server's selected default.
+            return None
         explicit = _explicit_native_model(model)
         if explicit:
             if effort:

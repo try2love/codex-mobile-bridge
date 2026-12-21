@@ -552,6 +552,7 @@ class AntigravitySafetyTests(unittest.TestCase):
 
         with mock.patch('bridge.clients.antigravity.cli_session.endpoint', side_effect=find_endpoint), \
                 mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint'), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter.cli._opener, 'open', side_effect=respond):
             yield requests
 
@@ -788,6 +789,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         adapter = manager.adapters['antigravity']
         project = Path(self.temp.name)/'project'; project.mkdir()
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter.cli, 'start_cascade', side_effect=BridgeUnavailable('binding unknown')) as start:
             request = {'id': str(uuid.uuid4()), 'projectKey': 'app:'+str(project), 'firstMessage': 'first'}
             with mock.patch.object(adapter.store, 'discover_projects', return_value=[{'key': request['projectKey'], 'cwd': str(project), 'surface': 'app'}]):
@@ -1584,6 +1586,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         project.mkdir(parents=True, exist_ok=True)
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter.cli, 'slash_commands', return_value=cmds) as slash_mock, \
                 mock.patch.object(adapter.cli, 'catalog_models', return_value={'models': [{'id': 'm1', 'name': 'M1', 'nativeModel': 'MODEL_M1'}], 'userStatus': {}, 'notice': ''}), \
                 mock.patch.object(adapter.cli, 'send_user_message') as send_mock, \
@@ -1776,6 +1779,7 @@ class AntigravitySafetyTests(unittest.TestCase):
         with mock.patch.object(adapter.cli, 'available', return_value=True), \
                 mock.patch.object(adapter.cli, 'waiting_state_by_cid', return_value=({}, set())), \
                 mock.patch.object(adapter.cli, 'slash_commands', return_value=cmds), \
+                mock.patch.object(adapter.cli, 'user_status', return_value={}), \
                 mock.patch.object(adapter, 'account_scope', return_value='scope-1'), \
                 mock.patch.object(adapter.cli, 'catalog_models', return_value={'models': [], 'userStatus': {}, 'notice': ''}), \
                 mock.patch.object(adapter.cli, 'send_user_message') as send_mock:
