@@ -502,6 +502,23 @@ class RecoveryTests(unittest.TestCase):
         ipc._disconnect(old)  # A delayed old reader must not invalidate the replacement.
         self.assertEqual(ipc.client_id, client_id)
 
+    def test_uninstrumented_launch_skips_navigation_after_trying_the_current_owner(self):
+        session = self.bridge.session(THREAD)
+        self.bridge._disconnected()
+        with patch.object(self.bridge.accounts, 'desktop_initialization_required', return_value=True), \
+                patch('bridge.app.service.open_in_desktop', side_effect=AssertionError('no desktop navigation')):
+            with patch.object(self.bridge, '_attach') as attach:
+                with self.assertRaisesRegex(IPCError, '初始化连接'):
+                    self.bridge.rebuild_connection(THREAD)
+                attach.assert_called_once_with(session)
+                self.assertIn('初始化连接', session.view()['connectionError'])
+                self.assertFalse(session.activating)
+            with patch.object(self.bridge.ipc, 'reconnect', side_effect=IPCError('offline')):
+                with self.assertRaisesRegex(IPCError, '初始化连接'):
+                    self.bridge.rebuild_connection(THREAD)
+            self.assertTrue(self.bridge.rebuild_connection(THREAD).connected)
+            self.assertIsNone(session.view()['connectionError'])
+
     def test_unreachable_owner_finishes_with_remote_rebuild_available(self):
         session = self.bridge.session(THREAD)
         self.bridge._disconnected()

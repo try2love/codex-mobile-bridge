@@ -44,6 +44,19 @@ class ClientLifecycleTests(unittest.TestCase):
         self.assertTrue(client['canInitializeDesktop'])
         self.assertTrue(client['confirmTaskState'])
 
+    def test_external_relaunch_is_actionable_only_for_a_disconnected_native_desktop(self):
+        self.running = True
+        self.bridge.desktop_connection_ready = Mock(return_value=False)
+        self.accounts.desktop_runtime_status = Mock(return_value={'supported': True, 'preparation': {
+            'state': 'waiting', 'launcherMissing': True, 'taskStateUnavailable': True}})
+        client = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertTrue(client['desktopInitializationRequired'])
+        self.assertTrue(client['confirmTaskState'])
+        self.assertIn('接入组件', client['reason'])
+        self.bridge.desktop_connection_ready.return_value = True
+        client = self.manager.clients(refresh=True)['clients'][0]['entries'][0]
+        self.assertFalse(client.get('desktopInitializationRequired'))
+
     def test_codex_initialization_failure_is_visible_even_when_transport_is_connected(self):
         self.running=True
         self.bridge.desktop_connection_ready=Mock(return_value=True)

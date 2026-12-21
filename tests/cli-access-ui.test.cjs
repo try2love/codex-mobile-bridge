@@ -186,6 +186,27 @@ test('disconnected native Desktop chat offers initialization and keeps CLI and r
  ctx.renderState({...view,access:{source:'cli',runtime:'cli'}});assert.equal($('initialize-codex').hidden,true);
  ctx.currentHost='remote:fixture';ctx.renderState(view);assert.equal($('initialize-codex').hidden,true);
 });
+test('a verified missing launcher directs local desktop chats to initialization only',()=>{
+ const {ctx,$}=fixture(),client={id:'codex',canInitializeDesktop:true,desktopInitializationRequired:true};
+ ctx.clientNavigation.managementClients=()=>[client];
+ const view={connected:false,status:'idle',requests:[],submissions:[],historyComplete:true,rebuildRecommended:true,
+   access:{source:'desktop',runtime:'desktop',canReconnect:true}};
+ ctx.renderState(view);
+ assert.equal($('reconnect').hidden,true);assert.equal($('initialize-codex').hidden,false);
+ assert.match($('notice-text').textContent,/核对桌面任务后初始化连接/);
+ ctx.currentHost='remote:fixture';ctx.renderState(view);
+ assert.equal($('reconnect').hidden,false);assert.equal($('initialize-codex').hidden,true);
+ ctx.currentHost='local';ctx.renderState({...view,access:{source:'cli',runtime:'cli',canReconnect:true}});
+ assert.equal($('reconnect').hidden,false);assert.equal($('initialize-codex').hidden,true);
+ ctx.currentHost='local';ctx.renderState(view);
+ ctx.clientNavigation.provider='codex';ctx.renderSourceFilter=()=>{};ctx.listSource='all';
+ vm.runInContext(extract('clientNavigation.onClientStates=', 'desktopSessions.onListEnter='),ctx);
+ client.enabled=true;client.desktopInitializationRequired=false;
+ ctx.clientNavigation.onClientStates([client]);
+ assert.equal($('reconnect').hidden,false);assert.match($('notice-text').textContent,/建议重建连接/);
+ client.desktopInitializationRequired=true;ctx.clientNavigation.onClientStates([client]);
+ assert.equal($('reconnect').hidden,true);assert.match($('notice-text').textContent,/核对桌面任务后初始化连接/);
+});
 test('desktop router failure offers explicit rebuild and keeps failure plus draft visible',async()=>{
   const {ctx,$}=fixture(),view={host:'local',connected:false,status:'idle',requests:[],submissions:[],historyComplete:true,rebuildRecommended:true,access:{source:'desktop',canReconnect:true}};
   $('message').value='unsent draft';ctx.renderState(view);

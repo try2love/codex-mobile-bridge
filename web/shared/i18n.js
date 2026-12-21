@@ -663,6 +663,7 @@ const en={
 "初始化连接":"Initialize connection",
 "普通启动自动接入已登记。":"Automatic connection on normal launch is registered.",
 "本次 Codex 已加载接入组件。":"This Codex process has loaded the connection component.",
+"本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。":"Codex started without the connection component. Check your desktop tasks before initializing the connection.",
 "接入组件尚未加载；下次启动 Codex 时生效。":"The connection component is not loaded yet; it takes effect when Codex next starts.",
 "正在加载 Codex 接入组件。":"Loading the Codex connection component.",
 "本次 Codex 接入尚未核验，请检查连接状态。":"The connection for this Codex process has not been verified. Check the connection status.",

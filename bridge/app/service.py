@@ -81,6 +81,10 @@ from bridge.clients.codex.remote import upload_file
 DESKTOP_SNAPSHOT_TIMEOUT = 1.5
 
 
+class DesktopInitializationRequired(IPCError):
+    """The running App needs an explicit, task-checked initialization."""
+
+
 class SubmissionRejected(ValueError):
     """The request was rejected before any submission was recorded or sent."""
 
@@ -4196,6 +4200,18 @@ class Bridge:
             if gate is not None:
                 gate.release()
 
+    def _check_desktop_launcher(self, session):
+        if (self.host != 'local' or session.origin != 'desktop' or session.connected or session.desktop_stream_error
+                or not self.accounts.desktop_initialization_required()):
+            return
+        with session.condition:
+            if session.connected:
+                return
+            session.error = '本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。'
+            session.rebuild_recommended = False
+            session.changed()
+            raise DesktopInitializationRequired(session.error)
+
     @operation
     def rebuild_connection(self, thread_id):
         session = self.session(thread_id, background=True, attach=False)
@@ -4215,7 +4231,11 @@ class Bridge:
             self._rebuild_desktop_transport()
             rebuilt = True
             return self.activate(thread_id, _transport_rebuilt=True)
+        except DesktopInitializationRequired:
+            raise
         except IPCError as exc:
+            if not rebuilt:
+                self._check_desktop_launcher(session)
             with session.condition:
                 if session.connected:
                     return session
@@ -4397,6 +4417,7 @@ class Bridge:
                         finally:
                             with session.condition:
                                 session.native_attaching = False
+                self._check_desktop_launcher(session)
                 if session.last_activation is not None and time.monotonic() - session.last_activation < 20:
                     raise IPCError(session.error or '桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 session.last_activation = time.monotonic()
@@ -4412,7 +4433,11 @@ class Bridge:
                 if not session.connected:
                     raise IPCError('桌面仍在加载此聊天；操作未发送，请稍后重试。')
                 return session
+            except DesktopInitializationRequired:
+                raise
             except IPCError as exc:
+                if replace_transport and not _transport_rebuilt:
+                    self._check_desktop_launcher(session)
                 with session.condition:
                     session.rebuild_recommended = not session.desktop_stream_error and session.origin == 'desktop' and self.host == 'local'
                     if session.desktop_stream_error:

@@ -1008,6 +1008,25 @@ def connect(home, cli):
         raise AppServerUnavailable('Codex 原生共享连接尚未就绪，可在账号管理中查看自动准备状态；不会另起运行时重试写入') from exc
 
 
+def launcher_absent(home, app):
+    """Confirm the audited App is still running and no shared writer can own it."""
+    if (takeover_disabled(home) or (settings(home) or {}).get('application') != app['image']
+            or process_identity(app['pid']) != app):
+        return False
+    active = directory(home) / 'active.json'
+    if active.exists() or active.is_symlink():
+        # A forced external exit can leave a record behind. A bad handshake
+        # does not prove absence: require positive evidence of the old exit.
+        old = _read(active)
+        if (old.get('home') != str(Path(home).resolve()) or old.get('version') != VERSION
+                or not old.get('runtime') or old.get('app') == app):
+            return False
+        require_inactive(old)
+        if _read(active) != old:
+            return False
+    return process_identity(app['pid']) == app
+
+
 def hosted_endpoint(home):
     """An authenticated, live hosted record selects the new control transport."""
     if takeover_disabled(home):

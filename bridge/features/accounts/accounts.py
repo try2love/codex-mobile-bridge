@@ -251,6 +251,7 @@ class Accounts:
         self.login_cancel = threading.Event()
         self.thread = None
         self.desktop_preparation = {'state': 'idle'}
+        self.unattached_desktop = None
         self.launch_registration = None
 
     @property
@@ -435,6 +436,17 @@ class Accounts:
             return {'phase': 'idle'} if field == 'error' else {'state': 'idle'}
         return record
 
+    def desktop_initialization_required(self):
+        """A missing launch override only describes the exact App we audited."""
+        identity = self.unattached_desktop
+        if not identity or not self.desktop_preparation.get('launcherMissing'):
+            return False
+        from bridge.clients.codex.desktop_runtime import launcher_absent
+        try:
+            return launcher_absent(self.home, identity)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
     def desktop_runtime_status(self):
         supported = sys.platform in ('darwin', 'win32', 'linux') and getattr(self.bridge, 'host', 'local') == 'local'
         if supported and sys.platform == 'linux':
@@ -442,6 +454,8 @@ class Accounts:
             application = self.index.get('desktopExecutable') or DesktopApp.discover(self.runtime)
             supported = bool(application and supported_layout(application))
         result = {'supported': supported, 'configured': False, 'preparation': self._visible_task_status(dict(self.desktop_preparation), 'reason')}
+        if result['preparation'].get('launcherMissing') and not self.desktop_initialization_required():
+            result['preparation'].pop('launcherMissing')
         if supported:
             from bridge.clients.codex.desktop_runtime import settings, takeover_disabled
             try:
@@ -1406,13 +1420,15 @@ class Accounts:
             if any(identity['image'] != os.path.normcase(str(app.executable)) for identity in identities.values()):
                 raise ValueError('Codex 桌面进程身份已变化，请重新初始化连接')
             launch_commands = commands(main) if main else {}
+            missing_launcher = False
             for pid, identity in identities.items():
                 record = ({'processStartTime': str(identity['created'])} if sys.platform == 'win32' else
                           {'processIdentity': {'bootId': identity['bootId'], 'startTicks': identity['birth'][0]}} if sys.platform == 'linux' else
                           {'processIdentity': {'uniqueId': identity['birth'][0], 'startSeconds': identity['started'][0],
                                                'startMicroseconds': identity['started'][1]}})
                 environment, _ = read_process_environment(pid, record, app.executable,
-                    ('CODEX_HOME', 'CODEX_SQLITE_HOME', 'CODEX_ELECTRON_USER_DATA_PATH', 'HOME', 'USERPROFILE'))
+                    ('CODEX_HOME', 'CODEX_SQLITE_HOME', 'CODEX_ELECTRON_USER_DATA_PATH', 'HOME', 'USERPROFILE', 'CODEX_CLI_PATH'))
+                missing_launcher = not environment.get('CODEX_CLI_PATH')
                 user_home = environment.get('USERPROFILE' if sys.platform == 'win32' else 'HOME') or Path.home()
                 home = Path(environment.get('CODEX_HOME') or Path(user_home)/'.codex').resolve()
                 sqlite_home = Path(environment.get('CODEX_SQLITE_HOME') or home).resolve()
@@ -1422,7 +1438,7 @@ class Accounts:
                     raise ValueError('运行中的 Codex 使用其他配置目录，不能初始化此接入')
                 if process_identity(pid) != identity:
                     raise ValueError('Codex 桌面进程身份已变化，请重新初始化连接')
-            return state, identities
+            return state, identities, missing_launcher
 
         try:
             with self.gate, self.bridge.account.lock, initialization_lock(self.home):
@@ -1464,7 +1480,7 @@ class Accounts:
                         if settings(self.home) is not None:
                             raise
                         preparation_error = exc
-                state, identities = observed()
+                state, identities, missing_launcher = observed()
                 if automatic and not state['running'] and not allow_cold_start:
                     self.desktop_preparation = {'state': 'waiting', 'reason': '等待 Codex 启动后自动恢复原生连接'}
                     return True
@@ -1479,6 +1495,9 @@ class Accounts:
                     if getattr(exc, 'ssh_host', None):
                         audit['auditHostId'] = exc.ssh_host
                     if automatic:
+                        if missing_launcher and prior and prior['state'] == 'complete' and 'auditHostId' not in audit:
+                            self.unattached_desktop = next(iter(identities.values()))
+                            audit['launcherMissing'] = True
                         self.desktop_preparation = {'state': 'waiting', 'reason': str(exc), **audit}
                         return True
                     if not acknowledged:
@@ -1492,7 +1511,7 @@ class Accounts:
                         raise
                     self.desktop_preparation = {'state': 'waiting', 'reason': str(exc)}
                     return True
-                current, current_identities = observed()
+                current, current_identities, _ = observed()
                 if identities != current_identities or set(state['pids']) != set(current['pids']):
                     raise ValueError('Codex 桌面进程已变化，请重新初始化连接')
                 if not preparation_error and self.runtime != runtime:

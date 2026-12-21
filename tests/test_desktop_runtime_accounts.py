@@ -300,6 +300,57 @@ class DesktopRuntimeAccountsTests(unittest.TestCase):
         self.mocks['stop'].assert_called_once()
         self.app.start.assert_called_once()
 
+    def test_external_relaunch_without_launcher_offers_initialization_only_for_same_process(self):
+        self.mocks['connect'].return_value = None
+        self.mocks['settings'].return_value = {'application': self.identity['image']}
+        self.bridge.assert_desktop_idle.side_effect = TaskStateUnavailable('unknown')
+        desktop_runtime.record_preparation(self.home, 'previous', complete=True)
+        for platform, module, birth in (('win32', 'windows', {'created': 42}), ('darwin', 'macos', {}),
+                                        ('linux', 'linux', {'bootId': 'boot'})):
+            with self.subTest(platform=platform), patch.object(accounts_module, 'sys', SimpleNamespace(platform=platform)), \
+                    patch('bridge.platforms.'+module+'.codex_daemon_env.read_process_environment') as environment, \
+                    patch('bridge.platforms.'+module+'.desktop.commands', return_value={41: str(self.app.executable)}):
+                self.mocks['identity'].return_value = {**self.identity, **birth}
+                self.mocks['inspect'].side_effect = [self.running, self.running]
+                environment.return_value = ({'CODEX_HOME': str(self.home)}, None)
+                self.assertTrue(self.manager.prepare_desktop_runtime(self.app, allow_cold_start=False))
+                self.assertIn('CODEX_CLI_PATH', environment.call_args.args[3])
+                self.assertTrue(self.manager.desktop_initialization_required())
+                public = self.manager.desktop_runtime_status()['preparation']
+                self.assertTrue(public['launcherMissing'])
+                self.assertTrue(public['taskStateUnavailable'])
+                self.assertNotIn('pid', json.dumps(public))
+                with patch.object(desktop_runtime, 'takeover_disabled', return_value=True):
+                    self.assertFalse(self.manager.desktop_initialization_required())
+                self.mocks['identity'].return_value = {**self.identity, 'birth': [999, 0]}
+                self.assertFalse(self.manager.desktop_initialization_required())
+                self.assertNotIn('launcherMissing', self.manager.desktop_runtime_status()['preparation'])
+                self.mocks['identity'].return_value = {**self.identity, **birth}
+                environment.return_value = ({'CODEX_HOME': str(self.home), 'CODEX_CLI_PATH': '/other/cli'}, None)
+                self.assertTrue(self.manager.prepare_desktop_runtime(self.app, allow_cold_start=False))
+                self.assertFalse(self.manager.desktop_initialization_required())
+        self.mocks['stop'].assert_not_called()
+        self.mocks['configure'].assert_not_called()
+        self.app.start.assert_not_called()
+
+    def test_external_relaunch_does_not_mistake_a_live_or_pending_writer_for_a_stale_record(self):
+        self.manager.unattached_desktop = self.identity
+        self.manager.desktop_preparation = {'state': 'waiting', 'launcherMissing': True}
+        self.mocks['settings'].return_value = {'application': self.identity['image']}
+        active = desktop_runtime.private_directory(desktop_runtime.directory(self.home)) / 'active.json'
+        previous = {'home': str(self.home.resolve()), 'app': {'pid': 17}, 'version': desktop_runtime.VERSION,
+                    'ready': True, 'runtime': {'pid': 33}}
+        desktop_runtime._write(active, json.dumps(previous))
+        with patch.object(desktop_runtime, 'runtime_alive', return_value=True) as alive:
+            self.assertFalse(self.manager.desktop_initialization_required())
+            alive.return_value = False
+            self.assertTrue(self.manager.desktop_initialization_required())
+            self.assertEqual(json.loads(active.read_text()), previous)
+            desktop_runtime._write(active, json.dumps({**previous, 'app': self.identity}))
+            self.assertFalse(self.manager.desktop_initialization_required())
+            desktop_runtime._write(active, json.dumps({**previous, 'ready': False, 'runtime': None}))
+            self.assertFalse(self.manager.desktop_initialization_required())
+
     def test_startup_busy_and_unknown_tasks_defer_without_blocking_account_state(self):
         self.mocks['connect'].return_value = None
         original = dict(self.manager.state)

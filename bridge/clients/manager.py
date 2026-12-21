@@ -3829,6 +3829,9 @@ class DesktopSessions:
                     elif row['canInitializeDesktop'] and not row['connected']:
                         row.update(setupStatus='needs-initialization', reason=preparation.get('reason') or
                                    operation.get('error') or 'Codex 尚未建立原生连接，可初始化连接。')
+                        if row['running'] and preparation.get('launcherMissing') and not runtime_status.get('disabled'):
+                            row.update(desktopInitializationRequired=True,
+                                       reason='本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。')
                     if (operation.get('operation') == 'desktopRuntime' and operation.get('phase') == 'failed'
                             and operation.get('error')):
                         row['reason'] = operation['error']

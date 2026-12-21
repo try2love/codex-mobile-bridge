@@ -140,6 +140,9 @@ test('automatic native preparation stays passive and offers unknown-task recover
  assert.match(ui.panel.runtimeStatus.textContent,/自动检查/);assert.equal(ui.requests.length,0);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,preparation:{state:'waiting',taskStateUnavailable:true}}});
  assert.match(ui.panel.runtimeStatus.textContent,/空闲后自动准备/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
+ ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'waiting',taskStateUnavailable:true,launcherMissing:true,reason:'检查任务'}}});
+ assert.match(ui.panel.runtimeStatus.textContent,/未加载接入组件.*检查任务/);
+ assert.doesNotMatch(ui.panel.runtimeStatus.textContent,/现有聊天可继续使用/);assert.equal(ui.panel.forceInitializeRuntime.hidden,false);
  ui.panel.accept({...ui.value(),desktopRuntime:{supported:true,configured:true,preparation:{state:'ready'}}});
  assert.match(ui.panel.runtimeStatus.textContent,/准备好/);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
  assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.initializeRuntime.disabled,true);

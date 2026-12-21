@@ -485,6 +485,9 @@ class AccountsPanel {
     const runtime=value.desktopRuntime||{};this.desktopRuntime.hidden=runtime.supported!==true||value.scope==='profile';
     const preparation=runtime.preparation||{};
     this.runtimeStatus.textContent=this.text(runtime.error||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
+    const missingLauncher=preparation.launcherMissing===true&&!runtime.disabled&&!runtime.error;
+    if(missingLauncher)this.runtimeStatus.textContent=this.text('本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。')+
+      (preparation.reason?' '+this.text(preparation.reason):'');
     const registration=runtime.launchRegistration;
     const registrationError=registration?.error||(registration?.state==='unchecked'?registration.lastError:null)||preparation.ordinaryLaunchError;
     this.runtimeRegistration.hidden=runtime.disabled===true||!registration&&!registrationError;
@@ -493,7 +496,7 @@ class AccountsPanel {
       ?this.text(runtime.currentLaunch||preparation.state==='ready'?'普通启动自动接入已登记。':'普通启动自动接入已登记；下次启动 Codex 时生效。')
       :registrationError?this.text(preparation.state==='ready'?'当前连接可用，但普通启动自动接入尚未就绪。':'普通启动自动接入尚未就绪。')+' '+this.text(registrationError)
       :this.text('正在核验普通启动自动接入。');
-    if(runtime.disabled!==true&&runtime.currentLaunch){
+    if(runtime.disabled!==true&&runtime.currentLaunch&&!missingLauncher){
       const loaded=({loaded:'本次 Codex 已加载接入组件。','not-loaded':'接入组件尚未加载；下次启动 Codex 时生效。',starting:'正在加载 Codex 接入组件。',unavailable:'本次 Codex 接入尚未核验，请检查连接状态。'})[runtime.currentLaunch.state];
       if(loaded){this.runtimeRegistration.hidden=false;this.runtimeRegistration.textContent+=' '+this.text(loaded);}
     }
