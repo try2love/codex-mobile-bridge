@@ -121,7 +121,7 @@ def ordinary_run(configuration, arguments):
     if hashlib.sha256(helper.read_bytes()).hexdigest() != helper.parent.name:
         raise ValueError('普通启动分派器身份已变化')
     parent = process_identity(dispatcher['parent'])
-    selected_app = codex_launch.selected_application(parent['image'], record)
+    selected_app = codex_launch.selected_application(parent['image'], record, pid=parent['pid'])
     from .desktop_runtime import takeover_disabled
     disabled = takeover_disabled(home)
     from .desktop_runtime_selection import active_cli

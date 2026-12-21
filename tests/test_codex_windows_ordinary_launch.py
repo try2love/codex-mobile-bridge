@@ -131,6 +131,36 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             pause.assert_called_once_with(self.home,self.record['applicationUserModelId'])
             share.assert_not_called()
 
+    def test_store_update_with_an_extra_activation_still_yields_for_native_download(self):
+        from bridge.platforms.windows import discovery_ext
+        folder = self.home/'Updated'
+        gui = folder/'app/ChatGPT.exe'
+        gui.parent.mkdir(parents=True)
+        gui.touch()
+        resources = gui.parent/'resources'
+        resources.mkdir()
+        (resources/'app.asar').touch()
+        (resources/'codex.exe').touch()
+        (folder/'AppxManifest.xml').write_text(
+            '<Package xmlns:p="urn:activation"><Applications>'
+            '<Application Id="Tool" Executable="app/ChatGPT.exe" p:Parameters="--another-mode">'
+            '<VisualElements/></Application>'
+            '<Application Id="App" Executable="app/ChatGPT.exe"><VisualElements/></Application>'
+            '</Applications></Package>')
+        inventory = {'packages': [{'Name':'OpenAI.Codex', 'InstallLocation':str(folder),
+                                   'PackageFamilyName':self.config['sandboxFamily']}]}
+        self.parent['image'] = os.path.normcase(str(gui))
+        path = self.invoke()
+        with patch.object(discovery_ext, 'windows_installations', return_value=inventory), \
+                patch('bridge.platforms.windows.discovery.installed_runtime', return_value=None), \
+                patch.object(runtime, 'prepare_store_update') as release, \
+                patch.object(windows, 'run') as share, patch.object(windows, '_write') as write:
+            with self.assertRaises(PermissionError):
+                windows.ordinary_run(path, ['app-server'])
+            release.assert_called_once_with(self.home, self.record['applicationUserModelId'])
+            share.assert_not_called()
+            write.assert_not_called()
+
     def test_store_transition_only_yields_for_verified_package_without_matching_runtime(self):
         entry = self.record['applicationUserModelId']
         other = self.home/'updated'/'ChatGPT.exe'
@@ -260,6 +290,8 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
         def read(path):
             return record or self.record if Path(path).name == 'ordinary-launch.json' else selected
         patches = [patch.object(windows, 'directory', return_value=self.root),
+                   patch.object(codex_launch, 'process_application_user_model_id',
+                                return_value=self.record['applicationUserModelId']),
                    patch.object(windows, '_read', side_effect=read),
                    patch.object(windows, 'process_identity', side_effect=lambda pid:
                        self.dispatcher if pid in (os.getppid(),4) else self.parent),
@@ -276,6 +308,20 @@ class WindowsOrdinaryLaunchTests(unittest.TestCase):
             self.assertEqual(windows.ordinary_run(path, ['app-server','--new-feature']),17)
             self.assertEqual(call.call_args.args[0],[str(self.cli),'app-server','--new-feature'])
             share.assert_not_called()
+
+    def test_same_image_different_or_unverified_activation_never_owns_the_writer(self):
+        path = self.invoke()
+        for actual in ('OpenAI.Codex_fixture!Alternate', ''):
+            with self.subTest(actual=actual), \
+                    patch.object(codex_launch, 'process_application_user_model_id', return_value=actual) as query, \
+                    patch.object(windows.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+                    patch.object(windows.subprocess, 'call', return_value=0) as native, \
+                    patch.object(windows, '_write') as write, patch.object(windows, 'run') as share:
+                self.assertEqual(windows.ordinary_run(path, ['app-server']), 0)
+                query.assert_called_once_with(self.parent['pid'])
+                self.assertEqual(native.call_args.args[0], [str(self.cli), 'app-server'])
+                write.assert_not_called()
+                share.assert_not_called()
 
     def test_selected_app_uses_the_verified_dispatcher_chain(self):
         path = self.invoke()

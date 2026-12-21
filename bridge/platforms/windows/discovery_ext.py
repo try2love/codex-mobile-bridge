@@ -158,8 +158,14 @@ def legacy_package_application(executable, current):
     return {'executable': str(old), 'packageFamilyName': family, 'applicationUserModelId': aumid}
 
 
+def _has_parameters(element):
+    # Application and extension parameters can use different manifest namespaces.
+    return any(key.rsplit('}', 1)[-1] == 'Parameters' and value.strip()
+               for key, value in element.attrib.items())
+
+
 def _package_entries(folder, binaries):
-    """Prefer a package's visible GUI entry over adjacent launch shims/helpers."""
+    """Resolve one default activation per GUI image, independent of XML order."""
     try:
         with (folder/'AppxManifest.xml').open('rb') as stream:
             content = stream.read(1024 * 1024 + 1)
@@ -167,9 +173,10 @@ def _package_entries(folder, binaries):
             return
         manifest = ET.fromstring(content)
         names = {name.casefold() for name in binaries}
+        defaults = {}
         for app in manifest.findall('{*}Applications/{*}Application'):
             visual = app.find('{*}VisualElements')
-            if visual is None or visual.get('AppListEntry', '').casefold() == 'none':
+            if visual is None or visual.get('AppListEntry', '').casefold() == 'none' or _has_parameters(app):
                 continue
             relative = PureWindowsPath(app.get('Executable', ''))
             if (relative.drive or relative.root or '..' in relative.parts or
@@ -177,7 +184,11 @@ def _package_entries(folder, binaries):
                 continue
             candidate = folder.joinpath(*relative.parts)
             if _electron(candidate):
-                yield candidate, app.get('Id', '')
+                defaults.setdefault(relative, set()).add(app.get('Id', ''))
+        # An executable path alone cannot disambiguate multiple default entries.
+        for relative, identifiers in defaults.items():
+            if len(identifiers) == 1:
+                yield folder.joinpath(*relative.parts), next(iter(identifiers))
     except (OSError, ValueError, ET.ParseError):
         return
 
@@ -199,6 +210,30 @@ def application_user_model_id(executable):
             if candidate.resolve() == executable and re.fullmatch(r'[A-Za-z0-9._-]+', identifier):
                 matches.add(family+'!'+identifier)
     return next(iter(matches)) if len(matches) == 1 else ''
+
+
+def process_application_user_model_id(pid):
+    """Read the actual package activation without inspecting the command line."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    query = kernel.GetApplicationUserModelId
+    query.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint32), wintypes.LPWSTR]
+    query.restype = wintypes.LONG
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ''
+    try:
+        length = ctypes.c_uint32()
+        if query(handle, ctypes.byref(length), None) != 122 or not length.value:  # ERROR_INSUFFICIENT_BUFFER
+            return ''
+        value = ctypes.create_unicode_buffer(length.value)
+        return value.value if query(handle, ctypes.byref(length), value) == 0 else ''
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def _read_app_execution_link(path):
@@ -258,12 +293,14 @@ def application_execution_alias(executable):
             manifest = ET.fromstring(content)
             for app in manifest.findall('{*}Applications/{*}Application'):
                 relative = PureWindowsPath(app.get('Executable', ''))
-                if (app.get('Id') != identifier or relative.drive or relative.root or '..' in relative.parts
+                if (app.get('Id') != identifier or _has_parameters(app)
+                        or relative.drive or relative.root or '..' in relative.parts
                         or folder.joinpath(*relative.parts).resolve() != executable):
                     continue
                 for extension in app.findall('{*}Extensions/{*}Extension'):
                     target = PureWindowsPath(extension.get('Executable', app.get('Executable', '')))
-                    if (extension.get('Category') != 'windows.appExecutionAlias' or target != relative):
+                    if (extension.get('Category') != 'windows.appExecutionAlias' or target != relative
+                            or _has_parameters(extension)):
                         continue
                     for entry in extension.findall('{*}AppExecutionAlias/{*}ExecutionAlias'):
                         name = entry.get('Alias', '')

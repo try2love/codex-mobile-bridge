@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bridge.clients.discovery import discover_clients
+from bridge.platforms.windows import discovery_ext
 
 
 class WindowsDiscoveryTests(unittest.TestCase):
@@ -72,6 +73,32 @@ class WindowsDiscoveryTests(unittest.TestCase):
         self.assertEqual(rows['codex']['executable'], str(gui))
         self.assertEqual(rows['codex']['applicationUserModelId'], 'OpenAI.Codex_fixture!App')
         self.assertNotEqual(rows['codex']['executable'], str(helper))
+
+    def test_shared_executable_uses_only_the_unambiguous_default_activation(self):
+        gui = self.executable('Store/Package/app/ChatGPT.exe')
+        folder = gui.parent.parent
+        inventory = {'packages': [{'Name': 'OpenAI.Codex', 'InstallLocation': str(folder),
+                                   'PackageFamilyName': 'OpenAI.Codex_fixture'}]}
+
+        def entry(name, parameters=''):
+            return (f'<Application Id="{name}" Executable="app/ChatGPT.exe" {parameters}>'
+                    '<VisualElements/></Application>')
+
+        main = entry('Renamed.Desktop')
+        extra = entry('Second', 'u:Parameters="--another-mode"')
+        tool = entry('Third', 'Parameters="--tool"')
+        for entries, expected in (
+                ([main, extra], 'OpenAI.Codex_fixture!Renamed.Desktop'),
+                ([extra, tool, main], 'OpenAI.Codex_fixture!Renamed.Desktop'),
+                ([main, entry('AlsoDefault'), extra], ''),
+                ([tool, extra], ''), ([extra], '')):
+            with self.subTest(entries=entries), \
+                    patch.object(discovery_ext, 'windows_installations', return_value=inventory):
+                (folder/'AppxManifest.xml').write_text(
+                    '<Package xmlns="urn:appx" xmlns:u="urn:future"><Applications>'
+                    + ''.join(entries) + '</Applications></Package>')
+                self.assertEqual(self.scan(inventory)['codex'].get('applicationUserModelId', ''), expected)
+                self.assertEqual(discovery_ext.application_user_model_id(gui), expected)
 
     def test_aumid_requires_valid_family_and_visible_manifest_identifier(self):
         gui = self.executable('Store/App/app/ChatGPT.exe')

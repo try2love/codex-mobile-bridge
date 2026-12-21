@@ -53,6 +53,25 @@ class WindowsClaudeBackgroundLaunch(unittest.TestCase):
                 read.return_value = bad
                 self.assertIsNone(windows_discovery.application_execution_alias(self.executable))
 
+    def test_secondary_activation_and_alias_parameters_are_not_desktop_aliases(self):
+        self.manifest()
+        path = self.folder/'AppxManifest.xml'
+        original = path.read_text()
+        secondary = ('<Application Id="Other" Executable="app/Claude.exe" Parameters="--special">'
+                     '<VisualElements/></Application>')
+        inventory = {'packages': [{'Name': 'Claude', 'InstallLocation': str(self.folder),
+                                   'PackageFamilyName': 'Claude_fixture'}]}
+        with patch.dict(os.environ, {'LOCALAPPDATA': str(self.root/'Local')}), \
+             patch.object(windows_discovery, 'windows_installations', return_value=inventory), \
+             patch.object(windows_discovery, '_read_app_execution_link', return_value=self.link()) as read:
+            path.write_text(original.replace('</Applications>', secondary+'</Applications>'))
+            self.assertEqual(windows_discovery.application_execution_alias(self.executable), self.alias)
+            read.return_value = self.link(app_id='Claude_fixture!Other')
+            self.assertIsNone(windows_discovery.application_execution_alias(self.executable))
+            read.return_value = self.link()
+            path.write_text(original.replace('<Extension ', '<Extension Parameters="--special" '))
+            self.assertIsNone(windows_discovery.application_execution_alias(self.executable))
+
     def test_unregistered_package_cannot_borrow_an_alias(self):
         self.manifest()
         with patch.object(windows_discovery, 'windows_installations', return_value={}), \

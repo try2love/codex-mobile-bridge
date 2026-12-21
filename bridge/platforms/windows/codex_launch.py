@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from . import local_service
-from .discovery_ext import application_user_model_id
+from .discovery_ext import application_user_model_id, process_application_user_model_id
 
 
 KEY = 'CODEX_CLI_PATH'
@@ -166,9 +166,12 @@ def registered_cli(record):
     return str(cli.resolve())
 
 
-def selected_application(application, record):
+def selected_application(application, record, *, pid=None):
     application = Path(application).resolve()
+    identity = record.get('applicationUserModelId')
+    # Separate launch modes can share the same image, including after an update.
+    if identity and pid is not None and process_application_user_model_id(pid) != identity:
+        return False
     if os.path.normcase(str(application)) == record['application']:
         return True
-    identity = record.get('applicationUserModelId')
     return bool(identity and application_user_model_id(application) == identity)
