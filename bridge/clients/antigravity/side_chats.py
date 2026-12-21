@@ -18,6 +18,12 @@ def _valid(value):
         return False
 
 
+def parent_refs(summary):
+    meta = summary.get('trajectoryMetadata')
+    return [source[key] for source in (summary, meta) if isinstance(source, dict)
+            for key in ('parentCascadeId', 'parentConversationId') if source.get(key)]
+
+
 def index(summaries):
     """Keep the minimum evidence needed for an unambiguous, source-local relationship."""
     owners, parents, children = {}, {}, {}
@@ -45,7 +51,7 @@ def index(summaries):
         steps = row.get('stepCount')
         if type(steps) is not int or steps <= 0 or not workspace:
             continue
-        if row.get('trajectoryType') == PARENT and not meta.get('parentConversationId') and not meta.get('parentCascadeId'):
+        if row.get('trajectoryType') == PARENT and not parent_refs(row):
             parents[cid] = workspace
         elif row.get('trajectoryType') == CHILD:
             children[cid] = {'workspace': workspace, 'stepCount': steps,
@@ -59,7 +65,7 @@ def index(summaries):
         if len(claims) != 1 or child not in children:
             continue
         parent = next(iter(claims))
-        if parent not in parents:
+        if parent not in parents or any(ref != parent for ref in parent_refs(summaries[child])):
             continue
         titles = summaries[parent]['annotations'].get('sideQuestionTitles')
         title = titles.get(child) if isinstance(titles, dict) else None
@@ -85,6 +91,8 @@ def _workspace(cli, parent, parents):
 
 def binding(cli, store, row, *, evidence=None):
     """Only a validated App child may borrow the parent's project, never its send target."""
+    if row.get('surfaceDirKey') != 'app' or row.get('archived'):
+        return None
     parents, children = cli.side_chat_index() if evidence is None else evidence
     child = children.get(row['nativeId'])
     if not child:

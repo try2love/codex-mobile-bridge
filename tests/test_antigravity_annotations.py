@@ -186,6 +186,11 @@ class AntigravityAnnotationTests(unittest.TestCase):
 
     def test_permission_unknown_or_managed_never_raises_privileges(self):
         adapter, sid, summary, policy, writes = self.permission_fixture()
+        for extra in ({'killed': True}, {'parentCascadeId': 'another'},
+                      {'trajectoryMetadata': {'parentConversationId': 'another'}}):
+            with mock.patch.dict(summary, extra):
+                with self.assertRaises(ResumePreflightBlocked):
+                    adapter.call('access', sid, {'mode': 'native-request-review'})
         for key, value in [('adminControlsApplied', True), ('permissionsV2', False),
                            ('effectivePermissionPreset', 'AGENT_PERMISSION_PRESET_FUTURE')]:
             with mock.patch.dict(policy, {key: value}):

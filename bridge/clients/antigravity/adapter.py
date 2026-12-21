@@ -1109,15 +1109,22 @@ class Antigravity:
         if action == 'detail':
             background = body.get('background') is True
             history_before = bool(body.get('historyBefore'))
+            notice = '原生服务未连接，可继续阅读历史和编辑草稿；发送及模型设置暂不可用。' if session['readOnly'] else ''
             if surface == 'app' and not session['readOnly'] and isinstance(self.cli, AntigravityCli):
                 if row.get('runtimeKnown') is False:
                     child = side_chats.binding(self.cli, self.store, row)
                     if child:
+                        row = child
                         session.update({k: child[k] for k in ('cwd', 'projectId', 'projectName', 'title',
                                                               'stepCount', 'sideChatParent')})
                         session['capabilities'].update(sideChat=False, fork=False, revert=False, revertPreview=False,
                                                        archive=False, rename=False, goal=False, compact=False,
-                                                       compactSupported=False)
+                                                       compactSupported=False, queue=False, steer=False)
+                    else:
+                        # A transcript directory alone cannot prove who owns this conversation.
+                        session.update(readOnly=True, connectionState='detached',
+                                       capabilities={k: False for k in session['capabilities']})
+                        notice = side_chats.UNVERIFIED
                 elif not background and not history_before:
                     session['capabilities']['sideChat'] = side_chats.can_create(self.cli, row)
             # UI detail retains its write-preflight identity; notification and
@@ -1241,7 +1248,7 @@ class Antigravity:
             surface_scope = '' if (background or history_before) else (scope.get('surface_scopes') or {}).get(surface, '')
             return {'connected': True, 'session': session, **{k: page[k] for k in ('messages', 'turns', 'history')},
                     'readOnly': session['readOnly'],
-                    'notice': '原生服务未连接，可继续阅读历史和编辑草稿；发送及模型设置暂不可用。' if session['readOnly'] else '',
+                    'notice': notice,
                     'requests': session['requests'], 'queued': queued, 'capabilities': session['capabilities'],
                     'submissions': queued, 'draftAccountIdentity': draft_account_identity,
                     **({'_surfaceAccountScope': surface_scope} if surface_scope else {})}

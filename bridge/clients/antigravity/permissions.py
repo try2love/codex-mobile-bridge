@@ -1,5 +1,6 @@
 """Conversation overrides and the last locally observed permission policy."""
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
+from . import side_chats
 
 
 PRESETS = {
@@ -15,7 +16,7 @@ LABELS = {
     'native-inherit': ('跟随设置', '移除此会话的覆盖，使用项目或本机设置。'),
 }
 _MODES = {preset: key for key, preset in PRESETS.items()}
-_LOCAL_TYPES = {'CORTEX_TRAJECTORY_TYPE_CASCADE', 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION'}
+_LOCAL_TYPES = {side_chats.PARENT, side_chats.CHILD}
 
 
 def override(annotations):
@@ -60,9 +61,12 @@ def _read(cli, cid, identity):
     if not isinstance(row, dict) or not isinstance(row.get('trajectoryType'), str) or row['trajectoryType'] not in _LOCAL_TYPES:
         raise BridgeUnavailable('无法核验当前会话的本地权限，请在 Antigravity 中查看')
     annotations = row.get('annotations', {})
-    if not isinstance(annotations, dict) or annotations.get('archived'):
+    meta = row.get('trajectoryMetadata', {})
+    if (not isinstance(annotations, dict) or annotations.get('archived') or row.get('killed')
+            or not isinstance(meta, dict)
+            or (row['trajectoryType'] == side_chats.PARENT and side_chats.parent_refs(row))):
         raise BridgeUnavailable('无法核验当前会话的本地权限，请在 Antigravity 中查看')
-    return override(annotations), row['trajectoryType'] == 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION'
+    return override(annotations), row['trajectoryType'] == side_chats.CHILD
 
 
 def access(cli, cid, body):

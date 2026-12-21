@@ -2332,10 +2332,7 @@ class AntigravityCli:
         for cid, summary in summaries.items():
             if cid == conversation_id or not isinstance(summary, dict):
                 continue
-            meta = summary.get('trajectoryMetadata')
-            meta = meta if isinstance(meta, dict) else {}
-            parents = [item[name] for item in (summary, meta)
-                       for name in ('parentCascadeId', 'parentConversationId') if item.get(name)]
+            parents = side_chats.parent_refs(summary)
             if (parents and all(parent == conversation_id for parent in parents)
                     and (summary.get('status') in _ACTIVE_RUN_STATUSES or summary.get('notFullyIdle') is True)):
                 children.add(cid)

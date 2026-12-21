@@ -97,6 +97,10 @@ class SideQuestionTests(unittest.TestCase):
     def test_missing_conflicting_or_busy_child_never_redirects_to_parent(self):
         for patch in [{'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE'},
                       {'status': 'CASCADE_RUN_STATUS_RUNNING'}, {'waitingSteps': [{}]},
+                      {'parentConversationId': str(uuid.uuid4())},
+                      {'parentCascadeId': str(uuid.uuid4()), 'trajectoryMetadata': {**self.meta, 'parentCascadeId': CID}},
+                      {'trajectoryMetadata': {**self.meta, 'parentConversationId': str(uuid.uuid4())}},
+                      {'trajectoryMetadata': {**self.meta, 'parentCascadeId': str(uuid.uuid4())}},
                       {'trajectoryMetadata': {'workspaceUris': [self.home.as_uri()]}}]:
             with mock.patch.dict(self.summaries[self.child], patch), self.assertRaises(ResumePreflightBlocked):
                 self.adapter.call('send', self.child_id, {'text': 'hold'})
@@ -107,6 +111,21 @@ class SideQuestionTests(unittest.TestCase):
         self.summaries[CID]['annotations'] = {}
         with self.assertRaises(ResumePreflightBlocked):
             self.adapter.call('send', self.child_id, {'text': 'hold'})
+        self.assertFalse(self.sent)
+
+    def test_unverified_side_chat_only_exposes_history_until_its_ownership_is_restored(self):
+        with mock.patch.dict(self.summaries[CID], {'annotations': {}}):
+            result = self.adapter.call('detail', self.child_id)
+            self.assertTrue(result['readOnly'])
+            self.assertNotEqual(result['session']['connectionState'], 'ready')
+            for name in ('send', 'permissions', 'revert', 'models', 'stop', 'fork', 'sideChat'):
+                self.assertFalse(result['capabilities'].get(name), name)
+            self.assertIn('侧边聊天', result['notice'])
+        self.adapter.cli._invalidate_trajectories_cache('app')
+        result = self.adapter.call('detail', self.child_id)
+        self.assertFalse(result['readOnly'])
+        self.assertTrue(result['capabilities']['send'])
+        self.assertEqual(result['session']['sideChatParent']['id'], self.sid)
         self.assertFalse(self.sent)
 
     def test_creation_requires_native_parent_and_never_sends_if_lineage_is_uncertain(self):
