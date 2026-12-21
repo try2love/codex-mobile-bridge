@@ -127,18 +127,39 @@ def _rename_cli(owned, row, title, readback):
     return {'status': 'confirmed', 'scope': 'native', 'result': {'id': row['id'], 'title': title}}
 
 
+# Desktop may append UI-only commands without the SDK's builtin marker.
+_LOCAL_COMMANDS = frozenset({
+    'color', 'cost', 'stats', 'usage', 'remote-control', 'rc', 'clear', 'compact',
+    'exit', 'quit', 'logout', 'login', 'reset', 'plugin', 'plugins', 'config',
+})
+
+
 def _skill_catalog(catalog):
-    """Use commands loaded by the native CLI with this profile and project."""
+    """Only commands the current session lets users invoke as skills."""
     rows = {}
     for item in catalog.get('commands') or []:
-        if not isinstance(item, dict) or item.get('builtin'):
+        if (not isinstance(item, dict) or item.get('builtin') or item.get('hidden')
+                or item.get('disabled') or item.get('enabled') is False or item.get('selectable') is False
+                or item.get('userInvocable') is False or item.get('user_invocable') is False):
             continue
         name = item.get('name')
-        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_:/-]{0,127}', name):
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}', name)
+                or name.lower() in _LOCAL_COMMANDS):
             continue
-        rows[name] = {'id': name, 'name': name, 'description': item.get('description') or '',
+        description = item.get('description')
+        rows[name] = {'id': name, 'name': name, 'description': description if isinstance(description, str) else '',
                       'kind': 'skill', 'selectable': True}
     return sorted(rows.values(), key=lambda row: row['id'])
+
+
+def _skill_message(catalog, selected, text):
+    if not selected:
+        return text
+    if not isinstance(selected, list) or len(selected) != 1:
+        raise ResumePreflightBlocked('Claude 每条消息只能调用一个 Skill')
+    if not isinstance(selected[0], str) or selected[0] not in {row['id'] for row in _skill_catalog(catalog)}:
+        raise ResumePreflightBlocked('技能已不可用，请刷新后选择')
+    return '/' + selected[0] + (' ' + text if text.strip() else '')
 
 
 def _model_catalog(catalog):
@@ -186,7 +207,9 @@ def _cli_selection(owned, public):
     return {'currentModel': applied['model'], 'currentEffort': applied.get('effort') or ''}
 
 
-def _cli_catalog(owned, public, refresh=False):
+def _cli_catalog(owned, public, refresh=False, *, section=None):
+    if section == 'skills':
+        return {'skills': _skill_catalog(owned.catalog), 'capabilities': {'skills': True}}
     if refresh:
         if getattr(owned, 'model_list_unsupported', False):
             raise BridgeUnavailable('当前 Claude Code 版本不支持刷新模型目录')
@@ -1007,7 +1030,7 @@ class ClaudeCli:
             if action == 'catalog':
                 if not live:
                     return {'models': [], 'capabilities': {'models': False}, 'notice': '请先继续这条 Claude Code 会话'}
-                return _cli_catalog(owned, public, body.get('refresh') is True)
+                return _cli_catalog(owned, public, body.get('refresh') is True, section=body.get('section'))
             if action == 'access' and 'mode' not in body:
                 options = [{'value': mode, 'label': label, 'description': description}
                            for mode, label, description in PERMISSION_OPTIONS]
@@ -1071,17 +1094,7 @@ class ClaudeCli:
             if action == 'send':
                 if body.get('mode') in ('queue', 'steer'):
                     raise ValueError('Claude Code CLI 暂不支持此发送选项')
-                selected = body.get('plugins') or []
-                if not isinstance(selected, list) or len(selected) > 1:
-                    raise ValueError('Claude Code CLI 每条消息只能调用一个 Skill')
-                if selected:
-                    offered = {skill['id'] for skill in _skill_catalog(owned.catalog)
-                               if skill['selectable']}
-                    if selected[0] not in offered:
-                        raise ValueError('技能已不可用，请刷新后选择')
-                    message = '/' + selected[0] + (' ' + body['text'] if body['text'].strip() else '')
-                else:
-                    message = body['text']
+                message = _skill_message(owned.catalog, body.get('plugins'), body['text'])
                 content = _message_content({**body, 'text': message})
                 with owned.condition:
                     if owned.active or owned.pending:

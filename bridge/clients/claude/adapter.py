@@ -16,7 +16,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.clients.file_mentions import file_mentions
 from bridge.features.sessions.create import ArchiveNotSent
 from bridge.clients.claude.mailbox import FileDesktop, MAX_REQUEST, CONNECTOR_REVISION, workspace_trust_rejection
-from bridge.clients.claude.cli_session import ClaudeCli, project_account_identity, _supports_compact
+from bridge.clients.claude.cli_session import ClaudeCli, project_account_identity, _skill_catalog, _skill_message, _supports_compact
 from bridge.clients.claude.remote import RemoteClaudeCli
 from bridge.app.lifecycle import private_json
 from bridge.platforms.windows import session as windows_session
@@ -665,7 +665,8 @@ class Claude:
         return {'models': 'setModel' in methods, 'effort': 'setEffort' in methods,
                 'manualModels': 'setModel' in methods, 'manualEffort': 'setEffort' in methods,
                 'permissions': 'setPermissionMode' in methods, 'attachments': 'sendMessage' in methods,
-                'skills': 'getSupportedCommands' in methods, 'queue': kind == 'code', 'steer': kind == 'code',
+                'skills': 'getSupportedCommands' in methods, 'multiSkills': False,
+                'queue': kind == 'code', 'steer': kind == 'code',
                 'fork': kind == 'code' and 'mobileFork' in methods,
                 'rename': 'mobileRename' in methods,
                 'archive': kind == 'code' and 'mobileArchive' in methods,
@@ -950,7 +951,12 @@ class Claude:
         if action == 'catalog':
             if body.get('section') == 'selection':
                 return {'currentModel': row.get('model'), 'currentEffort': row.get('effort')}
+            if body.get('section') == 'skills':
+                commands = await self.desktop.call(kind, 'getSupportedCommands', {'sessionId': native})
+                return {'skills': _skill_catalog({'commands': commands}), 'capabilities': {'skills': True}}
             value = await self.desktop.call(kind, 'mobileCatalog', native)
+            if 'skills' in value:
+                value['skills'] = _skill_catalog({'commands': value['skills']})
             value.update(currentModel=row.get('model'), currentEffort=row.get('effort'))
             native = self.session_capabilities(kind)
             value['capabilities'] = {**value.get('capabilities', {}), 'models': native['models'],
@@ -961,11 +967,8 @@ class Claude:
             # Code uses the CLI's quoted @file grammar for whitespace paths.
             text = file_mentions(body.get('text', ''), body.get('resolvedReferences', []), quote=kind != 'cowork')
             if body.get('plugins'):
-                catalog = await self.desktop.call(kind, 'mobileCatalog', native)
-                offered = {skill['id'] for skill in catalog.get('skills', []) if skill.get('selectable') is not False}
-                if not isinstance(body['plugins'], list) or any(skill not in offered for skill in body['plugins']):
-                    raise ValueError('技能已不可用，请刷新后选择')
-                text = '请使用以下已安装技能：'+', '.join(body['plugins'])+'\n\n'+text
+                commands = await self.desktop.call(kind, 'getSupportedCommands', {'sessionId': native})
+                text = _skill_message({'commands': commands}, body['plugins'], text)
             images = []
             for image in body.get('resolvedImages', []):
                 match = re.fullmatch(r'data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)', image.get('url', ''))

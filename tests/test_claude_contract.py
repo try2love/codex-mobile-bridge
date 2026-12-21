@@ -62,6 +62,38 @@ class ClaudeContract(unittest.IsolatedAsyncioTestCase):
 
     def sid(self, kind='code'): return claude_model.gateway_id(kind, self.rows[kind]['sessionId'])
 
+    async def test_desktop_skill_uses_session_command_and_rechecks_before_send(self):
+        commands = [{'name': 'pkg:review', 'description': 'Review', 'content': 'PRIVATE'},
+                    {'name': 'color'}, {'name': 'compact'}, {'name': 'remote-control'},
+                    {'name': 'private', 'userInvocable': False}, {'name': 'blocked', 'enabled': False},
+                    {'name': 'other', 'builtin': True}, {'name': 'invalid\nname'}]
+        async def call(kind, method, *args, **kwargs):
+            if method == 'getSupportedCommands':
+                self.assertEqual(args, ({'sessionId': self.rows[kind]['sessionId']},))
+                return commands
+            return await self.call(kind, method, *args, **kwargs)
+        self.adapter.desktop.call.side_effect = call
+        for kind in ('code', 'cowork'):
+            with self.subTest(kind=kind):
+                self.calls.clear()
+                commands[0]['userInvocable'] = True
+                result = await self.adapter.dispatch('catalog', self.sid(kind), {'section': 'skills'})
+                self.assertEqual([s['id'] for s in result['skills']], ['pkg:review'])
+                self.assertNotIn('PRIVATE', str(result))
+                self.assertFalse(any(method == 'mobileCatalog' for _, method, _ in self.calls))
+                body = {'id': str(uuid.uuid4()), 'text': 'check\nlines', 'plugins': ['pkg:review']}
+                await self.adapter.dispatch('send', self.sid(kind), body)
+                self.assertEqual([args[1] for _, method, args in self.calls if method == 'sendMessage'],
+                                 ['/pkg:review check\nlines'])
+                self.assertEqual(body['text'], 'check\nlines')
+                self.calls.clear()
+                commands[0]['userInvocable'] = False
+                for ids in (body['plugins'], ['color'], ['other'], ['private'], ['blocked'], ['compact'],
+                            ['pkg:review', 'other'], [{}]):
+                    with self.assertRaises(ValueError):
+                        await self.adapter.dispatch('send', self.sid(kind), {**body, 'plugins': ids})
+                self.assertFalse(any(method == 'sendMessage' for _, method, _ in self.calls))
+
     async def test_manual_model_and_effort_use_native_setters_and_readback_on_both_surfaces(self):
         original = self.call
         async def call(kind, method, *args, **kwargs):

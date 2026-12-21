@@ -181,8 +181,8 @@
       skills:typeof target.getSupportedCommands==='function',queue:kind==='code',steer:kind==='code'}};
     if(includeSkills&&typeof target.getSupportedCommands==='function'){
       const commands=await bounded(target.getSupportedCommands(sessionId?{sessionId}:{}),2500,'技能读取超时').catch(()=>[]);
-      result.skills=(Array.isArray(commands)?commands:[]).filter(row=>typeof row.name==='string').map(row=>({
-        id:row.name,name:row.name,description:typeof row.description==='string'?row.description:'',kind:'skill',selectable:row.userInvocable!==false}));
+      result.skills=publicCommands(commands).map(row=>({
+        id:row.name,name:row.name,description:row.description,kind:'skill',selectable:!row.builtin&&row.userInvocable}));
     }
     if(source==='session-history')result.notice='客户端尚未提供当前可选模型，历史模型仅供查看';
     return result;
@@ -212,7 +212,16 @@
       'lastActivityAt', 'createdAt', 'isArchived', 'isRunning', 'turnRunning',
       'lifecycleState', 'error', 'pendingToolPermissions', 'permissionMode', 'effort', 'effortLevel', 'userSelectedFolders'].filter(k => k in row).map(k => [k, row[k]]));
   }
+  function publicCommands(rows) {
+    return (Array.isArray(rows)?rows:[]).filter(row=>typeof row?.name==='string').map(row=>({
+      name:row.name,description:typeof row.description==='string'?row.description:'',
+      ...(typeof row.builtin==='boolean'?{builtin:row.builtin}:{}),
+      ...(typeof row.argumentHint==='string'?{argumentHint:row.argumentHint}:{}),
+      userInvocable:row.userInvocable!==false&&row.user_invocable!==false&&!row.hidden&&!row.disabled&&row.enabled!==false,
+    }));
+  }
   function sanitize(method, result) {
+    if(method==='getSupportedCommands'&&Array.isArray(result))return publicCommands(result);
     if (method === 'getContextUsageSummary' || method === 'getContextUsage') {
       if(!result||typeof result!=='object')return null;
       // Desktop's summary uses totalTokens/rawMaxTokens, not billing totals.

@@ -14,7 +14,7 @@ from pathlib import Path
 from bridge.clients.claude import model
 from bridge.clients.claude.context import context_fields
 from bridge.clients.claude.history import merge_live_page
-from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_catalog, _cli_catalog,
+from bridge.clients.claude.cli_session import (_Owned, _message_content, _skill_message, _cli_catalog,
                                                 _set_cli_settings, _compact_capabilities, _compact_cli, _supports_rename, _rename_cli, MODES,
                                                 _verify_creation_settings, PERMISSION_OPTIONS, ResumePreflightBlocked)
 from bridge.clients.codex.remote import ssh_command
@@ -546,7 +546,7 @@ class RemoteClaudeCli:
             if action == 'catalog':
                 if not live:
                     return {'models': [], 'capabilities': {'models': False}, 'notice': '请先继续这条 Claude Code 会话'}
-                return _cli_catalog(owned, public, body.get('refresh') is True)
+                return _cli_catalog(owned, public, body.get('refresh') is True, section=body.get('section'))
             if action == 'access' and 'mode' not in body:
                 return {'status': 'accepted', 'mode': public['permissionMode'],
                         'options': [{'value': mode, 'label': label, 'description': description}
@@ -598,18 +598,11 @@ class RemoteClaudeCli:
             if action == 'send':
                 if body.get('mode') in ('queue', 'steer'):
                     raise ValueError('Claude Code CLI 暂不支持此发送选项')
-                selected = body.get('plugins') or []
-                if not isinstance(selected, list) or len(selected) > 1:
-                    raise ValueError('Claude Code CLI 每条消息只能调用一个 Skill')
-                if selected and selected[0] not in {skill['id'] for skill in _skill_catalog(owned.catalog)
-                                                    if skill['selectable']}:
-                    raise ValueError('技能已不可用，请刷新后选择')
+                message = _skill_message(owned.catalog, body.get('plugins'), body['text'])
                 with owned.condition:
                     if owned.active or owned.pending:
                         raise BridgeUnavailable('请等待当前 Claude Code 任务结束后再发送')
                 files = self._upload_files(row, body.get('resolvedFiles') or [])
-                message = ('/'+selected[0]+(' '+body['text'] if body['text'].strip() else '')
-                           if selected else body['text'])
                 content = _message_content({**body, 'text': message, 'resolvedFiles': files})
                 with owned.condition:
                     if owned.active or owned.pending:

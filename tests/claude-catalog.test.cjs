@@ -8,7 +8,8 @@ const surface=kind=>({
   getAll:async()=>[{sessionId:kind,model:'historical-model'}],
   getSession:async id=>({sessionId:id,title:kind,oauthToken:'DO_NOT_EXPORT'}),
   getTranscript:async()=>[{type:'assistant',message:{role:'assistant',content:'visible',stop_reason:'end_turn',model:'historical-model',oauthToken:'DO_NOT_EXPORT'}}],
-  getSupportedCommands:async()=>[{name:'review',description:'Review this project'}],
+  getSupportedCommands:async()=>[{name:'review',description:'Review this project',content:'DO_NOT_EXPORT'},
+    {name:'internal',userInvocable:false},{name:'built-in',builtin:true},{name:'hidden',hidden:true},{name:'disabled',enabled:false}],
   setModel(){},setEffort(){},setPermissionMode(){},start(){},
   sendMessage(...args){sent=args;assert.equal(args[2],undefined);assert.equal(args[3],undefined);assert.equal(args[4],undefined);assert.equal(args[6],undefined);},
 });
@@ -38,6 +39,11 @@ const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replac
   assert.deepEqual(JSON.parse(JSON.stringify(code.result.models)),[{id:'api/code',name:'Code model',efforts:['low','high'],defaultEffort:'high'}]);
   assert.equal(code.result.source,'desktop-catalog');
   assert.equal(code.result.capabilities.models,true);
+  assert.deepEqual(Array.from(code.result.skills.filter(row=>row.selectable),row=>row.id),['review']);
+  assert.ok(!JSON.stringify(code.result).includes('DO_NOT_EXPORT'));
+  const commands=await invoke('code','getSupportedCommands',[{sessionId:'code'}]);
+  assert.equal(commands.result.find(row=>row.name==='built-in').builtin,true);
+  assert.ok(!JSON.stringify(commands.result).includes('DO_NOT_EXPORT'));
   const cowork=await invoke('cowork','mobileCatalog',['cowork']);
   assert.equal(cowork.result.models[0].id,'api/cowork');
   assert.equal(cowork.result.capabilities.steer,false);

@@ -543,6 +543,8 @@ class ClaudeCliContract(unittest.TestCase):
     def test_catalog_uses_only_native_loaded_user_project_and_plugin_commands(self):
         catalog = {'commands': [{'name': 'review', 'description': 'User skill'},
                     {'name': 'sample:check', 'description': 'Enabled plugin skill'},
+                    {'name': 'private', 'userInvocable': False}, {'name': 'legacy', 'user_invocable': False},
+                    {'name': 'hidden', 'hidden': True}, {'name': 'disabled', 'enabled': False},
                     {'name': 'compact', 'builtin': True}, {'name': 'invalid name'}]}
         names = {row['id']: row for row in _skill_catalog(catalog)}
         self.assertEqual(set(names), {'review', 'sample:check'})
@@ -556,6 +558,10 @@ class ClaudeCliContract(unittest.TestCase):
         owner.error = None
         self.cli.owned[self.native] = owner
         self.assertTrue(self.cli.call('detail', self.sid, {})['capabilities']['skills'])
+        owner.control.reset_mock()
+        skills = self.cli.call('catalog', self.sid, {'section': 'skills', 'refresh': True})
+        self.assertEqual({row['id'] for row in skills['skills']}, set(names))
+        owner.control.assert_not_called()
         self.assertEqual({row['id'] for row in self.cli.call('catalog', self.sid, {})['skills']}, set(names))
         with self.assertRaisesRegex(ValueError, '不可用'):
             self.cli.call('send', self.sid, {'text': 'try', 'plugins': ['private']})
