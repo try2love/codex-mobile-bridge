@@ -28,6 +28,83 @@ class ImportTests(unittest.TestCase):
             'base_url': 'https://fixture.invalid/v1', 'experimental_bearer_token': 'fixture-key', **provider}},
             'profiles': {'second': {'model_provider': 'custom', 'model': 'model-b'}}}
 
+    def identify(self, config, account=None):
+        rpc = Mock()
+        rpc.request.side_effect = lambda method, params: {'config': config} if method == 'config/read' else {'account': account}
+        native = patch('bridge.features.accounts.accounts.ManagedRPC')
+        self.addCleanup(native.stop)
+        native.start().return_value.__enter__.return_value = rpc
+        self.manager.info.probe()
+        status = self.manager.desktop_status()
+        self.assertFalse(status['activeId'])
+        self.assertFalse(status['externalChange'])
+        return {'action': 'scanCurrent', 'kind': status['current']['kind'], 'revision': status['managementRevision']}
+
+    def test_current_import_uses_selected_profile_without_scanning_siblings_or_switching(self):
+        config = dict(self.config(), profile='second')
+        config['model_providers']['other'] = {'base_url': 'https://other.invalid', 'experimental_bearer_token': 'other-key'}
+        before = self.manager.snapshot_files()
+        request = self.identify(config)
+        with patch('bridge.features.accounts.accounts.model_ids', side_effect=AssertionError('no model request')):
+            result = self.manager.control(request)
+            row, = result['discovery']['candidates']
+            self.assertEqual(row['model'], 'model-b')
+            self.assertNotIn('fixture-key', json.dumps(result))
+            self.assertNotIn('other.invalid', json.dumps(result))
+            saved = self.manager.control({'action': 'import', 'candidateId': row['id'], 'name': 'My API'})
+        self.assertEqual(saved['current']['id'], saved['accounts'][0]['id'])
+        self.assertEqual(saved['current']['name'], 'My API')
+        self.assertEqual(self.manager.snapshot_files(), before)
+        self.assertIsNone(self.manager.index['activeId'])
+        self.assertNotIn('fixture-key', json.dumps(saved))
+        with self.assertRaises(ValueError):
+            self.manager.control(request)
+
+    def test_current_import_rechecks_native_login_and_rejects_changed_files(self):
+        claims = base64.urlsafe_b64encode(b'{"sub":"native","email":"me@example.test"}').decode().rstrip('=')
+        private_json(self.home/'auth.json', {'tokens': {'account_id': 'org', 'id_token': 'e30.'+claims+'.sig',
+                     'access_token': 'access-secret', 'refresh_token': 'refresh-secret'}})
+        config = {}
+        account = {'type': 'chatgpt', 'email': 'me@example.test'}
+        request = self.identify(config, account)
+        account['email'] = 'another@example.test'
+        with self.assertRaises(ValueError):
+            self.manager.control(request)
+        account['email'] = 'me@example.test'
+        config['cli_auth_credentials_store'] = 'keyring'
+        with self.assertRaises(ValueError):
+            self.manager.control(request)
+        config.clear()
+        before = self.manager.snapshot_files()
+        preview = self.manager.control(request)
+        self.assertNotIn('secret', json.dumps(preview))
+        row, = preview['discovery']['candidates']
+        saved = self.manager.control({'action': 'import', 'candidateId': row['id']})
+        self.assertEqual(saved['current']['id'], saved['accounts'][0]['id'])
+        self.assertEqual(self.manager.snapshot_files(), before)
+        self.assertNotIn('secret', json.dumps(saved))
+
+    def test_current_import_blocks_unsupported_provider_stale_selection_and_external_management(self):
+        config = dict(self.config(), profile='second')
+        request = self.identify(config)
+        with self.assertRaises(ValueError):
+            self.manager.control({**request, 'source': str(self.root)})
+        config['model_providers']['custom']['http_headers'] = {'x-test': 'one'}
+        with self.assertRaisesRegex(ValueError, '额外请求'):
+            self.manager.control(request)
+        del config['model_providers']['custom']['http_headers']
+        candidate, = self.manager.control(request)['discovery']['candidates']
+        self.manager.index['accessManagement'] = 'external'
+        with self.assertRaises(ValueError):
+            self.manager.control({'action': 'import', 'candidateId': candidate['id']})
+        self.manager.index['accessManagement'] = 'auto'
+        (self.home/'config.toml').write_text('# replaced')
+        with self.assertRaises(ValueError):
+            self.manager.control(request)
+        with self.assertRaises(ValueError):
+            self.manager.control({'action': 'import', 'candidateId': candidate['id']})
+        self.assertEqual(self.manager.index['accounts'], [])
+
     def test_scan_import_profiles_and_deduplicate_without_changing_current_login(self):
         before = self.manager.snapshot_files()
         result = self.scan(self.config())

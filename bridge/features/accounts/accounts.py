@@ -328,6 +328,10 @@ class Accounts:
             self.index['activeStamp']['auth'] = hashlib.sha256(auth.read_bytes()).hexdigest() if auth.is_file() else None
         self.save()
 
+    @staticmethod
+    def management_revision(stamp):
+        return hashlib.sha256(json.dumps(stamp).encode('utf-8')).hexdigest()
+
     def public(self):
         with self.lock:
             management = self.management()
@@ -342,7 +346,7 @@ class Accounts:
             # Reuse AccountInfo's existing source version; do not introduce a
             # second credential scanner or an old-cloud compatibility identity.
             try:
-                revision = hashlib.sha256(json.dumps(self.info.source_stamp()).encode('utf-8')).hexdigest()
+                revision = self.management_revision(self.info.source_stamp())
             except OSError:
                 revision = ''
             return {'managementRevision': revision,
@@ -517,6 +521,54 @@ class Accounts:
             self.update_discovery()
             return self.desktop_status()
 
+    def api_import_reason(self, definition, url, key):
+        if any(definition.get(k) for k in ('http_headers', 'env_http_headers', 'auth', 'aws', 'query_params', 'gateway_oauth')):
+            return '暂不支持导入含额外请求配置的提供商'
+        if definition.get('wire_api', 'responses') != 'responses':
+            return '此提供商不是 Responses API，暂不支持导入'
+        try:
+            self.api_credentials({'baseUrl': url, 'apiKey': key})
+        except ValueError:
+            return '未找到可用 API Key 或地址，请检查环境变量或手动添加'
+        return None
+
+    def scan_current(self, value):
+        """Bind one desktop import to the effective connection the user saw."""
+        with self.gate, self.bridge.account.lock, self.lock:
+            self.assert_editable()
+            self.require_managed_writes()
+            stamp = self.info.source_stamp()
+            previous = self.info.identity
+            changed = '当前接入已变化，请刷新后重新选择'
+            if (set(value) != {'action', 'kind', 'revision'} or not previous or stamp != self.info.stamp
+                    or value['revision'] != self.management_revision(stamp) or value['kind'] != previous['kind']
+                    or value['kind'] not in ('chatgpt', 'api') or self.info.match(previous)):
+                raise ValueError(changed)
+            identity = self.info.read_identity(for_import=True)
+            if any(previous.get(k) != identity.get(k) for k in ('kind', 'name', 'owner', 'baseUrl', 'model', 'key')):
+                raise ValueError(changed)
+            if identity['kind'] == 'chatgpt':
+                path = self.home/'auth.json'
+                if not identity.get('owner'):
+                    raise ValueError('系统凭据库中的官方登录不能直接复制，请使用官方登录添加')
+                candidate, digest = selected_login(path)
+                if (candidate['tokenOwner'] != identity['owner'] or
+                        candidate['email'].casefold() != identity['name'].casefold()):
+                    raise ValueError(changed)
+                del candidate['auth']
+                candidate.update(loginFile=path, stamp=digest)
+            else:
+                candidate = {k: identity[k] for k in ('kind', 'name', 'baseUrl', 'model', 'key')}
+                candidate.update(source=self.home, stamp=list(stamp[:2]))
+            if stamp != self.info.source_stamp():
+                raise ValueError(changed)
+            identifier = uuid.uuid4().hex
+            candidate.update(id=identifier, revision=value['revision'])
+            self.candidates = {identifier: candidate}
+            self.discovery = {'source': str(self.home), 'candidates': []}
+            self.update_discovery()
+            return self.desktop_status()
+
     def scan(self, value):
         with self.gate, self.bridge.account.lock, self.lock:
             self.assert_editable()
@@ -550,16 +602,7 @@ class Accounts:
                        else definition.get('experimental_bearer_token') or '')
                 if not key and not definition.get('env_key') and (provider == 'openai' or definition.get('requires_openai_auth')):
                     key = auth.get('OPENAI_API_KEY') or os.environ.get('OPENAI_API_KEY', '')
-                reason = None
-                if any(definition.get(k) for k in ('http_headers', 'env_http_headers', 'auth', 'aws', 'query_params', 'gateway_oauth')):
-                    reason = '暂不支持导入含额外请求配置的提供商'
-                elif definition.get('wire_api', 'responses') != 'responses':
-                    reason = '此提供商不是 Responses API，暂不支持导入'
-                else:
-                    try:
-                        self.api_credentials({'baseUrl': url, 'apiKey': key})
-                    except ValueError:
-                        reason = '未找到可用 API Key 或地址，请检查环境变量或手动添加'
+                reason = self.api_import_reason(definition, url, key)
                 variants = [(provider, config.get('model') or '')]
                 variants += [(provider+' / '+name, profile.get('model') or config.get('model') or '')
                              for name, profile in (config.get('profiles') or {}).items()
@@ -598,6 +641,10 @@ class Accounts:
         row = self.candidates.get(identifier)
         if not row or row.get('reason'):
             raise ValueError('请重新扫描并选择可导入的配置')
+        if 'revision' in row:
+            self.require_managed_writes()
+            if row['revision'] != self.management_revision(self.info.source_stamp()):
+                raise ValueError('当前接入已变化，请刷新后重新选择')
         if 'loginFile' in row:
             self.require_managed_writes()
             current, stamp = selected_login(row['loginFile'])
@@ -1011,6 +1058,8 @@ class Accounts:
             return self.desktop_status()
         if action == 'scanAuth':
             return self.scan_auth(value)
+        if action == 'scanCurrent':
+            return self.scan_current(value)
         if action in ('scan', 'import', 'models'):
             return {'scan': self.scan, 'import': self.import_account, 'models': self.models}[action](value)
         if action == 'addApi':

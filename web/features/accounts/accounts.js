@@ -53,6 +53,10 @@ class AccountsPanel {
     for(const button of [this.initializeRuntime,this.forceInitializeRuntime])button.classList.add('accounts-runtime-setup');
     this.desktopRuntime.append(this.node('h3','Codex 原生会话连接'),this.runtimeStatus,this.runtimeRegistration,this.initializeRuntime,this.forceInitializeRuntime,this.releaseRuntime);this.root.insertBefore(this.desktopRuntime,this.root.children[0]||null);
     if(!this.desktop){this.root.append(this.node('p','官方账号登录请在电脑端完成。','account-muted'));return;}
+    this.currentLabel=this.node('span');
+    this.saveCurrent=this.button('保存当前接入',()=>this.importCurrent());
+    this.saveCurrent.hidden=true;
+    this.current.append(this.currentLabel,this.saveCurrent);
     const scanDetails=this.node('details');scanDetails.append(this.node('summary','扫描本机配置'));
     this.scanSource=this.field('Codex 配置目录');this.scanSource.input.placeholder=this.configurationPlaceholder||this.text('留空使用当前 Codex 数据目录');
     this.scanSource.input.oninput=()=>{this.scannedSource=null;this.scanSelection='';this.render();};
@@ -111,6 +115,16 @@ class AccountsPanel {
   }
   resetForm(){this.editId=null;this.importId=null;this.form.reset();this.key.input.value='';this.kind.disabled=false;this.url.input.disabled=false;this.key.input.disabled=false;this.clearModels();}
   scanCandidates(){return this.scannedSource===this.scanSource.input.value?(this.value?.discovery?.candidates||[]).filter(row=>row.canImport&&!row.imported):[];}
+  async importCurrent(){
+    if(!this.value||this.saveCurrent.hidden||this.saveCurrent.disabled||this.addDetails.open)return;
+    const {current,managementRevision:revision}=this.value,visit=this.visit;
+    this.scannedSource=null;this.scanSelection='';
+    if(!await this.perform({action:'scanCurrent',kind:current.kind,revision})||
+       this.visit!==visit||!this.visible()||this.addDetails.open||this.value?.managementRevision!==revision)return;
+    const rows=this.value.discovery?.candidates;
+    if(rows?.length===1&&rows[0].kind===current.kind&&rows[0].canImport&&!rows[0].imported)
+      return this.importCandidate(rows[0]);
+  }
   importCandidate(row){
     if(row.kind==='chatgpt')return this.perform({action:'import',candidateId:row.id});
     this.resetForm();this.importId=row.id;this.addDetails.open=true;this.name.input.value=row.name;this.kind.value='api';this.kind.disabled=true;this.kind.onchange();
@@ -503,7 +517,13 @@ class AccountsPanel {
     else if(value.switch?.cliSync?.status==='failed')this.status.textContent+=' · '+this.text('桌面已切换；本机 CLI 核验失败：')+this.text(value.switch.cliSync.error||'请检查接入');
     else if(value.switch?.cliSync?.status==='shared-config-unverified')this.status.textContent+=' · '+this.text('共享配置已变更，本机 CLI 尚未核验');
     this.status.hidden=!value.switch?.error&&(['complete','restored'].includes(phase)||(phase==='idle'&&value.current?.status==='ready'));
-    const current=value.current;this.current.textContent=this.text('当前接入：')+(current?.status==='ready'?(current.kind==='signedOut'?this.text('Codex 未登录'):current.name+(current.id||current.kind==='external'?'':this.text('（未保存到列表）'))):this.text(current?.status==='checking'?'正在识别…':'暂未识别'));
+    const current=value.current;
+    (this.currentLabel||this.current).textContent=this.text('当前接入：')+(current?.status==='ready'?(current.kind==='signedOut'?this.text('Codex 未登录'):current.name+(current.id||current.kind==='external'?'':this.text('（未保存到列表）'))):this.text(current?.status==='checking'?'正在识别…':'暂未识别'));
+    if(this.saveCurrent){
+      this.saveCurrent.hidden=!!(external||value.readOnly||!value.managementRevision||current?.status!=='ready'||
+        !['api','chatgpt'].includes(current.kind)||current.id||value.activeId);
+      this.saveCurrent.disabled=this.busy||switching||['starting','waiting'].includes(value.enrollment?.phase);
+    }
     this.currentReset.hidden=!this.onReset||current?.kind!=='chatgpt'||!!value.activeId;this.currentReset.disabled=this.busy||switching;
     this.blocked.replaceChildren();for(const row of value.blockers||[]){const line=this.node('p');line.textContent=this.text(({approval:'待确认',running:'运行中',queued:'排队中',unknown:'发送结果未确认'})[row.reason]||'运行中')+' · '+row.title;if(row.reason==='unknown'&&row.submissionId){
       const ignore=this.button('忽略',()=>{if(window.confirm(this.text('忽略只会移除未确认提示，不会撤回或重发消息。请先检查聊天记录。')))return this.perform({action:'ignoreSubmission',threadId:row.id,submissionId:row.submissionId,host:row.host||'local'});});

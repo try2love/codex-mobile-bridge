@@ -3152,6 +3152,7 @@ const en={
   "请填写 Codex 配置目录的完整路径": "Enter the full path to a Codex configuration directory.",
   "目录中没有找到 config.toml 或 auth.json": "No config.toml or auth.json was found in this directory.",
   "本机配置已变化，请重新扫描": "The local configuration changed. Scan it again.",
+  "当前接入已变化，请刷新后重新选择": "The current connection changed. Refresh and select it again.",
   "暂不支持导入含额外请求配置的提供商": "Importing providers with additional request settings is not supported.",
   "此提供商不是 Responses API，暂不支持导入": "This provider does not use the Responses API and cannot be imported.",
   "未找到可用 API Key 或地址，请检查环境变量或手动添加": "No usable API key or URL was found. Check the environment variable or add it manually.",

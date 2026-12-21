@@ -242,6 +242,35 @@ test('a read started before an account mutation cannot resurrect a deleted row',
  ui.setRequest(async()=>({...ui.value(),accounts:[]}));await ui.panel.perform({action:'delete',id:'a'});
  finish(ui.value());await stale;assert.equal(ui.panel.value.accounts.length,0);
 });
+for(const kind of ['api','chatgpt'])test('save current '+kind+' is desktop only and bound to the displayed revision',async()=>{
+ const ui=fixture(true),panel=ui.panel,current={status:'ready',kind,name:'Other',id:null};
+ const value={...ui.value(),current,managementRevision:'shown',externalChange:false};
+ const row={id:'candidate',kind,name:'Other',baseUrl:'https://test.invalid',model:'m',canImport:true};
+ ui.setValue(value);await panel.refresh();
+ assert.equal(panel.saveCurrent.hidden,false);assert.equal(ui.requests.length,0);
+ const phone=fixture();phone.panel.accept(value);assert.equal(phone.panel.saveCurrent,undefined);
+ for(const hidden of [{readOnly:true},{management:{external:true}},{current:{...current,id:'known'}},{current:{status:'checking'}}]){
+   panel.accept({...value,...hidden});assert.equal(panel.saveCurrent.hidden,true);
+ }
+ panel.accept(value);
+ ui.setRequest(async req=>req.action==='scanCurrent'?{...value,discovery:{candidates:[row]}}:
+   {...value,current:{...current,id:'saved'},activeId:'saved'});
+ await panel.saveCurrent.onclick();
+ assert.deepEqual({...ui.requests[0]},{action:'scanCurrent',kind,revision:'shown'});
+ if(kind==='api'){
+   assert.equal(ui.requests.length,1);assert.equal(panel.key.input.value,'');assert.equal(panel.key.input.disabled,true);
+   assert.equal(panel.model.input.value,'m');await panel.form.onsubmit({preventDefault(){}});
+ }
+ assert.equal(ui.requests[1].action,'import');assert.equal(ui.requests[1].candidateId,'candidate');
+ assert.equal(panel.saveCurrent.hidden,true);
+});
+test('leaving a profile before the current login preview returns prevents import',async()=>{
+ const ui=fixture(true),current={status:'ready',kind:'chatgpt',name:'Personal'};
+ ui.setValue({...ui.value(),current,managementRevision:'same'});await ui.panel.refresh();
+ ui.setRequest(async()=>{ui.configHidden(true);return {...ui.value(),discovery:{candidates:[{...current,id:'c',canImport:true}]}};});
+ await ui.panel.saveCurrent.onclick();
+ assert.deepEqual(ui.requests.map(r=>r.action),['scanCurrent']);
+});
 test('desktop scanner imports official logins without displaying credentials',async()=>{
  const ui=fixture(true);ui.setValue({...ui.value(),discovery:{source:'/fixture/home',candidates:[{id:'official',kind:'chatgpt',name:'Local login',canImport:true}]}});await ui.panel.refresh();
  await ui.all().find(n=>n.textContent==='导入账号').onclick();assert.equal(ui.requests[0].action,'import');assert.equal(ui.requests[0].candidateId,'official');

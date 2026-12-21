@@ -526,6 +526,43 @@ test('desktop enrollment discards a previous profile draft and ignores late sele
   await done();
 });
 
+for(const kind of ['api','chatgpt'])test('desktop saves the unsaved Codex '+kind+' from its current row',async ({page,browserName})=>{
+  const done=await openClients(page,browserName);
+  await page.evaluate(kind=>{
+    const original=window.bridgeDesktop.accounts;
+    const current={name:'Unsaved',status:'ready',kind,id:null};
+    const state=fixture.accountState={current,managementRevision:'shown',externalChange:false,activeId:null,loginAccount:null};
+    window.bridgeDesktop.accounts=async request=>{
+      if(request.action==='scanCurrent')state.discovery={candidates:[
+        {kind,name:'Unsaved',id:'candidate',canImport:true,baseUrl:'https://example.invalid/v1',model:'m'}]};
+      if(request.action==='import'){
+        state.current={...current,id:'saved'};state.activeId='saved';state.accounts=[state.current];
+      }
+      return original(request);
+    };
+  },kind);
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const current=page.locator('#accounts-content .accounts-current');
+  const button=current.getByRole('button',{name:'保存当前接入'});
+  await expect(current).toContainText('未保存到列表');
+  const actions=()=>page.evaluate(()=>fixture.calls.accounts.filter(r=>!['list','details','quotaContinuation'].includes(r.action)));
+  expect(await actions()).toEqual([]);
+  await button.click();
+  if(kind==='api'){
+    const form=page.locator('#accounts-content .enroll-panel form:visible');
+    await expect(form.locator('input[type=password]')).toHaveValue('');
+    await expect(form.locator('input[type=password]')).toBeDisabled();
+    await form.getByRole('button',{name:'保存配置'}).click();
+  }
+  await expect(button).toBeHidden();
+  await expect(current).not.toContainText('未保存到列表');
+  const calls=await actions();
+  expect(calls.map(r=>r.action)).toEqual(['scanCurrent','import']);
+  expect(calls[0]).toMatchObject({kind,revision:'shown',entry:'desktop'});
+  expect(calls[1].candidateId).toBe('candidate');
+  await done();
+});
+
 test('desktop Codex enrollment keeps device codes private and sends no implicit model or login requests',async ({page,browserName},info)=>{
   const done=await openClients(page,browserName);
   await page.evaluate(()=>{

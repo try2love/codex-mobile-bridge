@@ -32,6 +32,7 @@
 .accounts-dialog-heading{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
 .accounts-dialog-heading h2{min-width:0;white-space:nowrap;flex:none}.accounts-refresh{flex:none;border:1px solid var(--line,#dfe3eb);border-radius:8px;padding:6px 10px;background:transparent;color:inherit;font:inherit;font-size:13px;cursor:pointer}.accounts-refresh:disabled{opacity:.5;cursor:default}
 .accounts-current{margin:18px 0 12px;color:var(--text,#24262b)}
+.accounts-current:has(>button){display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;overflow-wrap:anywhere}
 .accounts-list{display:grid;gap:14px;margin:18px 0 24px}
 .accounts-panel .account-bucket{padding:18px 18px 8px;border:1px solid var(--line,#dfe3eb);border-radius:12px;margin:0;background:var(--raised,#fff)}
 .accounts-panel .account-bucket.is-current{border-color:var(--accent,#4664ed);background:var(--soft,#f3f6ff)}

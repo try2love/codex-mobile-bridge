@@ -27,7 +27,7 @@ class AccountInfo:
         return (tuple(hashlib.sha256((home/name).read_bytes()).hexdigest() if (home/name).is_file() else None
                       for name in ('config.toml', 'auth.json')) + (os.environ.get('OPENAI_BASE_URL'),))
 
-    def read_identity(self):
+    def read_identity(self, *, for_import=False):
         from bridge.features.accounts.accounts import ManagedRPC, token_owner
         manager = self.manager
         with ManagedRPC(manager.home, manager.runtime) as rpc:
@@ -58,7 +58,14 @@ class AccountInfo:
                    else definition.get('experimental_bearer_token') or '')
             if not key and not definition.get('env_key') and (provider == 'openai' or definition.get('requires_openai_auth')):
                 key = auth.get('OPENAI_API_KEY') or os.environ.get('OPENAI_API_KEY', '')
-            return {'kind':'api', 'name':'API · '+provider, 'baseUrl':(definition.get('base_url') or ((effective.get('openai_base_url') or os.environ.get('OPENAI_BASE_URL')) if provider == 'openai' else None) or 'https://api.openai.com/v1').rstrip('/'),
+            url = definition.get('base_url')
+            if not url and provider == 'openai':
+                url = effective.get('openai_base_url') or os.environ.get('OPENAI_BASE_URL') or 'https://api.openai.com/v1'
+            if for_import:
+                reason = manager.api_import_reason(definition, url, key)
+                if reason:
+                    raise ValueError(reason)
+            return {'kind':'api', 'name':'API · '+provider, 'baseUrl':(url or '').rstrip('/'),
                     'key':key, 'model':effective.get('model'), 'login': login}
 
     def route_key_for(self, identifier):
