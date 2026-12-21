@@ -182,6 +182,44 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
             self.assertEqual(native.endpoint('app', self.home)['address'], 'http://127.0.0.1:23456')
             self.assertEqual(cand2.call_count, 1)
 
+    def test_detail_lookup_is_request_local_and_all_network_calls_still_verify_both_edges(self):
+        cli = AntigravityCli(self.home)
+        def lookup(surface, home):
+            return {'address': 'http://127.0.0.1:12345', 'token': 'fixture', 'surface': surface,
+                    'identity': {'pid': 1 if surface == 'app' else 2}}
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{}'
+        with mock.patch('bridge.clients.antigravity.cli_session.endpoint', side_effect=lookup) as discover, \
+                mock.patch('bridge.clients.antigravity.cli_session.verify_endpoint') as verify, \
+                mock.patch.object(cli._opener, 'open', return_value=response) as opened:
+            with cli.detail_scope():
+                self.assertTrue(cli.available())
+                for _ in range(3):
+                    self.assertEqual(cli.source_identity(), {'pid': 1})
+                self.assertEqual(discover.call_count, 1)
+                start = verify.call_count
+                cli.call_ls_rpc('GetUserStatus')
+                cli.call_ls_rpc('GetAllCascadeTrajectories')
+                self.assertEqual(verify.call_count - start, 4)
+                self.assertEqual(discover.call_count, 1)
+                self.assertEqual(cli.source_identity('ide'), {'pid': 2})
+                self.assertEqual(discover.call_count, 2)
+                worker = threading.Thread(target=cli.available)
+                worker.start()
+                worker.join(2)
+                self.assertEqual(discover.call_count, 3)
+                cli.call_ls_rpc('SendUserCascadeMessage')
+                self.assertEqual(discover.call_count, 4)
+                verify.side_effect = ValueError('listener replaced')
+                with self.assertRaises(BridgeUnavailable):
+                    cli.call_ls_rpc('GetUserStatus')
+                verify.side_effect = None
+                self.assertEqual(opened.call_count, 3)
+                self.assertTrue(cli.available())
+                self.assertEqual(discover.call_count, 5)
+            self.assertTrue(cli.available())
+            self.assertEqual(discover.call_count, 6)
+
     def test_readonly_rpcs_are_not_blocked_by_inflight_write_lock_and_writes_stay_serialized(self):
         cli = AntigravityCli(self.home)
         target = {'address': 'http://127.0.0.1:12345', 'token': 'tok', 'identity': {'pid': 1}, 'surface': 'app'}

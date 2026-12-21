@@ -87,6 +87,38 @@ test('online desktop sync keeps writable state without showing offline reader st
  await ui.view.startHistorySync({},null,()=>true,ui.view.generation,ui.view.detailRevision);
  assert.equal(ui.run('window.offlineNotices.length'),1);
 });
+test('a warm desktop visit keeps live status without trusting cached permissions or another gateway',async()=>{
+ const ui=fixture(),view=ui.view;
+ const client={id:'antigravity',enabled:true,connected:true,historyAvailable:true};
+ const page={connected:true,session:{id:'a',title:'Chat',connectionState:'ready',status:'idle',capabilities:{send:true}},draftAccountIdentity:'a1',messages:[]};
+ ui.setHandler(async url=>url.includes('/detail')?page:{sessions:[page.session]});
+ view.bindDraftGateway('first');view.setClientStates([client]);await view.choose(client.id);await view.open('a');
+ assert.equal(view.canMutate(),true);view.backToList();
+ let resolve;ui.setHandler(()=>new Promise(done=>resolve=done));
+ const reopening=view.open('a');
+ assert.equal(view.statusKey,'已连接');assert.equal(view.canMutate(),false);assert.equal(view.send.disabled,true);
+ assert.notEqual(view.progress.dataset.state,'unknown');
+ resolve({...page,readOnly:true,session:{...page.session,readOnly:true,connectionState:'detached'}});await reopening;
+ assert.equal(view.canMutate(),false);assert.notEqual(view.statusKey,'已连接');
+ view.backToList();view.prepareChat('a');assert.notEqual(view.statusKey,'已连接');
+ view.applyDetail(page);view.backToList();view.bindDraftGateway('other');view.prepareChat('a');
+ assert.notEqual(view.statusKey,'已连接');assert.equal(view.canMutate(),false);
+ view.applyDetail(page);view.backToList();view.setClientStates([{...client,connected:false}]);view.prepareChat('a');
+ assert.notEqual(view.statusKey,'已连接');assert.equal(view.canMutate(),false);
+});
+for(const action of ['send','settings','access'])test(action+' preserves the current sync subscription and schedules one in-place refresh',async()=>{
+ const ui=await opened(),view=ui.view;
+ let reads=0,disposed=0,resolve;
+ view.syncTimeline={active:()=>true,abort:new AbortController(),sync:{enabled:true,dispose(){disposed++;},afterWrite(){reads++;}}};
+ const timeline=view.syncTimeline;
+ ui.setHandler((url,body)=>body?new Promise(done=>resolve=done):Promise.resolve({sessions:[]}));
+ const change=view.mutate(action,{});
+ assert.equal(view.syncTimeline,timeline);assert.equal(view.progress.hidden,true);assert.equal(disposed,0);
+ resolve({status:'accepted'});await change;await new Promise(setImmediate);
+ assert.equal(disposed,0);assert.equal(view.syncTimeline,timeline);assert.equal(reads,1);
+ assert.equal(view.statusKey,'已连接');
+ view.invalidateReads(view.provider);assert.equal(disposed,1);assert.equal(view.canMutate(),false);
+});
 test('persistent history is display only and cannot override fresh disconnected history',async()=>{
  const ui=fixture(),view=ui.view;await view.choose('claude');view.listCacheIdentity='auth-a';view.listCacheHost='machine-a';
  ui.run('window.historyReads=[];window.historyWrites=[];window.BridgeChatHistoryCache={read:scope=>new Promise(resolve=>window.historyReads.push({scope,resolve})),write:(...args)=>window.historyWrites.push(args)}');

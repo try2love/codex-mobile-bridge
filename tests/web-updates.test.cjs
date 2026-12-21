@@ -129,6 +129,18 @@ function observedChat(f,read){
   return {sync,notices,rendered,writes,page};
 }
 
+test('a write supersedes a pending desktop snapshot without dropping the live subscription',async()=>{
+ const f=fixture({timelineText:value=>value});
+ let finish,reads=0;
+ const chat=observedChat(f,async()=>++reads===1?new Promise(done=>finish=done):chat.page(true));
+ const pending=chat.sync.readChange(),subscription=chat.sync.unlisten;
+ chat.sync.afterWrite();chat.sync.afterWrite();
+ finish(chat.page(false));await pending;
+ assert.equal(chat.sync.unlisten,subscription);
+ assert.equal(reads,2);assert.deepEqual(chat.notices,['已连接','已连接']);
+ assert.deepEqual(chat.writes,[]);chat.sync.dispose();f.updates.suspend();
+});
+
 test('verified channel handoff replaces a silent old socket and immediately refreshes the visible chat',async()=>{
  const sockets=[];let streams=0,reads=0;
  const f=fixture({timelineText:value=>value,WebSocket:class{

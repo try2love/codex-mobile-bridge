@@ -61,6 +61,48 @@ async function reviewChat(page){
   });
 }
 
+test('Antigravity sends and applies models on one watch and reopens without a reconnect flash',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  const trace=await page.evaluate(async()=>{
+    const f=agentFixture,v=f.view,states=[],ids=[];
+    v.stopSync();
+    const pageFor=model=>({...f.detail(),session:{...f.detail().session,model,connectionState:'ready'},
+      capabilities:{send:true,models:true},draftAccountIdentity:'fixture-scope',sourceVersion:'r1',
+      index:f.messages.map(({key,version})=>({key,version})),rows:f.messages,turns:[]});
+    let reads=0,model='first',release;
+    const previous=v.request;
+    v.request=async(url,body,...rest)=>{
+      if(body){ids.push(body.id);if(body.model)model=body.model;return {status:'accepted'};}
+      return previous(url,body,...rest);
+    };
+    const prior=window.BridgeChatSync,updates=window.BridgeUpdates;
+    window.BridgeChatSync={...prior,foreground:()=>true,scope:()=>'test',begin:()=>null,
+      read:async(_target,mode)=>{if(mode!=='recent')return null;reads++;if(reads===4)await new Promise(done=>release=done);return pageFor(model);}};
+    let opens=0,closes=0;
+    window.BridgeUpdates={...updates,listen(){opens++;return ()=>{closes++;};}};
+    const status=v.setStatus.bind(v);v.setStatus=text=>{states.push(text);status(text);};
+    try{
+      await v.detail(v.generation);const first=v.syncTimeline;states.length=0;
+      const painted=async condition=>{
+        for(let i=0;i<90&&!condition();i++)await new Promise(done=>requestAnimationFrame(done));
+        if(!condition())throw Error('missing in-place refresh');
+      };
+      v.input.value='hello';await v.submit();await painted(()=>reads===2&&!first.sync.reading);
+      await v.mutate('settings',{model:'second'});await painted(()=>v.state.model==='second'&&!first.sync.reading);
+      const after={same:first===v.syncTimeline,model:v.state.model,reads,opens,closes};
+      v.backToList();const reopen=v.open('fixture-chat');
+      await painted(()=>!!release);
+      const early={status:v.statusKey,disabled:v.send.disabled};
+      release?.();await reopen;
+      return {after,early,states,writes:new Set(ids).size,ready:v.canMutate(),opens,closes};
+    }finally{v.stopSync();window.BridgeChatSync=prior;window.BridgeUpdates=updates;}
+  });
+  expect(trace.after).toEqual({same:true,model:'second',reads:3,opens:1,closes:0});
+  expect(trace.early).toEqual({status:'已连接',disabled:true});
+  expect(trace.states.every(text=>text==='已连接')).toBeTruthy();
+  expect(trace).toMatchObject({writes:2,ready:true,opens:2,closes:1});
+});
+
 test('Antigravity undo uses the shared icon and previews the exact target before submitting',async({page})=>{
   await reviewChat(page);
   const root=page.locator('[data-agent-fixture]'),undo=root.getByRole('button',{name:'撤销',exact:true});

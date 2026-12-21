@@ -849,6 +849,9 @@ class Antigravity:
 
     def call(self, action, sid=None, body=None):
         with self._request_scope() as scope:
+            if action == 'detail' and isinstance(self.cli, AntigravityCli):
+                with self.cli.detail_scope():
+                    return self._call_in_scope(action, sid=sid, body=body, scope=scope)
             return self._call_in_scope(action, sid=sid, body=body, scope=scope)
 
     def _call_in_scope(self, action, *, sid=None, body=None, scope):

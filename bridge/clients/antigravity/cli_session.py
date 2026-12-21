@@ -631,6 +631,7 @@ class AntigravityCli:
         self._quota_lock = threading.RLock()
         self._turn_lock = threading.Lock()
         self._cache_lock = threading.Lock()
+        self._detail = threading.local()
         self._cache_generation = 0
         self._stop_generations = {}
         self._stop_generation = 0
@@ -650,17 +651,36 @@ class AntigravityCli:
         self._quota_cache = {}
         self._user_status_cache = {}
 
+    @contextlib.contextmanager
+    def detail_scope(self):
+        """Share discovery within one detail projection, never across requests or writes."""
+        previous = getattr(self._detail, 'targets', None)
+        self._detail.targets = {}
+        try:
+            yield
+        finally:
+            self._detail.targets = previous
+
+    def _read_target(self, surface):
+        targets = getattr(self._detail, 'targets', None)
+        if targets is None:
+            return endpoint(surface, self.home)
+        if surface not in targets:
+            targets[surface] = endpoint(surface, self.home)
+        return targets[surface]
+
     def available(self, surface='app'):
         try:
-            endpoint(surface, self.home)
+            self._read_target(surface)
             return True
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
 
     def source_identity(self, surface='app'):
         try:
-            target = endpoint(surface, self.home)
-            verify_endpoint(target)
+            target = self._read_target(surface)
+            if getattr(self._detail, 'targets', None) is None:
+                verify_endpoint(target)
             return target['identity']
         except (OSError, ValueError, subprocess.SubprocessError):
             invalidate_endpoint_cache(surface)
@@ -679,8 +699,10 @@ class AntigravityCli:
         else:
             rpc_lock = self._lock
         with rpc_lock:
+            targets = getattr(self._detail, 'targets', None)
+            readonly = method in self._READ_ONLY_METHODS
             try:
-                target = endpoint(surface, self.home)
+                target = self._read_target(surface) if readonly else endpoint(surface, self.home)
                 if expected_identity is not None and target.get('identity') != expected_identity:
                     invalidate_endpoint_cache(surface)
                     raise ValueError('原生服务进程已变化')
@@ -710,6 +732,8 @@ class AntigravityCli:
                 verify_endpoint(target)
                 return (result, target.get('identity')) if return_identity else result
             except urllib.error.HTTPError as exc:
+                if targets is not None:
+                    targets.pop(surface, None)
                 try:
                     if (method == 'GetCascadeTrajectoryGeneratorMetadata' and exc.code == 404) or (
                             method == 'GetCascadeTrajectorySteps' and exc.code in (404, 501)):
@@ -736,6 +760,8 @@ class AntigravityCli:
                 finally:
                     exc.close()
             except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
+                if targets is not None:
+                    targets.pop(surface, None)
                 invalidate_endpoint_cache(surface)
                 logging.getLogger(__name__).warning('Antigravity RPC %s failed: %s', method, type(exc).__name__)
                 # Do not expose native error bodies, tokens or retry a write.

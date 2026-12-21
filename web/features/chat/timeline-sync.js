@@ -145,7 +145,7 @@ class ChatTimelineSync {
     const note=label=>window.BridgeReadDiagnostics?.record(label,{source,mode:'recent'});
     if(this.starting||this.abort.signal.aborted){note(this.starting?'busy':'cancelled');return this.starting;}
     this.host.readFeedback?.begin(source);
-    const {scope}=this.target,initial=this.initial,revision=this.clearRevision;
+    const {scope}=this.target,initial=this.initial,revision=this.clearRevision,write=this.writeRevision;
     let wire=false;
     if(this.previewActive()&&scope&&(!this.value||(this.value.session||this.value.meta)?.loadingHistory)&&!this.rows.length){
       const preview=initial?.preview||window.BridgeChatSyncCache?.localPreview(scope);
@@ -180,6 +180,7 @@ class ChatTimelineSync {
       // renderer subscribed. Only a surviving, authorized page may try again.
       if(result?.error&&!(window.BridgePageLifecycle?.cancelled(result.error)&&this.active()))throw result.error;
       const page=result?.page||await this.read('recent',{},source);
+      if(write!==this.writeRevision)return;
       if(!page||!this.active()){
         note(!this.active()?'inactive':'no-page');
         if(this.previewActive()&&revision===this.clearRevision)this.host.readFeedback?.fail();
@@ -206,6 +207,7 @@ class ChatTimelineSync {
     }
   }
   async mergeRecent(page,source){
+    const write=this.writeRevision;
     const index=page.index||[],recent=this.recent||[];
     const overlaps=(left,right)=>left.some(row=>right.some(other=>other.key===row.key));
     let joined=false,openProcesses;
@@ -217,7 +219,7 @@ class ChatTimelineSync {
     }
     else if(recent.length&&index.length&&!overlaps(recent,index)&&page.before){
       const bridge=await this.read('older',{before:page.before,limit:21},source);
-      if(!this.active())return;
+      if(!this.active()||write!==this.writeRevision)return;
       if(bridge&&overlaps(recent,bridge.index||[])){
         this.accept(bridge,{history:true,range:true});this.keepRange(bridge.range);joined=true;
       }else if(this.host.following||this.host.cached){this.clearWindow();}
@@ -527,6 +529,14 @@ class ChatTimelineSync {
     if(this.loop&&!this.target.offline&&window.BridgeHotOffline?.refreshReadState&&
        this.host.active()&&this.target.authorized?.()!==false&&!this.active())window.BridgeHotOffline.refreshReadState();
   }
+  afterWrite(){
+    // Preserve the watch, open processes and scroll anchor. A page requested
+    // before the receipt can't restore the old model or an answered approval.
+    this.writeRevision=(this.writeRevision||0)+1;
+    if(this.watching()&&!this.needsRefill)return this.readChange();
+    if(this.needsRefill&&this.watching())return this.latest();
+    this.needsRefresh=true;
+  }
   async readChange(){
     this.dirty=true;
     if(this.reading)return;
@@ -534,14 +544,17 @@ class ChatTimelineSync {
     try{
       while(this.dirty&&this.watching()&&!this.needsRefill){
         this.dirty=false;
+        const write=this.writeRevision;
         try{
           if(this.starting)await this.starting;
           if(!this.watching())return;
+          if(write!==this.writeRevision)continue;
           if(!this.enabled||this.needsRefresh){
             this.needsRefresh=false;await this.start('live');
           }else{
             this.host.readFeedback?.begin('live');
             const page=await this.read('recent',{},'live');
+            if(write!==this.writeRevision)continue;
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.
             if(page&&this.watching())await this.mergeRecent(page,'live');
@@ -552,6 +565,7 @@ class ChatTimelineSync {
             void this.reconcile();
           }
         }catch(error){
+          if(write!==this.writeRevision)continue;
           if(!this.watching())return;
           if(window.BridgePageLifecycle?.cancelled(error))return false;
           if(this.unavailable(error)){this.host.syncUnavailable?.();return;}
