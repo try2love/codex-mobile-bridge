@@ -210,3 +210,11 @@ class AntigravityReadingTest(unittest.TestCase):
         page = self.store.read_transcript_page(self.root, CID)
         texts = [m['text'] for m in page['messages'] if m['role'] == 'assistant']
         self.assertEqual(texts, ['FRESH REWOUND STEP 1', 'new step 2 truncated'])
+
+    def test_hydrated_user_text_keeps_the_authoritative_compact_undo_anchor(self):
+        compact = [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'draft…', 'truncated_fields': ['content']}]
+        full = [{'step_index': 0, 'type': 'USER_INPUT', 'content': 'draft in full'}]
+        _write_transcript(self.root, CID, compact, full)
+        user = self.store.read_transcript_page(self.root, CID)['messages'][0]
+        self.assertEqual(user['text'], 'draft in full')
+        self.assertEqual(user['revertMessageId'], self.store.revert_anchor(self.root, CID, 0))

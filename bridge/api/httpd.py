@@ -992,6 +992,15 @@ class Handler(BaseHTTPRequestHandler):
                                                         if parts[3] == 'catalog' else
                                                         {'refresh': query.get('refresh') == ['true']} if parts[3] == 'account' else {})
                 sid = body.pop('sessionId', None) if write else query.get('sessionId', [None])[0]
+                if not write and parts[3] == 'artifact':
+                    if any(len(query.get(key, [])) != 1 for key in ('sessionId', 'id', 'version')):
+                        raise ValueError('会话文档请求无效')
+                    body = {'documentId': query['id'][0], 'version': query['version'][0]}
+                if not write and parts[3] == 'revert-preview':
+                    if (any(len(query.get(key, [])) != 1 for key in ('sessionId', 'stepIndex', 'messageId'))
+                            or not re.fullmatch(r'[0-9]{1,10}', query['stepIndex'][0])):
+                        raise ValueError('撤回参数无效')
+                    body = {'stepIndex': int(query['stepIndex'][0]), 'messageId': query['messageId'][0]}
                 if not write and parts[3] == 'tasks' and 'id' in query:
                     if len(query['id']) != 1 or not query['id'][0]:
                         raise ValueError('后台任务标识无效')

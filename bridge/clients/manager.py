@@ -43,7 +43,8 @@ from bridge.features.sessions.create import project_directory, project_directory
 from bridge.clients.codex.remote import ssh_read, payload
 from bridge.resources import source_text
 
-READS = {'list', 'detail', 'catalog', 'projects', 'create-models', 'account', 'access', 'organization', 'tasks'}
+READS = {'list', 'detail', 'catalog', 'projects', 'create-models', 'account', 'access', 'organization', 'tasks',
+         'revert-preview', 'artifact'}
 WRITES = {'send', 'stop', 'settings', 'respond', 'create', 'access', 'resume', 'fork', 'revert', 'pin', 'archive', 'rename', 'organization', 'goal', 'compact', 'stop-task', 'edit-message', 'queue-action'}
 
 
@@ -1786,14 +1787,22 @@ class DesktopSessions:
             # read at a conservative interval.
             return None
         paths = [path]
+        cursor = None
         if path.name == 'transcript.jsonl':
             paths.append(path.with_name('transcript_full.jsonl'))
+            if callable(getattr(type(adapter), 'watch_cursor', None)):
+                try:
+                    cursor = adapter.watch_cursor(sid)
+                except (OSError, ValueError, KeyError, BridgeUnavailable):
+                    return None
         if path.suffix in ('.db', '.sqlite'):
             paths.append(path.with_name(path.name + '-wal'))
 
         def probe():
             self.require_enabled(provider)
             stamps = tuple(history_sync.watch_file(item) for item in paths)
+            if cursor:
+                stamps += (cursor(),)
             if any(stamps):
                 with self.read_lock:
                     return self.binding_epochs[provider], stamps
@@ -1822,12 +1831,14 @@ class DesktopSessions:
 
     @staticmethod
     def _history_transcript_revision(provider, adapter, sid):
-        # Antigravity's detail reader reconciles exactly these two local log
-        # files. A summary DB or a renderer's unverified path is insufficient.
+        # A native undo can rewind the cursor without rewriting either log.
         if provider != 'antigravity' or adapter is None:
             return None
         try:
-            raw = adapter.record_path(sid)
+            if callable(getattr(type(adapter), 'record_snapshot', None)):
+                raw, cursor = adapter.record_snapshot(sid)
+            else:
+                raw, cursor = adapter.record_path(sid), None
             path = Path(raw) if raw else None
         except (OSError, ValueError, KeyError, BridgeUnavailable):
             return None
@@ -1836,7 +1847,7 @@ class DesktopSessions:
         compact = history_sync.watch_file(path)
         if compact is None:
             return None
-        return 'antigravity-files', str(path), compact, history_sync.watch_file(
+        return 'antigravity-files', str(path), cursor, compact, history_sync.watch_file(
             path.with_name('transcript_full.jsonl'))
 
     @staticmethod
@@ -1850,14 +1861,17 @@ class DesktopSessions:
         session = newest.get('session') or {}
         history = newest.get('history') or {}
         messages = [message for batch in reversed(batches) for message in batch]
+        control = {key: session.get(key) for key in
+                   ('status', 'turnStatus', 'requests', 'connected', 'queue', 'access', 'model', 'effort',
+                    *history_sync.CONTEXT_FIELDS)}
+        if 'artifacts' in session:
+            control['artifacts'] = session['artifacts']
         timeline = Timeline()
         timeline.update({'sequence': len(batches) - 1, 'turns': DesktopSessions._history_turns(messages, session),
                          'historyWindowMore': more, 'syncSourceComplete': complete,
                          'syncPartialHead': not complete,
                          'syncSourceRevision': history.get('revision') or history.get('before'),
-                         'syncControl': {key: session.get(key) for key in
-                                         ('status', 'turnStatus', 'requests', 'connected', 'queue', 'access', 'model', 'effort',
-                                          *history_sync.CONTEXT_FIELDS)},
+                         'syncControl': control,
                          **{key: session[key] for key in history_sync.CONTEXT_FIELDS if key in session}},
                         conversation=True, retain_attachments=True)
         order_origin = len(timeline.rows)
@@ -2277,6 +2291,19 @@ class DesktopSessions:
             return self.creation_models(provider, body)
         if action == 'catalog' and body.get('section') == 'models':
             return self._catalog_models(provider, sid, body)
+        if action == 'artifact' and (provider != 'antigravity' or set(body) != {'documentId', 'version'}
+                                     or not isinstance(body.get('version'), str)
+                                     or not re.fullmatch(r'[0-9a-f]{64}', body['version'])):
+            raise ValueError('会话文档请求无效')
+        if action in ('revert', 'revert-preview'):
+            allowed = {'stepIndex', 'messageId'}
+            if action == 'revert':
+                allowed.update(('id', 'conversationOnly', 'revision'))
+            if (provider != 'antigravity' or set(body) - allowed or type(body.get('stepIndex')) is not int
+                    or body['stepIndex'] < 0 or type(body.get('conversationOnly', True)) is not bool
+                    or any(not isinstance(body.get(k), str) or not re.fullmatch(r'[0-9a-f]{64}', body[k])
+                           for k in ('messageId', 'revision') if k == 'messageId' or k in body)):
+                raise ValueError('撤回参数无效')
         if action in READS and not (action == 'access' and 'mode' in body):
             result = self._read(provider, action, sid, body)
             surface_scope = result.pop('_surfaceAccountScope', None) if action == 'detail' and isinstance(result, dict) else None
@@ -2357,12 +2384,6 @@ class DesktopSessions:
             raise ValueError('会话接续请求无效')
         if action == 'compact' and set(body) != {'id'}:
             raise ValueError('上下文压缩请求无效')
-        if action == 'revert' and (provider != 'antigravity' or
-                set(body) - {'id', 'stepIndex', 'messageId', 'conversationOnly'} or
-                type(body.get('stepIndex')) is not int or body['stepIndex'] < 0 or
-                not isinstance(body.get('messageId'), str) or not re.fullmatch(r'[0-9a-f]{64}', body['messageId']) or
-                type(body.get('conversationOnly', True)) is not bool):
-            raise ValueError('撤回参数无效')
         if action == 'stop-task' and (set(body) != {'id', 'taskId'} or
                 not isinstance(body.get('taskId'), str) or not 1 <= len(body['taskId']) <= 512):
             raise ValueError('后台任务标识无效')

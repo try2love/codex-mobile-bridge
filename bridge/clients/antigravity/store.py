@@ -427,11 +427,8 @@ class AntigravityStore:
                     row[1]
                     for row in conn.execute('PRAGMA table_info(conversation_summaries)')
                 }
-                cols = (
-                    f'{self._SUMMARY_COLUMNS}, last_user_input_time'
-                    if 'last_user_input_time' in table_cols
-                    else self._SUMMARY_COLUMNS
-                )
+                cols = ', '.join([self._SUMMARY_COLUMNS, *(name for name in
+                    ('last_user_input_time', 'last_user_input_step_index') if name in table_cols)])
                 query_sql = sql.format(columns=cols)
             rows = [dict(row) for row in conn.execute(query_sql, params)]
             ids = [row['conversation_id'] for row in rows]
@@ -501,6 +498,8 @@ class AntigravityStore:
         }
         if last_user_input_at is not None:
             summary['lastUserInputAt'] = last_user_input_at
+        if type(row.get('last_user_input_step_index')) is int and row['last_user_input_step_index'] >= 0:
+            summary['lastUserInputStepIndex'] = row['last_user_input_step_index']
         return summary
 
     def _cold_brain_summary(self, surface, cid):
@@ -673,6 +672,22 @@ class AntigravityStore:
             if rows:
                 matched.append(surface)
         return matched, unreadable
+
+    @staticmethod
+    def summary_cursor(db, cid):
+        # The shared database can change often. Do not run full discovery, read
+        # conversation content or wait for the database from a long poll.
+        if db.is_symlink() or not db.is_file():
+            return None
+        try:
+            conn = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=0)
+            try:
+                return conn.execute('SELECT step_count, last_modified_time, status, not_fully_idle '
+                                    'FROM conversation_summaries WHERE conversation_id = ? LIMIT 1', (cid,)).fetchone()
+            finally:
+                conn.close()
+        except (OSError, sqlite3.DatabaseError):
+            return None
 
     def is_native_busy(self, surface_root, conversation_id):
         """Check fresh SQLite not_fully_idle flag before launching cold CLI resume."""
@@ -1331,7 +1346,34 @@ class AntigravityStore:
                 steps.append(obj)
         return steps
 
-    def valid_fork_steps(self, surface_root, conversation_id):
+    @staticmethod
+    def input_boundary(row, live_count=None):
+        """An idle native rewind can leave both JSONL files unchanged until the next turn."""
+        count, last_input = row.get('stepCount'), row.get('lastUserInputAt')
+        if (row.get('status') != 'idle' or not row.get('runtimeKnown') or type(count) is not int
+                or count <= 0 or live_count not in (None, count) or not last_input
+                or row.get('lastUserInputStepIndex', count - 1) != count - 1):
+            return None
+        updated = row.get('updatedAt') or 0
+        if updated < 1e12:
+            updated *= 1000
+        if abs(last_input - updated) > 1:
+            return None
+        return count - 1, int(last_input / 1000)
+
+    @staticmethod
+    def _visible_steps(steps, boundary):
+        if boundary and steps and steps[-1]['step_index'] >= boundary[0]:
+            for pos in range(len(steps) - 1, -1, -1):
+                step = steps[pos]
+                if step['step_index'] <= boundary[0]:
+                    if (step['step_index'] == boundary[0] and step.get('type') == 'USER_INPUT'
+                            and int(parse_timestamp(step.get('created_at'))) == boundary[1]):
+                        return steps[:pos + 1], True
+                    break
+        return steps, False
+
+    def valid_fork_steps(self, surface_root, conversation_id, *, boundary=None):
         """Return valid native turn-end step indices eligible for ForkConversation."""
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', str(conversation_id or '')):
             return set()
@@ -1341,25 +1383,27 @@ class AntigravityStore:
         compact_path = conv_dir / '.system_generated' / 'logs' / 'transcript.jsonl'
         if not compact_path.is_file():
             return set()
-        all_steps = self._load_reconciled_steps(compact_path)
+        all_steps, _ = self._visible_steps(self._load_reconciled_steps(compact_path), boundary)
         points = compute_turn_fork_points(all_steps, session_active=False)
         messages, _, _ = normalize_steps(all_steps, session_active=False, turn_fork_points=points)
         return {int(msg['forkMessageId']) for msg in messages if isinstance(msg.get('forkMessageId'), str) and msg['forkMessageId'].isdigit()}
 
-    def revert_anchor(self, surface_root, conversation_id, step_index):
-        if not re.fullmatch(r'[0-9a-fA-F-]{36}', str(conversation_id or '')):
-            raise ValueError('原生会话路径无效')
-        directory = Path(surface_root) / 'brain' / conversation_id
-        if directory.is_symlink():
+    def revert_steps(self, surface_root, conversation_id, step_index, *, boundary=None):
+        path = self._confined_sys_path(surface_root, conversation_id, 'logs', 'transcript.jsonl')
+        if path is None:
             raise ValueError('原生会话路径无效')
         # This is write authorization, so never read the display-page cache.
-        for step in self._load_reconciled_steps(directory / '.system_generated/logs/transcript.jsonl'):
+        steps, _ = self._visible_steps(self._load_reconciled_steps(path), boundary)
+        for pos, step in enumerate(steps):
             if step.get('step_index') == step_index and step.get('type') == 'USER_INPUT':
-                return revert_message_id(step)
+                return steps[pos:]
         raise ValueError('目标不是当前原会话的用户消息')
 
+    def revert_anchor(self, surface_root, conversation_id, step_index):
+        return revert_message_id(self.revert_steps(surface_root, conversation_id, step_index)[0])
+
     def read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
-                             session_active=False, extra_tail_steps=None, reuse_compact=False):
+                             session_active=False, extra_tail_steps=None, reuse_compact=False, boundary=None):
         """Read a reverse-paginated slice of transcript.jsonl with targeted full-line hydration."""
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', str(conversation_id or '')) or (Path(surface_root) / 'brain' / conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
@@ -1367,10 +1411,10 @@ class AntigravityStore:
             return self._read_transcript_page(
                 surface_root, conversation_id, limit=limit,
                 before=before, session_active=session_active,
-                extra_tail_steps=extra_tail_steps, reuse_compact=reuse_compact,
+                extra_tail_steps=extra_tail_steps, reuse_compact=reuse_compact, boundary=boundary,
             )
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
-        key = (str(logs_dir), int(limit or 40), '' if before is None else str(before), bool(session_active))
+        key = (str(logs_dir), int(limit or 40), '' if before is None else str(before), bool(session_active), boundary)
         started = time.monotonic()
         def signature():
             result = []
@@ -1393,7 +1437,7 @@ class AntigravityStore:
                 return _copy_json_container(cached[1])
         result = self._read_transcript_page(surface_root, conversation_id, limit=limit,
                                             before=before, session_active=session_active,
-                                            reuse_compact=reuse_compact)
+                                            reuse_compact=reuse_compact, boundary=boundary)
         if stamp[0] is not None and stamp == signature():
             with self._cache_lock:
                 self._transcript_cache[key] = (stamp, _copy_json_container(result), started)
@@ -1619,7 +1663,7 @@ class AntigravityStore:
         return models
 
     def _read_transcript_page(self, surface_root, conversation_id, *, limit=40, before=None,
-                              session_active=False, extra_tail_steps=None, reuse_compact=False):
+                              session_active=False, extra_tail_steps=None, reuse_compact=False, boundary=None):
         logs_dir = Path(surface_root) / 'brain' / conversation_id / '.system_generated' / 'logs'
         if not re.fullmatch(r'[0-9a-fA-F-]{36}', conversation_id) or (Path(surface_root)/'brain'/conversation_id).is_symlink():
             raise ValueError('原生会话路径无效')
@@ -1643,6 +1687,9 @@ class AntigravityStore:
             else:
                 all_steps = []
             turn_fork_points = compute_turn_fork_points(all_steps, session_active=session_active)
+        all_steps, at_input = self._visible_steps(all_steps, boundary)
+        if at_input:
+            turn_fork_points = compute_turn_fork_points(all_steps, session_active=False)
         last_step_index = all_steps[-1]['step_index'] if all_steps else None
         steps = [s for s in all_steps if before_index is None or s['step_index'] < before_index]
 
@@ -1687,7 +1734,10 @@ class AntigravityStore:
             if isinstance(step.get('truncated_fields'), list) and step['truncated_fields']
         }
         hydrated = self._hydrate_truncated_steps(full_path, truncated_indices)
+        compact_anchors = {}
         if hydrated:
+            compact_anchors = {step['step_index']: revert_message_id(step) for step in page
+                               if step['step_index'] in hydrated and step.get('type') == 'USER_INPUT'}
             page = [hydrated.get(step['step_index'], step) for step in page]
 
         if before_index is None and extra_tail_steps:
@@ -1710,6 +1760,14 @@ class AntigravityStore:
             initial_turn_completion_known=initial_turn_completion_known,
         )
         models = self._extract_recorded_models(all_steps) if before_index is None else []
+        for message in messages:
+            if message.get('revertStepIndex') in compact_anchors:
+                message['revertMessageId'] = compact_anchors[message['revertStepIndex']]
+        if at_input and messages and page[-1]['step_index'] == last_step_index:
+            # The request remains in the native conversation. There is no later step to undo.
+            if messages[-1].get('revertStepIndex') == last_step_index:
+                messages[-1].pop('revertStepIndex')
+                messages[-1].pop('revertMessageId', None)
         live_progress = turns[-1].pop('_liveProgress', None) if session_active and before_index is None and turns else None
         result = {
             'messages': messages,

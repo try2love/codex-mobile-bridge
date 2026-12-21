@@ -20,6 +20,7 @@ from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.platforms.antigravity import endpoint, invalidate_endpoint_cache, verify_endpoint
 from .model import SURFACE_LABELS, format_tool_call, _parse_iso_seconds
 from .store import SURFACE_DIRS, local_file_path
+from . import review
 from .quota import quota_groups, model_windows, overlay as overlay_quota
 
 _CONFIRM_INTERACTION_LABELS = {
@@ -640,6 +641,7 @@ class AntigravityCli:
         self._known_trajectories_cache = {}
         self._active_tasks_cache = {}
         self._tail_errors_cache = {}
+        self._edit_cache = {}
         self._context_window_cache = {}
         self._waiting_cache = {}
         self._variant_cache = {}
@@ -761,6 +763,7 @@ class AntigravityCli:
                 self._known_trajectories_cache.clear()
                 self._active_tasks_cache.clear()
                 self._tail_errors_cache.clear()
+                self._edit_cache.clear()
                 self._context_window_cache.clear()
                 self._waiting_cache.clear()
                 self._variant_cache.clear()
@@ -776,6 +779,8 @@ class AntigravityCli:
                 self._active_tasks_cache.pop(surface, None)
                 for key in [k for k in self._tail_errors_cache if k[0] == surface]:
                     self._tail_errors_cache.pop(key, None)
+                for key in [k for k in self._edit_cache if k[0] == surface]:
+                    self._edit_cache.pop(key, None)
                 self._variant_cache.pop(surface, None)
                 self._base_cache.pop(surface, None)
                 self._native_model_cache.pop(surface, None)
@@ -1136,6 +1141,39 @@ class AntigravityCli:
                 'error': text or '模型步骤执行异常',
             }
         return None
+
+    def review_steps(self, conversation_id, offset, count, *, surface, expected_identity):
+        if type(count) is not int or not 0 < count - offset <= review.REVIEW_STEPS or offset < 0:
+            return []
+        result = self.call_ls_rpc('GetCascadeTrajectorySteps', {'cascadeId': conversation_id, 'stepOffset': offset},
+                                  surface=surface, expected_identity=expected_identity)
+        steps = result.get('steps')
+        return steps if isinstance(steps, list) and len(steps) == count - offset else []
+
+    def recorded_edits(self, conversation_id, candidates, count, *, surface):
+        candidates = tuple(item for item in candidates if 0 < count - item[0] <= review.REVIEW_STEPS)
+        if not candidates:
+            return {}
+        owner = self.source_identity(surface)
+        key = (surface, conversation_id, count, json.dumps(owner, sort_keys=True), candidates)
+        with self._cache_lock:
+            generation = self._cache_generation
+            cached = self._edit_cache.get(key)
+            if cached and time.monotonic() < cached[0]:
+                return cached[1]
+        offset = candidates[0][0]
+        try:
+            steps = self.review_steps(conversation_id, offset, count, surface=surface, expected_identity=owner)
+            changes = review.matched_changes(candidates, offset, steps)
+        except (BridgeUnavailable, ValueError, OSError):
+            changes = {}
+        with self._cache_lock:
+            if generation != self._cache_generation:
+                return {}
+            if len(self._edit_cache) >= 16:
+                self._edit_cache.pop(next(iter(self._edit_cache)))
+            self._edit_cache[key] = (time.monotonic() + (60 if changes else 10), changes)
+        return changes
 
     def tail_error_steps(self, conversation_id, start_index, *, surface='app', expected_step_count=None):
         """Read bounded missing errors plus the turn/recovery evidence needed to interpret them."""

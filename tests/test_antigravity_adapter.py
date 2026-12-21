@@ -1528,6 +1528,14 @@ class AntigravitySafetyTests(unittest.TestCase):
              'info': {'name': 'deploy-flow', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'}},
         ]
 
+    def test_local_review_actions_never_become_native_prompts(self):
+        for name in ('undo', 'rewind', 'fork', 'artifacts'):
+            for field in ('text', 'firstMessage'):
+                with self.subTest(name=name, field=field), self.assertRaisesRegex(ValueError, '指令'):
+                    Antigravity._prompt({field: f'  /{name} extra  '})
+        self.assertEqual(Antigravity._prompt({'text': '/undo-install'}), '/undo-install')
+        self.assertEqual(Antigravity._prompt({'text': 'explain /fork'}), 'explain /fork')
+
     def test_cli_slash_commands_rpc_payload_and_normalization(self):
         cli = AntigravityCli(self.home)
         project = (self.directory / 'proj').resolve()

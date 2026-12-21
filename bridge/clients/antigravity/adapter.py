@@ -17,13 +17,15 @@ from bridge.features.sessions.create import ArchiveNotSent
 from bridge.features.workspace.uploads import MAX_FILE, MAX_FILES, MAX_TOTAL, image_type
 from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
+from . import artifacts, review
 from .hook_ipc import HookIPCServer
-from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id
+from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id, revert_message_id
 from .quota import account_usage
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
 from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
 _UNSET = object()
+_LOCAL_REVIEW_COMMANDS = frozenset({'undo', 'rewind', 'fork', 'artifacts'})
 _SLASH_PREFIX_RE = re.compile(r'^/([A-Za-z0-9_-]+)(?:$|([ \t\r\n][\s\S]*))')
 _KNOWN_NATIVE_SYSTEM_COMMANDS = frozenset({
     'goal', 'compact', 'schedule', 'browser', 'plan', 'grill-me', 'teamwork', 'learn', 'boost',
@@ -441,7 +443,7 @@ class Antigravity:
                                  'permissions': bool(self.hooks), 'attachments': live, 'uploadFiles': live,
                                  'queue': hooked, 'steer': hooked, 'skills': live, 'multiSkills': live,
                                  'slashCommands': live, 'compactSupported': live, 'compact': live and not active and not queued_count,
-                                 'rename': live, 'fork': live, 'revert': live, 'tasks': True,
+                                 'rename': live, 'fork': live, 'revert': live, 'revertPreview': live, 'tasks': True,
                                  'plan': live, 'goal': live, 'goalPause': False, 'goalResume': False, 'goalEdit': False, 'goalCancel': False,
                                  'archive': live, 'unarchive': live}}
 
@@ -462,20 +464,46 @@ class Antigravity:
                 'permissionOptions': PERMISSION_OPTIONS}
 
     def record_path(self, sid):
+        return self.record_snapshot(sid)[0]
+
+    def watch_cursor(self, sid):
+        """A rewind can leave JSONL untouched. Ignore writes belonging to other chats."""
+        from bridge.features.sessions.sync import watch_file
+        row = self.store.resolve_session(sid)
+        if not row:
+            raise ValueError('找不到 Antigravity 聊天')
+        db = Path(row['surfaceRoot']) / 'conversation_summaries.db'
+        wal = db.with_name(db.name + '-wal')
+        previous = cursor = None
+
+        def probe():
+            nonlocal previous, cursor
+            marker = watch_file(db), watch_file(wal)
+            if previous != marker:
+                cursor = self.store.summary_cursor(db, row['nativeId'])
+                previous = marker
+            return cursor
+
+        return probe
+
+    def record_snapshot(self, sid):
+        """Bind cached history to the native cursor even when JSONL hasn't changed."""
         from bridge.features.workspace.workspace import Workspace
         row = self.store.resolve_session(sid)
         if row is None:
             raise ValueError('找不到 Antigravity 聊天')
+        cursor = (row.get('stepCount'), row.get('updatedAt'), row.get('lastUserInputAt'),
+                  row.get('lastUserInputStepIndex'), row.get('status'))
         workspace = Workspace(row['surfaceRoot'])
         logs = 'brain/' + row['nativeId'] + '/.system_generated/logs/'
         for relative in (logs+'transcript.jsonl', logs+'transcript_full.jsonl', 'conversation_summaries.db'):
             try:
                 info = workspace.info(relative)
                 if info['kind'] == 'file':
-                    return info['absolutePath']
+                    return info['absolutePath'], cursor
             except (OSError, ValueError, PermissionError):
                 continue
-        return None
+        return None, cursor
 
     @staticmethod
     def _build_media(body):
@@ -544,6 +572,8 @@ class Antigravity:
     @staticmethod
     def _prompt(body, *, exclude_scoped_references=False):
         text = str(body.get('text') or body.get('firstMessage') or '').strip()
+        if _parse_slash_prefix(text)[0] in _LOCAL_REVIEW_COMMANDS:
+            raise ValueError('此指令当前不可用，请使用菜单中的可用选项。')
         files = []
         if exclude_scoped_references:
             _, fallback_refs = Antigravity._build_scope_items(body)
@@ -745,6 +775,51 @@ class Antigravity:
             return self.cli.send_user_message(cid, prompt, model=model, surface=surface, items=items, **selection)
         return self.cli.send_user_message(cid, prompt, model=model, surface=surface, **selection)
 
+    def _undo(self, action, row, body):
+        key, cid, surface = row['id'], row['nativeId'], row['surfaceDirKey']
+        index, conversation_only = body.get('stepIndex'), body.get('conversationOnly', True)
+        if type(index) is not int or index < 0 or not isinstance(conversation_only, bool):
+            raise ResumePreflightBlocked('撤回参数无效')
+        try:
+            identity = self.cli.source_identity(surface)
+            self._ensure_native_idle(row, key, cid, surface,
+                waiting_msg='原会话等待确认，请先回应后再撤回',
+                busy_msg='原会话正在运行，请先停止后再撤回', expected_identity=identity)
+            if self.hooks and self.hooks.get_queued_items(key):
+                raise ValueError('请先处理待发消息再撤回')
+            live_count = self.cli.step_count_for(cid, surface=surface)
+            count = live_count if type(live_count) is int else row.get('stepCount')
+            steps = self.store.revert_steps(row['surfaceRoot'], cid, index,
+                                            boundary=self.store.input_boundary(row, live_count))
+            if revert_message_id(steps[0]) != body.get('messageId'):
+                raise ValueError('原消息已变化或不属于该会话，请刷新后重新选择')
+            if count and count <= index + 1:
+                raise ValueError('这条消息之后已没有可撤销的内容。')
+            if action == 'revert-preview' or 'revision' in body:
+                version = review.revision(steps, count, row.get('updatedAt'), identity)
+                if action == 'revert-preview':
+                    try:
+                        raw = self.cli.review_steps(cid, index, count, surface=surface, expected_identity=identity)
+                    except (OSError, ValueError, BridgeUnavailable):
+                        raw = []
+                    return review.preview(steps, raw, count, version)
+                if version != body['revision']:
+                    raise ValueError('对话已变化，请重新查看撤销范围。')
+        except (OSError, ValueError, sqlite3.DatabaseError, BridgeUnavailable) as exc:
+            raise ResumePreflightBlocked(str(exc)) from exc
+        result = self.cli.revert_to_step(cid, index, conversation_only=conversation_only,
+                                         surface=surface, expected_identity=identity)
+        meta = result.get('metadata') if isinstance(result, dict) else None
+        uris = meta.get('revertedUris') if isinstance(meta, dict) else None
+        reverted = list(dict.fromkeys(u for u in uris if isinstance(u, str) and u)) if isinstance(uris, list) else []
+        # Only read back after the write. A timeout must never replay the command.
+        try:
+            tail = self.cli.review_steps(cid, index, index + 1, surface=surface, expected_identity=identity)
+            verified = bool(tail and review.preview(steps, tail, index + 1, '')['complete'])
+        except (OSError, ValueError, BridgeUnavailable):
+            verified = False
+        return {'status': 'accepted', 'stepIndex': index, 'revertedUris': reverted, 'verified': verified}
+
     def _stop_task(self, cid, surface, body):
         task_id = str(body.get('taskId') or '').strip()
         bg_match = re.fullmatch(r'bg:(\d+)', task_id)
@@ -873,6 +948,8 @@ class Antigravity:
             return {'status': 'accepted'}
         if action == 'stop-task':
             return self._stop_task(cid, surface, body)
+        if action == 'artifact':
+            return artifacts.read_document(row, body.get('documentId'), body.get('version'))
         if action == 'rename':
             try:
                 title = self._validate_title(body.get('title'))
@@ -989,11 +1066,12 @@ class Antigravity:
                         session['modelDisplayName'] = display_name
                 except (OSError, ValueError, BridgeUnavailable):
                     pass
+            raw_ls_steps = self.cli.step_count_for(cid, surface=surface) if not session['readOnly'] else None
+            boundary = self.store.input_boundary(row, raw_ls_steps) if session['status'] == 'idle' else None
             page = self.store.read_transcript_page(row['surfaceRoot'], cid, limit=body.get('historyLimit') or 40,
                                                    before=body.get('historyBefore'), session_active=session['status'] == 'active',
-                                                   reuse_compact=True)
+                                                   reuse_compact=True, boundary=boundary)
             if not session['readOnly'] and not body.get('historyBefore'):
-                raw_ls_steps = self.cli.step_count_for(cid, surface=surface)
                 expected_steps = max(
                     row.get('stepCount') if isinstance(row.get('stepCount'), int) else 0,
                     raw_ls_steps if isinstance(raw_ls_steps, int) else 0,
@@ -1022,8 +1100,22 @@ class Antigravity:
                             before=body.get('historyBefore'),
                             session_active=session['status'] == 'active',
                             extra_tail_steps=tail_errors,
-                            reuse_compact=True,
+                            reuse_compact=True, boundary=boundary,
                         )
+            changes = {}
+            if not (session['readOnly'] or history_before or background) and session['status'] == 'idle':
+                candidates = [item for turn in page['turns'] for item in turn.get('_editCandidates', ())]
+                if candidates:
+                    try:
+                        changes = self.cli.recorded_edits(cid, candidates, expected_steps, surface=surface)
+                    except (OSError, ValueError, BridgeUnavailable):
+                        pass
+            review.apply_changes(page, changes)
+            if not background and not history_before:
+                docs = artifacts.documents(row, page['messages'])
+                if docs:
+                    session['artifacts'] = docs
+                    session['capabilities']['artifacts'] = True
             if not background and not history_before and not session.get('model'):
                 recorded_models = page.get('_recordedModels') or []
                 resolver = getattr(self.cli, 'resolve_recorded_model', None)
@@ -1313,7 +1405,7 @@ class Antigravity:
             if not re.fullmatch(r'\d+', anchor):
                 raise ResumePreflightBlocked('请选择原会话中可分支的消息')
             step_index = int(anchor)
-            valid_steps = self.store.valid_fork_steps(row['surfaceRoot'], cid)
+            valid_steps = self.store.valid_fork_steps(row['surfaceRoot'], cid, boundary=self.store.input_boundary(row))
             if step_index not in valid_steps:
                 raise ResumePreflightBlocked('请选择原会话中可分支的消息')
             new_cid = self.cli.fork_conversation(cid, step_index, cwd=row.get('cwd'), surface=surface,
@@ -1394,26 +1486,8 @@ class Antigravity:
                                        surface=surface, items=items, media=media,
                                        turn_generation=turn_generation, before_send=before_send)
             return {'status': 'accepted', 'delivery': 'native'}
-        if action == 'revert':
-            step_index = body.get('stepIndex')
-            conversation_only = body.get('conversationOnly', True)
-            if isinstance(step_index, bool) or not isinstance(step_index, int) or step_index < 0 or not isinstance(conversation_only, bool):
-                raise ResumePreflightBlocked('撤回参数无效')
-            try:
-                expected_identity = self.cli.source_identity(surface)
-                self._ensure_native_idle(row, key, cid, surface,
-                    waiting_msg='原会话等待确认，请先回应后再撤回',
-                    busy_msg='原会话正在运行，请先停止后再撤回', expected_identity=expected_identity)
-                if self.hooks and self.hooks.get_queued_items(key):
-                    raise ValueError('请先处理待发消息再撤回')
-                if self.store.revert_anchor(row['surfaceRoot'], cid, step_index) != body.get('messageId'):
-                    raise ValueError('原消息已变化或不属于该会话，请刷新后重新选择')
-            except (OSError, ValueError, sqlite3.DatabaseError, BridgeUnavailable) as exc:
-                raise ResumePreflightBlocked(str(exc)) from exc
-            result = self.cli.revert_to_step(cid, step_index, conversation_only=conversation_only,
-                                             surface=surface, expected_identity=expected_identity)
-            reverted = (result or {}).get('metadata', {}).get('revertedUris') if isinstance(result, dict) else None
-            return {'status': 'accepted', 'stepIndex': step_index, 'revertedUris': reverted or []}
+        if action in ('revert-preview', 'revert'):
+            return self._undo(action, row, body)
         raise ValueError('此 Antigravity 操作尚不支持')
 
     def close(self):

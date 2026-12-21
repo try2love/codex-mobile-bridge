@@ -1,0 +1,178 @@
+import copy
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from bridge.clients.antigravity import artifacts, review
+from bridge.clients.antigravity.cli_session import AntigravityCli
+from bridge.clients.antigravity.model import normalize_steps
+from bridge.clients.antigravity.store import parse_timestamp
+from bridge.clients.manager import DesktopSessions
+from test_antigravity_fork import CID, CHILD_CID
+
+STAMP = '2026-11-19T10:01:02.254381Z'
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def edit(path, index=2):
+    return {
+        'type': 'CORTEX_STEP_TYPE_CODE_ACTION',
+        'status': 'CORTEX_STEP_STATUS_DONE',
+        'metadata': {'createdAt': STAMP, 'sourceTrajectoryStepInfo': {'stepIndex': index}},
+        'codeAction': {'actionResult': {'edit': {
+            'absoluteUri': path.as_uri(), 'diff': {'startLine': 4, 'unifiedDiff': {'lines': [
+                {'type': 'UNIFIED_DIFF_LINE_TYPE_UNCHANGED', 'text': 'context'},
+                {'type': 'UNIFIED_DIFF_LINE_TYPE_DELETE', 'text': 'before'},
+                {'type': 'UNIFIED_DIFF_LINE_TYPE_INSERT', 'text': 'after'},
+            ]}},
+        }}},
+    }
+
+
+class RecordedEdits(unittest.TestCase):
+    def setUp(self):
+        self.path = ROOT / 'example entry.txt'
+        self.raw = edit(self.path)
+        self.candidates = [(2, int(parse_timestamp(STAMP)), (str(self.path),))]
+
+    def test_generic_receipt_needs_matching_index_timestamp_path_and_success(self):
+        self.assertEqual(review.matched_changes(self.candidates, 2, [self.raw]), {2: {
+            'path': str(self.path), 'added': 1, 'removed': 1, 'diff': '@@ -5,2 +5,2 @@\n context\n-before\n+after',
+        }})
+        for raw in [None, [], {}, edit(ROOT / 'other.txt'), edit(self.path, 0), dict(self.raw, error=True),
+                    dict(self.raw, status='CORTEX_STEP_STATUS_ERROR'),
+                    dict(self.raw, metadata={'createdAt': '2026-11-19T10:01:03Z'}),
+                    dict(self.raw, codeAction=dict(self.raw['codeAction'], isArtifactFile=True)),
+                    dict(self.raw, type='CORTEX_STEP_TYPE_PLANNER_RESPONSE')]:
+            with self.subTest(raw=raw):
+                self.assertEqual(review.matched_changes(self.candidates, 2, [raw]), {})
+        for invalid in ('https://example.org/file', 'file:relative.txt', 'file:///tmp/x%00a', 'file:///tmp/x?y=z'):
+            raw = edit(self.path)
+            raw['codeAction']['actionResult']['edit']['absoluteUri'] = invalid
+            self.assertIsNone(review.native_change(raw))
+        self.assertFalse(self.path.exists())
+
+    def test_generic_review_is_bounded_cached_and_never_reads_a_workspace_file(self):
+        cli = AntigravityCli(home=ROOT / '.tmp')
+        with mock.patch.object(cli, 'source_identity', return_value='owner') as owner, \
+                mock.patch.object(cli, 'call_ls_rpc', return_value={'steps': [self.raw]}) as rpc:
+            self.assertEqual(cli.recorded_edits(CID, self.candidates, 80, surface='app'), {})
+            owner.assert_not_called()
+            for _ in range(2):
+                result = cli.recorded_edits(CID, self.candidates, 3, surface='app')
+                self.assertEqual(result[2]['added'], 1)
+            rpc.assert_called_once_with('GetCascadeTrajectorySteps', {'cascadeId': CID, 'stepOffset': 2},
+                                        surface='app', expected_identity='owner')
+            owner.return_value = 'replacement'
+            rpc.return_value = {'steps': [self.raw, self.raw]}
+            self.assertFalse(cli.recorded_edits(CID, self.candidates, 3, surface='app'))
+            self.assertEqual(rpc.call_count, 2)
+
+    def test_multiple_edits_merge_once_and_carry_to_the_timeline_without_proposals(self):
+        steps = [{'type': 'USER_INPUT', 'step_index': 0, 'content': 'Edit file'},
+                 {'type': 'PLANNER_RESPONSE', 'step_index': 1, 'tool_calls': [
+                     {'name': 'edit_file', 'args': {'Path': str(self.path), 'Edits': [{'Target': 'x', 'Replacement': 'y'}]}}]},
+                 {'type': 'GENERIC', 'step_index': 2, 'status': 'DONE', 'created_at': STAMP},
+                 {'type': 'GENERIC', 'step_index': 3, 'status': 'DONE', 'created_at': STAMP},
+                 {'type': 'PLANNER_RESPONSE', 'step_index': 4, 'content': 'Finished'}]
+        messages, turns, _ = normalize_steps(steps, session_active=False)
+        candidates = turns[0]['_editCandidates']
+        self.assertEqual(len(candidates), 2)
+        self.assertFalse(turns[0].get('fileChanges'))
+        page = {'messages': copy.deepcopy(messages), 'turns': turns}
+        changes = review.matched_changes(candidates, 2, [self.raw, edit(self.path, 3)])
+        review.apply_changes(page, changes)
+        self.assertNotIn('_editCandidates', json.dumps(page))
+        projected = DesktopSessions._history_turns(page['messages'], {'status': 'idle'})
+        self.assertEqual(projected[0]['fileChanges'], turns[0]['fileChanges'])
+        self.assertEqual(len(projected[0]['fileChanges']), 1)
+        self.assertEqual(projected[0]['fileChanges'][0]['added'], 2)
+        self.assertNotIn('+y', projected[0]['fileChanges'][0]['diff'])
+
+    def test_undo_summary_excludes_artifacts_and_does_not_expose_paths_or_diff_contents(self):
+        prompt = {'type': 'USER_INPUT', 'step_index': 0, 'content': 'hello', 'created_at': STAMP}
+        user = {'type': 'CORTEX_STEP_TYPE_USER_INPUT', 'metadata': {'createdAt': STAMP}, 'userInput': {'userResponse': 'hello'}}
+        artifact = edit(ROOT / 'task.md', 1)
+        artifact['codeAction']['isArtifactFile'] = True
+        result = review.preview([prompt], [user, artifact, self.raw, user, edit(self.path, 4)], 5, 'opaque')
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['laterPrompts'], 1)
+        self.assertEqual(result['files'], [{'name': self.path.name, 'added': 2, 'removed': 2}])
+        self.assertNotIn(str(ROOT), json.dumps(result))
+        self.assertNotIn('before', json.dumps(result))
+        self.assertFalse(review.preview([prompt], [], 4000, 'opaque')['complete'])
+        with self.assertRaises(ValueError):
+            review.preview([prompt], [dict(user, userInput={'userResponse': 'another'})], 1, 'opaque')
+
+
+class NativeArtifacts(unittest.TestCase):
+    def setUp(self):
+        (ROOT / '.tmp').mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.row = {'nativeId': CID, 'surfaceRoot': self.root}
+        self.directory = self.root / 'brain' / CID
+        self.directory.mkdir(parents=True)
+        self.plan = self.directory / 'implementation_plan.md'
+        self.plan.write_text('# Title\nTest document')
+        self.meta = self.directory / 'implementation_plan.md.metadata.json'
+        self.meta.write_text(json.dumps({'userFacing': True, 'requestFeedback': True, 'summary': 'private'}))
+        self.version = artifacts.documents(self.row, [])[0]['version']
+
+    def test_only_user_facing_documents_and_their_actual_assistant_links_are_exposed(self):
+        for name in ('walkthrough.md', 'task.md', 'other.md'):
+            (self.directory / name).write_text('doc')
+            (self.directory / (name + '.metadata.json')).write_text('{"userFacing":true}')
+        docs = artifacts.documents(self.row, [{'role': 'user', 'text': self.plan.as_uri()}])
+        self.assertEqual([v['id'] for v in docs], ['plan', 'tasks', 'walkthrough'])
+        self.assertTrue(docs[0]['needsFeedback'])
+        self.assertFalse(docs[1]['needsFeedback'])
+        self.assertNotIn('reference', docs[0])
+        self.assertNotIn('private', json.dumps(docs))
+        self.assertNotIn('Test document', json.dumps(docs))
+        ref = self.plan.as_uri()
+        docs = artifacts.documents(self.row, [{'role': 'assistant', 'text': '[Plan](' + ref + ')'}])
+        self.assertEqual(docs[0]['reference'], ref)
+        self.assertEqual(artifacts.read_document(self.row, 'plan', self.version)['text'], self.plan.read_text())
+        for name in ['../implementation_plan.md', 'other', '/tmp/x', None, 0]:
+            with self.assertRaises(ValueError):
+                artifacts.read_document(self.row, name, self.version)
+
+    def test_edit_or_metadata_change_rejects_old_link_and_disallows_large_and_hidden_content(self):
+        self.plan.write_text('different')
+        with self.assertRaises(ValueError):
+            artifacts.read_document(self.row, 'plan', self.version)
+        for raw in ['{', '[]', '{}', '{"userFacing":false}', '{"userFacing":1}', ' ' * 17000]:
+            self.meta.write_text(raw)
+            self.assertFalse(artifacts.documents(self.row, []))
+        self.meta.write_text('{"userFacing":true}')
+        self.plan.write_bytes(b'a' * (256 * 1024 + 1))
+        self.assertFalse(artifacts.documents(self.row, []))
+        self.plan.write_bytes(b'bad\x00content')
+        with self.assertRaises(ValueError):
+            artifacts.read_document(self.row, 'plan', artifacts.documents(self.row, [])[0]['version'])
+
+    @unittest.skipIf(os.name == 'nt', 'symlink creation requires Windows Developer Mode')
+    def test_anchors_prevent_redirects_and_reject_linked_files(self):
+        target = self.root / 'outside'
+        target.write_text('outside')
+        self.plan.unlink()
+        self.plan.symlink_to(target)
+        self.assertFalse(artifacts.documents(self.row, []))
+        self.plan.unlink()
+        os.link(target, self.plan)
+        self.assertFalse(artifacts.documents(self.row, []))
+        self.plan.unlink()
+        self.plan.write_text('safe')
+        self.meta.rename(target)
+        self.meta.symlink_to(target)
+        self.assertFalse(artifacts.documents(self.row, []))
+        self.meta.unlink()
+        target.rename(self.meta)
+        (self.directory.parent / CHILD_CID).symlink_to(self.directory)
+        self.assertFalse(artifacts.documents(dict(self.row, nativeId=CHILD_CID), []))
+        self.assertFalse(artifacts.documents(dict(self.row, nativeId='../'), []))

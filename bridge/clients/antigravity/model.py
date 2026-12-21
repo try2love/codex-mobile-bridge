@@ -264,12 +264,15 @@ def _confirmed_edits(steps):
     return confirmed
 
 
+_EDIT_TOOLS = ('edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'write_to_file')
+
+
 def _tool_file_changes(tool_call):
     """Extract normalized per-file diff records from Antigravity edit/write tool calls."""
     if not isinstance(tool_call, dict):
         return []
     name = str(tool_call.get('name') or '')
-    if name not in ('edit_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'write_to_file'):
+    if name not in _EDIT_TOOLS:
         return []
     args = _clean_args(tool_call.get('args'))
     path = str(args.get('Path') or args.get('TargetFile') or '').strip()
@@ -808,6 +811,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
     current_turn = None
     last_usage = None
     pending_tool_msgs = []
+    edit_targets = set()
     confirmed = _confirmed_edits(steps)
     prev_ts = None
     fork_points = (
@@ -899,6 +903,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         followup_text = extract_hook_followup_text(step) if step_type == 'SYSTEM_MESSAGE' else None
         if step_type == 'USER_INPUT' or followup_text is not None:
             pending_tool_msgs.clear()
+            edit_targets.clear()
             is_native_user = step_type == 'USER_INPUT'
             text = extract_user_text(step.get('content') or '') if is_native_user else followup_text
             attachments = _media_attachments(step_index, step.get('media')) if is_native_user else []
@@ -922,6 +927,7 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
 
         if step_type == 'PLANNER_RESPONSE':
             pending_tool_msgs.clear()
+            edit_targets.clear()
             in_tok = step.get('input_tokens')
             cache_tok = step.get('cache_read_tokens') or 0
             cache_write_tok = step.get('cache_write_tokens') or 0
@@ -956,6 +962,12 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
                 for tc_idx, tc in enumerate(tool_calls):
                     if id(tc) in confirmed:
                         append_turn_file_changes(turn, tc)
+                    elif (isinstance(tc, dict) and tc.get('name') in _EDIT_TOOLS and not tc.get('status')
+                          and not tc.get('error') and tc.get('success') is not False):
+                        args = _clean_args(tc.get('args'))
+                        path = args.get('Path') or args.get('TargetFile')
+                        if isinstance(path, str) and path and len(path) <= 8192:
+                            edit_targets.add(path)
                     track_turn_progress(turn, tc)
                     msg = {
                         'id': f'step-{step_index}-tool-{tc_idx}',
@@ -997,6 +1009,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
         elif step_type in ('GENERIC', 'TOOL_RESPONSE'):
             content = step.get('content')
             preview = content.strip() if isinstance(content, str) and content.strip() else ''
+            if (step_type == 'GENERIC' and edit_targets and step_status == 'DONE' and step_ts
+                    and not step.get('error') and step.get('success') is not False):
+                turn.setdefault('_editCandidates', []).append((step_index, int(step_ts / 1000), tuple(sorted(edit_targets))))
             if not preview and step_status in ('ERROR', 'FAILED'):
                 preview = _step_error_text(step, '')
             if len(preview) > 4000:
