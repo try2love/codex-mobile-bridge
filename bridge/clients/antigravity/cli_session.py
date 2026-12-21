@@ -18,7 +18,7 @@ import urllib.request
 
 from bridge.clients.errors import BridgeUnavailable, ResumePreflightBlocked
 from bridge.platforms.antigravity import endpoint, invalidate_endpoint_cache, verify_endpoint
-from .model import SURFACE_LABELS, format_tool_call, _parse_iso_seconds
+from .model import SLASH_NAME, SURFACE_LABELS, format_tool_call, _parse_iso_seconds
 from .store import SURFACE_DIRS, local_file_path
 from . import permissions, review, side_chats
 from .quota import quota_groups, model_windows, overlay as overlay_quota
@@ -2096,8 +2096,9 @@ class AntigravityCli:
             info = row.get('info')
             if not isinstance(info, dict):
                 continue
-            name = str(info.get('name') or '').strip()
-            if not name or name in seen:
+            name = info.get('name')
+            if (not isinstance(name, str) or not re.fullmatch(SLASH_NAME, name) or name in seen
+                    or any(item.get('disabled') or item.get('enabled') is False for item in (row, info))):
                 continue
             seen.add(name)
             cmd_type = str(info.get('type') or '')

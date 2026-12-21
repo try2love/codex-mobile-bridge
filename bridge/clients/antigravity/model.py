@@ -33,6 +33,8 @@ def revert_message_id(step):
     return hashlib.sha256(json.dumps([step.get('step_index'), step.get('content'), step.get('media')],
                                     sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
+SLASH_NAME = r'[\w-][\w.:-]*'
+
 # These reserve shared composer positions, never authorize native operations.
 COMPOSER_PRESENTATION = dict.fromkeys(('models', 'skills', 'permissions', 'attachments', 'plan', 'goal'), True)
 PERMISSION_OPTIONS = [

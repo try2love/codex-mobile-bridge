@@ -1570,13 +1570,18 @@ class AntigravitySafetyTests(unittest.TestCase):
                      'title': 'duplicate', 'description': 'Ignore dup'},
                     {'info': {'name': 'custom-wf', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'},
                      'title': 'custom-wf', 'description': 'User workflow'},
+                    {'info': {'name': '文档:核对', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'}},
+                    {'info': {'name': 'blocked', 'disabled': True}},
+                    {'info': {'name': 'disabled'}, 'enabled': False},
+                    {'info': {'name': 'path/to/file'}},
+                    {'info': {'name': 'ambiguous name'}},
                 ]}
             return {'ok': True}
 
         with mock.patch.object(cli, 'call_ls_rpc', side_effect=fake_rpc):
             cmds = cli.slash_commands(surface='app', conversation_id=CID, model='auto', cwd=str(project))
-            self.assertEqual([c['id'] for c in cmds], ['boost', 'generative_ui', 'custom-wf'])
-            self.assertEqual([c['category'] for c in cmds], ['system', 'skill', 'workflow'])
+            self.assertEqual([c['id'] for c in cmds], ['boost', 'generative_ui', 'custom-wf', '文档:核对'])
+            self.assertEqual([c['category'] for c in cmds], ['system', 'skill', 'workflow', 'workflow'])
             slash_call = [p for m, p, _ in calls if m == 'GetSlashCommands'][-1]
             self.assertEqual(slash_call, {
                 'enablePersonal': True,
@@ -1631,6 +1636,16 @@ class AntigravitySafetyTests(unittest.TestCase):
                 self.assertEqual(degraded['skills'], [])
                 self.assertIn('pluginError', degraded)
 
+            with mock.patch.object(adapter.cli, 'slash_commands', return_value=[{
+                'id': '文档:核对', 'name': '文档:核对', 'category': 'workflow',
+                'info': {'name': '文档:核对', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'},
+            }]):
+                adapter.call('send', sid, {'text': '/文档:核对 > reference\n\n参数',
+                                           'nativeCommand': {'id': '文档:核对', 'category': 'workflow'}})
+                parts = send_mock.call_args.kwargs['items']
+                self.assertEqual(parts[0]['item']['slashCommand']['info']['name'], '文档:核对')
+                self.assertEqual(parts[1], {'text': ' > reference\n\n参数'})
+                send_mock.reset_mock()
             # Leading slash command + create + skills + path pass-through
             adapter.call('send', sid, {'text': '/boost refactor auth'})
             self.assertEqual(send_mock.call_args.kwargs['items'], [
@@ -1669,6 +1684,22 @@ class AntigravitySafetyTests(unittest.TestCase):
             send_mock.reset_mock()
             adapter.call('send', sid, {'text': '/unknown-custom arg'})
             self.assertNotIn('items', send_mock.call_args.kwargs)
+
+            # A selected workflow cannot silently become a plain prompt or a same-name skill.
+            send_mock.reset_mock()
+            expected = {'id': 'deploy-flow', 'category': 'workflow'}
+            for prompt in ('/unknown-custom arg', '/gdrive arg', 'quoted text'):
+                with self.assertRaisesRegex(BridgeUnavailable, '指令'):
+                    adapter.call('send', sid, {'text': prompt, 'nativeCommand': expected})
+            with self.assertRaisesRegex(BridgeUnavailable, '指令'):
+                adapter.call('send', sid, {'text': '/deploy-flow arg', 'nativeCommand': {**expected, 'category': 'skill'}})
+            with mock.patch.object(adapter.cli, 'slash_commands', return_value=[]):
+                with self.assertRaisesRegex(BridgeUnavailable, '指令'):
+                    adapter.call('send', sid, {'text': '/deploy-flow arg', 'nativeCommand': expected})
+            send_mock.assert_not_called()
+            adapter.call('send', sid, {'text': '/deploy-flow arg', 'nativeCommand': expected})
+            self.assertEqual(send_mock.call_args.kwargs['items'][0]['item']['slashCommand']['info'],
+                             {'name': 'deploy-flow', 'type': 'SLASH_COMMAND_TYPE_WORKFLOW'})
 
             send_mock.reset_mock()
             adapter.call('create', None, {'firstMessage': '/teamwork audit repo', 'directoryProject': {'surface': 'app', 'cwd': str(project)}})
@@ -1723,6 +1754,7 @@ class AntigravitySafetyTests(unittest.TestCase):
                 {'text': '/boost now', 'mode': 'queue'},
                 {'text': '/compact', 'mode': 'steer'},
                 {'text': '/deploy-flow prod', 'mode': 'queue'},
+                {'text': '/gone arg', 'mode': 'queue', 'nativeCommand': {'id': 'gone', 'category': 'workflow'}},
                 {'text': 'use skill', 'mode': 'queue', 'plugins': ['gdrive']},
                 {'text': 'plan', 'mode': 'steer', 'workMode': 'plan'},
             ):

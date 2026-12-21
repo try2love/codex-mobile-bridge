@@ -19,14 +19,14 @@ from bridge.platforms.antigravity import profile_lease
 from .cli_session import AntigravityCli
 from . import artifacts, permissions, review, side_chats
 from .hook_ipc import HookIPCServer
-from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SURFACE_LABELS, gateway_id, revert_message_id
+from .model import COMPOSER_PRESENTATION, PERMISSION_OPTIONS, SLASH_NAME, SURFACE_LABELS, gateway_id, revert_message_id
 from .quota import account_usage
 from .setup import disable_plugin, ensure_plugin, inspect_plugin, plugin_directory
 from .store import AntigravityStore, read_annotation_pbtxt, sqlite_read_error_code
 
 _UNSET = object()
 _LOCAL_REVIEW_COMMANDS = frozenset({'undo', 'rewind', 'fork', 'artifacts', 'btw', 'side'})
-_SLASH_PREFIX_RE = re.compile(r'^/([A-Za-z0-9_-]+)(?:$|([ \t\r\n][\s\S]*))')
+_SLASH_PREFIX_RE = re.compile(rf'^/({SLASH_NAME})(?:$|([ \t\r\n][\s\S]*))')
 _KNOWN_NATIVE_SYSTEM_COMMANDS = frozenset({
     'goal', 'compact', 'schedule', 'browser', 'plan', 'grill-me', 'teamwork', 'learn', 'boost',
 })
@@ -687,8 +687,12 @@ class Antigravity:
             raise ValueError('最多选择 8 个 Skill')
         return unique
 
-    def _build_message_items(self, prompt, *, plugins, default_command=None, scope_items=None, surface, cid=None, model=None, effort=None, cwd=None):
+    def _build_message_items(self, prompt, *, plugins, default_command=None, scope_items=None,
+                             surface, cid=None, model=None, effort=None, cwd=None, expected_command=None):
         cmd_name, remainder = _parse_slash_prefix(prompt)
+        if expected_command is not None and (not cmd_name or not isinstance(expected_command, dict)
+                                              or expected_command.get('id') != cmd_name):
+            raise BridgeUnavailable('原生指令已变化，请重新选择')
         extra_scope = list(scope_items or [])
         if not cmd_name and not plugins and not default_command and not extra_scope:
             return None
@@ -701,6 +705,8 @@ class Antigravity:
                 if skill_id not in offered_skills:
                     raise ValueError('技能已不可用，请刷新后选择')
             leading_cmd = commands_by_name.get(cmd_name) if cmd_name else None
+            if expected_command is not None and (not leading_cmd or leading_cmd.get('category') != expected_command.get('category')):
+                raise BridgeUnavailable('原生指令已变化，请重新选择')
             if cmd_name and leading_cmd is None and cmd_name in _KNOWN_NATIVE_SYSTEM_COMMANDS:
                 raise BridgeUnavailable(f'当前 Antigravity 原生环境暂未提供 /{cmd_name} 指令')
             seen_commands = set()
@@ -760,7 +766,7 @@ class Antigravity:
             plugins = self._validate_plugins_arg(body.get('plugins'))
         except ValueError as exc:
             raise ResumePreflightBlocked(str(exc)) from exc
-        if plugins:
+        if plugins or body.get('nativeCommand') is not None:
             raise ResumePreflightBlocked(_BUSY_STRUCTURED_ERROR)
         if body.get('workMode') in ('plan', 'goal') or work_mode == 'plan':
             raise ResumePreflightBlocked(_BUSY_STRUCTURED_ERROR)
@@ -1581,6 +1587,7 @@ class Antigravity:
                 send_model = session['model'] or self.cli.default_planner_model(surface)
                 items = self._build_message_items(
                     prompt, plugins=plugins, default_command=default_command, scope_items=scope_items,
+                    expected_command=body.get('nativeCommand'),
                     surface=surface, cid=cid, model=send_model, effort=session['effort'] or None, cwd=row.get('cwd'),
                 )
             except (OSError, ValueError, BridgeUnavailable) as exc:

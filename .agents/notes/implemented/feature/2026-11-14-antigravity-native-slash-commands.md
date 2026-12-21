@@ -8,6 +8,8 @@ Antigravity 原生客户端（Language Server）通过 `GetSlashCommands` 提供
 
 ## 决策
 
+原生菜单保留指令 ID。系统指令提供中英文说明，工作流和技能保留原生描述。选择后发送时，网关在当前会话下重新核对指令 ID 和类别。目录发生变化时保留草稿并提示重选。引用文字排在指令之后，避免改变首个结构化输入项。隔离分支已验证原生 `/plan` 请求。
+
 历史和文档指令在远程界面处理。`/undo`（别名 `/rewind`）选择保留的提问并预览撤销范围，`/fork` 只列出已加载的可分支回复，`/artifacts` 打开当前会话文档。三者按原会话能力启用，缺少可选项时留在输入框，不向模型发送。其他原生指令仍按当前目录动态获取。
 
 1. **后端原生能力发现与结构化发送**：
@@ -19,8 +21,8 @@ Antigravity 原生客户端（Language Server）通过 `GetSlashCommands` 提供
      - 新增 `compact`、`goal`（`operation='set'`）及 `work-mode`（`default` / `plan`，持久化于 session settings 并仅在空闲且无待审批确认时应用；进入计划模式前核验当前模型的原生 `/plan` 能力，缺失或读取失败不修改既有设置，回到普通模式不依赖指令目录）；
      - 忙碌状态下通过 hook 执行 `queue` / `steer` 时，显式拒绝包含 `/` 指令、`plugins` 或 `plan`/`goal` 模式的后续消息，避免在原生会话运行期间旁路丢弃结构化字段。此检查同时读取已保存的计划模式；指令目录不可读时，不能证明未知 `/指令` 是普通文本，因此拒绝排队/插话，正常文字与明确的多级路径仍可排队。
 2. **共享前后端与 Relay 协议适配**：
-   - 在 `web/features/chat/composer-commands.js` 扩展 `action.native` 行为：支持在菜单显示 `Skill ·` / `工作流 ·` 前缀、选择后自动填充 `/<id> ` 并支持提交时直接透传给后端发送。
-   - 在 `web/features/clients/desktop-sessions.js` 加入按当前作用域缓存的 `ensureNativeCommands()`、`nativeCommandActions()`（带 `plan`/`goal`/`compact` 兜底）以及基于 `capabilities.multiSkills === true` 的 Skill 多选门控（保持 Claude CLI 默认单选不变）。
+   - `web/features/chat/composer-commands.js` 在中文菜单使用 `技能 ·` 和 `工作流 ·` 前缀，选择后填入 `/<id> `。
+   - `web/features/clients/desktop-sessions.js` 按当前作用域缓存原生目录，`/plan` 和 `/goal` 只在目录提供时显示。`/compact` 还需符合上下文压缩条件。仅在 `capabilities.multiSkills === true` 时允许多选。
    - 在 `relay/protocol.py` 将 Antigravity 的 `compact`、`goal` POST 动作加入 shared relay 白名单，并在 `web/shared/i18n.js` 补齐对应中英翻译。
 
 ## 备选方案
