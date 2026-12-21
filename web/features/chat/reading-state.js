@@ -7,7 +7,11 @@ class ChatReadingFeedback {
     this.root=document.createElement('div');this.root.className='chat-reading-feedback';
     this.root.setAttribute('role','status');this.root.setAttribute('aria-live','polite');
     this.button=document.createElement('button');this.button.type='button';this.button.className='plain';
-    this.button.onclick=()=>{if(this.state==='error')retry();};
+    this.button.onclick=()=>{
+      if(this.state!=='error')return;
+      window.BridgeReadDiagnostics?.record('retry');
+      retry();
+    };
     this.root.append(this.button);viewport.prepend(this.root);
   }
   begin(source='manual'){
@@ -28,9 +32,19 @@ class ChatReadingFeedback {
     this.root.classList.add('is-visible');
   }
   contentChanged(){if(this.root.classList.contains('is-visible'))this.render();}
-  finish(){clearTimeout(this.timer);this.state=null;this.root.classList.remove('is-visible');}
-  fail(){clearTimeout(this.timer);this.state='error';this.render();}
-  dispose(){this.disposed=true;clearTimeout(this.timer);this.root.remove();}
+  pending(){
+    // A successful empty discovery page has no pending HTTP request left
+    // to time out. Keep listening, but give the reader a way to try again.
+    if(this.state!=='loading'||this.discovery!=null)return;
+    this.discovery=setTimeout(()=>{
+      window.BridgeReadDiagnostics?.record('history-timeout');
+      this.fail();
+    },30000);
+  }
+  stopTimers(){clearTimeout(this.timer);clearTimeout(this.discovery);this.discovery=null;}
+  finish(){this.stopTimers();this.state=null;this.root.classList.remove('is-visible');}
+  fail(){this.stopTimers();this.state='error';this.render();}
+  dispose(){this.disposed=true;this.stopTimers();this.root.remove();}
 }
 
 // Keep the visible reply separate from versioned chunks, copy and offline data.

@@ -185,6 +185,23 @@ test('a native online reply reuses a saved full body before fetching it again',a
  assert.equal((await f.read(target,'body',params,'manual',()=>true)).text,body.text);
  assert.equal(requests,0);
 });
+test('an authorized saved body survives slow storage but never a version change or revalidation',async()=>{
+ const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
+ const body={...params,text:'full saved reply',next:null,files:[]};
+ await f.cache.write(f.scope,'body',params,body);
+ f.window.CodexBridgeNativeOffline={request:async()=>({clearRevision:0})};
+ let requests=0;
+ const target={scope:f.scope,url:'/fixture/sync',authorized:()=>true,request:async url=>{
+  requests++;return {...body,version:new URL(url,'https://fixture').searchParams.get('version'),text:'wire'};
+ }};
+ f.cache.disk.readRefs=()=>new Promise(()=>{});
+ const read=version=>f.read(target,'body',{...params,version},'manual',()=>true);
+ assert.equal((await read(params.version)).text,body.text);assert.equal(requests,0);
+ assert.equal((await read('new')).text,'wire');assert.equal(requests,1);
+ f.cache.requireValidation();
+ assert.equal((await read('new')).text,'wire');assert.equal(requests,2);
+});
+
 test('cached body previews remain local and are invalidated by native account and cache changes',async()=>{
  const f=await fixture(),params={key:f.row.key,version:f.row.version,offset:0};
  const body={...params,text:'完整缓存正文',next:null,files:f.files};

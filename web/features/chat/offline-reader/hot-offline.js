@@ -2,13 +2,38 @@
 (() => {
   const reader=window.OfflineChatReader;
   if(!reader||reader.cold)return;
-  let visit,opening,proof,retry,networkAvailable,health;
+  let visit,opening,proof,retry,networkAvailable,health,routeRevision=0;
   const foreground=()=>!document.hidden&&window.BridgeChatForeground!==false;
   // A WebView can keep reporting offline after the phone has regained a route.
   // Only allow a read attempt. The gateway still validates the session and owner.
-  const nativeRoute=()=>!!window.CodexBridgeNativeOffline&&
-    (networkAvailable??window.BridgeChatSyncCache?.nativeState?.networkAvailable)===true;
-  const canReadOnline=()=>networkAvailable!==false&&(navigator.onLine!==false||nativeRoute());
+  const nativeNetwork=()=>networkAvailable??window.BridgeChatSyncCache?.nativeState?.networkAvailable;
+  const nativeRoute=()=>!!window.CodexBridgeNativeOffline&&nativeNetwork()===true;
+  const canReadOnline=()=>nativeNetwork()!==false&&(navigator.onLine!==false||nativeRoute());
+  let stateCheck;
+  function invalidateProbe(){routeRevision++;health=null;stateCheck=null;}
+  function refreshReadState(){
+    // Ask the same document's native port for a fresh observation. A tap,
+    // focus event or visible document alone never grants foreground access.
+    const bridge=window.CodexBridgeNativeOffline,owner=window.BridgeChatSyncCache?.owner;
+    const visible=()=>!document.hidden&&window.BridgePageLifecycle?.canRead()!==false;
+    if(!bridge?.request||!owner||!visible()||visit||(foreground()&&canReadOnline())||stateCheck?.owner===owner)return;
+    const check=stateCheck={owner};
+    const note=label=>window.BridgeReadDiagnostics?.record(label);
+    note('state-check');
+    void (async()=>{
+      try{
+        const value=await bridge.request({type:'state',gatewayId:owner.gatewayId,identity:owner.identity});
+        if(stateCheck!==check||!visible()||visit||window.BridgeChatSyncCache?.owner!==owner||
+           bridge!==window.CodexBridgeNativeOffline)return;
+        if(value?.foreground!==true){note('inactive');return;}
+        if(typeof value.networkAvailable==='boolean')networkAvailable=value.networkAvailable;
+        window.BridgeChatForeground=true;
+        note('state-confirmed');
+        window.dispatchEvent(new CustomEvent('bridge-chat-foreground',{detail:{foreground:true}}));
+      }catch{if(stateCheck===check)note('state-unavailable');}
+      finally{if(stateCheck===check)stateCheck=null;}
+    })();
+  }
 
   function route(){return typeof browserNavigation==='undefined'?null:browserNavigation.read();}
   function timeline(selected){
@@ -119,8 +144,8 @@
   function gatewayResponds(owner){
     if(health?.owner===owner)return health.task;
     const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),3000);
-    const check={owner};
-    check.task=api('/api/auth',undefined,controller.signal,()=>window.BridgeChatSyncCache?.owner===owner,true)
+    const check={owner},revision=routeRevision;
+    check.task=api('/api/auth',undefined,controller.signal,()=>revision===routeRevision&&window.BridgeChatSyncCache?.owner===owner,true)
       .then(auth=>typeof auth.authenticated==='boolean'&&auth.online!==false)
       .catch(error=>error.status===401||error.status===403)
       .finally(()=>{clearTimeout(deadline);if(health===check)health=null;});
@@ -132,8 +157,8 @@
     const owner=window.BridgeChatSyncCache?.owner;
     const gatewayError=[502,503,504,522,523,524,530].includes(error.status);
     if(!visit && owner && canReadOnline() && gatewayError && path!=='/api/auth'){
-      const reachable=await gatewayResponds(owner);
-      if(signal?.aborted||window.BridgeChatSyncCache?.owner!==owner||reachable&&!visit)throw error;
+      const revision=routeRevision,reachable=await gatewayResponds(owner);
+      if(signal?.aborted||revision!==routeRevision||window.BridgeChatSyncCache?.owner!==owner||reachable&&!visit)throw error;
     }
     if(gatewayError)window.BridgeMobileHandoff?.unreachable();
     if(!await enterOffline()||signal?.aborted||body!==undefined)throw error;
@@ -142,7 +167,7 @@
   async function reconnect(){
     if(proof)return proof.promise;
     const v=visit;
-    if(!v||!foreground())return false;
+    if(!v||!foreground()||window.BridgePageLifecycle?.canRead()===false)return false;
     const pending={abort:new AbortController()};proof=pending;
     const attempt=async()=>{
       const selected=route(),view=timeline(selected);
@@ -168,9 +193,14 @@
         if(view&&view===timeline(route())&&view.syncTarget){
           view.syncTarget.offline=false;
           view.offlineGaps=false;view.retryCount=0;
-          const fresh=await view.syncRead('recent',{},'manual');
-          if(visit||window.BridgeChatSyncCache.owner!==v.owner)return false;
-          if(fresh&&!view.abort.signal.aborted&&view===timeline(route())){
+          // Online proof and reading the transcript are separate requests.
+          // Once the archive is closed, even a failed body needs its watcher.
+          const sameView=()=>!visit&&window.BridgeChatSyncCache.owner===v.owner&&!view.abort.signal.aborted&&
+            view===timeline(route())&&view.syncTarget?.authorized?.()!==false;
+          let merged=false;
+          try{
+            const fresh=await view.syncRead('recent',{},'manual');
+            if(!fresh||!sameView())return false;
             // The archive and the gateway issue different history cursors.
             // Restore the online boundary if the reader stayed in the original window.
             const original=v.original;
@@ -178,8 +208,14 @@
             view.before=stayed?original.before:fresh.before;
             view.hasMore=stayed?original.hasMore:fresh.hasMore;
             await view.mergeSyncRecent(fresh,'manual');
+            merged=true;
+          }finally{
+            if(sameView()){
+              if(!merged)view.readFeedback?.fail();
+              if(!view.syncLoop)void view.syncUpdates();
+            }
           }
-          if(!view.syncLoop&&!view.abort.signal.aborted)void view.syncUpdates();
+          if(!sameView())return false;
           view.wakeSync?.();
         }else if(!selected){
           if(isCodexClient(clientNavigation.provider))await loadList(true);else await desktopSessions.refresh();
@@ -191,13 +227,14 @@
     pending.promise=attempt().finally(()=>{if(proof===pending)proof=null;});
     return pending.promise;
   }
-  function change(available){
+  function change(available,native=false){
     const wasOnline=canReadOnline();
-    networkAvailable=available;
-    if(!foreground())return;
-    if(!available){clearTimeout(retry);void enterOffline();}
+    invalidateProbe();
+    if(native)networkAvailable=available;
+    if(!foreground()||window.BridgePageLifecycle?.canRead()===false)return;
+    if(!available||!canReadOnline()){clearTimeout(retry);void enterOffline();}
     else if(visit)void reconnect();
-    else if(!wasOnline&&canReadOnline())window.BridgeUpdates?.sync();
+    else if(!wasOnline)window.BridgeUpdates?.sync();
   }
   window.addEventListener('offline',async()=>{
     const owner=window.BridgeChatSyncCache?.owner;
@@ -205,24 +242,28 @@
     if(visit||!foreground()||window.BridgePageLifecycle?.canRead()===false)return;
     // An offline event can arrive after the native route was restored.
     // Check that gateway only, without replaying the interrupted operation.
-    const reachable=await gatewayResponds(owner);
-    if(!reachable&&foreground()&&window.BridgePageLifecycle?.canRead()!==false&&
+    const revision=routeRevision,reachable=await gatewayResponds(owner);
+    if(!reachable&&revision===routeRevision&&foreground()&&window.BridgePageLifecycle?.canRead()!==false&&
        window.BridgeChatSyncCache?.owner===owner&&nativeRoute()&&navigator.onLine===false)void enterOffline();
   });
   window.addEventListener('online',()=>change(true));
   window.addEventListener('codexbridge-native-offline-state',event=>{
     const available=event.detail?.networkAvailable;
-    if(typeof available==='boolean')change(available);
+    if(typeof available==='boolean')change(available,true);
   });
-  function resume(){
+  function resume(event){
     if(!foreground()){
+      invalidateProbe();
+      if(event.type!=='bridge-chat-foreground')refreshReadState();
       clearTimeout(retry);retry=null;
       const previous=proof;proof=null;previous?.abort.abort();return;
     }
+    if(window.BridgePageLifecycle?.canRead()===false)return;
     if(!canReadOnline())void enterOffline();
     else if(visit)void reconnect();
   }
   document.addEventListener('visibilitychange',resume);
+  for(const name of ['pagehide','bridge-channel-changed','beforeunload'])window.addEventListener(name,invalidateProbe);
   for(const name of ['bridge-chat-foreground','pageshow'])window.addEventListener(name,resume);
   document.addEventListener('bridge-auth-lost',()=>{if(visit)finished();});
   document.addEventListener('bridge-offline-leave',leaveLayout);
@@ -304,5 +345,5 @@
       throw error;
     }finally{stopped=true;wake();clearTimeout(deadline);}
   }
-  window.BridgeHotOffline={canReadOnline,fallback,reconnect,startCloud,rememberCloud,forgetCloud,get cloudPreview(){return visit?.preview===true;}};
+  window.BridgeHotOffline={canReadOnline,nativeNetwork,refreshReadState,fallback,reconnect,startCloud,rememberCloud,forgetCloud,get cloudPreview(){return visit?.preview===true;}};
 })();

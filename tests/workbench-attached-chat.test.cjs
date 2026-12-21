@@ -40,6 +40,16 @@ test('a known ordinary chat opens without waiting for a metadata request',async(
  const route=await c.openChat('parent','local');assert.equal(route.rootId,'parent');assert.equal(route.cwd,'/project');assert.equal(reads,0);
 });
 
+test('a failed child lookup keeps the original reader and refreshes it once',async()=>{
+ const c=routeController(),calls=[];
+ c.chatTimeline.cancelWatch=()=>calls.push('cancel');
+ c.chatTimeline.wakeSync=()=>calls.push('refresh');
+ c.workbench.resolveChat=async()=>{throw Error('route failed');};
+ await c.openChat('child','local');
+ assert.deepEqual(calls,['refresh']);
+ assert.equal(c.chatTimeline.openGeneration,c.chatOpenGeneration);
+});
+
 test('switching provider cancels a pending child route',async()=>{
  let release;const pending=new Promise(resolve=>release=resolve);
  const c=routeController({workbench:{current:{id:'parent',chatId:'parent'},resolveChat:()=>pending}});

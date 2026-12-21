@@ -28,7 +28,7 @@
     "features/settings/display-preferences.js",
     "shell/app.js"
   ],
-  "/bootstrap.js": ["shared/page-lifecycle.js", "features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js", "shared/interface-icons.js", "shared/process-icons.js", "shared/control-hints.js"],
+  "/bootstrap.js": ["shared/page-lifecycle.js", "shared/read-diagnostics.js", "features/chat/offline-reader/offline-reader.js", "shared/bootstrap.js", "shared/brand-icons.js", "shared/interface-icons.js", "shared/process-icons.js", "shared/control-hints.js"],
   "/cloud-web.js": "hosts/cloud-web.js",
   "/style.css": [
     "shell/style.css",

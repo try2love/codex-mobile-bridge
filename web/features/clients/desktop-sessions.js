@@ -139,7 +139,8 @@ class DesktopSessionsView {
     const epoch=this.readEpoch,version=this.providerReadEpochs.get(provider)||0,key=JSON.stringify([provider,action,sid,epoch,version]);
     if(this.readTasks.has(key))return this.readTasks.get(key);
     const task={current:()=>epoch===this.readEpoch&&version===(this.providerReadEpochs.get(provider)||0),pinRead:action==='list'?this.pinPreferences?.capture():null};
-    task.promise=(async()=>{const value=await this.request(this.path(action,sid,provider));if(task.current()){
+    const read=action==='detail'?{mode:'detail'}:undefined;
+    task.promise=(async()=>{const value=await this.request(this.path(action,sid,provider),undefined,undefined,undefined,false,read);if(task.current()){
       if(action==='list'){
         const complete=value.connected!==false&&value.complete!==false&&!value.unavailableHosts?.length;
         this.providerViews.set(provider,{...this.providerViews.get(provider),rows:value.sessions||[],cachedAt:Date.now(),snapshotReady:complete});
@@ -436,11 +437,15 @@ class DesktopSessionsView {
     const scope=window.BridgeChatSync?.scope(provider,'local',sid,legacyScope);
     const family=ClientIdentity.family(provider);
     const updates={kind:'session',provider:family,entry:provider===family?'':provider,host:'local',id:sid};
+    if(source==='manual')window.BridgeReadDiagnostics?.record('open',{provider:family});
     const target=this.syncUnavailableRevision!==revision&&(offline||scope)&&window.BridgeChatSync
       ?{scope,offline,legacyScope,provider,updates,title:this.state?.title,url:this.path('sync',sid,provider),request:this.request,
         authorized:()=>active()&&legacyScope===this.historyCacheScope()}:null;
     const initial=target&&window.BridgeChatSync.begin(target,active);
-    try{if(window.BridgeFeatures)await window.BridgeFeatures.load('chat');}catch(error){initial?.cancel();throw error;}
+    window.BridgeReadDiagnostics?.record('prepare');
+    try{if(window.BridgeFeatures)await window.BridgeFeatures.load('chat');}
+    catch(error){window.BridgeReadDiagnostics?.record('assets-failed');initial?.cancel();throw error;}
+    window.BridgeReadDiagnostics?.record('ready');
     if(target&&active()){
       if(this.syncTimeline){initial?.cancel();return this.syncTimeline.sync.starting;}
       return this.startHistorySync(target,initial,active,generation,revision);
@@ -448,7 +453,7 @@ class DesktopSessionsView {
     initial?.cancel();
     if(generation!==this.generation||provider!==this.provider||sid!==this.sid||revision!==this.detailRevision)return;
     if(!this.mermaidScope)this.resetMermaidScope();
-    if(active()&&!offline&&!this.unlistenDetail)this.unlistenDetail=window.BridgeUpdates?.listen(updates,()=>this.detail(generation,{source:'live'}),{active});
+    if(active()&&!offline&&!this.unlistenDetail)this.unlistenDetail=window.BridgeUpdates?.listen(updates,()=>this.detail(generation,{source:'live'}),{active,catchUp:true});
     const task=this.sharedRead(provider,'detail',sid),current=()=>task.current()&&generation===this.generation&&provider===this.provider&&sid===this.sid&&revision===this.detailRevision;let value;
     try{value=await task.promise;}catch(error){if(current()){if(!window.BridgePageLifecycle?.cancelled(error))this.staleDetail();throw error;}return;}if(!current())return;this.applyDetail(value);
     if(!this.initialHistoryExpanded&&this.historyPage?.hasMore&&this.historyMessages.length&&this.historyMessages.every(row=>chatActivityKind(row))){
@@ -608,6 +613,7 @@ class DesktopSessionsView {
     }
     this.title.textContent=this.state.title;this.setStatus(value.readOnly?'本机历史（只读）':cached?'正在连接…':!this.canMutate()?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'?'运行中':'已连接');this.updateComposer();if(!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length))this.applyHistory(value,cached);
     this.readFeedback?.contentChanged();
+    if(!cached&&!this.syncTimeline&&(value.loadingHistory||value.session.loadingHistory))this.readFeedback?.pending?.();
     if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
     const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
     if(this.workbench.current)this.workbench.current.capabilities={...this.workbench.current.capabilities,tasks:this.state.capabilities.tasks===true};

@@ -26,17 +26,22 @@ async function chatSyncSaved(cache,scope,mode,params,source,legacyScope){
 }
 async function readChatSync(target,mode,params={},source='manual',active=chatSyncForeground,signal){
   const reader=window.OfflineChatReader;
+  const selected=source!=='prefetch'&&mode!=='watch'?{mode,source}:undefined;
+  const note=label=>{if(selected)window.BridgeReadDiagnostics?.record(label,selected);return null;};
+  const blocked=()=>note(signal?.aborted?'cancelled':target.authorized?.()===false?'unauthorized':'inactive');
+  if(selected)note('read');
   // Per-file turn patches are not ordinary message bodies. Never read or write
   // them using the message-body cache key, which deliberately has no file index.
   if(mode==='body'&&params.fileIndex!==undefined){
     if(reader?.enabled)throw Error(BridgeI18n.t('此补丁尚未保存在离线记录中'));
-    if(signal?.aborted||!active()||target.authorized?.()===false)return null;
+    if(signal?.aborted||!active()||target.authorized?.()===false)return blocked();
     const query=new URLSearchParams({mode,...params});
-    return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
+    return target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);
   }
   if(reader?.enabled){
-    if(source!=='manual'||mode==='watch'||signal?.aborted||!active()||target.authorized?.()===false)return null;
+    if(source!=='manual'||mode==='watch'||signal?.aborted||!active()||target.authorized?.()===false)return blocked();
     const query=new URLSearchParams({mode,...params});
+    note('offline-read');
     return reader.request(target.url+(target.url.includes('?')?'&':'?')+query);
   }
   if(mode==='watch'){
@@ -51,10 +56,11 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     ?await chatSyncSaved(cache,target.scope,mode,params,source,target.legacyScope):null;
   if(saved?.known)known=Object.assign(saved.known,{network:true,revision:known.revision,body:known.body});
   const cached=mode==='body'&&target.scope?(independent?saved?.body||known?.body:await cache?.read(target.scope,mode,params)):null;
-  if(!active()||target.authorized&&!target.authorized())return null;
+  if(!active()||target.authorized&&!target.authorized())return blocked();
   if(mode==='body'&&cached?.version===params.version&&cached.offset===params.offset&&Array.isArray(cached.files)){
     const page=independent?cache.onlinePage(target.scope,mode,params,cached,known):cached;
-    return page?.discarded?null:page;
+    if(page&&!page.discarded)note('cache-hit');
+    return page?.discarded?note('discarded'):page;
   }
   const fetchPage=async known=>{
     let scan='',restarted=false;
@@ -62,9 +68,10 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       const query=new URLSearchParams({mode,...params});
       for(const [key,value] of known||[])query.append(key,value);
       if(scan)query.set('scan',scan);
-      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized);
+      const value=await target.request(target.url+(target.url.includes('?')?'&':'?')+query,undefined,signal,target.authorized,false,selected);
       if(value)target.onTransfer?.(new TextEncoder().encode(JSON.stringify(value)).byteLength);
       if(!value?.pending)return value;
+      note('scan');
       if(value.scanReset&&!restarted){scan='';restarted=true;continue;}
       if(!value.scan||value.scan===scan)throw Error(BridgeI18n.t('读取失败，点击重试'));
       scan=value.scan;
@@ -73,9 +80,9 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   };
   if(target.scope){
     if(!independent)known=await cache?.known(target.scope,mode,params,source,{legacyScope:target.legacyScope});
-    if(known?.skip)return null;
+    if(known?.skip)return note('skipped');
   }
-  if(!active())return null;
+  if(!active())return blocked();
   let wire=await fetchPage(known);
   if(!wire)return null;
   // A body edit resets the server's chunk offset/version. Let the renderer
@@ -84,36 +91,37 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   // A network read can finish from the offline archive when its connection drops.
   if(window.OfflineChatReader?.enabled)return source==='manual'?wire:null;
   if(known?.probe){
-    if(!active()||target.authorized&&!target.authorized())return null;
+    if(!active()||target.authorized&&!target.authorized())return blocked();
     const validation=known;
     known=independent?await chatSyncWithin(cache.afterProbe(known,wire)):await cache.afterProbe(known,wire);
     if(!known&&independent){
-      if(validation.generation!==cache.generation||validation.epoch!==cache.epoch)return null;
+      if(validation.generation!==cache.generation||validation.epoch!==cache.epoch)return note('discarded');
       known=cache.onlineKnown(target.scope,mode,params,source);
     }
-    if(!known||known.skip||!active())return null;
+    if(!active())return blocked();
+    if(!known||known.skip)return note('skipped');
     if(independent)Object.assign(known,{network:true,source:validation.source,nativeBinding:validation.nativeBinding});
     wire=await fetchPage(known);
     if(!wire)return null;
   }
-  if(target.authorized&&!target.authorized())return null;
+  if(target.authorized&&!target.authorized())return note('unauthorized');
   // Owner/history discovery is not an authoritative empty conversation. Keep
   // the previous first screen in memory and on disk until real history arrives.
   if(mode==='recent'&&wire.index?.length===0&&(wire.session||wire.meta)?.loadingHistory)return wire;
   if(!target.scope||!cache)return wire;
   if(independent){
     let page=cache.onlinePage(target.scope,mode,params,wire,known);
-    if(page?.discarded)return null;
+    if(page?.discarded)return note('discarded');
     if(!page&&!window.CodexBridgeNativeOffline){
       const hydrated=await chatSyncWithin(cache.hydrateOnline(target.scope,wire,known));
       if(hydrated){known=hydrated;page=cache.onlinePage(target.scope,mode,params,wire,known);}
-      if(page?.discarded)return null;
+      if(page?.discarded)return note('discarded');
     }
     if(!page){
       wire=await fetchPage();
       if(!wire||!active()||target.authorized?.()===false)return null;
       page=cache.onlinePage(target.scope,mode,params,wire,known);
-      if(page?.discarded)return null;
+      if(page?.discarded)return note('discarded');
     }
     // Persistence is a separate lane. It cannot delay an authenticated response.
     // Persist the same resolved rows that were accepted for display. A delta or
@@ -125,7 +133,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   const page=await cache.write(target.scope,mode,params,wire,{
     source,title:target.title,legacyScope:target.legacyScope,validation:known
   });
-  if(page?.discarded)return null;
+  if(page?.discarded)return note('discarded');
   if(page)return {...wire,...page,meta:wire.meta,session:wire.session};
   if(!wire.notModified&&!wire.unchanged?.length)return wire;
   if(source!=='manual'||!active())return null;
@@ -134,7 +142,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
   if(!full)return null;
   if(target.authorized&&!target.authorized())return null;
   const written=await cache.write(target.scope,mode,params,full,{source,title:target.title,legacyScope:target.legacyScope,validation:known});
-  return written?.discarded?null:full;
+  return written?.discarded?note('discarded'):full;
 }
 function beginSelectedChatSync(target,active){
   const token=target.focusToken=Symbol();

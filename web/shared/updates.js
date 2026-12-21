@@ -45,19 +45,32 @@ window.BridgeUpdates=(()=>{
     clearTimeout(listener.retry);listener.retry=null;listener.failures=0;
     dispatch(listener);
   }
-  function listen(spec,changed,{active=()=>true,failed}={}){
-    const listener={key:JSON.stringify(spec),changed,active,failed};
+  function listen(spec,changed,{active=()=>true,failed,catchUp=false}={}){
+    const listener={key:JSON.stringify(spec),changed,active,failed,catchUp};
     listeners.add(listener);sync();
     return ()=>{clearTimeout(listener.retry);listeners.delete(listener);sync();};
   }
-  function sync(){
-    const keys=visible()?[...new Set([...listeners].filter(item=>item.active()).map(item=>item.key))].sort():[];
-    const key=keys.join('\n');
+  function sync(event){
+    const ready=visible(),keys=new Set();
+    for(const item of listeners){
+      const resume=item.paused;
+      item.paused=!!context&&!ready;
+      if(!ready||!item.active())continue;
+      keys.add(item.key);
+      // A new subscription can start at the latest revision without ever
+      // announcing changes that happened while its reader was suspended.
+      if((item.catchUp?resume:event?.type==='bridge-page-read-state')&&!context.rejectedSpecs.has(item.key)){
+        if(item.catchUp)window.BridgeReadDiagnostics?.record('resume');
+        invalidate(item);
+      }
+    }
+    const sorted=[...keys].sort();
+    const key=sorted.join('\n');
     if(key===desired&&(timer||connection?.key===key))return;
     clearTimeout(timer);timer=null;desired=key;
-    if(!keys.length){stop();preferStream=false;return;}
+    if(!sorted.length){stop();preferStream=false;return;}
     // Hold the active stream until layout and provider changes settle.
-    timer=setTimeout(()=>{stop();void open(key,keys);},80);
+    timer=setTimeout(()=>{stop();void open(key,sorted);},80);
   }
   async function open(key,allKeys){
     const current=context,stream=connection={key,abort:new AbortController()};
@@ -268,18 +281,18 @@ window.BridgeUpdates=(()=>{
     // silent after a network change; do not wait for its watchdog or backoff.
     stop();failures=0;preferStream=false;
     if(visible())for(const listener of listeners){
-      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
+      if(listener.active()&&!context.rejectedSpecs.has(listener.key)){listener.paused=false;invalidate(listener);}
     }
     sync();
   });
-  window.addEventListener('bridge-page-read-state',()=>{
-    if(visible())for(const listener of listeners){
-      if(listener.active()&&!context.rejectedSpecs.has(listener.key))invalidate(listener);
-    }
-    sync();
-  });
+  window.addEventListener('bridge-page-read-state',sync);
   document.addEventListener('bridge-hot-offline',sync);
   document.addEventListener('visibilitychange',sync);
   return {listen,sync,bind(csrf,rejected,topics){stop();context={csrf,rejected,topics:new Set(Array.isArray(topics)?topics:legacyTopics),rejectedSpecs:new Set()};failures=0;preferStream=false;unsupported=false;for(const listener of listeners){listener.dirty=false;listener.failures=0;}sync();},
-    suspend(){context=null;for(const item of listeners)item.dirty=false;stop();}};
+    suspend(){
+      context=null;
+      for(const item of listeners)item.dirty=item.paused=false;
+      window.BridgePageLifecycle?.cancelChatReads?.();
+      stop();
+    }};
 })();

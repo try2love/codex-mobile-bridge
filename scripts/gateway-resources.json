@@ -50,6 +50,7 @@
   "bridge/clients/LICENSE.coding-mobile",
   "web/features/workspace/source-view.js",
   "web/shared/process-icons.js",
+  "web/shared/read-diagnostics.js",
   "web/features/chat/activity-icons.js",
   "web/features/chat/reading-state.js",
   "web/features/chat/turn-presentation.js",

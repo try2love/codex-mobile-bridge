@@ -104,38 +104,47 @@ function clearListSnapshot(){
   listIdentity='';listFilterKey='';listHostIds=[];listRows=[];listOffset=0;listHasMore=false;listComplete=false;listReadFinished=false;availableSources=[];listRenderStamp='';listGeneration++;
 }
 function authLost(reason){void window.BridgeChatSyncCache?.suspend(['revoked','expired','loggedOut'].includes(reason)?reason:'unknownRejected');hideWebhookUrl();clearListSnapshot();if(!$('app').hidden)document.dispatchEvent(new Event('bridge-auth-lost'));showLogin();}
-async function api(path,body,signal,authCurrent,onlineOnly=false){
+async function api(path,body,signal,authCurrent,onlineOnly=false,chatRead){
   if(globalThis.window?.OfflineChatReader?.cold||!onlineOnly&&globalThis.window?.OfflineChatReader?.enabled)return globalThis.window.OfflineChatReader.request(path,body);
-  const navigation=body===undefined||path==='/api/activity'?globalThis.window?.BridgePageLifecycle?.read(signal):null;
+  const selected=body===undefined&&!!chatRead;
+  const trace=selected?globalThis.window?.BridgeReadDiagnostics?.request(chatRead):null;
+  const navigation=body===undefined||path==='/api/activity'?globalThis.window?.BridgePageLifecycle?.read(signal,selected):null;
   if(navigation)signal=navigation.signal;
   try{
     navigation?.check();
     const options={signal,credentials:'same-origin',cache:'no-store',headers:{}};
     if(body!==undefined){options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':csrf};options.body=JSON.stringify(body);}
     let response;
+    trace?.('fetch');
     try{response=await fetch(hostUrl(path),options);}
     catch(error){
       navigation?.check();
       if(!signal?.aborted&&error.name!=='AbortError'){
+        trace?.('failed');
         globalThis.window?.BridgeChatSyncCache?.requireValidation();globalThis.window?.BridgeMobileHandoff?.unreachable();
-        if(!onlineOnly&&globalThis.window?.BridgeHotOffline?.fallback){const value=await globalThis.window.BridgeHotOffline.fallback(path,body,signal,error);navigation?.check();return value;}
+        if(!onlineOnly&&globalThis.window?.BridgeHotOffline?.fallback){const value=await globalThis.window.BridgeHotOffline.fallback(path,body,signal,error);navigation?.check();trace?.('fallback');return value;}
       }
       throw error;
     }
     navigation?.check();
+    trace?.('headers',response.status);
     if([502,503,504,522,523,524,530].includes(response.status)){
       const fallback=globalThis.window?.BridgeHotOffline?.fallback;
-      if(!onlineOnly&&fallback){const value=await fallback(path,body,signal,Object.assign(Error(t('请求失败')),{status:response.status}));navigation?.check();return value;}
+      if(!onlineOnly&&fallback){const value=await fallback(path,body,signal,Object.assign(Error(t('请求失败')),{status:response.status}));navigation?.check();trace?.('fallback');return value;}
       if(path==='/api/auth'||!fallback)globalThis.window?.BridgeMobileHandoff?.unreachable();
     }
     let data;
-    try{data=await response.json();}catch(error){navigation?.check();throw Object.assign(error,{status:response.status});}
+    try{data=await response.json();}catch(error){navigation?.check();trace?.('decode-failed',response.status);throw Object.assign(error,{status:response.status});}
     navigation?.check();
+    trace?.('decoded',response.status);
     if(!response.ok){
       if((response.status===401||data.authStatus==='revoked'||onlineOnly&&response.status===403&&['expired','unknownRejected'].includes(data.authStatus))&&(!authCurrent||authCurrent()))authLost(data.authStatus);
       throw Object.assign(Error(data.error||t('请求失败')),{loginStatus:data.loginStatus,status:response.status,code:data.code});
     }
     return data;
+  }catch(error){
+    trace?.(error?.code==='chat_read_timeout'?'timeout':signal?.aborted?'cancelled':error?.status?'http-error':'failed',error?.status);
+    throw error;
   }finally{navigation?.release();}
 }
 const workbench=window.BridgeWorkbench=new Workbench({chat:$('chat'),request:api,csrf:()=>csrf,notify:toast,onUnauthorized:authLost,openChat,composer:$('message'),onReference:()=>window.BridgePresentation?.openChat()});
@@ -1351,30 +1360,43 @@ async function openListedChat({id,host}){
   await connectOpenedChat(same,id,host,access.source==='cli');
 }
 async function openChat(id,host="local",{fromList=false}={}){
+  window.BridgeReadDiagnostics?.record('open',{provider:'codex'});
   sharedSessionMenu?.close();
-  if(messageActions.pending&&messageActions.dialog.open)return;
-  if(chatOpenPending?.id===id&&chatOpenPending.host===host&&chatOpenPending.generation===chatOpenGeneration)return;
+  if(messageActions.pending&&messageActions.dialog.open){window.BridgeReadDiagnostics?.record('busy');return;}
+  if(chatOpenPending?.id===id&&chatOpenPending.host===host&&chatOpenPending.generation===chatOpenGeneration){
+    window.BridgeReadDiagnostics?.record('busy');return;
+  }
   const openGeneration=++chatOpenGeneration,routeProvider=clientNavigation.provider;
   if(currentId===id&&currentHost===host&&chatTimeline&&!chatTimeline.abort.signal.aborted){
     chatTimeline.openGeneration=openGeneration;
     workbench.select(workbench.current?.chatId===workbench.current?.id?'chat':'child:'+id);$('app').classList.add('chat-open');renderChatTitle();window.BridgePresentation?.openChat();browserNavigation.sync();reportVisibleChat();return;
   }
-  chatTimeline?.cancelWatch?.();
+  // The generation already blocks stale renders. Keep the subscription
+  // until the new route is resolved and the previous timeline is disposed.
   let route, routeAccess;
   const known=listRows.find(row=>row.id===id&&row.host===host);
   try{
     route=known&&!known.attachedParentId?{rootId:id,cwd:known.cwd}:await workbench.resolveChat(id,host,async target=>{
       let meta;
       if(window.BridgeChatSyncCache?.supported()){
-        try{meta=(await api(sessionUrl(target,'sync',host)+'&mode=recent&indexOnly=1')).meta;}
+        try{meta=(await api(sessionUrl(target,'sync',host)+'&mode=recent&indexOnly=1',undefined,undefined,undefined,false,{mode:'route'})).meta;}
         catch(error){if(![404,405,501].includes(error.status))throw error;}
       }
-      if(!meta)meta=(await api(sessionUrl(target,'timeline',host)+'&limit=1')).meta;
+      if(!meta)meta=(await api(sessionUrl(target,'timeline',host)+'&limit=1',undefined,undefined,undefined,false,{mode:'route'})).meta;
       if(target===id)routeAccess=meta.access;
       return meta;
     });
   }
-  catch(error) {if(openGeneration===chatOpenGeneration){if(chatTimeline)chatTimeline.openGeneration=openGeneration;toast(error);}return;}
+  catch(error){
+    if(openGeneration===chatOpenGeneration&&clientNavigation.provider===routeProvider){
+      if(chatTimeline&&!chatTimeline.abort.signal.aborted){
+        chatTimeline.openGeneration=openGeneration;
+        if(!window.OfflineChatReader?.enabled)chatTimeline.wakeSync?.();
+      }
+      toast(error);
+    }
+    return;
+  }
   if(openGeneration!==chatOpenGeneration||clientNavigation.provider!==routeProvider)return;
   messageActions.dialog.close();workbench.open(id,host,route);saveDraft();chatTimeline?.dispose();codexQuotes?.reset();currentId=id;currentHost=host;refreshEntryAccounts();codexDraftScope=null;codexDraftTouched=false;state=null;catalogStarted=false;workbench.current.access=sessionAccess(listRows.find(row=>row.id===id&&row.host===host)?.access);contextUsageControl.update(null);workModes.open(chatKey(id,host));attachments.open(chatKey(id,host));modelCatalogGeneration++;catalogData={models:null,skills:null};catalogResults={models:null,skills:null};catalogTasks={models:null,skills:null};skillIndex=new Map();skillTotal=0;skillPages=[];skillQuery={q:'',offset:0,limit:200};invalidSkills=new Set();skillRequest++;modelRequest++;modelTarget=null;fastModeControl.reset();$('model-dialog').close();notificationState={available:false,watching:false,notifyOnCompletion:false};notificationRequest++;$('notify-dialog').close();try{selectedSkills=new Set(JSON.parse(!draftGateway?sessionStorage.getItem('skills:'+chatKey(id,host))||'[]':'[]'));}catch{selectedSkills=new Set();}renderSkillPills();approvalStamp='';submittedRequestIds.clear();$('messages').replaceChildren();$('approvals').replaceChildren();$('queued').replaceChildren();$('message').value=!draftGateway?sessionStorage.getItem('draft:'+chatKey(id,host))||'':'';$('send-error').textContent='';renderChatTitle();$('status').textContent=t('连接中');$('welcome').hidden=true;$('chat').hidden=false;$('app').classList.add('chat-open');$('send').disabled=true;if(!browserNavigation.sync({provider:'codex',id,host}))history.replaceState(null,'','#'+id+'~'+encodeURIComponent(host));document.querySelectorAll('.session').forEach(n=>n.classList.toggle('selected',n.dataset.id===id&&n.dataset.host===host));const opening=workbench.current;
 const pending=chatOpenPending={id,host,generation:openGeneration};
@@ -1390,12 +1412,15 @@ const updates={kind:'session',provider:'codex',entry:isCodexEntry(host)?host:'',
 const syncTarget=(offline||syncScope)&&window.BridgeChatSync?{scope:syncScope,offline,legacyScope:cacheKey,provider:'codex',title:known?.title,updates,
   url:sessionUrl(id,'sync',host),reconnectUrl:sessionUrl(id,'reconnect',host),request:api,authorized:()=>listIdentity===authIdentity&&!$('app').hidden}:undefined;
 const initialSync=syncTarget?window.BridgeChatSync.begin(syncTarget,active):null;
+window.BridgeReadDiagnostics?.record('prepare');
 try{if(window.BridgeFeatures)await window.BridgeFeatures.load('chat');}
 catch(error){
+  window.BridgeReadDiagnostics?.record('assets-failed');
   initialSync?.cancel();
   if(active()){$('status').textContent=t('连接失败');$('send-error').textContent=t(error.message);}
   return;
 }finally{if(chatOpenPending===pending)chatOpenPending=null;}
+window.BridgeReadDiagnostics?.record('ready');
 if(!active()){initialSync?.cancel();return;}
 timeline=chatTimeline=new ChatTimeline({cacheKey,active,syncTarget,initialSync,updates,
   renderCachedContext:usage=>{

@@ -107,6 +107,9 @@
     supported(){return !!this.owner;}
     requireValidation(){
       this.epoch++;this.verified.clear();
+      for(const memory of this.resident.values()){
+        for(const key of memory.pages.keys())if(JSON.parse(key)[0]==='body')memory.pages.delete(key);
+      }
       try{sessionStorage.setItem('bridge-cache-access-epoch',String(this.epoch));}catch{}
     }
     permitted(scope){
@@ -223,14 +226,17 @@
       if(out.toString().length>6500){out.delete('known');out.delete('ifVersion');out.delete('omitTurn');}
       return out;
     }
+    rememberPage(memory,key,value){
+      memory.pages.set(key,value);
+      while(memory.pages.size>30)memory.pages.delete(memory.pages.keys().next().value);
+    }
     onlinePage(scope,mode,params,wire,validation){
       if(!this.active(scope)||validation.generation!==this.generation||validation.epoch!==this.epoch)return {discarded:true};
       const memory=this.memory(scope);
       if(validation.revision!==memory.revision)return {discarded:true};
       if(mode==='body'){
         if(wire.notModified)return memory.pages.get(pageKey(mode,params))||null;
-        memory.pages.set(pageKey(mode,params),wire);
-        while(memory.pages.size>30)memory.pages.delete(memory.pages.keys().next().value);
+        this.rememberPage(memory,pageKey(mode,params),wire);
         return wire;
       }
       const prior=memory.pages.get(pageKey(mode,params)),index=wire.index||(wire.notModified?prior?.index:null);
@@ -247,8 +253,7 @@
       while(memory.rows.size>400)memory.rows.delete(memory.rows.keys().next().value);
       if(validation.source==='manual')for(const row of rows)memory.bans.delete(row.turnId);
       const page={...wire,index:kept,rows,...(mode==='process'?{items:rows}:{})};
-      memory.pages.set(pageKey(mode,params),safePage(page));
-      while(memory.pages.size>30)memory.pages.delete(memory.pages.keys().next().value);
+      this.rememberPage(memory,pageKey(mode,params),safePage(page));
       return page;
     }
     async hydrateOnline(scope,wire,validation){
@@ -642,6 +647,7 @@
       const sessionId=this.scopes.get(scope).sessionId,bans=new Set([...(removed||[]),...(state?.tombstones?.[sessionId]||[])]);
       const options={source,legacyScope:this.scopes.get(scope)?.legacyScope,title:title||wire.session?.title||wire.meta?.title||'',sessionId,clearRevision:state?.clearRevision};
       if(mode==='body'){
+        const memory=this.memory(scope),priorRevision=memory.revision,epoch=this.epoch;
         const [part]=await this.disk.get(scope,'chunk',[key]);
         if(wire.notModified)return part?.version===wire.version?part:null;
         const [owner]=await this.disk.get(scope,'row',[wire.key]);
@@ -651,6 +657,12 @@
         const ops=[record(scope,'chunk',pageKey(mode,{...params,offset:wire.offset}),data,owner.turnId,wire.key)];
         if(owner.version===wire.version&&Object.keys(boundaries).length){Object.assign(owner,boundaries);ops.push(record(scope,'row',wire.key,owner,owner.turnId));}
         if(!await this.disk.change(scope,ops,rev))return discard;
+        // A saved chunk may be promoted while the disk is busy. Keep the
+        // confirmed version handy, without promoting a read-only preview.
+        if(!validation?.network&&current()&&this.epoch===epoch&&memory.revision===priorRevision&&
+           this.permitted(scope)&&wire.key===params.key&&owner.version===wire.version&&wire.offset===params.offset&&
+           !memory.bans.has(owner.turnId)&&Array.isArray(data.files)&&!memory.pages.has(key))
+          this.rememberPage(memory,key,data);
         if(native()&&current())await this.event('merge',{...options,syncedAt:Date.now(),complete:false,
           turns:[{id:owner.turnId,questionTime:0,messages:[{key:wire.key,version:wire.version,role:owner.role,text:owner.text||'',
             order:owner.order||0,row:safeRow(owner),bodyPart:fields(wire,['offset','text','next'])}]}],deletedKeys:[]}).then(()=>this.deferred.delete(retryKey),defer);

@@ -179,7 +179,9 @@ class ChatTimeline {
     this.anchor=this.capture();
     requestAnimationFrame(()=>this.suppress=false);
   }
-  read(action,params={}){return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal);}
+  read(action,params={}){
+    return this.request(this.url(action)+'&'+new URLSearchParams(params),undefined,this.abort.signal,undefined,false,{mode:action});
+  }
   async start(){
     if(this.sync){
       const sync=this.sync;this.historyStatus();
@@ -257,6 +259,7 @@ class ChatTimeline {
       else page={...page,meta:carryChatSyncContext(page.meta,this.meta)};
     }
     if(!cached&&!history&&!page.meta.loadingHistory)this.receivedFreshPage=true;
+    if(!this.sync&&!cached&&!history&&page.meta.loadingHistory)this.readFeedback?.pending?.();
     if(!this.sync&&this.cached&&!cached){
       // An empty owner-discovery response is not an empty conversation.
       if(!page.rows.length&&page.meta.loadingHistory){
@@ -500,6 +503,6 @@ class ChatTimeline {
           if(!through){this.updateAfter=snapshot;return;}
         }while(!this.abort.signal.aborted);
       }catch(e){if(!this.abort.signal.aborted){this.readFeedback?.fail();this.status(timelineText('重新连接中'));return false;}}
-    },{active:()=>this.active()&&!this.abort.signal.aborted});
+    },{catchUp:true,active:()=>this.active()&&!this.abort.signal.aborted});
   }
 }

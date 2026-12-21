@@ -142,7 +142,8 @@ class ChatTimelineSync {
     }
   }
   async start(source='manual'){
-    if(this.starting||this.abort.signal.aborted)return this.starting;
+    const note=label=>window.BridgeReadDiagnostics?.record(label,{source,mode:'recent'});
+    if(this.starting||this.abort.signal.aborted){note(this.starting?'busy':'cancelled');return this.starting;}
     this.host.readFeedback?.begin(source);
     const {scope}=this.target,initial=this.initial,revision=this.clearRevision;
     let wire=false;
@@ -157,7 +158,16 @@ class ChatTimelineSync {
       }).catch(()=>{});
     }
     this.starting=(async()=>{
-      if(!this.active()){if(this.previewActive())this.host.readFeedback?.fail();return;}
+      if(!this.active()){
+        note(this.target.authorized?.()===false?'unauthorized':'inactive');
+        if(!this.disposed&&!this.pageHidden&&this.host.active()&&this.target.authorized?.()!==false&&!globalThis.document?.hidden){
+          this.host.readFeedback?.fail();
+          // On first open install the listener before asking the native port:
+          // its answer may arrive before start() returns to the renderer.
+          if(source==='manual'&&this.loop&&!this.target.offline)window.BridgeHotOffline?.refreshReadState?.();
+        }
+        return;
+      }
       const receipt=initial?await initial.promise:null,result=initial?.valid()?receipt:null;
       initial?.close();this.initial=null;
       if(initial?.removedTurns&&!this.abort.signal.aborted){
@@ -166,9 +176,15 @@ class ChatTimelineSync {
         // cleanup before reading it again with the current deletion revision.
         this.needsRefill=false;
       }
-      if(result?.error)throw result.error;
+      // The early read can belong to a navigation abandoned before the
+      // renderer subscribed. Only a surviving, authorized page may try again.
+      if(result?.error&&!(window.BridgePageLifecycle?.cancelled(result.error)&&this.active()))throw result.error;
       const page=result?.page||await this.read('recent',{},source);
-      if(!page||!this.active())return;
+      if(!page||!this.active()){
+        note(!this.active()?'inactive':'no-page');
+        if(this.previewActive()&&revision===this.clearRevision)this.host.readFeedback?.fail();
+        return;
+      }
       if(!Array.isArray(page.index))throw Object.assign(Error('Session sync is unavailable'),{status:404});
       wire=page.index.length>0||!(page.meta||page.session)?.loadingHistory;this.enabled=true;
       await this.mergeRecent(page,source);
@@ -302,7 +318,9 @@ class ChatTimelineSync {
       this.before=page.before;this.hasMore=!!page.hasMore;
     }
     this.paint({cached:cached||!!pending&&!!this.host.cached,history});
+    if(!history)window.BridgeReadDiagnostics?.record(cached?'preview':pending?'pending':page.index?.length?'render':'empty');
     this.host.readFeedback?.contentChanged();
+    if(pending)this.host.readFeedback?.pending?.();
     if(!cached&&!history&&!pending)this.host.readFeedback?.finish();
     if(!cached&&!pending){
       this.refreshRunning();
@@ -503,9 +521,11 @@ class ChatTimelineSync {
   updates(){
     if(this.loop||!this.target?.updates||this.abort.signal.aborted)return;
     this.unlisten=window.BridgeUpdates?.listen(this.target.updates,()=>this.readChange(),{
-      active:()=>this.watching(),failed:()=>{if(this.watching())this.host.status(timelineText('重新连接中'));},
+      catchUp:true,active:()=>this.watching(),failed:()=>{if(this.watching())this.host.status(timelineText('重新连接中'));},
     });
     this.loop=!!this.unlisten;
+    if(this.loop&&!this.target.offline&&window.BridgeHotOffline?.refreshReadState&&
+       this.host.active()&&this.target.authorized?.()!==false&&!this.active())window.BridgeHotOffline.refreshReadState();
   }
   async readChange(){
     this.dirty=true;
@@ -525,6 +545,7 @@ class ChatTimelineSync {
             // A successful read also refreshes connection metadata and clears
             // transient transport notices when the transcript is unchanged.
             if(page&&this.watching())await this.mergeRecent(page,'live');
+            else if(!page&&this.watching())this.host.readFeedback?.fail();
           }
           if(this.watching()){
             if(await this.recoverConnection()===false)return false;
