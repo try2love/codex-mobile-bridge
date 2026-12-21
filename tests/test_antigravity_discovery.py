@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from bridge.clients.antigravity.cli_session import AntigravityCli
+from bridge.clients.errors import BridgeUnavailable
 from bridge.clients.discovery import discover_clients
 from bridge.clients.manager import DesktopSessions
 from bridge.platforms import antigravity as native
@@ -188,6 +189,39 @@ class AntigravityDiscoveryTests(unittest.TestCase):
             self.assertIsNone(native._csrf_token(123, []))
             self.assertEqual(native._csrf_token(123, ['--csrf_token', 'w'*32]), 'w'*32)
             environment.assert_not_called()
+
+    def test_windows_and_linux_review_and_undo_stay_with_the_verified_listener(self):
+        self.addCleanup(native.invalidate_endpoint_cache)
+        cli = AntigravityCli(self.home)
+        profile = self.home / 'Roaming Data'
+        for system, data in (('win32', profile), ('linux', self.home / '.config')):
+            image = self.home / 'Antigravity/resources/bin' / ('language_server.exe' if system == 'win32' else 'language_server')
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_bytes(b'fixture')
+            log = data / 'Antigravity/logs/language_server.log'
+            log.parent.mkdir(parents=True)
+            log.write_text(''.join(f'Language server listening on random port at {p} for HTTP\n'
+                                   for p in (12456, 23456)))
+            identity = {'pid': 123, 'image': str(image), 'birth': [1, 2]}
+            args = ['--app_data_dir=antigravity', '--csrf_token', 's' * 32]
+            with self.subTest(system=system), mock.patch.object(native.sys, 'platform', system), \
+                    mock.patch.dict(os.environ, APPDATA=str(profile)), mock.patch.object(Path, 'home', return_value=self.home), \
+                    mock.patch.object(native, '_candidates', return_value=[(123, args)]), \
+                    mock.patch.object(native, '_identity', return_value=identity) as owner, \
+                    mock.patch.object(native, '_listener', side_effect=lambda pid, port, exe: port == 23456) as listener, \
+                    mock.patch.object(cli._opener, 'open', side_effect=lambda *a, **kw: io.BytesIO(b'{"steps":[{}]}')) as send:
+                native.invalidate_endpoint_cache()
+                original = cli.source_identity()
+                self.assertEqual(cli.review_steps('test', 0, 1, surface='app', expected_identity=original), [{}])
+                self.assertIn('127.0.0.1:23456/', send.call_args.args[0].full_url)
+                owner.return_value = dict(identity, birth=[5, 6])
+                with self.assertRaises(BridgeUnavailable):
+                    cli.call_ls_rpc('RevertToCascadeStep', {}, expected_identity=original)
+                owner.return_value = identity
+                listener.side_effect = lambda *args: False
+                with self.assertRaises(BridgeUnavailable):
+                    cli.call_ls_rpc('ForkConversation', {}, expected_identity=original)
+                send.assert_called_once()
 
     def test_log_growth_after_size_check_stays_within_snapshot(self):
         initial = b'Language server listening on random port at 12345 for HTTP\n'

@@ -10,8 +10,8 @@ import sqlite3
 import stat
 import threading
 import time
-from urllib.parse import unquote, urlsplit
 
+from bridge.features.workspace.paths import file_uri_path
 from bridge.features.workspace.uploads import MAX_FILE, image_type
 from .model import (
     SURFACE_LABELS, advance_turn_completion_known, advance_turn_status, compute_turn_fork_points, extract_user_text, gateway_id,
@@ -254,17 +254,8 @@ def parse_timestamp(value):
 
 def local_file_path(uri, *, windows=None):
     """Decode a local file URI once, retaining Windows drive and UNC identity."""
-    parsed = urlsplit(uri)
-    if parsed.scheme != 'file' or parsed.query or parsed.fragment:
-        return ''
-    if windows is None:
-        windows = os.name == 'nt'
-    if windows:
-        from nturl2path import url2pathname as windows_path
-        return windows_path(('//' + parsed.netloc if parsed.netloc else '') + parsed.path)
-    if parsed.netloc not in ('', 'localhost'):
-        return ''
-    return unquote(parsed.path)
+    path = file_uri_path(uri, windows=windows, allow_unc=True)
+    return str(path) if path else ''
 
 
 def parse_workspace_uris(raw):
@@ -281,7 +272,7 @@ def parse_workspace_uris(raw):
         if not isinstance(item, str) or not item.strip():
             continue
         item = item.strip()
-        if item.startswith('file://'):
+        if item[:5].lower() == 'file:':
             path = local_file_path(item)
             if path:
                 return str(Path(path))
@@ -1844,7 +1835,7 @@ class AntigravityStore:
 
         if not uri:
             raise ValueError('图片不在该会话历史记录中')
-        raw_path = local_file_path(uri) if uri.startswith('file://') else uri
+        raw_path = local_file_path(uri) if uri[:5].lower() == 'file:' else uri
         raw_candidate = Path(raw_path)
         if not raw_candidate.is_absolute() or '..' in raw_candidate.parts:
             raise ValueError('原始图片不在当前会话或项目目录中')

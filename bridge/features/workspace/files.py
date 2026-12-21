@@ -5,12 +5,11 @@ import os
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlsplit
-from urllib.request import url2pathname
 
 from bridge.features.sessions.model import ordered_turns, items_array, desktop_file_attachments
+from bridge.features.workspace.paths import file_uri_path, markdown_paths
 from bridge.features.workspace.visualize import reference_candidates, descriptors
 
-MARKDOWN_PATH = re.compile(r'!?\[[^\]\n]*\]\((?:<([^>]+)>|([^\n)]+))\)')
 IMAGE_MARKDOWN_PATH = re.compile(r'!\[[^\]\n]*\]\((?:<([^>]+)>|([^\n)]+))\)')
 AGENT_KINDS = ('agentMessage', 'assistantMessage', 'planImplementation')
 IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.webp'}
@@ -199,14 +198,8 @@ def reference_path(value, allow_relative=False):
     try:
         parsed = urlsplit(value)
         if parsed.scheme == 'file':
-            if parsed.netloc not in ('', 'localhost') or not parsed.path:
-                return None
-            file_path = unquote(parsed.path)
-            # On Windows, file:///D:/... has a POSIX-style leading slash.
-            # Strip it before translating so the result has the D: drive.
-            if re.fullmatch(r'/[A-Za-z]:[\\/].+', file_path):
-                file_path = file_path[1:]
-            return Path(url2pathname(file_path))
+            local = file_uri_path(value)
+            return Path(local) if local else None
         drive, tail = ntpath.splitdrive(value)
         if drive:
             # On Windows, keep the actual drive path. On POSIX, preserve a
@@ -242,7 +235,13 @@ def _model_image_references(state):
     def add(value, reference, runtime_view=False):
         # Remove an editor line suffix without changing the reference shown by
         # Markdown; only the actual filesystem lookup uses the trimmed path.
-        path = reference_path(re.sub(r':\d+$', '', value))
+        if not isinstance(value, str) or not value:
+            return
+        if runtime_view and value[:5].lower() != 'file:':
+            # The timeline can supply an already-decoded native filename.
+            path = Path(value)
+        else:
+            path = reference_path(re.sub(r':\d+$', '', value))
         if not path or not (path.is_absolute() or bool(ntpath.splitdrive(str(path))[0])):
             return
         key = path_identity(path)
@@ -283,12 +282,10 @@ def _references(state):
                 for block in item.get('content', []) if isinstance(item.get('content'), list) else []:
                     if isinstance(block, dict) and block.get('type') in ('text', 'inputText'):
                         text += '\n' + str(block.get('text', ''))
-                for match in MARKDOWN_PATH.finditer(text):
-                    user_candidates.add(match[1] or match[2])
+                user_candidates.update(markdown_paths(text))
                 user_candidates.update(file['path'] for file in desktop_file_attachments(text))
             if item.get('type') in ('agentMessage', 'assistantMessage'):
-                for match in MARKDOWN_PATH.finditer(item.get('text', '')):
-                    candidates.add(match[1] or match[2])
+                candidates.update(markdown_paths(item.get('text', '')))
                 comments.update(code_comment_references(item.get('text', '')))
                 candidates.update(file_citation_references(item.get('text', '')))
             for attachment in item.get('content', []) if isinstance(item.get('content'), list) else []:
@@ -312,11 +309,14 @@ def host_file_links(state, files=()):
         if len(value) > 4096 or any(ord(c) < 32 for c in value):
             continue
         try:
-            if value.startswith('file:'):
-                url = urlsplit(value)
-                if url.netloc not in ('', 'localhost') or url.query or url.fragment:
+            cwd = state.get('cwd') or ''
+            if value[:5].lower() == 'file:':
+                windows = bool(re.match(r'^[A-Za-z]:[\\/]', cwd) or
+                               re.match(r'^file:/{1,3}[A-Za-z](?::|%3a)/', value, re.IGNORECASE))
+                local = file_uri_path(value, windows=windows)
+                if not local:
                     continue
-                value = unquote(url.path)
+                value = str(local)
             elif not re.match(r'^/?[A-Za-z]:[\\/]', value):
                 url = urlsplit(value)
                 if url.scheme or url.netloc:
@@ -326,7 +326,6 @@ def host_file_links(state, files=()):
                 value = value[1:]
             if value.startswith(('\\\\', '//')):
                 continue
-            cwd = state.get('cwd') or ''
             path_type = PureWindowsPath if re.match(r'^[A-Za-z]:[\\/]', value or cwd) or re.match(r'^[A-Za-z]:[\\/]', cwd) else PurePosixPath
             path = path_type(value)
             if not path.is_absolute():
@@ -399,7 +398,7 @@ def artifact_paths(state, codex_home):
         except OSError:
             continue
         plain = sorted(
-            (ref for ref in references if path_identity(reference_path(ref)) == path and _is_plain_reference(ref)),
+            (ref for ref in references if _is_plain_reference(ref)),
             key=lambda value: (len(value), value),
         )
         file_refs = sorted(ref for ref in references if urlsplit(ref).scheme == 'file')

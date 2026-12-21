@@ -3,12 +3,11 @@ import copy
 import json
 import re
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
-from urllib.request import url2pathname
 import ntpath
 from bridge.clients.codex.ipc_json import StoredString, join_text, json_body
 from bridge.features.sessions.tool_images import extract_tool_images, generated_image_content
 from bridge.features.sessions.store import items_array, native_file_changes, native_turn_file_changes, native_patch_counts
+from bridge.features.workspace.paths import file_uri_path
 
 
 
@@ -289,17 +288,9 @@ def normalize_item(item, *, image_cache=None, include_body=True, retain_transfer
                    **{field: item[field] for field in ('model', 'effort') if field in item})
     elif kind in ("ImageView", "imageView"):
         raw = item.get("path", "")
-        path = raw
-        try:
-            parsed = urlsplit(raw)
-            if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
-                file_path = unquote(parsed.path)
-                # file:///D:/... has a leading slash on Windows too.
-                if re.fullmatch(r"/[A-Za-z]:[\\/].+", file_path):
-                    file_path = file_path[1:]
-                path = url2pathname(file_path)
-        except ValueError:
-            path = raw
+        path = raw if isinstance(raw, str) else ''
+        if path[:5].lower() == 'file:':
+            path = str(file_uri_path(path) or '')
         row.update(role="activity", title="图片预览", text="", phase="commentary")
         if path:
             row["attachments"] = [{"type": "localImage", "path": path, "name": Path(path).name}]

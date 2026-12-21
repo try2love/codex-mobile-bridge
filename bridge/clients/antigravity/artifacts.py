@@ -2,9 +2,11 @@
 import hashlib
 import json
 import os
+from pathlib import PureWindowsPath
 import re
 import stat
 
+from bridge.features.workspace.paths import file_uri_path, markdown_paths
 from bridge.features.workspace.workspace import Workspace
 
 _DOCUMENTS = {'plan': 'implementation_plan.md', 'tasks': 'task.md', 'walkthrough': 'walkthrough.md'}
@@ -59,13 +61,33 @@ def documents(row, messages):
                     doc = _document(directory, fd, key, read=False)
                 except (OSError, ValueError, RecursionError):
                     continue
-                reference = (directory / doc['name']).as_uri()
-                if any(m.get('role') == 'assistant' and reference in (m.get('text') or '') for m in messages):
-                    doc['reference'] = reference
                 result.append(doc)
+            if result:
+                _link_documents(directory, result, messages)
     except (OSError, ValueError):
         return []
     return result
+
+
+def _link_documents(directory, documents, messages):
+    """Bind only spellings present in assistant links to the verified document ID."""
+    available = {directory / doc['name']: doc for doc in documents}
+    for message in messages:
+        text = message.get('text')
+        if message.get('role') != 'assistant' or not isinstance(text, str) or 'file:' not in text.lower():
+            continue
+        for ref in markdown_paths(text):
+            if len(ref) > 8192:
+                continue
+            path = file_uri_path(ref, windows=isinstance(directory, PureWindowsPath),
+                                 allow_unc=directory.drive.startswith('\\\\'))
+            doc = available.get(path)
+            if doc is None:
+                continue
+            refs = doc.setdefault('references', [])
+            if len(refs) < 8 and ref not in refs:
+                doc.setdefault('reference', ref)
+                refs.append(ref)
 
 
 def read_document(row, key, version):

@@ -3,7 +3,8 @@ import json
 import os
 import tempfile
 import unittest
-from pathlib import Path
+from contextlib import nullcontext
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
 from bridge.clients.antigravity import artifacts, review
@@ -70,6 +71,43 @@ class RecordedEdits(unittest.TestCase):
             rpc.return_value = {'steps': [self.raw, self.raw]}
             self.assertFalse(cli.recorded_edits(CID, self.candidates, 3, surface='app'))
             self.assertEqual(rpc.call_count, 2)
+
+    def test_target_matching_and_undo_use_the_same_host_path_rules_without_file_access(self):
+        first = {'type': 'USER_INPUT', 'step_index': 0, 'content': 'hello', 'created_at': STAMP}
+        user = {'type': 'CORTEX_STEP_TYPE_USER_INPUT', 'metadata': {'createdAt': STAMP}, 'userInput': {'userResponse': 'hello'}}
+        for flavour, target, uri, other, matching in [
+            (PureWindowsPath, 'Q:/Work Dir/项目.py', 'file:///q%3a/work%20dir/%E9%A1%B9%E7%9B%AE.py',
+             'file:///Q:/Work%20Dir/项目.py', True),
+            (PureWindowsPath, r'\\Server\Share\folder\a%20b.py', 'file://server/share/Folder/a%2520b.py',
+             'file://Server/Share/folder/a%2520b.py', True),
+            (PureWindowsPath, r'C:\code\a.py', 'file:///d:/code/a.py', 'file:///C:/code/a.py', False),
+            (PureWindowsPath, r'\\server\share\a.py', 'file://other/share/a.py', 'file://server/share/a.py', False),
+            (PurePosixPath, '/home/src/项目.py', 'file:///home/src/%E9%A1%B9%E7%9B%AE.py',
+             'file:///home/src/项目.py', True),
+            (PurePosixPath, '/src/main.py', 'file:///src/Main.py', 'file:///src/main.py', False),
+            (PurePosixPath, '/src/a%20b', 'file:///src/a%20b', 'file:///src/a%2520b', False),
+        ]:
+            with self.subTest(target=target, uri=uri), mock.patch('bridge.features.workspace.paths.HOST_PATH', flavour), \
+                    mock.patch.object(Path, 'resolve', side_effect=AssertionError('no path probes')), \
+                    mock.patch.object(Path, 'stat', side_effect=AssertionError('no stat')):
+                steps = [first, {'type': 'PLANNER_RESPONSE', 'step_index': 1, 'tool_calls': [
+                    {'name': 'edit_file', 'args': {'Path': target}}]},
+                    {'type': 'GENERIC', 'step_index': 2, 'status': 'DONE', 'created_at': STAMP},
+                    {'type': 'GENERIC', 'step_index': 3, 'status': 'DONE', 'created_at': STAMP}]
+                messages, turns, _ = normalize_steps(steps, session_active=False)
+                receipts = [edit(flavour(target), i) for i in (2, 3)]
+                for row, ref in zip(receipts, (uri, other)):
+                    row['codeAction']['actionResult']['edit']['absoluteUri'] = ref
+                changes = review.matched_changes(turns[0]['_editCandidates'], 2, receipts)
+                self.assertEqual(set(changes), {2, 3} if matching else {3})
+                review.apply_changes({'messages': messages, 'turns': turns}, changes)
+                self.assertEqual(len(turns[0]['fileChanges']), 1)
+                self.assertEqual(turns[0]['fileChanges'][0]['added'], len(changes))
+                summary = review.preview(steps, [user, {'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE'}, *receipts], 4, 'rev')
+                self.assertTrue(summary['complete'])
+                self.assertEqual(summary['fileCount'], 1 if matching else 2)
+                self.assertEqual(sum(item['added'] for item in summary['files']), 2)
+                self.assertIn(flavour(target).name, {item['name'] for item in summary['files']})
 
     def test_multiple_edits_merge_once_and_carry_to_the_timeline_without_proposals(self):
         steps = [{'type': 'USER_INPUT', 'step_index': 0, 'content': 'Edit file'},
@@ -155,6 +193,27 @@ class NativeArtifacts(unittest.TestCase):
         self.plan.write_bytes(b'bad\x00content')
         with self.assertRaises(ValueError):
             artifacts.read_document(self.row, 'plan', artifacts.documents(self.row, [])[0]['version'])
+
+    def test_document_links_preserve_verified_spellings_and_do_not_cross_sessions(self):
+        for directory, good, other in [
+            (PureWindowsPath('R:/User Name/brain') / CID, 'file:///r%3A/USER%20NAME/brain/', 'file:///s:/User%20Name/brain/'),
+            (PurePosixPath('/home/user/brain') / CID, 'file://localhost/home/user/brain/', 'file:///home/User/brain/'),
+        ]:
+            # Only the simulated directory differs. File metadata checks are covered on the real host above.
+            with self.subTest(directory=directory), mock.patch.object(artifacts, '_directory', return_value=nullcontext((directory, None))), \
+                    mock.patch.object(artifacts, '_document', side_effect=lambda d, fd, k, read: {'name': artifacts._DOCUMENTS[k]}):
+                name = '/implementation_plan.md'
+                ref = good + CID + name
+                canonical = (directory / self.plan.name).as_uri()
+                bad = [other + CID + name, good + CHILD_CID + name, ref + '?q=a', ref + '#next', ref + '.bak',
+                       good + 'other/../' + CID + name, good + CID + '/%252e%252e' + name]
+                messages = [{'role': 'assistant', 'text': ' '.join('[Plan](' + s + ')' for s in bad)},
+                            {'role': 'user', 'text': '[Plan](' + ref + ')'}]
+                self.assertNotIn('reference', artifacts.documents(self.row, messages)[0])
+                messages.append({'role': 'assistant', 'text': f'[Plan]({ref}) [Again](<{canonical}>) [Plan]({ref})'})
+                doc = artifacts.documents(self.row, messages)[0]
+                self.assertEqual(doc['reference'], ref)
+                self.assertEqual(doc['references'], [ref, canonical])
 
     @unittest.skipIf(os.name == 'nt', 'symlink creation requires Windows Developer Mode')
     def test_anchors_prevent_redirects_and_reject_linked_files(self):

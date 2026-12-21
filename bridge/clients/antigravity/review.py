@@ -1,10 +1,10 @@
 """Verified Antigravity step results for file review and native undo."""
 import hashlib
 import json
-from pathlib import Path
 
+from bridge.features.workspace.paths import file_uri_path, native_path
 from .model import extract_user_text, revert_message_id
-from .store import local_file_path, parse_timestamp
+from .store import parse_timestamp
 
 # GetCascadeTrajectorySteps is bounded to 1 MiB by the transport. Never fetch a
 # full trajectory just to fill in a missing display field.
@@ -35,11 +35,8 @@ def native_change(raw):
     uri = edit.get('absoluteUri')
     if not isinstance(uri, str) or not uri or len(uri) > 8192:
         return None
-    try:
-        path = local_file_path(uri)
-    except (OSError, ValueError):
-        return None
-    if not path or not Path(path).is_absolute() or any(c in path for c in '\x00\r\n'):
+    path = file_uri_path(uri, allow_unc=True)
+    if not path or not path.name:
         return None
     diff = _mapping(edit.get('diff'))
     start = diff.get('startLine', 0)
@@ -67,7 +64,7 @@ def native_change(raw):
         preview.append('\\ ...（补丁过长，已省略部分内容）')
     old, new = removed + context, added + context
     header = f'@@ -{start + bool(old)},{old} +{start + bool(new)},{new} @@'
-    return {'path': path, 'added': added, 'removed': removed, 'diff': '\n'.join([header, *preview])}
+    return {'path': str(path), 'added': added, 'removed': removed, 'diff': '\n'.join([header, *preview])}
 
 
 def matched_changes(candidates, offset, raw_steps):
@@ -80,7 +77,7 @@ def matched_changes(candidates, offset, raw_steps):
         if not _matches(raw, index, created):
             continue
         change = native_change(raw)
-        if change and change['path'] in paths:
+        if change and native_path(change['path']) in map(native_path, paths):
             changes[index] = change
     return changes
 
@@ -92,12 +89,12 @@ def apply_changes(page, changes):
         messages = turn.get('messages') or []
         if not candidates or not messages or turn.get('status') == 'inProgress':
             continue
-        bucket = {f['path']: dict(f) for f in turn.get('fileChanges', ())}
+        bucket = {native_path(f['path']): dict(f) for f in turn.get('fileChanges', ())}
         for index, _, _ in candidates:
             change = changes.get(index)
             if not change:
                 continue
-            item = bucket.setdefault(change['path'], {'path': change['path'], 'added': 0, 'removed': 0, 'diff': ''})
+            item = bucket.setdefault(native_path(change['path']), {'path': change['path'], 'added': 0, 'removed': 0, 'diff': ''})
             item['added'] += change['added']
             item['removed'] += change['removed']
             item['diff'] = (item['diff'] + '\n' + change['diff']).lstrip('\n')[:24000]
@@ -154,8 +151,8 @@ def preview(steps, raw_steps, count, version):
             if not change:
                 complete = False
                 continue
-            path = change['path']
-            item = files.setdefault(path, {'name': Path(path).name, 'added': 0, 'removed': 0})
+            path = native_path(change['path'])
+            item = files.setdefault(path, {'name': path.name, 'added': 0, 'removed': 0})
             item['added'] += change['added']
             item['removed'] += change['removed']
     return {'stepIndex': index, 'messageId': revert_message_id(anchor), 'revision': version,

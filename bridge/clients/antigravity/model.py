@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import uuid
 
+from bridge.features.workspace.paths import native_path
+
 _USER_REQUEST_RE = re.compile(r'<USER_REQUEST>\s?(.*?)\s?</USER_REQUEST>', re.DOTALL)
 _SYSTEM_TAGS_RE = re.compile(
     r'<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|EPHEMERAL_MESSAGE)>.*?'
@@ -700,7 +702,8 @@ def _media_attachments(step_index, media):
         uri = str(item.get('uri') or '')
         if not mime.startswith('image/') or not uri:
             continue
-        name = Path(uri.replace('file://', '')).name or f'image-{idx + 1}.png'
+        path = native_path(uri)
+        name = (path and path.name) or f'image-{idx + 1}.png'
         attachments.append({
             'type': 'image',
             'kind': 'image',
@@ -838,7 +841,9 @@ def normalize_steps(steps, *, session_active=False, turn_fork_points=None,
             return
         bucket = turn.setdefault('_fileChanges', {})
         for item in changes:
-            path = item['path']
+            path = native_path(item['path'])
+            if path is None:
+                continue
             existing = bucket.get(path)
             if existing is None:
                 bucket[path] = dict(item)

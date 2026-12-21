@@ -325,6 +325,26 @@ class UploadActivityTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.bridge.artifact(THREAD, files[str(image)]['id'])
 
+    def test_imageview_uri_and_projected_native_path_keep_literal_percent(self):
+        image = self.root / 'image%20one.png'
+        nearby = self.root / 'image one.png'
+        image.write_bytes(PNG)
+        nearby.write_bytes(PNG)
+        session = self.bridge.session(THREAD)
+        for path in (image.as_uri(), str(image)):
+            with self.subTest(path=path):
+                with session.condition:
+                    session.state = {**self.fixture.state, 'turns': [{'turnId': 'percent', 'status': 'completed',
+                        'items': [{'id': 'view', 'type': 'imageView', 'path': path}]}]}
+                    session.changed()
+                page = self.bridge.timeline_read(THREAD)
+                attachment = page['rows'][0]['attachments'][0]
+                self.assertNotIn('path', attachment)
+                preview, _ = self.bridge.desktop_image_preview(THREAD, attachment['desktopId'])
+                self.assertEqual(Path(preview['previewPath']), image.resolve())
+                self.assertEqual([f['name'] for f in page['files']], [image.name])
+                self.assertEqual(self.bridge.artifact(THREAD, page['files'][0]['id'])['path'], image.resolve())
+
     def test_first_conversation_process_image_detail_keeps_private_path_hidden(self):
         image = self.root/'lazy-preview.png'
         image.write_bytes(PNG)

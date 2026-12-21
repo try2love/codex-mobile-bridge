@@ -12,7 +12,7 @@
     const body = document.createElement('div');
     body.className = 'markdown-body';
     const documents = new Map((options.documents || []).filter(doc => doc.reference && options.onDocument)
-      .map(doc => [markdown.normalizeLink(doc.reference), doc]));
+      .flatMap(doc => [doc.reference, ...(doc.references || [])].map(ref => [markdown.normalizeLink(ref), doc])));
     const artifacts = new Map(files.filter(file => !file.visualization).flatMap(file =>
       [file.reference, ...(file.references || [])].flatMap(reference =>
         [reference, markdown.utils.unescapeAll(reference)].map(value => [markdown.normalizeLink(value), file]))));

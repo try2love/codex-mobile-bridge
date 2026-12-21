@@ -145,6 +145,7 @@ class AntigravityStoreTest(unittest.TestCase):
             scratch = Path(tmp) / 'scratch'
             app_root = home / '.gemini' / 'antigravity'
             ide_root = home / '.gemini' / 'antigravity-ide'
+            project = (home / '项目 %20' / 'codex-mobile-bridge').resolve()
             cid_main = '11111111-2222-4333-8444-555555555555'
             cid_sub = '66666666-7777-4888-8999-aaaaaaaaaaaa'
             cid_ide = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
@@ -158,7 +159,7 @@ class AntigravityStoreTest(unittest.TestCase):
                         'Preview text',
                         3,
                         '2026-11-08T02:00:00.987654321Z',
-                        json.dumps(['file:///home/lks/aios/codex-mobile-bridge']),
+                        json.dumps([project.as_uri()]),
                         'CASCADE_RUN_STATUS_IDLE',
                         'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
                         '',
@@ -174,7 +175,7 @@ class AntigravityStoreTest(unittest.TestCase):
                         '',
                         2,
                         '2026-11-08T01:20:00Z',
-                        json.dumps(['file:///home/lks/aios/codex-mobile-bridge']),
+                        json.dumps([project.as_uri()]),
                         'CASCADE_RUN_STATUS_RUNNING',
                         'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
                         '',
@@ -195,7 +196,7 @@ class AntigravityStoreTest(unittest.TestCase):
                         '',
                         1,
                         '2026-11-08T01:30:00Z',
-                        json.dumps(['file:///home/lks/aios']),
+                        json.dumps([project.parent.as_uri()]),
                         'CASCADE_RUN_STATUS_IDLE',
                         'CORTEX_TRAJECTORY_SOURCE_CONVERSATION',
                         '',
@@ -262,7 +263,7 @@ class AntigravityStoreTest(unittest.TestCase):
             sessions = store.list_sessions()
             self.assertEqual([row['nativeId'] for row in sessions], [cid_main, cid_ide])
             self.assertEqual(sessions[0]['backend'], 'app')
-            self.assertEqual(sessions[0]['cwd'], r'\home\lks\aios\codex-mobile-bridge' if os.name == 'nt' else '/home/lks/aios/codex-mobile-bridge')
+            self.assertEqual(sessions[0]['cwd'], str(project))
             self.assertEqual(sessions[1]['backend'], 'ide')
 
             tasks = store.list_tasks(app_root, cid_main)
@@ -324,8 +325,16 @@ class AntigravitySafetyTests(unittest.TestCase):
         return Antigravity(self.directory, home=self.home)
 
     def test_file_uris_preserve_drive_unc_spaces_and_literal_percent(self):
+        from bridge.clients.antigravity.model import _media_attachments
+        local = self.root / 'photo%20one.png'
+        images = _media_attachments(12, [{'mime_type': 'image/png', 'uri': value}
+                                         for value in (local.as_uri(), str(local))])
+        self.assertEqual([image['name'] for image in images], [local.name, local.name])
         for path in (PureWindowsPath('C:/My Project/中文'), PureWindowsPath('//server/share/My Project')):
             self.assertEqual(local_file_path(path.as_uri(), windows=True), str(path))
+        for uri in ('file:///q%3A/Work%20Dir/a%2520b', 'file://localhost/q%3a/Work%20Dir/a%2520b'):
+            with self.subTest(uri=uri):
+                self.assertEqual(PureWindowsPath(local_file_path(uri, windows=True)), PureWindowsPath('Q:/Work Dir/a%20b'))
         self.assertEqual(local_file_path('file:///tmp/a%2520b', windows=False), '/tmp/a%20b')
         self.assertEqual(local_file_path('file://elsewhere/tmp/data', windows=False), '')
 

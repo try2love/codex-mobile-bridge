@@ -126,6 +126,29 @@ test('Antigravity documents open from verified links and stage feedback in the c
   await docs.click();await expect(dialog.locator('h1')).toHaveText('配置更新计划');
 });
 
+test('Antigravity keeps only verified Windows document aliases clickable',async({page})=>{
+  await reviewChat(page);
+  await page.evaluate(()=>{
+    const detail=agentFixture.detail(),doc=detail.session.artifacts[0];
+    doc.reference='file:///r%3A/User%20Name/brain/session/implementation_plan.md';
+    const alias='file:///R:/USER%20NAME/brain/session/implementation_plan.md';
+    doc.references=[doc.reference,alias];
+    detail.messages.at(-1).text='[计划一]('+doc.reference+') [计划二](<'+alias+'>) [其他会话]('+alias.replace('/session/','/other/')+')';
+    agentFixture.view.applyDetail(detail);
+  });
+  const root=page.locator('[data-agent-fixture]');
+  await expect(root.locator('button.ds-document-link')).toHaveText(['计划一','计划二'],{timeout:5000});
+  await expect(root.locator('a[href^="file:"]')).toHaveCount(0);
+  await root.getByRole('button',{name:'计划二'}).click();
+  await expect(page.locator('.ds-documents-dialog[open] h1')).toHaveText('配置更新计划');
+  const requests=await page.evaluate(()=>agentFixture.calls.filter(call=>call.url.includes('/artifact?')));
+  expect(requests).toHaveLength(1);
+  const params=new URL(requests[0].url,'http://localhost').searchParams;
+  expect(params.get('id')).toBe('plan');
+  expect(params.get('version')).toBe('d'.repeat(64));
+  expect(requests[0].url).not.toContain('User');
+});
+
 test('Antigravity slash actions choose a loaded step locally and never send a command to the model',async({page})=>{
   await reviewChat(page);
   const root=page.locator('[data-agent-fixture]'),input=root.locator('.ds-conversation textarea').last();

@@ -331,7 +331,8 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 native.endpoint('ide', self.home)
             self.assertEqual(candidates2.call_count, 1)
 
-    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc AppImage trust cache')
+    @unittest.skipUnless(os.name == 'posix', 'AppImage fixture requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
     def test_appimage_runtime_trust_cache_avoids_repeat_env_and_type2_while_detecting_changes(self):
         from bridge.platforms.linux import appimage as linux_appimage
 
@@ -517,7 +518,8 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
         os.utime(prod_file, ns=(prod_file.stat().st_atime_ns, prod_file.stat().st_mtime_ns + 1_000_000))
         self.assertIsNone(native._unpacked_installation(exe))
 
-    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc listener FD hint')
+    @unittest.skipUnless(os.name == 'posix', 'Synthetic /proc requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
     def test_linux_listener_fd_hint_cache_fallback_and_socket_removal(self):
         proc = Path(self.temp.name) / 'listener-proc'
         (proc / 'net').mkdir(parents=True)
@@ -575,7 +577,8 @@ class AntigravityPerfPlatformTests(unittest.TestCase):
                 self.assertIn(type(exc).__name__, logs.output[0])
                 self.assertNotIn('private-', logs.output[0])
 
-    @unittest.skipUnless(os.name == 'posix' and sys.platform == 'linux', 'Linux /proc race hardening')
+    @unittest.skipUnless(os.name == 'posix', 'Synthetic /proc requires POSIX symlinks')
+    @mock.patch.object(sys, 'platform', 'linux')
     def test_linux_candidates_skips_vanishing_process_and_listener_handles_missing_tcp6(self):
         from bridge.platforms.linux import desktop as linux_desktop
 
